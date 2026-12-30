@@ -53,7 +53,7 @@ export function AssistantTab() {
     <>
       <VoiceSettings />
       <section className="ds-group">
-        <Row label={tr("assistant.output_language")}>
+        <Row data-settings-item="assistant.reply-language" label={tr("assistant.output_language")}>
           <Choice
             value={s.outputLanguage}
             options={OUTPUT_LANGUAGES.map(([id, k]) => [id, tr(k)])}
@@ -61,7 +61,7 @@ export function AssistantTab() {
           />
         </Row>
         <p className="muted ds-note">{tr("assistant.note_output_language")}</p>
-        <Row label={tr("assistant.agent_order")}>
+        <Row data-settings-item="assistant.agent-order" label={tr("assistant.agent_order")}>
           {offered ? (
             <OrderList
               value={normalizeAssistantOrder(s.assistantAgentOrder).filter((k) => offered.has(k))}
@@ -80,6 +80,7 @@ export function AssistantTab() {
         <p className="muted ds-note">{tr("assistant.note_models")}</p>
         {ASSISTANT_AGENT_KINDS.filter((k) => offered?.has(k)).map((kind) => (
           <AiModelRow
+            data-settings-item={`assistant.model.${kind}`}
             key={`assistant-${kind}`}
             kind={kind}
             tier="chat"
@@ -91,11 +92,11 @@ export function AssistantTab() {
 
       <section className="ds-group">
         <h4 className="ds-title">{tr("assistant.section_automation")}</h4>
-        <Row label={tr("assistant.auto_turn")}>
+        <Row data-settings-item="assistant.auto-reply" label={tr("assistant.auto_turn")}>
           <OnOff value={s.assistantAutoTurn} onChange={(v) => setSetting("assistantAutoTurn", v)} />
         </Row>
         <p className="muted ds-note">{tr("assistant.note_auto_turn")}</p>
-        <Row label={tr("assistant.auto_turn_limit")}>
+        <Row data-settings-item="assistant.auto-reply-limit" label={tr("assistant.auto_turn_limit")}>
           <Slider
             value={s.assistantAutoTurnLimit}
             min={1}
@@ -106,14 +107,14 @@ export function AssistantTab() {
           />
         </Row>
         <p className="muted ds-note">{tr("assistant.note_auto_turn_limit")}</p>
-        <Row label={tr("assistant.auto_turn_model")}>
+        <Row data-settings-item="assistant.auto-reply-model" label={tr("assistant.auto_turn_model")}>
           <AutoTurnModelSelect
             value={s.assistantAutoTurnModel}
             onChange={(v) => setSetting("assistantAutoTurnModel", v)}
           />
         </Row>
         <p className="muted ds-note">{tr("assistant.note_auto_turn_model")}</p>
-        <Row label={tr("assistant.auto_turn_delay")}>
+        <Row data-settings-item="assistant.auto-reply-delay" label={tr("assistant.auto_turn_delay")}>
           <Slider
             value={s.assistantAutoTurnDelay}
             min={0}
@@ -124,15 +125,15 @@ export function AssistantTab() {
           />
         </Row>
         <p className="muted ds-note">{tr("assistant.note_auto_turn_delay")}</p>
-        <Row label={tr("assistant.quiet_completion")}>
+        <Row data-settings-item="assistant.quiet-reports" label={tr("assistant.quiet_completion")}>
           <OnOff value={s.assistantQuietCompletion} onChange={(v) => setSetting("assistantQuietCompletion", v)} />
         </Row>
         <p className="muted ds-note">{tr("assistant.note_quiet_completion")}</p>
-        <Row label={tr("assistant.auto_pilot")}>
+        <Row data-settings-item="assistant.auto-pilot" label={tr("assistant.auto_pilot")}>
           <OnOff value={s.assistantAutoPilot} onChange={(v) => setSetting("assistantAutoPilot", v)} />
         </Row>
         <p className="muted ds-note">{tr("assistant.note_auto_pilot")}</p>
-        <Row label={tr("assistant.auto_resume")}>
+        <Row data-settings-item="assistant.auto-resume" label={tr("assistant.auto_resume")}>
           <OnOff value={s.assistantAutoResume} onChange={(v) => setSetting("assistantAutoResume", v)} />
         </Row>
         <p className="muted ds-note">{tr("assistant.note_auto_resume")}</p>
@@ -140,11 +141,11 @@ export function AssistantTab() {
 
       <section className="ds-group">
         <h4 className="ds-title">{tr("assistant.section_context")}</h4>
-        <Row label={tr("assistant.auto_compact")}>
+        <Row data-settings-item="assistant.compact" label={tr("assistant.auto_compact")}>
           <OnOff value={s.assistantAutoCompact} onChange={(v) => setSetting("assistantAutoCompact", v)} />
         </Row>
         <p className="muted ds-note">{tr("assistant.note_auto_compact")}</p>
-        <Row label={tr("assistant.auto_compact_tokens")}>
+        <Row data-settings-item="assistant.compact-at" label={tr("assistant.auto_compact_tokens")}>
           <Slider
             value={s.assistantAutoCompactTokens}
             min={50000}
@@ -155,7 +156,7 @@ export function AssistantTab() {
           />
         </Row>
         <p className="muted ds-note">{tr("assistant.note_auto_compact_tokens")}</p>
-        <Row label={tr("assistant.output_tail")}>
+        <Row data-settings-item="assistant.output-limit" label={tr("assistant.output_tail")}>
           <Slider
             value={s.assistantOutputTailKiB}
             min={8}
@@ -170,14 +171,14 @@ export function AssistantTab() {
 
       <section className="ds-group">
         <h4 className="ds-title">{tr("assistant.appearance")}</h4>
-        <Row label={tr("display.assistant_theme")}>
+        <Row data-settings-item="assistant.theme" label={tr("display.assistant_theme")}>
           <Choice
             value={s.assistantTheme}
             options={REGION_THEMES.map((x) => [x.id, tr(x.labelKey)])}
             onChange={(v) => setSetting("assistantTheme", v)}
           />
         </Row>
-        <Row label={tr("surface.assistant.long")}>
+        <Row data-settings-item="assistant.color" label={tr("surface.assistant.long")}>
           <SwatchGrid theme={s.theme} value={s.assistantColor} onChange={(v) => setSetting("assistantColor", v)} />
         </Row>
         <p className="muted ds-note">{tr("assistant.note_appearance")}</p>

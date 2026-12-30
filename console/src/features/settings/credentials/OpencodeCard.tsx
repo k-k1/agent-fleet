@@ -106,7 +106,7 @@ function OpencodeUsageRows({ allowed }: { allowed: Set<string> }) {
 
   return (
     <>
-      <SettingRow label={tr("agents.oc_enabled")}>
+      <SettingRow data-settings-item="credentials.opencode.enabled" label={tr("agents.oc_enabled")}>
         <Choice
           value={off ? "off" : "on"}
           options={[
@@ -120,7 +120,7 @@ function OpencodeUsageRows({ allowed }: { allowed: Set<string> }) {
       {!off && (
         <>
           <p className="ps-title">{tr("agents.oc_usage")}</p>
-          <div className="p-opts p-opts-col" role="radiogroup" aria-label={tr("agents.oc_usage")}>
+          <div className="p-opts p-opts-col" role="radiogroup" aria-label={tr("agents.oc_usage")} data-settings-item="credentials.opencode.usage">
             {choices.map((v) => (
               <button
                 key={v}
@@ -647,6 +647,7 @@ export function OpencodeCard({
   return (
     <ProviderCard
       id="opencode"
+      data-settings-item="credentials.opencode"
       name={kindDisplayName("opencode")}
       status={running ? <StatusPill on={live}>{pill || tr("conn.disconnected")}</StatusPill> : undefined}
     >

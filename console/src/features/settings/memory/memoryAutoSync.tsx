@@ -179,7 +179,7 @@ export function AutoSyncPanel() {
       : "mem.as_phase_off";
   const rows = run?.rows ?? [];
   return (
-    <div aria-live="polite">
+    <div aria-live="polite" data-settings-item="memory.claude-sync">
       <p className="muted ds-note">{tr(headKey)}</p>
       {st.nativeBackOn && st.settled && !st.want && <p className="muted ds-note">{tr("mem.as_native_back_on")}</p>}
       {(st.catchUpPending ?? 0) > 0 && (

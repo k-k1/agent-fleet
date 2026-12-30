@@ -131,7 +131,7 @@ export function TokensTab() {
       <p className="muted ds-note">{tr("tokens.intro")}</p>
 
       {issued && (
-        <div className="pat-issued">
+        <div className="pat-issued" data-settings-item="tokens.issue">
           <div className="pat-issued-head">✅ {tr("tokens.issued_head")}</div>
           <p className="muted ds-note">{tr("tokens.session_warning")}</p>
           <code className="pat-secret">{issued.token}</code>
@@ -165,7 +165,7 @@ export function TokensTab() {
 
       <p className="muted ds-note">{tr("tokens.session_warning")}</p>
 
-      <div className="pat-form">
+      <div className="pat-form" data-settings-item="tokens.issue">
         <Row label={tr("tokens.name")}>
           <input {...NO_AUTOFILL}
             type="text"
@@ -227,7 +227,7 @@ export function TokensTab() {
 
       {err && <p className="muted pad">{err}</p>}
       {tokens && tokens.length > 0 && (
-        <table className="pat-table">
+        <table className="pat-table" data-settings-item="tokens.list">
           <thead>
             <tr>
               <th>{tr("tokens.name")}</th>

@@ -38,7 +38,7 @@ export function AiAssistTab() {
   return (
     <>
       <section className="ds-group">
-        <Row label={tr("aiassist.agent_order")}>
+        <Row data-settings-item="aiassist.agent-order" label={tr("aiassist.agent_order")}>
           {offered ? (
             <OrderList
               value={normalizeAssistantOrder(s.aiAssistOrder).filter((k) => offered.has(k))}
@@ -55,6 +55,7 @@ export function AiAssistTab() {
         <p className="muted ds-note">{tr("aiassist.note_short_models")}</p>
         {ASSISTANT_AGENT_KINDS.filter((k) => offered?.has(k)).map((kind) => (
           <AiModelRow
+            data-settings-item={`aiassist.short-model.${kind}`}
             key={`short-${kind}`}
             kind={kind}
             tier="short"
@@ -67,6 +68,7 @@ export function AiAssistTab() {
         <p className="muted ds-note">{tr("aiassist.note_prose_models")}</p>
         {ASSISTANT_AGENT_KINDS.filter((k) => offered?.has(k)).map((kind) => (
           <AiModelRow
+            data-settings-item={`aiassist.prose-model.${kind}`}
             key={`prose-${kind}`}
             kind={kind}
             tier="prose"
@@ -122,7 +124,7 @@ function AiFeatureCard({
 
   return (
     <div className="ds-subgroup ai-feature-card">
-      <Row label={tr(f.labelKey)}>
+      <Row data-settings-item={f.enabledKey ? `aiassist.${f.id}.enabled` : undefined} label={tr(f.labelKey)}>
         {f.enabledKey ? (
           <OnOff value={enabled} onChange={(v) => setSetting(f.enabledKey!, v)} />
         ) : (
@@ -134,7 +136,7 @@ function AiFeatureCard({
           visible under an OFF feature would answer a question that no longer applies. */}
       {enabled && (
         <>
-          <Row label={tr("aiassist.feature_agent")}>
+          <Row data-settings-item={`aiassist.${f.id}.agent`} label={tr("aiassist.feature_agent")}>
             <Select
               value={pin}
               options={[
@@ -151,6 +153,7 @@ function AiFeatureCard({
           </Row>
           {pin ? (
             <AiModelRow
+              data-settings-item={`aiassist.${f.id}.model`}
               kind={pin as AiAgentKind}
               tier={f.tier}
               value={s.aiFeatureModels?.[f.id]?.[pin] || AI_FEATURE_MODEL_FOLLOW_DEFAULT}
@@ -179,7 +182,7 @@ function AiFeatureCard({
           ) : (
             // decision 4's invariant: "auto" has no fixed kind to store a concrete model
             // under, so only the tier default is on offer here — never a catalog pick.
-            <Row label={tr("aiassist.feature_model")}>
+            <Row data-settings-item={`aiassist.${f.id}.model`} label={tr("aiassist.feature_model")}>
               <span className="muted">{tr("aiassist.feature_model_auto_note")}</span>
             </Row>
           )}
@@ -199,7 +202,7 @@ function AiFeatureCard({
               sense once translate.mirror itself is on. */}
           {f.id === "translate.mirror" && (
             <>
-              <Row label={tr("aiassist.mirror_auto_translate")}>
+              <Row data-settings-item="aiassist.auto-translate" label={tr("aiassist.mirror_auto_translate")}>
                 <OnOff value={s.mirrorAutoTranslate} onChange={(v) => setSetting("mirrorAutoTranslate", v)} />
               </Row>
               <p className="muted ds-note">{tr("aiassist.note_mirror_auto_translate")}</p>

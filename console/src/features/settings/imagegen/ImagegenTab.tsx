@@ -124,7 +124,7 @@ export function ImagegenTab() {
   return (
     <div className="conns">
       <section className="ds-group">
-        <Row label={tr("agents.image_generation")}>
+        <Row data-settings-item="imagegen.enabled" label={tr("agents.image_generation")}>
           <OnOff value={s.imageGeneration} onChange={(v) => setSetting("imageGeneration", v)} />
         </Row>
         <p className="muted ds-note">{tr("agents.note_image_generation")}</p>
@@ -139,7 +139,7 @@ export function ImagegenTab() {
         )}
         {s.imageGeneration && imageOrder.length > 0 && (
           <>
-            <Row label={tr("agents.image_provider_order")}>
+            <Row data-settings-item="imagegen.provider-order" label={tr("agents.image_provider_order")}>
               <OrderList value={imageOrder} labels={imageLabels} onChange={saveOrder} />
             </Row>
             <p className="muted ds-note">{tr("agents.note_image_provider_order")}</p>

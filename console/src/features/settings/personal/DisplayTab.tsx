@@ -41,14 +41,14 @@ export function DisplayTab() {
   return (
     <div className="display-settings">
       <section className="ds-group">
-        <Row label={tr("settings.language")}>
+        <Row data-settings-item="display.language" label={tr("settings.language")}>
           <Choice
             value={s.locale}
             options={LOCALES.map((l) => [l.id, l.label])}
             onChange={(v) => setSetting("locale", v)}
           />
         </Row>
-        <Row label={tr("settings.region_format")}>
+        <Row data-settings-item="display.region-format" label={tr("settings.region_format")}>
           <select
             aria-label={tr("settings.region_format")}
             value={s.regionFormat}
@@ -63,14 +63,14 @@ export function DisplayTab() {
           </select>
         </Row>
         <p className="muted ds-note">{tr("settings.region_format_note")}</p>
-        <Row label={tr("settings.time_zone")}>
+        <Row data-settings-item="display.time-zone" label={tr("settings.time_zone")}>
           <TimeZoneSelect value={s.timeZone} onChange={(v) => setSetting("timeZone", v)} />
         </Row>
         <p className="muted ds-note">{tr("settings.time_zone_note")}</p>
       </section>
       <section className="ds-group">
         <h4 className="ds-title">{tr("display.pane_layout")}</h4>
-        <Row label={tr("display.pane_layout") }>
+        <Row data-settings-item="display.pane-layout" label={tr("display.pane_layout") }>
           <Choice
             value={s.paneLayout}
             options={PANE_LAYOUTS.map((p) => [p.id, tr(p.labelKey)])}
@@ -81,14 +81,14 @@ export function DisplayTab() {
       </section>
       <section className="ds-group">
         <h4 className="ds-title">{tr("display.color_theme")}</h4>
-        <Row label={tr("display.theme")}>
+        <Row data-settings-item="display.theme" label={tr("display.theme")}>
           <Choice
             value={s.theme}
             options={THEMES.map((x) => [x.id, tr(x.labelKey)])}
             onChange={(v) => setSetting("theme", v)}
           />
         </Row>
-        <Row label={tr("display.text_contrast")}>
+        <Row data-settings-item="display.text-contrast" label={tr("display.text_contrast")}>
           <Choice
             value={s.textContrast}
             options={TEXT_CONTRASTS.map((x) => [x.id, tr(x.labelKey)])}
@@ -96,7 +96,7 @@ export function DisplayTab() {
           />
         </Row>
         <p className="muted ds-note">{tr("display.text_contrast_note")}</p>
-        <Row label={tr("display.session_theme")}>
+        <Row data-settings-item="display.session-theme" label={tr("display.session_theme")}>
           <Choice
             value={s.mirrorTheme}
             options={REGION_THEMES.map((x) => [x.id, tr(x.labelKey)])}
@@ -106,7 +106,7 @@ export function DisplayTab() {
         {/* A shared session (docs/log/59) is a surface for reading someone else's
             conversation. Letting it take a different theme/background from your own mirror
             makes the colour say which of the two you are looking at. */}
-        <Row label={tr("display.shared_theme")}>
+        <Row data-settings-item="display.shared-theme" label={tr("display.shared_theme")}>
           <Choice
             value={s.sharedTheme}
             options={REGION_THEMES.map((x) => [x.id, tr(x.labelKey)])}
@@ -116,20 +116,20 @@ export function DisplayTab() {
         <p className="muted ds-note">{tr("display.region_theme_note")}</p>
         {showPicker && (
           <>
-            <Row label={tr("display.per_tenant")}>
+            <Row data-settings-item="display.per-tenant" label={tr("display.per_tenant")}>
               <OnOff value={s.appearancePerTenant} onChange={(v) => setSetting("appearancePerTenant", v)} />
             </Row>
             <p className="muted ds-note">{tr("display.per_tenant_note")}</p>
           </>
         )}
-        <Row label={tr("display.shuffle")}>
+        <Row data-settings-item="display.shuffle" label={tr("display.shuffle")}>
           <ShuffleControl segClass="seg choice-seg" />
         </Row>
         <p className="muted ds-note">{tr("display.shuffle_note")}</p>
         {/* assistantColor + assistantTheme moved to the Assistant tab (its appearance
             lives with its behavior); every other surface color stays here. */}
         {SURFACE_TARGETS.filter((t) => t.key !== "assistantColor").map((t) => (
-          <Row key={t.key} label={tr(t.longKey)}>
+          <Row data-settings-item={`display.color.${t.key}`} key={t.key} label={tr(t.longKey)}>
             <SwatchGrid theme={s.theme} value={s[t.key]} onChange={(v) => setSetting(t.key, v)} />
           </Row>
         ))}
@@ -142,7 +142,7 @@ export function DisplayTab() {
           (see termFontStack in settings.ts). */}
       <section className="ds-group">
         <h4 className="ds-title">{tr("display.cjk_font")}</h4>
-        <Row label={tr("display.font")}>
+        <Row data-settings-item="display.cjk-font" label={tr("display.font")}>
           <ChipChoice
             value={s.cjkFont}
             options={CJK_FONTS.map((f) => [f, FONT_LABEL_KEYS[f] ? tr(FONT_LABEL_KEYS[f]) : f])}
@@ -157,13 +157,13 @@ export function DisplayTab() {
 
       <section className="ds-group">
         <h4 className="ds-title">{tr("display.terminal")}</h4>
-        <Row label={tr("display.font")}>
+        <Row data-settings-item="display.terminal-font" label={tr("display.font")}>
           <FontSelect value={s.termFont} onChange={(v) => setSetting("termFont", v)} stack={termFontStack} />
         </Row>
-        <Row label={tr("display.font_size")}>
+        <Row data-settings-item="display.terminal-font-size" label={tr("display.font_size")}>
           <Stepper value={s.termSize} onChange={(v) => setSetting("termSize", v)} />
         </Row>
-        <Row label={tr("display.term_ctrl_cv")}>
+        <Row data-settings-item="display.terminal-copy-paste" label={tr("display.term_ctrl_cv")}>
           <OnOff value={s.termCtrlCV} onChange={(v) => setSetting("termCtrlCV", v)} />
         </Row>
         <p className="muted ds-note">{tr("display.term_ctrl_cv_note")}</p>
@@ -171,46 +171,46 @@ export function DisplayTab() {
 
       <section className="ds-group">
         <h4 className="ds-title">{tr("display.file_viewer")}</h4>
-        <Row label={tr("display.font")}>
+        <Row data-settings-item="display.viewer-font" label={tr("display.font")}>
           <FontSelect value={s.viewerFont} onChange={(v) => setSetting("viewerFont", v)} />
         </Row>
-        <Row label={tr("display.font_size")}>
+        <Row data-settings-item="display.viewer-font-size" label={tr("display.font_size")}>
           <Stepper value={s.viewerSize} onChange={(v) => setSetting("viewerSize", v)} />
         </Row>
-        <Row label={tr("display.tab_width")}>
+        <Row data-settings-item="display.tab-width" label={tr("display.tab_width")}>
           <Choice value={s.tabSize} options={[[2, "2"], [4, "4"], [8, "8"]]} onChange={(v) => setSetting("tabSize", v)} />
         </Row>
-        <Row label={tr("display.line_numbers")}>
+        <Row data-settings-item="display.line-numbers" label={tr("display.line_numbers")}>
           <OnOff value={s.lineNumbers} onChange={(v) => setSetting("lineNumbers", v)} />
         </Row>
-        <Row label={tr("display.wrap")}>
+        <Row data-settings-item="display.wrap" label={tr("display.wrap")}>
           <OnOff value={s.wrap} onChange={(v) => setSetting("wrap", v)} />
         </Row>
-        <Row label={tr("display.minimap")}>
+        <Row data-settings-item="display.minimap" label={tr("display.minimap")}>
           <OnOff value={s.minimap} onChange={(v) => setSetting("minimap", v)} />
         </Row>
       </section>
 
       <section className="ds-group">
         <h4 className="ds-title">{tr("display.markdown")}</h4>
-        <Row label={tr("display.markdown_wrap")}>
+        <Row data-settings-item="display.markdown-wrap" label={tr("display.markdown_wrap")}>
           <OnOff value={s.markdownCodeWrap} onChange={(v) => setSetting("markdownCodeWrap", v)} />
         </Row>
       </section>
 
       <section className="ds-group">
         <h4 className="ds-title">{tr("display.session_mirror")}</h4>
-        <Row label={tr("display.font")}>
+        <Row data-settings-item="display.session-font" label={tr("display.font")}>
           <FontSelect value={s.chatFont} onChange={(v) => setSetting("chatFont", v)} fonts={CHAT_FONTS} stack={chatFontStack} />
         </Row>
-        <Row label={tr("display.font_size")}>
+        <Row data-settings-item="display.session-font-size" label={tr("display.font_size")}>
           <Stepper value={s.chatSize} onChange={(v) => setSetting("chatSize", v)} />
         </Row>
       </section>
 
       <section className="ds-group">
         <h4 className="ds-title">{tr("display.progress")}</h4>
-        <Row label={tr("display.nyan_spinner")}>
+        <Row data-settings-item="display.nyan-spinner" label={tr("display.nyan_spinner")}>
           <OnOff value={s.nyanSpinner} onChange={(v) => setSetting("nyanSpinner", v)} />
         </Row>
         <p className="muted ds-note">{tr("display.nyan_spinner_note")}</p>
@@ -218,17 +218,17 @@ export function DisplayTab() {
 
       <section className="ds-group">
         <h4 className="ds-title">{tr("display.reader_view")}</h4>
-        <Row label={tr("display.font")}>
+        <Row data-settings-item="display.reader-font" label={tr("display.font")}>
           <FontSelect value={s.readerFont} onChange={(v) => setSetting("readerFont", v)} fonts={READER_FONTS} stack={readerFontStack} />
         </Row>
-        <Row label={tr("display.font_size")}>
+        <Row data-settings-item="display.reader-font-size" label={tr("display.font_size")}>
           <Stepper value={s.readerSize} onChange={(v) => setSetting("readerSize", v)} />
         </Row>
       </section>
 
       <section className="ds-group">
         <h4 className="ds-title">{tr("display.file_icons")}</h4>
-        <Row label={tr("display.icon_set")}>
+        <Row data-settings-item="display.icon-set" label={tr("display.icon_set")}>
           <ChipChoice
             value={s.iconSet}
             options={ICON_SETS.map((x) => [x.id, tr(x.labelKey)])}

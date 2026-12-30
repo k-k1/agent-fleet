@@ -53,7 +53,7 @@ export function SshInstallHelper() {
     );
   };
   return (
-    <div className="ssh-install">
+    <div className="ssh-install" data-settings-item="ssh.install">
       <h4>{tr("tokens.ssh_install_title")}</h4>
       <p className="muted ds-note">{tr("tokens.ssh_install_intro")}</p>
       <div className="ui-seg choice-seg" role="tablist" aria-label={tr("tokens.ssh_install_os_tabs")}>

@@ -70,7 +70,7 @@ export function RestorePanel({
   };
 
   return (
-    <section className="mem-section mem-restore">
+    <section className="mem-section mem-restore" data-settings-item="memorysnapshots.history">
       <div className="mem-head">
         <h3>{tr("mem.restore_title")}</h3>
         <code>{rev.slice(0, 8)}</code>

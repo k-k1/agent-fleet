@@ -16,6 +16,7 @@ export function BedrockCard({ profiles }: { profiles: ModelRouteProfile[] }) {
   return (
     <ProviderCard
       id="amazon-bedrock"
+      data-settings-item="credentials.amazon-bedrock"
       name="Amazon Bedrock"
       status={<StatusPill on={profiles.length > 0}>{tr("cred.readonly")}</StatusPill>}
     >
@@ -52,6 +53,7 @@ export function EngineCard() {
   return (
     <ProviderCard
       id="af-engine"
+      data-settings-item="credentials.af-engine"
       name={tr("cred.engine_name")}
       status={<StatusPill on={chat.length > 0}>{tr("cred.readonly")}</StatusPill>}
     >

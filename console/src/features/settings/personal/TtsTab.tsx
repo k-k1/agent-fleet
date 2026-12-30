@@ -89,14 +89,14 @@ export function TtsTab() {
     <div className="display-settings">
       <section className="ds-group">
         <h4 className="ds-title">{tr("tts.tts")}</h4>
-        <Row label={tr("tts.tts")}>
+        <Row data-settings-item="tts.enabled" label={tr("tts.tts")}>
           <OnOff value={s.ttsEnabled} onChange={(v) => setSetting("ttsEnabled", v)} />
         </Row>
         <p className="muted ds-note">
           {tr("tts.note_tts")}
           {s.ttsEnabled && <>{tr("tts.note_tts_credit")}</>}
         </p>
-        <Row label={tr("tts.bg_playback")}>
+        <Row data-settings-item="tts.background" label={tr("tts.bg_playback")}>
           <Choice
             value={s.ttsBackgroundPlayback}
             options={TTS_BACKGROUND_PLAYBACK_MODES.map(([id, k]) => [id, tr(k)])}
@@ -105,11 +105,11 @@ export function TtsTab() {
         </Row>
         <p className="muted ds-note">{tr("tts.note_bg_playback")}</p>
         {s.ttsBackgroundPlayback === "quiet" && (
-          <Row label={tr("tts.bg_volume")}>
+          <Row data-settings-item="tts.background-volume" label={tr("tts.bg_volume")}>
             <Slider value={s.ttsBackgroundVolume} onChange={(v) => setSetting("ttsBackgroundVolume", v)} />
           </Row>
         )}
-        <Row label={tr("tts.stereo")}>
+        <Row data-settings-item="tts.stereo" label={tr("tts.stereo")}>
           <OnOff value={s.ttsStereoByPane} onChange={(v) => setSetting("ttsStereoByPane", v)} />
         </Row>
         <p className="muted ds-note">{tr("tts.note_stereo")}</p>
@@ -118,7 +118,7 @@ export function TtsTab() {
         <>
           <section className="ds-group">
             <h4 className="ds-title">{tr("tts.h_voice")}</h4>
-            <Row label={tr("tts.engine")}>
+            <Row data-settings-item="tts.engine" label={tr("tts.engine")}>
               <Choice
                 value={s.ttsProvider}
                 options={engineOptions.map(([id, k]) => [id, tr(k)])}
@@ -132,7 +132,7 @@ export function TtsTab() {
                 to auto (en → Polly) and Polly's default voice. It is its own setting rather
                 than the assistant's answer language: sharing that one made switching the chat
                 answers to English change the voice of the mirror's reading too. */}
-            <Row label={tr("tts.lang")}>
+            <Row data-settings-item="tts.language" label={tr("tts.lang")}>
               <Choice
                 value={s.ttsLang}
                 options={TTS_LANGS.map(([id, k]) => [id, tr(k)])}
@@ -142,21 +142,21 @@ export function TtsTab() {
             <p className="muted ds-note">{noPolly ? tr("tts.note_lang_no_polly") : tr("tts.note_lang")}</p>
             {!noVv && s.ttsProvider !== "polly" && (
               <>
-                <Row label={tr("tts.speaker_voicevox")}>
+                <Row data-settings-item="tts.voicevox-voice" label={tr("tts.speaker_voicevox")}>
                   <Choice
                     value={s.ttsVoiceVoicevox}
                     options={VOICEVOX_ZUNDAMON}
                     onChange={(v) => setSetting("ttsVoiceVoicevox", v)}
                   />
                 </Row>
-                <Row label={tr("tts.zundamon_volume")}>
+                <Row data-settings-item="tts.zundamon-volume" label={tr("tts.zundamon_volume")}>
                   <Slider value={s.ttsZundamonVolume} onChange={(v) => setSetting("ttsZundamonVolume", v)} />
                 </Row>
                 <p className="muted ds-note">{tr("tts.note_zundamon_volume")}</p>
               </>
             )}
             {(s.ttsProvider !== "voicevox" || noVv) && (
-              <Row label={tr("tts.speaker_polly")}>
+              <Row data-settings-item="tts.polly-voice" label={tr("tts.speaker_polly")}>
                 <Choice
                   value={s.ttsVoicePolly}
                   options={TTS_POLLY_VOICES.map(([id, k]) => [id, tr(k)])}
@@ -164,7 +164,7 @@ export function TtsTab() {
                 />
               </Row>
             )}
-            <Row label={tr("tts.voice_per_session")}>
+            <Row data-settings-item="tts.voice-per-session" label={tr("tts.voice_per_session")}>
               <OnOff value={s.ttsVoicePerSession} onChange={(v) => setSetting("ttsVoicePerSession", v)} />
             </Row>
             <p className="muted ds-note">{tr("tts.note_voice_per_session")}</p>
@@ -180,25 +180,25 @@ export function TtsTab() {
             {/* Emotion style swaps VOICEVOX speaker variants (emotionOpts), so it does nothing on Polly */}
             {!noVv && (
               <>
-                <Row label={tr("tts.emotion")}>
+                <Row data-settings-item="tts.emotion" label={tr("tts.emotion")}>
                   <OnOff value={s.ttsEmotion} onChange={(v) => setSetting("ttsEmotion", v)} />
                 </Row>
                 <p className="muted ds-note">{tr("tts.note_emotion")}</p>
               </>
             )}
-            <Row label={tr("tts.speed")}>
+            <Row data-settings-item="tts.speed" label={tr("tts.speed")}>
               <Choice value={s.ttsSpeed} options={TTS_SPEEDS.map(([v, k]) => [v, tr(k)])} onChange={(v) => setSetting("ttsSpeed", v)} />
             </Row>
           </section>
           <section className="ds-group">
             <h4 className="ds-title">{tr("tts.h_autoread")}</h4>
-            <Row label={tr("tts.autoread_mirror")}>
+            <Row data-settings-item="tts.read-replies" label={tr("tts.autoread_mirror")}>
               <OnOff value={s.ttsAutoReadMirror} onChange={(v) => setSetting("ttsAutoReadMirror", v)} />
             </Row>
             <p className="muted ds-note">{tr("tts.note_autoread_mirror")}</p>
             {s.ttsAutoReadMirror && (
               <>
-                <Row label={tr("tts.workread")}>
+                <Row data-settings-item="tts.read-work" label={tr("tts.workread")}>
                   <Choice
                     value={s.ttsWorkRead}
                     options={TTS_WORK_READ_MODES.map(([id, k]) => [id, tr(k)])}
@@ -207,28 +207,28 @@ export function TtsTab() {
                 </Row>
                 <p className="muted ds-note">{tr("tts.note_workread")}</p>
                 {s.ttsWorkRead !== "off" && (
-                  <Row label={tr("tts.work_volume")}>
+                  <Row data-settings-item="tts.work-volume" label={tr("tts.work_volume")}>
                     <Slider value={s.ttsWorkVolume} onChange={(v) => setSetting("ttsWorkVolume", v)} />
                   </Row>
                 )}
-                <Row label={tr("tts.autoread_all")}>
+                <Row data-settings-item="tts.read-all-panes" label={tr("tts.autoread_all")}>
                   <OnOff value={s.ttsAutoReadAllPanes} onChange={(v) => setSetting("ttsAutoReadAllPanes", v)} />
                 </Row>
                 <p className="muted ds-note">{tr("tts.note_autoread_all")}</p>
-                <Row label={tr("tts.summary_read")}>
+                <Row data-settings-item="tts.summarize" label={tr("tts.summary_read")}>
                   <OnOff value={s.ttsSummaryRead} onChange={(v) => setSetting("ttsSummaryRead", v)} />
                 </Row>
                 <p className="muted ds-note">{tr("tts.note_summary_read")}</p>
               </>
             )}
-            <Row label={tr("tts.read_pending")}>
+            <Row data-settings-item="tts.read-questions" label={tr("tts.read_pending")}>
               <OnOff value={s.ttsReadPending} onChange={(v) => setSetting("ttsReadPending", v)} />
             </Row>
             <p className="muted ds-note">{tr("tts.note_read_pending")}</p>
           </section>
           <section className="ds-group">
             <h4 className="ds-title">{tr("tts.h_howto")}</h4>
-            <Row label={tr("tts.abbrev_code")}>
+            <Row data-settings-item="tts.shorten-code" label={tr("tts.abbrev_code")}>
               <OnOff value={s.ttsAbbrevCode} onChange={(v) => setSetting("ttsAbbrevCode", v)} />
             </Row>
             <p className="muted ds-note">{tr("tts.note_abbrev_code")}</p>
@@ -237,17 +237,17 @@ export function TtsTab() {
                 so they are not shown without that engine. */}
             {!noVv && (
               <>
-                <Row label={tr("tts.particle_pause")}>
+                <Row data-settings-item="tts.particle-pause" label={tr("tts.particle_pause")}>
                   <OnOff value={s.ttsParticlePause} onChange={(v) => setSetting("ttsParticlePause", v)} />
                 </Row>
                 <p className="muted ds-note">{tr("tts.note_particle_pause")}</p>
-                <Row label={tr("tts.english_kana")}>
+                <Row data-settings-item="tts.english-kana" label={tr("tts.english_kana")}>
                   <OnOff value={s.ttsEnglishKana} onChange={(v) => setSetting("ttsEnglishKana", v)} />
                 </Row>
                 <p className="muted ds-note">{tr("tts.note_english_kana")}</p>
               </>
             )}
-            <div className="ds-userdict-block">
+            <div className="ds-userdict-block" data-settings-item="tts.dictionary">
               <span className="ds-label">{tr("tts.userdict")}</span>
               <textarea {...NO_AUTOFILL}
                 className="ds-userdict"
@@ -262,14 +262,14 @@ export function TtsTab() {
           </section>
           <section className="ds-group">
             <h4 className="ds-title">{tr("tts.h_advanced")}</h4>
-            <Row label={tr("tts.cache")}>
+            <Row data-settings-item="tts.cache" label={tr("tts.cache")}>
               <Choice value={s.ttsCacheSec} options={TTS_CACHE_SIZES.map(([v, k]) => [v, tr(k)])} onChange={(v) => setSetting("ttsCacheSec", v)} />
             </Row>
             <p className="muted ds-note">{tr("tts.note_cache")}</p>
           </section>
         </>
       )}
-      <section className="ds-group ds-reset">
+      <section className="ds-group ds-reset" data-settings-item="tts.reset">
         <Button variant="ghost" icon="discard" onClick={resetTts}>
           {tr("tts.reset_btn")}
         </Button>
@@ -378,7 +378,7 @@ function CharList() {
   const pool = s.ttsVoicePool || {};
   const patch = (name: string, p: TtsCharConf) => setSetting("ttsVoicePool", { ...pool, [name]: { ...pool[name], ...p } });
   return (
-    <div className="ds-charlist">
+    <div className="ds-charlist" data-settings-item="tts.voice-pool">
       {chars.map((c) => {
         const conf = pool[c.name];
         const use = conf?.use ?? isDefaultVoice(c.name);

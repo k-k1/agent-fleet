@@ -104,7 +104,7 @@ export function SshWorkspaceState() {
     if (ok) await act(() => approveSshHostKey(fingerprint), () => tr("tokens.ssh_key_approved"), true);
   };
   return (
-    <div className="ssh-ws">
+    <div className="ssh-ws" data-settings-item="ssh.workspace">
       <h4>{tr("tokens.ssh_ws_title")}</h4>
       {error && <p role="alert">{error}</p>}
       {key.state === "held" && (

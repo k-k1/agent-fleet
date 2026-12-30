@@ -73,14 +73,14 @@ export function ImportExportView({
     lint: <LintPanel reload={reload} onClose={close} />,
     promote: <PromotionPanel reload={reload} onClose={close} />,
   };
-  if (active) return WIZARDS[active];
+  if (active) return <div data-settings-item={`memory.task.${active}`}>{WIZARDS[active]}</div>;
 
   const group = (title: Key, cards: Card[]) => (
     <section className="mem-ie-group" aria-label={tr(title)}>
       <h3 className="mem-ie-group-title">{tr(title)}</h3>
       <div className="mem-ie-cards">
         {cards.map((c) => (
-          <div key={c.source} className="mem-ie-card">
+          <div key={c.source} className="mem-ie-card" data-settings-item={`memory.task.${c.source}`}>
             <h4>{tr(c.title)}</h4>
             <p className="muted ds-hint">{tr(c.desc)}</p>
             <Button

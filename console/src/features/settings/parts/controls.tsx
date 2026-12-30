@@ -5,9 +5,12 @@ import { useT } from "../../../lib/i18n/index.ts";
 // Row: the standard label + control row shared by every settings tab (was copy-pasted
 // as a local `Row` in each — Display/Agents/Assistant/Tts/Tokens/Env/Notifications —
 // which drifts). Left label (.ds-label) + right control.
-export function Row({ label, children }: { label: ReactNode; children?: ReactNode }) {
+//
+// `data-settings-item` names the row's entry in the settings list (../items); the coverage test
+// there fails on a control that has none.
+export function Row({ label, children, "data-settings-item": item }: { label: ReactNode; children?: ReactNode; "data-settings-item"?: string }) {
   return (
-    <div className="ds-row">
+    <div className="ds-row" data-settings-item={item}>
       <span className="ds-label">{label}</span>
       {children}
     </div>

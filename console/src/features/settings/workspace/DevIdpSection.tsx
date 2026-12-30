@@ -52,7 +52,7 @@ export function DevIdpSection({ au, rotate }: { au: DevIdpAu; rotate: () => void
     <>
       <h4 className="ds-title">{tr("env.devidp_title")}</h4>
       <p className="muted ds-note">{tr("env.devidp_note")}</p>
-      <div className="dip-creds">
+      <div className="dip-creds" data-settings-item="preview.dev-idp">
         {rows
           .filter(([, v]) => v)
           .map(([label, v]) => (

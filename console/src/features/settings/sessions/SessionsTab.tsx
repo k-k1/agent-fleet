@@ -23,7 +23,7 @@ export function SessionsTab() {
             session, spawned or not; the note carries the child-slot consequence rather than the
             row sitting under the steering switch. "Default" is its own choice, not 7: it defers
             to the deployment's AF_SESSION_STOPPED_TTL, which the Console cannot see. */}
-        <Row label={tr("agents.stopped_archive")}>
+        <Row data-settings-item="sessions.archive-stopped" label={tr("agents.stopped_archive")}>
           <Choice
             value={stoppedArchiveChoice(s.sessionStoppedArchiveDays)}
             options={[
@@ -37,7 +37,7 @@ export function SessionsTab() {
         <p className="muted ds-note">{tr("agents.note_stopped_archive")}</p>
         {/* The default spend budget (#1054): every session, spawned or not, so it sits with the
             archive period. Fixed choices for the same reason as the child limit below. */}
-        <Row label={tr("agents.spend_cap_default")}>
+        <Row data-settings-item="sessions.budget" label={tr("agents.spend_cap_default")}>
           <Choice
             value={SPEND_CAP_DEFAULTS.includes(s.sessionSpendCapUsd) ? s.sessionSpendCapUsd : 0}
             options={SPEND_CAP_DEFAULTS.map((n): [number, string] => [n, n === 0 ? tr("agents.spend_cap_none") : "$" + n])}
@@ -47,20 +47,20 @@ export function SessionsTab() {
         <p className="muted ds-note">{tr("agents.note_spend_cap_default")}</p>
         {/* Cross-session messaging (ADR 0041) applies to every kind af's own MCP is distributed
             to; in any one agent's card it would look like that agent's setting. */}
-        <Row label={tr("agents.peer_messaging")}>
+        <Row data-settings-item="sessions.messages" label={tr("agents.peer_messaging")}>
           <OnOff value={s.peerMessaging} onChange={(v) => setSetting("peerMessaging", v)} />
         </Row>
         <p className="muted ds-note">{tr("agents.note_peer_messaging")}</p>
         {/* Session steering (ADR 0073) sits directly under peer messaging because the two answer
             the same question — what may a session do about the rest of the fleet — and are most
             often turned on together. */}
-        <Row label={tr("agents.fleet_spawn")}>
+        <Row data-settings-item="sessions.start-sessions" label={tr("agents.fleet_spawn")}>
           <OnOff value={s.sessionFleetSpawn} onChange={(v) => setSetting("sessionFleetSpawn", v)} />
         </Row>
         <p className="muted ds-note">{tr("agents.note_fleet_spawn")}</p>
         {/* PR feedback (#3129) is the Agent typing into a session on the PR's behalf, the same
             question as the two above — what reaches a session without the member. */}
-        <Row label={tr("agents.pr_feedback")}>
+        <Row data-settings-item="sessions.pr-feedback" label={tr("agents.pr_feedback")}>
           <OnOff value={s.prFeedback} onChange={(v) => setSetting("prFeedback", v)} />
         </Row>
         <p className="muted ds-note">{tr("agents.note_pr_feedback")}</p>
@@ -70,7 +70,7 @@ export function SessionsTab() {
             would read as a silent downgrade. */}
         {s.sessionFleetSpawn && (
           <>
-            <Row label={tr("agents.spawn_child_limit")}>
+            <Row data-settings-item="sessions.child-limit" label={tr("agents.spawn_child_limit")}>
               <Choice
                 value={s.sessionSpawnChildLimit}
                 options={SPAWN_CHILD_LIMITS.map((n) => [n, String(n)])}
@@ -82,7 +82,7 @@ export function SessionsTab() {
         )}
         {/* Past-session search (ADR 0110): the same kind of switch — one af MCP tool every kind
             gets. */}
-        <Row label={tr("agents.session_search")}>
+        <Row data-settings-item="sessions.search" label={tr("agents.session_search")}>
           <OnOff value={s.sessionSearch} onChange={(v) => setSetting("sessionSearch", v)} />
         </Row>
         <p className="muted ds-note">{tr("agents.note_session_search")}</p>

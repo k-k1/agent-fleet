@@ -59,7 +59,7 @@ export function ConnectedApps() {
   if (!view) return error ? <p role="alert" className="muted">{error}</p> : null;
   const date = (ts: number) => ts ? fmtDate(new Date(ts * 1000).toISOString()) : tr("tokens.apps_never_used");
   return (
-    <section>
+    <section data-settings-item="tokens.apps">
       <h3>{tr("tokens.apps_title")}</h3>
       <p className="muted ds-note">{tr("tokens.apps_intro")}</p>
       {error && <p role="alert">{error}</p>}

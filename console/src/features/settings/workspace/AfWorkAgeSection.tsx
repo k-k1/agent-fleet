@@ -103,7 +103,7 @@ export function AfWorkAgeSection() {
   return (
     <>
       <h5 className="hb-subtitle">{tr("machine.afage_title")}</h5>
-      <Row label={tr("machine.afage_older_than")}>
+      <Row data-settings-item="machine.old-folders" label={tr("machine.afage_older_than")}>
         <input {...NO_AUTOFILL}
           type="number"
           min={1}

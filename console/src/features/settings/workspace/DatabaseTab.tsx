@@ -212,7 +212,7 @@ function EngineRow({ eng, onRefresh }: { eng: DBEngine; onRefresh: () => void })
   const dbs = eng.databases || [];
 
   return (
-    <div className="db-engine-row">
+    <div className="db-engine-row" data-settings-item="database.engines">
       <div className="db-engine-meta">
         <span className="db-engine-label">{label}</span>
         <span className={"db-engine-state db-state-" + eng.state}>{stateText}</span>
@@ -315,7 +315,7 @@ function EngineRow({ eng, onRefresh }: { eng: DBEngine; onRefresh: () => void })
             started at least once — so the workspace's boot never downloads a server.
             Hidden while it has never run, because there would be nothing to set. */}
         {eng.state !== "absent" && (
-          <label className="db-autostart">
+          <label className="db-autostart" data-settings-item="database.autostart">
             <input
               type="checkbox"
               checked={!!eng.autostart}

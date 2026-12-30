@@ -277,6 +277,7 @@ export function LimitHistoryView() {
     <section
       className="ds-group lh-view"
       data-settings-target={TARGET_PREFIX + activeKind}
+      data-settings-item="subscription.history"
       ref={rootRef}
       style={heldHeight !== null && status === "loading" ? { minHeight: heldHeight } : undefined}
     >
@@ -309,7 +310,7 @@ export function LimitHistoryView() {
           {data.accounts.length > 0 && (
             <ul className="lh-legend">
               {data.accounts.map((a) => (
-                <li key={a.key} className={accountColorClass(a.ordinal)}>
+                <li key={a.key} className={accountColorClass(a.ordinal)} data-settings-item="subscription.nickname">
                   <span className="lh-swatch" aria-hidden="true" />
                   {editing === a.key ? (
                     <form

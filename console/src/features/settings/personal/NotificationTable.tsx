@@ -39,7 +39,7 @@ export function NotificationTable() {
               const fixed = effect === "unread" && !!r.unreadFixed;
               const name = tr("noti.cell_aria", { row: tr(r.label), effect: tr(label) });
               return (
-                <td key={effect}>
+                <td key={effect} data-settings-item={fixed ? undefined : `notifications.${r.row}.${effect}`}>
                   <input
                     type="checkbox"
                     role="switch"

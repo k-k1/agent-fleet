@@ -109,7 +109,7 @@ export function AccountTab() {
   };
 
   return (
-    <div className="display-settings">
+    <div className="display-settings" data-settings-item="account.sign-in">
       <p className="muted ds-note">{tr("account.intro")}</p>
 
       {!enabled && <p className="muted ds-note">{tr("account.disabled")}</p>}

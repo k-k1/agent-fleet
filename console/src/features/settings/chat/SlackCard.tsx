@@ -185,6 +185,7 @@ export function SlackCard({ st, reload }: { st: ChatConn | undefined; reload: ()
   return (
     <ProviderCard
       id="slack"
+      data-settings-item="chat.slack"
       name="Slack"
       status={<StatusPill on={!!view}>{view ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
     >
@@ -200,10 +201,10 @@ export function SlackCard({ st, reload }: { st: ChatConn | undefined; reload: ()
           <SettingsPanel>
             {view.mode === "channel" && (
               <>
-                <PsRow label={tr("ops.dc_threads_label")} sub={tr("ops.dc_threads_sub")}>
+                <PsRow data-settings-item="chat.slack.threads" label={tr("ops.dc_threads_label")} sub={tr("ops.dc_threads_sub")}>
                   <OnOff value={threads} onChange={(v) => (setThreads(v), persist({ threads: v }))} />
                 </PsRow>
-                <PsRow label={tr("ops.sl_user_label")} sub={tr("ops.sl_user_sub")}>
+                <PsRow data-settings-item="chat.slack.member-id" label={tr("ops.sl_user_label")} sub={tr("ops.sl_user_sub")}>
                   <input {...NO_AUTOFILL}
                     className="cinput"
                     type="text"
@@ -214,18 +215,18 @@ export function SlackCard({ st, reload }: { st: ChatConn | undefined; reload: ()
                     onBlur={() => persist()}
                   />
                 </PsRow>
-                <PsRow label={tr("ops.dc_receive_label")} sub={tr("ops.sl_receive_sub")}>
+                <PsRow data-settings-item="chat.slack.receive" label={tr("ops.dc_receive_label")} sub={tr("ops.sl_receive_sub")}>
                   <OnOff value={receive} onChange={(v) => (setReceive(v), persist({ receive: v }))} />
                 </PsRow>
                 {threads && (
-                  <PsRow label={tr("ops.dc_mirror_label")} sub={tr("ops.dc_mirror_sub")}>
+                  <PsRow data-settings-item="chat.slack.mirror" label={tr("ops.dc_mirror_label")} sub={tr("ops.dc_mirror_sub")}>
                     <OnOff value={mirror} onChange={(v) => (setMirror(v), persist({ mirrorInput: v }))} />
                   </PsRow>
                 )}
               </>
             )}
             {CHAT_EVENTS.map(([key, label]) => (
-              <PsRow key={key} label={tr(label as Parameters<typeof tr>[0])}>
+              <PsRow data-settings-item={`chat.slack.event.${key}`} key={key} label={tr(label as Parameters<typeof tr>[0])}>
                 <OnOff
                   value={events.includes(key)}
                   onChange={(on) => {
@@ -236,7 +237,7 @@ export function SlackCard({ st, reload }: { st: ChatConn | undefined; reload: ()
                 />
               </PsRow>
             ))}
-            <PsRow label={tr("ops.dc_fulltext_label")} sub={tr("ops.dc_fulltext_sub")}>
+            <PsRow data-settings-item="chat.slack.full-text" label={tr("ops.dc_fulltext_label")} sub={tr("ops.dc_fulltext_sub")}>
               <OnOff value={fullText} onChange={(v) => (setFullText(v), persist({ fullText: v }))} />
             </PsRow>
           </SettingsPanel>

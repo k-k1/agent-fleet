@@ -38,14 +38,14 @@ export function ClaudeBehavior({
         <LaunchDefaults kind="claude" />
         <ThinkingRow kind="claude" />
         <StreamRepliesRow kind="claude" />
-        <SettingRow label={tr("agents.claude_abort_resume")}>
+        <SettingRow data-settings-item="agents.claude.resume-cut-off" label={tr("agents.claude_abort_resume")}>
           <OnOff
             value={s.claudeAbortAutoResume}
             onChange={(v) => setSetting("claudeAbortAutoResume", v)}
           />
         </SettingRow>
         <p className="ps-note">{tr("agents.note_claude_abort_resume")}</p>
-        <SettingRow label={tr("agents.rate_limit_resume")}>
+        <SettingRow data-settings-item="agents.claude.resume-after-limit" label={tr("agents.rate_limit_resume")}>
           <Choice<"af" | "native" | "off">
             value={s.claudeLimitResumeMode === "inherit" ? (s.rateLimitAutoResume ? "af" : "off") : s.claudeLimitResumeMode}
             options={[
@@ -61,7 +61,7 @@ export function ClaudeBehavior({
             auth) — pre-settable, but need the api/claude/settings endpoint loaded. */}
         {claude && (
           <>
-            <SettingRow label={tr("agents.remote_control")}>
+            <SettingRow data-settings-item="agents.claude.remote-control" label={tr("agents.remote_control")}>
               <OnOff
                 value={claude.remoteControlAtStartup}
                 onChange={(v) => updateClaude({ remoteControlAtStartup: v })}
@@ -75,7 +75,7 @@ export function ClaudeBehavior({
                 {tr("agents.note_claude_remote_control_blocked")}
               </p>
             )}
-            <SettingRow label={tr("agents.notifications")}>
+            <SettingRow data-settings-item="agents.claude.notifications" label={tr("agents.notifications")}>
               <OnOff
                 value={claude.agentPushNotifEnabled}
                 onChange={(v) => updateClaude({ agentPushNotifEnabled: v })}
@@ -85,7 +85,7 @@ export function ClaudeBehavior({
                 read as "off" while the CLI is in fact compacting. */}
             {typeof claude.idleCompaction === "boolean" && (
               <>
-                <SettingRow label={tr("agents.idle_compaction")}>
+                <SettingRow data-settings-item="agents.claude.idle-compaction" label={tr("agents.idle_compaction")}>
                   <OnOff
                     value={claude.idleCompaction}
                     onChange={(v) => updateClaude({ idleCompaction: v })}
@@ -96,7 +96,7 @@ export function ClaudeBehavior({
             )}
             {typeof claude.autoCompactAuto === "boolean" && (
               <>
-                <SettingRow label={tr("agents.auto_compact_window")}>
+                <SettingRow data-settings-item="agents.claude.compact-window" label={tr("agents.auto_compact_window")}>
                   <OnOff
                     value={claude.autoCompactAuto}
                     onChange={(v) => updateClaude({ autoCompactAuto: v })}
@@ -106,6 +106,7 @@ export function ClaudeBehavior({
               </>
             )}
             <RtkRow
+              kind="claude"
               available={claude.rtk_available}
               value={claude.rtk_enabled}
               onChange={(v) => updateClaude({ rtk: v })}
@@ -140,11 +141,11 @@ export function CodexBehavior({
       <CardSettings>
         <LaunchDefaults kind="codex" />
         <ThinkingRow kind="codex" />
-        <SettingRow label={tr("agents.codex_remember_defaults")}>
+        <SettingRow data-settings-item="agents.codex.remember-defaults" label={tr("agents.codex_remember_defaults")}>
           {prefsLoading ? "…" : <OnOff value={s.codexRememberDefaults} onChange={(v) => setSetting("codexRememberDefaults", v)} />}
         </SettingRow>
         <p className="ps-note">{tr("agents.note_codex_remember_defaults")}</p>
-        <SettingRow label={tr("agents.rate_limit_resume")}>
+        <SettingRow data-settings-item="agents.codex.resume-after-limit" label={tr("agents.rate_limit_resume")}>
           {prefsLoading ? "…" : <OnOff value={s.rateLimitAutoResume} onChange={(v) => {
             setSettings({
               rateLimitAutoResume: v,
@@ -155,7 +156,7 @@ export function CodexBehavior({
         <p className="ps-note">{tr("agents.note_codex_rate_limit_resume")}</p>
         {codex && (
           <>
-            <SettingRow label={tr("agents.codex_nudge")}>
+            <SettingRow data-settings-item="agents.codex.model-nudge" label={tr("agents.codex_nudge")}>
               <OnOff
                 value={codex.rate_limit_model_nudge}
                 onChange={(v) => updateCodex({ rate_limit_model_nudge: v })}
@@ -169,6 +170,7 @@ export function CodexBehavior({
         {agents && (
           <>
             <RtkRow
+              kind="codex"
               available={agents.rtk_available}
               value={agents.codex_rtk}
               onChange={(v) => updateAgents({ codex_rtk: v })}
@@ -203,7 +205,7 @@ export function GrokBehavior({
         <LaunchDefaults kind="grok" />
         {agents && typeof agents.grok_rtk === "boolean" && (
           <>
-            <RtkRow available={agents.rtk_available} value={agents.grok_rtk} onChange={(v) => updateAgents({ grok_rtk: v })} />
+            <RtkRow kind="grok" available={agents.rtk_available} value={agents.grok_rtk} onChange={(v) => updateAgents({ grok_rtk: v })} />
             <p className="ps-note">{tr("agents.grok_rtk_note")}</p>
           </>
         )}
@@ -241,6 +243,7 @@ export function CopilotBehavior({
         {agents && (
           <>
             <RtkRow
+              kind="copilot"
               available={agents.rtk_available}
               value={agents.copilot_rtk}
               onChange={(v) => updateAgents({ copilot_rtk: v })}
@@ -285,6 +288,7 @@ export function AgyBehavior({
         {agents && (
           <>
             <RtkRow
+              kind="agy"
               available={agents.rtk_available}
               value={agents.agy_rtk}
               onChange={(v) => updateAgents({ agy_rtk: v })}
@@ -314,6 +318,7 @@ export function OpencodeBehavior({
         <ThinkingRow kind="opencode" />
         {agents && (
           <RtkRow
+            kind="opencode"
             available={agents.rtk_available}
             value={agents.opencode_rtk}
             onChange={(v) => updateAgents({ opencode_rtk: v })}
@@ -333,7 +338,7 @@ export function LcppBehavior({ head }: { head?: ReactNode }) {
       {/* Whether llama.cpp may be launched at all: a harness switch, so it stays here while the
           member's endpoint is on Model credentials. The Agent enforces the same ui-prefs key. */}
       <div className="p-body">
-        <SettingRow label={tr("agents.lcpp_enabled")}>
+        <SettingRow data-settings-item="agents.lcpp.enabled" label={tr("agents.lcpp_enabled")}>
           <Choice
             value={s.lcppEnabled ? "on" : "off"}
             options={[

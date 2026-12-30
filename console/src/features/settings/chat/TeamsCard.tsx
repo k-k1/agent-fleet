@@ -137,6 +137,7 @@ export function TeamsCard({ st, reload, available }: { st: TeamsConn | undefined
   return (
     <ProviderCard
       id="teams"
+      data-settings-item="chat.teams"
       name="Microsoft Teams"
       status={
         <StatusPill on={live}>

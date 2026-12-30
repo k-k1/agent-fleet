@@ -61,6 +61,7 @@ export function AiModelRow({
   onChange,
   extraOption,
   inherited,
+  "data-settings-item": item,
 }: {
   kind: AiAgentKind;
   tier: AiModelTier;
@@ -73,6 +74,8 @@ export function AiModelRow({
   /** What extraOption resolves to — the tier default it follows (undefined ⇒ "推奨"), so the
    *  line under the row describes the model that actually runs rather than the sentinel. */
   inherited?: string;
+  /** As on Row. */
+  "data-settings-item"?: string;
 }) {
   const tr = useT();
   const listed = useModelOptions(kind) || [["", tr("ui.default")]];
@@ -114,7 +117,7 @@ export function AiModelRow({
       ? [...choices, [value, value] as [string, string]]
       : choices;
   return (
-    <Row label={agentOf(kind).assistantName}>
+    <Row data-settings-item={item} label={agentOf(kind).assistantName}>
       <div className="ai-model-field">
         <Select value={value} options={options} onChange={onChange} />
         <ModelInfoLine kind={kind} model={described} />

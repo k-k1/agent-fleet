@@ -149,7 +149,7 @@ export function SkillsTab() {
   }
 
   return (
-    <div className="skills-tab">
+    <div className="skills-tab" data-settings-item="skills.list">
       <p className="ds-hint">{tr("skills.intro")}</p>
       {err && <div className="form-err">{err}</div>}
       {!kinds && !err && <p className="ds-hint">{tr("common.loading")}</p>}

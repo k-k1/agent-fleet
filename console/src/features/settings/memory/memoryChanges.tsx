@@ -36,7 +36,7 @@ export function AgentMemorySwitch() {
   const flip = useFlipAgentMemory();
   return (
     <>
-      <Row label={tr("mem.af_switch")}>
+      <Row data-settings-item="memory.enabled" label={tr("mem.af_switch")}>
         <OnOff value={enabled} onChange={(v) => void flip(v)} />
       </Row>
       <AutoSyncPanel />
@@ -52,7 +52,7 @@ export function ExternalMemorySwitch() {
   const mode = useSettings().externalMemory;
   return (
     <>
-      <Row label={tr("mem.ext_switch")}>
+      <Row data-settings-item="memory.outside" label={tr("mem.ext_switch")}>
         <Choice<ExternalMemoryMode>
           value={mode}
           options={[

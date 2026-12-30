@@ -132,7 +132,7 @@ export function CliInstall({ kind, running, supported }: { kind: CliInstallKind;
   if (!missing && !update && installing === null) return null;
 
   return (
-    <div className="p-body" data-testid={`cli-install-${kind}`}>
+    <div className="p-body" data-testid={`cli-install-${kind}`} data-settings-item={`agents.${kind}.install`}>
       {installing === "installing" ? (
         <p className="ps-note ps-note-warn">{tr(updateKind ? `agents.${updateKind}_updating` : `agents.${kind}_installing`)}</p>
       ) : (

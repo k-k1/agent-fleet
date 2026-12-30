@@ -88,6 +88,7 @@ export function PiChatGPTCard({ connected, reload }: { connected: boolean; reloa
   return (
     <ProviderCard
       id="pi"
+      data-settings-item="credentials.pi"
       name={tr("conn.pi_chatgpt")}
       status={<StatusPill on={connected}>{tr(connected ? "conn.connected" : "conn.disconnected")}</StatusPill>}
     >

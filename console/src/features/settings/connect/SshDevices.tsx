@@ -114,7 +114,7 @@ export function SshDevices() {
       <SshInstallHelper />
       {error && <p role="alert">{error}</p>}
       {devices.length === 0 ? <p className="muted">{tr("tokens.ssh_empty")}</p> : (
-        <div style={{ overflowX: "auto" }}>
+        <div style={{ overflowX: "auto" }} data-settings-item="ssh.devices">
           <table className="pat-table">
             <thead><tr>
               <th>{tr("tokens.ssh_device")}</th><th>{tr("tokens.ssh_os")}</th><th>{tr("tokens.ssh_helper")}</th>

@@ -382,7 +382,7 @@ export function McpTab() {
   const hasTenant = reg.servers.some((s) => s.origin === "tenant") || !!reg.tenantFetchedAt;
   return (
     <OAuthBoardContext.Provider value={board}>
-    <div className="mcp-tab" ref={root}>
+    <div className="mcp-tab" ref={root} data-settings-item="mcp.servers">
       {direction}
       <p className="muted ds-note">{tr("mcp.intro")}</p>
       {/* Project scope (a repository's .mcp.json and friends) is a separate axis (docs/log/56
@@ -431,7 +431,7 @@ export function McpTab() {
         />
       )}
       {catalogOn && !catalogOpen && !form && (
-        <button className="ghost ssm-add-toggle mcp-catalog-toggle" onClick={() => setCatalogOpen(true)}>
+        <button className="ghost ssm-add-toggle mcp-catalog-toggle" data-settings-item="mcp.catalog" onClick={() => setCatalogOpen(true)}>
           <Icon name="search" /> {tr("mcp.catalog_open")}
         </button>
       )}

@@ -27,6 +27,7 @@ export function CopilotCard({
   return (
     <ProviderCard
       id="copilot"
+      data-settings-item="credentials.copilot"
       name={kindDisplayName("copilot")}
       status={
         running ? (

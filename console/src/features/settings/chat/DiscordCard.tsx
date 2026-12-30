@@ -209,6 +209,7 @@ export function DiscordCard({ st, reload }: { st: ChatConn | undefined; reload: 
   return (
     <ProviderCard
       id="discord"
+      data-settings-item="chat.discord"
       name="Discord"
       status={<StatusPill on={!!view}>{view ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
     >
@@ -223,10 +224,10 @@ export function DiscordCard({ st, reload }: { st: ChatConn | undefined; reload: 
           <SettingsPanel>
             {view.mode === "channel" && (
               <>
-                <PsRow label={tr("ops.dc_threads_label")} sub={tr("ops.dc_threads_sub")}>
+                <PsRow data-settings-item="chat.discord.threads" label={tr("ops.dc_threads_label")} sub={tr("ops.dc_threads_sub")}>
                   <OnOff value={threads} onChange={(v) => (setThreads(v), persist({ threads: v }))} />
                 </PsRow>
-                <PsRow
+                <PsRow data-settings-item="chat.discord.mention"
                   label={tr("ops.dc_mention_label")}
                   sub={autoMention && mention === autoMention.id && autoMention.name ? tr("ops.dc_mention_auto", { name: autoMention.name }) : undefined}
                 >
@@ -240,18 +241,18 @@ export function DiscordCard({ st, reload }: { st: ChatConn | undefined; reload: 
                     onBlur={() => persist()}
                   />
                 </PsRow>
-                <PsRow label={tr("ops.dc_receive_label")} sub={tr("ops.dc_receive_sub")}>
+                <PsRow data-settings-item="chat.discord.receive" label={tr("ops.dc_receive_label")} sub={tr("ops.dc_receive_sub")}>
                   <OnOff value={receive} onChange={(v) => (setReceive(v), persist({ receive: v }))} />
                 </PsRow>
                 {threads && (
-                  <PsRow label={tr("ops.dc_mirror_label")} sub={tr("ops.dc_mirror_sub")}>
+                  <PsRow data-settings-item="chat.discord.mirror" label={tr("ops.dc_mirror_label")} sub={tr("ops.dc_mirror_sub")}>
                     <OnOff value={mirror} onChange={(v) => (setMirror(v), persist({ mirrorInput: v }))} />
                   </PsRow>
                 )}
               </>
             )}
             {CHAT_EVENTS.map(([key, label]) => (
-              <PsRow key={key} label={tr(label as Parameters<typeof tr>[0])}>
+              <PsRow data-settings-item={`chat.discord.event.${key}`} key={key} label={tr(label as Parameters<typeof tr>[0])}>
                 <OnOff
                   value={events.includes(key)}
                   onChange={(on) => {
@@ -262,7 +263,7 @@ export function DiscordCard({ st, reload }: { st: ChatConn | undefined; reload: 
                 />
               </PsRow>
             ))}
-            <PsRow label={tr("ops.dc_fulltext_label")} sub={tr("ops.dc_fulltext_sub")}>
+            <PsRow data-settings-item="chat.discord.full-text" label={tr("ops.dc_fulltext_label")} sub={tr("ops.dc_fulltext_sub")}>
               <OnOff value={fullText} onChange={(v) => (setFullText(v), persist({ fullText: v }))} />
             </PsRow>
           </SettingsPanel>

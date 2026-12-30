@@ -149,6 +149,7 @@ export function CodexCard({
   return (
     <ProviderCard
       id="codex"
+      data-settings-item="credentials.codex"
       name={kindDisplayName("codex")}
       status={
         running ? (
