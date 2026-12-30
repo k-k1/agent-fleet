@@ -1450,6 +1450,7 @@ func HandleForkSession(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusInternalServerError, errCodeMetaWriteFailed, err.Error())
 		return
 	}
+	copyProjectInjection(src.Name, meta.Name)
 	recordFleetGraphBirth(meta)
 	httpx.WriteJSON(w, http.StatusCreated, wireSession(meta, true))
 }
