@@ -1,0 +1,392 @@
+// Work started in the Start hub that answers after the hub was opened again, or after a tenant or
+// account switch (#7463): a clone, a new folder, a launch and an SSM login each leave what is on
+// screen now alone.
+import "fake-indexeddb/auto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { useTenantStore } from "../../core/store/tenant.ts";
+import { t } from "../../lib/i18n/index.ts";
+
+const openSessionTerminal = vi.fn();
+vi.mock("../sessions/open.ts", () => ({ openSessionChat: vi.fn(), openSessionTerminal: (...a: unknown[]) => openSessionTerminal(...a) }));
+vi.mock("./useRepoRail.ts", () => ({
+  useRepoRailContext: () => ({ access: { kinds: { get: (k: string) => ({ kind: k }), has: () => true }, noRoute: false, allOff: false, refresh: () => {} }, launchKinds: ["claude"], connsSettling: false, claudeExpired: false }),
+}));
+vi.mock("../mirror/HandoffProposal.tsx", () => ({ markHandoffLaunched: vi.fn() }));
+
+const ws = vi.hoisted(() => ({ tenant: "" }));
+const apiGet = vi.fn(async (_path: string): Promise<unknown> => []);
+const apiPost = vi.fn(async (..._a: unknown[]): Promise<unknown> => ({}));
+vi.mock("../../core/api/client.ts", () => ({
+  getTenant: () => ws.tenant,
+  getUser: () => "",
+  api: (path: string) => apiGet(path),
+  apiJSON: (...a: unknown[]) => apiPost(...a),
+  pasteImage: vi.fn(),
+  repoPromptTemplates: vi.fn(async () => ({ groups: [] })),
+  repoSkills: vi.fn(async () => ({ skills: [] })),
+  isTransientErr: () => false,
+  errText: (e: { message?: string }) => e?.message || "",
+  errDetail: (e: { message?: string }) => e?.message || "",
+}));
+const stashStoredDraft = vi.fn(async (..._a: unknown[]): Promise<unknown> => ({ ok: true }));
+vi.mock("../memo/launchStash.ts", () => ({
+  stashStoredDraft: (...a: unknown[]) => stashStoredDraft(...a),
+  toastDraftStash: () => {},
+  fetchMemoAttachments: async () => [],
+  stashLaunchDraft: async () => ({ ok: true }),
+}));
+
+// The login dialog as two buttons that answer with the handlers of its FIRST render, as the real
+// one's poll does for onReady.
+vi.mock("../sessions/SsmLoginModal.tsx", async () => {
+  const { useRef } = await import("react");
+  return {
+    SsmLoginModal: ({ name, onReady, onCancel }: { name: string; onReady: (n: string) => void; onCancel: () => void }) => {
+      const ready = useRef(onReady);
+      return (
+        <div data-testid="ssm-login">
+          <button type="button" data-testid="ssm-ready" onClick={() => ready.current(name)} />
+          <button type="button" data-testid="ssm-cancel" onClick={onCancel} />
+        </div>
+      );
+    },
+  };
+});
+vi.mock("./CloneForm.tsx", () => ({
+  CloneForm: ({ onChange }: { onChange: (s: { cloneUrl: string; branch: string }) => void }) => (
+    <button type="button" data-testid="clone-url" onClick={() => onChange({ cloneUrl: "https://git.example/team/fresh.git", branch: "" })} />
+  ),
+}));
+const cloneRepo = vi.fn();
+const initRepo = vi.fn();
+vi.mock("./clone.ts", () => ({ cloneRepo: (...a: unknown[]) => cloneRepo(...a), svnCheckout: vi.fn(), initRepo: (...a: unknown[]) => initRepo(...a) }));
+
+const { StartHost } = await import("./StartHost.tsx");
+const { useSessionsStore } = await import("../sessions/store.ts");
+const { useLaunchSeed, useLaunchTarget, useReposStore } = await import("./store.ts");
+const { useUIStateStore } = await import("../../core/store/uiState.ts");
+const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
+const { writeFoldValue } = await import("../../lib/foldStore.ts");
+const { useSpacesStore } = await import("../spaces/store.ts");
+
+let root: Root | null = null;
+let host: HTMLDivElement;
+
+const settle = async () => {
+  for (let i = 0; i < 5; i++) await act(async () => await new Promise((r) => setTimeout(r, 0)));
+};
+const click = async (el: Element | null | undefined) => {
+  expect(el).toBeTruthy();
+  await act(async () => {
+    el!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  });
+  await settle();
+};
+const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes(label));
+const byTest = (id: string) => document.querySelector(`[data-testid=${id}]`);
+const hubBox = () => document.querySelector<HTMLTextAreaElement>("#start-draft-text");
+const spaceGo = () => document.querySelector<HTMLButtonElement>(".start-space-actions button")!;
+const openSec = () => document.querySelector(".start-sec--open .start-sec-label")?.textContent ?? null;
+const createCalls = () => apiPost.mock.calls.filter((c) => c[0] === "api/sessions");
+
+async function typeInto(box: HTMLInputElement | HTMLTextAreaElement, text: string): Promise<void> {
+  const proto = box instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(box, text);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+async function openAt(stage: "ssm" | "space" | null = null): Promise<void> {
+  await act(async () => (stage ? useSessionsStore.getState().openStartAt(stage) : useSessionsStore.getState().openStart()));
+  await settle();
+}
+const switchTo = async (state: { tenant?: string; whoami?: unknown }) => {
+  await act(async () => {
+    if (state.tenant !== undefined) ws.tenant = state.tenant;
+    useTenantStore.setState(state as never);
+  });
+  await settle();
+};
+const switches: [string, () => Promise<void>][] = [
+  ["a tenant switch", () => switchTo({ tenant: "other" })],
+  ["an account switch", () => switchTo({ whoami: { email: "second@example.com" } })],
+  ["a switch away and back", async () => {
+    await switchTo({ tenant: "other" });
+    await switchTo({ tenant: "" });
+  }],
+];
+
+beforeEach(async () => {
+  ws.tenant = "";
+  localStorage.clear();
+  useTenantStore.setState({ tenant: "", resolved: true, whoami: { email: "member@example.com" } });
+  useUIStateStore.setState({ state: {} as never });
+  useReposStore.setState({ repos: ["app", "fresh"].map((name) => ({ name, path: "/home/dev/repos/" + name, branch: "main" })) as never, loadState: "ok" });
+  useSpacesStore.getState().clear();
+  useSessionsStore.setState({ sessions: [] });
+  openSessionTerminal.mockClear();
+  cloneRepo.mockReset();
+  initRepo.mockReset();
+  stashStoredDraft.mockReset();
+  stashStoredDraft.mockImplementation(async () => ({ ok: true }));
+  apiGet.mockReset();
+  apiGet.mockImplementation(async (path: string) =>
+    path === "api/ssm/hosts" ? [{ id: "h1", alias: "web", instanceId: "i-1", profileId: "p1" }]
+      : path === "api/ssm/profiles" ? [{ id: "p1", label: "prod" }]
+        : path === "api/spaces" ? { spaces: [{ folder: "old-aaa", name: "Budget", dir: "/home/dev/spaces/old-aaa" }] } : []);
+  apiPost.mockReset();
+  apiPost.mockImplementation(async () => ({}));
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => {
+    root!.render(
+      <ToastProvider>
+        <StartHost />
+      </ToastProvider>,
+    );
+  });
+});
+
+afterEach(async () => {
+  await act(async () => root?.unmount());
+  host.remove();
+  useLaunchSeed.getState().clear();
+  useLaunchTarget.getState().clear();
+});
+
+describe.each(["clone", "new folder"] as const)("a %s that finishes late", (what) => {
+  let answer!: (v: unknown) => void;
+  const start = async () => {
+    const out = new Promise((r) => (answer = r));
+    writeFoldValue("af-start-section", "other");
+    await openAt();
+    if (what === "clone") {
+      useReposStore.setState({ repos: [{ name: "app", path: "/home/dev/repos/app", branch: "main" }] as never });
+      cloneRepo.mockReturnValue(out);
+      await click(button(t("start.clone_title")));
+      await click(byTest("clone-url"));
+      await click(button(t("start.clone_continue")));
+      expect(cloneRepo).toHaveBeenCalledTimes(1);
+    } else {
+      useReposStore.setState({ repos: [{ name: "app", path: "/home/dev/repos/app", branch: "main" }] as never });
+      initRepo.mockReturnValue(out);
+      await click(button(t("start.newdir_title")));
+      await typeInto(document.querySelector<HTMLInputElement>(".ui-modal-body input")!, "fresh");
+      await click(button(t("start.create_and_continue")));
+      expect(initRepo).toHaveBeenCalledTimes(1);
+    }
+  };
+  const finish = async () => {
+    await act(async () => {
+      useReposStore.setState({ repos: ["app", "fresh"].map((name) => ({ name, path: "/home/dev/repos/" + name, branch: "main" })) as never });
+      answer({ ok: true, name: "fresh" });
+    });
+    await settle();
+  };
+
+  it("opens the repository dialog in the opening it was started in", async () => {
+    await start();
+    await finish();
+    expect(useLaunchTarget.getState().target).toMatchObject({ name: "fresh" });
+  });
+
+  it("opens nothing over a newer opening, which keeps its place and its draft", async () => {
+    await start();
+    await openAt("space");
+    await typeInto(hubBox()!, "newer draft");
+    await finish();
+    expect(useLaunchTarget.getState().target).toBeNull();
+    expect(openSec()).toBe(t("start.sec_space"));
+    expect(hubBox()!.value).toBe("newer draft");
+    expect(spaceGo().disabled).toBe(false); // the older work no longer holds the hub
+  });
+
+  it("does not take a newer opening off the stage it is on", async () => {
+    await start();
+    await openAt("ssm");
+    await finish();
+    expect(useLaunchTarget.getState().target).toBeNull();
+    expect(button("web")).toBeTruthy(); // still the SSM host picker
+  });
+
+  it.each(switches)("opens nothing after %s", async (_, move) => {
+    await start();
+    await move();
+    expect(hubBox()).not.toBeNull(); // the new scope's hub is not on the older one's stage
+    await finish();
+    expect(useLaunchTarget.getState().target).toBeNull();
+    expect(hubBox()).not.toBeNull();
+  });
+});
+
+it("still opens the dialog of a clone when only the account became known meanwhile", async () => {
+  useTenantStore.setState({ whoami: null });
+  let answer!: (v: unknown) => void;
+  useReposStore.setState({ repos: [] });
+  cloneRepo.mockReturnValue(new Promise((r) => (answer = r)));
+  writeFoldValue("af-start-section", "other");
+  await openAt();
+  await click(button(t("start.clone_title")));
+  await click(byTest("clone-url"));
+  await click(button(t("start.clone_continue")));
+  await switchTo({ whoami: { email: "member@example.com" } });
+  await act(async () => {
+    useReposStore.setState({ repos: [{ name: "fresh", path: "/home/dev/repos/fresh", branch: "main" }] as never });
+    answer({ ok: true, name: "fresh" });
+  });
+  await settle();
+  expect(useLaunchTarget.getState().target).toMatchObject({ name: "fresh" });
+});
+
+it("opens nothing over a newer opening when a pick's draft save finishes late", async () => {
+  let saved!: (v: unknown) => void;
+  stashStoredDraft.mockReturnValue(new Promise((r) => (saved = r)));
+  writeFoldValue("af-start-section", "repo");
+  useLaunchSeed.getState().set("memo text");
+  useLaunchSeed.getState().setMemoId("m1");
+  await openAt();
+  await click(button("app"));
+  expect(stashStoredDraft).toHaveBeenCalledTimes(1);
+  await openAt(); // the same memo's seed, opened again
+  await act(async () => saved({ ok: true }));
+  await settle();
+  expect(useLaunchTarget.getState().target).toBeNull();
+  expect(hubBox()!.value).toBe("memo text");
+});
+
+describe("a launch that finishes late", () => {
+  let answer!: (v: unknown) => void;
+  beforeEach(() => {
+    apiPost.mockImplementation((...a: unknown[]) => (a[0] === "api/sessions" ? new Promise((r) => (answer = r)) : Promise.resolve({})));
+  });
+  const finish = async () => {
+    await act(async () => answer({ name: "late-1" }));
+    await settle();
+  };
+  const newScopeWrites = async () => {
+    await act(async () => useLaunchSeed.getState().set("new scope's seed"));
+    await typeInto(hubBox()!, "new scope's draft");
+  };
+  const expectUntouched = () => {
+    expect(hubBox()?.value).toBe("new scope's draft");
+    expect(useLaunchSeed.getState().prompt).toBe("new scope's seed");
+  };
+
+  describe.each(switches)("after %s", (_, move) => {
+    it.each([["a hub seeded with a space", true], ["an ordinary hub", false]])("leaves the new scope's hub, draft and seed alone (%s)", async (_name, seeded) => {
+      if (seeded) {
+        useLaunchSeed.getState().set("older text", "older title", "src", "p-1");
+        useLaunchSeed.getState().setSpace("old-aaa");
+      }
+      await openAt("space");
+      await click(spaceGo());
+      expect(createCalls()).toHaveLength(1);
+      await move();
+      await newScopeWrites();
+      expect(spaceGo().disabled).toBe(false); // the older launch does not lock it
+      await finish();
+      expectUntouched();
+    });
+
+    it("takes only the home dialog away, not the hub under it", async () => {
+      writeFoldValue("af-start-section", "other");
+      await openAt();
+      await click(button(t("start.home_title")));
+      const boxes = () => document.querySelectorAll("textarea").length;
+      expect(boxes()).toBe(2);
+      await act(async () => {
+        [...document.querySelectorAll("textarea")].pop()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));
+      });
+      await settle();
+      expect(createCalls()).toHaveLength(1);
+      await move();
+      await newScopeWrites();
+      await finish();
+      expect(boxes()).toBe(1);
+      expectUntouched();
+    });
+
+    it("takes only the repository dialog away, not the hub under it", async () => {
+      writeFoldValue("af-start-section", "repo");
+      await openAt();
+      await click(button("app"));
+      expect(useLaunchTarget.getState().target).toMatchObject({ name: "app" });
+      await act(async () => {
+        [...document.querySelectorAll("textarea")].pop()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));
+      });
+      await settle();
+      expect(createCalls()).toHaveLength(1);
+      await move();
+      await newScopeWrites();
+      await finish();
+      expect(useLaunchTarget.getState().target).toBeNull();
+      expectUntouched();
+    });
+  });
+
+  it("leaves a newer ordinary opening with its draft, and not locked", async () => {
+    await openAt("space");
+    await click(spaceGo());
+    await openAt();
+    await typeInto(hubBox()!, "newer draft");
+    await finish();
+    expect(hubBox()?.value).toBe("newer draft");
+    expect(spaceGo().disabled).toBe(false);
+    await click(document.querySelector(`button[aria-label="${t("ui.close")}"]`));
+    expect(hubBox()).toBeNull();
+  });
+});
+
+describe("an SSM login", () => {
+  let answer!: (v: unknown) => void;
+  beforeEach(async () => {
+    apiPost.mockImplementation((...a: unknown[]) => (a[0] === "api/sessions" ? new Promise((r) => (answer = r)) : Promise.resolve({})));
+    await openAt("ssm");
+    await click(button("web"));
+    expect(createCalls()).toHaveLength(1);
+  });
+  const created = async () => {
+    await act(async () => answer({ name: "ssm-1" }));
+    await settle();
+  };
+  const newerOpening = async () => {
+    await act(async () => useLaunchSeed.getState().set("newer text", "newer title", "src", "p-1"));
+    await openAt("space");
+  };
+  const ends = [["finished", "ssm-ready"], ["cancelled", "ssm-cancel"]] as const;
+
+  it.each(ends)("closes the opening it was started in when %s", async (_, id) => {
+    await created();
+    await click(byTest(id));
+    expect(byTest("ssm-login")).toBeNull();
+    expect(document.querySelector(".ui-modal-body")).toBeNull();
+    expect(openSessionTerminal).toHaveBeenCalledTimes(id === "ssm-ready" ? 1 : 0);
+  });
+
+  describe.each([["before its session was created", true], ["while the login was shown", false]])("with an opening that arrived %s", (_name, before) => {
+    it.each(ends)("gives way to that opening, with its draft and seed, when %s", async (_, id) => {
+      if (before) await newerOpening();
+      await created();
+      if (!before) await newerOpening();
+      expect(byTest("ssm-login")).not.toBeNull();
+      await click(byTest(id));
+      expect(byTest("ssm-login")).toBeNull();
+      expect(openSec()).toBe(t("start.sec_space"));
+      expect(hubBox()?.value).toBe("newer text");
+      expect(useLaunchSeed.getState()).toMatchObject({ prompt: "newer text", handoffId: "p-1" });
+      expect(openSessionTerminal).toHaveBeenCalledTimes(id === "ssm-ready" ? 1 : 0);
+      expect(spaceGo().disabled).toBe(false);
+    });
+  });
+
+  it("is not carried into the scope switched to, where its session's name means nothing", async () => {
+    await created();
+    expect(byTest("ssm-login")).not.toBeNull();
+    await switchTo({ tenant: "other" });
+    expect(byTest("ssm-login")).toBeNull();
+    expect(hubBox()).not.toBeNull();
+  });
+});

@@ -19,6 +19,11 @@ export function identityScope(s: { tenant: string; whoami: Whoami | null }): str
   return s.tenant + "|" + (s.whoami?.email || s.whoami?.user || "");
 }
 
+/** How many times the tenant or the account was switched in this page. Work that answers late
+ *  compares the count it started with: the scope alone looks unchanged after a switch away and
+ *  back. An identity or a tenant that was not known yet and resolves is no switch. */
+export const useScopeSwitches = create<{ n: number }>(() => ({ n: 0 }));
+
 interface TenantStore {
   whoami: Whoami | null;
   tenants: Tenant[];
@@ -291,6 +296,14 @@ function storeHas(named: (s: TenantStore) => boolean, withinMs?: number): Promis
     if (withinMs !== undefined) timer = setTimeout(() => finish(false), withinMs);
   });
 }
+
+useTenantStore.subscribe((s, prev) => {
+  const was = prev.whoami?.email || prev.whoami?.user || "";
+  const now = s.whoami?.email || s.whoami?.user || "";
+  if ((s.tenant !== prev.tenant && (prev.tenant || prev.resolved)) || (was && was !== now)) {
+    useScopeSwitches.setState((c) => ({ n: c.n + 1 }));
+  }
+});
 
 // Per-member data cached outside this store must not outlive the member or tenant it was read for
 // (the Jira project keys: jiraProjects.ts).

@@ -18,7 +18,7 @@ import { useLaunchTarget, useLaunchSeed, useSpaceHandoff } from "./store.ts";
 import { markHandoffLaunched } from "../mirror/HandoffProposal.tsx";
 import { launchFromHandoffOffer } from "../sharing/acceptHandoff.ts";
 import { useToast } from "../../ui/ToastProvider.tsx";
-import { identityScope, useTenantStore } from "../../core/store/tenant.ts";
+import { identityScope, useScopeSwitches, useTenantStore } from "../../core/store/tenant.ts";
 import { recordWorkItemLaunch } from "../workitems/launch.ts";
 import { workItemLaunchBranch } from "../workitems/read.ts";
 import { isForgeProvider } from "../workitems/pageUrl.ts";
@@ -111,13 +111,17 @@ export function StartHost() {
   const openingTitle = sameScope ? opening.title : "";
   const startStage = sameScope ? opening.stage : null;
   const openedRef = useRef(opened);
+  // A tenant or account switch makes the hub's work stale the same way: the hub stays open for the
+  // new scope, and a late answer from the previous one must not close or empty it.
+  const switches = useScopeSwitches((s) => s.n);
+  const isCurrent = () => openedRef.current === opened && useScopeSwitches.getState().n === switches;
   // The draft as this opening of the hub hands it to its forms. A form keeps the object it was
   // rendered with, so a launch that answers after a newer opening restarted the draft finds the
   // opening it belonged to gone, and leaves what the newer one holds alone.
   const openingDraft: HubDraft = {
     ...draft,
     clearAfterLaunch: () => {
-      if (openedRef.current !== opened) return;
+      if (!isCurrent()) return;
       draft.setPrompt("");
       draft.attach.clear();
     },
@@ -184,10 +188,13 @@ export function StartHost() {
         <StartModal
           // A space-seeded opening starts the hub over, also when one is already open: the form
           // reads its space and title only when it mounts. A stage does not: a clone or an SSM
-          // connection still running in the open hub needs it mounted to finish.
-          key={seedSpace ? `space:${opened}` : "hub"}
+          // connection still running in the open hub needs it mounted to finish. A tenant or account
+          // switch does: that work belongs to the previous scope, and an SSM login left on screen
+          // would poll, and delete on cancel, its session's name in the new one.
+          key={seedSpace ? `space:${opened}` : `hub:${switches}`}
           startStage={startStage}
           opening={opened}
+          isCurrent={isCurrent}
           kinds={agentKinds}
           access={ctx.access}
           claudeExpired={ctx.claudeExpired}
@@ -214,7 +221,7 @@ export function StartHost() {
           onClose={() => {
             // A hub since replaced by a newer opening (this instance's launch finished late) must
             // not close the new one or drop its seed.
-            if (openedRef.current !== opened) return;
+            if (!isCurrent()) return;
             hubGen.current++;
             setShow(false);
             clearSeed();
@@ -245,8 +252,9 @@ export function StartHost() {
             // seed, which the guard below reads as the hub being done with this pick.
             const emptied = !s.ok && s.reason === "moved" && !!s.cleared;
             if (emptied) toastDraftStash(s, toast);
-            // The hub was closed (or another memo seeded) while saving: do not reopen anything.
-            if (gen !== hubGen.current || useLaunchSeed.getState().memoId !== memoId) return;
+            // The hub was closed or opened anew (or another memo seeded) while saving: do not
+            // reopen anything.
+            if (!isCurrent() || gen !== hubGen.current || useLaunchSeed.getState().memoId !== memoId) return;
             if (!emptied) toastDraftStash(s, toast);
             if (s.ok) openLaunch(r);
           }}
@@ -256,8 +264,10 @@ export function StartHost() {
         <ProjectsModal
           onClose={() => setProjects(false)}
           onLaunched={() => {
+            // A hub opened over this one meanwhile: the projects showing now are its own.
+            if (openedRef.current !== opened) return;
             setProjects(false);
-            if (openedRef.current !== opened) return; // a hub opened over this one meanwhile
+            if (!isCurrent()) return;
             setShow(false);
             clearSeed();
           }}
@@ -284,8 +294,9 @@ export function StartHost() {
             const r = await startWork({ dir: "", repo: "" }, o);
             if (r.ok) {
               finishSeed(sent, r.name || "", r.incomplete);
-              // A hub opened over this one meanwhile is not this launch's to close.
-              if (openedRef.current !== opened) return r;
+              // A hub opened over this one, or left to a new scope, is not this launch's to close;
+              // onClose still takes this dialog off a hub left to a new scope.
+              if (!isCurrent()) return r;
               setHome(false);
               setShow(false); // launched — drop the hub underneath too
               clearSeed();
@@ -393,8 +404,9 @@ export function StartHost() {
               if (!show) { if (!r.incomplete) sent.onLaunched?.(r.name || ""); }
               else if (carry) finishSeed(sent, r.name || "", r.incomplete);
               // A newer hub keeps its screen and seed; so does another repository dialog opened
-              // over this one while it was out.
+              // over this one while it was out, and the hub under this one after a scope switch.
               if (openedRef.current !== opened || !sameLaunch()) return r;
+              if (show && !isCurrent()) return r;
               setShow(false); // launched — drop the hub underneath too
               clearSeed();
             }
