@@ -2,7 +2,8 @@
 
 [English](0158-projects.md) | 日本語
 
-- Status: **承認**（2026-12-26）。オーナーと決めた。残る未決の点 2 つは、第 2 段階で実測して決める。第 1 段階は実装済み（`internal/projectx`、`internal/sessionx/session_project*.go`、`console/src/features/projects`）。本物のエージェント CLI での確認はまだ。第 2 段階は未着手
+- Status: **承認**（2026-12-26）。オーナーと決めた。残る未決の点 2 つは、第 2 段階で実測して決める。第 1 段階は実装済み（`internal/projectx`、`internal/sessionx/session_project*.go`、`console/src/features/projects`）。第 2 段階は未着手
+- Follow-ups: #7059（第 2 段階）、#7449、#7452
 - Tracking: #7059
 - 関連: [0036](0036-working-sets.ja.md)（作業グループ）／[0073](0073-session-spawned-sessions.ja.md)（子セッション）／
   [0108](0108-af-owned-agent-memory.ja.md)（リポジトリ単位のメモリ）／[0113](0113-member-origin-mark.ja.md)（メンバーの書き込みとセッションの書き込みの区別）／

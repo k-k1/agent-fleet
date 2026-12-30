@@ -119,7 +119,7 @@ The Required parameters column lists the arguments each call must include. The t
 | Tool | Description | Session | Assistant | Outside | Required parameters |
 |---|---|---|---|---|---|
 | `memory_index` | List memories shared by all agent types, omitting their bodies. | ✓ "Agent memory" | — | ✓ `read`, memory | — |
-| `memory_search` | Search shared memories by full text. In a session of a project, this covers every repository the project lists. | ✓ "Agent memory" | — | ✓ `read`, memory | `query` |
+| `memory_search` | Search shared memories by full text. In a session of a project, this also covers the repositories the project lists, except those whose clone is missing, replaced or not confirmed. | ✓ "Agent memory" | — | ✓ `read`, memory | `query` |
 | `memory_read` | Read one memory with its body. In a session of a project, `repository` picks another repository by the ID a search shows. | ✓ "Agent memory" | — | ✓ `read`, memory | `name` |
 | `memory_save` | Create or update a shared memory and publish it immediately. Content containing secrets is rejected. | ✓ "Agent memory" | — | ✓ `write`, memory | Session: `name`, `description`, `body`; Outside: `name`, `description`, `type`, `body`, `scope` |
 | `memory_patch` | Update part of a memory without resending the full body. | ✓ "Agent memory" | — | ✓ `write`, memory | Session: `name`, `revision`; Outside: `name`, `revision`, `scope` |

@@ -7,7 +7,7 @@ source_of_truth: "The Console's Projects dialog (Start > Other > Projects) and t
 
 English | [日本語](projects.ja.md)
 
-A **project** is one piece of work: instructions you write once, and the repositories the work needs. A session you start from it with a first task gets both, so you do not repeat "the API is in this repository, its client in that one, change the API first" in every first prompt.
+A **project** is one piece of work: instructions you write once, and the repositories the work needs. A session you start from it with a first task (not a slash command) gets both, so you do not repeat "the API is in this repository, its client in that one, change the API first" in every first prompt.
 
 ## Project, working set or space
 
@@ -17,7 +17,7 @@ A **project** is one piece of work: instructions you write once, and the reposit
 | [**Working set**](../fleet/working-sets.md) | Repositories, conversations, sessions and schedules | Only what the Console shows |
 | [**Space**](spaces.md) | A folder of its own for work without a repository | Where a session works |
 
-They do not depend on each other. A session of a project works in one repository of the list, usually in a worktree.
+They do not depend on each other. You start a session of a project in one repository of the list, usually in a worktree.
 
 ## Create a project
 
@@ -37,22 +37,22 @@ The session gets the project's name, instructions and list of repositories in fr
 
 | Start | Does the session get the project's text? |
 |---|---|
-| With a first task | Yes |
-| Without a task, or with a slash command | No. Insert it later (below) |
+| With a first task, attached files, or both | Yes |
+| With neither, or with a slash command | No. You can insert the instructions later (below) |
 
 When you launch from a [handoff proposal](handoff.md), the dialog offers a **Project** if one lists that repository. None is chosen for you. It is not offered for a launch into an existing worktree. A shell, a schedule and a child session that an agent starts do not belong to a project.
 
 ## Change the instructions
 
-A change reaches new sessions only. To give a running session the current text, press the project button at its message box, read what it put there, and send it. Use the same button in a session that started without a task, was recreated, or was moved to another agent.
+A change reaches new sessions only. To give a running session the current ones, press the project button at the message box of its chat mirror, read what it put there, and send it. It inserts the instructions with the project's name, not the list of repositories. Use the same button in a session that started without a task, was recreated, or was moved to another agent. An agent that you only see in a terminal has no such button: paste the instructions there.
 
 ## Memory across the repositories
 
-With [Agent memory](../memory/overview.md) on, a session of a project can search, read and correct the memories of every repository in the list. Its index still shows only its own repository's and the user-wide ones. Unless told otherwise, it saves to its own repository.
+With [Agent memory](../memory/overview.md) on, a session of a project can search, read and correct the memories of the repositories in the list. A repository is left out while its folder is gone, holds another repository, or cannot be confirmed; one with a very long history can be missing from the first search after you clone it again. The index still lists only the memories of the session's own repository and the user-wide ones, and names the other repositories with their IDs. The agent uses such an ID to read or save in that repository. Unless told otherwise, it saves to its own.
 
 ## Shared repositories
 
-If you share a listed repository, sessions started there are shared too. Those people then see the project's name, instructions and list of repositories in the conversation, and whatever memory the session read. The dialogs warn you before you save or launch.
+If you share a listed repository, sessions started there are shared too. Those people see everything in the conversation: the project's name, instructions and list of repositories if the session got them, and any memory that appears there. The dialogs warn you about it. While they cannot tell whether a repository is shared, they say so, and you can still launch.
 
 ## Delete a project
 
@@ -62,7 +62,7 @@ Deleting a project removes its name, instructions and list. The repositories and
 
 ### "The first task has not been sent: it waits for its files."
 
-An upload did not finish. Press **"Send"** above the message box to try again. The files stay in the browser you launched from, also when you reload the page; in another browser, pick them again with **"Add files"**. If that browser could not keep them, a line there says so: send the task before you leave the page. The task itself is kept.
+An upload did not finish, or the send after it was refused. Press **"Send"** at the top of the chat mirror, above the conversation, to try again. The files stay in the browser you launched from, also when you reload the page; in another browser, pick them again with **"Add files"**. If that browser could not keep them, a line there says so: send the task before you leave the page. The task itself is kept.
 
 ### "It is not known whether the first task arrived."
 
@@ -70,7 +70,9 @@ Agent Fleet does not send it again by itself, because the agent might get it twi
 
 ### A repository says "The folder is gone"
 
-[Recreate](../workspace/recreate.md) deletes the clones. Clone the repository again under the same folder name and it is usable again. If Agent Fleet cannot tell that it is the same repository, open the project and choose **"Use what is in ‹folder› now"**.
+The clone was deleted or renamed; [Recreate](../workspace/recreate.md) deletes all of them. Clone the same repository from the same address under the same folder name, and it is usable again.
+
+If Agent Fleet finds another repository there, or cannot confirm that it is the same one (another address, or a shallow clone), press the project's edit button, check **"Use what is in ‹folder› now"** and save.
 
 ## Related
 
