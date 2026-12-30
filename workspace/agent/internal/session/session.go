@@ -1021,7 +1021,8 @@ type Meta struct {
 	// session created before the field. Never inherited by fork or recreate.
 	QueueCategoryID string `json:"queueCategoryId,omitempty"`
 	// ProjectID is the project this session belongs to (ADR 0158), "" for none. Written when the
-	// member starts it from the project, never derived from the repository.
+	// member starts it from the project, never derived from the repository. Deleting the project
+	// leaves the id here: ids are not used again, so one that names no project means none.
 	ProjectID string `json:"projectId,omitempty"`
 	// Studio is the image studio this session is bound to (ADR 0100 decision 2), "" for none.
 	// It is a COPY kept for advertising the studio tools: the truth of the binding is the
