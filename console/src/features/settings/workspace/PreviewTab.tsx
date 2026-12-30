@@ -47,8 +47,8 @@ import { previewInfoFrom, previewScopeUnchanged, previewToken, usePreviewStore }
 // instead of being refetched every time settings open.
 let availCache: boolean | null = null;
 
-export function usePreviewAvailable(): boolean | null {
-  const [ok, setOk] = useState<boolean | null>(availCache);
+export function usePreviewAvailable(): boolean | null | "unread" {
+  const [ok, setOk] = useState<boolean | null | "unread">(availCache);
   useEffect(() => {
     if (availCache !== null) return;
     let cancelled = false;
@@ -59,13 +59,13 @@ export function usePreviewAvailable(): boolean | null {
         const failed = !isOk(res);
         const v = isOk(res) && !!res.previewDomain;
         if (!failed) availCache = v;
-        if (!cancelled) setOk(v);
+        if (!cancelled) setOk(failed ? "unread" : v);
       },
       // A failed fetch (CP unreachable, …) is not the same as "not available", so it is
       // not cached — but it is still hidden for this render: better to hide the entry than
-      // to offer a setting that may not exist.
+      // to offer a setting that may not exist. The rail shows it on `true` alone.
       () => {
-        if (!cancelled) setOk(false);
+        if (!cancelled) setOk("unread");
       },
     );
     return () => {

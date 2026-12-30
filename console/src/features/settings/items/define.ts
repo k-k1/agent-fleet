@@ -3,7 +3,7 @@ import { isDeviceLocalSetting, type Settings } from "../../../lib/settings/prefs
 import type { MsgKey } from "../../../lib/i18n/index.ts";
 import type { ItemClass, ItemText, ItemValues, SettingsItem } from "./types.ts";
 
-type Rest = Partial<Pick<SettingsItem, "under" | "file" | "effect" | "resets">>;
+type Rest = Partial<Pick<SettingsItem, "under" | "file" | "effect" | "resets" | "view" | "needs" | "requires">>;
 
 const sectionOf = (id: string) => id.slice(0, id.indexOf("."));
 

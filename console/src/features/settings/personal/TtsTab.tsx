@@ -51,9 +51,14 @@ export function TtsTab() {
   // setting that can be chosen but does nothing. Until it is known (before the fetch, or when
   // it fails) show everything: nothing is hidden on the basis of no evidence.
   const [engines, setEngines] = useState(ttsStatusCache());
+  const [checking, setChecking] = useState(engines === null);
   useEffect(() => {
     let alive = true;
-    void loadTtsStatus().then((st) => alive && st && setEngines(st));
+    void loadTtsStatus().then((st) => {
+      if (!alive) return;
+      if (st) setEngines(st);
+      setChecking(false);
+    });
     return () => {
       alive = false;
     };
@@ -86,7 +91,7 @@ export function TtsTab() {
     setSettings(TTS_RESET);
   };
   return (
-    <div className="display-settings">
+    <div className="display-settings" data-settings-without={noVv ? "VOICEVOX" : undefined} data-settings-checking={checking ? "VOICEVOX" : undefined}>
       <section className="ds-group">
         <h4 className="ds-title">{tr("tts.tts")}</h4>
         <Row data-settings-item="tts.enabled" label={tr("tts.tts")}>

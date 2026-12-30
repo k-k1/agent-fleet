@@ -2,7 +2,7 @@
 
 English | [日本語](0160-settings-links-backup-assistant.ja.md)
 
-- Status: **accepted** (2026-12-26). Decided with the owner. Of step 1, the list and its test are built (`console/src/features/settings/items`); nothing else is
+- Status: **accepted** (2026-12-26). Decided with the owner. Step 1 is built (the list, its tests and `?settings=<id>`, in `console/src/features/settings/items`), and no setting is saved by being shown; steps 2 to 4 are not
 - Tracking: #7117
 - Related: [0159](0159-assistant-renewal.md) (the Assistant and its approvals) / [0060](0060-settings-export-import.md) (the export file) /
   [0113](0113-member-origin-mark.md) (telling a member's write from a session's)

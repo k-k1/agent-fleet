@@ -792,3 +792,35 @@ button.ssm-row-action.ssm-row-action--danger:hover:not(:disabled) {
 .ssm-confirm-use .field-help {
   display: block;
 }
+
+/* A link to one setting (parts/useSettingsItemLink.ts): a tint on the item it opened, and the
+   reason when the item is not on the page. A tint and not a ring: rows have no padding, so a ring
+   runs through their text, and one drawn further out is cut off where the page clips it. */
+.settings-item-flash {
+  --flash: color-mix(in srgb, var(--accent) 35%, transparent);
+  border-radius: 2px;
+  background-color: var(--flash);
+  box-shadow: 0 0 0 4px var(--flash);
+  animation: settings-item-flash 1.8s ease-in forwards;
+}
+
+@keyframes settings-item-flash {
+  to {
+    background-color: transparent;
+    box-shadow: 0 0 0 4px transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-item-flash {
+    animation: none;
+  }
+}
+
+.settings-link-miss {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--border2);
+  border-left: 3px solid var(--accent);
+  border-radius: 6px;
+}

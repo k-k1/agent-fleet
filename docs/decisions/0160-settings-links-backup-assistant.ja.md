@@ -2,7 +2,7 @@
 
 [English](0160-settings-links-backup-assistant.md) | 日本語
 
-- Status: **承認**（2026-12-26）。オーナーと決めた。順序 1 のうち、一覧とそのテストだけを作った（`console/src/features/settings/items`）。ほかはまだ作っていない
+- Status: **承認**（2026-12-26）。オーナーと決めた。順序 1（一覧とそのテスト、`?settings=<id>`）を作った（`console/src/features/settings/items`）。表示しただけで設定が保存されることもなくした。順序 2〜4 はまだ作っていない
 - 追跡: #7117
 - 関連: [0159](0159-assistant-renewal.ja.md)（アシスタントと承認）/ [0060](0060-settings-export-import.ja.md)（書き出しファイル）/
   [0113](0113-member-origin-mark.ja.md)（メンバーの書き込みとセッションの書き込みを見分ける）

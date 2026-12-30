@@ -77,6 +77,19 @@ describe("Workspace SSH tab", () => {
     expect(ui.getState().settingsSection).toBe("ssh"); // only the dialog's own section moved
   });
 
+  it("stays there for a link to one of its settings, and says why it is empty", async () => {
+    serve(NOT_SERVED);
+    const ui = await open("display");
+    const { openSettingsItem } = await import("./items/link.ts");
+    await act(async () => openSettingsItem("ssh.devices"));
+    expect(document.querySelector(".settings-link-miss")?.textContent).toMatch(/deployment does not offer this page/);
+    expect(document.querySelector('[data-settings-item^="ssh."]')).toBeNull();
+    // Without the link it is the empty pane again.
+    await act(async () => ui.getState().openSettings("ssh"));
+    expect(active()).toBe("display");
+    expect(document.querySelector(".settings-link-miss")).toBeNull();
+  });
+
   it("is present where SSH is served, after MCP tokens & apps, in Outside access", async () => {
     serve({ devices: [] });
     await open("display");

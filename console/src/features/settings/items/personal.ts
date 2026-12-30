@@ -64,7 +64,7 @@ export const KEYS: SettingsItem[] = [
   pref("keys.shell-passthrough", "keys.kt.shellPassLabel", "ordinary", SWITCH, ["setw.shortcuts", "setw.terminal"], "shellTermPassthrough"),
   pref("keys.send-key", "display.send_key", "ordinary", ids(MIRROR_SEND_MODES), ["setw.send_key"], "mirrorSend"),
   pref("keys.reply-suggestions", "keys.kt.quickRepliesLabel", "ordinary", SWITCH, ["setw.quick_replies"], "quickRepliesEnabled"),
-  pref("keys.learned-replies", "seti.learned_replies", "member", LIST, ["setw.quick_replies"], ["quickReplies", "quickRepliesHidden", "quickRepliesPinned"], { file: "apart" }),
+  pref("keys.learned-replies", "seti.learned_replies", "member", LIST, ["setw.quick_replies"], ["quickReplies", "quickRepliesHidden", "quickRepliesPinned"], { file: "apart", needs: "keys.reply-suggestions" }),
   pref("keys.shortcuts", "keys.kt.assignTitle", "ordinary", LIST, ["setw.shortcuts"], "keybindings"),
 ];
 
@@ -72,28 +72,28 @@ export const KEYS: SettingsItem[] = [
 const TTS_VALUES: SettingsItem[] = [
   pref("tts.enabled", "tts.tts", "member", SWITCH, ["setw.speech"], "ttsEnabled"),
   pref("tts.background", "tts.bg_playback", "ordinary", firsts(TTS_BACKGROUND_PLAYBACK_MODES), ["setw.volume"], "ttsBackgroundPlayback"),
-  pref("tts.background-volume", "tts.bg_volume", "ordinary", VOLUME, ["setw.volume"], "ttsBackgroundVolume"),
+  pref("tts.background-volume", "tts.bg_volume", "ordinary", VOLUME, ["setw.volume"], "ttsBackgroundVolume", { needs: "tts.background" }),
   pref("tts.stereo", "tts.stereo", "ordinary", SWITCH, ["setw.stereo"], "ttsStereoByPane"),
-  pref("tts.engine", "tts.engine", "member", firsts(TTS_PROVIDERS), ["setw.speech_service"], "ttsProvider"),
-  pref("tts.language", "tts.lang", "member", firsts(TTS_LANGS), ["setw.language", "setw.speech_service"], "ttsLang"),
-  pref("tts.voicevox-voice", "tts.speaker_voicevox", "ordinary", firsts(VOICEVOX_ZUNDAMON), ["setw.voice"], "ttsVoiceVoicevox"),
-  pref("tts.zundamon-volume", "tts.zundamon_volume", "ordinary", VOLUME, ["setw.volume"], "ttsZundamonVolume"),
-  pref("tts.polly-voice", "tts.speaker_polly", "ordinary", firsts(TTS_POLLY_VOICES), ["setw.voice"], "ttsVoicePolly"),
-  pref("tts.voice-per-session", "tts.voice_per_session", "ordinary", SWITCH, ["setw.voice"], "ttsVoicePerSession"),
-  pref("tts.voice-pool", "tts.characters", "ordinary", LIST, ["setw.voice"], "ttsVoicePool"),
-  pref("tts.emotion", "tts.emotion", "ordinary", SWITCH, ["setw.voice"], "ttsEmotion"),
-  pref("tts.speed", "tts.speed", "ordinary", firsts(TTS_SPEEDS), ["setw.speed"], "ttsSpeed"),
-  pref("tts.read-replies", "tts.autoread_mirror", "member", SWITCH, ["setw.auto_read"], "ttsAutoReadMirror"),
-  pref("tts.read-work", "tts.workread", "member", firsts(TTS_WORK_READ_MODES), ["setw.auto_read"], "ttsWorkRead"),
-  pref("tts.work-volume", "tts.work_volume", "ordinary", VOLUME, ["setw.volume"], "ttsWorkVolume"),
-  pref("tts.read-all-panes", "tts.autoread_all", "member", SWITCH, ["setw.auto_read"], "ttsAutoReadAllPanes"),
-  pref("tts.summarize", "tts.summary_read", "member", SWITCH, ["setw.auto_read", "setw.summary"], "ttsSummaryRead"),
-  pref("tts.read-questions", "tts.read_pending", "member", SWITCH, ["setw.auto_read"], "ttsReadPending"),
-  pref("tts.shorten-code", "tts.abbrev_code", "member", SWITCH, ["setw.pronunciation"], "ttsAbbrevCode"),
-  pref("tts.particle-pause", "tts.particle_pause", "ordinary", SWITCH, ["setw.pronunciation"], "ttsParticlePause"),
-  pref("tts.english-kana", "tts.english_kana", "ordinary", SWITCH, ["setw.pronunciation"], "ttsEnglishKana"),
-  pref("tts.dictionary", "tts.userdict", "ordinary", TEXT, ["setw.pronunciation"], "ttsUserDict"),
-  pref("tts.cache", "tts.cache", "ordinary", firsts(TTS_CACHE_SIZES), ["setw.cache"], "ttsCacheSec"),
+  pref("tts.engine", "tts.engine", "member", firsts(TTS_PROVIDERS), ["setw.speech_service"], "ttsProvider", { needs: "tts.enabled" }),
+  pref("tts.language", "tts.lang", "member", firsts(TTS_LANGS), ["setw.language", "setw.speech_service"], "ttsLang", { needs: "tts.enabled" }),
+  pref("tts.voicevox-voice", "tts.speaker_voicevox", "ordinary", firsts(VOICEVOX_ZUNDAMON), ["setw.voice"], "ttsVoiceVoicevox", { needs: "tts.engine", requires: "VOICEVOX" }),
+  pref("tts.zundamon-volume", "tts.zundamon_volume", "ordinary", VOLUME, ["setw.volume"], "ttsZundamonVolume", { needs: "tts.engine", requires: "VOICEVOX" }),
+  pref("tts.polly-voice", "tts.speaker_polly", "ordinary", firsts(TTS_POLLY_VOICES), ["setw.voice"], "ttsVoicePolly", { needs: "tts.engine" }),
+  pref("tts.voice-per-session", "tts.voice_per_session", "ordinary", SWITCH, ["setw.voice"], "ttsVoicePerSession", { needs: "tts.enabled" }),
+  pref("tts.voice-pool", "tts.characters", "ordinary", LIST, ["setw.voice"], "ttsVoicePool", { needs: "tts.engine", requires: "VOICEVOX" }),
+  pref("tts.emotion", "tts.emotion", "ordinary", SWITCH, ["setw.voice"], "ttsEmotion", { needs: "tts.enabled", requires: "VOICEVOX" }),
+  pref("tts.speed", "tts.speed", "ordinary", firsts(TTS_SPEEDS), ["setw.speed"], "ttsSpeed", { needs: "tts.enabled" }),
+  pref("tts.read-replies", "tts.autoread_mirror", "member", SWITCH, ["setw.auto_read"], "ttsAutoReadMirror", { needs: "tts.enabled" }),
+  pref("tts.read-work", "tts.workread", "member", firsts(TTS_WORK_READ_MODES), ["setw.auto_read"], "ttsWorkRead", { needs: "tts.read-replies" }),
+  pref("tts.work-volume", "tts.work_volume", "ordinary", VOLUME, ["setw.volume"], "ttsWorkVolume", { needs: "tts.read-work" }),
+  pref("tts.read-all-panes", "tts.autoread_all", "member", SWITCH, ["setw.auto_read"], "ttsAutoReadAllPanes", { needs: "tts.read-replies" }),
+  pref("tts.summarize", "tts.summary_read", "member", SWITCH, ["setw.auto_read", "setw.summary"], "ttsSummaryRead", { needs: "tts.read-replies" }),
+  pref("tts.read-questions", "tts.read_pending", "member", SWITCH, ["setw.auto_read"], "ttsReadPending", { needs: "tts.enabled" }),
+  pref("tts.shorten-code", "tts.abbrev_code", "member", SWITCH, ["setw.pronunciation"], "ttsAbbrevCode", { needs: "tts.enabled" }),
+  pref("tts.particle-pause", "tts.particle_pause", "ordinary", SWITCH, ["setw.pronunciation"], "ttsParticlePause", { needs: "tts.enabled", requires: "VOICEVOX" }),
+  pref("tts.english-kana", "tts.english_kana", "ordinary", SWITCH, ["setw.pronunciation"], "ttsEnglishKana", { needs: "tts.enabled", requires: "VOICEVOX" }),
+  pref("tts.dictionary", "tts.userdict", "ordinary", TEXT, ["setw.pronunciation"], "ttsUserDict", { needs: "tts.enabled" }),
+  pref("tts.cache", "tts.cache", "ordinary", firsts(TTS_CACHE_SIZES), ["setw.cache"], "ttsCacheSec", { needs: "tts.enabled" }),
 ];
 const TTS_RESET_KEYS = Object.keys(TTS_RESET) as (keyof Settings)[];
 export const TTS: SettingsItem[] = [
@@ -157,7 +157,7 @@ export const NOTIFICATIONS: SettingsItem[] = [
 
 export const LIMITS: SettingsItem[] = [
   held("control-plane", "limits.audience", "limits.audience", "member", oneOf(["none", "tenant", "members"]), ["setw.limit_board"]),
-  held("control-plane", "limits.members", "limits.audience.members", "member", LIST, ["setw.limit_board"], { under: "limits.audience" }),
+  held("control-plane", "limits.members", "limits.audience.members", "member", LIST, ["setw.limit_board"], { under: "limits.audience", needs: "limits.audience" }),
   held("control-plane", "limits.level", "limits.level", "member", oneOf(["state", "band", "exact"]), ["setw.limit_board"]),
 ];
 
@@ -167,7 +167,7 @@ export const SESSIONS: SettingsItem[] = [
   pref("sessions.messages", "agents.peer_messaging", "member", SWITCH, ["setw.peer"], "peerMessaging", { effect: "new-session" }),
   pref("sessions.start-sessions", "agents.fleet_spawn", "member", SWITCH, ["setw.child_sessions"], "sessionFleetSpawn", { effect: "new-session" }),
   pref("sessions.pr-feedback", "agents.pr_feedback", "member", SWITCH, ["setw.pull_request"], "prFeedback"),
-  pref("sessions.child-limit", "agents.spawn_child_limit", "careful", oneOf(SPAWN_CHILD_LIMITS), ["setw.child_sessions"], "sessionSpawnChildLimit"),
+  pref("sessions.child-limit", "agents.spawn_child_limit", "careful", oneOf(SPAWN_CHILD_LIMITS), ["setw.child_sessions"], "sessionSpawnChildLimit", { needs: "sessions.start-sessions" }),
   pref("sessions.search", "agents.session_search", "member", SWITCH, ["setw.session_search"], "sessionSearch", { effect: "new-session" }),
 ];
 
@@ -199,6 +199,8 @@ export const ASSISTANT: SettingsItem[] = [
   ...SOURCES.map((s) => held("agent", `assistant.source.${s}`, `asst.main.source.${s}`, "member", SWITCH, ["setw.sources"], { under: "asst.main.sources.title" })),
 ];
 
+const needsFeature = (f: (typeof AI_ASSIST_FEATURES)[number]) => (f.enabledKey ? { needs: `aiassist.${f.id}.enabled` } : {});
+
 export const AIASSIST: SettingsItem[] = [
   pref("aiassist.agent-order", "aiassist.agent_order", "careful", ASSISTANT_ORDER, ["setw.agent_order"], "aiAssistOrder"),
   ...ASSISTANT_AGENT_KINDS.map((k) => pref(`aiassist.short-model.${k}`, assistantName(k), "careful", LIVE, ["setw.model"], "aiShortModels", { under: "aiassist.short_models" })),
@@ -206,15 +208,15 @@ export const AIASSIST: SettingsItem[] = [
   // A feature without a key of its own is switched on another page.
   ...AI_ASSIST_FEATURES.flatMap((f) => [
     ...(f.enabledKey ? [pref(`aiassist.${f.id}.enabled`, f.labelKey, "careful", SWITCH, ["setw.suggest"], f.enabledKey)] : []),
-    pref(`aiassist.${f.id}.agent`, "aiassist.feature_agent", "careful", oneOf(["", ...ASSISTANT_AGENT_KINDS]), ["setw.agent_order"], "aiFeatureAgents", { under: f.labelKey }),
-    pref(`aiassist.${f.id}.model`, "aiassist.feature_model", "careful", LIVE, ["setw.model"], "aiFeatureModels", { under: f.labelKey }),
+    pref(`aiassist.${f.id}.agent`, "aiassist.feature_agent", "careful", oneOf(["", ...ASSISTANT_AGENT_KINDS]), ["setw.agent_order"], "aiFeatureAgents", { under: f.labelKey, ...needsFeature(f) }),
+    pref(`aiassist.${f.id}.model`, "aiassist.feature_model", "careful", LIVE, ["setw.model"], "aiFeatureModels", { under: f.labelKey, ...needsFeature(f) }),
   ]),
-  pref("aiassist.auto-translate", "aiassist.mirror_auto_translate", "careful", SWITCH, ["setw.translate"], "mirrorAutoTranslate"),
+  pref("aiassist.auto-translate", "aiassist.mirror_auto_translate", "careful", SWITCH, ["setw.translate"], "mirrorAutoTranslate", { needs: "aiassist.translate.mirror.enabled" }),
 ];
 
 export const IMAGEGEN: SettingsItem[] = [
   pref("imagegen.enabled", "agents.image_generation", "careful", SWITCH, ["setw.image"], "imageGeneration", { effect: "new-session" }),
-  pref("imagegen.provider-order", "agents.image_provider_order", "careful", { type: "order" }, ["setw.image"], "imageProviderOrder"),
+  pref("imagegen.provider-order", "agents.image_provider_order", "careful", { type: "order" }, ["setw.image"], "imageProviderOrder", { needs: "imagegen.enabled" }),
 ];
 
 export const INSTRUCTIONS: SettingsItem[] = [
@@ -227,12 +229,12 @@ export const INSTRUCTIONS: SettingsItem[] = [
 export const SKILLS: SettingsItem[] = [held("agent", "skills.list", "set.tab_skills", "member", NONE, ["setw.skills"])];
 
 export const MEMORY: SettingsItem[] = [
-  pref("memory.enabled", "mem.af_switch", "member", SWITCH, ["setw.memory"], "agentMemory", { effect: "new-session" }),
-  held("agent", "memory.claude-sync", "seti.claude_sync", "member", NONE, ["setw.memory"]),
-  pref("memory.outside", "mem.ext_switch", "member", oneOf(["off", "read", "write"]), ["setw.memory_outside"], "externalMemory"),
-  pref("memory.tidy-up", "mem.cs_switch", "member", SWITCH, ["setw.memory_tidy"], "memoryConsolidation"),
-  held("agent", "memory.tidy-up-run", "mem.cs_status_title", "member", NONE, ["setw.memory_tidy"]),
-  pref("memory.lint", "mem.ls_switch", "member", SWITCH, ["setw.memory_lint"], "memoryLintSchedule"),
+  pref("memory.enabled", "mem.af_switch", "member", SWITCH, ["setw.memory"], "agentMemory", { effect: "new-session", view: "settings" }),
+  held("agent", "memory.claude-sync", "seti.claude_sync", "member", NONE, ["setw.memory"], { view: "settings" }),
+  pref("memory.outside", "mem.ext_switch", "member", oneOf(["off", "read", "write"]), ["setw.memory_outside"], "externalMemory", { view: "settings" }),
+  pref("memory.tidy-up", "mem.cs_switch", "member", SWITCH, ["setw.memory_tidy"], "memoryConsolidation", { view: "settings" }),
+  held("agent", "memory.tidy-up-run", "mem.cs_status_title", "member", NONE, ["setw.memory_tidy"], { view: "settings" }),
+  pref("memory.lint", "mem.ls_switch", "member", SWITCH, ["setw.memory_lint"], "memoryLintSchedule", { view: "settings" }),
   ...(
     [
       ["claude", "mem.ci_title", "setw.import"],
@@ -243,15 +245,15 @@ export const MEMORY: SettingsItem[] = [
       ["lint", "mem.lint_title", "setw.memory_lint"],
       ["promote", "mem.promo_title", "setw.memory"],
     ] as const
-  ).map(([source, label, words]) => held("agent", `memory.task.${source}`, label, "member", NONE, [words], { under: "mem.view_importexport" })),
+  ).map(([source, label, words]) => held("agent", `memory.task.${source}`, label, "member", NONE, [words], { under: "mem.view_importexport", view: "importexport" })),
 ];
 
 export const MEMORY_SNAPSHOTS: SettingsItem[] = [
-  held("cli", "memorysnapshots.codex", "seti.codex_memories", "member", SWITCH, ["setw.memory"], { effect: "new-session" }),
-  held("agent", "memorysnapshots.auto", "mem.auto_label", "careful", SWITCH, ["setw.snapshot"]),
+  held("cli", "memorysnapshots.codex", "seti.codex_memories", "member", SWITCH, ["setw.memory"], { effect: "new-session", view: "targets" }),
+  held("agent", "memorysnapshots.auto", "mem.auto_label", "careful", SWITCH, ["setw.snapshot"], { view: "targets" }),
   held("agent", "memorysnapshots.now", "mem.snapshot_now", "member", NONE, ["setw.snapshot"]),
-  held("agent", "memorysnapshots.history", "mem.view_history", "member", NONE, ["setw.snapshot", "setw.restore"]),
-  held("agent", "memorysnapshots.transfer", "mem.view_transfer", "member", NONE, ["setw.import", "setw.export"]),
+  held("agent", "memorysnapshots.history", "mem.view_history", "member", NONE, ["setw.snapshot", "setw.restore"], { view: "history" }),
+  held("agent", "memorysnapshots.transfer", "mem.view_transfer", "member", NONE, ["setw.import", "setw.export"], { view: "transfer" }),
 ];
 
 export const ABOUT: SettingsItem[] = [held("browser", "about.page", "set.tab_about", "ordinary", NONE, ["setw.version"], { page: true })];

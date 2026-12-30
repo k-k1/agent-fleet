@@ -34,7 +34,7 @@ export function ClaudeBehavior({
   return (
     <ProviderCard id="claude" name={kindDisplayName("claude")} status={undefined}>
       {head}
-      <CardSettings>
+      <CardSettings kind="claude">
         <LaunchDefaults kind="claude" />
         <ThinkingRow kind="claude" />
         <StreamRepliesRow kind="claude" />
@@ -138,7 +138,7 @@ export function CodexBehavior({
     <ProviderCard id="codex" name={kindDisplayName("codex")} status={undefined}>
       {head}
       {/* RTK is a workspace-level flag (independent of Codex auth) — pre-settable. */}
-      <CardSettings>
+      <CardSettings kind="codex">
         <LaunchDefaults kind="codex" />
         <ThinkingRow kind="codex" />
         <SettingRow data-settings-item="agents.codex.remember-defaults" label={tr("agents.codex_remember_defaults")}>
@@ -201,7 +201,7 @@ export function GrokBehavior({
     <ProviderCard id="grok" name={kindDisplayName("grok")} status={undefined}>
       {head}
       <CliInstall kind="grok" running={running} supported={supported} />
-      <CardSettings>
+      <CardSettings kind="grok">
         <LaunchDefaults kind="grok" />
         {agents && typeof agents.grok_rtk === "boolean" && (
           <>
@@ -218,7 +218,7 @@ export function CursorBehavior({ head }: { head?: ReactNode }) {
   return (
     <ProviderCard id="cursor" name={kindDisplayName("cursor")} status={undefined}>
       {head}
-      <CardSettings>
+      <CardSettings kind="cursor">
         <LaunchDefaults kind="cursor" />
       </CardSettings>
     </ProviderCard>
@@ -238,7 +238,7 @@ export function CopilotBehavior({
   return (
     <ProviderCard id="copilot" name={kindDisplayName("copilot")} status={undefined}>
       {head}
-      <CardSettings>
+      <CardSettings kind="copilot">
         <LaunchDefaults kind="copilot" />
         {agents && (
           <>
@@ -261,7 +261,7 @@ export function KiroBehavior({ head, running = false, supported }: { head?: Reac
     <ProviderCard id="kiro" name={kindDisplayName("kiro")} status={undefined}>
       {head}
       <CliInstall kind="kiro" running={running} supported={supported} />
-      <CardSettings>
+      <CardSettings kind="kiro">
         <LaunchDefaults kind="kiro" />
       </CardSettings>
     </ProviderCard>
@@ -283,7 +283,7 @@ export function AgyBehavior({
       {head}
       {/* RTK is a workspace-level flag (independent of agy auth) — pre-settable,
           same block shape as the Codex / opencode cards. */}
-      <CardSettings>
+      <CardSettings kind="agy">
         <LaunchDefaults kind="agy" />
         {agents && (
           <>
@@ -313,7 +313,7 @@ export function OpencodeBehavior({
   return (
     <ProviderCard id="opencode" name={kindDisplayName("opencode")} status={undefined}>
       {head}
-      <CardSettings>
+      <CardSettings kind="opencode">
         <LaunchDefaults kind="opencode" />
         <ThinkingRow kind="opencode" />
         {agents && (
@@ -350,7 +350,7 @@ export function LcppBehavior({ head }: { head?: ReactNode }) {
         </SettingRow>
         <p className="ps-note">{tr(s.lcppEnabled ? "agents.lcpp_enabled_note_on" : "agents.lcpp_enabled_note_off")}</p>
       </div>
-      <CardSettings>
+      <CardSettings kind="lcpp">
         <LaunchDefaults kind="lcpp" />
       </CardSettings>
     </ProviderCard>
@@ -374,7 +374,7 @@ export function MuseBehavior({ head, running = false, supported }: { head?: Reac
           are client-side settings, so they work while the workspace is stopped and before the
           binary is installed. The model picker is empty until both are true, which is the
           honest answer — the catalogue is the signed-in account's. */}
-      <CardSettings>
+      <CardSettings kind="muse">
         <LaunchDefaults kind="muse" />
       </CardSettings>
     </ProviderCard>

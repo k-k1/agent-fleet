@@ -23,6 +23,8 @@ import { useBackClose } from "../../lib/backClose.ts";
 import { Modal } from "../../ui/Modal.tsx";
 import { PrefsSyncBanner } from "./PrefsSyncBanner.tsx";
 import { SectionBoundary } from "./parts/SectionBoundary.tsx";
+import { useSettingsItemLink } from "./parts/useSettingsItemLink.ts";
+import { SettingsLinkMiss } from "./parts/SettingsLinkMiss.tsx";
 import { useRevealActiveRailItem } from "./parts/useRevealActiveRailItem.ts";
 import { DisplayTab } from "./personal/DisplayTab.tsx";
 import { AccountTab } from "./personal/AccountTab.tsx";
@@ -195,6 +197,7 @@ export function SettingsDialog() {
   // The Danger zone holds Recreate and Clean home only, and both need a runtime that can reach
   // the home (whoami.home_wipe). Hidden until whoami says so, since both destroy data.
   const homeWipe = useTenantStore((s) => s.whoami?.home_wipe === true);
+  const whoamiKnown = useTenantStore((s) => !!s.whoami);
   const closeSettings = useSettingsUI((s) => s.closeSettings);
   const settingsSection = useSettingsUI((s) => s.settingsSection);
   // Initial section comes from the store (a requested deep-link, else the restored
@@ -209,7 +212,7 @@ export function SettingsDialog() {
   // the detail view, and scrolling to an element under display:none does nothing.
   const [entered, setEntered] = useState(() => {
     const st = useSettingsUI.getState();
-    return st.settingsTarget !== null || st.settingsView !== null;
+    return st.settingsTarget !== null || st.settingsView !== null || st.settingsItem !== null;
   });
   // A detail view gets its own history layer above Modal's close layer. Therefore the
   // first device/browser back returns to this list and the second closes the modal.
@@ -220,10 +223,11 @@ export function SettingsDialog() {
   // CloudWatch → AWS SSM jumps the rail to the target and drills in on mobile. Skip
   // the mount pass so a newly opened phone modal still begins at the list.
   // A remembered or requested "ssh" on a deployment that serves none has no rail item to stand on
-  // and would leave an empty pane: land on Display instead.
+  // and would leave an empty pane: land on Display instead. A link to it stays, to say why.
+  const settingsItem = useSettingsUI((s) => s.settingsItem);
   useEffect(() => {
-    if (sshServed === false && section === "ssh") setSection("display");
-  }, [sshServed, section]);
+    if (sshServed === false && section === "ssh" && !settingsItem) setSection("display");
+  }, [sshServed, section, settingsItem]);
 
   const mountedSettingsSection = useRef(false);
   useEffect(() => {
@@ -249,6 +253,37 @@ export function SettingsDialog() {
     if (settingsView) setEntered(true);
   }, [settingsView]);
 
+  // The same for a link to an item. The page is set here too: it can be the one asked for last while
+  // another is showing (the fallback from "ssh" above).
+  const mountedSettingsItem = useRef(false);
+  useEffect(() => {
+    if (!mountedSettingsItem.current) {
+      mountedSettingsItem.current = true;
+      return;
+    }
+    if (!settingsItem) return;
+    const asked = useSettingsUI.getState().settingsSection;
+    if (ALL_SECTIONS.includes(asked)) setSection(asked);
+    setEntered(true);
+  }, [settingsItem]);
+  const contentRef = useRef<HTMLDivElement>(null);
+  // Preview and ssh draw their tab when the answer could not be read, and it says so itself.
+  const offered =
+    section === "cost"
+      ? costProfile?.unread
+        ? "unread"
+        : (costProfile?.available ?? null)
+      : section === "preview"
+        ? previewAvail !== false
+        : section === "ssh"
+          ? sshServed
+          : section === "danger"
+            ? whoamiKnown
+              ? homeWipe
+              : null
+            : true;
+  const linkMiss = useSettingsItemLink(contentRef, section, offered);
+
   // Remember the last-opened section (localStorage) so reopening lands here; the store's
   // openSettings() restores it on the next open (first-ever open defaults to Display).
   useEffect(() => {
@@ -261,7 +296,7 @@ export function SettingsDialog() {
     // Mirror the rail choice into the store: the follow-effect above only fires when the
     // requested section changes, so a stale store value would swallow a later
     // openSettings() back to the section the rail just left (cross-tab links).
-    useSettingsUI.setState({ settingsSection: key });
+    useSettingsUI.setState({ settingsSection: key, settingsItem: null });
     setSection(key);
     setEntered(true);
   };
@@ -302,7 +337,7 @@ export function SettingsDialog() {
               </div>
             ))}
           </nav>
-          <div className="settings-content">
+          <div className="settings-content" ref={contentRef}>
             <div className="settings-crumb">
               <button type="button" className="settings-back" onClick={() => setEntered(false)}>
                 ‹ {tr("set.back")}
@@ -312,6 +347,7 @@ export function SettingsDialog() {
               </span>
             </div>
             <PrefsSyncBanner />
+            <SettingsLinkMiss miss={linkMiss} />
             <SectionBoundary resetKey={section}>
               {section === "credentials" && <CredentialsTab />}
               {section === "agents" && <AgentsTab />}

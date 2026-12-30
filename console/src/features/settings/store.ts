@@ -139,8 +139,14 @@ interface SettingsUIStore {
   /** The view inside the opened section that a "section:view" request named (memorysnapshots:transfer).
    *  The section's view-nav consumes it once; null = nothing asked, so the remembered view wins. */
   settingsView: string | null;
-  openSettings(section?: string, opts?: { addPort?: number; target?: string }): void;
+  /** The entry of the settings list a link asked for (items/link.ts). What hides it unfolds, and
+   *  parts/useSettingsItemLink.ts scrolls to it and clears this. While the item is not on the page
+   *  this stays set, so that it is still found when it appears. A new object per open, so the same
+   *  link works twice. */
+  settingsItem: { id: string } | null;
+  openSettings(section?: string, opts?: { addPort?: number; target?: string; item?: string }): void;
   clearSettingsTarget(): void;
+  clearSettingsItem(): void;
   clearSettingsView(): void;
   clearPreviewAddPort(): void;
   closeSettings(): void;
@@ -170,8 +176,9 @@ export const useSettingsUI = create<SettingsUIStore>((set) => ({
   previewAddPort: null,
   settingsTarget: null,
   settingsView: null,
+  settingsItem: null,
 
-  openSettings(section?: string, opts?: { addPort?: number; target?: string }) {
+  openSettings(section?: string, opts?: { addPort?: number; target?: string; item?: string }) {
     // "section:view" names a view of a section that has a view-nav (memorysnapshots:transfer).
     const [sec, view] = (section ?? "").split(":");
     section = sec;
@@ -184,6 +191,7 @@ export const useSettingsUI = create<SettingsUIStore>((set) => ({
       previewAddPort: opts?.addPort ?? null,
       settingsTarget: opts?.target ?? null,
       settingsView: view || null,
+      settingsItem: opts?.item ? { id: opts.item } : null,
     });
   },
   clearTenantAppTarget() {
@@ -191,6 +199,9 @@ export const useSettingsUI = create<SettingsUIStore>((set) => ({
   },
   clearSettingsTarget() {
     set({ settingsTarget: null });
+  },
+  clearSettingsItem() {
+    set({ settingsItem: null });
   },
   clearSettingsView() {
     set({ settingsView: null });
@@ -200,7 +211,7 @@ export const useSettingsUI = create<SettingsUIStore>((set) => ({
   },
   closeSettings() {
     // Close-on-back is handled by ui/Modal (useBackClose); just drop the flag.
-    set({ settingsOpen: false, previewAddPort: null, settingsTarget: null, settingsView: null });
+    set({ settingsOpen: false, previewAddPort: null, settingsTarget: null, settingsView: null, settingsItem: null });
   },
 
   // The admin modal rides on the same ui/Modal as the personal settings, so close-on-back is
