@@ -87,8 +87,9 @@ function tenantHintFromURL(): string {
 }
 
 // A refused storage write (quota, private mode) must not reject init(): `resolved` would stay false
-// for good and every launch is held on it. setTenant has moved the request side before it throws,
-// so the store follows it.
+// for good and every launch is held on it. Nor may it stop a switch half way. setTenant has moved
+// the request side before it throws, so the store follows it, and with it the screen and
+// useScopeSwitches.
 function persistTenant(slug: string): void {
   try {
     setTenant(slug);
@@ -254,7 +255,7 @@ export const useTenantStore = create<TenantStore>((set) => ({
   async select(slug: string) {
     if (slug === getTenant()) return;
     if (!(await confirmDirtyNavigation("tenant"))) return;
-    setTenant(slug);
+    persistTenant(slug);
     set({ tenant: slug });
   },
 }));
