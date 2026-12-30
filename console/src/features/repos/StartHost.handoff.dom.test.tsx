@@ -9,7 +9,7 @@
 // error's `status` with the HTTP status, which is why the CP names the offer's in offerStatus).
 // The dialog is a stub that presses launch.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { LaunchOpts } from "./LaunchModal.tsx";
 
@@ -18,7 +18,8 @@ vi.mock("./useRepoRail.ts", () => ({ useRepoRailContext: () => ({ access: { kind
 vi.mock("./StartModal.tsx", () => ({ StartModal: () => null }));
 vi.mock("../mirror/HandoffProposal.tsx", () => ({ markHandoffLaunched: vi.fn() }));
 vi.mock("./LaunchModal.tsx", () => ({
-  LaunchModal: (p: { onLaunch: (o: LaunchOpts) => Promise<{ ok: boolean }> }) => (
+  LaunchModal: (p: { notice?: ReactNode; onLaunch: (o: LaunchOpts) => Promise<{ ok: boolean }> }) => (<>
+    {p.notice}
     <button
       type="button"
       data-testid="launch"
@@ -33,10 +34,11 @@ vi.mock("./LaunchModal.tsx", () => ({
     >
       launch
     </button>
-  ),
+  </>),
 }));
 
 const { StartHost } = await import("./StartHost.tsx");
+const { useReposStore } = await import("./store.ts");
 const { useLaunchSeed, useLaunchTarget } = await import("./store.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { useTenantStore } = await import("../../core/store/tenant.ts");
@@ -686,5 +688,89 @@ describe("launching from a received handoff", () => {
       await pressLaunch();
       expect(posts("/offer-1/take")[0]).toEqual({ token: "tok-u" });
     });
+  });
+});
+
+describe("the project of a launch from the member's own proposal", () => {
+  const select = () => host.querySelector("select");
+  const base = "/home/dev/repos/private";
+  // What the server says of the working copy and its shares, whatever the page held before.
+  let shares: unknown[] = [];
+  const open = async (folder: string, seed: [string, string, string?] = ["s-old", "h-1"], path = base) => {
+    const lists: Record<string, unknown> = {
+      "/api/projects": { projects: [{ id: "prj_1", name: "Shop", instructions: "", repos: [{ folder, state: "ok" }] }] },
+      "/api/repos": { repos: [{ name: "private", path: base, workingCopyId: "wc_new" }] },
+      "/api/session-shares": { shares },
+    };
+    routes({ "/api/projects/launch": { status: 200, body: { name: "s-new" } }, "/api/sessions": { status: 200, body: { name: "s-new" } } });
+    const answer = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      lists[new URL(url, "http://console.test/").pathname] ? new Response(JSON.stringify(lists[new URL(url, "http://console.test/").pathname]), { status: 200 }) : answer(url, init),
+    );
+    await act(async () => {
+      useLaunchSeed.getState().set("carry on", "Carry on", ...seed);
+      useLaunchTarget.getState().open({ name: "private", path, branch: "main" } as never);
+    });
+    for (let i = 0; i < 5; i++) await act(async () => await new Promise((r) => setTimeout(r, 0)));
+  };
+
+  const choose = () =>
+    act(async () => {
+      select()!.value = "prj_1";
+      select()!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+
+  it("is none unless the member chooses one", async () => {
+    await open("private");
+    expect(select()!.value).toBe("");
+    await pressLaunch();
+    expect(posts("/api/projects/launch")).toEqual([]);
+    expect(posts("/api/sessions")[0]).not.toHaveProperty("project_id");
+  });
+
+  it("is sent with the proposal once chosen", async () => {
+    await open("private");
+    await choose();
+    await pressLaunch();
+    expect(posts("/api/sessions")).toEqual([]);
+    expect(posts("/api/projects/launch")[0]).toMatchObject({ project_id: "prj_1", project_repo: "private", origin_session: "s-old", origin_proposal: "h-1", initial_prompt: "carry on" });
+  });
+
+  it("is not offered for a handoff from another member, nor without a proposal", async () => {
+    await open("private", ["", "", "offer-1"]);
+    expect(select()).toBeNull();
+    await open("private", ["", ""]);
+    expect(select()).toBeNull();
+  });
+
+  it("is not offered in another checkout of the same name", async () => {
+    await open("private", undefined, "/home/dev/checkout/private");
+    expect(select()).toBeNull();
+    await open("private", undefined, base + "/sub");
+    expect(select()).toBeNull();
+  });
+
+  it("is taken back when the repository leaves the list", async () => {
+    await open("private");
+    await choose();
+    await act(async () => useReposStore.setState({ repos: [] }));
+    expect(select()).toBeNull();
+    await pressLaunch();
+    expect(posts("/api/projects/launch")).toEqual([]);
+    expect(posts("/api/sessions")).toHaveLength(1);
+  });
+
+  it("warns of the share of a clone the page does not know yet", async () => {
+    useReposStore.setState({ repos: [{ name: "private", path: base, workingCopyId: "wc_old" }] as never });
+    shares = [{ id: "sh", scope: { type: "repo", key: "wc_new" } }];
+    await open("private");
+    await choose();
+    expect(host.querySelector(".pjx-warn")?.textContent).toBe(t("pjx.shared_warning", { folders: "private" }));
+    shares = [];
+  });
+
+  it("is not offered in a repository no project lists", async () => {
+    await open("other");
+    expect(select()).toBeNull();
   });
 });
