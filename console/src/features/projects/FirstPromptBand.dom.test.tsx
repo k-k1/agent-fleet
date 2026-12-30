@@ -12,7 +12,7 @@ vi.mock("../../core/api/client.ts", async (orig) => ({
   pasteImage: (...a: unknown[]) => pasteImage(...a),
 }));
 const { FirstPromptBand } = await import("./FirstPromptBand.tsx");
-const { sendFirstPrompt, setFirstPromptFiles, useFirstPrompts } = await import("./firstPrompt.ts");
+const { checkKept, sendFirstPrompt, setFirstPromptFiles, useFirstPrompts } = await import("./firstPrompt.ts");
 const { readAttachDraft, settleAttachDraft, writeAttachDraft } = await import("../../lib/attachDraft.ts");
 const { useSessionsStore } = await import("../sessions/store.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
@@ -162,6 +162,27 @@ describe("the first task of a session started from a project", () => {
       });
       expect(await send(png("a"))).toBe(false);
       expect(await shown()).toBe(true);
+    });
+
+    it("keeps the warning when an older check ends after it", async () => {
+      let reads = 0;
+      let release!: () => void;
+      const a = () => new TextEncoder().encode("a").buffer as ArrayBuffer;
+      // Read by the store, then by the check of that write, which is held, then by the last check.
+      const file = Object.assign(png("a"), {
+        arrayBuffer: () => (++reads === 2 ? new Promise<ArrayBuffer>((r) => (release = () => r(a()))) : Promise.resolve(a())),
+      });
+      setFirstPromptFiles("pp_1", [{ file, path: "" }]);
+      await vi.waitFor(() => expect(reads).toBe(2));
+      await writeAttachDraft(key, [{ name: "image.png", type: "image/png", image: true, path: "", file: png("b") }]);
+      // As at the end of a send.
+      await checkKept("pp_1");
+      expect(await shown()).toBe(true);
+      await act(async () => {
+        release();
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      expect(band()!.textContent).toContain(t("pjx.first_not_kept"));
     });
 
     it("tells two pasted pictures of one name and size apart", async () => {
