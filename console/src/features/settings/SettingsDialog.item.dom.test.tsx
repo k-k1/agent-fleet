@@ -43,6 +43,7 @@ const pages: Record<string, unknown> = {
   "api/agents/memory/roots": { roots: [{ kind: "claude", label: "Claude", scopes: false, files: 1, bytes: 1, projects: [] }], auto: false, autoLocked: false },
   "api/limit-board/me": { audience: "none", level: "state", members: [], publishes: [] },
   "api/limit-history": { accounts: [] },
+  "api/env/ws-settings": { previewDomain: "preview.example.test", previewPorts: [] },
 };
 const standard = (path: string) =>
   path === "api/agents/kinds"
@@ -144,6 +145,35 @@ describe("a link to an item", () => {
     await open("sessions.budget");
     expect(page()).toBe("sessions");
     expect(flashed()).toContain("sessions.budget");
+  });
+
+  it("is still found when the item goes away before it settled", async () => {
+    act(() => setSettings({ ttsEnabled: true, ttsAutoReadMirror: true, ttsWorkRead: "all" as never }));
+    await open("tts.work-volume");
+    expect(flashed()).toEqual(["tts.work-volume"]);
+    act(() => setSettings({ ttsEnabled: false }));
+    await settle(5000);
+    expect(miss()).toMatch(/depends on “.+”/);
+    act(() => setSettings({ ttsEnabled: true }));
+    await settle();
+    expect(flashed()).toEqual(["tts.work-volume"]);
+    expect(miss()).toBe("");
+    act(() => setSettings({ ttsEnabled: false }));
+  });
+
+  it("marks the new element when the page draws the item anew", async () => {
+    await open("display.theme");
+    const old = el("display.theme")!;
+    const anew = old.cloneNode(true) as HTMLElement;
+    anew.classList.remove("settings-item-flash");
+    const parent = old.parentElement!;
+    const next = old.nextSibling;
+    parent.replaceChild(anew, old);
+    await settle();
+    expect(anew.classList.contains("settings-item-flash")).toBe(true);
+    // React still owns the first one.
+    anew.remove();
+    parent.insertBefore(old, next);
   });
 
   it("does not scroll someone who has started to use the page", async () => {

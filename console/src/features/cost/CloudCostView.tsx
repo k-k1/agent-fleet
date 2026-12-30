@@ -29,6 +29,8 @@ export type CostProfile = {
   attributable?: string[];
   shared?: string[];
   verified: boolean;
+  /** Set here, not by the CP: the answer could not be read, so `available: false` is not one. */
+  unread?: true;
 };
 
 // Cost allocation tag activation state returned by the CP. A key under `pending` means that axis's
@@ -62,8 +64,8 @@ export function useCostProfile(): CostProfile | null {
   const [p, setP] = useState<CostProfile | null>(null);
   useEffect(() => {
     api("api/cost/profile")
-      .then((d) => setP(d && typeof d.available === "boolean" ? d : { runtime: "", available: false, verified: false }))
-      .catch(() => setP({ runtime: "", available: false, verified: false }));
+      .then((d) => setP(d && typeof d.available === "boolean" ? d : { runtime: "", available: false, verified: false, unread: true }))
+      .catch(() => setP({ runtime: "", available: false, verified: false, unread: true }));
   }, []);
   return p;
 }

@@ -267,8 +267,21 @@ export function SettingsDialog() {
     setEntered(true);
   }, [settingsItem]);
   const contentRef = useRef<HTMLDivElement>(null);
+  // Preview and ssh draw their tab when the answer could not be read, and it says so itself.
   const offered =
-    section === "cost" ? (costProfile?.available ?? null) : section === "ssh" ? sshServed : section === "danger" ? (whoamiKnown ? homeWipe : null) : true;
+    section === "cost"
+      ? costProfile?.unread
+        ? "unread"
+        : (costProfile?.available ?? null)
+      : section === "preview"
+        ? previewAvail !== false
+        : section === "ssh"
+          ? sshServed
+          : section === "danger"
+            ? whoamiKnown
+              ? homeWipe
+              : null
+            : true;
   const linkMiss = useSettingsItemLink(contentRef, section, offered);
 
   // Remember the last-opened section (localStorage) so reopening lands here; the store's

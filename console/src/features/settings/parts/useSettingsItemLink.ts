@@ -13,7 +13,7 @@ const SETTLE_MS = 1500;
 /** Why the item a link asked for is not on the page. `of` names the item or agent it depends on. */
 export interface LinkMiss {
   item?: SettingsItem;
-  why: "unknown" | "page" | "needs" | "stopped" | "agent" | "other";
+  why: "unknown" | "page" | "unread" | "needs" | "stopped" | "agent" | "other";
   of?: ItemText;
 }
 
@@ -42,8 +42,8 @@ const same = (a: LinkMiss | null, b: LinkMiss | null) => a?.item === b?.item && 
 /** Honours openSettingsItem: scrolls the item's element into view and flashes it once the page has
  *  drawn it. Returns why it is not there when the page does not draw it, for the dialog to say; the
  *  item is still found when it appears later, and the reason goes. `offered` is false for a page this
- *  deployment does not have, and null while that is not known. */
-export function useSettingsItemLink(content: RefObject<HTMLElement | null>, section: string, offered: boolean | null): LinkMiss | null {
+ *  deployment does not have, null while that is not known, and "unread" when it could not be read. */
+export function useSettingsItemLink(content: RefObject<HTMLElement | null>, section: string, offered: boolean | null | "unread"): LinkMiss | null {
   const asked = useSettingsUI((s) => s.settingsItem);
   const clear = useSettingsUI((s) => s.clearSettingsItem);
   const [miss, setMiss] = useState<LinkMiss | null>(null);
@@ -58,8 +58,8 @@ export function useSettingsItemLink(content: RefObject<HTMLElement | null>, sect
     }
     // While the dialog switches pages, the old one is still drawn for a render.
     if (item.section !== section || offered === null) return;
-    if (!offered) {
-      setMiss({ item, why: "page" });
+    if (offered !== true) {
+      setMiss({ item, why: offered === false ? "page" : "unread" });
       return forget;
     }
     if (item.page) {
@@ -68,6 +68,7 @@ export function useSettingsItemLink(content: RefObject<HTMLElement | null>, sect
     }
     let late = false;
     let settle: ReturnType<typeof setTimeout> | undefined;
+    let shown: HTMLElement | undefined;
     // Someone already using the page is not scrolled away from what they are doing.
     let touched = false;
     const touch = () => {
@@ -77,7 +78,10 @@ export function useSettingsItemLink(content: RefObject<HTMLElement | null>, sect
     const look = () => {
       const el = drawn(root, item.id);
       if (!el) {
-        if (!late || settle) return;
+        // Gone again before it settled: the link waits for it as before.
+        clearTimeout(settle);
+        settle = shown = undefined;
+        if (!late) return;
         // Setting an equal reason again would draw the notice again, which this observer sees.
         const next = reasonFor(item, root);
         setMiss((cur) => (same(cur, next) ? cur : next));
@@ -87,10 +91,12 @@ export function useSettingsItemLink(content: RefObject<HTMLElement | null>, sect
         const tall = el.offsetHeight > root.clientHeight / 2;
         el.scrollIntoView?.({ block: tall ? "start" : "center" });
       }
-      if (settle) return;
+      if (el === shown) return;
+      // Another element than the one marked: the page drew the item anew.
+      shown = el;
       setMiss(null);
       flashSettingsItem(el);
-      settle = setTimeout(clear, SETTLE_MS);
+      settle ??= setTimeout(clear, SETTLE_MS);
     };
     const observer = new MutationObserver(look);
     observer.observe(root, { childList: true, subtree: true });

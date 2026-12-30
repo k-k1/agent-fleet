@@ -856,6 +856,7 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "set.link_missing": "“{name}” is not on this page.",
   "set.link_unknown": "This link points to a setting this Console does not know. It may have been removed, or belong to another version.",
   "set.link_page": "This deployment does not offer this page.",
+  "set.link_unread": "Whether this deployment offers this page could not be checked. Close Settings and open the link again.",
   "set.link_needs": "Whether it is shown depends on “{name}”.",
   "set.link_stopped": "The workspace is not running. Start it to see this setting.",
   "set.link_agent": "{name} is not offered to you here, or you have turned it off.",

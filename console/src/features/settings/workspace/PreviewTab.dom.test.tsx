@@ -106,7 +106,7 @@ afterEach(() => {
 });
 
 describe("usePreviewAvailable", () => {
-  const probe = (usePreviewAvailable: () => boolean | null) => {
+  const probe = (usePreviewAvailable: () => boolean | null | "unread") => {
     return function Probe() {
       const v = usePreviewAvailable();
       return <span id="v">{v === null ? "pending" : String(v)}</span>;
@@ -149,7 +149,7 @@ describe("usePreviewAvailable", () => {
     const { usePreviewAvailable } = await freshModule();
     const P = probe(usePreviewAvailable);
     await mount(<P />);
-    expect(read()).toBe("false");
+    expect(read()).toBe("unread");
     api.mockResolvedValueOnce(wsSettings());
     await remount(P);
     expect(api).toHaveBeenCalledTimes(2);
