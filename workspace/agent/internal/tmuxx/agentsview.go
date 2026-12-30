@@ -14,6 +14,11 @@ const (
 	leaveAgentsKeyWait = 1500 * time.Millisecond
 	leaveAgentsWait    = 6 * time.Second
 	leaveAgentsPoll    = 50 * time.Millisecond
+
+	// A screen counts once this many reads in a row agree. A box with no rail under it needs more:
+	// it is what is left when the last agent ends, but also what a repaint shows before the rail.
+	leaveAgentsReads       = 2
+	leaveAgentsReadsNoRail = 10
 )
 
 // LeaveAgentsView tries to put a claude pane's input box back on the session's own conversation,
@@ -53,15 +58,17 @@ type agentsPane struct {
 //
 // Never Esc while an agent is selected: with the cursor in the input box it STOPS that agent.
 // Never a key from a screen the last key has not changed: ↑ in the input box recalls a prompt from
-// the history. Nothing is pressed while a draft is present: Enter on the rail selects rather than
-// sends, but if the view had drifted, sending someone's half-written text would be unrecoverable.
+// the history. And never success from a screen that merely shows no agent selected: a capture taken
+// while claude repaints can lack the rail, and the text would go to the agent.
+//
+// Nothing is pressed while a draft is present: Enter on the rail selects rather than sends, but if
+// the view had drifted, sending someone's half-written text would be unrecoverable.
 func leaveAgentsView(p agentsPane) bool {
-	styled, ok := p.capture()
+	at, styled, _, ok := p.settled(agentsScreen{}, leaveAgentsKeyWait)
 	if !ok {
 		return false
 	}
-	at := readAgentsScreen(styled)
-	for left := leaveAgentsWait; at.away || at.cursor != railNoCursor; {
+	for left := leaveAgentsWait; !at.main || at.cursor != railNoCursor; {
 		key := "Up"
 		switch {
 		case at.home:
@@ -74,13 +81,13 @@ func leaveAgentsView(p agentsPane) bool {
 			key = "Enter"
 		}
 		if left <= 0 || !p.press(key) {
-			return !at.away
+			return at.main
 		}
 		next, frame, spent, ok := p.settled(at, min(left, leaveAgentsKeyWait))
 		if !ok {
 			// With main selected only closing the rail was left, and text typed over an open rail
 			// goes to the input box (measured on 2.1.358).
-			return !at.away
+			return at.main
 		}
 		at, styled = next, frame
 		left -= spent
@@ -88,22 +95,27 @@ func leaveAgentsView(p agentsPane) bool {
 	return true
 }
 
-// settled waits until the screen differs from the one the key was pressed on and reads the same
-// twice, so that a capture taken in the middle of a repaint picks no key.
+// settled waits until the pane shows where the input box is bound, differs from the screen the key
+// was pressed on (the zero value before the first key) and reads the same several times in a row, so
+// that a capture taken in the middle of a repaint decides nothing.
 func (p agentsPane) settled(from agentsScreen, wait time.Duration) (at agentsScreen, styled string, spent time.Duration, ok bool) {
-	last := from
+	last, reads := from, 0
 	for spent < wait {
 		p.sleep(leaveAgentsPoll)
 		spent += leaveAgentsPoll
-		frame, read := p.capture()
-		if !read {
-			continue
-		}
+		frame, _ := p.capture()
 		now := readAgentsScreen(frame)
-		if now != from && now == last {
+		if now != last {
+			last, reads = now, 0
+		}
+		reads++
+		need := leaveAgentsReads
+		if !now.rail && !now.home {
+			need = leaveAgentsReadsNoRail
+		}
+		if (now.away || now.main) && now != from && reads >= need {
 			return now, frame, spent, true
 		}
-		last = now
 	}
 	return from, "", spent, false
 }
@@ -112,7 +124,9 @@ func (p agentsPane) settled(from agentsScreen, wait time.Duration) (at agentsScr
 // rail has not moved: nothing that ticks on its own (timers, token counts) is part of it.
 type agentsScreen struct {
 	away   bool   // agentsViewActive: the input box is not the conversation's
+	main   bool   // the input box is seen to be the conversation's; with away false too, unknown
 	home   bool   // the agents home screen
+	rail   bool   // the rail is on the screen
 	cursor int    // the rail row "❯" stands on, 0 being main; railNoCursor when it is on none
 	above  string // how many rows are scrolled out above ("↑ 4 more"), "" when none
 }
@@ -123,6 +137,8 @@ const railNoCursor = -1
 // required for a cursor to count, because claude's dialogs mark their choice with "❯" as well, and
 // an arrow pressed there would move that choice.
 var railRowRe = regexp.MustCompile(`^(\x{276F} |  )[\x{25CF}\x{25EF}\x{25CB}\x{25CC}] `)
+
+var railMainSelectedRe = regexp.MustCompile(`^(?:\x{276F} |  )\x{25CF} main(?:\s+\x{2191} \d+ more)?\s*$`)
 
 var railAboveRe = regexp.MustCompile(`\x{2191} \d+ more\s*$`)
 
@@ -142,9 +158,14 @@ func readAgentsScreen(styled string) agentsScreen {
 			at.cursor = n
 		}
 		if n == 0 {
+			at.main = !at.away && railMainSelectedRe.MatchString(row)
 			at.above = strings.TrimSpace(railAboveRe.FindString(row))
 		}
 		n++
+	}
+	if at.rail = n > 0; !at.rail {
+		// The rail goes away with its last agent; the mode footer is then what shows the box whole.
+		at.main = !at.away && ClaudeMainComposer(frame)
 	}
 	return at
 }

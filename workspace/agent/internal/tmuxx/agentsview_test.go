@@ -53,17 +53,18 @@ func TestComposerEmpty(t *testing.T) {
 
 func TestReadAgentsScreen(t *testing.T) {
 	for name, want := range map[string]agentsScreen{
-		"agents_rail_navigating_agent.txt":            {away: true, cursor: 1},
-		"agents_rail_agent_selected.txt":              {away: true, cursor: railNoCursor},
-		"agents_rail_navigating_main.txt":             {cursor: 0},
-		"agents_rail_main_selected.txt":               {cursor: railNoCursor},
+		"agents_rail_navigating_agent.txt":            {away: true, rail: true, cursor: 1},
+		"agents_rail_agent_selected.txt":              {away: true, rail: true, cursor: railNoCursor},
+		"agents_rail_navigating_main.txt":             {main: true, rail: true, cursor: 0},
+		"agents_rail_main_selected.txt":               {main: true, rail: true, cursor: railNoCursor},
 		"agents_home_screen.txt":                      {away: true, home: true, cursor: railNoCursor},
-		"agents_rail_placeholder_cursor_on_agent.txt": {away: true, cursor: 1},
-		"agents_rail_placeholder_cursor_on_main.txt":  {away: true, cursor: 0},
-		"agents_rail_placeholder_cursor_in_box.txt":   {away: true, cursor: railNoCursor},
-		"agents_rail_scrolled.txt":                    {away: true, cursor: 5, above: "↑ 4 more"},
-		"agents_rail_scrolled_narrow.txt":             {away: true, cursor: 5, above: "↑ 4 more"},
-		"agents_rail_back_on_main.txt":                {cursor: 0},
+		"agents_rail_placeholder_cursor_on_agent.txt": {away: true, rail: true, cursor: 1},
+		"agents_rail_placeholder_cursor_on_main.txt":  {away: true, rail: true, cursor: 0},
+		"agents_rail_placeholder_cursor_in_box.txt":   {away: true, rail: true, cursor: railNoCursor},
+		"agents_rail_scrolled.txt":                    {away: true, rail: true, cursor: 5, above: "↑ 4 more"},
+		"agents_rail_scrolled_narrow.txt":             {away: true, rail: true, cursor: 5, above: "↑ 4 more"},
+		"agents_rail_back_on_main.txt":                {main: true, rail: true, cursor: 0},
+		"idle_bypass_hint.txt":                        {main: true, cursor: railNoCursor},
 		// "❯" marks the choice in a dialog too: an arrow there would move the choice.
 		"modal_plan_approval.txt": {cursor: railNoCursor},
 		"modal_folder_trust.txt":  {cursor: railNoCursor},
@@ -86,24 +87,28 @@ func TestReadAgentsScreen(t *testing.T) {
 
 // railModel answers keys the way claude's rail was measured to (testdata/footers/SOURCE.txt).
 type railModel struct {
-	agents   int
-	bound    int // the selected row, 0 being main
-	cursor   int // the rail's cursor, railNoCursor while it is in the input box
-	draft    string
-	home     bool
-	dead     bool // ignores every key
-	lag      int  // captures that still show the old screen after a key
-	stale    string
-	pending  int
-	pressed  []string
-	accident string
-	slept    time.Duration
-	failRead bool
+	agents    int
+	bound     int // the selected row, 0 being main
+	cursor    int // the rail's cursor, railNoCursor while it is in the input box
+	draft     string
+	home      bool
+	dead      bool // ignores every key
+	lag       int  // captures that still show the old screen after a key
+	torn      int  // captures after a key, and at the start, that miss the lower part of the screen
+	tornAt    int  // how many rows such a capture has
+	stale     string
+	pending   int
+	tearing   int
+	pressed   []string
+	accident  string
+	lostAfter int // every capture after that many keys is torn
+	slept     time.Duration
+	failRead  bool
 }
 
 func (m *railModel) press(key string) bool {
 	m.pressed = append(m.pressed, key)
-	m.stale, m.pending = m.render(), m.lag
+	m.stale, m.pending, m.tearing = m.render(), m.lag, m.torn
 	if m.dead {
 		return true
 	}
@@ -138,6 +143,13 @@ func (m *railModel) capture() (string, bool) {
 		m.pending--
 		return m.stale, true
 	}
+	if m.lostAfter > 0 && len(m.pressed) >= m.lostAfter {
+		return "", true
+	}
+	if m.tearing > 0 {
+		m.tearing--
+		return strings.Join(strings.Split(m.render(), "\n")[:m.tornAt], "\n"), true
+	}
 	return m.render(), true
 }
 
@@ -169,7 +181,11 @@ func (m *railModel) render() string {
 	if above > 0 {
 		head += fmt.Sprintf("     ↑ %d more", above)
 	}
-	rows := []string{rule, box, rule, "  footer", "", head}
+	rows := []string{rule, box, rule, "  ⏵⏵ bypass permissions on (shift+tab to cycle)"}
+	if m.agents == 0 {
+		return strings.Join(rows, "\n")
+	}
+	rows = append(rows, "", head)
 	for i := above + 1; i <= min(m.agents, above+5); i++ {
 		rows = append(rows, row(i, "general-purpose  sleeper"))
 	}
@@ -192,20 +208,30 @@ func TestLeaveAgentsView(t *testing.T) {
 			pane: railModel{agents: 2, cursor: 1}, want: true, keys: []string{"Up", "Up"}},
 		"a slow repaint": {
 			pane: railModel{agents: 1, bound: 1, cursor: 1, lag: 5}, want: true, keys: []string{"Up", "Enter", "Up"}},
+		"captures without the box's lower rule": {
+			pane: railModel{agents: 1, bound: 1, cursor: 1, torn: 4, tornAt: 2}, want: true, keys: []string{"Up", "Enter", "Up"}},
+		"captures without the rail": {
+			pane: railModel{agents: 1, bound: 1, cursor: 1, torn: 4, tornAt: 4}, want: true, keys: []string{"Up", "Enter", "Up"}},
+		"a pane that never shows the whole box": {
+			pane: railModel{agents: 1, bound: 1, cursor: 1, torn: 1000, tornAt: 2}},
+		"the screen is lost after the first key": {
+			pane: railModel{agents: 1, bound: 1, cursor: 1, lostAfter: 1}, keys: []string{"Up"}},
 		"a rail scrolled past its first rows": {
 			pane: railModel{agents: 14, bound: 9, cursor: 9}, want: true,
 			keys: append(slices.Repeat([]string{"Up"}, 9), "Enter", "Up")},
-		"the home screen":                  {pane: railModel{agents: 1, cursor: railNoCursor, home: true}, want: true, keys: []string{"Escape"}},
-		"nothing to leave":                 {pane: railModel{agents: 1, cursor: railNoCursor}, want: true},
-		"a draft to the agent":             {pane: railModel{agents: 1, bound: 1, cursor: 1, draft: "half a thought"}},
-		"a pane that ignores keys":         {pane: railModel{agents: 1, bound: 1, cursor: 1, dead: true}, keys: []string{"Up"}},
-		"only closing the rail is ignored": {pane: railModel{agents: 1, cursor: 0, dead: true}, want: true, keys: []string{"Up"}},
+		"the home screen":  {pane: railModel{agents: 1, cursor: railNoCursor, home: true}, want: true, keys: []string{"Escape"}},
+		"nothing to leave": {pane: railModel{agents: 1, cursor: railNoCursor}, want: true},
+		"the last agent has ended and the rail is gone": {pane: railModel{cursor: railNoCursor}, want: true},
+		"a draft to the agent":                          {pane: railModel{agents: 1, bound: 1, cursor: 1, draft: "half a thought"}},
+		"a pane that ignores keys":                      {pane: railModel{agents: 1, bound: 1, cursor: 1, dead: true}, keys: []string{"Up"}},
+		"only closing the rail is ignored":              {pane: railModel{agents: 1, cursor: 0, dead: true}, want: true, keys: []string{"Up"}},
 		"a rail too long to walk in time": {
 			pane: railModel{agents: 90, bound: 90, cursor: 90}, keys: slices.Repeat([]string{"Up"}, 60)},
 		"an unreadable pane": {pane: railModel{agents: 1, bound: 1, failRead: true}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := c.pane
+			m.tearing = m.torn
 			got := leaveAgentsView(agentsPane{capture: m.capture, press: m.press, sleep: func(d time.Duration) { m.slept += d }})
 			if got != c.want {
 				t.Errorf("leaveAgentsView = %v, want %v", got, c.want)
