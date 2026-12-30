@@ -138,8 +138,6 @@ func (l pipeListener) Addr() net.Addr { return &net.TCPAddr{} }
 func TestHandlePTY_ControlAttachToAPeerThatStopsReading(t *testing.T) {
 	const name = "af-test-control-stuck"
 	startControlSession(t, name, "sh -c 'yes'")
-	defer func(d time.Duration) { controlWriteWait = d }(controlWriteWait)
-	controlWriteWait = 300 * time.Millisecond
 	client, server := net.Pipe()
 	defer client.Close()
 	l := pipeListener{make(chan net.Conn, 1)}
@@ -147,9 +145,12 @@ func TestHandlePTY_ControlAttachToAPeerThatStopsReading(t *testing.T) {
 	defer close(l.conns)
 	returned := make(chan struct{})
 	go func() {
-		_ = http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { defer close(returned); handlePTY(w, r) }))
+		_ = http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer close(returned)
+			attachControl(w, r, name, 300*time.Millisecond)
+		}))
 	}()
-	u := &url.URL{Scheme: "ws", Host: "agent", Path: "/", RawQuery: "tty=control&session=" + name}
+	u := &url.URL{Scheme: "ws", Host: "agent", Path: "/"}
 	conn, _, err := websocket.NewClient(client, u, nil, 1024, 1024)
 	if err != nil {
 		t.Fatal(err)
