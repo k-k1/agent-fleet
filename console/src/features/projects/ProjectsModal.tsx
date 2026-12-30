@@ -9,11 +9,9 @@ import { useT } from "../../lib/i18n/index.ts";
 import { errText, getTenant, getUser } from "../../core/api/client.ts";
 import { useReposStore } from "../repos/store.ts";
 import type { Repo } from "../repos/store.ts";
-import { useMySharesStore } from "../sharing/store.ts";
 import { ProjectForm } from "./ProjectForm.tsx";
 import { ProjectLaunch } from "./ProjectLaunch.tsx";
-import { sharedFolders } from "./shared.ts";
-import type { SharingCheck } from "./shared.ts";
+import { useSharing } from "./useSharing.ts";
 import { deleteProject, listProjects } from "./api.ts";
 import type { Project } from "./api.ts";
 import "./projects.css";
@@ -21,8 +19,6 @@ import "./projects.css";
 /** The workspace the dialog talks to: a project of one must not be written into another. */
 const workspace = () => getTenant() + "\n" + getUser();
 
-/** How long the sharing check may keep a save waiting. */
-const SHARING_TIMEOUT_MS = 15_000;
 
 export function ProjectsModal({ onClose, onLaunched }: { onClose: () => void; onLaunched: () => void }) {
   const tr = useT();
@@ -34,9 +30,7 @@ export function ProjectsModal({ onClose, onLaunched }: { onClose: () => void; on
   const [launching, setLaunching] = useState<{ project: Project; repo: Repo } | null>(null);
   const [busy, setBusy] = useState(false);
   const repos = useReposStore((s) => s.repos);
-  const shares = useMySharesStore((s) => s.shares);
-  const shared = sharedFolders(repos, shares);
-  const [sharing, setSharing] = useState<SharingCheck>("checking");
+  const { shared, sharing, checkSharing } = useSharing();
   const owner = useRef(workspace());
   const live = useRef(true);
 
@@ -51,30 +45,13 @@ export function ProjectsModal({ onClose, onLaunched }: { onClose: () => void; on
     setProjects(res.projects);
   }, [tr]);
 
-  const checkSharing = useCallback(async () => {
-    setSharing("checking");
-    let timer = 0;
-    const late = new Promise<boolean>((done) => {
-      timer = window.setTimeout(() => done(false), SHARING_TIMEOUT_MS);
-    });
-    const both = Promise.all([useReposStore.getState().refresh(), useMySharesStore.getState().refresh()]).then(
-      // The repositories' refresh answers false when a later one replaced it, so its state is read.
-      ([, read]) => read && useReposStore.getState().loadState === "ok",
-      () => false,
-    );
-    const known = await Promise.race([both, late]);
-    window.clearTimeout(timer);
-    if (live.current) setSharing(known ? "known" : "failed");
-  }, []);
-
   useEffect(() => {
     live.current = true;
     void load();
-    void checkSharing();
     return () => {
       live.current = false;
     };
-  }, [load, checkSharing]);
+  }, [load]);
 
   /** True when the workspace on screen is no longer the one this dialog was opened in. */
   const moved = () => workspace() !== owner.current;
@@ -105,7 +82,7 @@ export function ProjectsModal({ onClose, onLaunched }: { onClose: () => void; on
         others={(projects ?? []).map((p) => p.id)}
         shared={shared}
         sharing={sharing}
-        onCheckSharing={() => void checkSharing()}
+        onCheckSharing={checkSharing}
         moved={moved}
         onDone={() => {
           if (moved()) return onClose();
@@ -128,7 +105,7 @@ export function ProjectsModal({ onClose, onLaunched }: { onClose: () => void; on
           )}
           {sharing === "failed" && (
             <p className="pjx-warn" role="status">
-              {tr("pjx.sharing_failed")} <Button small onClick={() => void checkSharing()}>{tr("pjx.retry")}</Button>
+              {tr("pjx.sharing_failed")} <Button small onClick={checkSharing}>{tr("pjx.retry")}</Button>
             </p>
           )}
           {projects === null ? (
