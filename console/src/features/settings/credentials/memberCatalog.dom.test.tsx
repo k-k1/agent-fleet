@@ -119,6 +119,57 @@ describe("useMemberCatalog", () => {
     expect([...seen!.kinds!.keys()]).toEqual(["codex"]);
   });
 
+  it.each([
+    ["in the order they were sent", [1, 2]],
+    ["the newer one first", [2, 1]],
+  ])("takes the newer of two other readers' answers, %s", async (_name, order) => {
+    const readers: ReturnType<typeof useMemberCatalog>[] = [];
+    const Reader = ({ n }: { n: number }) => {
+      readers[n] = useMemberCatalog(true);
+      return null;
+    };
+    await act(async () => root!.render(<><Reader n={0} /><Reader n={1} /><Reader n={2} /></>));
+    pending[0].resolve(answer("claude"));
+    await flush();
+    await act(async () => void readers[1].refresh());
+    await act(async () => void readers[2].refresh());
+    for (const i of order) {
+      pending[i].resolve(answer(i === 1 ? "codex" : "agy"));
+      await flush();
+    }
+    expect(readers.map((r) => [...r.kinds!.keys()])).toEqual([["agy"], ["agy"], ["agy"]]);
+  });
+
+  it("takes nothing asked before its own newest request, or before the workspace stopped", async () => {
+    let mine: ReturnType<typeof useMemberCatalog> | null = null;
+    let other: ReturnType<typeof useMemberCatalog> | null = null;
+    const Mine = ({ running }: { running: boolean }) => {
+      mine = useMemberCatalog(running);
+      return null;
+    };
+    const Other = () => {
+      other = useMemberCatalog(true);
+      return null;
+    };
+    const kinds = () => mine!.kinds && [...mine!.kinds.keys()];
+    await act(async () => root!.render(<><Mine running /><Other /></>));
+    pending[0].resolve(answer("claude"));
+    await flush();
+    await act(async () => void other!.refresh());
+    await act(async () => void mine!.refresh());
+    pending[1].resolve(answer("codex"));
+    await flush();
+    expect(kinds()).toEqual(["claude"]);
+    pending[2].resolve(answer("agy"));
+    await flush();
+    expect(kinds()).toEqual(["agy"]);
+    await act(async () => void other!.refresh());
+    await act(async () => root!.render(<><Mine running={false} /><Other /></>));
+    pending[3].resolve(answer("codex"));
+    await flush();
+    expect(kinds()).toBeNull();
+  });
+
   it("never shows the previous principal's catalogue after an identity switch", async () => {
     await act(async () => root!.render(<Probe />));
     pending[0].resolve(answer("claude"));

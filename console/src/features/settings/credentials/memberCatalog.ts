@@ -57,31 +57,36 @@ export function parseMemberCatalog(raw: unknown): MemberCatalog | null {
   };
 }
 
+/** A request and its place in the order of sending, which is what "newer" means across readers:
+ *  answers arrive in any order. */
+type Asked = { answer: Promise<unknown>; sent: number };
 // Requests in flight, per principal: the screens that read the catalogue are often mounted
 // together (the repo rail's three containers, a dialog over them), and one answer serves them
 // all. Only a request still in flight is shared, never a settled answer, so every mount still asks
 // the Agent afresh; a refresh the page asks for (after a reset, a stored credential) never rides
 // one already out, which may have been answered before the change.
-const inflight = new Map<string, Promise<unknown>>();
+const inflight = new Map<string, Asked>();
+let sentSoFar = 0;
 
-function fetchKinds(identity: string, fresh: boolean): Promise<unknown> {
-  let p = fresh ? undefined : inflight.get(identity);
-  if (!p) {
-    p = getAgentKinds();
-    inflight.set(identity, p);
+function fetchKinds(identity: string, fresh: boolean): Asked {
+  let asked = fresh ? undefined : inflight.get(identity);
+  if (!asked) {
+    const one = { answer: getAgentKinds(), sent: ++sentSoFar };
+    inflight.set(identity, one);
     const drop = () => {
-      if (inflight.get(identity) === p) inflight.delete(identity);
+      if (inflight.get(identity) === one) inflight.delete(identity);
     };
-    p.then(drop, drop);
+    one.answer.then(drop, drop);
+    asked = one;
   }
-  return p;
+  return asked;
 }
 
 // The mounted readers. When one sends a request, the others take the catalogue it brings: a list
 // that filters by it (the settings search) must not go on showing an older one beside the page
 // that just asked again. They take nothing else: a request that fails closes its sender only, or
 // opening the search could take down the cards of the page behind it, with what was typed in them.
-type Follow = (identity: string, answer: Promise<unknown>) => void;
+type Follow = (asked: Asked) => void;
 const readers = new Set<Follow>();
 
 // CATALOG_REFRESH_MS bounds how long a policy change takes to reach an open page: the Agent pulls
@@ -91,10 +96,10 @@ export const CATALOG_REFRESH_MS = 30_000;
 /**
  * useMemberCatalog asks the Agent afresh on every mount, on every tenant or member switch, every
  * CATALOG_REFRESH_MS, and on refresh(); it also takes the catalogue another mounted reader's
- * request brings. The catalogue these pages filter by must be the policy and
- * the member layer as they are now. Only the newest request may set it. While the workspace is
- * stopped, the first answer is out, the latest request failed, or no answer has been taken for a
- * whole refresh period, kinds is null and the caller shows no kind at all.
+ * request brings. The catalogue these pages filter by must be the policy and the member layer as
+ * they are now: an answer never replaces one to a request sent later. While the workspace is
+ * stopped, the first answer is out, its own latest request failed, or no answer has been taken for
+ * a whole refresh period, kinds is null and the caller shows no kind at all.
  */
 export function useMemberCatalog(running: boolean): MemberCatalog & { refresh: () => Promise<void> } {
   const [cat, setCat] = useState<MemberCatalog>(PENDING);
@@ -103,17 +108,19 @@ export function useMemberCatalog(running: boolean): MemberCatalog & { refresh: (
   const identity = useTenantStore((s) => `${s.tenant}|${s.identityRev}`);
   const who = useRef(identity);
   who.current = identity;
-  const follow = useCallback(async (asked: string, answer: Promise<unknown>) => {
-    const sent = seq.current;
+  // The places in the sending order of this reader's own newest request and of the newest answer
+  // it has taken: nothing older than either may set it.
+  const own = useRef(0);
+  const taken = useRef(0);
+  const follow = useCallback(async ({ answer, sent }: Asked) => {
     let next: MemberCatalog | null = null;
     try {
       next = parseMemberCatalog(await answer);
     } catch {
       return;
     }
-    // A request of this reader's own sent since then is the newer one and settles it.
-    if (!next || sent !== seq.current || asked !== who.current) return;
-    seq.current++;
+    if (!next || sent < own.current || sent <= taken.current) return;
+    taken.current = sent;
     clearTimeout(deadline.current);
     deadline.current = undefined;
     setCat(next);
@@ -128,15 +135,20 @@ export function useMemberCatalog(running: boolean): MemberCatalog & { refresh: (
       }, CATALOG_REFRESH_MS);
     }
     let next: MemberCatalog | null = null;
+    let sent = 0;
     try {
+      // The others follow only a request this call sends; riding one tells them nothing.
       const sends = fresh || !inflight.has(who.current);
-      const answer = fetchKinds(who.current, fresh);
-      if (sends) for (const other of readers) if (other !== follow) other(who.current, answer);
-      next = parseMemberCatalog(await answer);
+      const asked = fetchKinds(who.current, fresh);
+      sent = own.current = asked.sent;
+      if (sends) for (const other of readers) if (other !== follow) other(asked);
+      next = parseMemberCatalog(await asked.answer);
     } catch {
       next = null;
     }
-    if (id !== seq.current) return;
+    // Not the newest call here, or older than a catalogue another reader's request has brought.
+    if (id !== seq.current || sent < taken.current) return;
+    taken.current = sent;
     clearTimeout(deadline.current);
     deadline.current = undefined;
     setCat(next ?? EMPTY);
@@ -148,6 +160,7 @@ export function useMemberCatalog(running: boolean): MemberCatalog & { refresh: (
   useEffect(() => {
     // A new principal starts from nothing: the previous one's catalogue is never shown for it.
     setCat(running ? PENDING : EMPTY);
+    taken.current = 0;
     if (!running) {
       seq.current++;
       return;
@@ -158,6 +171,8 @@ export function useMemberCatalog(running: boolean): MemberCatalog & { refresh: (
     return () => {
       readers.delete(follow);
       seq.current++;
+      // Nor what another reader asked before now.
+      own.current = ++sentSoFar;
       clearInterval(timer);
       clearTimeout(deadline.current);
       deadline.current = undefined;
