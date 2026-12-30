@@ -1,6 +1,10 @@
 package pi
 
-import "strings"
+import (
+	"path/filepath"
+	"slices"
+	"strings"
+)
 
 // attachmentInstruction is FILE_PROMPT_GENERIC in console/src/lib/pastedImages.ts. The Console
 // strips that exact wording and the paths after it from the bubble and draws thumbnails and file
@@ -27,4 +31,18 @@ func promptMessage(prompt string, attachments []string) string {
 		return tail
 	}
 	return prompt + " " + tail
+}
+
+// PromptOfTurn is agents.AttachmentEcho: the text without the line promptMessage put after the
+// prompt. Only a last line of absolute paths counts, so the same words before other text stay.
+func (agentImpl) PromptOfTurn(text string) string {
+	i := strings.LastIndex(text, attachmentInstruction)
+	if i < 0 {
+		return text
+	}
+	paths := strings.Fields(text[i+len(attachmentInstruction):])
+	if len(paths) == 0 || slices.ContainsFunc(paths, func(p string) bool { return !filepath.IsAbs(p) }) {
+		return text
+	}
+	return strings.TrimSpace(text[:i])
 }

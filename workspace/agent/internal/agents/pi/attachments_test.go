@@ -131,3 +131,22 @@ func TestPiRunningPromptWithAttachmentsIsRecognised(t *testing.T) {
 		t.Fatalf("a received input stayed uncertain after the stop: %+v", receipts)
 	}
 }
+
+// What promptMessage adds comes off again, so a record of the prompt still matches the turn (#7455).
+func TestPromptOfTurnTakesOffTheAttachmentLine(t *testing.T) {
+	for _, prompt := range []string{"", "[block]\nbody\n[/block]\n\nWhat is in it?"} {
+		message := promptMessage(prompt, []string{"/p/paste-1.png", "/p/paste-2-a.txt"})
+		if got := (agentImpl{}).PromptOfTurn(message); got != prompt {
+			t.Errorf("the prompt of %q is %q", message, got)
+		}
+	}
+	for _, text := range []string{
+		"Look at the following file(s):",
+		"Look at the following file(s): none of them",
+		"Look at the following file(s): /p/a.txt and tell me",
+	} {
+		if got := (agentImpl{}).PromptOfTurn(text); got != text {
+			t.Errorf("%q became %q", text, got)
+		}
+	}
+}

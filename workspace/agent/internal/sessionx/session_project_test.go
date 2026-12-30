@@ -257,6 +257,12 @@ func TestDeliverToManaged(t *testing.T) {
 	if len(p.sent) != 1 || !strings.HasSuffix(p.sent[0].Prompt, "\n\nLook.") || len(p.sent[0].Attachments) != 1 || p.sent[0].Attachments[0] != f {
 		t.Fatalf("sent %+v", p.sent)
 	}
+	// Codex logs the picture's tags right after the text it was sent (#7455).
+	turns := []transcript.Turn{{Role: "user", Text: p.sent[0].Prompt + `<image name=[Image #1] path="` + f + `"></image>`}}
+	tagInjectedTurns(m.Name, turns)
+	if !turns[0].Project {
+		t.Errorf("the turn with a picture is not marked: %q", turns[0].Text)
+	}
 }
 
 // Deleting the project before the first delivery drops its text, not the task.

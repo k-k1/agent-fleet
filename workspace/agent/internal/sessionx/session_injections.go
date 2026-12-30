@@ -304,11 +304,13 @@ func tagInjectedTurns(name string, turns []transcript.Turn) {
 			byText[q] = e
 		}
 	}
-	for i := range turns {
-		if turns[i].Role != "user" {
-			continue
-		}
-		text := strings.TrimSpace(turns[i].Text)
+	// A Managed driver takes attachments beside the text, so the record has the text without
+	// them while the kind's log adds them to the turn.
+	var echo agents.AttachmentEcho
+	if m, ok := session.ReadMeta(name); ok {
+		echo, _ = registeredCap[agents.AttachmentEcho](m.Kind)
+	}
+	find := func(text string) (injectedPrompt, bool) {
 		rec, hit := byText[text]
 		if !hit {
 			if slash := claude.CommandSlashForm(text); slash != "" {
@@ -320,6 +322,19 @@ func tagInjectedTurns(name string, turns []transcript.Turn) {
 			// mark the recorded text does not (agents.MarkHeldInstruction).
 			if orig, ok := agents.StripHeldMark(text); ok {
 				rec, hit = byText[strings.TrimSpace(orig)]
+			}
+		}
+		return rec, hit
+	}
+	for i := range turns {
+		if turns[i].Role != "user" {
+			continue
+		}
+		text := strings.TrimSpace(turns[i].Text)
+		rec, hit := find(text)
+		if !hit && echo != nil {
+			if prompt := echo.PromptOfTurn(text); prompt != text {
+				rec, hit = find(prompt)
 			}
 		}
 		if hit {

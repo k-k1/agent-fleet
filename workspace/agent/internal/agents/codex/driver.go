@@ -40,6 +40,7 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -1444,6 +1445,24 @@ func withLastError(turns []transcript.Turn, ce *codexError) []transcript.Turn {
 	})
 }
 
+// filesHeading opens buildInput's list of the attachments that are not pictures. The Console
+// strips the list by the same words (CODEX_FILES_PROMPT).
+const filesHeading = "添付ファイル:"
+
+// What a logged turn has after the prompt of an input with attachments: buildInput's list of
+// files, then one tag pair per picture. Codex writes the pair around each localImage item as two
+// text items, joined to the rest with nothing between (measured, 0.180.0).
+var (
+	pictureTags = regexp.MustCompile(`(?:<image\b[^<>]*\bpath="[^"]*"[^<>]*></image>)+$`)
+	fileList    = regexp.MustCompile(`\n\n` + filesHeading + `(?:\n/[^\n]*)+$`)
+)
+
+// PromptOfTurn is agents.AttachmentEcho.
+func (agentImpl) PromptOfTurn(text string) string {
+	s := strings.TrimSpace(pictureTags.ReplaceAllString(text, ""))
+	return strings.TrimSpace(fileList.ReplaceAllString(s, ""))
+}
+
 // buildInput assembles the turn/start and turn/steer input items: prompt text plus
 // attachments (§10.2-3: managed attaches through the API instead of pasting into tmux).
 // Images become localImage items; other files have their paths written into the text,
@@ -1468,7 +1487,7 @@ func buildInput(in agents.TurnInput) []map[string]any {
 		if text != "" {
 			text += "\n\n"
 		}
-		text += "添付ファイル:\n" + strings.Join(nonImage, "\n")
+		text += filesHeading + "\n" + strings.Join(nonImage, "\n")
 	}
 	if text != "" {
 		// Put the text first in input: "text → image" is the order the TUI's attachment

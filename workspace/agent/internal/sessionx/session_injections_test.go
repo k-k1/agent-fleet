@@ -1,9 +1,12 @@
 package sessionx
 
 import (
+	"fmt"
 	"os"
 	"testing"
+	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
@@ -217,5 +220,44 @@ func TestInjectionTaggingHeldBidiRemoved(t *testing.T) {
 	tagInjectedTurns("slot06", turns)
 	if turns[0].Source != TurnSourceSchedule {
 		t.Errorf("Source = %q, want %q", turns[0].Source, TurnSourceSchedule)
+	}
+}
+
+// A Managed driver takes attachments beside the text, so the record has the text without them,
+// while the log of some kinds has them in the turn (#7455). Codex's form is as measured on 0.180.0.
+func TestTagInjectedTurnsWithAttachments(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const (
+		pic1  = `<image name=[Image #1] path="/p/pasted/k/paste-1.png"></image>`
+		pic2  = `<image name=[Image #2] path="/p/pasted/k/paste-2.png"></image>`
+		files = "\n\n添付ファイル:\n/p/pasted/k/paste-3-a.txt"
+		pi    = " Look at the following file(s): /p/pasted/k/paste-1.png /p/pasted/k/paste-3-a.txt"
+		block = "[agent-fleet:project id=p1]\nTest both.\n[/agent-fleet:project]"
+		task  = block + "\n\nWhat is in the picture?"
+	)
+	held := agents.MarkHeldInstruction("run it", time.Unix(1_800_000_000, 0))
+	cases := []struct {
+		name, kind, record, logged string
+		hit                        bool
+	}{
+		{"codex picture and task", session.KindCodex, task, task + pic1, true},
+		{"codex picture alone", session.KindCodex, block, block + pic1, true},
+		{"codex pictures and a file", session.KindCodex, task, task + files + pic1 + pic2, true},
+		{"codex file", session.KindCodex, task, task + files, true},
+		{"codex held instruction", session.KindCodex, "run it", held + pic1, true},
+		{"codex other words", session.KindCodex, "run it", "run it now" + pic1, false},
+		{"pi files", session.KindPi, task, task + pi, true},
+		{"pi words that name no path", session.KindPi, "run it", "run it Look at the following file(s): none", false},
+		{"a kind that adds nothing", session.KindClaude, "run it", "run it" + pic1, false},
+	}
+	for i, c := range cases {
+		name := fmt.Sprintf("satt%02d", i)
+		session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: c.kind})
+		storeInjection(name, injectedPrompt{Text: c.record, Source: TurnSourceSchedule, Block: block})
+		turns := []transcript.Turn{{Role: "user", Text: c.logged}}
+		tagInjectedTurns(name, turns)
+		if got := turns[0].Source == TurnSourceSchedule; got != c.hit || turns[0].Project != c.hit {
+			t.Errorf("%s: source %q, project %v, want a match %v", c.name, turns[0].Source, turns[0].Project, c.hit)
+		}
 	}
 }
