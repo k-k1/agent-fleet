@@ -1,6 +1,7 @@
 // Apart from the view, so that the command table and the rail do not pull it in.
 import { create } from "zustand";
 import { useLayoutStore } from "../../layout/store.ts";
+import type { SourceChoice } from "./api.ts";
 import type { OpenTarget } from "../../layout/types.ts";
 
 export const assistantTarget: OpenTarget = { content: { kind: "assistant" } };
@@ -14,5 +15,6 @@ export function openAssistantMain(message = ""): void {
   useLayoutStore.getState().openTarget(assistantTarget);
 }
 
-/** Counts the changes of the settings, so that a view that is open reads them. */
-export const useSettingsChanged = create<{ n: number }>(() => ({ n: 0 }));
+/** Counts the changes of the settings, so that a view that is open reads them. `sources` are those of the
+ *  last answer. */
+export const useSettingsChanged = create<{ n: number; sources?: SourceChoice[] }>(() => ({ n: 0 }));

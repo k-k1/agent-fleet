@@ -250,6 +250,10 @@ func TestWhichExtractsGoOut(t *testing.T) {
 			t.Errorf("%s: %v from %v", name, names, from)
 		}
 	}
+	off := Voice{hides: hides{Off: []string{assistfacts.SourcePullRequests}}}
+	if got, _ := off.extracts(all[2:], []Fact{about("pull_request", "c")}, nil, time.Now()); len(got) != 0 {
+		t.Errorf("a session that only a source that is off tells of: %+v", got)
+	}
 	threads[0].From = nil // of an earlier Agent
 	if _, from := (Voice{}).extracts(all, facts, threads, time.Now()); !slices.Contains(from, sourceQueues) {
 		t.Errorf("text made with it does not say so: %v", from)
@@ -328,13 +332,13 @@ func TestADamagedRecordOfWhatIsHidden(t *testing.T) {
 	if _, err := f.k.Open(context.Background(), Handed{signed: true}); err == nil || len(*calls) != 0 {
 		t.Error("a view although it is not known what is hidden")
 	}
-	for _, s := range []string{`null`, `{"facts":[{"key":"k","version":"v","until":"soon"}]}`, `{"facts":[{"key":"k"}]}`} {
+	for _, s := range []string{`null`, `{"facts":[{"key":"k","version":"v","until":"soon"}]}`, `{"facts":[{"key":"k"}]}`, `{"off":[null]}`} {
 		f := setup(t)
 		_ = os.MkdirAll(filepath.Dir(f.k.hidesPath()), 0o700)
 		if err := os.WriteFile(f.k.hidesPath(), []byte(s), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if h, err := f.k.readHides(); err != nil || !h.covers(Fact{Fact: fact("later", "x")}, f.now) {
+		if h, err := f.k.readHides(); err != nil || !h.covers(Fact{Fact: fact("later", "x")}, f.now) || !h.covers(Fact{Fact: fact("session", "question")}, f.now) {
 			t.Errorf("%s: %+v %v", s, h, err)
 		}
 	}
@@ -345,6 +349,7 @@ func TestTheEndOfADay(t *testing.T) {
 		{"Asia/Tokyo", "2026-12-30T23:30:00+09:00", "2026-12-31T00:00:00+09:00"},
 		{"America/Havana", "2026-03-07T20:00:00-05:00", "2026-03-08T01:00:00-04:00"}, // midnight is skipped
 		{"America/Havana", "2026-10-31T20:00:00-04:00", "2026-11-01T00:00:00-04:00"}, // 00:00 comes twice
+		{"Asia/Gaza", "2021-10-28T20:00:00+03:00", "2021-10-29T00:00:00+03:00"},      // twice, east of UTC
 	} {
 		zone, err := time.LoadLocation(c.zone)
 		if err != nil {
@@ -389,8 +394,8 @@ func TestAReplyAboutWhatWasHiddenDuringTheCallIsDropped(t *testing.T) {
 		return good, nil
 	}
 	f.open()
-	if m := f.last(); m.Said.State != SaidFailed {
-		t.Errorf("said = %+v", m.Said)
+	if m := f.last(); m.Said.State != SaidFailed || len(m.Facts) != 1 || m.Facts[0].Key == f.own.Facts[0].Key || m.More != 0 {
+		t.Errorf("message = %+v, said = %+v", m, m.Said)
 	}
 }
 
@@ -402,6 +407,13 @@ func TestAQuestionHiddenAsTheTextGoesOut(t *testing.T) {
 	v := Voice{hides: hides{Facts: []Hidden{{Key: "q", Version: "v"}}}}
 	if in.stale(Voice{}, true, time.Now()) || !in.stale(v, true, time.Now()) || in.stale(v, false, time.Now()) {
 		t.Error("the question goes out by the other fact")
+	}
+	v.hides.Facts = []Hidden{{Key: "later", Version: "v"}}
+	if !in.stale(v, true, time.Now()) {
+		t.Error("a fact that came and was hidden during the call can be about the extract")
+	}
+	if in.hid = v.hides.Facts; in.stale(v, true, time.Now()) {
+		t.Error("one that was hidden before is no reason")
 	}
 }
 
@@ -447,5 +459,40 @@ func TestAThreadHasNoLineAboutAHiddenWait(t *testing.T) {
 	s.hide(q, HideNot)
 	if got := lines(s.open()); !strings.Contains(got, "waits") {
 		t.Errorf("shown again: %s", got)
+	}
+}
+
+func TestANotificationThatWaitsIsForWhatIsInSight(t *testing.T) {
+	f, _ := byDay(t)
+	x, y := f.happened("pull_request", "checks_failed", "v1", 4*time.Minute), f.happened("session", "turn_failed", "v2", 4*time.Minute)
+	f.own.Facts, f.unnotified = []assistfacts.Fact{x, y}, errors.New("no")
+	f.ask = func(context.Context, chatx.Destination, string, string, string) (string, error) {
+		return "", errors.New("no")
+	} // both stand in it
+	_ = f.k.Day(context.Background())
+	if len(f.k.unsent) != 1 {
+		t.Fatalf("unsent = %+v", f.k.unsent)
+	}
+	f.hide(x, HideChange) // the other one has a notification of its own
+	if err := f.k.notifyUnsent(); err != nil || len(f.k.unsent) != 0 || len(f.noticed) != 0 {
+		t.Errorf("%v, unsent = %+v, notified = %v", err, f.k.unsent, f.noticed)
+	}
+	f.k.unsent = []unsent{{"gone", f.k.mustFrom()}}
+	if _ = f.k.notifyUnsent(); len(f.noticed) != 0 {
+		t.Errorf("a message that is there no longer: %v", f.noticed)
+	}
+}
+
+func (k *Keeper) mustFrom() string { v, _ := k.voice(); return v.day.From }
+
+func TestAViewWithoutItsVoiceStillLeavesOutWhatIsOff(t *testing.T) {
+	f := setup(t)
+	f.source(assistfacts.SourceSessions, true)
+	_ = os.Remove(f.k.voicePath())
+	if err := os.Mkdir(f.k.voicePath(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.k.Open(context.Background(), Handed{signed: true}); err == nil {
+		t.Error("a view that cannot say which sources are off")
 	}
 }

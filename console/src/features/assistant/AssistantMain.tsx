@@ -86,7 +86,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
   const [lookNow, setLookNow] = useState(0);
   // The Agent writes no summary for a look. An older one would take it for a press.
   const knowsLook = useRef(false);
-  // Counts the answers to "Later" and the like: a load that was under way meanwhile holds an older state.
+  // Counts the answers to "Later" and to a change of the sources: a load that was under way meanwhile holds an older state.
   const hides = useRef(0);
   const [hiding, setHiding] = useState(false);
   const prefix = useId();
@@ -134,7 +134,11 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
     knowsLook.current = r.voice?.terms !== undefined;
     setFailed(false);
     const messages = r.messages?.map((m) => (m.said?.state === "writing" && dropped.current.has(m.id) ? drop(m) : m));
-    setView((now) => ({ ...r, messages, hidden: hidesThen === hides.current ? r.hidden : now?.hidden }));
+    setView((now) =>
+      hidesThen === hides.current || !now
+        ? { ...r, messages }
+        : { ...r, messages, hidden: now.hidden, voice: r.voice && { ...r.voice, sources: now.voice?.sources ?? r.voice.sources } },
+    );
     if (r.voice) putVoice(r.voice);
     if (r.voice && !wasTold(r.voice)) shownFor.current = null; // another tab can have been told of another one
     // Without a message of its own the press waits for the summary that is being written. With none
@@ -263,6 +267,11 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
   useEffect(() => {
     if (settingsThen.current === settingsChanged) return;
     settingsThen.current = settingsChanged;
+    const { sources } = useSettingsChanged.getState();
+    if (sources) {
+      hides.current++;
+      setView((now) => now && { ...now, voice: now.voice && { ...now.voice, sources } });
+    }
     void load(undefined, true);
   }, [settingsChanged, load]);
   const turn = async (off: boolean) => {

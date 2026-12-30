@@ -113,8 +113,14 @@ func (k *Keeper) notifyUnsent() error {
 		if u.from != v.day.From {
 			return true
 		}
-		if i := slices.IndexFunc(rec.Messages, func(m Message) bool { return m.ID == u.id }); i >= 0 && len(v.hides.inSight(rec.Messages[i].Facts, k.Now())) == 0 {
-			return true // hidden since
+		i := slices.IndexFunc(rec.Messages, func(m Message) bool { return m.ID == u.id })
+		if i < 0 {
+			return true
+		}
+		m := rec.Messages[i]
+		// By what is still in sight: the rest can have a notification of its own.
+		if m.Facts = v.hides.inSight(m.Facts, k.Now()); len(m.Facts) == 0 || m.Kind == KindDay && !k.unheard(m) {
+			return true
 		}
 		e := k.Notify(u.id)
 		if e != nil {

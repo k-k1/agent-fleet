@@ -159,19 +159,26 @@ func (v Voice) lapsed(from []string) bool {
 // extracts are those of all that may go out, with the sources that what Agent Fleet gave the sessions was
 // made from. One of a session that a hidden fact is about stays back, whatever else is about it: it can be
 // the very question that was hidden. So does one of a thread whose first prompt was made from a source
-// that is off now.
+// that is off now, and one of a session that is only known by sources that are off.
 func (v Voice) extracts(all []assistfacts.Extract, facts []Fact, threads []Thread, now time.Time) (out []assistfacts.Extract, from []string) {
 	if !v.quotes() {
 		return nil, nil
 	}
-	hidden := map[string]bool{}
+	hidden, off, seen := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, f := range facts {
 		for _, s := range f.Sessions {
-			hidden[s.Name] = hidden[s.Name] || v.hides.hidden(f, now)
+			switch {
+			case v.hides.hidden(f, now):
+				hidden[s.Name] = true
+			case v.hides.covers(f, now):
+				off[s.Name] = true
+			default:
+				seen[s.Name] = true
+			}
 		}
 	}
 	for _, e := range all {
-		if hidden[e.Session] {
+		if hidden[e.Session] || off[e.Session] && !seen[e.Session] {
 			continue
 		}
 		if i := slices.IndexFunc(threads, func(t Thread) bool { return t.Session == e.Session && !t.Gone }); i >= 0 {
@@ -199,6 +206,12 @@ func (in material) stale(v Voice, quoted bool, now time.Time) bool {
 	}
 	if !quoted {
 		return false
+	}
+	// A fact hidden since that was not there yet: whether an extract is about it is not known.
+	if slices.ContainsFunc(v.hides.Facts, func(x Hidden) bool {
+		return !slices.Contains(in.hid, x) && !slices.ContainsFunc(in.around, func(f Fact) bool { return f.Key == x.Key && f.Version == x.Version })
+	}) {
+		return true
 	}
 	kept, _ := v.extracts(in.extracts, in.around, nil, now) // their threads are in the sources
 	return len(kept) < len(in.extracts)
@@ -260,7 +273,7 @@ func (k *Keeper) readHides() (hides, error) {
 		return hides{}, fmt.Errorf("what the member hid could not be read: %w", err)
 	}
 	var h *hides
-	if err = json.Unmarshal(b, &h); err == nil && (h == nil || slices.ContainsFunc(h.Facts, func(x Hidden) bool { return !x.whole() })) {
+	if err = json.Unmarshal(b, &h); err == nil && (h == nil || slices.ContainsFunc(h.Facts, func(x Hidden) bool { return !x.whole() }) || slices.Contains(h.Off, "")) { // null reads as ""
 		err = errors.New("it lacks its fields")
 	}
 	if err != nil {
@@ -316,11 +329,14 @@ func (k *Keeper) Hide(key, version, until string) ([]Hidden, error) {
 }
 
 // nextDay is when the day of at ends in its place. Where a change of the clocks skips midnight, time.Date
-// can answer an hour that is still of the day before.
+// can answer an hour that is still of the day before, and where midnight comes twice, the second one.
 func nextDay(at time.Time) time.Time {
 	next := time.Date(at.Year(), at.Month(), at.Day()+1, 0, 0, 0, 0, at.Location())
 	for next.Day() == at.Day() {
 		next = next.Add(30 * time.Minute)
+	}
+	for before := next.Add(-30 * time.Minute); before.Day() != at.Day(); before = next.Add(-30 * time.Minute) {
+		next = before
 	}
 	return next
 }

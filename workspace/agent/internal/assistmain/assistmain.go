@@ -253,6 +253,8 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 	voice.hides = now.hides
 	if v.Voice != nil {
 		v.Voice.Sources = now.hides.choices()
+	} else if len(now.hides.Off) > 0 {
+		return View{}, nil, errors.New("the view cannot tell which sources are off")
 	}
 	v.Hidden, v.Offers = now.hides.among(facts, k.Now()), k.offers(own.Facts, now.hides)
 	waits := now.hides.inSight(facts, k.Now())
@@ -324,7 +326,7 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 	}
 	if writing != nil {
 		// Taken here: v is the result, which a return below replaces.
-		in := material{facts: waits, offers: v.Offers, unsure: writing.Unsure, told: rec.told(writing.ID), morning: handed.morning, around: facts}
+		in := material{facts: waits, offers: v.Offers, unsure: writing.Unsure, told: rec.told(writing.ID), morning: handed.morning, around: facts, hid: now.hides.Facts}
 		if !unthreaded || !voice.lapsed(nil) {
 			in.extracts, in.bred = voice.extracts(own.Extracts, facts, rec.Threads, k.Now())
 		}

@@ -192,6 +192,8 @@ type material struct {
 	told     map[string]bool
 	// around are all facts there were with the extracts, also those that are hidden.
 	around []Fact
+	// hid is what was hidden then.
+	hid []Hidden
 	// bred are the sources behind the extracts (Voice.extracts).
 	bred []string
 	// day is set for a message during the day: from is the beginning (dayVoice.From) and zone the place
@@ -240,6 +242,14 @@ func (k *Keeper) speak(id string, to chatx.Destination, pressed bool, in materia
 	}
 	if v, verr := k.voice(); err != nil || verr != nil || !k.allowed(v, to, pressed, in) || in.stale(v, quoted, k.Now()) {
 		m.Said = &Said{State: SaidFailed}
+		// Nobody has read it yet, so its fixed wording leaves out what was hidden meanwhile.
+		if waits := v.hides.inSight(in.facts, k.Now()); verr == nil && len(waits) < len(in.facts) {
+			n := min(len(waits), maxProposals)
+			m.Facts, m.More = waits[:n:n], len(waits)-n
+			if n == 0 {
+				m.Hidden = len(in.facts)
+			}
+		}
 	} else {
 		said.From = in.sources(quoted)
 		m.Said, m.Facts, m.More = &said, chosen, len(in.facts)-len(chosen)

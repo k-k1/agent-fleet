@@ -186,6 +186,21 @@ describe("a source that is off", () => {
     expect(document.body.textContent).not.toContain("could not be saved");
   });
 
+  it("is out of sight at once, also beside a load that began before", async () => {
+    await show(<><VoiceSettings /><AssistantMain /></>);
+    let answer!: (r: Response) => void;
+    main = () => new Promise((r) => (answer = r));
+    await press("Collect the present state again");
+    const row = [...host.querySelectorAll(".ds-row")].find((r) => r.textContent?.startsWith("Message queues"))!;
+    await act(async () => [...row.querySelectorAll("button")].find((x) => x.textContent === "Off")!.click());
+    await settle();
+    expect(button("To do 1")).toBeTruthy();
+    main = () => json(view({ workspace: "failed", messages: undefined }));
+    await act(async () => answer(json(view())));
+    await settle();
+    expect(button("To do 1")).toBeTruthy();
+  });
+
   it("says when an Agent did not keep it", async () => {
     setVoice = () => json(voice);
     await show(<VoiceSettings />);
