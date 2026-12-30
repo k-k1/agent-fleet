@@ -4,7 +4,7 @@
 // clone-and-continue), so both stages share the LaunchModal + useStartWork pair
 // the repo rows already use. The launch target lives in a store (useLaunchTarget)
 // so the clone-only toast's "start from here" (Ph3) can land here without the hub.
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { agentOf } from "../../agents/registry.ts";
 import { useSessionsStore } from "../sessions/store.ts";
 import { useRepoRailContext } from "./useRepoRail.ts";
@@ -37,6 +37,7 @@ export function StartHost() {
   // The project chosen in that opening of the dialog.
   const [choice, setChoice] = useState({ at: 0, id: "" });
   const chosenProject = choice.at === launchId ? choice.id : "";
+  const chooseProject = useCallback((id: string) => setChoice({ at: launchId, id }), [launchId]);
   const launchExisting = useLaunchTarget((s) => s.existingBranch);
   const launchInPlace = useLaunchTarget((s) => s.inPlace);
   const launchKind = useLaunchTarget((s) => s.initialKind);
@@ -341,7 +342,7 @@ export function StartHost() {
           // Only for a proposal of the member's own session, and only when this dialog holds it.
           notice={
             seedHandoff && seedHandoffId && (!show || carry) ? (
-              <ProjectChoice key={launchId} folder={launch.name} value={chosenProject} onChange={(id) => setChoice({ at: launchId, id })} />
+              <ProjectChoice key={launchId} repo={launch} value={chosenProject} onChange={chooseProject} />
             ) : undefined
           }
           initialNewBranch={seedWorkItem?.branch || undefined}
