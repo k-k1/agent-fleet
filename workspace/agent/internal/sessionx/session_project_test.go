@@ -18,6 +18,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
 // projectProbe launches from a project that lists the probe's repository.
@@ -223,6 +224,10 @@ func TestDeliverWithFiles(t *testing.T) {
 		t.Errorf("repeated after an unknown outcome: %v", out)
 	}
 	req["again"], req["files"] = true, nil
+	if _, out := p.signed(HandleProjectDeliver, req); errCode(out) != "project_prompt_sent" || len(p.typed) != 1 {
+		t.Errorf("sent again without a word on the second copy: %v", out)
+	}
+	req["mayDuplicate"] = true
 	if status, out := p.signed(HandleProjectDeliver, req); status != http.StatusAccepted || out["mayDuplicate"] != true {
 		t.Errorf("sent again: %d %v", status, out)
 	}
@@ -346,7 +351,7 @@ func TestHeldFirstPromptStaysOnOffer(t *testing.T) {
 	if projectPromptWire(mustMeta(t, m.Name)) == nil {
 		t.Error("a held prompt is no longer offered")
 	}
-	req["again"] = true
+	req["again"], req["mayDuplicate"] = true, true
 	if status, out := p.signed(HandleProjectDeliver, req); status != http.StatusOK || out["mayDuplicate"] != true || len(p.sent) != 2 {
 		t.Errorf("sent again: %d %v, %d inputs", status, out, len(p.sent))
 	}
@@ -501,7 +506,7 @@ func TestLaunchSeesReplacedMetadata(t *testing.T) {
 func TestNoPromptIsStoredForADeletedSession(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("AF_SESSIONS_DIR", t.TempDir())
-	prev, raised, err := raiseProjectPrompt("sgone01", projectPrompt{ID: "pp_1", Task: "x", Attempts: 1}, false)
+	prev, raised, err := raiseProjectPrompt("sgone01", projectPrompt{ID: "pp_1", Task: "x", Attempts: 1}, false, false)
 	if prev != metaGone || raised != 0 || err != nil {
 		t.Fatalf("raise = %q, %v, %v", prev, raised, err)
 	}
@@ -550,5 +555,22 @@ func TestAnotherInputDoesNotSettleTheProjectPrompt(t *testing.T) {
 				t.Errorf("the trash would drop the task: %v", err)
 			}
 		})
+	}
+}
+
+// Only the turn the Agent put the project's text into is marked. The same text in the member's
+// own message is a quote.
+func TestTheProjectTurnIsMarked(t *testing.T) {
+	p := newProjectProbe(t)
+	m := p.launch(map[string]any{"initial_prompt": "Look."})
+	stored, ok := projectPrompts.Read(m.Name)
+	if !ok || stored.Block == "" {
+		t.Fatalf("stored %+v", stored)
+	}
+	sent := stored.prompt(m.Kind, false)
+	turns := []transcript.Turn{{Role: "user", Text: sent}, {Role: "user", Text: stored.Block + "\n\nWhat does this mean?"}}
+	tagInjectedTurns(m.Name, turns)
+	if !turns[0].Project || turns[1].Project {
+		t.Errorf("marked %v, %v", turns[0].Project, turns[1].Project)
 	}
 }

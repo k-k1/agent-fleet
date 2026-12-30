@@ -102,16 +102,7 @@ func init() {
 		NormalizeKind:          sessionx.NormalizeKind,
 		SafeBrowsePath:         fsx.SafeBrowsePath,
 		MaybePushOperatorReply: maybePushOperatorReply,
-		// The far side (rate_limit_resume.go) is a var, so what is passed is a reader rather
-		// than the value. Receiving it into an alias variable makes a copy, and later writes
-		// never arrive.
-		RateLimitState: func(name string) (scheduleID, resumeAt string, ok bool) {
-			st, found := sessionx.RateLimitStates.Read(name)
-			if !found {
-				return "", "", false
-			}
-			return st.ScheduleID, st.ResumeAt, true
-		},
-		SessionTurns: sessionx.SessionTurns,
+		RateLimitState:         sessionx.SavedLimitResume,
+		SessionTurns:           sessionx.SessionTurns,
 	})
 }

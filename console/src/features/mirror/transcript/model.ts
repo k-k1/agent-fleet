@@ -123,6 +123,7 @@ export function splitSessionEnvelope(text: string): { head: string; body: string
 // task (ADR 0158 decision 5). The Agent composes it and keeps the two marks out of everything the
 // member wrote, so the first closing mark on a line of its own ends the block
 // (workspace/agent/internal/projectx/block.go). Text without a whole block is all task.
+// Only for a turn the Agent marked (Turn.project): the marks alone can be a quote.
 const PROJECT_OPEN = "[agent-fleet:project id=";
 const PROJECT_CLOSE = "\n[/agent-fleet:project]";
 export function splitProjectBlock(text: string): { block: string; task: string } {
@@ -416,6 +417,8 @@ export function groupTurns(turns: Turn[], breaks: number[] = []): Group[] {
       // data the Agent recorded for one that arrives as a schedule's prompt (limit-resume).
       !last.notice &&
       !t.notice &&
+      !last.project &&
+      !t.project &&
       !(t.role === "user" && (last.source === "notice" || t.source === "notice" || fromSession(last) || fromSession(t)))
     ) {
       last.parts.push(...parts);
@@ -486,6 +489,7 @@ export function groupTurns(turns: Turn[], breaks: number[] = []): Group[] {
         source: t.source,
         peerFrom: t.peerFrom,
         notice: t.notice,
+        project: t.project,
       });
     }
   }

@@ -168,7 +168,7 @@ var injectionMu sync.Mutex
 func recordInjection(name, text, source string) {
 	text = strings.TrimSpace(text)
 	var n *transcript.Notice
-	if scheduleInjectionSource(source) != "" && strings.HasPrefix(text, rateLimitResumeNotice) && isRateLimitResumePrompt(text) {
+	if scheduleInjectionSource(source) != "" && isLimitResumeNotice(text) {
 		// The usage-limit resume arrives through /input as a schedule's prompt, so this is the
 		// one notice recognised by its text: the fixed wording behind the Agent's own prefix.
 		n = &transcript.Notice{Kind: transcript.NoticeLimitResume}
@@ -303,7 +303,7 @@ func tagInjectedTurns(name string, turns []transcript.Turn) {
 			}
 		}
 		if hit {
-			turns[i].Source, turns[i].Notice = rec.Source, rec.Notice
+			turns[i].Source, turns[i].Notice, turns[i].Project = rec.Source, rec.Notice, rec.Block != ""
 		}
 	}
 }

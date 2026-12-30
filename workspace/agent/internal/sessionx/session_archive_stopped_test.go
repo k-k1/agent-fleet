@@ -426,25 +426,28 @@ func TestArchiveStoppedKeepsAnExchangeTheKindReports(t *testing.T) {
 func TestArchiveStoppedDoesNotWaitForTheBookingCancellation(t *testing.T) {
 	_, m, _ := archiveRLEnv(t, "rlbulk1")
 	setRunning(t, func(session.Meta) (bool, error) { return false, nil })
+	// Neither the lock nor the budget of the request ends a wait here, so an answer that comes while
+	// the lock is held did not wait for it. How long it took says nothing on a busy host.
+	budget := archiveStoppedBudget
+	archiveStoppedBudget = time.Hour
+	t.Cleanup(func() { archiveStoppedBudget = budget })
 	rateLimitCleanupMu.Lock() // a sweep stuck on an unanswered delete
-	locked := true
+	release := time.AfterFunc(30*time.Second, rateLimitCleanupMu.Unlock)
 	defer func() {
-		if locked {
+		if release.Stop() {
 			rateLimitCleanupMu.Unlock()
 		}
 	}()
 
-	start := time.Now()
 	_, out := postArchiveStopped(t, `{"names":["`+m.Name+`"]}`)
-	if took := time.Since(start); took > 2*time.Second {
-		t.Fatalf("the answer waited %v for the cancellation", took)
+	if !release.Stop() {
+		t.Fatal("the answer waited for the cancellation")
 	}
+	rateLimitCleanupMu.Unlock()
 	if out.Archived != 1 {
 		t.Fatalf("answer = %+v", out)
 	}
-	rateLimitCleanupMu.Unlock()
-	locked = false
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		if _, has := RateLimitStates.Read(m.Name); !has && len(pendingRateLimitCleanups()) == 0 {
 			break

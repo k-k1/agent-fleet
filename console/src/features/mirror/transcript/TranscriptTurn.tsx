@@ -239,7 +239,7 @@ function TranscriptTurnImpl({
   // A session message shown translated: the envelope as it was, then the translated body.
   const envelopeTx = envelope && txShown ? tx?.get(envelope.body) : undefined;
   // The project's text is shown apart, and copying takes the task alone.
-  const project = isUser ? splitProjectBlock(turn.text || "") : { block: "", task: turn.text || "" };
+  const project = isUser && turn.project ? splitProjectBlock(turn.text || "") : { block: "", task: turn.text || "" };
   const userText = envelopeTx !== undefined ? (envelope!.head ? envelope!.head + "\n\n" : "") + envelopeTx : project.task;
   const copyText = isUser
     ? userText

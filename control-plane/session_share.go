@@ -650,7 +650,8 @@ func sharedTranscriptDTO(payload map[string]any) map[string]any {
 		// a coordinate: it carries no path and no Workspace location, and the summary text
 		// it labels already flows through "text". Without it the recipient renders a
 		// compaction summary as an ordinary giant turn.
-		copyAllowed(t, turn, "role", "text", "source", "model", "effort", "ctxWindow", "sidechain",
+		// "project" is one too: it says that the text starts with what a project put there.
+		copyAllowed(t, turn, "role", "text", "source", "project", "model", "effort", "ctxWindow", "sidechain",
 			"compact", "inTok", "outTok", "cacheRead", "cacheCreate", "ts", "endTs", "idx", "anchorId")
 		if n, ok := turn["notice"].(map[string]any); ok {
 			t["notice"] = sharedNotice(n)
