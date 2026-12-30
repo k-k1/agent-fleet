@@ -290,6 +290,7 @@ func readJSONLLines(p string) [][]byte {
 }
 
 // readJSONLLinesErr is readJSONLLines for a caller that must tell a read error from an empty file.
+// The lines point into one block of the size of the file: a caller that keeps one must clone it.
 func readJSONLLinesErr(p string, requireComplete bool) ([][]byte, error) {
 	b, err := os.ReadFile(p)
 	if err != nil {

@@ -55,6 +55,12 @@ func polledProbe(t *testing.T) (path string, poll func(what string) [][]byte, re
 	return path, poll, func() int { k := n; n = 0; return k }
 }
 
+func keptFiles() int {
+	polledMu.Lock()
+	defer polledMu.Unlock()
+	return len(polledFiles)
+}
+
 func put(t *testing.T, path, body string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
@@ -157,7 +163,7 @@ func TestAPollOfAMissingFileFailsAndRecovers(t *testing.T) {
 	if got, err := readPolled(path); err == nil || got != nil {
 		t.Fatalf("a deleted file gave %d lines, err %v", len(got), err)
 	}
-	if len(polledFiles) != 0 {
+	if keptFiles() != 0 {
 		t.Error("a deleted file is still kept")
 	}
 	put(t, path, turnLines(0, 4))
@@ -170,7 +176,7 @@ func TestPolledTranscriptsAreBounded(t *testing.T) {
 	path, poll, read := polledProbe(t)
 	body := turnLines(0, 100)
 	put(t, path, body)
-	polledBytes = int64(len(body)) * 5 / 2 // two fit
+	polledBytes = int64(len(body)) * 7 / 2 // two fit with their slices, three would without
 	dir := t.TempDir()
 	poll("first")
 	for i := range 5 {
@@ -180,12 +186,15 @@ func TestPolledTranscriptsAreBounded(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(polledFiles) != 2 {
-		t.Errorf("%d files kept, want 2", len(polledFiles))
+	if n := keptFiles(); n != 2 {
+		t.Errorf("%d files kept, want 2", n)
 	}
 	polledBytes = 10
 	poll("too large to keep")
-	if polledFiles[path] != nil {
+	polledMu.Lock()
+	kept := polledFiles[path] != nil
+	polledMu.Unlock()
+	if kept {
 		t.Error("a file over the bound is kept")
 	}
 	read()
@@ -203,9 +212,7 @@ func TestPolledTranscriptsAreDroppedWhenNobodyPolls(t *testing.T) {
 		polledMu.Unlock()
 		kept := func() int {
 			synctest.Wait()
-			polledMu.Lock()
-			defer polledMu.Unlock()
-			return len(polledFiles)
+			return keptFiles()
 		}
 		put(t, path, turnLines(0, 3))
 		for range 10 {

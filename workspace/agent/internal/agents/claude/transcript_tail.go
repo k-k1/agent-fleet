@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync"
 	"time"
+	"unsafe"
 )
 
 // polledFile is the complete lines of one transcript, kept between the polls of an open
@@ -68,7 +69,8 @@ func readPolled(p string) ([][]byte, error) {
 		return nil, err
 	}
 	lines := slices.Clip(f.lines)
-	if !keepPolled(p, f, f.off) {
+	size := f.off + int64(cap(f.lines))*int64(unsafe.Sizeof([]byte(nil))) // the text and the slices into it
+	if !keepPolled(p, f, size) {
 		f.forget() // a caller already waiting for it reads the file again
 	}
 	return lines, nil
