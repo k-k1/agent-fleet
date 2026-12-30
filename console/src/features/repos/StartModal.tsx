@@ -122,9 +122,10 @@ export function StartModal(props: StartModalProps) {
     if (inScope()) setSsmLogin({ run, name, close: onClose });
   };
   const login = ssmLogin?.run === run ? ssmLogin : null;
-  // The login goes either way: a newer opening that kept the hub is in front again.
+  // The login goes either way: a newer opening that kept the hub is in front again. Only this one:
+  // a cancel answers after its session's delete, when a login of the next scope can be showing.
   const endLogin = () => {
-    setSsmLogin(null);
+    setSsmLogin((cur) => (cur === login ? null : cur));
     login?.close();
   };
 

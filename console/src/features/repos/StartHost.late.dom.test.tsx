@@ -39,7 +39,9 @@ vi.mock("../memo/launchStash.ts", () => ({
 }));
 
 // The login dialog as two buttons that answer with the handlers of its FIRST render, as the real
-// one's poll does for onReady.
+// one's poll does for onReady. A cancel waits for `cancelling`, as the real one does for the delete
+// of its session.
+let cancelling: Promise<unknown> | null = null;
 vi.mock("../sessions/SsmLoginModal.tsx", async () => {
   const { useRef } = await import("react");
   return {
@@ -48,7 +50,7 @@ vi.mock("../sessions/SsmLoginModal.tsx", async () => {
       return (
         <div data-testid="ssm-login">
           <button type="button" data-testid="ssm-ready" onClick={() => ready.current(name)} />
-          <button type="button" data-testid="ssm-cancel" onClick={onCancel} />
+          <button type="button" data-testid="ssm-cancel" onClick={() => (cancelling ? void cancelling.then(onCancel) : onCancel())} />
         </div>
       );
     },
@@ -483,6 +485,26 @@ describe("an SSM login", () => {
       expect(openSessionTerminal).toHaveBeenCalledTimes(id === "ssm-ready" ? 1 : 0);
       expect(spaceGo().disabled).toBe(false);
     });
+  });
+
+  it("leaves the login of the scope switched to alone when its own cancel answers late", async () => {
+    await created();
+    let deleted!: () => void;
+    cancelling = new Promise<void>((r) => (deleted = r));
+    await click(byTest("ssm-cancel"));
+    cancelling = null;
+    await switchTo({ tenant: "other" });
+    await openAt("ssm");
+    await click(button("web"));
+    await act(async () => answer({ name: "ssm-2" }));
+    await settle();
+    expect(byTest("ssm-login")).not.toBeNull();
+    await act(async () => deleted());
+    await settle();
+    expect(byTest("ssm-login")).not.toBeNull();
+    await click(byTest("ssm-ready"));
+    expect(openSessionTerminal).toHaveBeenCalledWith("ssm-2");
+    expect(document.querySelector(".ui-modal-body")).toBeNull();
   });
 
   it("is not carried into the scope switched to, where its session's name means nothing", async () => {
