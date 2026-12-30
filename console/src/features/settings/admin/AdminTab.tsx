@@ -164,6 +164,15 @@ export function AdminTab() {
   const dropLink = useCallback(() => {
     if (asked) useSettingsUI.getState().clearOrgItem();
   }, [asked]);
+  // Every way back drops what a link asked for, as going on to another page does.
+  function closeMember() {
+    dropLink();
+    setMember(null);
+  }
+  function backToRail() {
+    dropLink();
+    setEntered(false);
+  }
   // The menu offers Admin to a deployment administrator only; a link is open to anyone.
   const [byLink, setByLink] = useState(!!asked);
   // Taken while rendering, not in an effect: an effect leaves one commit of the page and tenant
@@ -189,8 +198,11 @@ export function AdminTab() {
 
   // Back layers pop in the order they were pushed (useBackClose's shared stack). Declaration
   // order is rail ↓ tenant ↓ member, so device back steps back one level at a time: member →
-  // tenant → rail → close the modal.
-  useBackClose(() => setEntered(false), mobileMatches() && entered);
+  // tenant → rail → close the modal. The modal pushes its own after the first commit of this child,
+  // so what is open from the start (a restored tenant, a link's page) joins one commit later.
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  useBackClose(() => backToRail(), mounted && mobileMatches() && entered);
   const leaveScope = useCallback(() => {
     dropLink();
     setScope(null);
@@ -199,8 +211,8 @@ export function AdminTab() {
     // tenant was just left.
     if (mobileMatches()) setEntered(true);
   }, [dropLink]);
-  useBackClose(leaveScope, !!scope);
-  useBackClose(() => setMember(null), !!member);
+  useBackClose(leaveScope, mounted && !!scope);
+  useBackClose(closeMember, !!member);
 
   const loadTenants = useCallback(async () => {
     try {
@@ -312,7 +324,7 @@ export function AdminTab() {
           hasPool={hasPool}
           member={member}
           onOpenMember={openMember}
-          onCloseMember={() => setMember(null)}
+          onCloseMember={closeMember}
           onChanged={loadTenants}
           // Once the tenant is gone there is nothing to stay inside — return to the list
           // and reload.
@@ -379,7 +391,7 @@ export function AdminTab() {
       </nav>
       <div className="settings-content" ref={contentRef}>
         <div className="settings-crumb">
-          <button type="button" className="settings-back" onClick={() => setEntered(false)}>
+          <button type="button" className="settings-back" onClick={backToRail}>
             ‹ {scope ? scopeTenant?.name || scope : tr("admin.title")}
           </button>
           <span className="settings-current" aria-current="page">

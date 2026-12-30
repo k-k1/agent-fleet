@@ -44,7 +44,7 @@ export function TenantDialog() {
   );
   // Mobile uses the same drill-down as personal settings: rail → body, back returns to the rail.
   const [entered, setEntered] = useState(false);
-  useBackClose(() => setEntered(false), mobileMatches() && entered);
+  useBackClose(() => backToRail(), mobileMatches() && entered);
 
   // Skip the rail when openTenantSettings(section) is called while already open (a deep link
   // from another screen). The mount pass is ignored so a phone still starts at the list.
@@ -107,6 +107,15 @@ export function TenantDialog() {
   const dropLink = () => {
     if (asked) useSettingsUI.getState().clearOrgItem();
   };
+  // Every way back drops what a link asked for, as going on to another page does.
+  function closeMember() {
+    dropLink();
+    setMember(null);
+  }
+  function backToRail() {
+    dropLink();
+    setEntered(false);
+  }
   const named = useRef("");
   useEffect(() => {
     if (asked) named.current = asked.slug;
@@ -127,7 +136,7 @@ export function TenantDialog() {
   const railRef = useRevealActiveRailItem();
   // Device back closes the detail first rather than the whole modal: this layer is pushed after
   // the rail's, so it is popped first.
-  useBackClose(() => setMember(null), !!member);
+  useBackClose(closeMember, !!member);
 
   const load = useCallback(async () => {
     try {
@@ -210,7 +219,7 @@ export function TenantDialog() {
         isSuper={isSuper}
         member={member}
         onOpenMember={openMember}
-        onCloseMember={() => setMember(null)}
+        onCloseMember={closeMember}
         onChanged={load}
       />
     );
@@ -270,7 +279,7 @@ export function TenantDialog() {
           </nav>
           <div className="settings-content" ref={contentRef}>
             <div className="settings-crumb">
-              <button type="button" className="settings-back" onClick={() => setEntered(false)}>
+              <button type="button" className="settings-back" onClick={backToRail}>
                 ‹ {tr("tenant.back")}
               </button>
               <span className="settings-current" aria-current="page">

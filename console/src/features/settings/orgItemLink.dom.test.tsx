@@ -5,7 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.setConfig({ testTimeout: 60_000 });
+vi.setConfig({ testTimeout: 20_000 });
 
 const reads: string[] = [];
 const writes: string[] = [];
@@ -23,6 +23,26 @@ vi.mock("../../core/api/client.ts", async (importActual) => {
     apiJSONStatus: (path: string, method: string) => call(path, method),
     raw: (path: string, init?: { method?: string }) => response(path, init?.method),
     rawJSON: (path: string, method: string) => response(path, method),
+  };
+});
+// The device's back without the history: jsdom answers history.back() on timers of its own, which
+// the fake ones here do not move. backClose has its own tests.
+const backLayers: (() => unknown)[] = [];
+vi.mock("../../lib/backClose.ts", async (importActual) => {
+  const { useEffect, useRef } = await import("react");
+  return {
+    ...(await importActual<typeof import("../../lib/backClose.ts")>()),
+    useBackClose(onClose: (() => unknown) | undefined, active = true) {
+      const cb = useRef(onClose);
+      cb.current = onClose;
+      const on = active && !!onClose;
+      useEffect(() => {
+        if (!on) return;
+        const layer = () => cb.current?.();
+        backLayers.push(layer);
+        return () => void backLayers.splice(backLayers.indexOf(layer), 1);
+      }, [on]);
+    },
   };
 });
 vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
@@ -380,6 +400,83 @@ describe("going elsewhere in the dialog", () => {
   });
 });
 
+describe("going back in the dialog", () => {
+  const deviceBack = async () => {
+    act(() => void backLayers.at(-1)!());
+    await settle();
+  };
+  const press = (sel: string) => async () => {
+    await act(async () => q(sel)!.click());
+    await settle();
+  };
+  const show = async (dialog: "tenant" | "admin", id: string, view?: string) => {
+    act(() => useSettingsUI.getState().openOrgItem({ id, scope: "tenant", dialog, section: id.split(".")[1], view, slug: "sales" }));
+    root = createRoot(host);
+    await act(async () => root!.render(<Dialogs />));
+    await settle();
+  };
+  const dialogs = ["tenant", "admin"] as const;
+  beforeEach(() => {
+    isSuper = true;
+  });
+
+  describe.each(dialogs)("%s", (dialog) => {
+    it.each([
+      ["the button", press(".admin-back")],
+      ["the device's back", deviceBack],
+    ])("from a member to the list with %s drops the link", async (_, back) => {
+      const openMember = () => act(async () => [...document.querySelectorAll<HTMLElement>(".settings-content button")].find((e) => e.textContent?.includes("alice"))!.click());
+      // A deployment that cannot erase a home does not offer it.
+      await show(dialog, "tenant.members.clean-home");
+      await openMember();
+      await settle(4000);
+      expect(miss()).toContain(t("set.link_other"));
+      await back();
+      expect(q(".admin-crumbs")).toBeNull();
+      expect(useSettingsUI.getState().orgItem).toBeNull();
+      expect(miss()).toBe("");
+      await openMember();
+      await settle(4000);
+      expect(miss()).toBe("");
+    });
+
+    describe("on a phone", () => {
+      const before = window.matchMedia;
+      beforeEach(() => {
+        window.matchMedia = ((query: string) => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
+      });
+      afterEach(() => {
+        window.matchMedia = before;
+      });
+
+      it("from the page to the rail with the button drops the link, also one still waiting", async () => {
+        let answer: (v: unknown) => void = () => {};
+        answers = (path) => (path.endsWith("/provided-routes/deployment") ? new Promise((r) => (answer = r)) : standard(path));
+        await show(dialog, "tenant.model-access.budgets", "provided");
+        expect(useSettingsUI.getState().orgItem).not.toBeNull();
+        await press(".settings-back")();
+        expect(q(".settings-layout")!.classList.contains("entered")).toBe(false);
+        expect(useSettingsUI.getState().orgItem).toBeNull();
+        answer(standard("api/admin/tenants/sales/provided-routes/deployment"));
+        await settle(4000);
+        expect(q('[data-settings-item="tenant.model-access.budgets"]')).not.toBeNull();
+        expect(flashed()).toEqual([]);
+        expect(scrolled).toEqual([]);
+      });
+
+      it("with the device's back drops the link", async () => {
+        // In Admin the back of a tenant leaves the tenant; only a page of the deployment is next to the rail.
+        await (dialog === "admin" ? open("deployment.tts.gone") : show(dialog, "tenant.network.gone"));
+        expect(miss()).toBe(t("set.link_unknown"));
+        await deviceBack();
+        expect(q(".settings-layout")!.classList.contains("entered")).toBe(false); // the rail, not closed
+        expect(useSettingsUI.getState().orgItem).toBeNull();
+        expect(miss()).toBe("");
+      });
+    });
+  });
+});
+
 describe("a link to an item of Admin", () => {
   beforeEach(() => {
     isSuper = true;
@@ -460,6 +557,15 @@ describe("a link to an item of Admin", () => {
     expect(await at()).toContain("acme");
     rememberAdminPlace({ root: "tenants", scope: "gone", scopeSection: "limits" });
     expect(await at()).toContain("acme");
+  });
+
+  it("is left for the list of tenants by the device's back, before the dialog closes", async () => {
+    await open("tenant.limits.delete", "sales");
+    act(() => void backLayers.at(-1)!());
+    await settle(4000);
+    expect(q(".admin-scope-name")).toBeNull();
+    expect(q(".tenant-card")).not.toBeNull();
+    expect(useSettingsUI.getState().adminOpen).toBe(true);
   });
 
   it("can be left for the list of tenants", async () => {
