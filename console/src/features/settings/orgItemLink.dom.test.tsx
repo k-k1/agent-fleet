@@ -84,6 +84,8 @@ function Dialogs() {
 let root: Root | null = null;
 let host: HTMLDivElement;
 const scrolled: string[] = [];
+/** The tenant or member on screen at each scroll. */
+const scrolledIn: string[] = [];
 const settle = (ms = 50) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
 async function open(id: string, tenant?: string) {
   act(() => openSettingsItem(id, tenant));
@@ -115,13 +117,16 @@ beforeEach(() => {
   resetProvidedRev();
   Element.prototype.scrollIntoView = function (this: HTMLElement) {
     // A browser does not scroll to what a hidden view holds.
-    if (this.dataset.settingsItem && !this.closest("[hidden]")) scrolled.push(this.dataset.settingsItem);
+    if (this.dataset.settingsItem && !this.closest("[hidden]")) {
+      scrolled.push(this.dataset.settingsItem);
+      scrolledIn.push(q(".admin-crumbs .here")?.textContent || q(".admin-scope-name")?.textContent?.trim() || picker()?.value || "");
+    }
   };
   host = document.body.appendChild(document.createElement("div"));
   answers = standard;
   slugs = ["acme", "sales"];
   isSuper = false;
-  reads.length = writes.length = scrolled.length = 0;
+  reads.length = writes.length = scrolled.length = scrolledIn.length = 0;
 });
 afterEach(() => {
   act(() => {
@@ -163,8 +168,9 @@ describe("a link to a tenant's item", () => {
   it("goes to another tenant while the dialog is open, on the same page and twice", async () => {
     await open("tenant.network.addresses", "acme");
     await settle(4000);
-    scrolled.length = 0;
+    scrolledIn.length = 0;
     await open("tenant.network.addresses", "sales");
+    expect(new Set(scrolledIn)).toEqual(new Set(["sales"])); // never the page of acme
     expect(picker()!.value).toBe("sales");
     expect(flashed()).toEqual(["tenant.network.addresses"]);
     await settle(4000);
@@ -199,7 +205,10 @@ describe("a link to a tenant's item", () => {
     expect(flashed()).toEqual(["tenant.members.git-token"]);
     expect(scrolled).toContain("tenant.members.git-token"); // the press that chose the member does not stop it
     // Asked for again, it is not the member open now that is meant.
-    await open("tenant.members.destroy");
+    await settle(4000);
+    scrolledIn.length = 0;
+    await open("tenant.members.git-token");
+    expect(scrolledIn).toEqual([]);
     expect(q(".admin-crumbs")).toBeNull();
     expect(miss()).toContain(t("set.link_member"));
   });
@@ -256,9 +265,11 @@ describe("a tenant the member does not administer", () => {
   it("is refused while another tenant is on screen", async () => {
     await open("tenant.network.addresses", "acme");
     await settle(4000);
+    scrolledIn.length = 0;
     await open("tenant.network.addresses", "other");
     expect(miss()).toBe(t("set.link_tenant"));
     expect(q("[data-settings-item]")).toBeNull();
+    expect(scrolledIn).toEqual([]);
   });
 });
 
@@ -331,6 +342,21 @@ describe("a link to an item of Admin", () => {
     expect(q(".admin-scope-name")?.textContent).toContain("Name of sales");
     expect(flashed()).toEqual(["tenant.limits.delete"]);
     expect(touched()).toEqual(["sales"]);
+  });
+
+  it("goes from one tenant to another, or to one that does not exist, on the same page", async () => {
+    await open("tenant.limits.delete", "acme");
+    await settle(4000);
+    scrolledIn.length = 0;
+    await open("tenant.limits.delete", "sales");
+    expect(flashed()).toEqual(["tenant.limits.delete"]);
+    expect(new Set(scrolledIn)).toEqual(new Set(["Name of sales"]));
+    await settle(4000);
+    scrolledIn.length = 0;
+    await open("tenant.limits.delete", "other");
+    expect(scrolledIn).toEqual([]);
+    expect(q("[data-settings-item]")).toBeNull();
+    expect(miss()).toBe(t("set.link_tenant"));
   });
 
   it("without a tenant opens the one last used in Admin, then in tenant settings, then the first", async () => {

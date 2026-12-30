@@ -278,7 +278,7 @@ shape a change has to fit.
     `items/deployment.ts`), each with the role that sees it. They hold no value: whatever
     proposes, backs up or restores settings reads the personal list only. The same
     `?settings=<id>` opens them; `&tenant=<slug>` names the tenant of a `tenant.*` item, and
-    without it the tenant last used opens. A link gives no access: a tenant the member does
+    without it the tenant last used in that dialog opens. A link gives no access: a tenant the member does
     not administer is refused, and Admin shows nothing to anyone but a deployment administrator.
   - **Showing a setting never saves one.** Opening a link only opens
     (`SettingsDialog.item.dom.test.tsx` and `orgItemLink.dom.test.tsx` open every page and expect no write).

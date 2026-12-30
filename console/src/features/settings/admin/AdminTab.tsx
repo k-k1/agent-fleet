@@ -165,19 +165,23 @@ export function AdminTab() {
   }, [asked]);
   // The menu offers Admin to a deployment administrator only; a link is open to anyone.
   const [byLink, setByLink] = useState(!!asked);
-  useEffect(() => {
-    if (!asked) return;
+  // Taken while rendering, not in an effect: an effect leaves one commit of the page and tenant
+  // shown before, where the same item would be found, scrolled to and flashed.
+  const [taken, setTaken] = useState<typeof asked>(null);
+  if (asked && asked !== taken) {
+    setTaken(asked);
     setByLink(true);
     setMember(null);
     setEntered(true);
     if (asked.scope === "deployment") {
       setScope(null);
       if (asked.section) setRootSection(asked.section);
-      return;
+    } else {
+      if (asked.section) setScopeSection(asked.section);
+      // The tenant last used here comes before the one last used in tenant settings.
+      setScope((cur) => asked.slug || cur || lastTenantSlug() || null);
     }
-    if (asked.section) setScopeSection(asked.section);
-    setScope((cur) => asked.slug || cur || lastTenantSlug() || null);
-  }, [asked]);
+  }
 
   const contentRef = useRef<HTMLDivElement>(null);
   const railRef = useRevealActiveRailItem();

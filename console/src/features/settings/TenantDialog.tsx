@@ -108,16 +108,20 @@ export function TenantDialog() {
   };
   const named = useRef("");
   useEffect(() => {
-    if (!asked) return;
-    named.current = asked.slug;
+    if (asked) named.current = asked.slug;
+  }, [asked]);
+  // Taken while rendering, not in an effect: an effect leaves one commit of the page and tenant
+  // shown before, where the same item would be found, scrolled to and flashed.
+  const [taken, setTaken] = useState<typeof asked>(null);
+  if (asked && asked !== taken) {
+    setTaken(asked);
     if (asked.section) setSection(asked.section);
     setMember(null);
     setEntered(true);
     if (asked.slug) setSlug(asked.slug);
     // The one on screen can be one that an earlier link named and that is not theirs.
     else if (tenants) setSlug((cur) => [cur, lastTenantSlug()].find((s) => tenants.some((t) => t.slug === s)) ?? tenants[0]?.slug ?? "");
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- reacts to a new link only
-  }, [asked]);
+  }
   const contentRef = useRef<HTMLDivElement>(null);
   const railRef = useRevealActiveRailItem();
   // Device back closes the detail first rather than the whole modal: this layer is pushed after
