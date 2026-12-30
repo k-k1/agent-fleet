@@ -692,7 +692,7 @@ describe("launching from a received handoff", () => {
 
 describe("the project of a launch from the member's own proposal", () => {
   const select = () => host.querySelector("select");
-  const open = async (folder: string) => {
+  const open = async (folder: string, seed: [string, string, string?] = ["s-old", "h-1"]) => {
     routes({ "/api/projects/launch": { status: 200, body: { name: "s-new" } }, "/api/sessions": { status: 200, body: { name: "s-new" } } });
     const answer = fetchMock.getMockImplementation()!;
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
@@ -701,7 +701,7 @@ describe("the project of a launch from the member's own proposal", () => {
         : answer(url, init),
     );
     await act(async () => {
-      useLaunchSeed.getState().set("carry on", "Carry on", "s-old", "h-1");
+      useLaunchSeed.getState().set("carry on", "Carry on", ...seed);
       useLaunchTarget.getState().open({ name: "private", path: "/home/dev/repos/private", branch: "main" } as never);
     });
     for (let i = 0; i < 5; i++) await act(async () => await new Promise((r) => setTimeout(r, 0)));
@@ -724,6 +724,13 @@ describe("the project of a launch from the member's own proposal", () => {
     await pressLaunch();
     expect(posts("/api/sessions")).toEqual([]);
     expect(posts("/api/projects/launch")[0]).toMatchObject({ project_id: "prj_1", project_repo: "private", origin_session: "s-old", origin_proposal: "h-1", initial_prompt: "carry on" });
+  });
+
+  it("is not offered for a handoff from another member, nor without a proposal", async () => {
+    await open("private", ["", "", "offer-1"]);
+    expect(select()).toBeNull();
+    await open("private", ["", ""]);
+    expect(select()).toBeNull();
   });
 
   it("is not offered in a repository no project lists", async () => {
