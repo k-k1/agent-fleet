@@ -37,7 +37,8 @@ export function TeamsOAuthReturn({ booted }: { booted: boolean }) {
       text={tr(`teams.return_${shown}`)}
       onStay={() => {
         setShown(null);
-        useSettingsUI.getState().openSettings("chat");
+        // Under the card, a link in the same URL may have opened Settings at its item.
+        if (!useSettingsUI.getState().settingsOpen) useSettingsUI.getState().openSettings("chat");
       }}
     />
   );

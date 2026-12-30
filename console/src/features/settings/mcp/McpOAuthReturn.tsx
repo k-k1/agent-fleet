@@ -96,7 +96,8 @@ export function McpOAuthReturn({ booted }: { booted: boolean }) {
       text={outcomeText(tr, shown, subject)}
       onStay={() => {
         setShown(null);
-        useSettingsUI.getState().openSettings("mcp");
+        // Under the card, a link in the same URL may have opened Settings at its item.
+        if (!useSettingsUI.getState().settingsOpen) useSettingsUI.getState().openSettings("mcp");
       }}
     />
   );

@@ -2,7 +2,8 @@ import { useEffect, type RefObject } from "react";
 import { useSettingsUI } from "../store.ts";
 import { parseMemoryTarget } from "../memory/memorySearch.ts";
 
-const FLASH_CLASS = "p-card-flash";
+const CARD_FLASH = "p-card-flash";
+const ITEM_FLASH = "settings-item-flash";
 const FLASH_MS = 1800;
 
 // Honours `openSettings(section, { target })`: once the section's content exists (`ready`),
@@ -37,7 +38,15 @@ export function flashSettingsTarget(r: HTMLElement | null, target: string): void
   // Smooth scrolling is motion; people who asked for less of it get a jump.
   const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
   el.scrollIntoView?.({ block: "start", behavior: reduce ? "auto" : "smooth" });
-  el.classList.add(FLASH_CLASS);
+  flash(el, CARD_FLASH);
+}
+
+/** Marks an item of the settings list for a moment: a card with the ring around it, anything else with
+ *  a tint (parts/common.css). */
+export const flashSettingsItem = (el: HTMLElement): void => flash(el, el.classList.contains("p-card") ? CARD_FLASH : ITEM_FLASH);
+
+function flash(el: HTMLElement, cls: string): void {
+  el.classList.add(cls);
   // Not tied to an effect: consuming the request re-runs it, and a cleanup would cut the flash short.
-  window.setTimeout(() => el.classList.remove(FLASH_CLASS), FLASH_MS);
+  window.setTimeout(() => el.classList.remove(cls), FLASH_MS);
 }

@@ -221,7 +221,7 @@ export function DiscordCard({ st, reload }: { st: ChatConn | undefined; reload: 
             {view.operator && <span className="p-pl">{tr("ops.dc_pill_operator")}</span>}
             <DisconnectButton onClick={disconnect} />
           </div>
-          <SettingsPanel>
+          <SettingsPanel service="discord">
             {view.mode === "channel" && (
               <>
                 <PsRow data-settings-item="chat.discord.threads" label={tr("ops.dc_threads_label")} sub={tr("ops.dc_threads_sub")}>

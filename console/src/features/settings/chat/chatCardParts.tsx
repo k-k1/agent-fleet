@@ -13,9 +13,13 @@ export const CHAT_EVENTS: [string, string][] = [
 export const ALL_EVENTS = CHAT_EVENTS.map(([k]) => k);
 
 // SettingsPanel — the notification-settings disclosure shown on a connected card.
-export function SettingsPanel({ children }: { children?: ReactNode }) {
+export function SettingsPanel({ service, children }: { service: "discord" | "slack"; children?: ReactNode }) {
   const tr = useT();
-  return <SettingsDisclosure label={tr("chat.settings")}>{children}</SettingsDisclosure>;
+  return (
+    <SettingsDisclosure label={tr("chat.settings")} holds={(item) => item.startsWith(`chat.${service}.`)}>
+      {children}
+    </SettingsDisclosure>
+  );
 }
 
 export { SettingRow as PsRow };

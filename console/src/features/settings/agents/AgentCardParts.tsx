@@ -6,7 +6,7 @@ import { Button } from "../../../ui/Button.tsx";
 import { ModelPicker } from "../../../ui/ModelPicker.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { agentLaunchDefault, useSettings, setSettings, streamReplies, ASSISTANT_RECOMMENDED_MODEL, CLAUDE_MODELS, type StreamRepliesMode } from "../../../lib/settings.ts";
-import { useAutoConcreteModel, useEffortOptions, useModelOptions, type ModelOption } from "../../../lib/agentModels.ts";
+import { requiresConcreteModel, useEffortOptions, useModelOptions, type ModelOption } from "../../../lib/agentModels.ts";
 import { modelMatchesHidden } from "../../../lib/modelDeny.ts";
 import { CLAUDE_CUSTOM_MODEL_PLACEHOLDER } from "./modelFallbacks.ts";
 import { forgetHiddenRepoModels } from "../../../lib/repoLast.ts";
@@ -27,10 +27,17 @@ export type DeviceFlow = LoginFlow & { status: string; user_code?: string; code?
 
 // CardSettings: the per-agent behavior-settings disclosure. Its body is the client launch
 // defaults (always usable) + any container-backed toggles the card passes.
-export function CardSettings({ children }: { children?: ReactNode }) {
+export function CardSettings({ kind, children }: { kind: string; children?: ReactNode }) {
   const tr = useT();
-  return <SettingsDisclosure label={tr("agents.behavior")}>{children}</SettingsDisclosure>;
+  const holds = (item: string) => item.startsWith(`agents.${kind}.`) && !ABOVE_THE_FOLD.some((name) => item === `agents.${kind}.${name}`);
+  return (
+    <SettingsDisclosure label={tr("agents.behavior")} holds={holds}>
+      {children}
+    </SettingsDisclosure>
+  );
 }
+/** The card's items that are drawn outside the disclosure. */
+const ABOVE_THE_FOLD = ["enabled", "route", "install"];
 
 // ThinkingRow: "expand thinking" (kind-scoped, off by default). The mirror renders its thinking
 // blocks collapsed, so only people who always want to read them make expanded the default here.
@@ -124,11 +131,10 @@ export function LaunchDefaults({ kind }: { kind: Exclude<SessionKind, "shell" | 
       ...(kind === "claude" ? { defaultModel: next.model } : {}),
     });
   };
-  // lcpp has no CLI-picked own default (requiresConcreteModel — docs/log/109): a stored
-  // default of "" is not a valid choice the way it is for codex/opencode, so once the live
-  // catalog settles, auto-pick its first entry here too — this row uses Choice/Select
-  // directly rather than ModelPicker, so it needs its own call.
-  useAutoConcreteModel(kind, row.model, (model) => update({ model, effort: "" }));
+  // A kind whose CLI has no default of its own (lcpp) has no "default" entry in its catalog. With
+  // nothing chosen the row says so, instead of a list showing its first model as if it were chosen.
+  // It must not save one by itself: showing a setting never writes it, and a launch picks its own.
+  const choices: ModelOption[] = requiresConcreteModel(kind) && !row.model && models.length > 0 ? [["", tr("agents.default_model_unset")], ...models] : models;
   return (
     <>
       <SettingRow data-settings-item={`agents.${kind}.model`} label={tr("agents.default_model")}>
@@ -140,10 +146,10 @@ export function LaunchDefaults({ kind }: { kind: Exclude<SessionKind, "shell" | 
           // An empty catalog (lcpp with no reachable engine) would draw a segmented control
           // with no segments: a bare frame that reads as a rendering bug.
           <span className="muted">{tr("agents.default_model_none")}</span>
-        ) : tooWideForSegments(models) ? (
-          <Select value={row.model} options={models} onChange={(model) => update({ model, effort: "" })} />
+        ) : tooWideForSegments(choices) ? (
+          <Select value={row.model} options={choices} onChange={(model) => update({ model, effort: "" })} />
         ) : (
-          <Choice value={row.model} options={models} onChange={(model) => update({ model, effort: "" })} />
+          <Choice value={row.model} options={choices} onChange={(model) => update({ model, effort: "" })} />
         )}
       </SettingRow>
       {kind === "claude" && <ClaudeCustomModelsRow />}

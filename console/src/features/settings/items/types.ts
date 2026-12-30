@@ -69,6 +69,10 @@ export interface SettingsItem {
   keys?: readonly (keyof Settings)[];
   /** Items its change also resets; they are part of the change and of its undo. */
   resets?: readonly string[];
+  /** The view it is on, where the page has several (parts/viewNav.tsx). */
+  view?: string;
+  /** The item that decides whether this one is drawn. A link here says so when it is not. */
+  needs?: string;
   /** The page as a whole: nothing on it is a setting, so it has no element of its own. */
   page?: true;
 }

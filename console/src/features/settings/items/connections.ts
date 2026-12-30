@@ -13,7 +13,7 @@ const LOGINS = ["claude", "codex", "opencode", "agy", "muse", "copilot", "cursor
 export const CREDENTIALS: SettingsItem[] = [
   ...LOGINS.map((k) => card(`credentials.${k}`, agentName(k), ["setw.sign_in", `setw.vendor_${k}`])),
   pref("credentials.opencode.enabled", "agents.oc_enabled", "member", SWITCH, ["setw.agent_enabled", "setw.vendor_opencode"], "opencodeCatalog", { under: agentName("opencode") }),
-  pref("credentials.opencode.usage", "agents.oc_usage", "member", oneOf(["own", "free", "go", "zen"]), ["setw.billing", "setw.vendor_opencode"], "opencodeCatalog", { under: agentName("opencode") }),
+  pref("credentials.opencode.usage", "agents.oc_usage", "member", oneOf(["own", "free", "go", "zen"]), ["setw.billing", "setw.vendor_opencode"], "opencodeCatalog", { under: agentName("opencode"), needs: "credentials.opencode.enabled" }),
   card("credentials.remove-unusable", "cred.unusable_remove", ["setw.sign_in"]),
   // Also drawn on the Agents page.
   pref("credentials.reset-own", "cred.own_settings_reset", "member", NONE, ["setw.agent_enabled", "setw.reset"], ["agentEnabled", "lcppEnabled"], {
@@ -39,12 +39,12 @@ export const GIT: SettingsItem[] = [
 
 export const OPS: SettingsItem[] = [
   card("ops.pagerduty", { name: "PagerDuty" }, ["setw.monitoring"], "ops.cat_incident"),
-  held("agent", "ops.pagerduty.eu", "ops.pd_eu_region", "member", SWITCH, ["setw.monitoring"], { under: { name: "PagerDuty" } }),
+  held("agent", "ops.pagerduty.eu", "ops.pd_eu_region", "member", SWITCH, ["setw.monitoring"], { under: { name: "PagerDuty" }, needs: "ops.pagerduty" }),
   card("ops.grafana", { name: "Grafana" }, ["setw.monitoring"], "ops.cat_monitoring"),
   card("ops.zabbix", { name: "Zabbix" }, ["setw.monitoring"], "ops.cat_monitoring"),
   card("ops.cloudwatch", { name: "Amazon CloudWatch" }, ["setw.monitoring", "setw.aws"], "ops.cat_monitoring"),
   card("ops.aws", { name: "Agent Toolkit for AWS" }, ["setw.aws"], "ops.cat_cloud"),
-  held("agent", "ops.aws.write", "ops.aws_write", "member", SWITCH, ["setw.aws"], { under: { name: "Agent Toolkit for AWS" } }),
+  held("agent", "ops.aws.write", "ops.aws_write", "member", SWITCH, ["setw.aws"], { under: { name: "Agent Toolkit for AWS" }, needs: "ops.aws" }),
 ];
 
 export const TRACKER: SettingsItem[] = [card("tracker.jira", { name: "Jira" }, ["setw.tracker"])];
@@ -60,7 +60,7 @@ const CHAT_EVENTS = [
 function chatService(kind: "discord" | "slack", name: string): SettingsItem[] {
   const under = { name };
   const row = (id: string, label: MsgKey, values = SWITCH as SettingsItem["values"]) =>
-    held("agent", `chat.${kind}.${id}`, label, "member", values, ["setw.chat_notify"], { under });
+    held("agent", `chat.${kind}.${id}`, label, "member", values, ["setw.chat_notify"], { under, needs: `chat.${kind}${id === "mirror" ? ".threads" : ""}` });
   return [
     card(`chat.${kind}`, under, ["setw.chat_notify"]),
     row("threads", "ops.dc_threads_label"),

@@ -269,6 +269,12 @@ shape a change has to fit.
     `features/settings/SettingsDialog.tsx`); a phone drills rail → content. Section keys
     are deep-link ids (`openSettings(section)`), so keep them when the rail is
     reorganised; `settingsRail.dom.test.tsx` pins which group a section sits in.
+  - Every setting has an entry in `features/settings/items` and its element carries
+    `data-settings-item`. `?settings=<id>` on the Console's URL opens it (`items/link.ts`).
+    What can hide an item has to open for it: a disclosure says what it `holds`, a page with
+    views names the item's `view`, and an item another setting hides names it in `needs`.
+  - **Showing a setting never saves one.** Opening a link only opens
+    (`SettingsDialog.item.dom.test.tsx` opens every page and expects no write).
   - A tab whose capability the deployment lacks is not shown at all — for example cloud
     cost without an AWS bill, and preview subdomains where none are issued.
   - Admin functions are a separate dialog, never mixed into personal settings.
