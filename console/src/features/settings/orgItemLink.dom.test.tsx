@@ -325,6 +325,61 @@ describe("a tenant's item that is not on the page", () => {
   });
 });
 
+describe("going elsewhere in the dialog", () => {
+  const tab = (view: string) => act(async () => q(`[role="tab"][id$="-tab-${view}"]`)!.click());
+
+  it("to another view drops the reason", async () => {
+    await open("tenant.model-access.grant", "sales");
+    expect(miss()).toContain(t("set.link_role"));
+    await tab("restrictions");
+    await settle(4000);
+    expect(useSettingsUI.getState().orgItem).toBeNull();
+    expect(miss()).toBe("");
+    await open("tenant.model-access.gone", "sales");
+    expect(miss()).toBe(t("set.link_unknown"));
+    await tab("provided");
+    expect(miss()).toBe("");
+  });
+
+  it("to another view stops waiting for an item the page has not drawn yet", async () => {
+    let answer: (v: unknown) => void = () => {};
+    answers = (path) => (path.endsWith("/provided-routes/deployment") ? new Promise((r) => (answer = r)) : standard(path));
+    await open("tenant.model-access.budgets", "sales");
+    expect(flashed()).toEqual([]);
+    expect(useSettingsUI.getState().orgItem).not.toBeNull();
+    await tab("restrictions");
+    expect(useSettingsUI.getState().orgItem).toBeNull();
+    answer(standard("api/admin/tenants/sales/provided-routes/deployment"));
+    await settle(4000);
+    expect(q('[data-settings-item="tenant.model-access.budgets"]')).not.toBeNull();
+    expect(flashed()).toEqual([]);
+    expect(scrolled).toEqual([]);
+    expect(miss()).toBe("");
+  });
+
+  it("to a member drops the reason, unless the item is on the page of a member", async () => {
+    isSuper = true;
+    const openMember = () => act(async () => [...document.querySelectorAll<HTMLElement>(".settings-content button")].find((e) => e.textContent?.includes("alice"))!.click());
+    for (const show of [
+      () => open("tenant.members.gone", "sales"),
+      async () => {
+        rememberAdminPlace({ root: "tenants", scope: "sales", scopeSection: "members" });
+        act(() => useSettingsUI.getState().closeTenantSettings());
+        act(() => useSettingsUI.getState().openOrgItem({ id: "tenant.members.gone", scope: "tenant", dialog: "admin", section: "members", view: undefined, slug: "sales" }));
+        await settle();
+      },
+    ]) {
+      await show();
+      expect(miss()).toBe(t("set.link_unknown"));
+      await openMember();
+      await settle();
+      expect(q(".admin-crumbs .here")).not.toBeNull();
+      expect(miss()).toBe("");
+      expect(useSettingsUI.getState().orgItem).toBeNull();
+    }
+  });
+});
+
 describe("a link to an item of Admin", () => {
   beforeEach(() => {
     isSuper = true;

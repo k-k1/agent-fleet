@@ -9,6 +9,7 @@ import type { Member, Tenant } from "../parts/adminShared.ts";
 import { SectionBoundary } from "../parts/SectionBoundary.tsx";
 import { SettingsLinkMiss } from "../parts/SettingsLinkMiss.tsx";
 import { useRevealActiveRailItem } from "../parts/useRevealActiveRailItem.ts";
+import { orgItemOf } from "../items/link.ts";
 import { useOrgItemLink, type PageOffer } from "../parts/useSettingsItemLink.ts";
 import { AllSessionsView, AuditView, UsageView } from "../tenant/tenantOps.tsx";
 import { CloudCostAdminView, useCostProfile } from "../../cost/CloudCostView.tsx";
@@ -293,6 +294,12 @@ export function AdminTab() {
     setEntered(true);
   };
 
+  // A link to an item every member has on a page of their own is still waiting for this choice.
+  const openMember = (m: Member) => {
+    if (asked && !orgItemOf(asked.id)?.ofMember) dropLink();
+    setMember(m);
+  };
+
   const body = () => {
     if (held) return null;
     if (scope) {
@@ -304,7 +311,7 @@ export function AdminTab() {
           isSuper={isSuper}
           hasPool={hasPool}
           member={member}
-          onOpenMember={setMember}
+          onOpenMember={openMember}
           onCloseMember={() => setMember(null)}
           onChanged={loadTenants}
           // Once the tenant is gone there is nothing to stay inside — return to the list

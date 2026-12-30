@@ -26,6 +26,7 @@ import { TENANT_SCOPE_SECTIONS, TenantScopeBody, tenantScopeGroups } from "./ten
 import { SectionBoundary } from "./parts/SectionBoundary.tsx";
 import { SettingsLinkMiss } from "./parts/SettingsLinkMiss.tsx";
 import { useRevealActiveRailItem } from "./parts/useRevealActiveRailItem.ts";
+import { orgItemOf } from "./items/link.ts";
 import { useOrgItemLink, type PageOffer } from "./parts/useSettingsItemLink.ts";
 import type { Member, Tenant } from "./parts/adminShared.ts";
 
@@ -190,6 +191,12 @@ export function TenantDialog() {
       "tenant.title") as Parameters<typeof tr>[0],
   );
 
+  // A link to an item every member has on a page of their own is still waiting for this choice.
+  const openMember = (m: Member) => {
+    if (asked && !orgItemOf(asked.id)?.ofMember) dropLink();
+    setMember(m);
+  };
+
   const body = () => {
     if (forbidden) return <p className="muted pad">{tr("tenant.forbidden")}</p>;
     if (tenants === null) return <p className="muted pad">{tr("common.loading")}</p>;
@@ -202,7 +209,7 @@ export function TenantDialog() {
         section={shown}
         isSuper={isSuper}
         member={member}
-        onOpenMember={setMember}
+        onOpenMember={openMember}
         onCloseMember={() => setMember(null)}
         onChanged={load}
       />
