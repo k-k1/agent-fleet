@@ -25,7 +25,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"log"
@@ -42,11 +41,6 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/watch"
 )
-
-// retireCancelKeep is how long a cancelled resume's booking stays recorded as dead after the
-// Control Plane confirmed the delete, so a fire already in flight is still refused
-// (refuseCancelledResume).
-const retireCancelKeep = 6 * time.Hour
 
 // isRetired reports whether m carries the retired mark. From the moment it is set, nothing the
 // Agent does on its own (a notice, a built-in, a timer, a resume, a spawn, a plan-review start)
@@ -579,47 +573,6 @@ func cancelResume(rep *retireReport) {
 	cancelled, left := cancelBookedResume(rep.Name)
 	rep.ResumeCancelled = rep.ResumeCancelled || cancelled
 	rep.Unended = appendNew(rep.Unended, left...)
-}
-
-// cancelBookedResume cancels the usage-limit bookings of the session at the Control Plane and
-// closes the episode that held them, so the row reports no rateLimitResumeAt and the sweep books
-// nothing for a stopped session. Called under the retire gate with the mark set, and under the
-// episode lock the booking path also takes (it refuses a marked session there): whatever the
-// episode holds was booked before the mark, and a sweep that was still booking has finished.
-// An id whose delete the Control Plane has not confirmed stays recorded for the sweep to retry
-// (rate_limit_cleanup.go), and a fire of it that comes first is refused
-// (refuseCancelledResume); it is reported as not ended.
-func cancelBookedResume(name string) (cancelled bool, unended []string) {
-	mu := rateLimitEpisodeLock(name)
-	mu.Lock()
-	defer mu.Unlock()
-	st, has := RateLimitStates.Read(name)
-	for _, id := range slices.Concat([]string{st.ScheduleID, st.MovedFrom}, unknownBookings(st), cancelsLeavingPaused(name)) {
-		if id == "" {
-			continue
-		}
-		// An edited row is neither cancelled nor left to end: it is no resume of this session any more,
-		// whether or not the ledger could be told so.
-		if err := recordRateLimitCancelKeep(name, id, retireCancelKeep); err != nil {
-			if end, _ := cancelBooking(name, id, false); end != cancelEdited {
-				unended = append(unended, fmt.Sprintf("usage-limit resume %s: cancellation could not be recorded: %v", id, err))
-			}
-			continue
-		}
-		if finishRateLimitCancel(id) == cancelEdited {
-			continue
-		}
-		if _, pending := pendingRateLimitCleanups()[id]; pending {
-			unended = append(unended, "usage-limit resume "+id+": the Control Plane did not confirm the cancel; it is retried")
-		} else {
-			cancelled = true
-		}
-	}
-	if has && len(unended) == 0 {
-		RateLimitStates.Remove(name)
-		forgetRefusedRun(name)
-	}
-	return cancelled, unended
 }
 
 // stopRetired stops one session with the ordinary, resumable stop.

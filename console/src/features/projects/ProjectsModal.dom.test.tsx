@@ -25,6 +25,7 @@ vi.mock("../repos/LaunchModal.tsx", () => ({
 }));
 vi.mock("../repos/useRepoRail.ts", () => ({ useRepoRailContext: () => ({ launchKinds: [], access: {}, claudeExpired: false, connsSettling: false }) }));
 
+const { Modal } = await import("../../ui/Modal.tsx");
 const { ProjectsModal } = await import("./ProjectsModal.tsx");
 const { useReposStore } = await import("../repos/store.ts");
 const { useMySharesStore } = await import("../sharing/store.ts");
@@ -108,6 +109,35 @@ afterEach(async () => {
 });
 
 describe("ProjectsModal", () => {
+  it("keeps Escape from the dialog under it while a save or a delete runs", async () => {
+    const hub = vi.fn();
+    const escape = () => act(async () => void document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    await act(async () =>
+      root.render(
+        <ToastProvider>
+          <ConfirmProvider>
+            <Modal title="hub" onClose={hub}>x</Modal>
+            <ProjectsModal onClose={onClose} onLaunched={onLaunched} />
+          </ConfirmProvider>
+        </ToastProvider>,
+      ),
+    );
+    let done!: (r: unknown) => void;
+    calls.del.mockReturnValue(new Promise((r) => (done = r)));
+    await click(button(t("pjx.delete", { name: "Checkout" })));
+    await click(button(t("common.delete")));
+    expect(calls.del).toHaveBeenCalledOnce();
+    await escape();
+    await act(async () => done({ id: saved.id, revision: 0 }));
+    calls.update.mockReturnValue(new Promise(() => {}));
+    await click(button(t("pjx.edit", { name: "Checkout" })));
+    await click(button(t("common.save")));
+    expect(calls.update).toHaveBeenCalledOnce();
+    await escape();
+    expect(hub).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it("creates a project, and warns when a chosen repository is shared", async () => {
     await click(button(t("pjx.new")));
     expect(text()).toContain(t("pjx.instructions_hint"));

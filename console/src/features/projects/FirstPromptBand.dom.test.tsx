@@ -82,6 +82,21 @@ describe("the first task of a session started from a project", () => {
     expect(sent()).toEqual([]);
     expect(document.body.textContent).toContain(t("pjx.first_again_body"));
     await press(t("pjx.first_again")); // the dialog's
-    expect(sent()).toEqual([{ session: "s1", prompt: "pp_1", again: true }]);
+    expect(sent()).toEqual([{ session: "s1", prompt: "pp_1", again: true, mayDuplicate: true }]);
+  });
+
+  it("does not claim consent to a second copy when the first is shown as failed", async () => {
+    await show({ projectPrompt: { id: "pp_1" }, initialPromptState: "failed" });
+    await press(t("pjx.first_again"));
+    expect(sent()).toEqual([{ session: "s1", prompt: "pp_1", again: true, mayDuplicate: false }]);
+  });
+
+  it("asks before it sends without the files of the launch", async () => {
+    await show({ projectPrompt: { id: "pp_1", waiting: true } });
+    await press(t("pjx.first_send"));
+    expect(sent()).toEqual([]);
+    expect(document.body.textContent).toContain(t("pjx.first_nofiles_body"));
+    await press(t("pjx.first_nofiles"));
+    expect(sent()).toEqual([{ session: "s1", prompt: "pp_1", files: [] }]);
   });
 });

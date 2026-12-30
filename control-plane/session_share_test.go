@@ -141,14 +141,14 @@ func TestSharedTranscriptDTOPassesNoticeByAllowlist(t *testing.T) {
 		map[string]any{"role": "user", "text": "idle", "source": "notice", "notice": map[string]any{
 			"kind": "stalled-tree", "sessions": []any{"child1", map[string]any{"path": "/secret/d"}}, "minutes": float64(15), "detail": "why",
 		}},
-		map[string]any{"role": "user", "text": "typed"},
+		map[string]any{"role": "user", "text": "typed", "project": true},
 	}}
 	got, _ := json.Marshal(sharedTranscriptDTO(v)["messages"])
 	want := `[{"notice":{"events":[{"at":"2026-01-01T00:00:00Z","count":2,"items":[{"at":"2026-01-01T00:01:00Z","role":"job","state":"down","text":"build","url":"https://github.com/o/r/runs/1"}],` +
 		`"more":3,"ref":"o/r#1","result":"failed","source":"github","type":"pr.checks.failed","url":"https://github.com/o/r/pull/1"}],"kind":"pr-feedback"},` +
 		`"parts":[],"role":"user","source":"notice","text":"CI failed"},` +
 		`{"notice":{"detail":"why","kind":"stalled-tree","minutes":15,"sessions":["child1"]},"parts":[],"role":"user","source":"notice","text":"idle"},` +
-		`{"parts":[],"role":"user","text":"typed"}]`
+		`{"parts":[],"project":true,"role":"user","text":"typed"}]`
 	if string(got) != want {
 		t.Fatalf("shared notice\n got %s\nwant %s", got, want)
 	}

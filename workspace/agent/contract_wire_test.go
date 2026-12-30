@@ -417,7 +417,7 @@ func agentContractFamilies() []contractFamily {
 			tsPath:  "../../console/src/features/mirror/transcript/types.ts",
 			tsName:  "Turn",
 			tsKeys: keySet("role", "text", "ts", "endTs", "idx", "anchorId", "pending", "resend",
-				"queued", "queueId", "queueActionable", "queueRestorable", "queueSteerTurnId", "queueSteerState", "queueReason", "source", "peerFrom", "notice",
+				"queued", "queueId", "queueActionable", "queueRestorable", "queueSteerTurnId", "queueSteerState", "queueReason", "source", "peerFrom", "notice", "project",
 				"parts", "sidechain", "compact", "bash", "cmd", "model", "effort", "ctxWindow",
 				"branch", "cwd", "inTok", "outTok", "cacheRead", "cacheCreate"),
 			tsOnly: map[string]string{
@@ -484,7 +484,7 @@ var transcriptPartBinding = map[string]string{
 
 var transcriptTurnBinding = map[string]string{
 	"Role": "role", "Parts": "parts", "Text": "text", "Source": "source",
-	"PeerFrom": "peerFrom", "Notice": "notice", "Model": "model", "Effort": "effort", "CtxWindow": "ctxWindow",
+	"PeerFrom": "peerFrom", "Notice": "notice", "Project": "project", "Model": "model", "Effort": "effort", "CtxWindow": "ctxWindow",
 	"Sidechain": "sidechain", "Branch": "branch", "Cwd": "cwd", "InTok": "inTok",
 	"OutTok": "outTok", "CacheRead": "cacheRead", "CacheCreate": "cacheCreate",
 	"TS": "ts", "Idx": "idx", "AnchorID": "anchorId", "EndTS": "endTs", "Compact": "compact",

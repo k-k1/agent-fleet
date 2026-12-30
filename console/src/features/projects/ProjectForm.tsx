@@ -160,6 +160,7 @@ export function ProjectForm({
       as="form"
       onSubmit={(e) => void submit(e)}
       lockClose={saving}
+      holdKeys
       className="pjx-modal"
     >
       <div className="ui-modal-body">

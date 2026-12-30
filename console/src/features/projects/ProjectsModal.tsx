@@ -118,7 +118,7 @@ export function ProjectsModal({ onClose, onLaunched }: { onClose: () => void; on
 
   return (
     <>
-      <Modal title={tr("pjx.title")} onClose={onClose} lockClose={busy} className="pjx-modal">
+      <Modal title={tr("pjx.title")} onClose={onClose} lockClose={busy} holdKeys className="pjx-modal">
         <div className="ui-modal-body">
           <p className="ui-field-hint">{tr("pjx.intro")}</p>
           {loadErr && (

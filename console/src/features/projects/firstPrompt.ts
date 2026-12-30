@@ -23,15 +23,15 @@ const setSending = (session: string, on: boolean) => useFirstPrompts.setState((s
 
 /** Uploads what is still missing and has the Agent send the prompt. False when it was not sent, or
  *  nobody knows: the session's row then says which, and the files are kept. */
-export async function sendFirstPrompt(session: string, prompt: string, files: LaunchFile[], opts: { again?: boolean; toast: ReturnType<typeof useToast>; current: () => boolean }): Promise<boolean> {
-  const { again, toast, current } = opts;
+export async function sendFirstPrompt(session: string, prompt: string, files: LaunchFile[], opts: { again?: boolean; mayDuplicate?: boolean; toast: ReturnType<typeof useToast>; current: () => boolean }): Promise<boolean> {
+  const { again, mayDuplicate, toast, current } = opts;
   if (useFirstPrompts.getState().sending[session]) return false;
   setSending(session, true);
   try {
     const uploaded = await uploadLaunchFiles(session, files, toast, current);
     setFirstPromptFiles(session, uploaded);
     if (!current() || uploaded.some((f) => !f.path)) return false;
-    const res = await deliverProjectPrompt(session, prompt, again ? { again } : { files: uploaded.map((f) => f.path) });
+    const res = await deliverProjectPrompt(session, prompt, again ? { again, mayDuplicate } : { files: uploaded.map((f) => f.path) });
     if (res.error) {
       if (current()) toast(res.error === "unclear" ? t("pjx.first_unclear") : t("rp.first_prompt_failed", { err: errText(res.error) }), { kind: "error" });
       return false;
