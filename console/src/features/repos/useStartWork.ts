@@ -24,6 +24,7 @@ import { useInboxStore } from "../inbox/store.ts";
 import { useSessionsStore } from "../sessions/store.ts";
 import { openSessionChat, openSessionTerminal } from "../sessions/open.ts";
 import type { LaunchOpts, LaunchResult } from "./LaunchModal.tsx";
+import { sendFirstPrompt } from "../projects/firstPrompt.ts";
 import { stashLaunchDraft } from "../memo/launchStash.ts";
 import { useSpacesStore } from "../spaces/store.ts";
 import { isManagedSession } from "../../types/session.ts";
@@ -41,6 +42,9 @@ export interface StartTarget {
    *  seed: the seed is global, so a dialog that outlives its opener (or is opened for two
    *  requests at once) must not take whichever request set it last. */
   inboxItem?: string;
+  /** Start the session from a project (ADR 0158), in this listed repository of it. The Agent finds
+   *  the directory, and stores the first prompt until its files are there. */
+  project?: { id: string; folder: string };
 }
 
 // What a seedless launch reads in place of the launch seed.
@@ -72,7 +76,7 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
   const refreshRepos = useReposStore((s) => s.refresh);
   const refreshSessions = useSessionsStore((s) => s.refresh);
 
-  return async ({ dir, repo, seedless = false, inboxItem = "" }, { kind, driver, model, effort, effortChoice, route, routeConnection, startMode, skipPermissions, prompt, title, images, worktree, subdir, base, newBranch, useExisting, fromOrigin, spendCapUsd, space }, take) => {
+  return async ({ dir, repo, seedless = false, inboxItem = "", project }, { kind, driver, model, effort, effortChoice, route, routeConnection, startMode, skipPermissions, prompt, title, images, worktree, subdir, base, newBranch, useExisting, fromOrigin, spendCapUsd, space }, take) => {
     const hasModel = agentOf(kind).caps.model;
     // With attachments the first prompt's text cannot be fixed until the session exists,
     // because the saved paths have to be woven into it and the upload target IS that
@@ -103,7 +107,7 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
     // it is skipped; the result the original scope needs (the session's name) is still returned.
     const current = () => {
       if (take?.sameScope && !take.sameScope()) return false;
-      if (!withImages) return true;
+      if (!withImages && !project) return true;
       const active = useTenantStore.getState();
       return !active.notProvisioned && launchDraftOwner(active).prefix === owner.prefix && getTenant() === sentTo;
     };
@@ -136,13 +140,19 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
     // A space (ADR 0142) names the directory in place of dir, which stays "": the Agent makes or
     // looks up ~/spaces/<folder> and refuses the field together with dir or a worktree.
     if (space) body.space = space;
+    if (project) {
+      delete body.dir;
+      body.project_id = project.id;
+      body.project_repo = project.folder;
+      if (withImages) body.project_files = true;
+    }
     // Let the Agent deliver the first prompt (deliverInitialPrompt; driver.Send when
     // managed). It waits for the CLI to draw its composer, re-presses Enter once the paste
     // window has closed, and verifies delivery — and above all it runs even when nobody is
     // looking at the Console. Sending from the chat mirror only worked while that mirror was
     // mounted, so switching tabs right after launch made the prompt appear to be sent the
     // moment the tab was reopened (panes in background tabs do not render).
-    if (prompt && !withImages) body.initial_prompt = prompt;
+    if (prompt && (!withImages || project)) body.initial_prompt = prompt;
     // Lineage for a launch seeded by a session's handoff proposal (ADR 0073 decision 1,
     // amendment 2026-09-10). The origin stays "user" — a person opened this session and that is
     // what the accounting axis records — so only the lineage rides along. The Agent proves the
@@ -183,7 +193,7 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
     // provenance badge when the memo was taken in from the inbox. It names the memo, never
     // the origin itself, which the server alone sets.
     if (inboxMemoId) body.inbox_memo_id = inboxMemoId;
-    const createPath = inboxItemId ? `api/inbox/items/${encodeURIComponent(inboxItemId)}/launch` : "api/sessions";
+    const createPath = project ? "api/projects/launch" : inboxItemId ? `api/inbox/items/${encodeURIComponent(inboxItemId)}/launch` : "api/sessions";
     // A launch from an offer must tell "nothing was created" from "nobody knows": the first
     // gives the take back, the second keeps it so the next press can ask the Agent (#2040).
     // No answer, or an answer that is not the server's own JSON error (a gateway page, the
@@ -204,6 +214,7 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
       // The refusal came from a tenant the launch has left: neither its notice nor a second create
       // belongs to the screen the member is on now.
       if (take?.sameScope && !take.sameScope()) return { ok: false };
+      if (project && !current()) return { ok: false };
       if (getTenant() !== sentTo) {
         // Said only while the screen still shows the launch's tenant; after a real switch it moved too.
         if (useTenantStore.getState().tenant === tenant.tenant) toast(t("handoff.scope_mismatch"), { kind: "warn" });
@@ -229,6 +240,7 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
       // A definite refusal from the tenant the launch has left: its wording, its worktree path
       // and the lists it would refresh belong to a screen the member is no longer on.
       if (take?.sameScope && !take.sameScope()) return { ok: false };
+      if (project && !current()) return { ok: false };
       // The space was removed since the list was read: read it again, so the form shows that it is
       // gone instead of offering the same pick for a retry.
       if (code === "space_not_found") void useSpacesStore.getState().refresh();
@@ -276,7 +288,23 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
     let promptLost = false;
     let uploaded: Awaited<ReturnType<typeof uploadLaunchFiles>> = [];
     let retryFiles: typeof uploaded = [];
-    if (withImages) {
+    if (project) {
+      // No optimistic echo: the turn holds the project's text too, so the two would not match.
+      seed = "";
+      if (prompt && repo && current()) pushPromptHistory(repo, prompt);
+      const firstPrompt = (res.projectPrompt as { id?: string } | undefined)?.id;
+      if (withImages && firstPrompt) {
+        const files = (images ?? []).map((file) => ({ file, path: "" }));
+        if (!(await sendFirstPrompt(res.name, firstPrompt, files, { toast: deliveryToast, current }))) {
+          // The Agent has the task and this tab the files: the band in the session sends them.
+          if (current()) {
+            void refreshSessions();
+            (chat ? openSessionChat : openSessionTerminal)(res.name);
+          }
+          return { ok: true, name: res.name, incomplete: { files: [], prompt: true, saved: false, held: true } };
+        }
+      }
+    } else if (withImages) {
       uploaded = await uploadLaunchFiles(res.name, (images ?? []).map((file) => ({ file, path: "" })), deliveryToast, current);
       if (!current() || uploaded.some((entry) => !entry.path)) {
         // Releasing part of the first prompt would make the member repeat it when retrying.

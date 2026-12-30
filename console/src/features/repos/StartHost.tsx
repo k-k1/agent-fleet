@@ -10,6 +10,7 @@ import { useSessionsStore } from "../sessions/store.ts";
 import { useRepoRailContext } from "./useRepoRail.ts";
 import { useStartWork, type HandoffTake } from "./useStartWork.ts";
 import { StartModal } from "./StartModal.tsx";
+import { ProjectsModal } from "../projects/ProjectsModal.tsx";
 import { branchItemOf } from "./branchRule.ts";
 import { LaunchModal } from "./LaunchModal.tsx";
 import { useLaunchTarget, useLaunchSeed, useSpaceHandoff } from "./store.ts";
@@ -28,6 +29,7 @@ export function StartHost() {
   const [show, setShow] = useState(false);
   // The repo-less (home) start-work dialog, stacked on the hub like a picked repo's.
   const [home, setHome] = useState(false);
+  const [projects, setProjects] = useState(false);
   const launch = useLaunchTarget((s) => s.target);
   // Which opening of the repository dialog this render belongs to (see LaunchTargetStore.id).
   const launchId = useLaunchTarget((s) => s.id);
@@ -142,6 +144,7 @@ export function StartHost() {
       setOpening({ tick: startTick, space: seed.space, kind: seed.spaceKind, title: seed.title, scope });
       clearLaunch();
       setHome(false);
+      setProjects(false);
       setCarry(false);
       draft.reset({ prompt: seed.prompt, attachments: seed.attachments });
       setShow(true);
@@ -209,6 +212,7 @@ export function StartHost() {
           }}
           pickPending={pickPending}
           onPickHome={() => setHome(true)}
+          onPickProjects={() => setProjects(true)}
           onPickRepo={async (r, fromRepoSection) => {
             // A memo being restored (#3289) outranks the picked repo's stored draft: set that
             // draft aside first, and open nothing when it could not be saved.
@@ -236,6 +240,17 @@ export function StartHost() {
             if (gen !== hubGen.current || useLaunchSeed.getState().memoId !== memoId) return;
             if (!emptied) toastDraftStash(s, toast);
             if (s.ok) openLaunch(r);
+          }}
+        />
+      )}
+      {show && projects && (
+        <ProjectsModal
+          onClose={() => setProjects(false)}
+          onLaunched={() => {
+            setProjects(false);
+            if (openedRef.current !== opened) return; // a hub opened over this one meanwhile
+            setShow(false);
+            clearSeed();
           }}
         />
       )}

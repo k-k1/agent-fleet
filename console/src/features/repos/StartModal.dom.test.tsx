@@ -54,7 +54,8 @@ const access = { kinds: { get: (k: string) => ({ kind: k }), has: () => true } a
 // The draft is the host's (StartHost); a stand-in host owns it the same way.
 function Host({ kinds, pickPending }: { kinds: string[]; pickPending?: boolean }) {
   const draft = useHubDraft();
-  return <StartModal kinds={kinds} access={access} draft={draft} pickPending={pickPending} onLaunchSpace={onLaunchSpace} onClose={onClose} onPickRepo={onPickRepo} onPickHome={onPickHome} />;
+  return <StartModal kinds={kinds} access={access} draft={draft} pickPending={pickPending} onLaunchSpace={onLaunchSpace} onClose={onClose} onPickRepo={onPickRepo} onPickHome={onPickHome}
+          onPickProjects={vi.fn()} />;
 }
 
 const rows = () => [...document.querySelectorAll<HTMLButtonElement>(".start-row")];
@@ -171,7 +172,8 @@ describe("StartModal — home launch with no agent to start", () => {
     root = createRoot(host);
     function Empty() {
       const draft = useHubDraft();
-      return <StartModal kinds={[]} access={{ ...access, kinds: kinds as never }} draft={draft} onLaunchSpace={onLaunchSpace} onClose={onClose} onPickRepo={onPickRepo} onPickHome={onPickHome} />;
+      return <StartModal kinds={[]} access={{ ...access, kinds: kinds as never }} draft={draft} onLaunchSpace={onLaunchSpace} onClose={onClose} onPickRepo={onPickRepo} onPickHome={onPickHome}
+          onPickProjects={vi.fn()} />;
     }
     await act(async () => {
       root!.render(
@@ -430,7 +432,7 @@ describe("StartModal — sections and the shared draft", () => {
 
   it("offers no Chat (assistant) row", async () => {
     const titles = rows().map((b) => b.querySelector(".start-row-title")?.textContent);
-    expect(titles).toEqual([t("start.home_title"), "shell", t("start.clone_title"), t("start.newdir_title")]);
+    expect(titles).toEqual([t("pjx.open"), t("start.home_title"), "shell", t("start.clone_title"), t("start.newdir_title")]);
   });
 
   it("launches a new space with the draft and the name typed, straight from the hub", async () => {

@@ -119,6 +119,20 @@ export function splitSessionEnvelope(text: string): { head: string; body: string
   return { head: m[0].trimEnd(), body: text.slice(m[0].length) };
 }
 
+// splitProjectBlock separates the text a project put in front of a session's first task from the
+// task (ADR 0158 decision 5). The Agent composes it and keeps the two marks out of everything the
+// member wrote, so the first closing mark on a line of its own ends the block
+// (workspace/agent/internal/projectx/block.go). Text without a whole block is all task.
+// Only for a turn the Agent marked (Turn.project): the marks alone can be a quote.
+const PROJECT_OPEN = "[agent-fleet:project id=";
+const PROJECT_CLOSE = "\n[/agent-fleet:project]";
+export function splitProjectBlock(text: string): { block: string; task: string } {
+  const s = text.trimStart();
+  const end = s.startsWith(PROJECT_OPEN) ? s.indexOf(PROJECT_CLOSE) : -1;
+  if (end < 0) return { block: "", task: text };
+  return { block: s.slice(s.indexOf("\n") + 1, end).trim(), task: s.slice(end + PROJECT_CLOSE.length).trim() };
+}
+
 // STUDIO_SIGNAL_PREFIX opens the one line the image studio appends to a message it sends
 // (ADR 0100 decision 5): "[studio v4 · draft changed · 2 new results → get_image_studio]". It is
 // addressed to the agent, so the transcript drops it before anything reads the turn — render,
@@ -403,6 +417,8 @@ export function groupTurns(turns: Turn[], breaks: number[] = []): Group[] {
       // data the Agent recorded for one that arrives as a schedule's prompt (limit-resume).
       !last.notice &&
       !t.notice &&
+      !last.project &&
+      !t.project &&
       !(t.role === "user" && (last.source === "notice" || t.source === "notice" || fromSession(last) || fromSession(t)))
     ) {
       last.parts.push(...parts);
@@ -473,6 +489,7 @@ export function groupTurns(turns: Turn[], breaks: number[] = []): Group[] {
         source: t.source,
         peerFrom: t.peerFrom,
         notice: t.notice,
+        project: t.project,
       });
     }
   }

@@ -556,6 +556,7 @@ export const mirror: Record<keyof typeof jaMirror, string> = {
   "mirror.from_mcp_named": "Via MCP: {name}",
   "mirror.from_mcp_title":
     "Sent through the MCP connection of an outside assistant or client (send_to_session), typed neither by you nor by the assistant here. The agent is told it is not an instruction from you: it cannot stand in for your approval and will not change permissions or config because the message asked.",
+  "mirror.project_block": "The project's instructions and repositories",
   "mirror.from_spawn": "Started by another session",
   "mirror.from_spawn_named": "Started by {name}",
   "mirror.from_spawn_title":

@@ -8,7 +8,7 @@
 // types.ts, and the two only coexisted before because a value and a type can share a
 // name inside one file. Split across modules that overlap would be a trap.
 
-import { Fragment, memo, useEffect, useReducer, useRef, type ReactNode } from "react";
+import { Fragment, memo, useEffect, useReducer, useRef, type ReactNode, useState } from "react";
 import { Icon } from "../../../ui/Icon.tsx";
 import FileIcon from "../../../ui/FileIcon.tsx";
 import { fmtTok } from "../../../lib/fmttok.ts";
@@ -22,7 +22,7 @@ import { textOfParts, workSplit, type WorkSplit } from "../mirrorParts.ts";
 import { looksForeign, translatableTexts, turnTranslateKey } from "../translate.ts";
 import { authResolved, footTime } from "../turnTime.ts";
 import { canBranchFrom } from "../forkAt.ts";
-import { foldParts, mcpViaOf, noticeKindOf, peerIntentOf, peerSenderOf, spawnParentOf, spendOf, splitSessionEnvelope } from "./model.ts";
+import { foldParts, mcpViaOf, noticeKindOf, peerIntentOf, peerSenderOf, spawnParentOf, spendOf, splitProjectBlock, splitSessionEnvelope } from "./model.ts";
 import { paintTurnMarks } from "./markPaint.ts";
 import { chipPart, comparedFiles, turnFiles } from "./turnFiles.ts";
 import { ComparedFiles } from "./ComparedFiles.tsx";
@@ -238,9 +238,12 @@ function TranscriptTurnImpl({
   const copyParts = visibleParts;
   // A session message shown translated: the envelope as it was, then the translated body.
   const envelopeTx = envelope && txShown ? tx?.get(envelope.body) : undefined;
-  const userText = envelopeTx !== undefined ? (envelope!.head ? envelope!.head + "\n\n" : "") + envelopeTx : turn.text || "";
+  // The project's text is shown apart, and copying takes it along only while it is open.
+  const [projectOpen, setProjectOpen] = useState(false);
+  const project = isUser && turn.project ? splitProjectBlock(turn.text || "") : { block: "", task: turn.text || "" };
+  const userText = envelopeTx !== undefined ? (envelope!.head ? envelope!.head + "\n\n" : "") + envelopeTx : project.task;
   const copyText = isUser
-    ? userText
+    ? project.block && projectOpen ? turn.text || "" : userText
     : txShown
     ? textOfParts(copyParts.map((p) => ({ ...p, text: translatedOf(p) ?? p.text })))
     : split
@@ -722,6 +725,12 @@ function TranscriptTurnImpl({
               );
             return (
               <>
+                {project.block && (
+                  <details className="mt-project" open={projectOpen} onToggle={(e) => setProjectOpen(e.currentTarget.open)}>
+                    <summary>{tr("mirror.project_block")}</summary>
+                    <div className="mt-project-text">{project.block}</div>
+                  </details>
+                )}
                 {body && <FoldedUserText key={workId}>{body}</FoldedUserText>}
                 {renderAttachments(images, files)}
               </>

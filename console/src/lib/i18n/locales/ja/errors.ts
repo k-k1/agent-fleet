@@ -682,4 +682,13 @@ export const errors = {
   "err.project_repo_no_id": "あとで同じリポジトリだと確かめる手がかりがありません。先にコミットを作り、リモートを設定してください。",
   "err.projects_unavailable": "保存されたプロジェクトを読めませんでした。何も変更していません。",
   "err.projects_busy": "保存の順番が来ませんでした。何も変更していません。もう一度試してください。",
+  "err.project_launch_only": "プロジェクトのセッションは、プロジェクトの画面から起動してください。",
+  "err.project_kind_refused": "シェルはプロジェクトから起動できません。",
+  "err.project_repo_not_listed": "このリポジトリはプロジェクトの一覧にありません。",
+  "err.project_repo_not_usable": "このフォルダの中身が、プロジェクトに登録したリポジトリと一致しません。プロジェクトを編集して結び直してください。",
+  "err.project_prompt_not_stored": "最初の依頼を保存できなかったため、何も送っていません。",
+  "err.project_prompt_not_found": "送るはずの最初の依頼が見つかりません。",
+  "err.project_prompt_sent": "最初の依頼はすでに 1 回送られています。",
+  "err.project_prompt_busy": "最初の依頼を送っている途中か、セッションを引っ越している途中です。",
+  "err.project_prompt_bad_file": "添付ファイルが見つかりません。もう一度追加してください。",
 };

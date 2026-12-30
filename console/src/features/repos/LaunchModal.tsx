@@ -216,6 +216,8 @@ interface LaunchModalProps {
   /** Keep Escape and Back here while a create is out, instead of letting them reach the dialog
    *  this one is stacked on. A new-space dialog always does. */
   holdKeys?: boolean;
+  /** What the opener has to say about this launch, above the form. */
+  notice?: ReactNode;
   onClose: () => void;
   /** Present when opened from the Start hub: the back action returns to it. */
   onBack?: () => void;
@@ -384,7 +386,7 @@ function useNarrowLaunchLabel(): [(el: HTMLButtonElement | null) => void, boolea
   return [setEl, narrow];
 }
 
-function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKind: wantKind, claudeExpired = false, settling = false, allowWorktree = true, isSvn = false, isUnborn = false, home = false, newSpace = false, onClose, onBack, initialPrompt, initialAttachments, initialTitle, initialExistingBranch, initialNewBranch, initialBase, workItem, initialWorktree, shared, onLaunch, busy, setBusy, space = false, launchBlocked = false, submitRef, initialSpaceFolder, spaceLocked = false }: LaunchModalProps & FormExtras) {
+function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKind: wantKind, claudeExpired = false, settling = false, allowWorktree = true, isSvn = false, isUnborn = false, home = false, newSpace = false, notice, onClose, onBack, initialPrompt, initialAttachments, initialTitle, initialExistingBranch, initialNewBranch, initialBase, workItem, initialWorktree, shared, onLaunch, busy, setBusy, space = false, launchBlocked = false, submitRef, initialSpaceFolder, spaceLocked = false }: LaunchModalProps & FormExtras) {
   const settings = useSettings();
   // Neither home nor a space has a working copy: no templates file, skills, subdir or worktree.
   const repoLess = home || space || newSpace;
@@ -2199,6 +2201,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
     <>
       {/* What -> where -> details (ADR 0142 decision 7). */}
       <div className="ui-modal-body">
+        {notice}
         {promptBlock}
         {locationBlock}
         {detailsSection}

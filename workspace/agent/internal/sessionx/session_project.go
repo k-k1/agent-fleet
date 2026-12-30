@@ -251,6 +251,9 @@ type projectDeliverReq struct {
 	Files []string `json:"files"`
 	// Again is the member's word that a prompt already sent once is sent again.
 	Again bool `json:"again"`
+	// MayDuplicate is the member's word that a second copy is acceptable. Only a prompt that failed
+	// is sent again without it: a screen can still show "failed" after a retry with no known end.
+	MayDuplicate bool `json:"mayDuplicate"`
 }
 
 type projectDeliverWire struct {
@@ -310,7 +313,7 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 	}
 	mayDuplicate := p.Attempts > 0
 	p.Attempts++
-	prev, raised, err := raiseProjectPrompt(name, p, q.Again)
+	prev, raised, err := raiseProjectPrompt(name, p, q.Again, q.MayDuplicate)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "project_prompt_not_stored", err.Error())
 		return
@@ -424,12 +427,12 @@ const metaGone = "gone"
 // this is. Both happen under the meta lock, which a delete takes to remove the meta: a prompt
 // stored after that would outlive its session. Only for a repeat does the state found (prev)
 // speak of this prompt: it is raised again only when again asks for it and it neither arrived nor
-// is on its way. raised is 0 when nothing was raised.
-func raiseProjectPrompt(name string, p projectPrompt, again bool) (prev string, raised initialRaise, err error) {
+// is on its way, and with duplicate alone when it is not known to have failed. raised is 0 when nothing was raised.
+func raiseProjectPrompt(name string, p projectPrompt, again, duplicate bool) (prev string, raised initialRaise, err error) {
 	prev = metaGone
 	UpdateSessionMeta(name, func(m *session.Meta) bool {
 		prev = m.InitialPromptState
-		if prev == session.InitialPromptPending || p.Attempts > 1 && (prev == session.InitialPromptDelivered || !again) {
+		if prev == session.InitialPromptPending || p.Attempts > 1 && (prev == session.InitialPromptDelivered || !again || prev != session.InitialPromptFailed && !duplicate) {
 			return false
 		}
 		if err = projectPrompts.Write(name, p); err != nil {

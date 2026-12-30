@@ -42,3 +42,7 @@
 @import "./parts/handoff.css";
 @import "./parts/marks.css";
 @import "./parts/carried.css";
+
+.mt-project { margin-bottom: 6px; }
+.mt-project > summary { color: var(--muted); font-size: var(--fs-12); cursor: pointer; }
+.mt-project-text { margin-top: 4px; padding: 6px 8px; border-left: 2px solid var(--border2); color: var(--muted); font-size: var(--fs-12); white-space: pre-wrap; overflow-wrap: anywhere; }

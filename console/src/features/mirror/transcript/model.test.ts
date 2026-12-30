@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  splitProjectBlock,
   coalesceUserActions,
   composerHistory,
   foldParts,
@@ -398,5 +399,18 @@ describe("mergeTurns", () => {
   it("leaves turns without an idx (an old Agent) in arrival order", () => {
     const merged = mergeTurns([user("A")], [asst("B")]);
     expect(merged.map((t) => t.text)).toEqual(["A", "B"]);
+  });
+});
+
+describe("splitProjectBlock", () => {
+  const block = '[agent-fleet:project id=prj_1] This session belongs to a project.\nProject: "Shop"\n\nInstructions of the project:\nTest (/agent-fleet:project] both.\n[/agent-fleet:project]';
+  it("takes the project's text off the task", () => {
+    expect(splitProjectBlock(block + "\n\nLook at it.\nThen fix.")).toEqual({
+      block: 'Project: "Shop"\n\nInstructions of the project:\nTest (/agent-fleet:project] both.',
+      task: "Look at it.\nThen fix.",
+    });
+  });
+  it("leaves every other text whole", () => {
+    for (const text of ["", " plain", "see " + block, "[agent-fleet:project id=prj_1] never closed"]) expect(splitProjectBlock(text)).toEqual({ block: "", task: text });
   });
 });
