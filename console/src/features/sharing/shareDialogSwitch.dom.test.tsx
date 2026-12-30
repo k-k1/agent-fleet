@@ -1,5 +1,6 @@
 // An account switch empties the share list until it is read again. When the member's own shares are
-// all the shared view holds, that leaves it empty: the dialog opened from it has to stay.
+// all the shared view holds, that leaves it empty: the dialog opened from it has to stay. The new
+// share form in it holds the previous account's choices, and has to go.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -64,7 +65,7 @@ const button = (label: string) => {
 };
 const dialog = (cls: string) => document.querySelector("." + cls);
 
-it("keeps the share dialog and the new share form open over an account switch", async () => {
+it("over an account switch, keeps the share dialog and closes the new share form", async () => {
   await act(async () =>
     root.render(
       <ToastProvider>
@@ -78,17 +79,16 @@ it("keeps the share dialog and the new share form open over an account switch", 
   await act(async () => button(t("share.list_title")).click());
   await act(async () => button(t("share.new")).click());
   await answer("of-a");
-  const form = dialog("share-create-modal");
-  expect(form).not.toBeNull();
+  const list = dialog("share-list-modal");
+  expect(dialog("share-create-modal")).not.toBeNull();
 
   account = "b@x.com";
   await act(async () => useTenantStore.getState().refreshWhoami());
   expect(useMySharesStore.getState().shares).toEqual([]); // the read is still out
-  expect(dialog("share-list-modal")).not.toBeNull();
-  expect(dialog("share-create-modal")).toBe(form); // the same node: not mounted anew
+  expect(dialog("share-list-modal")).toBe(list); // the same node: not mounted anew
+  expect(dialog("share-create-modal")).toBeNull();
 
   await answer("of-b");
   expect(dialog("share-list-modal")?.textContent).toContain("of-b");
   expect(dialog("share-list-modal")?.textContent).not.toContain("of-a");
-  expect(dialog("share-create-modal")).toBe(form);
 });

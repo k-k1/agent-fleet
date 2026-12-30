@@ -18,6 +18,7 @@ import { useSessionsStore } from "../sessions/store.ts";
 import { agentOf } from "../../agents/registry.ts";
 import { useMySharesStore } from "./store.ts";
 import { boundedRequest, type BoundedRequest } from "./boundedRequest.ts";
+import { useScopeSwitches } from "../../core/store/tenant.ts";
 import "./sharing.css";
 
 interface RecipientCandidate {
@@ -114,6 +115,13 @@ export function ShareCreateModal({ initialTarget, onClose, onCreated }: ShareCre
     }
     onClose();
   };
+  // What was chosen here belongs to the account and workspace it was chosen under. After a switch a
+  // submit would share the new one's item of that name with that recipient, so the form closes.
+  const switches = useScopeSwitches((s) => s.n);
+  const openedAt = useRef(switches);
+  useEffect(() => {
+    if (switches !== openedAt.current) close();
+  }, [switches]);
   useEffect(() => () => {
     const req = inflight.current;
     inflight.current = null; // first, so the pending submit sees it was abandoned
