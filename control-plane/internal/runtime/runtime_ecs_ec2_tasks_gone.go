@@ -223,11 +223,12 @@ const homeInUseCheckScript = `DEV=$(awk -v m="$MP" '$5 == m { d = $3 } END { pri
 home_use() {
   for p in "$PROCDIR"/[0-9]*; do
     if ! mounts=$(cat "$p/mountinfo" 2>/dev/null); then
-      readlink "$p/ns/mnt" >/dev/null 2>&1 || continue
+      [ -e "$p" ] || continue
+      case $(awk '/^State:/ { print $2 }' "$p/status" 2>/dev/null) in Z|X) continue ;; esac
       why="the mounts of process $(basename "$p") cannot be read"
       return 2
     fi
-    echo "$mounts" | awk -v d="$DEV" -v base="$MPBASE/" '$3 == d && index($5, base) != 1 { found = 1 } END { exit found ? 10 : 11 }'
+    printf '%s\n' "$mounts" | awk -v d="$DEV" -v base="$MPBASE/" '$3 == d && index($5, base) != 1 { found = 1 } END { exit found ? 10 : 11 }'
     case $? in
       10) why="process $(basename "$p") in a container still uses it"; return 0 ;;
       11) ;;

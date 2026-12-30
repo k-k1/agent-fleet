@@ -343,6 +343,7 @@ func TestGuardedWipeScriptWaitsForTheContainer(t *testing.T) {
 	const (
 		service   = "91 90 259:2 / /af-home/M-1 rw,noatime master:21 - xfs /dev/nvme2n1 rw,nouuid"
 		container = "71 70 259:2 /dev /home/dev rw,noatime - xfs /dev/nvme2n1 rw,nouuid"
+		escaped   = "71 70 259:2 /a\\040b /home/dev rw,noatime - xfs /dev/nvme2n1 rw,nouuid"
 		neighbour = "71 70 259:7 /dev /home/dev rw,noatime - xfs /dev/nvme3n1 rw,nouuid"
 	)
 	for name, tc := range map[string]struct {
@@ -354,9 +355,11 @@ func TestGuardedWipeScriptWaitsForTheContainer(t *testing.T) {
 		"no container":           {miHomeLive, service, "", "exit 1", true},
 		"another home's":         {miHomeLive, neighbour, "", "exit 1", true},
 		"a container uses it":    {miHomeLive, container, "", "exit 0", false},
+		"with an escaped path":   {miHomeLive, escaped, "", "exit 0", false},
 		"it exits while waiting": {miHomeLive, container, "", `rm -rf "$FAKE/proc/42"`, true},
 		"unreadable mounts":      {miHomeLive, service, `rm "$FAKE/proc/42/mountinfo"`, "exit 0", false},
-		"a zombie's mounts":      {miHomeLive, service, `rm -r "$FAKE/proc/42/mountinfo" "$FAKE/proc/42/ns"`, "exit 1", true},
+		"nothing readable":       {miHomeLive, service, `rm "$FAKE/proc/42/mountinfo" "$FAKE/proc/42/status"`, "exit 0", false},
+		"a zombie's mounts":      {miHomeLive, service, `rm "$FAKE/proc/42/mountinfo"; echo "State:	Z (zombie)" > "$FAKE/proc/42/status"`, "exit 1", true},
 		"awk fails": {miHomeLive, service,
 			`printf '#!/bin/sh\ncase "$*" in *base=*) exit 2 ;; esac\nexec /usr/bin/awk "$@"\n' > "$FAKE/bin/awk"; chmod +x "$FAKE/bin/awk"`, "exit 0", false},
 		"the home has no device": {miRoot, service, "", "exit 1", false},
@@ -364,10 +367,8 @@ func TestGuardedWipeScriptWaitsForTheContainer(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			w := newSlotScriptWorld(t)
 			for pid, line := range map[string]string{"self": tc.self, "1": tc.self, "42": tc.other} {
-				w.mkdir(filepath.Join("proc", pid, "ns"))
-				if err := os.Symlink("mnt:["+pid+"]", filepath.Join(w.dir, "proc", pid, "ns", "mnt")); err != nil {
-					t.Fatal(err)
-				}
+				w.mkdir(filepath.Join("proc", pid))
+				w.write(filepath.Join("proc", pid, "status"), "Name:\tx\nState:\tS (sleeping)\n")
 				w.write(filepath.Join("proc", pid, "mountinfo"), miRoot+"\n"+line+"\n")
 			}
 			w.shim("mountpoint", "exit 0")
