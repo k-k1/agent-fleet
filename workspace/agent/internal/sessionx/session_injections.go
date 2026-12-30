@@ -202,6 +202,17 @@ func storeInjection(name string, in injectedPrompt) {
 	_ = injectionStore.Write(name, list)
 }
 
+// copyProjectInjection gives a fork the record of the project's text in the conversation it copied,
+// so that the text is folded there too (tagInjectedTurns).
+func copyProjectInjection(from, to string) {
+	list, _ := injectionStore.Read(from)
+	for _, e := range list {
+		if e.Block != "" {
+			storeInjection(to, e)
+		}
+	}
+}
+
 // recordOperatorInjection is the operator-origin convenience wrapper (docs/log/30 ②), kept so
 // the several operator-injection call sites read unchanged.
 func recordOperatorInjection(name, text string) { recordInjection(name, text, TurnSourceOperator) }

@@ -214,6 +214,7 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
       // The refusal came from a tenant the launch has left: neither its notice nor a second create
       // belongs to the screen the member is on now.
       if (take?.sameScope && !take.sameScope()) return { ok: false };
+      if (project && !current()) return { ok: false };
       if (getTenant() !== sentTo) {
         // Said only while the screen still shows the launch's tenant; after a real switch it moved too.
         if (useTenantStore.getState().tenant === tenant.tenant) toast(t("handoff.scope_mismatch"), { kind: "warn" });
