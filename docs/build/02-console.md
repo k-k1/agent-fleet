@@ -272,7 +272,8 @@ shape a change has to fit.
   - Every setting has an entry in `features/settings/items` and its element carries
     `data-settings-item`. `?settings=<id>` on the Console's URL opens it (`items/link.ts`).
     What can hide an item has to open for it: a disclosure says what it `holds`, a page with
-    views names the item's `view`, and an item another setting hides names it in `needs`.
+    views names the item's `view`, and an item another setting hides names it in `needs`,
+    and one that only some deployments can have names what it `requires`.
   - **Showing a setting never saves one.** Opening a link only opens
     (`SettingsDialog.item.dom.test.tsx` opens every page and expects no write).
   - A tab whose capability the deployment lacks is not shown at all — for example cloud

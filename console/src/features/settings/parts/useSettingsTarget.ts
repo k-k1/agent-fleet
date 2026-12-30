@@ -45,8 +45,15 @@ export function flashSettingsTarget(r: HTMLElement | null, target: string): void
  *  a tint (parts/common.css). */
 export const flashSettingsItem = (el: HTMLElement): void => flash(el, el.classList.contains("p-card") ? CARD_FLASH : ITEM_FLASH);
 
+const ending = new WeakMap<HTMLElement, number>();
+
 function flash(el: HTMLElement, cls: string): void {
+  // Asked for again while it still shows: from the start, and not ended by the first one's timer.
+  // An animation starts anew only when the class was away for a layout.
+  window.clearTimeout(ending.get(el));
+  el.classList.remove(cls);
+  void el.offsetWidth;
   el.classList.add(cls);
   // Not tied to an effect: consuming the request re-runs it, and a cleanup would cut the flash short.
-  window.setTimeout(() => el.classList.remove(cls), FLASH_MS);
+  ending.set(el, window.setTimeout(() => el.classList.remove(cls), FLASH_MS));
 }

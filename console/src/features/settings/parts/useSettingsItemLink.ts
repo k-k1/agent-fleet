@@ -1,5 +1,6 @@
 import { useEffect, useState, type RefObject } from "react";
 import { useWorkspaceStore } from "../../../core/store/workspace.ts";
+import { getSettings, subscribe } from "../../../lib/settings.ts";
 import { settingsItemOf } from "../items/link.ts";
 import type { ItemText, SettingsItem } from "../items/types.ts";
 import { useSettingsUI } from "../store.ts";
@@ -10,21 +11,25 @@ const MISSING_MS = 3000;
 /** How long the item is kept in view after it was found: what is above it may still be loading. */
 const SETTLE_MS = 1500;
 
-/** Why the item a link asked for is not on the page. `of` names the item or agent it depends on. */
+/** Why the item a link asked for is not on the page. `of` names what it depends on. */
 export interface LinkMiss {
   item?: SettingsItem;
-  why: "unknown" | "page" | "unread" | "needs" | "stopped" | "agent" | "other";
+  why: "unknown" | "page" | "unread" | "without" | "needs" | "stopped" | "agent" | "other";
   of?: ItemText;
 }
 
 const drawn = (root: HTMLElement, id: string) =>
   [...root.querySelectorAll<HTMLElement>("[data-settings-item]")].find((e) => e.dataset.settingsItem === id);
 
+/** A switch that is on already is not what keeps the item away. */
+const isOn = (i: SettingsItem) => i.holder === "prefs" && i.values.type === "switch" && !!i.keys?.every((k) => getSettings()[k] === true);
+
 function reasonFor(item: SettingsItem, root: HTMLElement): LinkMiss {
+  if (item.requires && root.querySelector(`[data-settings-without="${item.requires}"]`)) return { item, why: "without" };
   // The nearest item it depends on that is on the page: that is the one the member can change.
-  for (let n = item.needs && settingsItemOf(item.needs); n; n = n.needs && settingsItemOf(n.needs)) {
-    if (drawn(root, n.id)) return { item, why: "needs", of: n.label };
-  }
+  let near = item.needs ? settingsItemOf(item.needs) : undefined;
+  while (near && !drawn(root, near.id)) near = near.needs ? settingsItemOf(near.needs) : undefined;
+  if (near && !isOn(near)) return { item, why: "needs", of: near.label };
   const running = useWorkspaceStore.getState().state === "running";
   // What the Agent or a CLI holds, and what is chosen from a live catalogue, comes from the workspace.
   const fromWorkspace =
@@ -99,7 +104,9 @@ export function useSettingsItemLink(content: RefObject<HTMLElement | null>, sect
       settle ??= setTimeout(clear, SETTLE_MS);
     };
     const observer = new MutationObserver(look);
-    observer.observe(root, { childList: true, subtree: true });
+    observer.observe(root, { childList: true, subtree: true, attributeFilter: ["data-settings-without"] });
+    // A switch the reason names can change without the page drawing anything else.
+    const unsubscribe = subscribe(look);
     inputs.forEach((e) => root.addEventListener(e, touch, { passive: true }));
     const missing = setTimeout(() => {
       late = true;
@@ -108,6 +115,7 @@ export function useSettingsItemLink(content: RefObject<HTMLElement | null>, sect
     look();
     return () => {
       observer.disconnect();
+      unsubscribe();
       inputs.forEach((e) => root.removeEventListener(e, touch));
       clearTimeout(missing);
       clearTimeout(settle);

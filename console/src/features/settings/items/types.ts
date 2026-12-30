@@ -73,6 +73,9 @@ export interface SettingsItem {
   view?: string;
   /** The item that decides whether this one is drawn. A link here says so when it is not. */
   needs?: string;
+  /** What the deployment has to have for it. Its page says that this is lacking with
+   *  `data-settings-without`, because only the page knows. */
+  requires?: "VOICEVOX";
   /** The page as a whole: nothing on it is a setting, so it has no element of its own. */
   page?: true;
 }

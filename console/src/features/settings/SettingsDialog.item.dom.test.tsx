@@ -147,6 +147,22 @@ describe("a link to an item", () => {
     expect(flashed()).toContain("sessions.budget");
   });
 
+  it("highlights the whole time again when asked for during the first highlight", async () => {
+    await open("display.theme");
+    await settle(1000);
+    const classes: string[] = [];
+    const seen = new MutationObserver((rs) => rs.forEach((r) => classes.push(r.oldValue ?? "")));
+    seen.observe(el("display.theme")!, { attributeFilter: ["class"], attributeOldValue: true });
+    await open("display.theme");
+    // Away and back: an animation does not start again while the class stays.
+    expect(classes.some((c) => !c.includes("settings-item-flash"))).toBe(true);
+    seen.disconnect();
+    await settle(1500); // past the end of the first one
+    expect(flashed()).toEqual(["display.theme"]);
+    await settle(1000);
+    expect(flashed()).toEqual([]);
+  });
+
   it("is still found when the item goes away before it settled", async () => {
     act(() => setSettings({ ttsEnabled: true, ttsAutoReadMirror: true, ttsWorkRead: "all" as never }));
     await open("tts.work-volume");
@@ -201,6 +217,16 @@ describe("an item that is not on the page", () => {
     expect(flashed()).toEqual(["tts.work-volume"]);
     expect(miss()).toBe("");
     act(() => setSettings({ ttsEnabled: false }));
+  });
+
+  it("does not blame a switch that is on", async () => {
+    act(() => setSettings({ quickRepliesEnabled: true }));
+    await open("keys.learned-replies"); // none learned yet
+    await settle(3100);
+    expect(miss()).toMatch(/nothing to show yet/);
+    act(() => setSettings({ quickRepliesEnabled: false }));
+    await settle();
+    expect(miss()).toMatch(/depends on “.+”/);
   });
 
   it("says that the workspace is stopped", async () => {

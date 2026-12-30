@@ -86,7 +86,7 @@ export function TtsTab() {
     setSettings(TTS_RESET);
   };
   return (
-    <div className="display-settings">
+    <div className="display-settings" data-settings-without={noVv ? "VOICEVOX" : undefined}>
       <section className="ds-group">
         <h4 className="ds-title">{tr("tts.tts")}</h4>
         <Row data-settings-item="tts.enabled" label={tr("tts.tts")}>

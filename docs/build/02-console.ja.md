@@ -234,7 +234,8 @@ CSS を持つ。一覧は `ls console/src/features`。製品が画面ごとに�
   - 設定はどれも `features/settings/items` に項目を持ち、要素に `data-settings-item` を付ける。
     Console の URL の `?settings=<id>` でその項目が開く（`items/link.ts`）。項目を隠すものは、
     その項目のために開くこと: 折りたたみは `holds` で中身を示し、ビューのあるページの項目は
-    `view` を、別の設定で隠れる項目は `needs` でその設定を示す。
+    `view` を、別の設定で隠れる項目は `needs` でその設定を、一部の配備にしか無いものが要る
+    項目は `requires` でそれを示す。
   - **設定は、表示しただけでは保存しない。** リンクは開くだけである
     （`SettingsDialog.item.dom.test.tsx` が全ページを開き、書き込みが無いことを確かめる）。
   - 配備にその能力が無いタブは出さない — 例えば AWS の請求が無い配備のクラウド費用、発行されない

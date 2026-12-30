@@ -49,6 +49,30 @@ const NOT_OFFERED = /deployment does not offer this page/;
 const settings = "api/env/ws-settings";
 const cost = "api/cost/profile";
 
+describe("a link to a setting that needs VOICEVOX", () => {
+  const engine = (ready: boolean) => async () => ({ providers: { voicevox: { ready, managed: false }, polly: { ready: true } } });
+  const use = async (tts: object) => {
+    vi.resetModules();
+    const { getSettings, setSettings } = await import("../../lib/settings.ts");
+    setSettings({ ...getSettings(), ...tts });
+  };
+  afterEach(() => localStorage.clear());
+
+  it.each(["emotion", "voicevox-voice", "zundamon-volume", "voice-pool", "particle-pause", "english-kana"])("says that the deployment has none: %s", async (id) => {
+    await use({ ttsEnabled: true, ttsProvider: "auto" });
+    answers = { "api/tts/status": engine(false) };
+    expect(await open(`tts.${id}`)).toMatch(/deployment has no VOICEVOX/);
+  });
+
+  it("names the setting where the deployment has one", async () => {
+    await use({ ttsEnabled: true, ttsProvider: "polly" });
+    answers = { "api/tts/status": engine(true) };
+    const text = await open("tts.voicevox-voice");
+    expect(text).toMatch(/depends on “.+”/);
+    expect(text).not.toMatch(/VOICEVOX, which/);
+  });
+});
+
 describe("a link to a page the deployment may not have", () => {
   it("says that there is no preview", async () => {
     answers = { [settings]: async () => ({ previewDomain: "" }) };

@@ -14,7 +14,7 @@ export function SettingsLinkMiss({ miss }: { miss: LinkMiss | null }) {
       {why && (
         <p className="settings-link-miss">
           {name && <>{tr("set.link_missing", { name })} </>}
-          {tr(`set.link_${why}`, { name: of ? text(of) : "" })}
+          {tr(`set.link_${why}`, { name: of ? text(of) : (item?.requires ?? "") })}
         </p>
       )}
     </div>
