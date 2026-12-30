@@ -20,7 +20,7 @@ From 0.24.0, a line that came from a GitHub issue ends with its number, linked t
 - **[projects]** Give sessions shared instructions and a list of repositories, with the memories of those repositories ([#7059](https://github.com/k-k1/agent-fleet/issues/7059))
 - **[assistant]** A daily summary at 08:00 and messages during the day, written by a model ([#7088](https://github.com/k-k1/agent-fleet/issues/7088))
 - **[assistant]** Buttons to start work on a pull request or answer a Managed session's question ([#7088](https://github.com/k-k1/agent-fleet/issues/7088))
-- **[mcp]** Search and restore archived sessions over `/mcp`, with links to the Console ([#7387](https://github.com/k-k1/agent-fleet/pull/7387), [#7388](https://github.com/k-k1/agent-fleet/pull/7388), [#7396](https://github.com/k-k1/agent-fleet/pull/7396))
+- **[mcp]** Search and restore archived sessions over `/mcp`, and link restored and active sessions to the Console ([#7387](https://github.com/k-k1/agent-fleet/pull/7387), [#7388](https://github.com/k-k1/agent-fleet/pull/7388), [#7396](https://github.com/k-k1/agent-fleet/pull/7396), [#7414](https://github.com/k-k1/agent-fleet/issues/7414))
 - **[workspace]** Keep the AWS SSO, Google Cloud, Antigravity, Grok, Kiro and OpenCode Console sign-ins through Clean home ([#7332](https://github.com/k-k1/agent-fleet/issues/7332))
 - **[mobile]** Paste into the terminal with a long press ([#7339](https://github.com/k-k1/agent-fleet/issues/7339))
 - **[console]** A ＋ button on the Spaces heading to start in a new space ([#7461](https://github.com/k-k1/agent-fleet/issues/7461))
@@ -43,7 +43,7 @@ From 0.24.0, a line that came from a GitHub issue ends with its number, linked t
 - **[chat bridge]** Try Discord and Slack notifications again when they could not be queued ([#7411](https://github.com/k-k1/agent-fleet/issues/7411))
 - **[console]** Keep the top bar and the launch dialog inside narrow screens, and close the remaining left-pane menus on scroll ([#7367](https://github.com/k-k1/agent-fleet/issues/7367), [#7377](https://github.com/k-k1/agent-fleet/issues/7377), [#7366](https://github.com/k-k1/agent-fleet/issues/7366), [#7239](https://github.com/k-k1/agent-fleet/issues/7239), [#7275](https://github.com/k-k1/agent-fleet/issues/7275))
 - **[terminal]** Terminal history lost by a crash or a full disk while it is shortened ([#7204](https://github.com/k-k1/agent-fleet/issues/7204))
-- **[opencode]** Say that a session without messages cannot be forked, and start on another port when the first is taken ([#7238](https://github.com/k-k1/agent-fleet/issues/7238), [#7389](https://github.com/k-k1/agent-fleet/issues/7389))
+- **[opencode]** Say that a session without messages cannot be forked, and try another port when a route's server exits during startup ([#7238](https://github.com/k-k1/agent-fleet/issues/7238), [#7389](https://github.com/k-k1/agent-fleet/issues/7389))
 
 **CLI pins** — OpenCode 2.7.0 / Antigravity 1.6.5 / Grok Build 2.0.31
 

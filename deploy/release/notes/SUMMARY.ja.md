@@ -19,7 +19,7 @@
 - **[プロジェクト]** 共通の指示とリポジトリの一覧をセッションに渡し、一覧にあるリポジトリのメモリも利用 ([#7059](https://github.com/k-k1/agent-fleet/issues/7059))
 - **[アシスタント]** 8:00 の毎日のまとめと日中のメッセージをモデルで作成 ([#7088](https://github.com/k-k1/agent-fleet/issues/7088))
 - **[アシスタント]** プルリクエストへの対応の開始と、マネージドのセッションの質問への回答をボタンで実行 ([#7088](https://github.com/k-k1/agent-fleet/issues/7088))
-- **[MCP]** `/mcp` からアーカイブ済みのセッションを検索して復元。Console へのリンクも返す ([#7387](https://github.com/k-k1/agent-fleet/pull/7387), [#7388](https://github.com/k-k1/agent-fleet/pull/7388), [#7396](https://github.com/k-k1/agent-fleet/pull/7396))
+- **[MCP]** `/mcp` からアーカイブ済みのセッションを検索して復元。復元したセッションと一覧のセッションには Console へのリンクも返す ([#7387](https://github.com/k-k1/agent-fleet/pull/7387), [#7388](https://github.com/k-k1/agent-fleet/pull/7388), [#7396](https://github.com/k-k1/agent-fleet/pull/7396), [#7414](https://github.com/k-k1/agent-fleet/issues/7414))
 - **[ワークスペース]** ホームのクリーンアップ後も AWS SSO、Google Cloud、Antigravity、Grok、Kiro、OpenCode Console のサインインを保持 ([#7332](https://github.com/k-k1/agent-fleet/issues/7332))
 - **[モバイル]** ターミナルの長押しで貼り付け ([#7339](https://github.com/k-k1/agent-fleet/issues/7339))
 - **[Console]** 「スペース」の見出しの ＋ ボタンから、新しいスペースで開始 ([#7461](https://github.com/k-k1/agent-fleet/issues/7461))
@@ -42,7 +42,7 @@
 - **[チャットブリッジ]** 送信待ちに入れられなかった Discord と Slack への通知を再送 ([#7411](https://github.com/k-k1/agent-fleet/issues/7411))
 - **[Console]** 狭い画面でトップバーと起動ダイアログのはみ出しを防ぎ、左ペインの残りのメニューもスクロール時に閉じる ([#7367](https://github.com/k-k1/agent-fleet/issues/7367), [#7377](https://github.com/k-k1/agent-fleet/issues/7377), [#7366](https://github.com/k-k1/agent-fleet/issues/7366), [#7239](https://github.com/k-k1/agent-fleet/issues/7239), [#7275](https://github.com/k-k1/agent-fleet/issues/7275))
 - **[ターミナル]** 履歴を短くしている途中の異常終了やディスク不足で、履歴が失われる問題を修正 ([#7204](https://github.com/k-k1/agent-fleet/issues/7204))
-- **[OpenCode]** メッセージのないセッションはフォークできないことを表示し、最初のポートが使用中なら別のポートで起動 ([#7238](https://github.com/k-k1/agent-fleet/issues/7238), [#7389](https://github.com/k-k1/agent-fleet/issues/7389))
+- **[OpenCode]** メッセージのないセッションはフォークできないことを表示し、起動中に経路のサーバーが終了したら別のポートでやり直し ([#7238](https://github.com/k-k1/agent-fleet/issues/7238), [#7389](https://github.com/k-k1/agent-fleet/issues/7389))
 
 **CLI ピン** — OpenCode 2.7.0 / Antigravity 1.6.5 / Grok Build 2.0.31
 

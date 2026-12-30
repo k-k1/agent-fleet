@@ -38,7 +38,7 @@ Open **⚙ Settings → "Notifications"**. The "**What each notification does**"
 | Needs your answer | Sent for a question, plan approval, or permission request. |
 | Usage limit reset | Sent when a previously hit Claude or Codex 5-hour or weekly usage limit resets. |
 | Session report | Sent when a session posts a report to an assistant conversation. |
-| Assistant | Sent when the [Assistant](../chat/assistant.md#see-what-waits-for-you) wrote its daily summary by itself while something waits for you, or wrote during the day about something that has no notification of its own. A summary's notification waits until your quiet hours end. |
+| Assistant | Sent when the [Assistant](../chat/assistant.md#see-what-waits-for-you) wrote its daily summary by itself while something waits for you, or wrote during the day about something that has no notification of its own. A summary's notification that falls in your quiet hours waits until they end. |
 | Pull requests | Sent when a session's pull request becomes ready to merge, is merged or closed, hits a merge conflict, or receives CI or review feedback that could not be delivered directly to the session. |
 | Rate limit | Sent when a session hits a rate limit or resumes after one. |
 | Scheduled runs | Sent when a scheduled run finishes, fails, or is skipped. |

@@ -33,7 +33,7 @@ What could not be checked is listed under "**Not fully known**". The reload butt
 
 | Message | When |
 |---|---|
-| Daily summary | At about 08:00 in your time zone while the workspace runs, or else when you first open the pane after that. Before 08:00 you see the previous summary. It names up to three things and how many more there are. |
+| Daily summary | At about 08:00 in your time zone while the workspace runs, or else when you first open the pane after that. Before 08:00 you see the previous summary, if there is one. It names up to three things and how many more there are. |
 | Message during the day | When something happens: failed checks or a conflict, a pull request that is ready to merge, a sign-in that ended, a failed turn, or a session that has waited for you for 15 minutes. At most five a day, and none from 22:00 to 08:00, unless you change that. |
 | "**New summary**" | When you press it. |
 
@@ -44,8 +44,8 @@ What could not be checked is listed under "**Not fully known**". The reload butt
 
 ### Act on it
 
-- "**Start**" is offered on a pull request with failed checks, a conflict or requested changes when exactly one working copy has its branch checked out and no session there is busy. It starts a session with exactly the first prompt and the settings that are shown. "**Edit**" opens the launch dialog instead.
-- A single-choice question of a running Managed session has its options as buttons. A press is your answer to the session. Answer other questions, and those of Terminal (CLI) sessions, in the session.
+- "**Start**" is offered on a pull request with failed checks, a conflict or requested changes when exactly one working copy has its branch checked out, no session there is busy, and the launch settings can be determined. It starts a session with exactly the first prompt and the settings that are shown. "**Edit**" opens the launch dialog instead.
+- A single-choice question of a running Managed session has its options as buttons when all of it can be shown. A press is your answer to the session. Answer other questions, and those of Terminal (CLI) sessions, in the session.
 - Other buttons open the session, pull request, schedule or setting concerned.
 - Nothing is started, answered or changed until you press a button.
 - To ask something, type at the bottom of **Conversation** and press "**Ask**". A chat with the Agent Fleet Assistant opens with your text as a draft; send it there.
@@ -59,7 +59,7 @@ Under **⚙ Settings → Assistant**, while the workspace is running:
 | Let the Assistant write by itself | When off, there are no messages during the day, and the daily summary has fixed wording and is written only when you open the pane. "**New summary**" still works. |
 | Messages during the day, at most | What happens beyond the limit stands in "**To do**" alone. A new limit counts from the next day. |
 | Quiet hours from / until | No message is written during the day in these hours. |
-| Let it read your sessions' questions and last answers | When off, none of that text goes to a model: the Assistant knows that a session waits, but not what it asks. |
+| Let it read your sessions' questions and last answers | When off, none of that text goes to a model, and the answer buttons stay: the Assistant knows that a session waits, but not what it asks. |
 
 ## Start a chat
 
