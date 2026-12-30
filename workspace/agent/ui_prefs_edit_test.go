@@ -236,6 +236,9 @@ func TestAFailedPrefsSaveKeepsTheEarlierCopies(t *testing.T) {
 		}
 		now, _ := os.ReadFile(target)
 		kept, _ := os.ReadFile(uiprefs.Path() + c.copy)
+		if left, _ := filepath.Glob(filepath.Join(filepath.Dir(uiprefs.Path()), ".ui-prefs-*.tmp")); len(left) > 0 {
+			t.Errorf("%s: left behind %v", name, left)
+		}
 		if rec.Code != http.StatusInternalServerError || string(now) != c.stored || string(kept) != "older" {
 			t.Errorf("%s: %d, stored %q, kept %q", name, rec.Code, now, kept)
 		}
@@ -262,5 +265,42 @@ func TestEditUIPrefsPutsABrokenFileAsideOnlyWhenItWrites(t *testing.T) {
 	}
 	if content(uiprefs.Path()) != `{"wrap":true}` || content(aside) != damaged {
 		t.Fatalf("stored %q, put aside %q", content(uiprefs.Path()), content(aside))
+	}
+}
+
+// A copy's name may be a link to the preferences themselves (left by an old restore), or be taken by
+// something that cannot be replaced. The save stands either way, and what it replaced is kept.
+func TestThePrefsCopyNeverUndoesTheSave(t *testing.T) {
+	for name, c := range map[string]struct{ stored, changes, want, copy string }{
+		"broken": {`{"wrap":tr`, `[{"path":["wrap"],"now":true}]`, `{"wrap":true}`, ".broken"},
+		"shrunk": {`{"quickReplies":{"ok":1}}`, `[{"path":["quickReplies"],"was":{"ok":1}}]`, `{}`, ".prev"},
+	} {
+		for _, blocked := range []bool{false, true} {
+			writeUIPrefs(t, c.stored)
+			at := uiprefs.Path() + c.copy
+			if blocked {
+				if err := os.MkdirAll(filepath.Join(at, "x"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Symlink(uiprefs.Path(), at); err != nil {
+				t.Fatal(err)
+			}
+			if rec := editPrefs(t, c.changes, false); rec.Code != http.StatusOK {
+				t.Fatalf("%s: %d %s", name, rec.Code, rec.Body)
+			}
+			if b, _ := os.ReadFile(uiprefs.Path()); string(b) != c.want {
+				t.Errorf("%s (blocked %v): the preferences hold %s, want %s", name, blocked, b, c.want)
+			}
+			if blocked {
+				left, _ := filepath.Glob(filepath.Join(filepath.Dir(at), ".ui-prefs-*.tmp"))
+				if len(left) != 1 {
+					t.Fatalf("%s: copies left: %v", name, left)
+				}
+				at = left[0]
+			}
+			if b, _ := os.ReadFile(at); string(b) != c.stored {
+				t.Errorf("%s (blocked %v): kept %s, want %s", name, blocked, b, c.stored)
+			}
+		}
 	}
 }

@@ -689,31 +689,37 @@ func EffectiveTimeZone() string { return ZoneName(Read()) }
 // pins the wrong environment on a long-lived host. The temp file is created beside the target
 // (same filesystem, so the rename is atomic); a symlinked prefs file is written through to its
 // target rather than replaced.
-func WriteAtomic(body []byte) error { return writeAtomic(Path(), body) }
-
-func writeAtomic(path string, body []byte) error {
-	path, err := resolveLink(path)
+func WriteAtomic(body []byte) error {
+	path, err := resolveLink(Path())
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".ui-prefs-*.tmp")
+	tmp, err := writeTemp(filepath.Dir(path), body)
 	if err != nil {
 		return err
 	}
-	tmp := f.Name()
 	defer os.Remove(tmp)
-	if err := f.Chmod(0o600); err != nil {
-		f.Close()
-		return err
-	}
-	if _, err := f.Write(body); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
 	return os.Rename(tmp, path)
+}
+
+// writeTemp writes body to a new file in dir and returns its path. It leaves none when it fails.
+func writeTemp(dir string, body []byte) (string, error) {
+	f, err := os.CreateTemp(dir, ".ui-prefs-*.tmp")
+	if err != nil {
+		return "", err
+	}
+	err = f.Chmod(0o600)
+	if err == nil {
+		_, err = f.Write(body)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
 }
 
 // resolveLink follows a chain of symlinks on the final path component and returns the file to

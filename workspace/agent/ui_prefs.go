@@ -421,15 +421,21 @@ func editPrefsLocked(w http.ResponseWriter, r *http.Request, body []byte, change
 	if prefsNeedMark(prev, next) && !memberorigin.RequireBody(w, r, body) {
 		return nil, nil
 	}
+	var kept *uiprefs.Kept
+	if broken != nil {
+		// Nothing else holds these bytes: without a copy of them there is no save.
+		if kept, err = uiprefs.Keep(uiprefs.BrokenPath(), broken); err != nil {
+			return nil, err
+		}
+	}
 	if err := storePrefs(prev, next, out); err != nil {
+		if kept != nil {
+			kept.Drop()
+		}
 		return nil, err
 	}
-	if broken != nil {
-		if err := uiprefs.KeepBroken(broken); err != nil {
-			log.Printf("ui-prefs: the preferences were not JSON, and their copy could not be kept: %v", err)
-		} else {
-			log.Printf("ui-prefs: the preferences were not JSON (copy kept at %s)", uiprefs.BrokenPath())
-		}
+	if kept != nil {
+		log.Printf("ui-prefs: the preferences were not JSON (copy kept at %s)", kept.Commit())
 	}
 	return next, nil
 }
@@ -460,9 +466,15 @@ func storePrefs(prev, obj map[string]any, body []byte) error {
 	// every write would flush the version worth restoring on the very next one — what matters is
 	// holding on to the state just before the accident.
 	lost := uiprefs.ShrunkKeys(prev, obj)
-	var old []byte
+	var kept *uiprefs.Kept
 	if len(lost) > 0 {
-		old, _ = os.ReadFile(uiprefs.Path())
+		old, err := os.ReadFile(uiprefs.Path())
+		if err == nil {
+			kept, err = uiprefs.Keep(uiprefs.BackupPath(), old)
+		}
+		if err != nil {
+			log.Printf("ui-prefs: no copy of the preferences before accumulated keys are dropped: %v", err)
+		}
 	}
 	before := uiprefs.OpencodeCatalog()
 	peerBefore := uiprefs.PeerMessaging()
@@ -471,15 +483,13 @@ func storePrefs(prev, obj map[string]any, body []byte) error {
 	sessionSearchBefore := uiprefs.SessionSearch()
 	agentMemoryBefore := uiprefs.AgentMemory()
 	if err := uiprefs.WriteAtomic(body); err != nil {
+		if kept != nil {
+			kept.Drop()
+		}
 		return err
 	}
-	// After the write: a save that fails must not cost the copy from the accident before.
-	if len(lost) > 0 {
-		if err := uiprefs.KeepPrevious(old); err != nil {
-			log.Printf("ui-prefs: incoming prefs dropped accumulated keys %v and the previous copy could not be kept: %v", lost, err)
-		} else {
-			log.Printf("ui-prefs: incoming prefs dropped accumulated keys %v (previous copy kept at %s)", lost, uiprefs.BackupPath())
-		}
+	if kept != nil {
+		log.Printf("ui-prefs: incoming prefs dropped accumulated keys %v (previous copy kept at %s)", lost, kept.Commit())
 	}
 	// Toggling peer messaging (docs/log/58) changes the launch argument of the session-side af
 	// server (--peer-messaging). Each CLI's native MCP config is written at materialize time, so

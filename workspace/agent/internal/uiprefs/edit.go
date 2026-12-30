@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -162,7 +163,7 @@ func with(m map[string]any, path []string, v any) map[string]any {
 // Read answers an empty object for a file it could not read, and writing that back would erase the
 // member's settings: here it is an error. A file that is not a JSON object cannot be saved over in
 // any other way, so it counts as empty, and broken holds its bytes for the caller to put aside
-// (KeepBroken) once it does write.
+// (Keep) when it does write.
 func ReadForWrite() (prefs map[string]any, broken []byte, err error) {
 	// The file WriteAtomic will replace, found the same way.
 	path, err := resolveLink(Path())
@@ -209,16 +210,34 @@ func Encode(prefs map[string]any) ([]byte, error) {
 	return out, nil
 }
 
-// BrokenPath is where the last preferences file that was not JSON is kept.
+// BrokenPath is where the last preferences file that was not JSON is kept (Keep).
 func BrokenPath() string { return Path() + ".broken" }
 
-// KeepBroken keeps the bytes of a preferences file that was not JSON, once it has been replaced.
-func KeepBroken(b []byte) error { return writeAtomic(BrokenPath(), b) }
+// Kept is a copy of the preferences from before a save. It is on disk before the save starts and gets
+// its name only once the save is done: a save that fails leaves the copy from the accident before,
+// and one that succeeds always leaves what it replaced.
+type Kept struct{ tmp, name string }
 
-// KeepPrevious parks the version from before a write that shrank learned data (ShrunkKeys).
-func KeepPrevious(b []byte) error {
+// Keep writes b beside the preferences under a name of its own, to become name.
+func Keep(name string, b []byte) (*Kept, error) {
 	if len(b) == 0 {
-		return errors.New("it could not be read")
+		return nil, errors.New("nothing could be read")
 	}
-	return writeAtomic(BackupPath(), b)
+	tmp, err := writeTemp(filepath.Dir(name), b)
+	if err != nil {
+		return nil, err
+	}
+	return &Kept{tmp, name}, nil
 }
+
+// Commit gives the copy its name and answers where it is, which is the first name when the second
+// cannot be taken. A link at name is replaced, not followed: it may lead to the preferences.
+func (k *Kept) Commit() string {
+	if err := os.Rename(k.tmp, k.name); err != nil {
+		return k.tmp
+	}
+	return k.name
+}
+
+// Drop removes the copy again, after a save that failed.
+func (k *Kept) Drop() { _ = os.Remove(k.tmp) }
