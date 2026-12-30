@@ -149,12 +149,19 @@ func (e *ecsEC2Runtime) wedgedReleaseSteps(ctx context.Context, cmds ssmSlotComm
 			return err
 		}
 		if running {
-			if stuck, err = e.wedgedUmount(c, cmds, slot); err != nil || stuck != "" {
+			if stuck, err = e.wedgedSlotStep(c, cmds, slot, "umount", func(c context.Context) error { return e.umountHome(c, slot) }); err != nil || stuck != "" {
 				return err
 			}
 		}
 		if stuck, err = e.wedgedWaitTasksStopped(c, tasks); err != nil || stuck != "" {
 			return err
+		}
+		if running {
+			// The listing is eventually consistent; the slot itself has the last word.
+			check := func(c context.Context) error { return e.checkHomeNotLive(c, m.Volume, slot) }
+			if stuck, err = e.wedgedSlotStep(c, cmds, slot, "check that the home is unused", check); err != nil || stuck != "" {
+				return err
+			}
 		}
 		// After the waits, before the detach: a Start that landed moves the count and the
 		// token no longer holds; the home stays attached and unmounted for it.
@@ -192,21 +199,21 @@ func (e *ecsEC2Runtime) wedgedReleaseSteps(ctx context.Context, cmds ssmSlotComm
 	return err
 }
 
-// wedgedUmount runs the home's umount through SSM, bounded. A non-empty reason means the
+// wedgedSlotStep runs one command of the release (what) through SSM, bounded. A non-empty reason means the
 // step ran out of its bound or the command failed: the command is cancelled so that it does
 // not keep the lock past this pass, and the caller blocks. An error is an abort.
-func (e *ecsEC2Runtime) wedgedUmount(c context.Context, cmds ssmSlotCommands, slot string) (string, error) {
+func (e *ecsEC2Runtime) wedgedSlotStep(c context.Context, cmds ssmSlotCommands, slot, what string, run func(context.Context) error) (string, error) {
 	if err := rescueLeasesHeld(c); err != nil {
 		return "", fmt.Errorf("%w: %w", errRescueAborted, err)
 	}
 	uctx, cancel := context.WithTimeout(c, wedgedUmountBudget)
 	defer cancel()
-	err := e.umountHome(uctx, slot)
+	err := run(uctx)
 	if err == nil {
 		return "", nil
 	}
 	if c.Err() != nil || errors.Is(err, errHomeLockLost) {
-		return "", fmt.Errorf("%w: umount: %w", errRescueAborted, err)
+		return "", fmt.Errorf("%w: %s: %w", errRescueAborted, what, err)
 	}
 	// Cancelled on a context of its own: the work's has ended.
 	open, _ := homeGuardOf(c).open()
@@ -217,7 +224,7 @@ func (e *ecsEC2Runtime) wedgedUmount(c context.Context, cmds ssmSlotCommands, sl
 	cctx, ccancel := context.WithTimeout(context.WithoutCancel(c), rescueTagBudget)
 	defer ccancel()
 	cancelCommandIDs(cctx, cmds, slot, ids)
-	return fmt.Sprintf("the umount did not complete: %v", err), nil
+	return fmt.Sprintf("the %s did not complete: %v", what, err), nil
 }
 
 // wedgedWaitTasksStopped waits, bounded, until ECS reports every task of the service STOPPED.

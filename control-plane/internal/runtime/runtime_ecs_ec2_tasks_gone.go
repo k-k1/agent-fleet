@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -11,11 +12,28 @@ import (
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 )
 
-// tasksGonePolls x 3 s bounds how long waitTasksGone waits for a task that was asked to stop.
-// The longest ordinary stop is the 120 s stop timeout plus the task's own teardown (measured:
-// a task was STOPPED about 55 s after its container had exited). Past the bound the slot is
-// not reporting stops, and that is the dark-slot handling's to resolve, not this wait's.
-const tasksGonePolls = 100
+// Bounds of waitTasksGone, in polls 3 s apart. The longest ordinary stop is the 120 s stop
+// timeout plus the task's own teardown (measured: a task was STOPPED about 55 s after its
+// container had exited). Past the bound the slot is not reporting stops, and that is the
+// dark-slot handling's to resolve, not this wait's.
+const (
+	tasksGonePolls = 100
+	// A Start that takes a dormant home's slot waits on the request's thread, which the
+	// ingress cuts at 60 s.
+	tasksGonePollsEvict = 10
+	// The sweeper asks once: its stages share one budget, and the next pass asks again.
+	tasksGonePollsSweep = 1
+)
+
+// errTasksNotGone is waitTasksGone running out of polls.
+var errTasksNotGone = errors.New("the previous task may still hold the home")
+
+type tasksGonePollsKey struct{}
+
+// withTasksGonePolls bounds the waitTasksGone of the release that runs under ctx.
+func withTasksGonePolls(ctx context.Context, polls int) context.Context {
+	return context.WithValue(ctx, tasksGonePollsKey{}, polls)
+}
 
 // waitTasksGone waits until no task of the workspace can hold the home on the slot
 // instanceID. Detaching while the container still holds the mount is the failure mode this
@@ -25,38 +43,43 @@ const tasksGonePolls = 100
 // is in neither, while its container runs on for up to the stop timeout. The host's umount
 // does not fail then either (the container has its own mount namespace), so the detach would
 // take the disk away under a live filesystem. Every task has to be STOPPED, and a task list
-// that could not be read is not an answer.
+// that could not be read is not an answer. The listings are eventually consistent, so what
+// follows this wait asks the slot itself as well (homeLiveCheckScript, homeInUseCheckScript).
 func (e *ecsEC2Runtime) waitTasksGone(ctx context.Context, instanceID string) error {
-	for stopping := 0; ; {
+	limit, ok := ctx.Value(tasksGonePollsKey{}).(int)
+	if !ok {
+		limit = tasksGonePolls
+	}
+	for poll := 1; ; poll++ {
 		s, ok, err := e.base.describeService(ctx)
 		if err != nil {
 			return err
 		}
+		wanted := ok && s.DesiredCount > 0
 		counted := ok && (s.RunningCount > 0 || s.PendingCount > 0)
 		holding := ""
-		if !counted {
-			if holding = e.taskHoldingSlot(ctx, instanceID); holding == "" {
-				return nil
-			}
-			// A box that is down, or on its way down, runs no container for much longer and
-			// never reports the stop; the release waits out `stopping` itself. Without this
-			// a slot that was stopped with a task on it could never be reclaimed.
+		if counted {
+			holding = fmt.Sprintf("the service counts %d running and %d pending", s.RunningCount, s.PendingCount)
+		} else if holding = e.taskHoldingSlot(ctx, instanceID); holding == "" {
+			return nil
+		}
+		// A box that is down, or on its way down, runs no container for much longer and never
+		// reports the stop; the release waits out `stopping` itself. Without this a slot that
+		// was stopped with a task on it could never be reclaimed.
+		if !counted || !wanted {
 			switch e.slotStateName(ctx, instanceID) {
 			case "stopping", "stopped", "shutting-down", "terminated", "gone":
 				return nil
 			}
-			if stopping++; stopping >= tasksGonePolls {
-				return fmt.Errorf("the previous task of %s may still hold the home on slot %s: %s", e.base.name, instanceID, holding)
-			}
 		}
-		if ok && s.DesiredCount > 0 {
+		if wanted {
 			return fmt.Errorf("service %s is at desired %d; not releasing its slot", e.base.name, s.DesiredCount)
 		}
+		if poll >= limit {
+			return fmt.Errorf("%w: %s on slot %s: %s", errTasksNotGone, e.base.name, instanceID, holding)
+		}
 		if err := e.sleep(ctx, 3*time.Second); err != nil {
-			if holding != "" {
-				return fmt.Errorf("%w (%s)", err, holding)
-			}
-			return err
+			return fmt.Errorf("%w (%s)", err, holding)
 		}
 	}
 }
@@ -70,7 +93,7 @@ func (e *ecsEC2Runtime) taskHoldingSlot(ctx context.Context, instanceID string) 
 	}
 	for _, t := range tasks {
 		last := aws.ToString(t.LastStatus)
-		if last == string(ecstypes.DesiredStatusStopped) || e.taskOnOtherSlot(ctx, t, instanceID) {
+		if last == "STOPPED" || last == "DELETED" || e.taskOnOtherSlot(ctx, t, instanceID) {
 			continue
 		}
 		return fmt.Sprintf("task %s is %s", aws.ToString(t.TaskArn), last)
@@ -106,6 +129,7 @@ func (e *ecsEC2Runtime) workspaceTasks(ctx context.Context) ([]ecstypes.Task, er
 	}
 	cluster := aws.String(e.base.cfg.cluster)
 	var arns []string
+	listedAlready := map[string]bool{} // a task asked to stop between the two listings is in both
 	for _, desired := range []ecstypes.DesiredStatus{ecstypes.DesiredStatusRunning, ecstypes.DesiredStatusStopped} {
 		var next *string
 		for {
@@ -115,7 +139,12 @@ func (e *ecsEC2Runtime) workspaceTasks(ctx context.Context) ([]ecstypes.Task, er
 			if err != nil {
 				return nil, fmt.Errorf("list the tasks of %s: %w", e.base.name, err)
 			}
-			arns = append(arns, listed.TaskArns...)
+			for _, arn := range listed.TaskArns {
+				if !listedAlready[arn] {
+					listedAlready[arn] = true
+					arns = append(arns, arn)
+				}
+			}
 			if aws.ToString(listed.NextToken) == "" {
 				break
 			}
@@ -136,40 +165,75 @@ func (e *ecsEC2Runtime) workspaceTasks(ctx context.Context) ([]ecstypes.Task, er
 	return tasks, nil
 }
 
-// Paths on the slot that the live-home check reads; parameters of the script for a test.
+// Paths on the slot that the checks below read; parameters of the scripts for a test.
 const (
 	slotXFSStats = "/sys/fs/xfs"
 	slotBlockDir = "/sys/class/block"
+	slotProc     = "/proc"
 )
 
 // homeLiveCheckScript fails while the volume's filesystem is still mounted in any mount
 // namespace. /proc/self/mountinfo shows this namespace only, and a container's bind mount
 // keeps the filesystem alive after the host's umount; /sys/fs/xfs has one entry per live XFS
-// filesystem of the whole kernel, named after its device. An entry whose device is gone is
-// a dead mount (staleHomeMountScript) and not this volume. A serial that cannot be read
-// counts as live. The wait is for the teardown that follows a container's exit.
-const homeLiveCheckScript = `home_live() {
-  for d in "$XFSDIR"/*; do
-    n=$(basename "$d")
-    [ -e "$BLOCKDIR/$n" ] || continue
-    serial=$(lsblk -ndo SERIAL "/dev/$n") || return 0
-    [ "$(echo "$serial" | tr -d ' -')" = "$VOL" ] && return 0
-  done
-  return 1
-}
+// filesystem of the whole kernel, named after its device. The device is found by its EBS
+// serial first: a volume that no readable disk carries is not on this box, but one that could
+// be behind a disk whose serial did not read is unknown, which is a failure. The wait is for
+// the teardown that follows a container's exit.
+const homeLiveCheckScript = `if [ ! -d "$XFSDIR" ] || [ ! -d "$BLOCKDIR" ]; then
+  echo "cannot tell whether $VOL is in use: $XFSDIR or $BLOCKDIR is missing" >&2
+  exit 1
+fi
+dev=
+unread=
+for d in "$BLOCKDIR"/nvme*; do
+  [ -e "$d" ] || continue
+  [ -e "$d/partition" ] && continue
+  n=$(basename "$d")
+  serial=$(lsblk -ndo SERIAL "/dev/$n" | tr -d ' -')
+  if [ -z "$serial" ]; then
+    unread="$unread $n"
+  elif [ "$serial" = "$VOL" ]; then
+    dev=$n
+  fi
+done
+if [ -z "$dev" ]; then
+  [ -z "$unread" ] && exit 0
+  echo "cannot tell whether $VOL is in use: no serial for$unread" >&2
+  exit 1
+fi
 for _ in 1 2 3 4 5 6 7 8 9 10; do
-  home_live || exit 0
+  [ -e "$XFSDIR/$dev" ] || exit 0
   sleep 2
 done
-echo "$VOL is unmounted here but still in use by another mount namespace (a running container)" >&2
+echo "$VOL ($dev) is unmounted on the host but another mount namespace still uses it" >&2
 exit 1`
 
+// homeInUseCheckScript fails while a container holds the mounted home: a mount of the same
+// device outside the directory the slot mounts homes under. A host service with a mount
+// namespace of its own has a copy of the slot's mount at its own path, which is not a use.
+const homeInUseCheckScript = `DEV=$(awk -v m="$MP" '$5 == m { d = $3 } END { print d }' "$PROCDIR/self/mountinfo")
+[ -n "$DEV" ] || { echo "no device is mounted at $MP" >&2; exit 1; }
+in_use() {
+  cat "$PROCDIR"/[0-9]*/mountinfo 2>/dev/null |
+    awk -v d="$DEV" -v base="$MPBASE/" '$3 == d && index($5, base) != 1 { found = 1 } END { exit !found }'
+}
+n=0
+while in_use; do
+  n=$((n + 1))
+  [ "$n" -lt 10 ] || { echo "a container still uses the home at $MP" >&2; exit 1; }
+  sleep 2
+done
+`
+
+func homeLiveCheckCommand(volumeID, xfsdir, blockdir string) string {
+	return fmt.Sprintf("VOL=%s XFSDIR=%s BLOCKDIR=%s\n", strings.ReplaceAll(volumeID, "-", ""), xfsdir, blockdir) + homeLiveCheckScript
+}
+
 // homeReleaseCommand is homeUmountCommand followed by the check that nothing else on the slot
-// keeps the filesystem alive: the second half of what a detach rests on. It does not trust
-// ECS, whose listings are eventually consistent.
+// keeps the filesystem alive: the second half of what a detach rests on.
 func homeReleaseCommand(volumeID, mp, mountinfo, sysblock, xfsdir, blockdir string) string {
-	return fmt.Sprintf("VOL=%s XFSDIR=%s BLOCKDIR=%s\n", strings.ReplaceAll(volumeID, "-", ""), xfsdir, blockdir) +
-		"(\n" + homeUmountCommand(mp, mountinfo, sysblock) + "\n) || exit 1\n" + homeLiveCheckScript
+	return "(\n" + homeUmountCommand(mp, mountinfo, sysblock) + "\n) || exit 1\n" +
+		homeLiveCheckCommand(volumeID, xfsdir, blockdir)
 }
 
 // umountHomeForDetach is umountHome for a release: it succeeds only once the home's
@@ -177,4 +241,15 @@ func homeReleaseCommand(volumeID, mp, mountinfo, sysblock, xfsdir, blockdir stri
 func (e *ecsEC2Runtime) umountHomeForDetach(ctx context.Context, volumeID, instanceID string) error {
 	return e.runOnSlot(ctx, instanceID,
 		homeReleaseCommand(volumeID, e.homeMountPoint(), slotMountInfo, slotSysBlock, slotXFSStats, slotBlockDir))
+}
+
+// checkHomeNotLive is that check alone, for a release whose umount ran before its wait.
+func (e *ecsEC2Runtime) checkHomeNotLive(ctx context.Context, volumeID, instanceID string) error {
+	return e.runOnSlot(ctx, instanceID, homeLiveCheckCommand(volumeID, slotXFSStats, slotBlockDir))
+}
+
+// guardedWipeCommand is a home wipe that starts only once no container uses the home.
+func guardedWipeCommand(mp, proc, wipe string) string {
+	return fmt.Sprintf("mountpoint -q %[1]s || { echo %[1]s is not mounted >&2; exit 1; }\nMP=%[1]s MPBASE=%[2]s PROCDIR=%[3]s\n",
+		shellQuote(mp), ec2HomeMountBase, proc) + homeInUseCheckScript + wipe
 }

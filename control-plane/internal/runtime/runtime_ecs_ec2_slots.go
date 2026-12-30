@@ -523,7 +523,7 @@ func (e *ecsEC2Runtime) evictLongestIdle(ctx context.Context, az string) (string
 	}
 	log.Printf("ecs-ec2: reclaiming slot %s in %s from %s (dormant %.0fm) for %s",
 		victimSlot, victimAZ, victim.base.name, bestIdle.Minutes(), e.base.name)
-	if err := victim.releaseSlot(ctx); err != nil {
+	if err := victim.releaseSlot(withTasksGonePolls(ctx, tasksGonePollsEvict)); err != nil {
 		return "", "", fmt.Errorf("reclaim slot %s: %w", victimSlot, err)
 	}
 	return victimSlot, victimAZ, nil
@@ -661,9 +661,9 @@ func (e *ecsEC2Runtime) makeRoom(ctx context.Context) (bool, error) {
 	for i := range cands {
 		best := &cands[i]
 		ok, err := e.makeRoomFrom(ctx, best.id, best.itype, best.vol, best.idle)
-		if errors.Is(err, ErrReleaseFenced) || errors.Is(err, ErrTerminateRefused) {
+		if errors.Is(err, ErrReleaseFenced) || errors.Is(err, ErrTerminateRefused) || errors.Is(err, errTasksNotGone) {
 			// Lost a race with a rescue or a stamp that landed after the list was read: another
-			// victim may still do.
+			// victim may still do. So it may when this one's last task has not finished stopping.
 			log.Printf("ecs-ec2: not taking slot %s to make room: %v", best.id, err)
 			lastRefusal = err
 			continue
@@ -694,7 +694,7 @@ func (e *ecsEC2Runtime) makeRoomFrom(ctx context.Context, id, itype string, vol 
 		if err := e.terminateGate(ctx, id, terminateMakeRoom); err != nil {
 			return false, err
 		}
-		if err := victim.releaseSlot(ctx); err != nil {
+		if err := victim.releaseSlot(withTasksGonePolls(ctx, tasksGonePollsEvict)); err != nil {
 			return false, fmt.Errorf("release %s before terminating slot %s: %w",
 				aws.ToString(vol.VolumeId), id, err)
 		}

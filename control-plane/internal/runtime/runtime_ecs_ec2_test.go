@@ -1133,9 +1133,11 @@ func (f *fakeContainerInstances) DescribeTasks(_ context.Context, in *ecs.Descri
 		f.onDescribeTasks()
 	}
 	out := &ecs.DescribeTasksOutput{Failures: f.taskFailures}
+	seen := map[string]bool{} // the real API answers once per distinct task
 	for _, arn := range in.Tasks {
 		for _, t := range append(append([]ecstypes.Task{}, f.stopping...), f.running...) {
-			if aws.ToString(t.TaskArn) == arn {
+			if aws.ToString(t.TaskArn) == arn && !seen[arn] {
+				seen[arn] = true
 				out.Tasks = append(out.Tasks, t)
 			}
 		}

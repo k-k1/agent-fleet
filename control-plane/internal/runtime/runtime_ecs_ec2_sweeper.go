@@ -220,7 +220,7 @@ func (f *ecsEC2Factory) sweepVolume(ctx context.Context, vol *ec2types.Volume) {
 			return
 		}
 		log.Printf("ecs-ec2 sweep: %s is attached to %s but has no service; releasing", volumeID, instanceID)
-		if err := rt.releaseSlot(ctx); err != nil {
+		if err := rt.releaseSlot(withTasksGonePolls(ctx, tasksGonePollsSweep)); err != nil {
 			log.Printf("ecs-ec2 sweep: releasing %s failed: %v", volumeID, err)
 		}
 		return
@@ -262,7 +262,7 @@ func (f *ecsEC2Factory) sweepVolume(ctx context.Context, vol *ec2types.Volume) {
 		// one) and refuses while any task remains, which is exactly the guard this branch
 		// would otherwise have to repeat. On failure we leave the box alone: a slot that
 		// could not be released is not one to terminate.
-		if err := rt.releaseSlot(ctx); err != nil {
+		if err := rt.releaseSlot(withTasksGonePolls(ctx, tasksGonePollsSweep)); err != nil {
 			log.Printf("ecs-ec2 sweep: releasing %s before terminating slot %s: %v", volumeID, instanceID, err)
 			return
 		}

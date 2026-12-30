@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 )
 
@@ -77,7 +79,11 @@ func TestECSEC2ReleaseRefusesWhileATaskMayHoldTheHome(t *testing.T) {
 	}{
 		"never stops": {func(*ec2Harness) {}, "arn:task/old is STOPPING"},
 		"the task cannot be described": {func(h *ec2Harness) {
+			// Listed, and then MISSING without a task, the way ECS answers.
+			tasks := h.ci.stopping
 			h.ci.taskFailures = []ecstypes.Failure{{Arn: aws.String("arn:task/old"), Reason: aws.String("MISSING")}}
+			h.ci.onList = func() { h.ci.stopping = tasks }
+			h.ci.onDescribeTasks = func() { h.ci.stopping = nil }
 		}, "could not be read"},
 		"the tasks cannot be listed": {func(h *ec2Harness) {
 			h.rt.ci = struct{ ecsContainerInstanceAPI }{h.ci}
@@ -121,6 +127,32 @@ func TestECSEC2ReleaseIsNotPinnedByATaskThatCannotHoldTheHome(t *testing.T) {
 		}
 		wantReleased(t, h)
 	})
+	t.Run("the slot is stopped and the service still counts its task", func(t *testing.T) {
+		h := drainingHarness(t, "RUNNING")
+		h.ec2.addSlot("i-slot", "ap-northeast-1a", "m7i.large", false, false)
+		h.ec2.attach("vol-1", "i-slot", time.Now())
+		h.ecs.services["af-ws-acme-alice"] = ecstypes.Service{Status: aws.String("ACTIVE"), RunningCount: 1}
+		if err := h.rt.releaseSlot(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		wantReleased(t, h)
+	})
+	t.Run("the task is DELETED", func(t *testing.T) {
+		h := drainingHarness(t, "DELETED")
+		if err := h.rt.releaseSlot(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		wantReleased(t, h)
+	})
+	t.Run("a stopped task is in both listings", func(t *testing.T) {
+		h := drainingHarness(t, "STOPPED")
+		h.ci.stopping[0].Group = aws.String("service:af-ws-acme-alice")
+		h.ci.running = h.ci.stopping
+		if err := h.rt.releaseSlot(withTasksGonePolls(context.Background(), 1)); err != nil {
+			t.Fatal(err)
+		}
+		wantReleased(t, h)
+	})
 	t.Run("the task is on another slot", func(t *testing.T) {
 		h := drainingHarness(t, "STOPPING")
 		h.ci.stopping[0].ContainerInstanceArn = aws.String("arn:ci/i-lost")
@@ -129,6 +161,74 @@ func TestECSEC2ReleaseIsNotPinnedByATaskThatCannotHoldTheHome(t *testing.T) {
 		}
 		wantReleased(t, h)
 	})
+}
+
+// Who waits decides how long: a request's thread and the sweeper cannot take five minutes.
+func TestECSEC2ReleaseWaitIsBoundedByItsCaller(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ctx  context.Context
+		want int
+	}{
+		"background": {context.Background(), tasksGonePolls},
+		"eviction":   {withTasksGonePolls(context.Background(), tasksGonePollsEvict), tasksGonePollsEvict},
+		"sweep":      {withTasksGonePolls(context.Background(), tasksGonePollsSweep), tasksGonePollsSweep},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := drainingHarness(t, "STOPPING")
+			sleeps := 0
+			h.rt.sleep = func(context.Context, time.Duration) error { sleeps++; return nil }
+			if err := h.rt.releaseSlot(tc.ctx); !errors.Is(err, errTasksNotGone) {
+				t.Fatalf("err = %v, want errTasksNotGone", err)
+			}
+			if sleeps != tc.want-1 {
+				t.Fatalf("waited %d times, want %d", sleeps, tc.want-1)
+			}
+			wantHomeUntouched(t, h)
+		})
+	}
+}
+
+// The sweep and the eviction of a dormant home pass their own bound.
+func TestECSEC2EvictionGivesUpOnAStoppingVictim(t *testing.T) {
+	h := drainingHarness(t, "STOPPING")
+	h.ec2.volumes["vol-1"].Tags = append(h.ec2.volumes["vol-1"].Tags,
+		ec2types.Tag{Key: aws.String(EC2TagIdleSince), Value: aws.String(time.Now().Add(-time.Hour).UTC().Format(time.RFC3339))})
+	sleeps := 0
+	h.rt.sleep = func(context.Context, time.Duration) error { sleeps++; return nil }
+	other := *h.rt
+	base := *h.rt.base
+	base.name, base.membershipID = "af-ws-acme-bob", "M-2"
+	other.base = &base
+	if _, _, err := other.evictLongestIdle(context.Background(), ""); !errors.Is(err, errTasksNotGone) {
+		t.Fatalf("err = %v, want errTasksNotGone", err)
+	}
+	if sleeps >= tasksGonePollsEvict {
+		t.Fatalf("waited %d times on the request's thread", sleeps)
+	}
+	wantHomeUntouched(t, h)
+}
+
+// A wipe whose Start was overtaken during the wait must not run: the newer one owns the home.
+func TestECSEC2WipeStopsWhenItsStartWasOvertaken(t *testing.T) {
+	h := drainingHarness(t, "STOPPING")
+	gen, err := h.rt.beginStart(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.rt.sleep = func(context.Context, time.Duration) error {
+		if _, err := h.rt.beginStart(context.Background()); err != nil {
+			t.Error(err)
+		}
+		h.ci.stopping[0].LastStatus = aws.String("STOPPED")
+		return nil
+	}
+	err = h.rt.wipeMountedHome(context.Background(), ec2Placement{volumeID: "vol-1", instanceID: "i-slot", wipe: HomeWipeRepos, gen: gen})
+	if !errors.Is(err, errStartSuperseded) {
+		t.Fatalf("err = %v, want errStartSuperseded", err)
+	}
+	if i := callIndex(h, "SSM"); i >= 0 {
+		t.Fatalf("the wipe ran: %q", h.ec2.calls)
+	}
 }
 
 // A wipe that ran beside the old container would delete files it is still writing.
@@ -145,47 +245,53 @@ func TestECSEC2WipeWaitsForTheTaskToBeStopped(t *testing.T) {
 
 func TestHomeReleaseScriptWaitsForOtherMountNamespaces(t *testing.T) {
 	const home, other = "vol0abc", "vol0def"
+	root := map[string]string{"nvme0n1": other, "nvme0n1p1": "partition", "zram0": ""}
+	with := func(name, serial string) map[string]string {
+		m := map[string]string{name: serial}
+		for k, v := range root {
+			m[k] = v
+		}
+		return m
+	}
 	for name, tc := range map[string]struct {
-		xfs, block []string          // /sys/fs/xfs and /sys/class/block entries
-		serials    map[string]string // by device name
-		flag       string
-		sleep      string // what the sleep shim does
-		ok         bool
+		xfs   []string          // /sys/fs/xfs entries
+		disks map[string]string // /sys/class/block entries and their serials ("partition": one)
+		setup string            // sh run in the world first
+		sleep string            // what the sleep shim does
+		ok    bool
 	}{
-		"gone": {[]string{"nvme0n1p1", "stats"}, []string{"nvme0n1p1", "nvme2n1"},
-			map[string]string{"nvme0n1p1": "", "nvme2n1": home}, "", "exit 1", true},
-		"another volume is live": {[]string{"nvme1n1"}, []string{"nvme1n1", "nvme2n1"},
-			map[string]string{"nvme1n1": other, "nvme2n1": home}, "", "exit 1", true},
-		"still in a container": {[]string{"nvme2n1"}, []string{"nvme2n1"},
-			map[string]string{"nvme2n1": home}, "", "exit 0", false},
-		"let go while waiting": {[]string{"nvme2n1"}, []string{"nvme2n1"},
-			map[string]string{"nvme2n1": home}, "", `rm -f "$FAKE/xfs/nvme2n1"`, true},
-		"a dead mount of a lost device": {[]string{"nvme2n1"}, nil, nil, "", "exit 1", true},
-		"the serial cannot be read": {[]string{"nvme2n1"}, []string{"nvme2n1"},
-			map[string]string{"nvme2n1": home}, "lsblk-fails", "exit 0", false},
-		"the umount fails": {nil, nil, nil, "af-umount-fails", "exit 1", false},
+		"gone":                   {[]string{"nvme0n1p1", "stats"}, with("nvme2n1", home), "", "exit 1", true},
+		"another volume is live": {[]string{"nvme1n1"}, with("nvme2n1", home), "", "exit 1", true},
+		"still in a container":   {[]string{"nvme2n1"}, with("nvme2n1", home), "", "exit 0", false},
+		"let go while waiting":   {[]string{"nvme2n1"}, with("nvme2n1", home), "", `rm -f "$FAKE/xfs/nvme2n1"`, true},
+		"not on this box":        {[]string{"nvme0n1p1"}, root, "", "exit 1", true},
+		"its serial is empty":    {nil, with("nvme2n1", ""), "", "exit 1", false},
+		"no serial can be read":  {nil, with("nvme2n1", home), `touch "$FAKE/lsblk-fails"`, "exit 1", false},
+		"an unrelated serial is empty": {nil, map[string]string{"nvme0n1": "", "nvme2n1": home},
+			"", "exit 1", true},
+		"no sysfs for XFS": {nil, with("nvme2n1", home), `rmdir "$FAKE/xfs"`, "exit 1", false},
+		"the umount fails": {nil, with("nvme2n1", home), `touch "$FAKE/af-umount-fails"`, "exit 1", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newSlotScriptWorld(t)
 			w.device("259:0")
 			w.device("259:2")
 			w.mounts(miRoot, miHomeLive)
-			for dir, names := range map[string][]string{"xfs": tc.xfs, "block": tc.block} {
-				if err := os.Mkdir(filepath.Join(w.dir, dir), 0o755); err != nil {
-					t.Fatal(err)
+			w.mkdir("xfs")
+			for _, n := range tc.xfs {
+				w.write(filepath.Join("xfs", n), "")
+			}
+			for n, serial := range tc.disks {
+				w.mkdir(filepath.Join("block", n))
+				if serial == "partition" {
+					w.write(filepath.Join("block", n, "partition"), "1")
+					serial = ""
 				}
-				for _, n := range names {
-					w.write(filepath.Join(dir, n), "")
-				}
+				w.write("serial-"+n, serial+"\n")
 			}
-			for n, s := range tc.serials {
-				w.write("serial-"+n, s+"\n")
-			}
-			if tc.flag != "" {
-				w.write(tc.flag, "")
-			}
-			if err := os.WriteFile(filepath.Join(w.dir, "bin", "sleep"), []byte("#!/bin/sh\n"+tc.sleep+"\n"), 0o755); err != nil {
-				t.Fatal(err)
+			w.shim("sleep", tc.sleep)
+			if tc.setup != "" {
+				w.run(tc.setup)
 			}
 			calls, ok := w.run(homeReleaseCommand("vol-0abc", "/af-home/M-1",
 				filepath.Join(w.dir, "mountinfo"), filepath.Join(w.dir, "sysblock"),
@@ -194,6 +300,68 @@ func TestHomeReleaseScriptWaitsForOtherMountNamespaces(t *testing.T) {
 				t.Fatalf("ok=%v calls=%q, want ok=%v after one af-umount", ok, calls, tc.ok)
 			}
 		})
+	}
+}
+
+func (w *slotScriptWorld) mkdir(name string) {
+	w.t.Helper()
+	if err := os.MkdirAll(filepath.Join(w.dir, name), 0o755); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *slotScriptWorld) shim(name, body string) {
+	w.t.Helper()
+	if err := os.WriteFile(filepath.Join(w.dir, "bin", name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func TestGuardedWipeScriptWaitsForTheContainer(t *testing.T) {
+	const (
+		service   = "91 90 259:2 / /af-home/M-1 rw,noatime master:21 - xfs /dev/nvme2n1 rw,nouuid"
+		container = "71 70 259:2 /dev /home/dev rw,noatime - xfs /dev/nvme2n1 rw,nouuid"
+		neighbour = "71 70 259:7 /dev /home/dev rw,noatime - xfs /dev/nvme3n1 rw,nouuid"
+	)
+	for name, tc := range map[string]struct {
+		self, other string
+		sleep       string
+		ok          bool
+	}{
+		"no container":           {miHomeLive, service, "exit 1", true},
+		"another home's":         {miHomeLive, neighbour, "exit 1", true},
+		"a container uses it":    {miHomeLive, container, "exit 0", false},
+		"it exits while waiting": {miHomeLive, container, `rm -rf "$FAKE/proc/42"`, true},
+		"the home has no device": {miRoot, service, "exit 1", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newSlotScriptWorld(t)
+			for pid, line := range map[string]string{"self": tc.self, "1": tc.self, "42": tc.other} {
+				w.mkdir(filepath.Join("proc", pid))
+				w.write(filepath.Join("proc", pid, "mountinfo"), miRoot+"\n"+line+"\n")
+			}
+			w.shim("mountpoint", "exit 0")
+			w.shim("sleep", tc.sleep)
+			w.shim("wipe", `echo wiped >> "$FAKE/calls"`)
+			calls, ok := w.run(guardedWipeCommand("/af-home/M-1", filepath.Join(w.dir, "proc"), "wipe"))
+			if wiped := equalCalls(calls, "wiped"); ok != tc.ok || wiped != tc.ok {
+				t.Fatalf("ok=%v calls=%q, want ok and wiped = %v", ok, calls, tc.ok)
+			}
+		})
+	}
+}
+
+// The ECS listing can miss a stopping task, so the wedged release asks the slot too.
+func TestWedgedReleaseChecksTheSlotBeforeTheDetach(t *testing.T) {
+	w := newRelWorld(t, false)
+	w.h.ssmc.fail["VOL=vol1 "] = true
+	w.arm()
+	w.sweep()
+	if !w.attached() || w.calls("DetachVolume") != 0 {
+		t.Fatalf("detached a home that is still live on the slot: %v", w.h.ec2.calls)
+	}
+	if m, ok := parseRescueMarker(w.marker()); !ok || m.BlockedSince.IsZero() {
+		t.Fatalf("marker %q, want blocked", w.marker())
 	}
 }
 
