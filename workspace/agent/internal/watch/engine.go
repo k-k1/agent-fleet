@@ -577,7 +577,7 @@ func (e *Engine) extendExistingLocked(i int, expires time.Time) (Subscription, e
 func answerOf(s Subscription) Subscription {
 	s.Own = nil
 	s.RunSeen = ""
-	s.Heard = nil
+	s.Heard, s.HeardAt = nil, time.Time{}
 	return s
 }
 
@@ -1024,14 +1024,7 @@ func eventsKey(evs []Event) string {
 func (e *Engine) candidatesLocked(now time.Time) []candidate {
 	seen := map[string]bool{}
 	var out []candidate
-	subs := e.state.Subs
-	if slices.ContainsFunc(subs, func(s Subscription) bool { return len(s.Heard) > 0 }) {
-		// A watch left with what another's notice did not show goes first. Behind an older watch
-		// that has news every time it would wait for good, and its Heard would grow.
-		subs = slices.Clone(subs)
-		slices.SortStableFunc(subs, func(a, b Subscription) int { return min(len(b.Heard), 1) - min(len(a.Heard), 1) })
-	}
-	for _, s := range subs {
+	for _, s := range e.state.Subs {
 		if s.Done || len(s.Pending) == 0 || spent(s) {
 			continue // a spent built-in tells nothing more, and takes no turn
 		}
@@ -1049,9 +1042,27 @@ func (e *Engine) candidatesLocked(now time.Time) []candidate {
 			continue
 		}
 		seen[s.Owner] = true
+		s = e.commentTurnLocked(s)
 		out = append(out, candidate{s.ID, s.Owner, eventsKey(s.offer()), false})
 	}
 	return out
+}
+
+// commentTurnLocked is the watch to deliver from when it is s's turn to tell comments on an issue:
+// of the owner's watches on that issue, the one that has waited longest with what another's notice
+// did not show (hear). Behind an older watch that has news every time it would wait for good, and
+// its Heard would grow. It takes the turn of a comment notice only, so no other watch waits longer.
+func (e *Engine) commentTurnLocked(s Subscription) Subscription {
+	if s.Builtin != "" || !isIssueComment(s.offer()[0].Type) {
+		return s
+	}
+	next := s
+	for _, t := range e.state.Subs {
+		if e.twinLocked(s, t) && len(t.Pending) > 0 && len(t.Heard) > 0 && (len(next.Heard) == 0 || t.HeardAt.Before(next.HeardAt)) {
+			next = t
+		}
+	}
+	return next
 }
 
 // twinLocked reports whether t is another session watch of s's owner on the same subject.
@@ -1310,7 +1321,7 @@ func (e *Engine) collapseTwinsLocked(i int, evs []Event) []claimed {
 		}
 		before := cloneSub(*t)
 		if len(same) == 0 {
-			if heard := t.hear(evs); len(heard) > 0 {
+			if heard := t.hear(evs, e.now()); len(heard) > 0 {
 				out = append(out, claimed{sub: before, heard: heard})
 			}
 			continue
@@ -1333,7 +1344,7 @@ func (e *Engine) collapseTwinsLocked(i int, evs []Event) []claimed {
 // each hold a comment the other lacks: neither notice covers the other, and what they share would
 // come twice. A comment that evs only counts stays with s, which shows other ones than evs does. (A
 // watch that would show the same ones is told by evs as a whole, see toldBy.)
-func (s *Subscription) hear(evs []Event) []string {
+func (s *Subscription) hear(evs []Event, now time.Time) []string {
 	var heard []string
 	for _, ev := range evs {
 		if !isIssueComment(ev.Type) {
@@ -1359,6 +1370,9 @@ func (s *Subscription) hear(evs []Event) []string {
 			}
 		}
 	}
+	if len(s.Heard) == 0 && len(heard) > 0 {
+		s.HeardAt = now.UTC()
+	}
 	s.Heard = append(s.Heard, heard...)
 	return heard
 }
@@ -1366,6 +1380,9 @@ func (s *Subscription) hear(evs []Event) []string {
 // unhear undoes hear, for a notice that was not delivered. before is s as it was.
 func (s *Subscription) unhear(heard []string, before Subscription) {
 	s.Heard = slices.DeleteFunc(s.Heard, func(u string) bool { return slices.Contains(heard, u) })
+	if len(s.Heard) == 0 {
+		s.HeardAt = time.Time{}
+	}
 	for i, p := range s.Pending {
 		for _, old := range before.Pending {
 			if isIssueComment(p.Type) && old.Type == p.Type && old.Version == p.Version {
@@ -1442,7 +1459,7 @@ func (e *Engine) releaseLocked(c claimed) {
 		case typeChecksFailed:
 			s.SavedCover = c.sub.SavedCover
 		case EventIssueCommented, EventIssueCommentedAny:
-			s.Heard = slices.Clone(c.sub.Heard)
+			s.Heard, s.HeardAt = slices.Clone(c.sub.Heard), c.sub.HeardAt
 		}
 		// First in line again, unless a newer state of the type is pending by now. A built-in's
 		// next observation replaces it if it no longer holds.

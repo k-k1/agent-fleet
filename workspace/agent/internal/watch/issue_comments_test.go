@@ -888,6 +888,63 @@ func TestIssueCommentWatchesTakeTurns(t *testing.T) {
 	}
 }
 
+// Watches that keep leaving each other a rest hold back neither a third one nor the close.
+func TestIssueCommentTurnsAreFair(t *testing.T) {
+	r := newTalkRig(t)
+	r.watch("a", UntilDeadline, EventIssueClosed)
+	r.watch("a", UntilDeadline, EventIssueCommented)
+	r.watch("a", UntilDeadline, EventIssueCommentedAny)
+	r.tick(2)
+	for i := range noticeItemsMax + 1 {
+		r.bot(fmt.Sprintf("q%d", i))
+	}
+	r.tick(1)
+	// Made in the second of those: the oldest was only counted, and is this one's to show.
+	r.c.add(-time.Minute)
+	late := r.watch("a", UntilFirst, EventIssueCommentedAny)
+	r.c.add(time.Minute)
+	n := 0
+	say := func(people, bots int) {
+		for range people {
+			n++
+			r.c.add(time.Second)
+			r.say(fmt.Sprintf("p%d", n), "ann")
+		}
+		for range bots {
+			n++
+			r.c.add(time.Second)
+			r.bot(fmt.Sprintf("b%d", n))
+		}
+		r.tick(1)
+		for _, s := range r.e.state.Subs {
+			if len(s.Heard) > 3*noticeItemsMax {
+				t.Fatalf("%d comments kept as heard by %v", len(s.Heard), s.Types)
+			}
+		}
+	}
+	for range 10 {
+		say(1, 1)
+		say(2, 9)
+	}
+	if slices.ContainsFunc(r.e.state.Subs, func(s Subscription) bool { return s.ID == late.ID }) {
+		t.Error("the third watch was never told")
+	}
+	// The close comes while one of them waits with a rest.
+	rest := func() bool {
+		return slices.ContainsFunc(r.e.state.Subs, func(s Subscription) bool { return len(s.Heard) > 0 })
+	}
+	for i := 0; i < 5 && !rest(); i++ {
+		say(1, 1)
+	}
+	if !rest() {
+		t.Fatal("no watch is left with a rest, so this shows nothing")
+	}
+	r.f.closedAt = r.c.t.Format(time.RFC3339)
+	r.sink.notices = nil
+	say(2, 9)
+	r.told("type=issue.closed")
+}
+
 // A watch whose own notice would show nothing that the first did not is told by it, with the ones
 // that both only count.
 func TestIssueCommentWatchToldByAFullNotice(t *testing.T) {

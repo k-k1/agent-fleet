@@ -443,7 +443,7 @@ func (s *Subscription) setTold(ev Event) {
 	case typeChecksFailed:
 		s.SavedCover = nil // a record of its own; setSavedCover marks the other kind again
 	case EventIssueCommented, EventIssueCommentedAny:
-		s.Heard = nil // ev's version is past them
+		s.Heard, s.HeardAt = nil, time.Time{} // ev's version is past them
 	}
 }
 

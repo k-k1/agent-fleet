@@ -437,6 +437,8 @@ type Subscription struct {
 	// Heard are the links of comments not older than Told says that another watch of the session
 	// showed it meanwhile (hear). The next notice leaves them out.
 	Heard []string `json:"heard,omitempty"`
+	// HeardAt is when the first of Heard was shown: the watch that waits longest tells next.
+	HeardAt time.Time `json:"heard_at,omitzero"`
 	// Done marks a first-match subscription whose notice is being injected. It is claimed on
 	// disk before the injection, so a crash in between loses that notice instead of repeating
 	// it; a load drops it.
