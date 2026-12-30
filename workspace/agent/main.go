@@ -39,6 +39,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mempressure"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memreview"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/notice"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routegw"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
@@ -351,6 +352,13 @@ func serve() {
 	// in first, so an operator or scheduled prompt swept here is reported (#1257).
 	sessionx.InstallHeldDropHook()
 	sessionx.WireProjectPrompts()
+	memoryx.ProjectExists = projectx.Exists
+	memoryx.ListedRepos = func(ctx context.Context, project string) (out []memoryx.ListedRepo) {
+		for _, c := range projectx.ListedCopies(ctx, project) {
+			out = append(out, memoryx.ListedRepo{Dir: c.Dir, Still: c.Still})
+		}
+		return out
+	}
 	agents.SweepHeld()
 	// Peer messages waiting for a user's answer (#1031) get their delivery loops back.
 	sessionx.ResumePendingPeers()

@@ -101,16 +101,23 @@ func agentMemSearchRanked(c agentMemCaller, query string, limit int) (hits []age
 	for _, scope := range agentMemScopes(c) {
 		srcs = append(srcs, agentMemSearchSrc{c: c, scope: scope})
 	}
-	agentMemWarmScan(c)
+	for _, p := range c.listed() {
+		srcs = append(srcs, agentMemSearchSrc{c: c.in(p), scope: agentMemScopeProject})
+	}
+	agentMemWarmSrcs(srcs)
 	agentMemMu.RLock()
 	defer agentMemMu.RUnlock()
+	// Under the lock: the scan and the wait can outlast an entry in the project.
+	srcs = agentMemDropGone(srcs, func(s agentMemSearchSrc) bool { return s.c.stillListed() != nil })
 	found, fallback, err := agentMemRankLocked(srcs, c.Kind, terms, limit, true, nil)
 	if err != nil {
 		return nil, "", err
 	}
 	hits = make([]agentMemHit, 0, len(found))
 	for _, s := range found {
-		hits = append(hits, agentMemHitOf(s, fallback))
+		h := agentMemHitOf(s, fallback)
+		h.Repository = s.src.c.refFor(s.src.scope)
+		hits = append(hits, h)
 	}
 	// Counted after the limit, under the read lock: a hit the caller never saw was not used, and
 	// a forget or re-create cannot slip between the search and the count.

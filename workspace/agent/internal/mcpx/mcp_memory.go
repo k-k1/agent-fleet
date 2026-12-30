@@ -27,18 +27,19 @@ const (
 
 // mcpMemoryEntry is the part of the Agent's answer these tools print.
 type mcpMemoryEntry struct {
-	Name          string   `json:"name"`
-	Scope         string   `json:"scope"`
-	Description   string   `json:"description"`
-	Type          string   `json:"type"`
-	Kinds         []string `json:"kinds"`
-	Revision      int      `json:"revision"`
-	AuthorKind    string   `json:"authorKind"`
-	AuthorSession string   `json:"authorSession"`
-	Updated       string   `json:"updated"`
-	Body          string   `json:"body"`
-	Snippets      []string `json:"snippets"`
-	MatchedTerms  []string `json:"matchedTerms"`
+	Name          string         `json:"name"`
+	Scope         string         `json:"scope"`
+	Repository    *mcpMemoryRepo `json:"repository"`
+	Description   string         `json:"description"`
+	Type          string         `json:"type"`
+	Kinds         []string       `json:"kinds"`
+	Revision      int            `json:"revision"`
+	AuthorKind    string         `json:"authorKind"`
+	AuthorSession string         `json:"authorSession"`
+	Updated       string         `json:"updated"`
+	Body          string         `json:"body"`
+	Snippets      []string       `json:"snippets"`
+	MatchedTerms  []string       `json:"matchedTerms"`
 
 	// The lifecycle fields of ADR 0130 decision 3. All are absent on a memory that has none.
 	MemKind      string               `json:"kind"`
@@ -48,6 +49,28 @@ type mcpMemoryEntry struct {
 	Reasons      []mcpMemoryReason    `json:"reasons"`
 	// Stub is the answer of a read of an archived or superseded memory: no text.
 	Stub bool `json:"stub"`
+}
+
+// mcpMemoryRepo is the repository a memory of a project's session belongs to (ADR 0158).
+type mcpMemoryRepo struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// where is a hit's scope, with the repository's name and the id that addresses it.
+func (e mcpMemoryEntry) where() string {
+	if e.Repository == nil {
+		return e.Scope
+	}
+	return e.Scope + " " + e.Repository.Name + ", repository " + e.Repository.ID
+}
+
+// repositoryLine is a read's line for the repository, "" when there is none to name.
+func (e mcpMemoryEntry) repositoryLine() string {
+	if e.Repository == nil {
+		return ""
+	}
+	return fmt.Sprintf("repository: %s (%s)\n", e.Repository.ID, e.Repository.Name)
 }
 
 type mcpMemoryReason struct {
@@ -111,6 +134,7 @@ func mcpMemoryCall(id json.RawMessage, name string, raw json.RawMessage) []byte 
 		Limit       int      `json:"limit"`
 		Name        string   `json:"name"`
 		Scope       string   `json:"scope"`
+		Repository  string   `json:"repository"`
 		Description string   `json:"description"`
 		Body        string   `json:"body"`
 		Type        string   `json:"type"`
@@ -159,6 +183,9 @@ func mcpMemoryCall(id json.RawMessage, name string, raw json.RawMessage) []byte 
 		if a.Scope != "" {
 			q.Set("scope", a.Scope)
 		}
+		if a.Repository != "" {
+			q.Set("repository", a.Repository)
+		}
 		out, err := agentDo(http.MethodGet, "/agents/memory/entries/read?"+q.Encode(), nil)
 		if err != nil {
 			return mcpToolErr(id, mcpMemoryErr(err))
@@ -166,7 +193,7 @@ func mcpMemoryCall(id json.RawMessage, name string, raw json.RawMessage) []byte 
 		return mcpTextResult(id, mcpMemoryFormatRead(out))
 	case mcpToolMemorySave:
 		m := map[string]any{
-			"session": owner, "scope": a.Scope, "name": a.Name, "description": a.Description,
+			"session": owner, "scope": a.Scope, "repository": a.Repository, "name": a.Name, "description": a.Description,
 			"type": a.Type, "kinds": a.Kinds, "body": a.Body, "revision": a.Revision,
 		}
 		if a.MemKind != nil {
@@ -197,7 +224,7 @@ func mcpMemoryCall(id json.RawMessage, name string, raw json.RawMessage) []byte 
 				return mcpToolErr(id, name+" の引数を読めません: "+err.Error())
 			}
 		}
-		m := map[string]any{"session": owner, "scope": a.Scope, "name": a.Name, "revision": a.Revision, "edits": p.Edits}
+		m := map[string]any{"session": owner, "scope": a.Scope, "repository": a.Repository, "name": a.Name, "revision": a.Revision, "edits": p.Edits}
 		if p.Description != nil {
 			m["description"] = *p.Description
 		}
@@ -217,14 +244,14 @@ func mcpMemoryCall(id json.RawMessage, name string, raw json.RawMessage) []byte 
 				return mcpToolErr(id, name+" の引数を読めません: "+err.Error())
 			}
 		}
-		body, _ := json.Marshal(map[string]any{"session": owner, "scope": a.Scope, "name": a.Name, "revision": a.Revision, "verdict": f.Verdict, "note": f.Note})
+		body, _ := json.Marshal(map[string]any{"session": owner, "scope": a.Scope, "repository": a.Repository, "name": a.Name, "revision": a.Revision, "verdict": f.Verdict, "note": f.Note})
 		out, err := agentDo(http.MethodPost, "/agents/memory/entries/feedback", body)
 		if err != nil {
 			return mcpToolErr(id, mcpMemoryErr(err))
 		}
 		return mcpTextResult(id, out)
 	case mcpToolMemoryForget:
-		body, _ := json.Marshal(map[string]any{"session": owner, "scope": a.Scope, "name": a.Name, "revision": a.Revision})
+		body, _ := json.Marshal(map[string]any{"session": owner, "scope": a.Scope, "repository": a.Repository, "name": a.Name, "revision": a.Revision})
 		out, err := agentDo(http.MethodPost, "/agents/memory/entries/forget", body)
 		if err != nil {
 			return mcpToolErr(id, mcpMemoryErr(err))
@@ -295,6 +322,7 @@ func FormatMemoryIndex(raw string) string { return mcpMemoryFormatIndex(raw) }
 func mcpMemoryFormatIndex(raw string) string {
 	var v struct {
 		Project   *mcpMemoryProject `json:"project"`
+		Others    []mcpMemoryRepo   `json:"others"`
 		Entries   []mcpMemoryEntry  `json:"entries"`
 		More      []string          `json:"more"`
 		Omitted   int               `json:"omitted"`
@@ -310,8 +338,16 @@ func mcpMemoryFormatIndex(raw string) string {
 	var b strings.Builder
 	if v.Project != nil {
 		fmt.Fprintf(&b, "Project: %s\n", v.Project.Display)
+	} else if len(v.Others) > 0 {
+		b.WriteString("Project: none (this session has no working copy under ~/repos; pass repository, or scope user, to save a memory)\n")
 	} else {
 		b.WriteString("Project: none (this session has no working copy under ~/repos; user scope only)\n")
+	}
+	if len(v.Others) > 0 {
+		b.WriteString("memory_search also covers these repositories of your user's project (not listed here):\n")
+		for _, o := range v.Others {
+			fmt.Fprintf(&b, "- %s, repository %s\n", o.Name, o.ID)
+		}
 	}
 	if v.Withheld > 0 {
 		// Count only: a withheld file's name may be the very thing that failed the scan.
@@ -375,7 +411,7 @@ func mcpMemoryFormatSearch(raw string) string {
 		b.WriteString("No memory contains every word of the query; these contain some of them (matched words in brackets), best first:\n")
 	}
 	for _, e := range v.Hits {
-		fmt.Fprintf(&b, "- [%s] %s — %s%s%s", e.Scope, e.Name, mcpMemoryReasonsText(e.Reasons), e.Description, mcpMemoryTags(e))
+		fmt.Fprintf(&b, "- [%s] %s — %s%s%s", e.where(), e.Name, mcpMemoryReasonsText(e.Reasons), e.Description, mcpMemoryTags(e))
 		if len(e.MatchedTerms) > 0 {
 			fmt.Fprintf(&b, " [matched: %s]", strings.Join(e.MatchedTerms, ", "))
 		}
@@ -395,7 +431,7 @@ func mcpMemoryFormatRead(raw string) string {
 	var b strings.Builder
 	if e.Stub {
 		// No text: an archived or superseded memory must not come back as current.
-		fmt.Fprintf(&b, "name: %s\nscope: %s\nrevision: %d\nstatus: %s\n", e.Name, e.Scope, e.Revision, e.Status)
+		fmt.Fprintf(&b, "name: %s\nscope: %s\n%srevision: %d\nstatus: %s\n", e.Name, e.Scope, e.repositoryLine(), e.Revision, e.Status)
 		if e.SupersededBy != nil {
 			fmt.Fprintf(&b, "superseded by: %s\n", e.SupersededBy)
 		}
@@ -408,7 +444,7 @@ func mcpMemoryFormatRead(raw string) string {
 	if len(e.Reasons) > 0 {
 		b.WriteString("This memory is suspect: " + strings.TrimSpace(mcpMemoryReasonsText(e.Reasons)) + " Check it before relying on it.\n")
 	}
-	fmt.Fprintf(&b, "name: %s\nscope: %s\nrevision: %d\ndescription: %s\n", e.Name, e.Scope, e.Revision, e.Description)
+	fmt.Fprintf(&b, "name: %s\nscope: %s\n%srevision: %d\ndescription: %s\n", e.Name, e.Scope, e.repositoryLine(), e.Revision, e.Description)
 	if e.MemKind != "" {
 		fmt.Fprintf(&b, "kind: %s\n", e.MemKind)
 	}
@@ -440,6 +476,11 @@ func mcpStdioMemoryTools() []map[string]any {
 // memoryStringArg is a string property of a memory tool's schema.
 func memoryStringArg(d string) map[string]any {
 	return map[string]any{"type": "string", "description": d}
+}
+
+// memoryRepositoryArg is the id that picks one of the repositories a project lists.
+func memoryRepositoryArg() map[string]any {
+	return memoryStringArg("Repository id as memory_index, memory_search or memory_read shows it, in a session of a project that lists repositories; act on a memory with the id it was read with. Omit for the session's own repository")
 }
 
 // memoryScopeArg is the scope property the memory tools share.
@@ -486,8 +527,9 @@ func agentMemoryTools() []toolSpec {
 				"inputSchema": map[string]any{
 					"type": "object", "additionalProperties": false,
 					"properties": map[string]any{
-						"name":  memoryStringArg("Memory name from memory_index or memory_search"),
-						"scope": memoryScopeArg(),
+						"name":       memoryStringArg("Memory name from memory_index or memory_search"),
+						"scope":      memoryScopeArg(),
+						"repository": memoryRepositoryArg(),
 					},
 					"required": []string{"name"},
 				},
@@ -511,6 +553,7 @@ func agentMemoryTools() []toolSpec {
 						"kind":        map[string]any{"type": "string", "enum": []string{"preference", "lesson", "procedure", "state", "log"}, "description": "How this memory goes stale; omit to keep the current one. A log is history and is never in the described part of the index"},
 						"anchors":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "What this memory depends on (paths, symbols, test names, ADR numbers, commands); omit to keep the current ones, [] clears them"},
 						"scope":       memoryScopeArg(),
+						"repository":  memoryRepositoryArg(),
 						"revision":    map[string]any{"type": "integer", "minimum": 0, "description": "Revision you read (0 or omitted creates)"},
 					},
 					"required": []string{"name", "description", "body"},
@@ -525,9 +568,10 @@ func agentMemoryTools() []toolSpec {
 				"inputSchema": map[string]any{
 					"type": "object", "additionalProperties": false,
 					"properties": map[string]any{
-						"name":     memoryStringArg("Memory name"),
-						"scope":    memoryScopeArg(),
-						"revision": map[string]any{"type": "integer", "minimum": 1, "description": "Revision you read"},
+						"name":       memoryStringArg("Memory name"),
+						"scope":      memoryScopeArg(),
+						"repository": memoryRepositoryArg(),
+						"revision":   map[string]any{"type": "integer", "minimum": 1, "description": "Revision you read"},
 						"edits": map[string]any{"type": "array", "minItems": 1, "maxItems": 50, "description": "Replacements of the body, matched against the same original text",
 							"items": map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
 								"old": memoryStringArg("Exact text to replace; must occur exactly once in the body"),
@@ -547,11 +591,12 @@ func agentMemoryTools() []toolSpec {
 				"inputSchema": map[string]any{
 					"type": "object", "additionalProperties": false,
 					"properties": map[string]any{
-						"name":     memoryStringArg("Memory name"),
-						"scope":    memoryScopeArg(),
-						"revision": map[string]any{"type": "integer", "minimum": 1, "description": "Revision you read"},
-						"verdict":  map[string]any{"type": "string", "enum": []string{"stale", "wrong", "confirmed"}, "description": "stale: was true once, no longer; wrong: never held"},
-						"note":     memoryStringArg("One line: what no longer holds (required for stale and wrong)"),
+						"name":       memoryStringArg("Memory name"),
+						"scope":      memoryScopeArg(),
+						"repository": memoryRepositoryArg(),
+						"revision":   map[string]any{"type": "integer", "minimum": 1, "description": "Revision you read"},
+						"verdict":    map[string]any{"type": "string", "enum": []string{"stale", "wrong", "confirmed"}, "description": "stale: was true once, no longer; wrong: never held"},
+						"note":       memoryStringArg("One line: what no longer holds (required for stale and wrong)"),
 					},
 					"required": []string{"name", "revision", "verdict"},
 				},
@@ -564,9 +609,10 @@ func agentMemoryTools() []toolSpec {
 				"inputSchema": map[string]any{
 					"type": "object", "additionalProperties": false,
 					"properties": map[string]any{
-						"name":     memoryStringArg("Memory name"),
-						"scope":    memoryScopeArg(),
-						"revision": map[string]any{"type": "integer", "minimum": 0, "description": "Revision you read"},
+						"name":       memoryStringArg("Memory name"),
+						"scope":      memoryScopeArg(),
+						"repository": memoryRepositoryArg(),
+						"revision":   map[string]any{"type": "integer", "minimum": 0, "description": "Revision you read"},
 					},
 					"required": []string{"name", "revision"},
 				},

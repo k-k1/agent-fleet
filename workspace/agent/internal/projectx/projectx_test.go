@@ -1,10 +1,13 @@
 package projectx
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -359,7 +362,8 @@ func TestWorktreeOfASeparateGitDir(t *testing.T) {
 	}
 }
 
-// swapGit puts a git first on PATH that runs script before the real one.
+// swapGit puts a git first on PATH that runs script before the real one, or before the one of an
+// earlier call with another h.
 func swapGit(t *testing.T, h, script string) {
 	t.Helper()
 	real, err := exec.LookPath("git")
@@ -519,5 +523,228 @@ func TestSVNState(t *testing.T) {
 	checkout("two")
 	if got := r.State(t.Context()); got != RepoReplaced {
 		t.Errorf("another repository: %s", got)
+	}
+}
+
+func TestListedCopies(t *testing.T) {
+	h := home(t)
+	src, other := source(t, h, "src"), source(t, h, "other")
+	web, api := clone(t, h, src, "web"), clone(t, h, other, "api")
+	p := mustCreate(t, Draft{Name: "P", Repos: []RepoRef{{Folder: "web"}, {Folder: "api"}}})
+	listed := func(id string) (dirs []string) {
+		for _, c := range ListedCopies(t.Context(), id) {
+			dirs = append(dirs, c.Dir)
+		}
+		return dirs
+	}
+	if got := listed(p.ID); !slices.Equal(got, []string{web, api}) || !Exists(p.ID) {
+		t.Fatalf("listed = %v", got)
+	}
+
+	// Judging one repository can take long: what happens to another one meanwhile counts.
+	t.Cleanup(func() { listedJudged = nil })
+	listedJudged = func() {
+		if err := os.RemoveAll(web); err != nil {
+			t.Error(err)
+		}
+		clone(t, h, other, "web")
+	}
+	if got := listed(p.ID); !slices.Equal(got, []string{api}) {
+		t.Fatalf("with a folder replaced meanwhile = %v", got)
+	}
+	listedJudged = func() {
+		if _, err := Update(t.Context(), p.ID, p.Revision, Draft{Name: "P", Repos: []RepoRef{{Folder: "web", Relink: true}}}); err != nil {
+			t.Error(err)
+		}
+	}
+	if got := listed(p.ID); got != nil {
+		t.Fatalf("with an entry removed meanwhile = %v", got)
+	}
+	// A new link of the same folder does not take over the verdict on the old one.
+	src2 := source(t, h, "src2")
+	p = mustCreate(t, Draft{Name: "Q", Repos: []RepoRef{{Folder: "api"}}})
+	listedJudged = func() {
+		aside := filepath.Join(h, "aside")
+		if err := os.Rename(api, aside); err != nil {
+			t.Error(err)
+		}
+		clone(t, h, src2, "api")
+		var err error
+		if p, err = Update(t.Context(), p.ID, p.Revision, Draft{Name: "Q", Repos: []RepoRef{{Folder: "api", Relink: true}}}); err != nil {
+			t.Error(err)
+		}
+		if err := errors.Join(os.RemoveAll(api), os.Rename(aside, api)); err != nil {
+			t.Error(err)
+		}
+	}
+	if got := listed(p.ID); got != nil {
+		t.Fatalf("with an entry linked again meanwhile = %v", got)
+	}
+	listedJudged = nil
+	p = mustCreate(t, Draft{Name: "R", Repos: []RepoRef{{Folder: "web"}}})
+
+	c := ListedCopies(t.Context(), p.ID)
+	if len(c) != 1 || !c[0].Still() {
+		t.Fatalf("copies = %+v", c)
+	}
+	if err := os.RemoveAll(web); err != nil {
+		t.Fatal(err)
+	}
+	if c[0].Still() || listed(p.ID) != nil {
+		t.Fatal("a missing folder is still listed")
+	}
+	if got := listed("prj_gone"); got != nil || Exists("prj_gone") {
+		t.Fatalf("of a deleted project = %v", got)
+	}
+}
+
+// A history too long for the time a memory tool has is read in the background, for the next call.
+func TestListedCopiesReadALongHistoryOnce(t *testing.T) {
+	h := home(t)
+	src := source(t, h, "src")
+	dir := clone(t, h, src, "web")
+	p := mustCreate(t, Draft{Name: "P", Repos: []RepoRef{{Folder: "web"}}})
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	clone(t, h, src, "web") // cloned again: told apart by its history only
+	clear(rootsCache.m)
+	swapGit(t, h, `case "$*" in *rev-list*) sleep 2;; esac`)
+	look := func() int {
+		ctx, cancel := context.WithTimeout(t.Context(), lookTimeout-rootsTimeout+time.Second)
+		defer cancel()
+		return len(ListedCopies(ctx, p.ID))
+	}
+	if n := look(); n != 0 {
+		t.Fatalf("%d copies: the history was not cut", n)
+	}
+	paused := func() (dirs []string) {
+		longLooks.Lock()
+		defer longLooks.Unlock()
+		for _, p := range longLooks.paused {
+			if strings.HasPrefix(p.Dir, h) {
+				dirs = append(dirs, filepath.Base(p.Dir))
+			}
+		}
+		return dirs
+	}
+	longLooks.running.Wait()
+	if len(paused()) > 0 {
+		t.Fatal("the long look read the history and still blocks the next one")
+	}
+	if n := look(); n != 1 {
+		t.Fatalf("%d copies after the history was read", n)
+	}
+
+	// More time does not help with an address that differs.
+	addr, err := gitOut(t.Context(), dir, "remote", "get-url", "origin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "remote", "set-url", "origin", "https://example.com/other.git")
+	if n := look(); n != 0 || len(paused()) > 0 {
+		t.Errorf("%d copies of another address, looked at again: %v", n, paused())
+	}
+
+	// A history that a whole request does not fit is not walked again and again, and does not keep
+	// another repository from being read.
+	git(t, dir, "remote", "set-url", "origin", addr)
+	clone(t, h, src, "never")
+	p, err = Update(t.Context(), p.ID, p.Revision, Draft{Name: "P", Repos: []RepoRef{{Folder: "never"}, {Folder: "web"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(h, "repos", "never")); err != nil {
+		t.Fatal(err)
+	}
+	clone(t, h, src, "never")
+	clear(rootsCache.m)
+	swapGit(t, filepath.Join(h, "slow"), `case "$PWD $*" in */never*rev-list*) exec sleep 30;; esac`) // others still take 2 s
+	old := rootsTimeout
+	rootsTimeout = 3 * time.Second
+	t.Cleanup(func() { rootsTimeout = old })
+	never := Listed{Copy: copyIn("never"), project: p.ID, entry: p.Repos[0]}
+	lookLonger([]Listed{never})
+	longLooks.running.Wait()
+	if got := paused(); !slices.Equal(got, []string{"never"}) {
+		t.Fatalf("paused after a long look that was cut = %v", got)
+	}
+	lookLonger([]Listed{never, {Copy: copyIn("web"), project: p.ID, entry: p.Repos[1]}})
+	longLooks.running.Wait()
+	if got := paused(); !slices.Equal(got, []string{"never"}) {
+		t.Errorf("paused = %v", got)
+	}
+	short, cancel := context.WithTimeout(t.Context(), lookTimeout-rootsTimeout+time.Second)
+	defer cancel()
+	if got := ListedCopies(short, p.ID); len(got) != 1 || filepath.Base(got[0].Dir) != "web" {
+		t.Errorf("beside a history that never fits = %v", got)
+	}
+}
+
+// Several histories that each fit in a whole request, but not together, are all read.
+func TestLongLooksDoNotShareTheirTime(t *testing.T) {
+	h := home(t)
+	src := source(t, h, "src")
+	var refs []RepoRef
+	for i := range lookers + 1 {
+		f := "r" + strconv.Itoa(i)
+		clone(t, h, src, f)
+		refs = append(refs, RepoRef{Folder: f})
+	}
+	p := mustCreate(t, Draft{Name: "P", Repos: refs})
+	walked := filepath.Join(h, "walked")
+	var cut []Listed
+	for _, r := range p.Repos {
+		if err := os.RemoveAll(filepath.Join(h, "repos", r.Folder)); err != nil {
+			t.Fatal(err)
+		}
+		clone(t, h, src, r.Folder)
+		cut = append(cut, Listed{Copy: copyIn(r.Folder), project: p.ID, entry: r})
+	}
+	// Not on the list any more when its turn comes.
+	clone(t, h, src, "gone")
+	gone := cut[0]
+	gone.Copy, gone.entry.Folder = copyIn("gone"), "gone"
+	clear(rootsCache.m)
+	swapGit(t, h, `case "$*" in *rev-list*) echo "$PWD $*" >> `+walked+`; sleep 1.2;; esac`)
+	old := rootsTimeout
+	rootsTimeout = 2 * time.Second
+	t.Cleanup(func() { rootsTimeout = old })
+	lookLonger(append(slices.Clone(cut), gone))
+	longLooks.running.Wait()
+	if b, err := os.ReadFile(walked); err != nil || strings.Contains(string(b), "gone") || strings.Count(string(b), "\n") != len(cut) {
+		t.Errorf("histories read: %v\n%s", err, b)
+	}
+	for _, l := range cut {
+		if state, _ := l.entry.lookState(t.Context(), time.Millisecond); state != RepoOK {
+			t.Errorf("%s: %s", l.entry.Folder, state)
+		}
+	}
+}
+
+// Without an id for its data a copy is told from the next one in its folder all the same.
+func TestCopyWithoutIDIsNotTheNextOne(t *testing.T) {
+	h := home(t)
+	src := source(t, h, "src")
+	noID := func(data string) Copy {
+		dir := clone(t, h, src, "web")
+		if err := errors.Join(os.Rename(filepath.Join(dir, ".git"), filepath.Join(h, data)), os.Symlink(filepath.Join(h, data), filepath.Join(dir, ".git"))); err != nil {
+			t.Fatal(err)
+		}
+		c := copyIn("web")
+		if c.Dir == "" || c.id != "" {
+			t.Fatalf("not a copy without an id: %+v", c)
+		}
+		return c
+	}
+	first := noID("data1")
+	if !first.same(copyIn("web")) {
+		t.Error("a copy is not itself")
+	}
+	if err := os.RemoveAll(filepath.Join(h, "repos", "web")); err != nil {
+		t.Fatal(err)
+	}
+	if first.same(noID("data2")) {
+		t.Error("the next copy in the folder passes for the first")
 	}
 }

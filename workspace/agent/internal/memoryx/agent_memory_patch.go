@@ -27,7 +27,9 @@ type agentMemPatchEdit struct {
 // file; 0 is refused because a patch never creates. Description is a pointer so that "not
 // given" (keep) is not confused with an empty replacement (refused).
 type agentMemPatchReq struct {
-	Session     string              `json:"session"`
+	Session string `json:"session"`
+	// Repository is the id of a repository the session's project lists, "" for its own one.
+	Repository  string              `json:"repository,omitempty"`
 	Scope       string              `json:"scope"`
 	Name        string              `json:"name"`
 	Revision    int                 `json:"revision"`
@@ -126,10 +128,11 @@ func agentMemPatch(c agentMemCaller, req agentMemPatchReq, now time.Time) (agent
 		return agentMemWriteResult{}, &agentMemSecretErr{Findings: findings}
 	}
 
-	agentMemMu.Lock()
-	defer agentMemMu.Unlock()
-	memorySnapshotMu.Lock()
-	defer memorySnapshotMu.Unlock()
+	unlock, err := c.lockForWrite()
+	if err != nil {
+		return agentMemWriteResult{}, err
+	}
+	defer unlock()
 
 	cur, exists, err := agentMemLoadOne(c, req.Scope, req.Name)
 	if err != nil {
