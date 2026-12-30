@@ -68,9 +68,10 @@ interface StartModalProps {
   seedSpace?: string;
   seedKind?: string;
   seedTitle?: string;
-  /** Where this opening starts (the sessions store's startStage). Read when the hub mounts, so the
-   *  host remounts it for an opening that names another place. */
+  /** Where this opening starts (the sessions store's startStage). */
   startStage?: "ssm" | "space" | null;
+  /** Which opening this is. A new one can arrive while the hub is open. */
+  opening?: number;
 }
 
 type Stage = "place" | "clone" | "newdir" | "ssm";
@@ -92,7 +93,7 @@ function HubSection({ open, icon, label, disabled, onOpen, children }: { open: b
   );
 }
 
-export function StartModal({ kinds, access, claudeExpired, settling, draft, onLaunchSpace, onClose, onPickRepo, onPickHome, onPickProjects, pickPending = false, seedSpace = "", seedKind, seedTitle = "", startStage = null }: StartModalProps) {
+export function StartModal({ kinds, access, claudeExpired, settling, draft, onLaunchSpace, onClose, onPickRepo, onPickHome, onPickProjects, pickPending = false, seedSpace = "", seedKind, seedTitle = "", startStage = null, opening = 0 }: StartModalProps) {
   useKindCatalogVersion(); // effort / start-mode rows and the driver sent depend on the catalog's facts
   const toast = useToast();
   const tr = useT();
@@ -113,6 +114,16 @@ export function StartModal({ kinds, access, claudeExpired, settling, draft, onLa
   // not written over theirs.
   const [pinSpace, setPinSpace] = useState(!!seedSpace || startStage === "space");
   const section: Section = pinSpace ? "space" : storedSection === "repo" || storedSection === "other" ? storedSection : "space";
+  // An opening that arrives while the hub is open moves it to the place it names, and the one after
+  // it (or a tenant switch) back to the usual one. Two ordinary openings in a row leave it alone.
+  const [at, setAt] = useState({ opening, startStage });
+  if (at.opening !== opening || at.startStage !== startStage) {
+    setAt({ opening, startStage });
+    if (at.startStage || startStage) {
+      setStage(startStage === "ssm" ? "ssm" : "place");
+      setPinSpace(!!seedSpace || startStage === "space");
+    }
+  }
   const openSection = (k: Section) => {
     setPinSpace(false);
     setSection(k);

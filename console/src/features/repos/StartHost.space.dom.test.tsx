@@ -43,6 +43,14 @@ vi.mock("../memo/launchStash.ts", () => ({
   stashLaunchDraft: (...a: unknown[]) => stashLaunchDraft(...a),
 }));
 
+const ssmLogin = vi.fn();
+vi.mock("../sessions/SsmLoginModal.tsx", () => ({
+  SsmLoginModal: ({ name }: { name: string }) => {
+    ssmLogin(name);
+    return null;
+  },
+}));
+
 const initRepo = vi.fn();
 vi.mock("./clone.ts", () => ({ cloneRepo: vi.fn(), svnCheckout: vi.fn(), initRepo: (...a: unknown[]) => initRepo(...a) }));
 
@@ -203,6 +211,31 @@ describe("Start hub — start in a space", () => {
       expect(document.querySelector(".ui-modal-body")).not.toBeNull();
       await openAt(second);
       expect(openSec()).toBe(t(label));
+    });
+
+    it("is asked for the space section again after another section was picked", async () => {
+      await openAt("space");
+      await click(head(t("start.sec_other")));
+      expect(openSec()).toBe(t("start.sec_other"));
+      await openAt("space");
+      expect(openSec()).toBe(t("start.sec_space"));
+    });
+
+    it("still reaches the login of an SSM session whose create was out", async () => {
+      let answer: (v: unknown) => void = () => {};
+      apiGet.mockImplementation(async (path: string) =>
+        path === "api/ssm/hosts" ? [{ id: "h1", alias: "web", instanceId: "i-1", profileId: "p1" }]
+          : path === "api/ssm/profiles" ? [{ id: "p1", label: "prod" }]
+            : path === "api/spaces" ? { spaces: [] } : []);
+      apiPost.mockImplementation((...a: unknown[]) => (a[0] === "api/sessions" ? new Promise((r) => (answer = r)) : Promise.resolve({})));
+      await openAt("ssm");
+      await click([...document.querySelectorAll("button")].find((b) => b.textContent?.includes("web"))!);
+      expect(createCalls()).toHaveLength(1);
+      await openAt("space");
+      await act(async () => answer({ name: "ssm-1" }));
+      await settle();
+      // The login has taken the hub's place.
+      expect(ssmLogin).toHaveBeenCalledWith("ssm-1");
     });
 
     it("goes back to the remembered section when the tenant switches under it", async () => {

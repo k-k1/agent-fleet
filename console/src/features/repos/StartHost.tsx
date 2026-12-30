@@ -94,8 +94,8 @@ export function StartHost() {
   // what is true now.
   //
   // The space, title and agent the opening was seeded with, and its stage, are taken in the
-  // same update as its tick. Read live from the seed, they changed a render before the tick did, and the form
-  // mounted once for the new seed under the old opening and again under the new one.
+  // same update as its tick. Read live from the seed, they changed a render before the tick did,
+  // and the form mounted once for the new seed under the old opening and again under the new one.
   const [opening, setOpening] = useState({ tick: startTick, space: "", kind: "", title: "", stage: null as "ssm" | "space" | null, scope });
   // The seed this opening took belongs to the scope it was taken in: a tenant or account switch
   // clears the seed without a start request, and the hub must not stay locked to a space of the
@@ -182,11 +182,12 @@ export function StartHost() {
     <>
       {show && (
         <StartModal
-          // An opening that names its place (a seeded space, or a stage) starts the hub over, also
-          // when one is already open, and so does the ordinary opening after it: the hub reads its
-          // space, title and stage only when it mounts.
-          key={seedSpace || startStage ? `at:${opened}` : "hub"}
+          // A space-seeded opening starts the hub over, also when one is already open: the form
+          // reads its space and title only when it mounts. A stage does not: a clone or an SSM
+          // connection still running in the open hub needs it mounted to finish.
+          key={seedSpace ? `space:${opened}` : "hub"}
           startStage={startStage}
+          opening={opened}
           kinds={agentKinds}
           access={ctx.access}
           claudeExpired={ctx.claudeExpired}
