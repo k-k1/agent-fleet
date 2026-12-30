@@ -861,7 +861,7 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "set.link_stopped": "The workspace is not running. Start it to see this setting.",
   "set.link_agent": "{name} is not offered to you here, or you have turned it off.",
   "set.link_other": "It is not offered to you here, has nothing to show yet, or cannot be read right now.",
-  "set.link_without": "This deployment has no {name}, which it needs.",
+  "set.link_without": "It needs {name}, which this deployment does not have or which is not answering.",
   "set.section_failed": "This section could not be shown",
   "set.section_failed_hint": "The other sections still work.",
   "set.section_retry": "Try again",

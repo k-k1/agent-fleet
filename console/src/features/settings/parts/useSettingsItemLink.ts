@@ -96,15 +96,16 @@ export function useSettingsItemLink(content: RefObject<HTMLElement | null>, sect
         const tall = el.offsetHeight > root.clientHeight / 2;
         el.scrollIntoView?.({ block: tall ? "start" : "center" });
       }
-      if (el === shown) return;
-      // Another element than the one marked: the page drew the item anew.
-      shown = el;
-      setMiss(null);
-      flashSettingsItem(el);
-      settle ??= setTimeout(clear, SETTLE_MS);
+      if (el !== shown) {
+        // Also another element than the one marked: the page drew the item anew.
+        shown = el;
+        setMiss(null);
+        flashSettingsItem(el);
+      }
+      if (!item.requires || !root.querySelector(`[data-settings-checking="${item.requires}"]`)) settle ??= setTimeout(clear, SETTLE_MS);
     };
     const observer = new MutationObserver(look);
-    observer.observe(root, { childList: true, subtree: true, attributeFilter: ["data-settings-without"] });
+    observer.observe(root, { childList: true, subtree: true, attributeFilter: ["data-settings-without", "data-settings-checking"] });
     // A switch the reason names can change without the page drawing anything else.
     const unsubscribe = subscribe(look);
     inputs.forEach((e) => root.addEventListener(e, touch, { passive: true }));

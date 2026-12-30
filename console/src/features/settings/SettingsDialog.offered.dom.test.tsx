@@ -57,11 +57,47 @@ describe("a link to a setting that needs VOICEVOX", () => {
     setSettings({ ...getSettings(), ...tts });
   };
   afterEach(() => localStorage.clear());
+  // The status answers the same for a deployment without one and for an engine run elsewhere that is
+  // down, so the reason must not claim the first.
+  const NO_ENGINE = /needs VOICEVOX, which this deployment does not have or which is not answering/;
+  const later = (answer: () => Promise<unknown>) => () => new Promise((resolve) => setTimeout(resolve, 6000)).then(answer);
+  const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+  const notice = () => document.querySelector(".settings-link-miss")?.textContent ?? "";
+  const row = () => document.querySelector<HTMLElement>('[data-settings-item="tts.emotion"]');
 
-  it.each(["emotion", "voicevox-voice", "zundamon-volume", "voice-pool", "particle-pause", "english-kana"])("says that the deployment has none: %s", async (id) => {
+  describe("whose answer is slow", () => {
+    it("says so when the row it had shown meanwhile goes", async () => {
+      await use({ ttsEnabled: true, ttsProvider: "auto" });
+      answers = { "api/tts/status": later(engine(false)) };
+      expect(await open("tts.emotion")).toBe("");
+      expect(row()).not.toBeNull();
+      await pass(3500);
+      expect(row()).toBeNull();
+      expect(notice()).toMatch(NO_ENGINE);
+    });
+
+    it.each([
+      ["there is one", engine(true)],
+      ["the status cannot be read", async () => FAILED],
+      ["there is no answer", async () => Promise.reject(new Error("offline"))],
+    ])("ends the link at the row when %s", async (_, answer) => {
+      await use({ ttsEnabled: true, ttsProvider: "auto" });
+      answers = { "api/tts/status": later(answer) };
+      await open("tts.emotion");
+      const { useSettingsUI } = await import("./store.ts");
+      expect(useSettingsUI.getState().settingsItem).not.toBeNull();
+      await pass(3500); // the answer, which act draws at its end
+      await pass(2000);
+      expect(row()).not.toBeNull();
+      expect(notice()).toBe("");
+      expect(useSettingsUI.getState().settingsItem).toBeNull();
+    });
+  });
+
+  it.each(["emotion", "voicevox-voice", "zundamon-volume", "voice-pool", "particle-pause", "english-kana"])("says that it is not available: %s", async (id) => {
     await use({ ttsEnabled: true, ttsProvider: "auto" });
     answers = { "api/tts/status": engine(false) };
-    expect(await open(`tts.${id}`)).toMatch(/deployment has no VOICEVOX/);
+    expect(await open(`tts.${id}`)).toMatch(NO_ENGINE);
   });
 
   it("names the setting where the deployment has one", async () => {
@@ -69,7 +105,7 @@ describe("a link to a setting that needs VOICEVOX", () => {
     answers = { "api/tts/status": engine(true) };
     const text = await open("tts.voicevox-voice");
     expect(text).toMatch(/depends on “.+”/);
-    expect(text).not.toMatch(/VOICEVOX, which/);
+    expect(text).not.toMatch(NO_ENGINE);
   });
 });
 

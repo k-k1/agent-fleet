@@ -857,7 +857,7 @@ export const settings = {
   "set.link_stopped": "ワークスペースが起動していません。起動すると表示されます。",
   "set.link_agent": "{name} はここでは提供されていないか、自分でオフにしています。",
   "set.link_other": "ここでは提供されていないか、まだ表示するものがないか、今は読み込めません。",
-  "set.link_without": "この環境には、必要な {name} がありません。",
+  "set.link_without": "必要な {name} がこの環境に無いか、応答していません。",
   "set.section_failed": "このセクションを表示できませんでした",
   "set.section_failed_hint": "ほかのセクションはそのまま使えます。",
   "set.section_retry": "再試行",
