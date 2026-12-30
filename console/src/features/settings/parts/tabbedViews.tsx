@@ -3,6 +3,7 @@
 // survives a switch to another, and the tab of a view with unsaved edits carries a mark.
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useT } from "../../../lib/i18n/index.ts";
+import { useSettingsUI } from "../store.ts";
 import { DirtyScope } from "./dirtyScope.tsx";
 import { ViewNav } from "./viewNav.tsx";
 
@@ -42,14 +43,21 @@ export function usePageDirty(): () => boolean {
 /** useViewActive: whether the view holding the caller is the one showing. */
 export const useViewActive = () => useContext(ActiveContext);
 
-export function TabbedViews({ label, prefix, views }: { label: string; prefix: string; views: readonly TabbedView[] }) {
+/** `page` is the page's place in the settings list ("tenant.model-access"): a link to an item on it
+ *  opens the item's view. */
+export function TabbedViews({ label, prefix, page, views }: { label: string; prefix: string; page?: string; views: readonly TabbedView[] }) {
   const tr = useT();
   const [dirty, setDirty] = useState<Record<string, boolean>>({});
   // A view holding unsaved edits keeps its tab even when it says it should not exist, so the
   // edits are never left where no tab leads.
   const hasTab = (v: TabbedView) => v.shown !== false || !!dirty[v.key];
   const shown = views.filter(hasTab);
-  const [picked, setPicked] = useState(views[0]?.key ?? "");
+  const asked = useSettingsUI((s) => (page && s.orgItem?.view && `${s.orgItem.scope}.${s.orgItem.section}` === page ? s.orgItem : null));
+  // From the first render, or what a link asks for would be drawn in a hidden view first.
+  const [picked, setPicked] = useState(asked?.view ?? views[0]?.key ?? "");
+  useEffect(() => {
+    if (asked?.view) setPicked(asked.view);
+  }, [asked]);
   const value = shown.some((v) => v.key === picked) ? picked : (shown[0]?.key ?? "");
   const keys = views.map((v) => v.key).join("\n");
   // One stable callback per view: DirtyScope re-reports whenever its onChange changes.

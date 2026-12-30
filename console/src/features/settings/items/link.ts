@@ -1,26 +1,36 @@
-// Opening Settings at one item (ADR 0160 decision 6). A link only opens: it carries no value, and
-// nothing on the way may save a setting.
+// Opening Settings at one item (ADR 0160 decision 6, ADR 0162 decision 2). A link only opens: it
+// carries no value, and nothing on the way may save a setting. It gives no access either: the Control
+// Plane answers a page as it does without a link.
 import { useSettingsUI } from "../store.ts";
+import { DEPLOYMENT_ITEMS, DEPLOYMENT_SECTIONS } from "./deployment.ts";
 import { SETTINGS_ITEMS, SETTINGS_SECTIONS } from "./index.ts";
-import type { SettingsItem } from "./types.ts";
+import { TENANT_ITEMS, TENANT_SECTIONS } from "./tenant.ts";
+import type { OrgItem, SettingsItem } from "./types.ts";
 
 export const settingsItemOf = (id: string): SettingsItem | undefined => SETTINGS_ITEMS.find((i) => i.id === id);
+export const orgItemOf = (id: string): OrgItem | undefined => [...TENANT_ITEMS, ...DEPLOYMENT_ITEMS].find((i) => i.id === id);
+
+const ORG_SECTIONS = { tenant: TENANT_SECTIONS, deployment: DEPLOYMENT_SECTIONS };
 
 /** Opens the page of the item and asks for the item on it. An id that is not in the list opens the
- *  page its first word names, if any, and the dialog says that the setting is unknown. */
-export function openSettingsItem(id: string): void {
+ *  page it names, if any, and the dialog says that the setting is unknown. `tenant` is the slug of the
+ *  tenant whose settings to open; without one a tenant's item opens in the one last used. */
+export function openSettingsItem(id: string, tenant = ""): void {
+  const [first, second] = id.split(".");
+  const ui = useSettingsUI.getState();
+  if (first === "tenant" || first === "deployment") {
+    const item = orgItemOf(id);
+    ui.openOrgItem({
+      id,
+      scope: first,
+      dialog: first === "deployment" || item?.adminOnly ? "admin" : "tenant",
+      section: ORG_SECTIONS[first].find((s) => s.key === (item?.section ?? second))?.key ?? "",
+      view: item?.view,
+      slug: first === "tenant" ? tenant : "",
+    });
+    return;
+  }
   const item = settingsItemOf(id);
-  const page = item?.section ?? SETTINGS_SECTIONS.find((s) => s.key === id.split(".")[0])?.key;
-  useSettingsUI.getState().openSettings(page && item?.view ? `${page}:${item.view}` : page, { item: id });
-}
-
-/** The id in `?settings=<id>` (null: none), and the query without it. The sign-in returns read the
- *  same query string, so nothing else in it is touched. */
-export function parseSettingsLink(search: string): { id: string; rest: string } | null {
-  const q = new URLSearchParams(search);
-  const id = q.get("settings");
-  if (id === null) return null;
-  q.delete("settings");
-  const s = q.toString();
-  return { id, rest: s ? "?" + s : "" };
+  const page = item?.section ?? SETTINGS_SECTIONS.find((s) => s.key === first)?.key;
+  ui.openSettings(page && item?.view ? `${page}:${item.view}` : page, { item: id });
 }

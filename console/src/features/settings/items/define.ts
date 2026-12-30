@@ -55,7 +55,7 @@ export const TEXT: ItemValues = { type: "text" };
 export const oneOf = (of: readonly (string | number)[]): ItemValues => ({ type: "choice", of });
 export const range = (min: number, max: number, step: number): ItemValues => ({ type: "number", min, max, step });
 
-type OrgRest = Partial<Pick<OrgItem, "under" | "view" | "holds" | "adminOnly" | "ofMember" | "page">>;
+type OrgRest = Partial<Pick<OrgItem, "under" | "view" | "needs" | "holds" | "adminOnly" | "ofMember" | "page">>;
 
 /** Entries for one side of the organisation's settings. The id is `<scope>.<page>.<name>`: a page
  *  there can have the name of a personal one. */

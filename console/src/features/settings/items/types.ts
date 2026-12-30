@@ -91,7 +91,7 @@ export interface SettingsSection {
 /** An entry for tenant settings or Admin (ADR 0162 decision 2). It is there for links and the search
  *  only, so it carries what those need and no value, and it is kept in lists of its own: what
  *  proposes, backs up, exports or restores a setting reads SETTINGS_ITEMS and never meets one. */
-export interface OrgItem extends Pick<SettingsItem, "id" | "section" | "label" | "under" | "words" | "view" | "page"> {
+export interface OrgItem extends Pick<SettingsItem, "id" | "section" | "label" | "under" | "words" | "view" | "page" | "needs"> {
   scope: "tenant" | "deployment";
   class: "member";
   file: "no";

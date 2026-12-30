@@ -3,11 +3,19 @@ import { MEMORY_SECTION, MEMORY_VIEWS } from "../memory/MemoryTab.tsx";
 import { SNAPSHOTS_SECTION, SNAPSHOT_VIEWS } from "../memory/MemorySnapshotsTab.tsx";
 import { useSettingsUI } from "../store.ts";
 import { SETTINGS_ITEMS } from "./index.ts";
-import { openSettingsItem, parseSettingsLink, settingsItemOf } from "./link.ts";
+import { DEPLOYMENT_ITEMS } from "./deployment.ts";
+import { openSettingsItem, settingsItemOf } from "./link.ts";
+import { parseSettingsLink } from "./linkUrl.ts";
+import { TENANT_ITEMS } from "./tenant.ts";
 
 const VIEWS: Record<string, readonly string[]> = { [MEMORY_SECTION]: MEMORY_VIEWS, [SNAPSHOTS_SECTION]: SNAPSHOT_VIEWS };
 
-beforeEach(() => useSettingsUI.getState().closeSettings());
+beforeEach(() => {
+  localStorage.clear();
+  useSettingsUI.getState().closeSettings();
+  useSettingsUI.getState().closeTenantSettings();
+  useSettingsUI.getState().closeAdmin();
+});
 
 describe("the settings list, for links", () => {
   it("names a view its page has, for every item on a page with views", () => {
@@ -53,10 +61,56 @@ describe("openSettingsItem", () => {
   });
 });
 
+describe("openSettingsItem for tenant settings and Admin", () => {
+  const state = () => useSettingsUI.getState();
+  const open = () => ({ personal: state().settingsOpen, tenant: state().tenantOpen, admin: state().adminOpen });
+
+  it("opens each item in the dialog that draws it, on its page and view", () => {
+    for (const i of [...TENANT_ITEMS, ...DEPLOYMENT_ITEMS]) {
+      openSettingsItem(i.id, "sales");
+      const admin = i.scope === "deployment" || !!i.adminOnly;
+      expect(open(), i.id).toEqual({ personal: false, tenant: !admin, admin });
+      expect(state().orgItem, i.id).toEqual({
+        id: i.id, scope: i.scope, dialog: admin ? "admin" : "tenant", section: i.section, view: i.view, slug: i.scope === "tenant" ? "sales" : "",
+      });
+      state().closeTenantSettings();
+      state().closeAdmin();
+      expect(state().orgItem).toBeNull();
+    }
+  });
+
+  it("opens the page an unknown id names, and the last one for an id that names none", () => {
+    openSettingsItem("tenant.mcp.gone");
+    expect(state()).toMatchObject({ tenantOpen: true, tenantSection: "mcp", orgItem: { section: "mcp", slug: "" } });
+    openSettingsItem("deployment.nonsense");
+    expect(state()).toMatchObject({ adminOpen: true, orgItem: { section: "" } });
+  });
+
+  it("is dropped by a later open of the same dialog, and by no other", () => {
+    openSettingsItem("tenant.mcp.servers");
+    state().openSettings("chat");
+    state().openAdmin();
+    expect(state().orgItem?.id).toBe("tenant.mcp.servers");
+    state().openTenantSettings("signin");
+    expect(state().orgItem).toBeNull();
+    openSettingsItem("deployment.tts.engine");
+    state().openTenantSettings("signin");
+    expect(state().orgItem?.id).toBe("deployment.tts.engine");
+    state().openAdmin();
+    expect(state().orgItem).toBeNull();
+  });
+});
+
 describe("parseSettingsLink", () => {
   it("takes its own parameter and leaves the rest", () => {
-    expect(parseSettingsLink("?tenant=a&settings=display.theme&mcp_oauth=ok")).toEqual({ id: "display.theme", rest: "?tenant=a&mcp_oauth=ok" });
-    expect(parseSettingsLink("?settings=display.theme")).toEqual({ id: "display.theme", rest: "" });
+    expect(parseSettingsLink("?tenant=a&settings=display.theme&mcp_oauth=ok")).toEqual({ id: "display.theme", tenant: "", rest: "?tenant=a&mcp_oauth=ok" });
+    expect(parseSettingsLink("?settings=display.theme")).toEqual({ id: "display.theme", tenant: "", rest: "" });
     expect(parseSettingsLink("?tenant=a")).toBeNull();
+  });
+
+  it("takes the tenant with an item of a tenant, and only then", () => {
+    expect(parseSettingsLink("?tenant=a&settings=tenant.mcp.servers&x=1")).toEqual({ id: "tenant.mcp.servers", tenant: "a", rest: "?x=1" });
+    expect(parseSettingsLink("?settings=tenant.mcp.servers")).toEqual({ id: "tenant.mcp.servers", tenant: "", rest: "" });
+    expect(parseSettingsLink("?tenant=a&settings=deployment.tts.engine")).toEqual({ id: "deployment.tts.engine", tenant: "", rest: "?tenant=a" });
   });
 });

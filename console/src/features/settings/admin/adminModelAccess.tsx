@@ -396,6 +396,7 @@ export function AdminModelAccessView({
       <TabbedViews
         label={tr("admin.model_access_title")}
         prefix="admin-mpol"
+        page="deployment.model-access"
         views={[
           { key: "overview", label: tr("admin.model_access_view_overview"), node: overview },
           { key: "deployment", label: tr("admin.model_access_view_deployment"), node: deployment },

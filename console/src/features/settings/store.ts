@@ -101,6 +101,18 @@ export function rememberAdminPlace(place: AdminPlace): void {
   writeKey(ADMIN_PLACE_KEY, JSON.stringify(place));
 }
 
+/** A link to an entry of tenant settings or Admin (items/link.ts), with where it opens. */
+export interface OrgItemAsk {
+  id: string;
+  scope: "tenant" | "deployment";
+  dialog: "tenant" | "admin";
+  /** The page; "" when the id names none, and the dialog stays on the one last open. */
+  section: string;
+  view?: string;
+  /** The tenant the link names; "" = the one last used. */
+  slug: string;
+}
+
 interface SettingsUIStore {
   settingsOpen: boolean;
   /** Section to open: the caller's requested section, else the last-opened one
@@ -144,6 +156,12 @@ interface SettingsUIStore {
    *  this stays set, so that it is still found when it appears. A new object per open, so the same
    *  link works twice. */
   settingsItem: { id: string } | null;
+  /** As settingsItem, for tenant settings and Admin. Apart from it, because the personal settings may
+   *  be open too, and only the dialog it names may take it. Any other way of opening that dialog, and
+   *  the member going to another page in it, drops it. */
+  orgItem: OrgItemAsk | null;
+  openOrgItem(ask: OrgItemAsk): void;
+  clearOrgItem(): void;
   openSettings(section?: string, opts?: { addPort?: number; target?: string; item?: string }): void;
   clearSettingsTarget(): void;
   clearSettingsItem(): void;
@@ -162,6 +180,8 @@ interface SettingsUIStore {
   bumpConn(): void;
 }
 
+const without = (ask: OrgItemAsk | null, dialog: OrgItemAsk["dialog"]) => (ask?.dialog === dialog ? null : ask);
+
 export const useSettingsUI = create<SettingsUIStore>((set) => ({
   settingsOpen: false,
   settingsSection: lastSection() || "display",
@@ -177,6 +197,7 @@ export const useSettingsUI = create<SettingsUIStore>((set) => ({
   settingsTarget: null,
   settingsView: null,
   settingsItem: null,
+  orgItem: null,
 
   openSettings(section?: string, opts?: { addPort?: number; target?: string; item?: string }) {
     // "section:view" names a view of a section that has a view-nav (memorysnapshots:transfer).
@@ -203,6 +224,23 @@ export const useSettingsUI = create<SettingsUIStore>((set) => ({
   clearSettingsItem() {
     set({ settingsItem: null });
   },
+  openOrgItem(ask: OrgItemAsk) {
+    if (ask.dialog === "admin") {
+      set({ adminOpen: true, orgItem: ask });
+      return;
+    }
+    set({
+      tenantSection: ask.section || lastTenantSection() || "signin",
+      tenantOpen: true,
+      tenantMemberTarget: null,
+      tenantSlugTarget: null,
+      tenantAppTarget: null,
+      orgItem: ask,
+    });
+  },
+  clearOrgItem() {
+    set({ orgItem: null });
+  },
   clearSettingsView() {
     set({ settingsView: null });
   },
@@ -216,28 +254,29 @@ export const useSettingsUI = create<SettingsUIStore>((set) => ({
 
   // The admin modal rides on the same ui/Modal as the personal settings, so close-on-back is
   // handled by useBackClose (AdminTab stacks the drill-down levels on top of it). Where it was
-  // left is restored by AdminTab itself (lastAdminPlace), since it has no deep-link to honour.
+  // left is restored by AdminTab itself (lastAdminPlace); only openOrgItem asks for a place in it.
   openAdmin() {
-    set({ adminOpen: true });
+    set((s) => ({ adminOpen: true, orgItem: without(s.orgItem, "admin") }));
   },
   closeAdmin() {
-    set({ adminOpen: false });
+    set((s) => ({ adminOpen: false, orgItem: without(s.orgItem, "admin") }));
   },
 
   // Tenant settings ride on the same ui/Modal as the personal settings, so close-on-back is
   // handled by useBackClose. Like personal settings, no explicit section → restore the
   // last-opened one (localStorage), else sign-in (#1100).
   openTenantSettings(section?: string, opts?: { slug?: string; userKey?: string; app?: string }) {
-    set({
+    set((s) => ({
       tenantSection: section || lastTenantSection() || "signin",
       tenantOpen: true,
+      orgItem: without(s.orgItem, "tenant"),
       tenantMemberTarget: opts?.slug && opts.userKey ? { slug: opts.slug, userKey: opts.userKey } : null,
       tenantSlugTarget: opts?.slug && !opts.userKey ? { slug: opts.slug } : null,
       tenantAppTarget: opts?.slug && opts.app ? { slug: opts.slug, provider: opts.app } : null,
-    });
+    }));
   },
   closeTenantSettings() {
-    set({ tenantOpen: false, tenantMemberTarget: null, tenantSlugTarget: null, tenantAppTarget: null });
+    set((s) => ({ tenantOpen: false, tenantMemberTarget: null, tenantSlugTarget: null, tenantAppTarget: null, orgItem: without(s.orgItem, "tenant") }));
   },
 
   // Close-on-back comes from ui/Modal (useBackClose), like the settings dialog.

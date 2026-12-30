@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { isOk } from "../api.ts";
 import { getAdminTenants, getEc2Pool, getEngines } from "./adminApi.ts";
 import { mobileMatches } from "../../../lib/device.ts";
@@ -7,7 +7,9 @@ import { Icon } from "../../../ui/Icon.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import type { Member, Tenant } from "../parts/adminShared.ts";
 import { SectionBoundary } from "../parts/SectionBoundary.tsx";
+import { SettingsLinkMiss } from "../parts/SettingsLinkMiss.tsx";
 import { useRevealActiveRailItem } from "../parts/useRevealActiveRailItem.ts";
+import { useOrgItemLink, type PageOffer } from "../parts/useSettingsItemLink.ts";
 import { AllSessionsView, AuditView, UsageView } from "../tenant/tenantOps.tsx";
 import { CloudCostAdminView, useCostProfile } from "../../cost/CloudCostView.tsx";
 import { McpAdminView } from "../mcp/mcpAdmin.tsx";
@@ -26,7 +28,7 @@ import { TtsAdminView } from "./adminTts.tsx";
 import { EnginesAdminView } from "./adminEngines.tsx";
 import { EngineTokensAdminView } from "./adminEngineTokens.tsx";
 import { TenantsList } from "./adminTenants.tsx";
-import { lastAdminPlace, rememberAdminPlace } from "../store.ts";
+import { lastAdminPlace, lastTenantSlug, rememberAdminPlace, useSettingsUI } from "../store.ts";
 
 // AdminTab (the super_admin surface) — the same left rail + body two-pane shell as personal and
 // tenant settings.
@@ -133,13 +135,16 @@ export function AdminTab() {
   const [warnings, setWarnings] = useState<string[]>([]);
   // Whether this deployment HAS a slot pool. One cheap probe at mount; the endpoint
   // answers {"runtime":"other"} everywhere else.
-  const [hasPool, setHasPool] = useState(false);
+  // "unread" and null (not answered yet) matter to a link alone; the rail offers it on true.
+  const [pool, setPool] = useState<PageOffer>(null);
+  const hasPool = pool === true;
   // Whether this Control Plane serves the engines panel — NOT whether the deployment runs an
   // engine. An answer carrying an `engines` array is the evidence, empty or not (ADR 0072
   // decision 11: browsing what there is to run needs no engine, no token and no bucket). Still
   // never the absence of an error: a CP from before the routes moved out of the engine
   // registry's guard answers 404 here, and there the panel would be an empty room.
-  const [hasEngines, setHasEngines] = useState(false);
+  const [enginesPanel, setEnginesPanel] = useState<PageOffer>(null);
+  const hasEngines = enginesPanel === true;
   // Whether this deployment HAS an AWS bill. Runtime-declared, not configured.
   const costProfile = useCostProfile();
 
@@ -153,6 +158,28 @@ export function AdminTab() {
   // Phones use the same drill-down as personal settings: rail → body, back returns to the rail.
   const [entered, setEntered] = useState(false);
 
+  // A link to an item of Admin, or of a tenant that only Admin shows.
+  const asked = useSettingsUI((s) => (s.orgItem?.dialog === "admin" ? s.orgItem : null));
+  const dropLink = useCallback(() => {
+    if (asked) useSettingsUI.getState().clearOrgItem();
+  }, [asked]);
+  // The menu offers Admin to a deployment administrator only; a link is open to anyone.
+  const [byLink, setByLink] = useState(!!asked);
+  useEffect(() => {
+    if (!asked) return;
+    setByLink(true);
+    setMember(null);
+    setEntered(true);
+    if (asked.scope === "deployment") {
+      setScope(null);
+      if (asked.section) setRootSection(asked.section);
+      return;
+    }
+    if (asked.section) setScopeSection(asked.section);
+    setScope((cur) => asked.slug || cur || lastTenantSlug() || null);
+  }, [asked]);
+
+  const contentRef = useRef<HTMLDivElement>(null);
   const railRef = useRevealActiveRailItem();
 
   // Back layers pop in the order they were pushed (useBackClose's shared stack). Declaration
@@ -160,12 +187,13 @@ export function AdminTab() {
   // tenant → rail → close the modal.
   useBackClose(() => setEntered(false), mobileMatches() && entered);
   const leaveScope = useCallback(() => {
+    dropLink();
     setScope(null);
     setMember(null);
     // On a phone return to the tenant list in the body; returning to the rail loses which
     // tenant was just left.
     if (mobileMatches()) setEntered(true);
-  }, []);
+  }, [dropLink]);
   useBackClose(leaveScope, !!scope);
   useBackClose(() => setMember(null), !!member);
 
@@ -189,25 +217,44 @@ export function AdminTab() {
   useEffect(() => {
     rememberAdminPlace({ root: rootSection, scope, scopeSection });
   }, [rootSection, scope, scopeSection]);
+  const scopeTenant = tenants?.find((t) => t.slug === scope) || null;
   // A restored tenant that has since been deleted (or is no longer listed) has nothing to stay
-  // inside — back to the root rail.
+  // inside — back to the root rail. A link that names no tenant takes the first instead.
+  const anyTenant = asked?.scope === "tenant" && !asked.slug;
   useEffect(() => {
-    if (tenants && scope && !tenants.some((t) => t.slug === scope)) {
-      setScope(null);
-      setMember(null);
-    }
-  }, [tenants, scope]);
+    if (!tenants || scopeTenant || (!scope && !anyTenant)) return;
+    const first = anyTenant ? (tenants[0]?.slug ?? null) : null;
+    setScope((cur) => (tenants.some((t) => t.slug === cur) ? cur : first));
+    setMember(null);
+  }, [tenants, scope, scopeTenant, anyTenant]);
   useEffect(() => {
     // super_admin only, so a tenant_admin simply never sees the tab (the endpoint 403s
     // and this stays false).
     getEc2Pool()
-      .then((d) => setHasPool(isOk(d) && d.runtime === "ecs-ec2"))
-      .catch(() => setHasPool(false));
+      .then((d) => setPool(isOk(d) ? d.runtime === "ecs-ec2" : "unread"))
+      .catch(() => setPool("unread"));
     getEngines()
-      .then((d) => setHasEngines(isOk(d) && Array.isArray(d.engines)))
-      .catch(() => setHasEngines(false));
+      .then((d) => setEnginesPanel(isOk(d) ? Array.isArray(d.engines) : "unread"))
+      .catch(() => setEnginesPanel("unread"));
   }, []);
 
+  const noTenant = !!tenants && asked?.scope === "tenant" && !!asked.slug && !tenants.some((t) => t.slug === asked.slug);
+  const costOffer: PageOffer = costProfile?.unread ? "unread" : (costProfile?.available ?? null);
+  const conditional: Record<string, PageOffer> = { pool, engines: enginesPanel, "engine-tokens": enginesPanel, cost: costOffer };
+  const pageOffer = scope ? (scopeTenant ? true : null) : (conditional[rootSection] ?? (rootSection in conditional ? null : true));
+  const offer = tenants && isSuper ? pageOffer : null;
+  const linkMiss = useOrgItemLink(
+    asked,
+    contentRef,
+    scope ? `tenant.${scopeSection}` : `deployment.${rootSection}`,
+    offer,
+    isSuper,
+    !!member,
+  );
+  // For a link to a page that is not here, the page stays empty under the reason.
+  const held = !!asked && (noTenant || (!scope && offer !== true));
+
+  if (byLink && tenants && !isSuper) return <p className="muted pad">{tr("admin.forbidden")}</p>;
   if (forbidden) return <p className="muted pad">{tr("admin.forbidden")}</p>;
   if (tenants === null) return <p className="muted pad">{tr("common.loading")}</p>;
 
@@ -218,15 +265,15 @@ export function AdminTab() {
   // an item whose probe is still in flight comes back once it answers.
   const offered = (key: string) => groups.some((g) => g.items.some(([k]) => k === key));
   const shownScopeSection = offered(scopeSection) ? scopeSection : "limits";
-  const shownRootSection = offered(rootSection) ? rootSection : "tenants";
+  const shownRootSection = offered(rootSection) || held ? rootSection : "tenants";
   const section = scope ? shownScopeSection : shownRootSection;
-  const scopeTenant = scope ? tenants.find((t) => t.slug === scope) || null : null;
   const currentLabel = tr(
     (groups.flatMap((g) => g.items).find(([k]) => k === section)?.[1] ??
       "admin.title") as Parameters<typeof tr>[0],
   );
 
   const openTenant = (slug: string, at = "limits") => {
+    dropLink();
     setScope(slug);
     setScopeSection(at);
     setMember(null);
@@ -235,6 +282,7 @@ export function AdminTab() {
   };
 
   const pick = (key: string) => {
+    dropLink();
     if (scope) setScopeSection(key);
     else setRootSection(key);
     setMember(null);
@@ -242,6 +290,7 @@ export function AdminTab() {
   };
 
   const body = () => {
+    if (held) return null;
     if (scope) {
       return (
         <TenantScopeBody
@@ -317,7 +366,7 @@ export function AdminTab() {
           </div>
         ))}
       </nav>
-      <div className="settings-content">
+      <div className="settings-content" ref={contentRef}>
         <div className="settings-crumb">
           <button type="button" className="settings-back" onClick={() => setEntered(false)}>
             ‹ {scope ? scopeTenant?.name || scope : tr("admin.title")}
@@ -351,6 +400,7 @@ export function AdminTab() {
             {tr("admin.deploy_warn_mcp_oauth_reg_cap")}
           </p>
         )}
+        <SettingsLinkMiss miss={noTenant ? { why: "tenant" } : linkMiss} />
         <div className="admin">
           <SectionBoundary resetKey={`${scope ?? ""}/${section}/${member?.user_key ?? ""}`}>{body()}</SectionBoundary>
         </div>

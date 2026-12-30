@@ -276,9 +276,12 @@ shape a change has to fit.
     and one that only some deployments can have names what it `requires`.
   - Tenant settings and admin have entries too, in lists of their own (`items/tenant.ts`,
     `items/deployment.ts`), each with the role that sees it. They hold no value: whatever
-    proposes, backs up or restores settings reads the personal list only.
+    proposes, backs up or restores settings reads the personal list only. The same
+    `?settings=<id>` opens them; `&tenant=<slug>` names the tenant of a `tenant.*` item, and
+    without it the tenant last used opens. A link gives no access: a tenant the member does
+    not administer is refused, and Admin shows nothing to anyone but a deployment administrator.
   - **Showing a setting never saves one.** Opening a link only opens
-    (`SettingsDialog.item.dom.test.tsx` opens every page and expects no write).
+    (`SettingsDialog.item.dom.test.tsx` and `orgItemLink.dom.test.tsx` open every page and expect no write).
   - A tab whose capability the deployment lacks is not shown at all — for example cloud
     cost without an AWS bill, and preview subdomains where none are issued.
   - Admin functions are a separate dialog, never mixed into personal settings.
