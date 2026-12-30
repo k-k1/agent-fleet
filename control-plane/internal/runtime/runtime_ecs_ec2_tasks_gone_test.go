@@ -170,8 +170,7 @@ func TestECSEC2ReleaseWaitIsBoundedByItsCaller(t *testing.T) {
 		want int
 	}{
 		"background": {context.Background(), tasksGonePolls},
-		"eviction":   {withTasksGonePolls(context.Background(), tasksGonePollsEvict), tasksGonePollsEvict},
-		"sweep":      {withTasksGonePolls(context.Background(), tasksGonePollsSweep), tasksGonePollsSweep},
+		"one look":   {withTasksGonePolls(context.Background(), tasksGoneOneLook), 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := drainingHarness(t, "STOPPING")
@@ -188,24 +187,46 @@ func TestECSEC2ReleaseWaitIsBoundedByItsCaller(t *testing.T) {
 	}
 }
 
-// The sweep and the eviction of a dormant home pass their own bound.
-func TestECSEC2EvictionGivesUpOnAStoppingVictim(t *testing.T) {
-	h := drainingHarness(t, "STOPPING")
-	h.ec2.volumes["vol-1"].Tags = append(h.ec2.volumes["vol-1"].Tags,
-		ec2types.Tag{Key: aws.String(EC2TagIdleSince), Value: aws.String(time.Now().Add(-time.Hour).UTC().Format(time.RFC3339))})
-	sleeps := 0
-	h.rt.sleep = func(context.Context, time.Duration) error { sleeps++; return nil }
-	other := *h.rt
-	base := *h.rt.base
+// asBob is another member's runtime in the same pool, the one that needs a slot.
+func asBob(h *ec2Harness) *ecsEC2Runtime {
+	bob, base := *h.rt, *h.rt.base
 	base.name, base.membershipID = "af-ws-acme-bob", "M-2"
-	other.base = &base
-	if _, _, err := other.evictLongestIdle(context.Background(), ""); !errors.Is(err, errTasksNotGone) {
+	bob.base = &base
+	return &bob
+}
+
+func markDormant(h *ec2Harness, volumeID string, d time.Duration) {
+	v := h.ec2.volumes[volumeID]
+	v.Tags = append(v.Tags, ec2types.Tag{Key: aws.String(EC2TagIdleSince), Value: aws.String(time.Now().Add(-d).UTC().Format(time.RFC3339))})
+}
+
+// An eviction runs on the request's thread: it does not wait, and it is not stuck behind the
+// longest dormant home when that one's task has not finished stopping.
+func TestECSEC2EvictionSkipsAStoppingVictim(t *testing.T) {
+	h := drainingHarness(t, "STOPPING")
+	markDormant(h, "vol-1", 2*time.Hour)
+	h.ci.stopping[0].Group = aws.String("service:af-ws-acme-alice")
+	h.rt.sleep = func(context.Context, time.Duration) error {
+		t.Error("the eviction waited on the request's thread")
+		return nil
+	}
+	if _, _, err := asBob(h).evictLongestIdle(context.Background(), ""); !errors.Is(err, errTasksNotGone) {
 		t.Fatalf("err = %v, want errTasksNotGone", err)
 	}
-	if sleeps >= tasksGonePollsEvict {
-		t.Fatalf("waited %d times on the request's thread", sleeps)
-	}
 	wantHomeUntouched(t, h)
+
+	h.rt.sleep = func(context.Context, time.Duration) error { return nil }
+	h.ec2.addHomeVolume("vol-3", "M-3", "af-ws-acme-carol", "ap-northeast-1a")
+	h.ec2.addSlot("i-carol", "ap-northeast-1a", "m7i.large", true, false)
+	h.ec2.attach("vol-3", "i-carol", time.Now())
+	markDormant(h, "vol-3", time.Hour)
+	got, _, err := asBob(h).evictLongestIdle(context.Background(), "")
+	if err != nil || got != "i-carol" {
+		t.Fatalf("evicted %q, %v; want the next dormant slot", got, err)
+	}
+	if callIndex(h, "DetachVolume vol-1") >= 0 {
+		t.Fatalf("the stopping home was detached: %q", h.ec2.calls)
+	}
 }
 
 // A wipe whose Start was overtaken during the wait must not run: the newer one owns the home.
@@ -263,6 +284,7 @@ func TestHomeReleaseScriptWaitsForOtherMountNamespaces(t *testing.T) {
 		"gone":                   {[]string{"nvme0n1p1", "stats"}, with("nvme2n1", home), "", "exit 1", true},
 		"another volume is live": {[]string{"nvme1n1"}, with("nvme2n1", home), "", "exit 1", true},
 		"still in a container":   {[]string{"nvme2n1"}, with("nvme2n1", home), "", "exit 0", false},
+		"its partition is live":  {[]string{"nvme2n1p1"}, with("nvme2n1", home), "", "exit 0", false},
 		"let go while waiting":   {[]string{"nvme2n1"}, with("nvme2n1", home), "", `rm -f "$FAKE/xfs/nvme2n1"`, true},
 		"not on this box":        {[]string{"nvme0n1p1"}, root, "", "exit 1", true},
 		"its serial is empty":    {nil, with("nvme2n1", ""), "", "exit 1", false},
@@ -325,23 +347,34 @@ func TestGuardedWipeScriptWaitsForTheContainer(t *testing.T) {
 	)
 	for name, tc := range map[string]struct {
 		self, other string
+		setup       string // sh run in the world first
 		sleep       string
 		ok          bool
 	}{
-		"no container":           {miHomeLive, service, "exit 1", true},
-		"another home's":         {miHomeLive, neighbour, "exit 1", true},
-		"a container uses it":    {miHomeLive, container, "exit 0", false},
-		"it exits while waiting": {miHomeLive, container, `rm -rf "$FAKE/proc/42"`, true},
-		"the home has no device": {miRoot, service, "exit 1", false},
+		"no container":           {miHomeLive, service, "", "exit 1", true},
+		"another home's":         {miHomeLive, neighbour, "", "exit 1", true},
+		"a container uses it":    {miHomeLive, container, "", "exit 0", false},
+		"it exits while waiting": {miHomeLive, container, "", `rm -rf "$FAKE/proc/42"`, true},
+		"unreadable mounts":      {miHomeLive, service, `rm "$FAKE/proc/42/mountinfo"`, "exit 0", false},
+		"a zombie's mounts":      {miHomeLive, service, `rm -r "$FAKE/proc/42/mountinfo" "$FAKE/proc/42/ns"`, "exit 1", true},
+		"awk fails": {miHomeLive, service,
+			`printf '#!/bin/sh\ncase "$*" in *base=*) exit 2 ;; esac\nexec /usr/bin/awk "$@"\n' > "$FAKE/bin/awk"; chmod +x "$FAKE/bin/awk"`, "exit 0", false},
+		"the home has no device": {miRoot, service, "", "exit 1", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newSlotScriptWorld(t)
 			for pid, line := range map[string]string{"self": tc.self, "1": tc.self, "42": tc.other} {
-				w.mkdir(filepath.Join("proc", pid))
+				w.mkdir(filepath.Join("proc", pid, "ns"))
+				if err := os.Symlink("mnt:["+pid+"]", filepath.Join(w.dir, "proc", pid, "ns", "mnt")); err != nil {
+					t.Fatal(err)
+				}
 				w.write(filepath.Join("proc", pid, "mountinfo"), miRoot+"\n"+line+"\n")
 			}
 			w.shim("mountpoint", "exit 0")
 			w.shim("sleep", tc.sleep)
+			if tc.setup != "" {
+				w.run(tc.setup)
+			}
 			w.shim("wipe", `echo wiped >> "$FAKE/calls"`)
 			calls, ok := w.run(guardedWipeCommand("/af-home/M-1", filepath.Join(w.dir, "proc"), "wipe"))
 			if wiped := equalCalls(calls, "wiped"); ok != tc.ok || wiped != tc.ok {

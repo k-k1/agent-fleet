@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -487,8 +488,11 @@ func (e *ecsEC2Runtime) evictLongestIdle(ctx context.Context, az string) (string
 	if err != nil {
 		return "", "", err
 	}
-	var best *ec2types.Volume
-	var bestIdle time.Duration
+	type candidate struct {
+		vol  *ec2types.Volume
+		idle time.Duration
+	}
+	var cands []candidate
 	now := e.now()
 	for i := range out.Volumes {
 		v := &out.Volumes[i]
@@ -502,12 +506,12 @@ func (e *ecsEC2Runtime) evictLongestIdle(ctx context.Context, az string) (string
 			continue
 		}
 		idle, ok := idleSince(v, now)
-		if !ok || (best != nil && idle <= bestIdle) {
+		if !ok {
 			continue
 		}
-		best, bestIdle = v, idle
+		cands = append(cands, candidate{vol: v, idle: idle})
 	}
-	if best == nil {
+	if len(cands) == 0 {
 		// Say which size, because "full" and "full of the wrong size" call for different
 		// actions: the first is raise the cap, the second is wait for a box of this size
 		// to fall dormant (or for Ec2SlotTerminateAfterSec to collect one and free room to
@@ -515,18 +519,30 @@ func (e *ecsEC2Runtime) evictLongestIdle(ctx context.Context, az string) (string
 		return "", "", fmt.Errorf("slot pool is full (%d) and no dormant %s slot can be reclaimed; raise AF_ECS_EC2_MAX_SLOTS",
 			e.pool.maxSlots, e.instanceType)
 	}
-	victimSlot := attachedInstance(best)
-	victimAZ := aws.ToString(best.AvailabilityZone)
-	victim := e.siblingFor(best)
-	if victim == nil {
-		return "", "", fmt.Errorf("slot %s holds an unidentifiable home %s", victimSlot, aws.ToString(best.VolumeId))
+	sort.SliceStable(cands, func(i, j int) bool { return cands[i].idle > cands[j].idle })
+	var stopping error
+	for _, c := range cands {
+		victimSlot := attachedInstance(c.vol)
+		victimAZ := aws.ToString(c.vol.AvailabilityZone)
+		victim := e.siblingFor(c.vol)
+		if victim == nil {
+			return "", "", fmt.Errorf("slot %s holds an unidentifiable home %s", victimSlot, aws.ToString(c.vol.VolumeId))
+		}
+		log.Printf("ecs-ec2: reclaiming slot %s in %s from %s (dormant %.0fm) for %s",
+			victimSlot, victimAZ, victim.base.name, c.idle.Minutes(), e.base.name)
+		err := victim.releaseSlot(withTasksGonePolls(ctx, tasksGoneOneLook))
+		if errors.Is(err, errTasksNotGone) {
+			// Its last task has not finished stopping, or never will; the next one may do.
+			log.Printf("ecs-ec2: not reclaiming slot %s: %v", victimSlot, err)
+			stopping = cmp.Or(stopping, fmt.Errorf("reclaim slot %s: %w", victimSlot, err))
+			continue
+		}
+		if err != nil {
+			return "", "", fmt.Errorf("reclaim slot %s: %w", victimSlot, err)
+		}
+		return victimSlot, victimAZ, nil
 	}
-	log.Printf("ecs-ec2: reclaiming slot %s in %s from %s (dormant %.0fm) for %s",
-		victimSlot, victimAZ, victim.base.name, bestIdle.Minutes(), e.base.name)
-	if err := victim.releaseSlot(withTasksGonePolls(ctx, tasksGonePollsEvict)); err != nil {
-		return "", "", fmt.Errorf("reclaim slot %s: %w", victimSlot, err)
-	}
-	return victimSlot, victimAZ, nil
+	return "", "", stopping
 }
 
 // makeRoom frees ONE place under the cap by TERMINATING a dormant box of a size this
@@ -694,7 +710,7 @@ func (e *ecsEC2Runtime) makeRoomFrom(ctx context.Context, id, itype string, vol 
 		if err := e.terminateGate(ctx, id, terminateMakeRoom); err != nil {
 			return false, err
 		}
-		if err := victim.releaseSlot(withTasksGonePolls(ctx, tasksGonePollsEvict)); err != nil {
+		if err := victim.releaseSlot(withTasksGonePolls(ctx, tasksGoneOneLook)); err != nil {
 			return false, fmt.Errorf("release %s before terminating slot %s: %w",
 				aws.ToString(vol.VolumeId), id, err)
 		}

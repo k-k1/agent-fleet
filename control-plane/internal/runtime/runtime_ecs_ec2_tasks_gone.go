@@ -18,11 +18,11 @@ import (
 // dark-slot handling's to resolve, not this wait's.
 const (
 	tasksGonePolls = 100
-	// A Start that takes a dormant home's slot waits on the request's thread, which the
-	// ingress cuts at 60 s.
-	tasksGonePollsEvict = 10
-	// The sweeper asks once: its stages share one budget, and the next pass asks again.
-	tasksGonePollsSweep = 1
+	// tasksGoneOneLook is for a release that has somewhere else to go. A Start that takes a
+	// dormant home's slot runs on the request's thread, which the ingress cuts at 60 s, and
+	// tries the next victim instead; the sweeper's stages share one budget, and its next pass
+	// asks again.
+	tasksGoneOneLook = 1
 )
 
 // errTasksNotGone is waitTasksGone running out of polls.
@@ -202,7 +202,11 @@ if [ -z "$dev" ]; then
   exit 1
 fi
 for _ in 1 2 3 4 5 6 7 8 9 10; do
-  [ -e "$XFSDIR/$dev" ] || exit 0
+  live=
+  for x in "$XFSDIR/$dev" "$XFSDIR/$dev"p[0-9]*; do
+    [ -e "$x" ] && live=$x
+  done
+  [ -n "$live" ] || exit 0
   sleep 2
 done
 echo "$VOL ($dev) is unmounted on the host but another mount namespace still uses it" >&2
@@ -211,16 +215,33 @@ exit 1`
 // homeInUseCheckScript fails while a container holds the mounted home: a mount of the same
 // device outside the directory the slot mounts homes under. A host service with a mount
 // namespace of its own has a copy of the slot's mount at its own path, which is not a use.
+// A process whose mounts cannot be read is unknown, which is a failure too, unless it has
+// ended: a gone process, or a zombie, has no mount namespace any more.
 const homeInUseCheckScript = `DEV=$(awk -v m="$MP" '$5 == m { d = $3 } END { print d }' "$PROCDIR/self/mountinfo")
 [ -n "$DEV" ] || { echo "no device is mounted at $MP" >&2; exit 1; }
-in_use() {
-  cat "$PROCDIR"/[0-9]*/mountinfo 2>/dev/null |
-    awk -v d="$DEV" -v base="$MPBASE/" '$3 == d && index($5, base) != 1 { found = 1 } END { exit !found }'
+# 0: a container uses the home, 1: none does, 2: cannot tell
+home_use() {
+  for p in "$PROCDIR"/[0-9]*; do
+    if ! mounts=$(cat "$p/mountinfo" 2>/dev/null); then
+      readlink "$p/ns/mnt" >/dev/null 2>&1 || continue
+      why="the mounts of process $(basename "$p") cannot be read"
+      return 2
+    fi
+    echo "$mounts" | awk -v d="$DEV" -v base="$MPBASE/" '$3 == d && index($5, base) != 1 { found = 1 } END { exit found ? 10 : 11 }'
+    case $? in
+      10) why="process $(basename "$p") in a container still uses it"; return 0 ;;
+      11) ;;
+      *) why="the mounts of process $(basename "$p") cannot be parsed"; return 2 ;;
+    esac
+  done
+  return 1
 }
 n=0
-while in_use; do
+while :; do
+  home_use
+  [ $? -eq 1 ] && break
   n=$((n + 1))
-  [ "$n" -lt 10 ] || { echo "a container still uses the home at $MP" >&2; exit 1; }
+  [ "$n" -lt 10 ] || { echo "not clearing the home at $MP: $why" >&2; exit 1; }
   sleep 2
 done
 `
