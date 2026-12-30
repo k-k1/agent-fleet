@@ -150,3 +150,18 @@ func TestEnsureBuiltinKnowledgeWritesRunningVersion(t *testing.T) {
 		}
 	}
 }
+
+// TestGuideCanLinkSettings: the guide persona names agent-fleet-settings.md, so the file has to be
+// written next to the other knowledge.
+func TestGuideCanLinkSettings(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	b, err := os.ReadFile(filepath.Join(ensureBuiltinKnowledge(), "agent-fleet-settings.md"))
+	if err != nil {
+		t.Fatalf("settings list not written: %v", err)
+	}
+	for _, want := range []string{"`display.theme`", "`tenant.network.addresses`", "`deployment.tts.engine`", "(?settings=<id>)"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("settings list lacks %s", want)
+		}
+	}
+}

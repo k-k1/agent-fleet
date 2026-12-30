@@ -108,3 +108,18 @@ func TestSREPersonaDoesNotPromiseCallAWS(t *testing.T) {
 		}
 	}
 }
+
+// TestGuidePersonaLinksSettingsButDoesNotOfferToChangeThem: both languages name the list and the
+// form of link the Console understands, and say that the guide changes nothing itself.
+func TestGuidePersonaLinksSettingsButDoesNotOfferToChangeThem(t *testing.T) {
+	for name, c := range map[string]struct{ p, never string }{
+		"ja": {afAssistantPersona, "代わりに変えると申し出ず"},
+		"en": {afAssistantPersonaEN, "do not offer to"},
+	} {
+		for _, want := range []string{"agent-fleet-settings.md", "(?settings=<id>)", c.never} {
+			if !strings.Contains(c.p, want) {
+				t.Errorf("%s persona lacks %q", name, want)
+			}
+		}
+	}
+}

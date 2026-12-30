@@ -1,12 +1,19 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { setLocale, t } from "../../../lib/i18n/index.ts";
+import { DEPLOYMENT_ITEMS, DEPLOYMENT_SECTIONS } from "../items/deployment.ts";
 import { SETTINGS_ITEMS, SETTINGS_SECTIONS } from "../items/index.ts";
-import type { ItemText } from "../items/types.ts";
+import { TENANT_ITEMS, TENANT_SECTIONS } from "../items/tenant.ts";
+import type { ItemText, OrgItem } from "../items/types.ts";
 import { foldText, queryWords } from "./normalize.ts";
-import { searchSettings, type Offered } from "./search.ts";
+import { isOrgItemOffered, isOrgPageOffered, type OrgOfferedBy } from "./orgGates.ts";
+import { searchSettings, type Offered, type SearchHit } from "./search.ts";
 
-const ALL: Offered = { section: () => true, item: () => true };
-const ids = (query: string, offered = ALL) => searchSettings(query, offered).map((h) => (h.kind === "page" ? `page:${h.section.key}` : h.item.id));
+const ALL: Offered = { page: () => true, item: () => true };
+/** A member who administers nothing. */
+const OWN: Offered = { page: (_, scope) => !scope, item: () => true };
+const idOf = (h: SearchHit) => (h.kind === "item" ? h.item.id : `page:${h.scope ? `${h.scope}.` : ""}${h.section.key}`);
+const ids = (query: string, offered = OWN) => searchSettings(query, offered).map(idOf);
+const ORG: readonly OrgItem[] = [...TENANT_ITEMS, ...DEPLOYMENT_ITEMS];
 
 afterEach(() => setLocale("ja"));
 
@@ -82,7 +89,9 @@ describe("searchSettings", () => {
     const name = (x: ItemText | undefined) => (x === undefined ? "" : typeof x === "string" ? t(x) : x.name);
     for (const locale of ["ja", "en"]) {
       setLocale(locale);
-      const shown = SETTINGS_ITEMS.filter((i) => !i.page).map((i) => [i.section, name(i.under), name(i.label)].join(" | "));
+      const shown = [...SETTINGS_ITEMS, ...ORG]
+        .filter((i) => !i.page)
+        .map((i) => ["scope" in i ? i.scope : "", i.section, name(i.under), name(i.label)].join(" | "));
       expect(shown.filter((x, n) => shown.indexOf(x) !== n)).toEqual([]);
     }
   });
@@ -96,9 +105,91 @@ describe("searchSettings", () => {
   });
 
   it("leaves out what is not offered", () => {
-    expect(ids("テーマ", { section: (k) => k !== "display", item: () => true }).filter((x) => x === "page:display" || x.startsWith("display."))).toEqual([]);
-    const some = ids("テーマ", { section: () => true, item: (i) => i.id !== "display.theme" });
+    expect(ids("テーマ", { page: (s, scope) => !scope && s.key !== "display", item: () => true }).filter((x) => x === "page:display" || x.startsWith("display."))).toEqual([]);
+    const some = ids("テーマ", { page: () => true, item: (i) => i.id !== "display.theme" });
     expect(some).not.toContain("display.theme");
     expect(some).toContain("display.session-theme");
+  });
+});
+
+describe("tenant settings and Admin in the search", () => {
+  const by = (over: Partial<OrgOfferedBy> = {}): Offered => {
+    const of: OrgOfferedBy = { facts: {}, superAdmin: false, tenantAdmin: false, cost: true, ...over };
+    return {
+      page: (s, scope) => !scope || isOrgPageOffered(scope, s.key, of),
+      item: (i) => !("scope" in i) || isOrgItemOffered(i, of),
+    };
+  };
+  const org = (offered: Offered) => {
+    // Every entry has a word of its page, so the pages' own words together find them all.
+    const all = [...TENANT_SECTIONS, ...DEPLOYMENT_SECTIONS].flatMap((s) => ids(t(s.label), offered));
+    return new Set(all.filter((x) => /^(page:)?(tenant|deployment)\./.test(x)));
+  };
+  const reachable = (items: readonly OrgItem[], sections: readonly { key: string }[], scope: string) => [
+    ...items.filter((i) => !i.page).map((i) => i.id),
+    ...sections.map((s) => `page:${scope}.${s.key}`),
+  ];
+
+  it("are found by label, page and search words in either language", () => {
+    for (const locale of ["ja", "en"]) {
+      setLocale(locale);
+      expect(ids("Allowed source addresses", ALL)).toContain("tenant.network.addresses");
+      expect(ids("ip restriction", ALL)).toContain("page:tenant.network");
+      expect(ids("監査", ALL)).toEqual(expect.arrayContaining(["page:tenant.audit", "page:deployment.audit"]));
+      const name = (x: ItemText) => (typeof x === "string" ? t(x) : x.name);
+      const lost = ORG.filter((i) => !ids(name(i.label), ALL).includes(i.page ? `page:${i.scope}.${i.section}` : i.id));
+      expect(lost.map((i) => i.id)).toEqual([]);
+    }
+  });
+
+  it("come after the member's own settings where both match equally well", () => {
+    const found = ids("MCP", ALL).filter((x) => x.startsWith("page:"));
+    expect(found.indexOf("page:mcp")).toBeLessThan(found.indexOf("page:tenant.mcp"));
+    expect(found.indexOf("page:tenant.mcp")).toBeLessThan(found.indexOf("page:deployment.mcp"));
+  });
+
+  it("are found by nobody who administers nothing", () => {
+    expect([...org(by())]).toEqual([]);
+  });
+
+  it("are found by a tenant administrator only as far as tenant settings shows them", () => {
+    const found = org(by({ tenantAdmin: true }));
+    const want = reachable(TENANT_ITEMS.filter((i) => i.role === "tenant_admin"), TENANT_SECTIONS, "tenant");
+    expect([...found].sort()).toEqual([...want].sort());
+    expect(found.has("tenant.limits.workspaces")).toBe(false);
+  });
+
+  it("are all found by a deployment administrator, who need not administer a tenant", () => {
+    const want = [...reachable(TENANT_ITEMS, TENANT_SECTIONS, "tenant"), ...reachable(DEPLOYMENT_ITEMS, DEPLOYMENT_SECTIONS, "deployment")];
+    expect([...org(by({ superAdmin: true }))].sort()).toEqual(want.sort());
+  });
+
+  it.each([
+    ["tenant", ["page:tenant.limits", "tenant.network.addresses", "tenant.limits.delete"]],
+    ["ingest", ["page:tenant.engines"]],
+    ["pool", ["page:deployment.pool", "deployment.pool.slots", "tenant.limits.home-hibernate", "tenant.limits.home-backup"]],
+    ["engines", ["page:deployment.engines", "deployment.engines.mode", "page:deployment.engine-tokens", "deployment.engine-tokens.civitai"]],
+    ["machine", ["tenant.limits.machine"]],
+    ["boost", ["tenant.limits.boost", "tenant.limits.boost-size", "tenant.limits.boost-hours"]],
+    ["push", ["tenant.limits.push-text"]],
+    ["ssh", ["tenant.network.ssh"]],
+    ["mcpOAuth", ["tenant.network.mcp-oauth"]],
+    ["provided", ["tenant.model-access.grant", "tenant.model-access.who", "tenant.model-access.budgets", "deployment.model-access.source"]],
+  ] as const)("are left out where the answer about %s is no, and only there", (fact, gone) => {
+    const all = org(by({ superAdmin: true }));
+    const left = org(by({ superAdmin: true, facts: { [fact]: false } }));
+    expect(org(by({ superAdmin: true, facts: { [fact]: true } }))).toEqual(all);
+    for (const id of gone) {
+      expect(all.has(id), id).toBe(true);
+      expect(left.has(id), id).toBe(false);
+    }
+    if (fact !== "tenant") expect(all.size - left.size).toBe(gone.length + (fact === "engines" ? DEPLOYMENT_ITEMS.filter((i) => /^engine/.test(i.section)).length - 2 : 0));
+    else expect([...left].filter((x) => /^(page:)?tenant\./.test(x))).toEqual([]);
+  });
+
+  it("have no cost page where the deployment has none", () => {
+    const found = org(by({ superAdmin: true, cost: false }));
+    expect(found.has("page:tenant.cost")).toBe(false);
+    expect(found.has("page:deployment.cost")).toBe(false);
   });
 });

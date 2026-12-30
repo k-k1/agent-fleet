@@ -72,7 +72,7 @@ export function StreamingMarkdown({ text, highlight }: { text: string; highlight
   useEffect(() => () => litRef.current?.classList.remove("chat-tts-active"), []);
   return (
     <div ref={wrapRef}>
-      <ChatMarkdown source={shown} breaks streaming />
+      <ChatMarkdown source={shown} breaks streaming settingsLinks />
     </div>
   );
 }
@@ -81,7 +81,7 @@ export function StreamingMarkdown({ text, highlight }: { text: string; highlight
 // lightbox keep opening such links in a File pane).
 export const ChatImageOpenContext = createContext<((url: string) => void) | undefined>(undefined);
 
-export function ChatMarkdown({ source, breaks, streaming }: { source: string; breaks?: boolean; streaming?: boolean }) {
+export function ChatMarkdown({ source, breaks, streaming, settingsLinks }: { source: string; breaks?: boolean; streaming?: boolean; settingsLinks?: boolean }) {
   const openTargetInNew = useLayoutStore((s) => s.openTargetInNew);
   const openImage = useContext(ChatImageOpenContext);
   return (
@@ -101,6 +101,7 @@ export function ChatMarkdown({ source, breaks, streaming }: { source: string; br
       // bare #N to belong to.
       workItemRefs
       previewLinks
+      settingsLinks={settingsLinks}
     />
   );
 }

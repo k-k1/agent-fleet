@@ -241,6 +241,14 @@ CSS を持つ。一覧は `ls console/src/features`。製品が画面ごとに�
     個人設定のリストだけである。これらも `?settings=<id>` で開く。`tenant.*` の項目は `&tenant=<slug>`
     でテナントを指し、無ければそのダイアログで最後に使ったテナントで開く。リンクで権限は増えない: 管理していない
     テナントは断り、管理画面はデプロイメント管理者以外には何も見せない。
+    `<scope>.<section>`（`tenant.network`）は、ページ全体を指す。
+  - 設定の検索（`features/settings/search`）は 3 つのリストすべてを探す。テナント設定と管理画面のどの項目を
+    見つけるかは `orgGates.ts` が、まず役割、次に配備の答えで決める。一部の配備でしか描かれない
+    ページや項目は、ここにも足す。
+  - アシスタントの回答の中の `[…](?settings=<id>)` は、その設定へのリンクになる
+    （`viewer/parts/mdSettingsLinks.ts`）。案内役のアシスタントは id を
+    `workspace/agent/knowledge/settings-links.md` から取る。このファイルは `items/linksDoc.test.ts` が
+    リストから作り、照合する。リストやラベルを変えたら、`AF_UPDATE_SETTINGS_LINKS=1` でそのテストを動かす。
   - **設定は、表示しただけでは保存しない。** リンクは開くだけである
     （`SettingsDialog.item.dom.test.tsx` と `orgItemLink.dom.test.tsx` が全ページを開き、書き込みが無いことを確かめる）。
   - 配備にその能力が無いタブは出さない — 例えば AWS の請求が無い配備のクラウド費用、発行されない

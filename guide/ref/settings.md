@@ -29,7 +29,7 @@ Open **Settings** from the account menu in the top bar. The navigation contains 
 | Workspace | Agent usage, Subscription usage, Cloud cost, Running time, MCP call counts, Machine, Toolchains, Databases, Preview subdomains, Internal repos, Export / import, Danger zone |
 
 - It remembers the tab you opened last and reopens there.
-- The search field above the tabs finds a tab or a single setting by its label, tab name or a related word, including former names, in English or Japanese whatever the display language. Every word has to match; full and half width, upper and lower case, and hiragana and katakana count as the same. Arrow keys choose a result, Enter opens it and Esc clears the search.
+- The search field above the tabs finds a tab or a single setting by its label, tab name or a related word, including former names, in English or Japanese whatever the display language. Every word has to match; full and half width, upper and lower case, and hiragana and katakana count as the same. Arrow keys choose a result, Enter opens it and Esc clears the search. Tenant and deployment administrators also find the tabs and settings of Tenant settings and Admin there, as far as their role shows them; such a result opens in that dialog.
 - On a phone it opens as a list, then the tab. Back returns to the list; back again closes it.
 - Some tabs need the workspace running, because the setting itself lives inside the workspace. While it is stopped the tab says so and offers a "Start workspace" button.
 - See [Where settings are saved](../user/settings/display.md#where-it-is-saved) for browser-local settings and settings that apply on another computer.

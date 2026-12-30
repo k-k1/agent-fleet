@@ -327,6 +327,15 @@ describe("a tenant's item that is not on the page", () => {
     expect(miss()).toContain(t("set.link_needs", { name: t("tenant.boost_enabled") }));
   });
 
+  it("opens a page by its own address, with nothing to say", async () => {
+    await open("tenant.network", "sales");
+    expect(page()).toBe(t("tenant.tab_network"));
+    await settle(4000);
+    expect(miss()).toBe("");
+    expect(flashed()).toEqual([]);
+    expect(useSettingsUI.getState().orgItem).toBeNull();
+  });
+
   it("says that an id is unknown, on the page it names", async () => {
     await open("tenant.network.gone", "sales");
     expect(page()).toBe(t("tenant.tab_network"));

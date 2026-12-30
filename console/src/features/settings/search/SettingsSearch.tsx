@@ -5,11 +5,14 @@ import { flushSync } from "react-dom";
 import { useT } from "../../../lib/i18n/index.ts";
 import { mobileMatches } from "../../../lib/device.ts";
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
-import type { ItemText, SettingsItem } from "../items/types.ts";
-import { useOfferedItems } from "./offered.ts";
+import { orgPageId } from "../items/link.ts";
+import { itemTitle } from "../items/title.ts";
+import { useOffered } from "./offered.ts";
 import { searchSettings, type SearchHit } from "./search.ts";
 
-const idOf = (h: SearchHit) => (h.kind === "page" ? `page:${h.section.key}` : h.item.id);
+const pageOf = (h: SearchHit) => (h.scope ? orgPageId(h.scope, h.section.key) : h.section.key);
+const idOf = (h: SearchHit) => (h.kind === "page" ? `page:${pageOf(h)}` : h.item.id);
+const DIALOG = { tenant: "tenant.title", deployment: "admin.title" } as const;
 
 // The Enter that confirms an IME conversion: some browsers report it with isComposing already
 // false, and then only keyCode 229 marks it.
@@ -17,16 +20,16 @@ const composing = (e: KeyboardEvent) => e.nativeEvent.isComposing || e.keyCode =
 
 export function SettingsSearch({
   hasPage,
-  sectionLabel,
   onPage,
-  onItem,
+  onLink,
   children,
 }: {
   /** Whether the rail has the page. */
   hasPage: (key: string) => boolean;
-  sectionLabel: (key: string) => string;
+  /** Opens a page of the rail. */
   onPage: (key: string) => void;
-  onItem: (item: SettingsItem) => void;
+  /** Opens a setting, or a page of tenant settings or Admin, by its address. */
+  onLink: (id: string) => void;
   /** The pages of the rail, drawn while nothing is searched for. */
   children: ReactNode;
 }) {
@@ -40,9 +43,9 @@ export function SettingsSearch({
   const before = useRef<HTMLElement | null>(null);
   // What the deployment and the role have is asked when the search is first used, not on opening.
   const [used, setUsed] = useState(false);
-  const itemOffered = useOfferedItems(used);
+  const offered = useOffered(used, hasPage);
   const searching = query.trim() !== "";
-  const hits = searching ? searchSettings(query, { section: hasPage, item: itemOffered }) : [];
+  const hits = searching ? searchSettings(query, offered) : [];
   // Not by place: a late answer about the deployment can take out a result above the choice, and
   // Enter would then open its neighbour. A choice that is itself taken out falls to the first.
   const sel = Math.max(0, hits.findIndex((h) => idOf(h) === picked));
@@ -54,8 +57,9 @@ export function SettingsSearch({
   const open = (hit: SearchHit) => {
     // A phone hides the rail behind the page; the field must not keep the keyboard up there.
     if (mobileMatches()) input.current?.blur();
-    if (hit.kind === "page") onPage(hit.section.key);
-    else onItem(hit.item);
+    if (hit.kind === "item") onLink(hit.item.id);
+    else if (hit.scope) onLink(pageOf(hit));
+    else onPage(hit.section.key);
   };
 
   const leave = () => {
@@ -96,9 +100,13 @@ export function SettingsSearch({
     }
   };
 
-  const text = (x: ItemText) => (typeof x === "string" ? tr(x) : x.name);
-  const title = (h: SearchHit) =>
-    h.kind === "page" ? tr(h.section.label) : h.item.under ? `${text(h.item.under)}: ${text(h.item.label)}` : text(h.item.label);
+  const title = (h: SearchHit) => (h.kind === "page" ? tr(h.section.label) : itemTitle(tr, h.item));
+  // Where the result is. The names alone do not tell: all three dialogs have a page on MCP servers.
+  const place = (h: SearchHit) => {
+    const dialog = h.scope && tr(DIALOG[h.scope]);
+    if (h.kind === "page") return dialog ?? tr("set.search_page");
+    return dialog ? `${dialog} › ${tr(h.section.label)}` : tr(h.section.label);
+  };
 
   return (
     <>
@@ -149,9 +157,7 @@ export function SettingsSearch({
               }}
             >
               <span className="settings-search-title">{title(h)}</span>
-              <span className="settings-search-page">
-                {h.kind === "page" ? tr("set.search_page") : sectionLabel(h.item.section)}
-              </span>
+              <span className="settings-search-page">{place(h)}</span>
             </div>
           ))}
         </div>

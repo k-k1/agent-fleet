@@ -33,6 +33,7 @@ import {
   syncCodePreviewLinks,
 } from "./parts/mdPreviewLinks.ts";
 import type { PreviewLinkWiring } from "./parts/mdPreviewLinks.ts";
+import { wireSettingsLinks } from "./parts/mdSettingsLinks.ts";
 import { usePortLinkMenu } from "../preview/portLinkContext.ts";
 import { useSessionWorkDir } from "./workDirContext.ts";
 import { useSessionsStore } from "../sessions/store.ts";
@@ -91,6 +92,9 @@ export interface MarkdownViewProps {
   // document viewers), never on a shared session, where the viewer has no access to the owner's
   // workspace. Deliberately not tied to onOpenFile: plan blocks pass none and are owner surfaces.
   previewLinks?: boolean;
+  // Let `[…](?settings=<id>)` open Settings at that item (parts/mdSettingsLinks.ts). On for what an
+  // assistant answers in the chat.
+  settingsLinks?: boolean;
   // Tag each rendered block with the source line it came from (parts/mdSourceLines.ts), for
   // the File pane's split view to sync its scrolling by. Costs a second lex of the document.
   sourceLines?: boolean;
@@ -112,6 +116,7 @@ export function MarkdownView({
   markKind,
   workItemRefs = false,
   previewLinks = false,
+  settingsLinks = false,
   sourceLines = false,
 }: MarkdownViewProps) {
   const ref = useRef<HTMLDivElement>(null);
@@ -199,6 +204,8 @@ export function MarkdownView({
     }
     if (frontMatter) renderFrontMatter(el, frontMatter.attributes, frontMatter.lenient);
 
+    // Also while streaming: as written, the address would load the Console anew.
+    if (settingsLinks) wireSettingsLinks(el);
     renderEmoji(el); // :shortcode: → emoji (skips code / pre)
     // Also while streaming: a deferred image would otherwise stay blank. Outside streaming a
     // restored src takes the repo-path rule of wireImages; while streaming nothing rewrites it.
@@ -403,7 +410,7 @@ export function MarkdownView({
       stickyCleanup();
     };
     // wiInputs is read for the relink bookkeeping only: a change to it is the effect below.
-  }, [source, basePath, baseDir, repo, breaks, streaming, theme, codeWrapDefault, toast, hasSessionMenu, hasPathMenu, canOpenFile, workDir, workItemRefs, previewLinks, hasPortMenu, sourceLines]);
+  }, [source, basePath, baseDir, repo, breaks, streaming, theme, codeWrapDefault, toast, hasSessionMenu, hasPathMenu, canOpenFile, workDir, workItemRefs, previewLinks, settingsLinks, hasPortMenu, sourceLines]);
 
   // Idempotent: existing anchors are skipped, and the links already there re-classify on click.
   useEffect(() => {

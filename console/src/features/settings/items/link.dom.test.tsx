@@ -3,10 +3,10 @@ import { MEMORY_SECTION, MEMORY_VIEWS } from "../memory/MemoryTab.tsx";
 import { SNAPSHOTS_SECTION, SNAPSHOT_VIEWS } from "../memory/MemorySnapshotsTab.tsx";
 import { useSettingsUI } from "../store.ts";
 import { SETTINGS_ITEMS } from "./index.ts";
-import { DEPLOYMENT_ITEMS } from "./deployment.ts";
-import { openSettingsItem, settingsItemOf } from "./link.ts";
+import { DEPLOYMENT_ITEMS, DEPLOYMENT_SECTIONS } from "./deployment.ts";
+import { openSettingsItem, orgItemOf, orgPageId, settingsItemOf } from "./link.ts";
 import { parseSettingsLink } from "./linkUrl.ts";
-import { TENANT_ITEMS } from "./tenant.ts";
+import { TENANT_ITEMS, TENANT_SECTIONS } from "./tenant.ts";
 
 const VIEWS: Record<string, readonly string[]> = { [MEMORY_SECTION]: MEMORY_VIEWS, [SNAPSHOTS_SECTION]: SNAPSHOT_VIEWS };
 
@@ -76,6 +76,19 @@ describe("openSettingsItem for tenant settings and Admin", () => {
       state().closeTenantSettings();
       state().closeAdmin();
       expect(state().orgItem).toBeNull();
+    }
+  });
+
+  it("knows each page by an address that no item has", () => {
+    const items = new Set([...TENANT_ITEMS, ...DEPLOYMENT_ITEMS].map((i) => i.id));
+    for (const [scope, sections] of [["tenant", TENANT_SECTIONS], ["deployment", DEPLOYMENT_SECTIONS]] as const) {
+      for (const s of sections) {
+        const id = orgPageId(scope, s.key);
+        expect(items.has(id), id).toBe(false);
+        expect(orgItemOf(id), id).toMatchObject({ scope, section: s.key, page: true });
+        // The dialog compares what it is given, so it has to be the same one each time.
+        expect(orgItemOf(id)).toBe(orgItemOf(id));
+      }
     }
   });
 
