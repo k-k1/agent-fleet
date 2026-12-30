@@ -845,6 +845,68 @@ func TestIssueCommentWatchesOfOneSessionTellOnce(t *testing.T) {
 		"- \"comment by github-actions[bot]\" https://github.com/o/r/issues/3#issuecomment-bot\n")
 }
 
+// A watch with news at every read does not keep the session's other watch from telling its own.
+func TestIssueCommentWatchesTakeTurns(t *testing.T) {
+	r := newTalkRig(t)
+	r.watch("a", UntilDeadline, EventIssueCommented)
+	r.c.add(time.Second)
+	r.watch("a", UntilDeadline, EventIssueCommentedAny)
+	r.tick(2)
+	r.bot("bot")
+	for i := range discussionPosts + 20 {
+		r.c.add(time.Second)
+		r.say(fmt.Sprintf("p%d", i), "ann")
+		r.tick(1)
+		for _, s := range r.e.state.Subs {
+			if len(s.Heard) > noticeItemsMax {
+				t.Fatalf("%d comments kept as heard", len(s.Heard))
+			}
+		}
+	}
+	r.tick(2)
+	shown := map[string]int{}
+	for i, n := range r.sink.notices {
+		if strings.Contains(n, "may be missing") {
+			t.Errorf("notice %d warns: %s", i, n)
+		}
+		if i == 1 && !strings.Contains(n, "issuecomment-bot") {
+			t.Errorf("the bot's comment is not in the second notice: %s", n)
+		}
+		for _, l := range strings.Split(n, "\n") {
+			if _, id, ok := strings.Cut(l, "#issuecomment-"); ok {
+				shown[id]++
+			}
+		}
+	}
+	for id, n := range shown {
+		if n != 1 {
+			t.Errorf("%s shown %d times", id, n)
+		}
+	}
+	if len(shown) != discussionPosts+21 {
+		t.Errorf("%d comments shown, want %d", len(shown), discussionPosts+21)
+	}
+}
+
+// A watch whose own notice would show nothing that the first did not is told by it, with the ones
+// that both only count.
+func TestIssueCommentWatchToldByAFullNotice(t *testing.T) {
+	r := newTalkRig(t)
+	r.watch("a", UntilDeadline, EventIssueCommentedAny)
+	r.watch("a", UntilFirst, EventIssueCommented)
+	r.tick(2)
+	r.bot("bot")
+	for i := range noticeItemsMax + 2 {
+		r.c.add(time.Second)
+		r.say(fmt.Sprintf("p%d", i), "ann")
+	}
+	r.tick(3)
+	r.told(fmt.Sprintf("%d new comments", noticeItemsMax+3))
+	if n := len(r.e.List("a")); n != 1 {
+		t.Errorf("%d watches left, want the deadline one", n)
+	}
+}
+
 func TestCardOfAnIssueComment(t *testing.T) {
 	r := newTalkRig(t)
 	r.watch("a", UntilDeadline, EventIssueCommentedAny)

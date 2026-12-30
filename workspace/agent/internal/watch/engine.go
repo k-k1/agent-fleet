@@ -1024,7 +1024,14 @@ func eventsKey(evs []Event) string {
 func (e *Engine) candidatesLocked(now time.Time) []candidate {
 	seen := map[string]bool{}
 	var out []candidate
-	for _, s := range e.state.Subs {
+	subs := e.state.Subs
+	if slices.ContainsFunc(subs, func(s Subscription) bool { return len(s.Heard) > 0 }) {
+		// A watch left with what another's notice did not show goes first. Behind an older watch
+		// that has news every time it would wait for good, and its Heard would grow.
+		subs = slices.Clone(subs)
+		slices.SortStableFunc(subs, func(a, b Subscription) int { return min(len(b.Heard), 1) - min(len(a.Heard), 1) })
+	}
+	for _, s := range subs {
 		if s.Done || len(s.Pending) == 0 || spent(s) {
 			continue // a spent built-in tells nothing more, and takes no turn
 		}
@@ -1324,7 +1331,8 @@ func (e *Engine) collapseTwinsLocked(i int, evs []Event) []claimed {
 // hear takes out of what s holds the comments on an issue that evs, another watch's notice, shows,
 // and returns their links. Two watches made at different times, or one on each comment type, can
 // each hold a comment the other lacks: neither notice covers the other, and what they share would
-// come twice. A comment that evs only counts stays, or its link would be in no notice.
+// come twice. A comment that evs only counts stays with s, which shows other ones than evs does. (A
+// watch that would show the same ones is told by evs as a whole, see toldBy.)
 func (s *Subscription) hear(evs []Event) []string {
 	var heard []string
 	for _, ev := range evs {
