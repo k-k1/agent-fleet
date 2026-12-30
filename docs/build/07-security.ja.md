@@ -412,7 +412,7 @@ L2（エージェントを誰として動かすか）はユーザー本人のサ
 - CP のハンドラが直接署名するもの（リレー経路以外の `memberOriginSign`：作業項目のコメントとマージ、
   セッション引き継ぎの push）。
 - Agent 側では、`workspace/agent/routes.go` で `memberorigin.Require` の内側に登録されたルートと、
-  `PUT /env/ui-prefs` の条件付き検査（`ui_prefs.go`。メンバーの判断であるスイッチを入れる書き込みのときだけ印を求める）。
+  `PUT /env/ui-prefs` と `POST /env/ui-prefs/edit` の条件付き検査（`ui_prefs.go`。メンバーの判断であるスイッチを入れる書き込みのときだけ印を求める）。
 
 両方のモジュールが突き合わせる、チェックイン済みの一覧は
 `workspace/agent/internal/memberorigin/signed_routes.txt` ひとつ
@@ -480,7 +480,7 @@ L2（エージェントを誰として動かすか）はユーザー本人のサ
     `SECURITY.md` の「Known residual risks」）。
   - **印が守るのはルートで、ファイルではない。** セッションは Agent の uid が書けるファイルを何でも書けるので、
     ストアのファイルやほかの状態ファイルは対象外。`~/.config/agent-fleet/ui-prefs.json` がその一例で、
-    `PUT /env/ui-prefs` の印はルートを守るだけであり、ファイルを直接書き換えるセッションは止められない。
+    これを書き込むルートの印はルートを守るだけであり、ファイルを直接書き換えるセッションは止められない。
     今このルートが守るスイッチはバックグラウンドのメモリレビュー（廃止は #3440）と Muse Code の contributor モード。
     印が防ぐのはセッションがルートを使うことで、ファイルへの書き込みではない。
   - 強さは CP のメンバー認証と同じ（`AUTH=dev` では何も足さない）。侵害された CP は対象外。

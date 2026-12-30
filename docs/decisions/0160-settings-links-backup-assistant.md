@@ -103,3 +103,11 @@ On 2026-12-26 the owner took the recommended answer to the two questions this re
 ## Note, 2026-12-30 (ADR 0162)
 
 [0162](0162-settings-screen.md) decision 2 adds tenant and deployment settings to the list of decision 1, which decision 2 here had left out. They are in the third class and serve links and search only. The dialog that decision 6 opens becomes a full-screen screen; the address stays the same.
+
+## Note, 2026-12-31 (order 2, #7498)
+
+Two parts of decision 3 are narrower for the member's own editing. They stay as decided for approving a proposal and for restoring from a file.
+
+- **Editing names places in the preferences, not items, and its values are not checked against the list.** Some preferences are no item (learned replies, the time zone of the browser). The Console comes with the Control Plane and can be newer than the Agent of a running workspace; an Agent that refused a value only the Console knows would leave that setting unsaved until the workspace restarts.
+  So the part of the list the Agent needs is generated with the first route that checks it.
+- **The Control Plane signs every edit; the Agent asks for the mark only when the edit switches on what is the member's to decide**, as it does for the save of the whole file. An Agent refuses marks for the first half minute of its life (0113), and no setting could be saved in that time.

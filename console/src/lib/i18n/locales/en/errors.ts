@@ -210,6 +210,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.unsupported_media_type": "Only JSON requests are accepted.",
   "err.denied": "This file can't be accessed.",
   "err.not_file": "The target regular file was not found.",
+  "err.prefs_conflict": "This setting was changed elsewhere first.",
   "err.revision_conflict": "The file changed after it was read.",
   "err.too_large": "The file or request is too large.",
   "err.binary_not_supported": "Binary files and unsupported text encodings can't be edited.",

@@ -518,8 +518,8 @@ hand-kept list drifts. The source of truth is the code, in three places:
 - the CP handlers that sign directly (`memberOriginSign` outside the relay path: work-item comment and merge,
   session handoff push);
 - on the Agent, the routes registered behind `memberorigin.Require` in `workspace/agent/routes.go`, plus the
-  conditional check on `PUT /env/ui-prefs` (`ui_prefs.go`), which asks for the mark only when a write turns a
-  member-decision switch on.
+  conditional check on `PUT /env/ui-prefs` and `POST /env/ui-prefs/edit` (`ui_prefs.go`), which ask for the mark
+  only when a write turns a member-decision switch on.
 
 `workspace/agent/internal/memberorigin/signed_routes.txt` is the one checked-in list both modules are tested
 against (`TestSignedRoutesMatchRelayRows` in `control-plane`, `TestSignedRoutesMatchRequireRegistrations` in
@@ -589,7 +589,7 @@ their conversations elsewhere. Add the relay row with `sign` (or sign in the han
     `SECURITY.md` "Known residual risks").
   - **The mark protects routes, not files.** A session can write any file the Agent's uid can, so the
     store's files and other state files are not covered. `~/.config/agent-fleet/ui-prefs.json` is one: the
-    mark on `PUT /env/ui-prefs` guards the route, and a session that edits the file directly is not stopped
+    mark on the routes that write it guards the routes, and a session that edits the file directly is not stopped
     by it. The switch the route guards today is Muse Code's contributor mode (the background memory review's
     switch went with the review, ADR 0130 decision 2); for it, the mark keeps a session from using the
     route, not from writing the file.
