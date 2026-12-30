@@ -542,4 +542,29 @@ func TestWhatAFirstPromptIsMadeFrom(t *testing.T) {
 	if got := rec.madeFrom("Its state: Checks failed.\nFix it.\n\nThe Assistant thinks:\nChecks failed\n", f); !slices.Contains(got, sourceWorkItems) || !slices.Contains(got, origin("a", "v")) {
 		t.Errorf("with the advice: %v", got)
 	}
+	// A later advice that ends like the earlier one is not made from its sources.
+	rec.Messages = append(rec.Messages, Message{Said: &Said{State: SaidDone, From: []string{sourceQueues}, Proposals: []Proposal{{Key: f.Key, Prompt: "Run it again.\nChecks failed"}}}})
+	for range 2 {
+		if got := rec.madeFrom("Fix it.\n\nThe Assistant thinks:\nRun it again.\nChecks failed", f); slices.Contains(got, sourceWorkItems) || !slices.Contains(got, sourceQueues) {
+			t.Errorf("with the longer advice: %v", got)
+		}
+		slices.Reverse(rec.Messages)
+	}
+}
+
+func TestTheFactsOfATextAreBounded(t *testing.T) {
+	var in material
+	for i := range maxOrigins {
+		in.facts = append(in.facts, Fact{Fact: fact("session", strings.Repeat("x", i+1))})
+	}
+	for i := range in.facts {
+		in.facts[i].Key = strings.Repeat("k", i+1)
+	}
+	if got := in.sources(false); len(got) != maxOrigins+1 || slices.Contains(got, fromUnknown) {
+		t.Errorf("%d of them", len(got))
+	}
+	in.bred = []string{sourceQueues, origin("one", "more")}
+	if got := in.sources(true); !slices.Contains(got, fromUnknown) || !slices.Contains(got, sourceQueues) || !slices.Contains(got, assistfacts.SourceSessions) || len(got) > 5 {
+		t.Errorf("one more: %v", got)
+	}
 }

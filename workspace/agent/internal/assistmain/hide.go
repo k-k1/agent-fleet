@@ -45,6 +45,8 @@ const (
 	fromFact = "fact:"
 	// fromUnknown stands for facts that were not written down.
 	fromUnknown = "unknown"
+	// maxOrigins bounds the facts in one From: 200 messages have to pass the Control Plane together.
+	maxOrigins = 200
 )
 
 // The sources of the Control Plane (control-plane/internal/assistfacts).
@@ -215,6 +217,21 @@ func (v Voice) extracts(all []assistfacts.Extract, facts []Fact, threads []Threa
 	return out, from
 }
 
+// bounded is from with the facts taken for not known when they are too many.
+func bounded(from []string) []string {
+	single := func(s string) bool { return strings.HasPrefix(s, fromFact) }
+	n := 0
+	for _, s := range from {
+		if single(s) {
+			n++
+		}
+	}
+	if n <= maxOrigins {
+		return from
+	}
+	return join(slices.DeleteFunc(slices.Clone(from), single), []string{fromUnknown})
+}
+
 // everySource stands for text that does not say what it was made from.
 func everySource() []string { return append(slices.Clone(allSources), fromExtracts, fromUnknown) }
 
@@ -252,20 +269,26 @@ func (in material) sources(quoted bool) []string {
 	if quoted {
 		out = join(join(out, []string{assistfacts.SourceSessions, fromExtracts}), in.bred)
 	}
-	return out
+	return bounded(out)
 }
 
 // madeFrom are the sources of a first prompt for f, with those of what a model added to it. The Console
 // puts that last, on a line of its own (asst.main.start.advice): the fixed wording can hold the same words.
 func (r record) madeFrom(prompt string, f Fact) []string {
-	from := []string{sourceOf(f), origin(f.Key, f.Version)}
+	prompt = strings.TrimSpace(prompt)
+	var advice string
+	from := []string{}
 	for _, m := range r.Messages {
 		if m.Said == nil {
 			continue
 		}
 		for _, p := range m.Said.Proposals {
-			if p.Key != f.Key || p.Prompt == "" || !strings.HasSuffix(strings.TrimSpace(prompt), "\n"+strings.TrimSpace(p.Prompt)) {
+			own := strings.TrimSpace(p.Prompt)
+			if p.Key != f.Key || own == "" || len(own) < len(advice) || !strings.HasSuffix(prompt, "\n"+own) {
 				continue
+			}
+			if len(own) > len(advice) { // the shorter one is only how this one ends
+				advice, from = own, nil
 			}
 			if m.Said.From == nil {
 				from = join(from, everySource())
@@ -273,7 +296,7 @@ func (r record) madeFrom(prompt string, f Fact) []string {
 			from = join(from, m.Said.From)
 		}
 	}
-	return from
+	return bounded(join([]string{sourceOf(f), origin(f.Key, f.Version)}, from))
 }
 
 func (k *Keeper) hidesPath() string { return filepath.Join(filepath.Dir(k.Path()), "hidden.json") }

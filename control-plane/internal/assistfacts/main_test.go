@@ -152,6 +152,8 @@ func TestHandleMain(t *testing.T) {
 		{"the sources of a voice", "running", 200, with(`"readTo"`, `"voice":{"sources":[{"name":"queues","off":false}]},"readTo"`), WorkspaceRead, true},
 		{"a source of a voice without its fields", "running", 200, with(`"readTo"`, `"voice":{"sources":[null]},"readTo"`), WorkspaceFailed, true},
 		{"a source of a voice that does not say", "running", 200, with(`"readTo"`, `"voice":{"sources":[{"name":"queues"}]},"readTo"`), WorkspaceFailed, true},
+		{"made from null", "running", 200, with(`"unsure":[`, `"said":{"state":"done","from":[null]},"unsure":[`), WorkspaceFailed, true},
+		{"made from a source", "running", 200, with(`"unsure":[`, `"said":{"state":"done","from":["queues"]},"unsure":[`), WorkspaceRead, true},
 		{"made from another type", "running", 200, with(`"unsure":[`, `"said":{"state":"done","from":"queues"},"unsure":[`), WorkspaceFailed, true},
 		{"a voice of another type", "running", 200, with(`"readTo"`, `"voice":[],"readTo"`), WorkspaceFailed, true},
 		{"a destination without its route", "running", 200, with(`"readTo"`, `"voice":{"to":{"kind":"claude"}},"readTo"`), WorkspaceFailed, true},

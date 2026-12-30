@@ -281,6 +281,9 @@ func checkAnswer(out mainAnswer, handed []byte) error {
 		if m.Said != nil && m.Said.State == "" {
 			return fmt.Errorf("a summary that does not say whether it was written")
 		}
+		if m.Said != nil && slices.Contains(m.Said.From, "") { // null decodes as ""
+			return fmt.Errorf("a summary made from something without a name")
+		}
 		for _, u := range m.Unsure {
 			if u.Source == "" || len(u.Reasons) == 0 {
 				return fmt.Errorf("a message that does not say what it is unsure of")

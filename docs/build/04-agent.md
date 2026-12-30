@@ -966,7 +966,7 @@ the member has read; it never goes back.
 - **Text keeps the names of the sources it was made from** (`from` of a summary and of a thread). Once one of them is off,
   what a model added to a first prompt is no longer shown, a press that still holds it is refused as stale, and the
   extracts of a session started with it go to no model. `from` also holds a short
-  hash of each fact: the extracts of a session whose first prompt can tell of a fact hidden since stay back too. "Start" itself
+  hash of each fact, up to 200, beyond which any hidden fact counts: the extracts of a session whose first prompt can tell of a fact hidden since stay back too. "Start" itself
   does not ask this, because the member reads the prompt there. Text of an earlier Agent, without `from`, counts as made from all.
 - **Apart from what a model wrote, a message holds facts, not sentences.** The Console words them (`features/assistant/facts.ts`)
   in the display language, and compares each with the present one by `key` and `version`.
