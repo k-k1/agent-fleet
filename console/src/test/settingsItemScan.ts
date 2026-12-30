@@ -91,6 +91,10 @@ interface Module {
   values: ValueSpot[];
 }
 
+/** A shared part handing its own prop down; the id is checked where the part is used. */
+const handsDown = (file: string, attr: ts.JsxAttribute) =>
+  isShared(file) && !!attr.initializer && ts.isJsxExpression(attr.initializer) && !!attr.initializer.expression && ts.isIdentifier(attr.initializer.expression);
+
 /** Parsed files, by name and text: a test scans the tree several times with one file changed. */
 const parsed = new Map<string, { text: string; sf: ts.SourceFile }>();
 function parse(file: string, text: string): ts.SourceFile {
@@ -236,7 +240,10 @@ export class SettingsScan {
     }
     if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n)) {
       const open = ts.isJsxElement(n) ? n.openingElement : n;
-      if (n !== self && open.attributes.properties.some((p) => ts.isJsxAttribute(p) && p.name.getText(sf) === ITEM_ATTR)) return 0;
+      // An element with an entry of its own is counted there. One a shared part hands its caller's id
+      // to is still the caller's.
+      const attr = open.attributes.properties.find((p): p is ts.JsxAttribute => ts.isJsxAttribute(p) && p.name.getText(sf) === ITEM_ATTR);
+      if (n !== self && attr && !handsDown(sf.fileName, attr)) return 0;
       const tag = open.tagName.getText(sf);
       if (/^(input|select|textarea)$/.test(tag)) own = 1;
       else if (names.has(tag)) own = this.countRef(names.get(tag)!);
@@ -382,8 +389,7 @@ export class SettingsScan {
           }
         }
         const init = attr.initializer;
-        // A shared part handing its own prop down; the id is checked where the part is used.
-        if (isShared(file) && init && ts.isJsxExpression(init) && init.expression && ts.isIdentifier(init.expression)) return null;
+        if (handsDown(file, attr)) return null;
         const expr = init && (ts.isJsxExpression(init) ? init.expression : ts.isStringLiteral(init) ? init : undefined);
         const ids = expr ? idPatterns(expr) : null;
         if (!ids) {

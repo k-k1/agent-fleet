@@ -231,6 +231,13 @@ describe("a control left out on purpose", { timeout: 30_000 }, () => {
     expect(problemsWith(reader)).toEqual([expect.stringContaining("2 controls under one value")]);
   });
 
+  it("is reported when it joins the row a shared part draws with its caller's id", () => {
+    const row = "<Row data-settings-item={item} label={agentOf(kind).assistantName}>";
+    const problems = problemsWith(changed(S + "parts/aiModelRow.tsx", row, row + '<input type="checkbox" />'));
+    expect(problems.length).toBeGreaterThan(1); // once for each use of the part
+    expect(problems.filter((p) => !/2 controls under one value, <AiModelRow/.test(p))).toEqual([]);
+  });
+
   it("is reported when a component is loaded on demand, through a barrel too", () => {
     const file = S + "personal/InstructionsTab.tsx";
     const line = '<p className="ds-hint">{tr("instr.intro")}</p>';
