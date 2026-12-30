@@ -22,6 +22,7 @@
 - **[MCP]** `/mcp` からアーカイブ済みのセッションを検索して復元。Console へのリンクも返す ([#7387](https://github.com/k-k1/agent-fleet/pull/7387), [#7388](https://github.com/k-k1/agent-fleet/pull/7388), [#7396](https://github.com/k-k1/agent-fleet/pull/7396))
 - **[ワークスペース]** ホームのクリーンアップ後も AWS SSO、Google Cloud、Antigravity、Grok、Kiro、OpenCode Console のサインインを保持 ([#7332](https://github.com/k-k1/agent-fleet/issues/7332))
 - **[モバイル]** ターミナルの長押しで貼り付け ([#7339](https://github.com/k-k1/agent-fleet/issues/7339))
+- **[Console]** 「スペース」の見出しの ＋ ボタンから、新しいスペースで開始 ([#7461](https://github.com/k-k1/agent-fleet/issues/7461))
 - **[エージェント]** セッションが多いときや会話が長いときの繰り返し処理を削減 ([#7430](https://github.com/k-k1/agent-fleet/issues/7430))
 - **[Claude Code]** 自分の AWS プロファイルを使う Amazon Bedrock で、応答を待つ時間を延長 ([#7015](https://github.com/k-k1/agent-fleet/issues/7015))
 - **[Console]** リポジトリを指す「プロジェクト」を「リポジトリ」に変更 ([#7059](https://github.com/k-k1/agent-fleet/issues/7059))

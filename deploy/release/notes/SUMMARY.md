@@ -23,6 +23,7 @@ From 0.24.0, a line that came from a GitHub issue ends with its number, linked t
 - **[mcp]** Search and restore archived sessions over `/mcp`, with links to the Console ([#7387](https://github.com/k-k1/agent-fleet/pull/7387), [#7388](https://github.com/k-k1/agent-fleet/pull/7388), [#7396](https://github.com/k-k1/agent-fleet/pull/7396))
 - **[workspace]** Keep the AWS SSO, Google Cloud, Antigravity, Grok, Kiro and OpenCode Console sign-ins through Clean home ([#7332](https://github.com/k-k1/agent-fleet/issues/7332))
 - **[mobile]** Paste into the terminal with a long press ([#7339](https://github.com/k-k1/agent-fleet/issues/7339))
+- **[console]** A ＋ button on the Spaces heading to start in a new space ([#7461](https://github.com/k-k1/agent-fleet/issues/7461))
 - **[agent]** Less repeated work with many sessions or a long conversation ([#7430](https://github.com/k-k1/agent-fleet/issues/7430))
 - **[claude]** Longer waits for a silent call on Amazon Bedrock with your own AWS profile ([#7015](https://github.com/k-k1/agent-fleet/issues/7015))
 - **[console]** Say "repository" instead of "project" for a repository ([#7059](https://github.com/k-k1/agent-fleet/issues/7059))
