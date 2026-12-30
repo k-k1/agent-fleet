@@ -98,16 +98,18 @@ export function StartModal({ kinds, access, claudeExpired, settling, draft, onLa
   const startWork = useStartWork();
 
   // The Terminal view opens the hub on the SSM host picker; every other way in starts at the places.
-  const [stage, setStage] = useState<Stage>(() => useSessionsStore.getState().startStage ?? "place");
+  const [startStage] = useState(() => useSessionsStore.getState().startStage);
+  const [stage, setStage] = useState<Stage>(startStage === "ssm" ? "ssm" : "place");
   const [busy, setBusy] = useState(false);
   // After creating a kind=ssm session: the created name while the SSO handshake runs.
   const [ssmLogin, setSsmLogin] = useState<string | null>(null);
 
   // --- place: the accordion (space / repository / other) ---
   const [storedSection, setSection] = useFoldValue(SECTION_KEY);
-  // A space seeded by the launch (a handoff from a space session) opens the space section whatever
-  // the remembered one is, until the member opens another; that choice is not written over theirs.
-  const [pinSpace, setPinSpace] = useState(!!seedSpace);
+  // A space seeded by the launch (a handoff from a space session), or the Spaces section's ＋, opens
+  // the space section whatever the remembered one is, until the member opens another; that choice is
+  // not written over theirs.
+  const [pinSpace, setPinSpace] = useState(!!seedSpace || startStage === "space");
   const section: Section = pinSpace ? "space" : storedSection === "repo" || storedSection === "other" ? storedSection : "space";
   const openSection = (k: Section) => {
     setPinSpace(false);

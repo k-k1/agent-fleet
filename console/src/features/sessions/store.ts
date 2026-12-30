@@ -29,12 +29,14 @@ interface SessionsStore {
    * and onboarding bump this; StartHost — which owns the StartModal —
    * watches it. */
   startTick: number;
-  /** The stage the next hub opens on: null = the places list. Set by openStartAt, and read once by
-   *  the hub when it mounts. */
-  startStage: "ssm" | null;
+  /** Where the next hub opens: "ssm" = the SSM host picker, "space" = the places list with the space
+   *  section open whatever section is remembered, null = the places list on the remembered one. Set
+   *  by openStartAt, and read once by the hub when it mounts. */
+  startStage: "ssm" | "space" | null;
   openStart(): void;
-  /** Open the Start hub directly on its SSM host picker (the Terminal view's "SSM session"). */
-  openStartAt(stage: "ssm"): void;
+  /** Open the Start hub at one place: its SSM host picker (the Terminal view's "SSM session") or its
+   *  space section (the Spaces section's ＋). */
+  openStartAt(stage: "ssm" | "space"): void;
   refresh(): Promise<void>;
   /** refresh() for a caller that must know the outcome: true when a list at least as new as this
    * call is in the store, false when the read failed. */

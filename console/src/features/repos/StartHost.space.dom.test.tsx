@@ -166,6 +166,25 @@ describe("Start hub — start in a space", () => {
     expect((createCalls()[0][2] as Record<string, unknown>).inbox_memo_id).toBe("im1"); // it did get the memo
   });
 
+  it("opens on a new space from the Spaces section's ＋, and leaves the remembered section alone", async () => {
+    writeFoldValue("af-start-section", "repo");
+    await act(async () => useSessionsStore.getState().openStartAt("space"));
+    await settle();
+    expect(head(t("start.sec_space")).getAttribute("aria-expanded")).toBe("true");
+    const place = document.querySelector<HTMLButtonElement>(".start-place-chip--btn")!; // a button: not locked
+    expect(place.textContent).toContain(t("start.place_new_space"));
+    // Another section can still be opened from there.
+    expect(head(t("start.sec_repo")).disabled).toBe(false);
+    await typeInto(hubBox(), "draft a memo");
+    await click(spaceGo());
+    expect(createCalls()[0][2]).toMatchObject({ space: { name: "" }, initial_prompt: "draft a memo" });
+    // The next ordinary opening is on the section the member used last.
+    await act(async () => useSessionsStore.getState().openStart());
+    await settle();
+    expect(head(t("start.sec_repo")).getAttribute("aria-expanded")).toBe("true");
+    expect(head(t("start.sec_space")).getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("starts the draft over at each opening of the hub", async () => {
     await openHub();
     await typeInto(hubBox(), "古い下書き");
