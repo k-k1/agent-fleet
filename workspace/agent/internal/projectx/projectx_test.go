@@ -617,13 +617,18 @@ func TestListedCopiesReadALongHistoryOnce(t *testing.T) {
 	if n := look(); n != 0 {
 		t.Fatalf("%d copies: the history was not cut", n)
 	}
-	busy := func() bool {
+	paused := func() (dirs []string) {
 		longLooks.Lock()
 		defer longLooks.Unlock()
-		return !longLooks.m[p.ID].IsZero()
+		for key := range longLooks.m {
+			if dir, _, _ := strings.Cut(key, "\x00"); strings.HasPrefix(dir, h) {
+				dirs = append(dirs, filepath.Base(dir))
+			}
+		}
+		return dirs
 	}
 	longLooks.running.Wait()
-	if busy() {
+	if len(paused()) > 0 {
 		t.Fatal("the long look read the history and still blocks the next one")
 	}
 	if n := look(); n != 1 {
@@ -631,20 +636,46 @@ func TestListedCopiesReadALongHistoryOnce(t *testing.T) {
 	}
 
 	// More time does not help with an address that differs.
+	addr, err := gitOut(t.Context(), dir, "remote", "get-url", "origin")
+	if err != nil {
+		t.Fatal(err)
+	}
 	git(t, dir, "remote", "set-url", "origin", "https://example.com/other.git")
-	if n := look(); n != 0 || busy() {
-		t.Errorf("%d copies of another address, looked at again: %v", n, busy())
+	if n := look(); n != 0 || len(paused()) > 0 {
+		t.Errorf("%d copies of another address, looked at again: %v", n, paused())
 	}
 
-	// Nor again and again with a history that a whole request does not fit.
+	// A history that a whole request does not fit is not walked again and again, and does not keep
+	// another repository from being read.
+	git(t, dir, "remote", "set-url", "origin", addr)
+	clone(t, h, src, "never")
+	p, err = Update(t.Context(), p.ID, p.Revision, Draft{Name: "P", Repos: []RepoRef{{Folder: "never"}, {Folder: "web"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(h, "repos", "never")); err != nil {
+		t.Fatal(err)
+	}
+	clone(t, h, src, "never")
 	clear(rootsCache.m)
-	swapGit(t, filepath.Join(h, "never"), `case "$*" in *rev-list*) exec sleep 30;; esac`)
+	swapGit(t, filepath.Join(h, "slow"), `case "$PWD $*" in */never*rev-list*) exec sleep 30;; esac`) // others still take 2 s
 	old := rootsTimeout
-	rootsTimeout = 300 * time.Millisecond
+	rootsTimeout = 3 * time.Second
 	t.Cleanup(func() { rootsTimeout = old })
-	lookLonger(p)
+	never := Listed{Copy: copyIn("never"), entry: p.Repos[0]}
+	lookLonger([]Listed{never})
 	longLooks.running.Wait()
-	if !busy() {
-		t.Error("a history that was cut in the long look is walked again at once")
+	if got := paused(); !slices.Equal(got, []string{"never"}) {
+		t.Fatalf("paused after a long look that was cut = %v", got)
+	}
+	lookLonger([]Listed{never, {Copy: copyIn("web"), entry: p.Repos[1]}})
+	longLooks.running.Wait()
+	if got := paused(); !slices.Equal(got, []string{"never"}) {
+		t.Errorf("paused = %v", got)
+	}
+	short, cancel := context.WithTimeout(t.Context(), lookTimeout-rootsTimeout+time.Second)
+	defer cancel()
+	if got := ListedCopies(short, p.ID); len(got) != 1 || filepath.Base(got[0].Dir) != "web" {
+		t.Errorf("beside a history that never fits = %v", got)
 	}
 }

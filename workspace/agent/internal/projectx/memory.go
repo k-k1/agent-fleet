@@ -3,6 +3,7 @@ package projectx
 import (
 	"context"
 	"log"
+	"maps"
 	"reflect"
 	"slices"
 	"sync"
@@ -57,19 +58,20 @@ func ListedCopies(ctx context.Context, id string) []Listed {
 	if listedJudged != nil {
 		listedJudged()
 	}
-	var out []Listed
+	var out, cut []Listed
 	for i, r := range vs[0].Repos {
 		switch {
 		case r.cut:
-			lookLonger(p)
+			cut = append(cut, all[i])
 		case r.State == RepoOK && all[i].Still():
 			out = append(out, all[i])
 		}
 	}
+	lookLonger(cut)
 	return out
 }
 
-// longLooks holds, by project, until when lookLonger is not to look again.
+// longLooks holds, by working copy, until when lookLonger is not to look at it again.
 var longLooks = struct {
 	sync.Mutex
 	m       map[string]time.Time
@@ -80,25 +82,35 @@ var longLooks = struct {
 // every lookup.
 const longLookPause = 10 * time.Minute
 
-// lookLonger judges the project again with all the time a request can have, in the background. A
+// lookLonger judges the entries again with all the time a request can have, in the background. A
 // history that does not fit in the shorter time of ListedCopies would be cut every time; read
-// once, it is remembered (rootsCache).
-func lookLonger(p Project) {
+// once, it is remembered (rootsCache). One that is cut again pauses its own copy only: another
+// clone in the folder, or another repository, may well fit.
+func lookLonger(cut []Listed) {
+	key := func(l Listed) string { return l.Dir + "\x00" + l.id }
 	longLooks.Lock()
 	defer longLooks.Unlock()
-	if time.Now().Before(longLooks.m[p.ID]) {
+	now := time.Now()
+	maps.DeleteFunc(longLooks.m, func(_ string, until time.Time) bool { return now.After(until) })
+	cut = slices.DeleteFunc(cut, func(l Listed) bool { _, paused := longLooks.m[key(l)]; return paused })
+	if len(cut) == 0 {
 		return
 	}
-	longLooks.m[p.ID] = time.Now().Add(longLookPause)
+	var p Project
+	for _, l := range cut {
+		longLooks.m[key(l)] = now.Add(longLookPause)
+		p.Repos = append(p.Repos, l.entry)
+	}
 	longLooks.running.Add(1)
 	go func() {
 		defer longLooks.running.Done()
-		vs := views(context.Background(), []Project{p})
-		if slices.ContainsFunc(vs[0].Repos, func(r RepoView) bool { return r.cut }) {
-			return
-		}
+		v := views(context.Background(), []Project{p})[0]
 		longLooks.Lock()
 		defer longLooks.Unlock()
-		delete(longLooks.m, p.ID)
+		for i, l := range cut {
+			if !v.Repos[i].cut {
+				delete(longLooks.m, key(l))
+			}
+		}
 	}()
 }
