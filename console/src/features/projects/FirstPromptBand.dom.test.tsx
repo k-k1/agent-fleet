@@ -13,7 +13,7 @@ vi.mock("../../core/api/client.ts", async (orig) => ({
 }));
 const { FirstPromptBand } = await import("./FirstPromptBand.tsx");
 const { sendFirstPrompt, setFirstPromptFiles, useFirstPrompts } = await import("./firstPrompt.ts");
-const { readAttachDraft, settleAttachDraft } = await import("../../lib/attachDraft.ts");
+const { readAttachDraft, settleAttachDraft, writeAttachDraft } = await import("../../lib/attachDraft.ts");
 const { useSessionsStore } = await import("../sessions/store.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
@@ -40,7 +40,7 @@ beforeEach(() => {
   apiJSONStatus.mockReset().mockResolvedValue({ status: 200, res: { session: "s1", state: "unknown" } });
   pasteImage.mockReset().mockResolvedValue({ status: 200, path: "/up/a.png" });
   useSessionsStore.setState({ refresh: async () => true } as never);
-  useFirstPrompts.setState({ sending: {} });
+  useFirstPrompts.setState({ sending: {}, unkept: {} });
   setFirstPromptFiles("pp_1", []);
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
@@ -117,27 +117,61 @@ describe("the first task of a session started from a project", () => {
     await act(async () => vi.waitFor(() => expect(useFirstPrompts.getState().files.pp_1).toEqual([])));
   });
 
-  it("has kept the files when a delivery is refused, and says so when it could not", async () => {
-    const send = (read: () => Promise<ArrayBuffer>) => {
-      const file = Object.assign(new File(["x"], "a.png", { type: "image/png" }), { arrayBuffer: read });
-      const toast = vi.fn();
-      return { toast, done: sendFirstPrompt("s1", "pp_1", [{ file, path: "" }], { toast: toast as never, current: () => true }) };
+  describe("when the first send fails", () => {
+    const key = "af.project-prompt.pp_1";
+    const png = (text: string) => new File([text], "image.png", { type: "image/png" });
+    const send = (file: File, current = () => true) => sendFirstPrompt("s1", "pp_1", [{ file, path: "" }], { toast: vi.fn() as never, current });
+    const shown = async () => {
+      await show({ projectPrompt: { id: "pp_1", waiting: true } });
+      return band()!.textContent!.includes(t("pjx.first_not_kept"));
     };
-    apiJSONStatus.mockResolvedValue({ status: 409, res: { error: { code: "project_prompt_busy", message: "" } } });
-    let land!: (b: ArrayBuffer) => void;
-    const slow = send(() => new Promise((r) => (land = r)));
-    let ended = false;
-    void slow.done.then(() => (ended = true));
-    await vi.waitFor(() => expect(slow.toast).toHaveBeenCalledOnce()); // the refusal
-    expect(ended).toBe(false);
-    land(new Uint8Array([1]).buffer);
-    expect(await slow.done).toBe(false);
-    expect((await readAttachDraft("af.project-prompt.pp_1")).map((r) => r.path)).toEqual(["/up/a.png"]);
-    expect(slow.toast).toHaveBeenCalledOnce();
 
-    const lost = send(() => Promise.reject(new Error("gone")));
-    expect(await lost.done).toBe(false);
-    expect(lost.toast).toHaveBeenLastCalledWith(t("pjx.first_not_kept"), { kind: "warn", persist: true });
+    it("ends only once the files are kept", async () => {
+      apiJSONStatus.mockResolvedValue({ status: 409, res: { error: { code: "project_prompt_busy", message: "" } } });
+      let land!: (b: ArrayBuffer) => void;
+      const file = Object.assign(png("x"), { arrayBuffer: () => new Promise<ArrayBuffer>((r) => (land = r)) });
+      let ended = false;
+      const done = send(file).then((ok) => ((ended = true), ok));
+      await vi.waitFor(() => expect(apiJSONStatus).toHaveBeenCalled());
+      await new Promise((r) => setTimeout(r, 20));
+      expect(ended).toBe(false);
+      land(new Uint8Array([1]).buffer);
+      expect(await done).toBe(false);
+      expect((await readAttachDraft(key)).map((r) => r.path)).toEqual(["/up/a.png"]);
+      expect(await shown()).toBe(false);
+    });
+
+    it("says in the session that only this page has them, also after a change of workspace", async () => {
+      const file = Object.assign(png("x"), { arrayBuffer: () => Promise.reject(new Error("gone")) });
+      expect(await send(file, () => false)).toBe(false);
+      expect(await shown()).toBe(true);
+      await press(t("pjx.first_clear"));
+      expect(band()!.textContent).not.toContain(t("pjx.first_not_kept"));
+    });
+
+    it("says so when another tab has put its own file there", async () => {
+      const other = async (item: { path: string; file: File }) => {
+        await settleAttachDraft(key);
+        await writeAttachDraft(key, [{ name: "image.png", type: "image/png", image: true, ...item }]);
+      };
+      // Uploaded, and replaced while the delivery is out.
+      pasteImage.mockReset().mockResolvedValue({ status: 200, path: "/up/a.png" });
+      apiJSONStatus.mockImplementation(async () => {
+        await other({ path: "/up/b.png", file: png("a") });
+        return { status: 409, res: { error: { code: "project_prompt_busy", message: "" } } };
+      });
+      expect(await send(png("a"))).toBe(false);
+      expect(await shown()).toBe(true);
+    });
+
+    it("tells two pasted pictures of one name and size apart", async () => {
+      // The file of this page is read differently than what was stored: as after another tab's write.
+      const reads = ["b", "a"];
+      const file = Object.assign(png("a"), { arrayBuffer: async () => new TextEncoder().encode(reads.shift() ?? "a").buffer });
+      pasteImage.mockRejectedValue(new Error("down"));
+      expect(await send(file)).toBe(false);
+      expect(await shown()).toBe(true);
+    });
   });
 
   it("asks before it sends without the files of the launch", async () => {

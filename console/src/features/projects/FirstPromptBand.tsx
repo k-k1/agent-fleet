@@ -26,6 +26,7 @@ export function FirstPromptBand({ session }: { session?: Session | null }) {
   const held = useFirstPrompts((s) => s.files[id]);
   const files = held ?? NONE;
   const sending = useFirstPrompts((s) => !!s.sending[id]);
+  const unkept = useFirstPrompts((s) => !!s.unkept[id]);
   const load = !!first?.waiting && !held;
   useEffect(() => {
     if (load) void loadFirstPromptFiles(id);
@@ -60,6 +61,7 @@ export function FirstPromptBand({ session }: { session?: Session | null }) {
       <span className="pjx-band-txt">
         {tr(sending ? "pjx.first_sending" : waiting ? "pjx.first_waiting" : unknown ? "pjx.first_unknown" : "pjx.first_failed")}
         {waiting && files.length > 0 && <span className="muted"> {files.map((f) => f.file.name).join(", ")}</span>}
+        {waiting && files.length > 0 && unkept && <div>{tr("pjx.first_not_kept")}</div>}
       </span>
       {waiting && (
         <>
