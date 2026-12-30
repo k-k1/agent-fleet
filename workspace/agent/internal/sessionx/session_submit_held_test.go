@@ -1140,19 +1140,43 @@ func failedAfterHold(t *testing.T) string {
 	return failed
 }
 
+// newModelLoadFailsPane is a held pane whose model load fails once the watch has entered the prompt
+// again, and whose watch ends on that frame. Neither waits for the pane or a short window: behind a
+// 600 ms window a stall of about that length left one Enter, and the failure was never shown.
+func newModelLoadFailsPane(t *testing.T, name string) *heldPane {
+	t.Helper()
+	failed := failedAfterHold(t)
+	p := newHeldPane(t, name, heldUntil(t, 0))
+	// Neither is waited out: the failed frame ends the window, and an empty composer, which the
+	// pane shows until it has read the first Enter, is never taken for a submit.
+	submitCheckWindow, submitSettle = time.Minute, time.Minute
+	keyTimeout = 10 * time.Second
+	enteredAgain, shown := false, 0
+	press := pressKeys
+	pressKeys = func(pane string, d time.Duration, keys ...string) error {
+		enteredAgain = true
+		return press(pane, d, keys...)
+	}
+	held := captureBootPane
+	captureBootPane = func(ctx context.Context, pane string) (string, error) {
+		if !enteredAgain {
+			return held(ctx, pane)
+		}
+		// The window stays open over the first of these reads, ten of submitCheckEvery and so past
+		// heldEnterEvery: a key the watch wrongly pressed on the failed frame still reaches the pane.
+		if shown++; shown >= 10 {
+			submitCheckWindow = 0
+		}
+		return failed, nil
+	}
+	return p
+}
+
 // A model load that fails after a startup hold leaves the held text where it is, and says why: no
 // key goes to a composer that a member may have added to since it was read, and a sender is still
 // told not to send the text again.
 func TestHeldSubmitThenModelLoadFailureKeepsTheTextAndSaysWhy(t *testing.T) {
-	failed := failedAfterHold(t)
-	screen := heldUntil(t, 0)
-	p := newHeldPane(t, "held-then-failed", func(keys string) string {
-		if strings.Count(keys, keyEnter) >= 2 {
-			return failed
-		}
-		return screen(keys)
-	})
-	submitCheckWindow = 600 * time.Millisecond
+	p := newModelLoadFailsPane(t, "held-then-failed")
 	w := p.input(heldPrompt)
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "prompt_left_in_box") ||
 		!strings.Contains(w.Body.String(), "models") {
@@ -1167,15 +1191,7 @@ func TestHeldSubmitThenModelLoadFailureKeepsTheTextAndSaysWhy(t *testing.T) {
 // prompt_left_in_box (a Console from before the detail existed must still tell a member to look in
 // the terminal, not to send it again), and a detail names the model load for the Console that knows it.
 func TestHeldInitialPromptThenModelLoadFailureNamesItInTheDetail(t *testing.T) {
-	failed := failedAfterHold(t)
-	screen := heldUntil(t, 0)
-	p := newHeldPane(t, "held-launch-then-failed", func(keys string) string {
-		if strings.Count(keys, keyEnter) >= 2 {
-			return failed
-		}
-		return screen(keys)
-	})
-	submitCheckWindow = 600 * time.Millisecond
+	p := newModelLoadFailsPane(t, "held-launch-then-failed")
 	deliverInitialPrompt(p.name, heldPrompt, raiseInitialPrompt(p.name))
 	state, reason := initialState(t, p.name)
 	if state != session.InitialPromptFailed || reason != "prompt_left_in_box" {
