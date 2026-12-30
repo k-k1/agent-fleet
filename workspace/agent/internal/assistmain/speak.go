@@ -341,7 +341,16 @@ func (k *Keeper) input(in material) (data string, ids map[string]Fact, quoted bo
 		}
 		return out
 	}
-	out := toldInput{Now: k.Now().Format(time.RFC3339), Facts: []toldFact{}}
+	// The model takes a time from here into its text as it stands, so both are of the member's clock: the
+	// workspace's can be another, and a Since is in UTC.
+	zone := k.Zone()
+	local := func(s string) string {
+		if t, err := time.Parse(time.RFC3339, s); err == nil {
+			return t.In(zone).Format(time.RFC3339)
+		}
+		return clean(s)
+	}
+	out := toldInput{Now: k.Now().In(zone).Format(time.RFC3339), Facts: []toldFact{}}
 	bySession := map[string][]toldQuotes{}
 	var order []string
 	for _, e := range in.extracts {
@@ -361,7 +370,7 @@ func (k *Keeper) input(in material) (data string, ids map[string]Fact, quoted bo
 			break
 		}
 		t := toldFact{ID: "f" + strconv.Itoa(i+1), Kind: clean(f.Kind), Reasons: all(f.Reasons), Title: clean(f.Title), Item: clean(f.Item), Repo: clean(f.Repo),
-			Folder: clean(f.Folder), Branch: clean(f.Branch), Since: clean(f.Since), Old: f.Seen != assistfacts.SeenNow, Told: in.told[f.Key+"\n"+f.Version],
+			Folder: clean(f.Folder), Branch: clean(f.Branch), Since: local(f.Since), Old: f.Seen != assistfacts.SeenNow, Told: in.told[f.Key+"\n"+f.Version],
 			CanStart: offered(in.offers, f)}
 		for _, s := range f.Sessions {
 			if d := clean(s.Display); d != "" && len(t.Sessions) < 3 {

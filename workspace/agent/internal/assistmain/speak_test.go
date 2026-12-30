@@ -652,3 +652,25 @@ func TestAMessageByItsID(t *testing.T) {
 		t.Errorf("unknown: %d", rec.Code)
 	}
 }
+
+// The times the model reads are of the member's clock, whatever the workspace's is.
+func TestTheModelReadsTheTimesOfTheMember(t *testing.T) {
+	kathmandu, err := time.LoadLocation("Asia/Kathmandu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, calls := speaking(t, good)
+	f.k.Zone = func() *time.Location { return kathmandu }
+	f.now = time.Date(2026, 12, 30, 2, 44, 31, 0, time.UTC).In(time.FixedZone("JST", 9*60*60))
+	f.own.Facts[0].Since = "2026-12-30T02:28:27Z"
+	f.refresh("p1")
+	f.k.writes.Wait()
+	if len(*calls) != 1 {
+		t.Fatalf("%d calls", len(*calls))
+	}
+	for _, want := range []string{`"now":"2026-12-30T08:29:31+05:45"`, `"since":"2026-12-30T08:13:27+05:45"`} {
+		if !strings.Contains((*calls)[0].prompt, want) {
+			t.Errorf("%s is not in %s", want, (*calls)[0].prompt)
+		}
+	}
+}
