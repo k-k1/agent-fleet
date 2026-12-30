@@ -112,6 +112,9 @@ export interface Voice {
   latest?: string;
 }
 
+/** What it may look at and pass on. */
+export type May = Pick<Voice, "sources" | "extracts">;
+
 export interface SourceChoice {
   name: string;
   off: boolean;

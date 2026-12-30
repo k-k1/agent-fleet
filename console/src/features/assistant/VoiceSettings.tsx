@@ -43,7 +43,7 @@ function Of({ running }: { running: boolean }) {
     const v = await setAssistantVoice(c).catch(() => null);
     if (rev !== getFoldScopeRev()) return; // of another user or tenant
     if (v && "seen" in v) setVoice(v);
-    useSettingsChanged.setState((s) => ({ n: s.n + 1, sources: v && "seen" in v ? v.sources : undefined }));
+    useSettingsChanged.setState((s) => ({ n: s.n + 1, may: v && "seen" in v ? { sources: v.sources, extracts: v.extracts } : undefined }));
     // An Agent that was replaced by an older one ignores what it does not know.
     const kept = v && "seen" in v && (c.limit === undefined || v.limit === c.limit) && (!c.quiet || (v.quiet?.from === c.quiet.from && v.quiet.to === c.quiet.to)) && (!c.source || !!v.sources?.some((s) => s.name === c.source!.name && s.off === c.source!.off));
     if (!kept) toast(tr("asst.main.voice.failed"), { kind: "error" });

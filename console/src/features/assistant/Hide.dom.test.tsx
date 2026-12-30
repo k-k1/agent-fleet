@@ -218,10 +218,45 @@ describe("a source that is off", () => {
     main = () => new Promise((r) => (answer = r));
     await show(<AssistantMain />);
     const { useSettingsChanged } = await import("./open.ts");
-    await act(async () => useSettingsChanged.setState((s) => ({ n: s.n + 1, sources: sources(["queues"]) })));
+    await act(async () => useSettingsChanged.setState((s) => ({ n: s.n + 1, may: { sources: sources(["queues"]), extracts: true } })));
     await act(async () => answer(json(view())));
     await settle();
     expect(button("To do 1")).toBeTruthy();
+  });
+
+  it("keeps the sources of the newest load beside a fact that is hidden", async () => {
+    const { useSettingsChanged } = await import("./open.ts");
+    main = () => json(view({ voice: { ...voice, sources: sources([]) } }));
+    await show(<AssistantMain />);
+    await act(async () => useSettingsChanged.setState((s) => ({ n: s.n + 1, may: { sources: sources([]), extracts: true } })));
+    await settle();
+    main = () => json(view({ voice: { ...voice, sources: sources(["queues"]) } })); // turned off in another tab
+    await press("Collect the present state again");
+    expect(button("To do 1")).toBeTruthy();
+    let answer!: (r: Response) => void;
+    main = () => new Promise((r) => (answer = r));
+    await press("Collect the present state again");
+    await press("Later: Fix login");
+    await act(async () => answer(json(view({ voice: { ...voice, sources: sources(["queues"]) } }))));
+    await settle();
+    await press("To do");
+    expect(cards()).toEqual([]);
+  });
+
+  it("takes the extracts into account at once", async () => {
+    const { useSettingsChanged } = await import("./open.ts");
+    const pr = fact({ key: "p", kind: "pull_request", reasons: ["checks_failed"], provider: "github", item: "acme/web#7", url: "https://github.com/acme/web/pull/7" });
+    const launch = { from: "s", dir: "/r", kind: "claude", driver: "tui", route: "bedrock", asks: true };
+    main = () =>
+      json(view({ facts: [pr], offers: [{ offer: { key: "p", version: "1", folder: "web", whole: true, launch }, audience: [] }],
+        messages: [{ id: "m1", kind: "summary", at, facts: [pr], said: { state: "done", opening: "x", from: ["pull_requests", "sessions", "extracts"], proposals: [{ key: "p", prompt: "Mind the plum" }] } }] }));
+    await show(<AssistantMain />);
+    expect(host.textContent).toContain("Mind the plum");
+    main = () => json({ error: { code: "x" } }, 500);
+    await act(async () => useSettingsChanged.setState((s) => ({ n: s.n + 1, may: { sources: sources([]), extracts: false } })));
+    await settle();
+    expect(host.textContent).not.toContain("Mind the plum");
+    expect(button("Start: acme/web#7")).toBeTruthy();
   });
 
   it("takes what a model added to a first prompt with it", () => {

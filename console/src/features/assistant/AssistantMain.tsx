@@ -32,7 +32,7 @@ import { useAssistantAsked, useSettingsChanged } from "./open.ts";
 import { messageShown } from "./talk.ts";
 import { useNotificationStore } from "../notifications/store.ts";
 import { unseenAssistantEventIDs } from "../notifications/read.ts";
-import type { Destination, Fact, HideUntil, MainView, Message, SaidOf, Source, SourceChoice, Thread, ThreadLine, Voice } from "./api.ts";
+import type { Destination, Fact, HideUntil, MainView, May, Message, SaidOf, Source, Thread, ThreadLine, Voice } from "./api.ts";
 import { FIRST, FirstMessage } from "./FirstMessage.tsx";
 import { factActions } from "./actions.ts";
 import { Answer, questionFor } from "./Answer.tsx";
@@ -86,17 +86,17 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
   const [lookNow, setLookNow] = useState(0);
   // The Agent writes no summary for a look. An older one would take it for a press.
   const knowsLook = useRef(false);
-  // Counts the answers to "Later" and to a change of the sources: a load that was under way meanwhile holds an older state.
+  // Counts the answers to "Later" and the like: a load that was under way meanwhile holds an older state.
   const hides = useRef(0);
-  // The sources of the last change of the settings, which can come before there is a view.
-  const setSources = useRef<SourceChoice[] | undefined>(undefined);
+  // What the settings answered since the last load began, also before there is a view.
+  const changed = useRef<May | undefined>(undefined);
   const [hiding, setHiding] = useState(false);
   const prefix = useId();
   const panel = useRef<HTMLDivElement>(null);
 
   const putVoice = useCallback((v: Voice) => {
-    // The sources go with the facts of the last load: this answer can be of before a change.
-    setView((now) => now && { ...now, voice: { ...v, sources: now.voice?.sources ?? v.sources } });
+    // What it may look at goes with the facts of the last load: this answer can be of before a change.
+    setView((now) => now && { ...now, voice: { ...v, ...(now.voice && { sources: now.voice.sources, extracts: now.voice.extracts }) } });
     // The same destination stays the same object: a new one would be reported as shown once more. One
     // that is no longer the destination goes: reporting it would take the place of the present one's.
     const { to } = v;
@@ -118,6 +118,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
     const notices = unseenAssistantEventIDs(useNotificationStore.getState().items, () => true);
     const mine = ++seq.current;
     const hidesThen = hides.current;
+    changed.current = undefined;
     setLoading(true);
     const r = await assistantMain(look && knowsLook.current ? LOOK : refresh).catch(() => null);
     if (mine !== seq.current || rev !== getFoldScopeRev()) return false;
@@ -137,11 +138,11 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
     setFailed(false);
     const messages = r.messages?.map((m) => (m.said?.state === "writing" && dropped.current.has(m.id) ? drop(m) : m));
     const older = hidesThen !== hides.current;
+    const may = changed.current as May | undefined; // set while the answer was awaited
     setView((now) => {
       // The Control Plane's facts alone: what is hidden goes on being so.
       if (r.workspace === "failed") return { ...r, hidden: now?.hidden, voice: now?.voice };
-      const sources = older ? (setSources.current ?? now?.voice?.sources) : undefined;
-      return { ...r, messages, hidden: older ? (now?.hidden ?? r.hidden) : r.hidden, voice: r.voice && { ...r.voice, sources: sources ?? r.voice.sources } };
+      return { ...r, messages, hidden: older ? (now?.hidden ?? r.hidden) : r.hidden, voice: r.voice && { ...r.voice, ...may } };
     });
     if (r.voice) putVoice(r.voice);
     if (r.voice && !wasTold(r.voice)) shownFor.current = null; // another tab can have been told of another one
@@ -271,11 +272,10 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
   useEffect(() => {
     if (settingsThen.current === settingsChanged) return;
     settingsThen.current = settingsChanged;
-    const { sources } = useSettingsChanged.getState();
-    if (sources) {
-      hides.current++;
-      setSources.current = sources;
-      setView((now) => now && { ...now, voice: now.voice && { ...now.voice, sources } });
+    const { may } = useSettingsChanged.getState();
+    if (may) {
+      changed.current = may;
+      setView((now) => now && { ...now, voice: now.voice && { ...now.voice, ...may } });
     }
     void load(undefined, true);
   }, [settingsChanged, load]);
