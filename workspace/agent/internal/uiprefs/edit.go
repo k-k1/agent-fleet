@@ -209,14 +209,16 @@ func Encode(prefs map[string]any) ([]byte, error) {
 	return out, nil
 }
 
-// KeepBroken puts aside the bytes of a preferences file that was not JSON, before it is replaced.
-func KeepBroken(b []byte) error { return writeAtomic(Path()+".broken", b) }
+// BrokenPath is where the last preferences file that was not JSON is kept.
+func BrokenPath() string { return Path() + ".broken" }
 
-// KeepPrevious parks the version before a write that shrinks learned data (ShrunkKeys).
-func KeepPrevious() error {
-	b, err := os.ReadFile(Path())
-	if err != nil || len(b) == 0 {
-		return err
+// KeepBroken keeps the bytes of a preferences file that was not JSON, once it has been replaced.
+func KeepBroken(b []byte) error { return writeAtomic(BrokenPath(), b) }
+
+// KeepPrevious parks the version from before a write that shrank learned data (ShrunkKeys).
+func KeepPrevious(b []byte) error {
+	if len(b) == 0 {
+		return errors.New("it could not be read")
 	}
 	return writeAtomic(BackupPath(), b)
 }

@@ -395,7 +395,8 @@ func editPrefsLocked(w http.ResponseWriter, r *http.Request, body []byte, change
 	defer uiprefs.Lock()()
 	prev, broken, err := uiprefs.ReadForWrite()
 	if err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, "read_failed", err.Error())
+		log.Printf("ui-prefs: cannot read the preferences for an edit: %v", err)
+		httpx.WriteErr(w, http.StatusInternalServerError, "read_failed", "the preferences could not be read")
 		return nil, nil
 	}
 	next, err := uiprefs.Apply(prev, changes)
@@ -420,12 +421,17 @@ func editPrefsLocked(w http.ResponseWriter, r *http.Request, body []byte, change
 	if prefsNeedMark(prev, next) && !memberorigin.RequireBody(w, r, body) {
 		return nil, nil
 	}
+	if err := storePrefs(prev, next, out); err != nil {
+		return nil, err
+	}
 	if broken != nil {
 		if err := uiprefs.KeepBroken(broken); err != nil {
-			return nil, err
+			log.Printf("ui-prefs: the preferences were not JSON, and their copy could not be kept: %v", err)
+		} else {
+			log.Printf("ui-prefs: the preferences were not JSON (copy kept at %s)", uiprefs.BrokenPath())
 		}
 	}
-	return next, storePrefs(prev, next, out)
+	return next, nil
 }
 
 // prefsNeedMark says whether replacing prev with next takes a decision that is the member's and not
@@ -450,15 +456,13 @@ func storePrefs(prev, obj map[string]any, body []byte) error {
 	if err := os.MkdirAll(filepath.Dir(uiprefs.Path()), 0o700); err != nil {
 		return err
 	}
-	// Only a write that shrinks accumulated data keeps a copy of the previous version before
-	// replacing it. Copying on every write would flush the version worth restoring on the very
-	// next one — what matters is holding on to the state just before the accident.
-	if lost := uiprefs.ShrunkKeys(prev, obj); len(lost) > 0 {
-		if err := uiprefs.KeepPrevious(); err != nil {
-			log.Printf("ui-prefs: backup before shrinking write failed: %v", err)
-		}
-		log.Printf("ui-prefs: incoming prefs drop accumulated keys %v (previous copy kept at %s)",
-			lost, uiprefs.BackupPath())
+	// Only a write that shrinks accumulated data keeps a copy of the previous version. Copying on
+	// every write would flush the version worth restoring on the very next one — what matters is
+	// holding on to the state just before the accident.
+	lost := uiprefs.ShrunkKeys(prev, obj)
+	var old []byte
+	if len(lost) > 0 {
+		old, _ = os.ReadFile(uiprefs.Path())
 	}
 	before := uiprefs.OpencodeCatalog()
 	peerBefore := uiprefs.PeerMessaging()
@@ -468,6 +472,14 @@ func storePrefs(prev, obj map[string]any, body []byte) error {
 	agentMemoryBefore := uiprefs.AgentMemory()
 	if err := uiprefs.WriteAtomic(body); err != nil {
 		return err
+	}
+	// After the write: a save that fails must not cost the copy from the accident before.
+	if len(lost) > 0 {
+		if err := uiprefs.KeepPrevious(old); err != nil {
+			log.Printf("ui-prefs: incoming prefs dropped accumulated keys %v and the previous copy could not be kept: %v", lost, err)
+		} else {
+			log.Printf("ui-prefs: incoming prefs dropped accumulated keys %v (previous copy kept at %s)", lost, uiprefs.BackupPath())
+		}
 	}
 	// Toggling peer messaging (docs/log/58) changes the launch argument of the session-side af
 	// server (--peer-messaging). Each CLI's native MCP config is written at materialize time, so

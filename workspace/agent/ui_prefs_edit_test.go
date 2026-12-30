@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -164,18 +165,88 @@ func TestEditUIPrefsAnswersAfterItsSave(t *testing.T) {
 		if code != http.StatusOK {
 			t.Errorf("the next save: %d", code)
 		}
+		close(w.release)
 	case <-time.After(5 * time.Second):
 		t.Error("the next save waits for the answer to the first")
+		close(w.release)
+		<-next
 	}
-	close(w.release)
 	<-finished
+}
+
+// What a waiting save compares with, and what decides whether it needs the mark, is the state the
+// save before it left.
+func TestAWaitingPrefsSaveJudgesWhatTheOneBeforeItLeft(t *testing.T) {
+	for name, c := range map[string]struct {
+		save func() int
+		want int
+	}{
+		"edit": {func() int { return editPrefs(t, `[{"path":["wrap"],"was":false,"now":true}]`, false).Code }, http.StatusConflict},
+		"put":  {func() int { return putPrefs(t, `{"memoryConsolidation":true}`, false).Code }, http.StatusForbidden},
+	} {
+		memberorigintest.Install(t)
+		writeUIPrefs(t, `{"wrap":false,"memoryConsolidation":true}`)
+		unlock := uiprefs.Lock()
+		done := make(chan int, 1)
+		go func() { done <- c.save() }()
+		time.Sleep(100 * time.Millisecond)
+		if err := uiprefs.WriteAtomic([]byte(`{"wrap":3,"memoryConsolidation":false}`)); err != nil {
+			t.Error(err)
+		}
+		unlock()
+		if code := <-done; code != c.want {
+			t.Errorf("%s: %d, want %d", name, code, c.want)
+		}
+		if got := uiprefs.Read(); got["wrap"] != 3.0 || got["memoryConsolidation"] != false {
+			t.Errorf("%s: stored %v", name, got)
+		}
+	}
+}
+
+// The preferences on a storage that takes no write: the copies kept beside the link are all there is
+// to go back to, and must outlive the failed save.
+func TestAFailedPrefsSaveKeepsTheEarlierCopies(t *testing.T) {
+	for name, c := range map[string]struct{ stored, changes, copy string }{
+		"broken": {`{"wrap":tr`, `[{"path":["wrap"],"now":true}]`, ".broken"},
+		"shrunk": {`{"quickReplies":{"ok":1}}`, `[{"path":["quickReplies"],"was":{"ok":1}}]`, ".prev"},
+	} {
+		writeUIPrefs(t, `{}`)
+		store := t.TempDir()
+		target := filepath.Join(store, "real.json")
+		for p, b := range map[string]string{target: c.stored, uiprefs.Path() + c.copy: "older"} {
+			if err := os.WriteFile(p, []byte(b), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Remove(uiprefs.Path()); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, uiprefs.Path()); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(store, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		rec := editPrefs(t, c.changes, false)
+		if err := os.Chmod(store, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if os.Geteuid() == 0 {
+			t.Skip("root writes anywhere")
+		}
+		now, _ := os.ReadFile(target)
+		kept, _ := os.ReadFile(uiprefs.Path() + c.copy)
+		if rec.Code != http.StatusInternalServerError || string(now) != c.stored || string(kept) != "older" {
+			t.Errorf("%s: %d, stored %q, kept %q", name, rec.Code, now, kept)
+		}
+	}
 }
 
 // A refused edit writes nothing, the copy of a broken file included.
 func TestEditUIPrefsPutsABrokenFileAsideOnlyWhenItWrites(t *testing.T) {
 	const damaged = `{"wrap":tr`
 	writeUIPrefs(t, damaged)
-	aside := uiprefs.Path() + ".broken"
+	aside := uiprefs.BrokenPath()
 	if err := os.WriteFile(aside, []byte("older"), 0o600); err != nil {
 		t.Fatal(err)
 	}
