@@ -77,6 +77,9 @@ describe("what became of a fact", () => {
   });
   it("lists the sources that did not tell everything", () => {
     const sources = [source("a"), source("b", { read: false }), source("c", { gaps: [{ reason: "stale" }] })];
-    expect(gapSources(sources).map((s) => s.name)).toEqual(["b", "c"]);
+    const view = { workspace: "read", collectedAt: "", facts: [], sources };
+    expect(gapSources(view).map((s) => s.name)).toEqual(["b", "c"]);
+    const voice = { seen: true, off: false, extracts: true, sources: [{ name: "b", off: true }, { name: "c", off: false }] };
+    expect(gapSources({ ...view, voice }).map((s) => s.name)).toEqual(["c"]);
   });
 });

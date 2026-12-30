@@ -13,3 +13,6 @@ export function openAssistantMain(message = ""): void {
   useAssistantAsked.setState((s) => ({ n: s.n + 1, message }));
   useLayoutStore.getState().openTarget(assistantTarget);
 }
+
+/** Counts the changes of the settings, so that a view that is open reads them. */
+export const useSettingsChanged = create<{ n: number }>(() => ({ n: 0 }));

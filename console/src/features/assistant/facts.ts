@@ -1,7 +1,7 @@
 // What the main conversation says about a fact, in fixed wording and without a model.
 import { t, tMaybe } from "../../lib/i18n/index.ts";
 import { kindLabel } from "../../lib/sessionkind.ts";
-import type { Fact, Gap, MainView, Source } from "./api.ts";
+import type { Fact, Gap, Hidden, MainView, Source } from "./api.ts";
 
 /** The groups of "To do", what waits for an answer first. A kind this Console does not know comes last. */
 const KINDS = ["session", "sign_in", "queue", "schedule", "pull_request", "working_copy", "work_item"];
@@ -59,6 +59,16 @@ const SOURCES: Record<string, string> = {
   work_item: "work_items",
 };
 
+const sourceOf = (f: Fact): string | undefined => (f.kind === "sign_in" ? SIGN_IN_SOURCES[f.provider ?? ""] : SOURCES[f.kind]);
+
+type Sight = Pick<MainView, "hidden" | "voice">;
+export const isOff = (source: string | undefined, view: Sight): boolean => !!view.voice?.sources?.some((s) => s.off && s.name === source);
+
+/** Why the member does not want to see it now: its source is "off", or what they pressed. */
+export function outOfSight(f: Fact, view: Sight): "off" | Hidden | undefined {
+  return isOff(sourceOf(f), view) ? "off" : view.hidden?.find((h) => h.key === f.key && h.version === f.version);
+}
+
 /** What became of a fact of an earlier message. `now` false: the present fact is itself the newest
  *  observation there is and not the present state; `gaps` are what is not known about it.
  *  "gone" only where its source was read and names no gap for it: silence is not an end. */
@@ -70,7 +80,7 @@ export function factState(f: Fact, view: Pick<MainView, "facts" | "sources">): F
     const gaps = view.sources.flatMap((s) => s.gaps ?? []).filter((g) => g.key === f.key);
     return { is: fact.version === f.version ? "same" : "changed", fact, now: fact.seen !== "last", gaps };
   }
-  const name = f.kind === "sign_in" ? SIGN_IN_SOURCES[f.provider ?? ""] : SOURCES[f.kind];
+  const name = sourceOf(f);
   const src = view.sources.find((s) => s.name === name);
   if (!src?.read || src.gaps?.some((g) => g.key === f.key || openQueryGap(f, g))) return { is: "unknown" };
   return { is: "gone" };
@@ -80,7 +90,7 @@ export function factState(f: Fact, view: Pick<MainView, "facts" | "sources">): F
 const openQueryGap = (f: Fact, g: Gap): boolean => f.kind === "work_item" && !!g.key?.startsWith("query:");
 
 /** The sources that did not tell everything. */
-export const gapSources = (sources: Source[]): Source[] => sources.filter((s) => !s.read || !!s.gaps?.length);
+export const gapSources = (view: MainView): Source[] => view.sources.filter((s) => (!s.read || !!s.gaps?.length) && !isOff(s.name, view));
 
 export const gapWhy = (reasons: string[]): string =>
   [...new Set(reasons)].map((r) => tMaybe(`asst.main.gap.${r}`) ?? r).join(t("asst.main.join"));

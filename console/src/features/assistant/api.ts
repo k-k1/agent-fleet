@@ -100,10 +100,25 @@ export interface Voice {
   /** The most messages a day, and the hours without any. */
   limit?: number;
   quiet?: Quiet;
+  /** What the member can turn off, absent from an older Agent. */
+  sources?: SourceChoice[];
   /** The limit of the day that has begun, when that is another one. */
   today?: number;
   /** The newest message there is. Of assistantVoice alone. */
   latest?: string;
+}
+
+export interface SourceChoice {
+  name: string;
+  off: boolean;
+}
+
+/** One occurrence of a fact that the member put out of sight. */
+export interface Hidden {
+  key: string;
+  version: string;
+  /** When "Later" ends, absent for "Not needed". */
+  until?: string;
 }
 
 /** Whole hours of the member's day, `from` up to but not including `to`. The same hour twice is none. */
@@ -219,6 +234,8 @@ export interface MainView {
   threads?: Thread[] | null;
   questions?: Question[];
   given?: Given[];
+  /** Those of the facts that are hidden, absent from an older Agent and while the Agent was not asked. */
+  hidden?: Hidden[];
   /** Absent from an older Agent. */
   voice?: Voice;
 }
@@ -232,9 +249,13 @@ export const assistantMain = (refresh?: string): Promise<MainView | { error: Api
 export const assistantMessage = (id: string, signal?: AbortSignal): Promise<Message | { error: ApiError }> =>
   apiJSON(`api/assistant/messages/${encodeURIComponent(id)}`, "GET", undefined, undefined, { signal });
 export const assistantVoice = (signal?: AbortSignal): Promise<Voice | { error: ApiError }> => apiJSON("api/assistant/voice", "GET", undefined, undefined, { signal });
-export const setAssistantVoice = (change: { seen?: Destination; terms?: number; off?: boolean; extracts?: boolean; limit?: number; quiet?: Quiet }): Promise<Voice | { error: ApiError }> =>
+export const setAssistantVoice = (change: { seen?: Destination; terms?: number; off?: boolean; extracts?: boolean; limit?: number; quiet?: Quiet; source?: SourceChoice }): Promise<Voice | { error: ApiError }> =>
   apiJSON("api/assistant/voice", "POST", change);
 export const assistantRead = (id: string): Promise<unknown> => apiJSON("api/assistant/read", "POST", { id });
+/** "Later" ("day"), "Not needed" ("change") or "Show again" (""). It answers all that are hidden. */
+export type HideUntil = "day" | "change" | "";
+export const assistantHide = (f: Fact, until: HideUntil): Promise<{ hidden: Hidden[] } | { error: ApiError }> =>
+  apiJSON("api/assistant/hide", "POST", { key: f.key, version: f.version, until });
 /** The member's press on "Start": what stood on the screen, whole. */
 export const assistantStart = (o: ShownOffer, prompt: string): Promise<{ session: string } | { error: ApiError }> =>
   apiJSON("api/assistant/start", "POST", { prompt, offer: o.offer, audience: o.audience });

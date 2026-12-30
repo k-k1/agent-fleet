@@ -146,6 +146,8 @@ func TestHandleMain(t *testing.T) {
 		{"said without a state", "running", 200, with(`"unsure":[`, `"said":{},"unsure":[`), WorkspaceFailed, true},
 		{"proposals of another type", "running", 200, with(`"unsure":[`, `"said":{"state":"done","proposals":{}},"unsure":[`), WorkspaceFailed, true},
 		{"a voice", "running", 200, with(`"readTo"`, `"voice":{"to":{"kind":"claude","route":"bedrock"},"seen":true,"off":false,"extracts":true},"readTo"`), WorkspaceRead, true},
+		{"what is hidden", "running", 200, with(`"readTo"`, `"hidden":[{"key":"k","version":"1"}],"readTo"`), WorkspaceRead, true},
+		{"hidden of another type", "running", 200, with(`"readTo"`, `"hidden":{},"readTo"`), WorkspaceFailed, true},
 		{"a voice of another type", "running", 200, with(`"readTo"`, `"voice":[],"readTo"`), WorkspaceFailed, true},
 		{"a destination without its route", "running", 200, with(`"readTo"`, `"voice":{"to":{"kind":"claude"}},"readTo"`), WorkspaceFailed, true},
 		{"unsure of another type", "running", 200, with(`"unsure":[{"source":"sessions","reasons":["stale"]}]`, `"unsure":{}`), WorkspaceFailed, true},

@@ -149,6 +149,37 @@ func handleVoice(w http.ResponseWriter, r *http.Request, k *Keeper) {
 	httpx.WriteJSON(w, http.StatusOK, v)
 }
 
+// HideMaxRequest bounds "Later" or "Not needed" on a fact.
+const HideMaxRequest = 8 << 10
+
+const maxHideKey, maxHideVersion = 4096, 512
+
+// HandleHide is POST /assistant/hide {"key", "version", "until"}: the member's "Later" ("day"), "Not
+// needed" ("change") or "Show again" ("") on one occurrence of a fact. Signed by the Control Plane, so that
+// no session can hide from the member what waits.
+func HandleHide(w http.ResponseWriter, r *http.Request) { handleHide(w, r, agentKeeper) }
+
+func handleHide(w http.ResponseWriter, r *http.Request, k *Keeper) {
+	if !memberorigin.RefuseUnverified(w, r) {
+		return
+	}
+	var in struct{ Key, Version, Until string }
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, HideMaxRequest)).Decode(&in); err != nil || in.Key == "" || in.Version == "" ||
+		len(in.Key) > maxHideKey || len(in.Version) > maxHideVersion || in.Until != HideDay && in.Until != HideChange && in.Until != HideNot {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "key, version and until (day, change or empty) are required")
+		return
+	}
+	hidden, err := k.Hide(in.Key, in.Version, in.Until)
+	if err != nil {
+		log.Printf("assistant: hide: %v", err)
+		httpx.WriteErr(w, http.StatusInternalServerError, "assistant_main_failed", "this could not be saved")
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, struct {
+		Hidden []Hidden `json:"hidden"`
+	}{hidden})
+}
+
 // StartMaxRequest bounds a press.
 const StartMaxRequest = 64 << 10
 

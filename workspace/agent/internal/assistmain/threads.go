@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -85,6 +86,12 @@ type Thread struct {
 	Archived bool   `json:"archived,omitempty"`
 	// Gone: the session was deleted. Its lines stay, without an action.
 	Gone bool `json:"gone,omitempty"`
+	// From are the sources its first prompt was made from, absent from an earlier Agent.
+	From []string `json:"from,omitempty"`
+}
+
+func sameThreads(a, b []Thread) bool {
+	return slices.EqualFunc(a, b, func(x, y Thread) bool { return reflect.DeepEqual(x, y) })
 }
 
 // Offer is a start the member can press for a fact. Everything it is bound to stands here.
@@ -114,10 +121,10 @@ func (k *Keeper) offerOf(f assistfacts.Fact) (Offer, bool) {
 	return Offer{Key: f.Key, Version: f.Version, Folder: f.Work.Folder, Branch: f.Work.Branch, Beside: f.Work.Beside, Launch: l, Whole: whole && l.Branch == f.Work.Branch}, true
 }
 
-func (k *Keeper) offers(facts []assistfacts.Fact) []Offer {
+func (k *Keeper) offers(facts []assistfacts.Fact, h hides) []Offer {
 	out := []Offer{}
 	for _, f := range facts {
-		if o, ok := k.offerOf(f); ok {
+		if o, ok := k.offerOf(f); ok && !h.off(sourceOf(Fact{Fact: f})) {
 			out = append(out, o)
 		}
 	}
@@ -176,7 +183,19 @@ func (k *Keeper) Start(ctx context.Context, p Press) (Pressed, error) {
 	if now, ok := k.offerOf(fact); !ok || !now.Whole || now != p.Offer {
 		return Pressed{}, ErrStale
 	}
-	t := Thread{ID: uuid.NewString(), Key: fact.Key, Version: fact.Version, Item: fact.Item, State: ThreadStarting, At: k.stamp()}
+	v, err := k.voice()
+	if err != nil {
+		return Pressed{}, err
+	}
+	rec, err := k.load()
+	if err != nil {
+		return Pressed{}, err
+	}
+	from := rec.madeFrom(p.Prompt, Fact{Fact: fact})
+	if v.lapsed(from) { // the member sees it without that part once the view was read again
+		return Pressed{}, ErrStale
+	}
+	t := Thread{From: from, ID: uuid.NewString(), Key: fact.Key, Version: fact.Version, Item: fact.Item, State: ThreadStarting, At: k.stamp()}
 	if out, found, err := k.claim(ctx, t); found || err != nil {
 		return out, err
 	}

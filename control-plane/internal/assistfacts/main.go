@@ -43,6 +43,7 @@ type mainAnswer struct {
 	Threads     json.RawMessage `json:"threads,omitempty"`
 	Questions   json.RawMessage `json:"questions,omitempty"`
 	Given       json.RawMessage `json:"given,omitempty"`
+	Hidden      json.RawMessage `json:"hidden,omitempty"`
 	Voice       json.RawMessage `json:"voice,omitempty"`
 }
 
@@ -185,6 +186,10 @@ type answerMessage struct {
 type answerVoice struct {
 	To                            *struct{ Kind, Route string }
 	Checking, Seen, Off, Extracts bool
+	Sources                       []struct {
+		Name string
+		Off  bool
+	}
 }
 
 func (f answerFact) whole() bool {
@@ -226,6 +231,12 @@ func checkAnswer(out mainAnswer, handed []byte) error {
 	}
 	if err := checkQuestions(out); err != nil {
 		return err
+	}
+	if len(out.Hidden) > 0 {
+		var hidden []struct{ Key, Version, Until string }
+		if err := json.Unmarshal(out.Hidden, &hidden); err != nil {
+			return fmt.Errorf("hidden of the answer: %w", err)
+		}
 	}
 	if facts == nil || len(messages) == 0 { // null decodes too
 		return fmt.Errorf("an answer without facts or messages")

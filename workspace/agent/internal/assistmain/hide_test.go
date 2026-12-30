@@ -1,0 +1,332 @@
+package assistmain
+
+import (
+	"context"
+	"errors"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
+)
+
+func (f *fixture) hide(x assistfacts.Fact, until string) []Hidden {
+	f.Helper()
+	h, err := f.k.Hide(x.Key, x.Version, until)
+	if err != nil {
+		f.Fatal(err)
+	}
+	return h
+}
+
+func (f *fixture) source(name string, off bool) {
+	f.Helper()
+	v := f.change(VoiceChange{Source: &SourceChoice{Name: name, Off: off}})
+	if !slices.Contains(v.Sources, SourceChoice{Name: name, Off: off}) {
+		f.Fatalf("sources = %+v", v.Sources)
+	}
+}
+
+func TestWhatIsHiddenIsInNoSummary(t *testing.T) {
+	for name, c := range map[string]struct {
+		until    string
+		tomorrow bool // it is back the next day
+	}{
+		"later": {HideDay, true}, "not needed": {HideChange, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			x, y := fact("session", "question"), fact("pull_request", "ready")
+			f.own.Facts = []assistfacts.Fact{x, y}
+			f.hide(x, c.until)
+			v := f.open()
+			if m := v.Messages[0]; keys(m.Facts) != y.Key || m.More != 0 {
+				t.Errorf("message = %+v", m)
+			}
+			if len(v.Facts) != 2 || len(v.Hidden) != 1 || v.Hidden[0].Key != x.Key {
+				t.Errorf("the view does not tell what is hidden: %+v %+v", v.Facts, v.Hidden)
+			}
+			f.now = f.now.Add(24 * time.Hour)
+			if v := f.open(); strings.Contains(keys(v.Messages[1].Facts), x.Key) != c.tomorrow || (len(v.Hidden) == 0) != c.tomorrow {
+				t.Errorf("the next day: %+v %+v", v.Messages[1], v.Hidden)
+			}
+			f.now = f.now.Add(24 * time.Hour)
+			f.hide(x, c.until)
+			f.own.Facts[0].Version = "v2"
+			if v := f.open(); !strings.Contains(keys(v.Messages[2].Facts), x.Key) || len(v.Hidden) != 0 {
+				t.Errorf("its next occurrence: %+v %+v", v.Messages[2], v.Hidden)
+			}
+		})
+	}
+}
+
+func TestLaterEndsWithTheMembersDay(t *testing.T) {
+	f := setup(t) // 23:30
+	x := fact("session", "question")
+	f.own.Facts = []assistfacts.Fact{x}
+	f.hide(x, HideDay)
+	f.now = f.now.Add(29 * time.Minute)
+	if v := f.open(); len(v.Hidden) != 1 {
+		t.Errorf("before midnight: %+v", v.Hidden)
+	}
+	f.now = f.now.Add(time.Minute)
+	if v := f.open(); len(v.Hidden) != 0 {
+		t.Errorf("after midnight: %+v", v.Hidden)
+	}
+}
+
+func TestShowAgain(t *testing.T) {
+	f := setup(t)
+	x, y := fact("session", "question"), fact("pull_request", "ready")
+	f.hide(y, HideChange)
+	if h := f.hide(x, HideDay); len(h) != 2 {
+		t.Errorf("hidden = %+v", h)
+	}
+	if h := f.hide(x, HideNot); len(h) != 1 || h[0].Key != y.Key {
+		t.Errorf("hidden = %+v", h)
+	}
+}
+
+func TestASourceThatIsOff(t *testing.T) {
+	f, calls := speaking(t, good)
+	f.own.Sources = []assistfacts.Source{{Name: assistfacts.SourceSessions}, {Name: assistfacts.SourcePullRequests, Read: true}}
+	f.source(assistfacts.SourceSessions, true)
+	v := f.open(Fact{Fact: fact("work_item", "open")})
+	if m := v.Messages[0]; keys(m.Facts) != "pull_request:ready work_item:open" || len(m.Unsure) != 0 {
+		t.Errorf("message = %+v", m)
+	}
+	f.k.writes.Wait()
+	if len(*calls) != 1 || strings.Contains((*calls)[0].prompt, `"kind":"session"`) || strings.Contains((*calls)[0].prompt, `"notFullyRead":`) || f.extracts.Load() {
+		t.Errorf("calls = %+v, extracts %v", *calls, f.extracts.Load())
+	}
+	f.source(assistfacts.SourcePullRequests, true)
+	f.refresh("p1")
+	if m := f.last(); len(m.Facts) != 0 || len(m.Unsure) != 2 || m.Unsure[0].Reasons[0] != "off" || len(*calls) != 1 {
+		t.Errorf("a quiet day is claimed for sources that are off: %+v", m)
+	}
+	f.source(assistfacts.SourceSessions, false)
+	f.refresh("p2")
+	if m := f.last(); keys(m.Facts) != "session:question" {
+		t.Errorf("turned on again: %+v", m)
+	}
+}
+
+func TestADayLeavesOutWhatIsHidden(t *testing.T) {
+	for name, hide := range map[string]func(f *fixture, x assistfacts.Fact){
+		"later":      func(f *fixture, x assistfacts.Fact) { f.hide(x, HideDay) },
+		"not needed": func(f *fixture, x assistfacts.Fact) { f.hide(x, HideChange) },
+		"off":        func(f *fixture, _ assistfacts.Fact) { f.source(assistfacts.SourcePullRequests, true) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, calls := byDay(t)
+			x := f.happened("pull_request", "checks_failed", "v1", 4*time.Minute)
+			f.own.Facts = []assistfacts.Fact{x}
+			hide(f, x)
+			if ms := f.day(); len(ms) != 0 || len(*calls) != 0 {
+				t.Errorf("messages = %+v", ms)
+			}
+			if b, _ := f.k.dayBook(); b.Used != 0 {
+				t.Errorf("it took a place of the day: %+v", b)
+			}
+		})
+		t.Run(name+", as the text goes out", func(t *testing.T) {
+			f, calls := byDay(t)
+			x, y := f.happened("pull_request", "checks_failed", "v1", 4*time.Minute), f.happened("session", "turn_failed", "v2", 4*time.Minute)
+			f.own.Facts = []assistfacts.Fact{x, y}
+			f.probe = func() { hide(f, x) }
+			if ms := f.day(); len(*calls) != 0 || len(ms) != 1 || keys(ms[0].Facts) != y.Key || ms[0].Said != nil {
+				t.Errorf("messages = %+v, %d calls", ms, len(*calls))
+			}
+		})
+		t.Run(name+", during the call", func(t *testing.T) {
+			f, _ := byDay(t)
+			x, y := f.happened("pull_request", "checks_failed", "v1", 4*time.Minute), f.happened("session", "turn_failed", "v2", 4*time.Minute)
+			f.own.Facts = []assistfacts.Fact{x, y}
+			f.ask = func(context.Context, chatx.Destination, string, string, string) (string, error) {
+				hide(f, x)
+				return aboutOne, nil
+			}
+			if ms := f.day(); len(ms) != 1 || keys(ms[0].Facts) != y.Key || ms[0].Said != nil {
+				t.Errorf("messages = %+v", ms)
+			}
+		})
+	}
+}
+
+func TestASummaryAsksForWhatIsHiddenAgain(t *testing.T) {
+	for name, hide := range map[string]func(f *fixture){
+		"hidden": func(f *fixture) { f.hide(f.own.Facts[0], HideChange) },
+		"off":    func(f *fixture) { f.source(assistfacts.SourcePullRequests, true) },
+	} {
+		f, calls := speaking(t, good)
+		f.probe = func() { hide(f) }
+		f.open()
+		if m := f.last(); len(*calls) != 0 || m.Said.State != SaidFailed {
+			t.Errorf("%s: %d calls, %+v", name, len(*calls), m.Said)
+		}
+	}
+	f, _ := speaking(t, good)
+	f.ask = func(context.Context, chatx.Destination, string, string, string) (string, error) {
+		f.source(assistfacts.SourcePullRequests, true)
+		return good, nil
+	}
+	f.open()
+	if m := f.last(); m.Said.State != SaidFailed {
+		t.Errorf("the text of a source that was turned off during the call: %+v", m.Said)
+	}
+}
+
+func TestAHiddenChangeDuringTheCollectionCounts(t *testing.T) {
+	f := setup(t)
+	x := fact("session", "question")
+	f.own.Facts = []assistfacts.Fact{x}
+	collect := f.k.Collect
+	f.k.Collect = func(ctx context.Context, e bool) (assistfacts.Snapshot, error) {
+		f.hide(x, HideChange)
+		return collect(ctx, e)
+	}
+	if v := f.open(); len(v.Messages[0].Facts) != 0 || len(v.Hidden) != 1 {
+		t.Errorf("view = %+v", v)
+	}
+}
+
+func TestAnExtractOfASessionHiddenDuringTheCollectionStaysBack(t *testing.T) {
+	f, calls := speaking(t, good)
+	x := fact("session", "question")
+	x.Sessions = []assistfacts.SessionRef{{Name: "s1"}}
+	f.own.Facts[slices.IndexFunc(f.own.Facts, func(y assistfacts.Fact) bool { return y.Key == x.Key })] = x
+	f.own.Extracts = []assistfacts.Extract{{Session: "s1", Kind: "question", Text: "Which plum?"}}
+	collect := f.k.Collect
+	f.k.Collect = func(ctx context.Context, e bool) (assistfacts.Snapshot, error) {
+		f.hide(x, HideChange)
+		return collect(ctx, e)
+	}
+	f.open()
+	f.k.writes.Wait()
+	if len(*calls) != 1 || strings.Contains((*calls)[0].prompt, "plum") {
+		t.Errorf("calls = %+v", *calls)
+	}
+}
+
+func TestWhichExtractsGoOut(t *testing.T) {
+	about := func(kind, session string) Fact {
+		return Fact{Fact: assistfacts.Fact{Key: kind + session, Version: "v", Kind: kind, Sessions: []assistfacts.SessionRef{{Name: session}}}}
+	}
+	facts := []Fact{about("session", "a"), about("pull_request", "a"), about("session", "b")}
+	all := []assistfacts.Extract{{Session: "a", Text: "x"}, {Session: "b", Text: "x"}, {Session: "c", Text: "x"}}
+	threads := []Thread{{Session: "c", From: []string{assistfacts.SourcePullRequests, sourceWorkItems}}}
+	for name, c := range map[string]struct {
+		v    Voice
+		want string
+	}{
+		"nothing hidden":                 {Voice{}, "a b c"},
+		"its only fact is hidden":        {Voice{hides: hides{Facts: []Hidden{{Key: "sessionb", Version: "v"}}}}, "a c"},
+		"another fact is about it":       {Voice{hides: hides{Facts: []Hidden{{Key: "sessiona", Version: "v"}}}}, "a b c"},
+		"the thread is made from it":     {Voice{hides: hides{Off: []string{sourceWorkItems}}}, "a b"},
+		"the extracts are off":           {Voice{NoExtracts: true}, ""},
+		"the sessions are off":           {Voice{hides: hides{Off: []string{assistfacts.SourceSessions}}}, ""},
+		"a source that none is made of":  {Voice{hides: hides{Off: []string{sourceQueues}}}, "a b c"},
+		"the pull request keeps its own": {Voice{hides: hides{Off: []string{assistfacts.SourcePullRequests}}}, "a b"},
+	} {
+		got, from := c.v.extracts(all, facts, threads, time.Now())
+		var names []string
+		for _, e := range got {
+			names = append(names, e.Session)
+		}
+		if strings.Join(names, " ") != c.want || strings.HasSuffix(c.want, "c") != slices.Contains(from, sourceWorkItems) {
+			t.Errorf("%s: %v from %v", name, names, from)
+		}
+	}
+	threads[0].From = nil // of an earlier Agent
+	if got, _ := (Voice{hides: hides{Off: []string{sourceQueues}}}).extracts(all, facts, threads, time.Now()); len(got) != 2 {
+		t.Errorf("a thread that does not say what it was made from: %+v", got)
+	}
+}
+
+// What a model added to a first prompt goes with any source its call was given.
+func TestAStartFromASourceThatIsOff(t *testing.T) {
+	const advised = `{"opening":"One waits.","proposals":[{"id":"f1","opinion":"I would look.","prompt":"Look at CI first."}]}`
+	begin := func(t *testing.T) (*starter, Press) {
+		s := starts(t)
+		s.to, s.known = home, true
+		s.ask = func(context.Context, chatx.Destination, string, string, string) (string, error) { return advised, nil }
+		s.change(VoiceChange{Seen: &home})
+		s.open(Fact{Fact: fact("work_item", "open")})
+		if m := s.last(); m.Said.State != SaidDone || !slices.Contains(m.Said.From, sourceWorkItems) || !slices.Contains(m.Said.From, assistfacts.SourcePullRequests) {
+			t.Fatalf("said = %+v", m.Said)
+		}
+		p := s.press()
+		p.Prompt = "Fix it\n\nLook at CI first."
+		return s, p
+	}
+	s, p := begin(t)
+	if _, err := s.k.Start(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	if v := s.open(); !slices.Contains(v.Threads[0].From, sourceWorkItems) || !slices.Contains(v.Threads[0].From, assistfacts.SourcePullRequests) {
+		t.Errorf("thread = %+v", v.Threads[0])
+	}
+	s, p = begin(t)
+	s.source(sourceWorkItems, true)
+	if got := s.open(Fact{Fact: fact("work_item", "open")}).Messages[0].Said.Proposals[0]; got.Prompt != "" || got.Opinion == "" {
+		t.Errorf("the view still offers it: %+v", got)
+	}
+	s.source(sourceWorkItems, false)
+	if got := s.last().Said.Proposals[0]; got.Prompt == "" {
+		t.Error("it was taken from the record")
+	}
+	s.source(sourceWorkItems, true)
+	if _, err := s.k.Start(context.Background(), p); !errors.Is(err, ErrStale) || len(s.created) != 0 {
+		t.Errorf("with what the model added: %v", err)
+	}
+	p.Prompt = "Fix it"
+	if _, err := s.k.Start(context.Background(), p); err != nil {
+		t.Errorf("without it: %v", err)
+	}
+	s, p = begin(t)
+	s.source(assistfacts.SourcePullRequests, true)
+	p.Prompt = "Fix it"
+	if _, err := s.k.Start(context.Background(), p); !errors.Is(err, ErrStale) || len(s.open().Offers) != 0 {
+		t.Errorf("of a pull request while they are off: %v", err)
+	}
+}
+
+func TestADamagedRecordOfWhatIsHidden(t *testing.T) {
+	f, calls := speaking(t, good)
+	if err := os.WriteFile(f.k.hidesPath(), []byte(`{"off":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.open()
+	if m := f.last(); len(m.Facts) != 0 || len(*calls) != 0 {
+		t.Errorf("it is taken for nothing hidden: %+v", m)
+	}
+	f.source(assistfacts.SourceSessions, false)
+	f.refresh("p1")
+	if m := f.last(); keys(m.Facts) != "session:question" {
+		t.Errorf("one source turned on: %+v", m)
+	}
+	f, calls = speaking(t, good)
+	if err := os.Mkdir(f.k.hidesPath(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.open()
+	if m := f.last(); m.Said != nil || len(*calls) != 0 {
+		t.Errorf("a record that cannot be read: %+v", m)
+	}
+}
+
+func TestOnlyTheMemberHides(t *testing.T) {
+	f := setup(t)
+	rec := httptest.NewRecorder()
+	handleHide(rec, httptest.NewRequest("POST", "/assistant/hide", strings.NewReader(`{"key":"k","version":"v","until":"day"}`)), f.k)
+	if _, err := os.Stat(f.k.hidesPath()); rec.Code != 403 || err == nil {
+		t.Errorf("without a signature: %d, written %v", rec.Code, err == nil)
+	}
+	if (VoiceChange{Source: &SourceChoice{Name: "other"}}).whole() {
+		t.Error("a source nobody knows is taken")
+	}
+}

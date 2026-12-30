@@ -45,6 +45,8 @@ type Said struct {
 	State     string     `json:"state"`
 	Opening   string     `json:"opening,omitempty"`
 	Proposals []Proposal `json:"proposals,omitempty"`
+	// From are the sources of everything the call was given, also of what the text does not name.
+	From []string `json:"from,omitempty"`
 }
 
 // Proposal is what a model says about one fact of the message.
@@ -70,13 +72,26 @@ func (m Message) lost(now time.Time) bool {
 	return err != nil || now.Sub(at) > lostAfter || at.Sub(now) > time.Minute
 }
 
-// shown is the messages with the lost ones told as failed.
+// shown is the messages with the lost ones told as failed, and without what a model added to a first
+// prompt from a source that is off now: Start would refuse it.
 func (k *Keeper) shown(messages []Message) []Message {
+	v, err := k.voice()
+	if err != nil {
+		v = Voice{NoExtracts: true, hides: hides{Off: allSources}}
+	}
 	out := slices.Clone(messages)
 	for i := range out {
 		out[i].Zone, out[i].Covers = "", nil
 		if out[i].lost(k.Now()) {
 			out[i].Said = &Said{State: SaidFailed}
+		}
+		if said := out[i].Said; said != nil && len(said.Proposals) > 0 && v.lapsed(said.From) {
+			s := *said
+			s.Proposals = slices.Clone(s.Proposals)
+			for j := range s.Proposals {
+				s.Proposals[j].Prompt = ""
+			}
+			out[i].Said = &s
 		}
 	}
 	return out
@@ -175,6 +190,8 @@ type material struct {
 	extracts []assistfacts.Extract
 	unsure   []Unsure
 	told     map[string]bool
+	// bred are the sources behind the extracts (Voice.extracts).
+	bred []string
 	// day is set for a message during the day: from is the beginning (dayVoice.From) and zone the place
 	// of the day it was claimed in.
 	day  bool
@@ -219,9 +236,10 @@ func (k *Keeper) speak(id string, to chatx.Destination, pressed bool, in materia
 	if m.Said == nil || m.Said.State != SaidWriting {
 		return
 	}
-	if v, verr := k.voice(); err != nil || verr != nil || !k.allowed(v, to, pressed, in) || quoted && v.NoExtracts {
+	if v, verr := k.voice(); err != nil || verr != nil || !k.allowed(v, to, pressed, in) || v.lapsed(in.sources(quoted)) {
 		m.Said = &Said{State: SaidFailed}
 	} else {
+		said.From = in.sources(quoted)
 		m.Said, m.Facts, m.More = &said, chosen, len(in.facts)-len(chosen)
 	}
 	if err := k.save(rec, nil); err != nil {
@@ -238,7 +256,7 @@ func (k *Keeper) compose(ctx context.Context, to chatx.Destination, pressed bool
 	if !k.allowed(v, to, pressed, in) {
 		return Said{}, nil, false, errors.New("the member changed when the Assistant writes")
 	}
-	if v.NoExtracts {
+	if !v.quotes() {
 		in.extracts = nil
 	}
 	lang := k.Lang()
@@ -263,17 +281,20 @@ func (k *Keeper) compose(ctx context.Context, to chatx.Destination, pressed bool
 			return err
 		}
 		defer unlock()
+		v, err := k.voice()
+		if err != nil {
+			return err
+		}
 		if in.day {
 			rec, err := k.load()
 			if err != nil {
 				return err
 			}
-			if _, whole, _ := k.left(in.facts, own.Facts, rec); !whole {
+			if _, whole, _ := k.left(in.facts, own.Facts, rec, v); !whole {
 				return errors.New("what it is about has changed")
 			}
 		}
-		v, err := k.voice()
-		if err == nil && (!k.allowed(v, to, pressed, in) || quoted && v.NoExtracts) {
+		if !k.allowed(v, to, pressed, in) || v.lapsed(in.sources(quoted)) || len(v.hides.inSight(in.facts, k.Now())) < len(in.facts) {
 			err = errors.New("the member changed what the Assistant may send")
 		}
 		return err

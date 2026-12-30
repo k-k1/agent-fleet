@@ -9,7 +9,9 @@ import { getFoldScopeRev, subscribeFoldScope } from "../../lib/foldStore.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { assistantVoice, setAssistantVoice } from "./api.ts";
 import { wasTold } from "./api.ts";
-import type { Quiet, Voice } from "./api.ts";
+import type { Quiet, SourceChoice, Voice } from "./api.ts";
+import { sourceName } from "./facts.ts";
+import { useSettingsChanged } from "./open.ts";
 import { clock, destinationName } from "./FirstMessage.tsx";
 
 export function VoiceSettings() {
@@ -34,13 +36,14 @@ function Of({ running }: { running: boolean }) {
       gone = true;
     };
   }, [running]);
-  const change = async (c: { off?: boolean; extracts?: boolean; limit?: number; quiet?: Quiet }) => {
+  const change = async (c: { off?: boolean; extracts?: boolean; limit?: number; quiet?: Quiet; source?: SourceChoice }) => {
     if (busy) return;
     setBusy(true);
     const v = await setAssistantVoice(c).catch(() => null);
     if (v && "seen" in v) setVoice(v);
+    useSettingsChanged.setState((s) => ({ n: s.n + 1 }));
     // An Agent that was replaced by an older one ignores what it does not know.
-    const kept = v && "seen" in v && (c.limit === undefined || v.limit === c.limit) && (!c.quiet || (v.quiet?.from === c.quiet.from && v.quiet.to === c.quiet.to));
+    const kept = v && "seen" in v && (c.limit === undefined || v.limit === c.limit) && (!c.quiet || (v.quiet?.from === c.quiet.from && v.quiet.to === c.quiet.to)) && (!c.source || !!v.sources?.some((s) => s.name === c.source!.name && s.off === c.source!.off));
     if (!kept) toast(tr("asst.main.voice.failed"), { kind: "error" });
     setBusy(false);
   };
@@ -65,6 +68,17 @@ function Of({ running }: { running: boolean }) {
               ? tr(wasTold(voice) ? "asst.main.voice.to" : voice.seen ? "asst.main.voice.to_day_unseen" : "asst.main.voice.to_unseen", { to: destinationName(voice.to) })
               : tr(voice.checking ? "asst.main.voice.checking" : "asst.main.voice.nowhere")}
           </p>
+          {voice.sources && (
+            <>
+              <h4 className="ds-title">{tr("asst.main.sources.title")}</h4>
+              {voice.sources.map((s) => (
+                <Row key={s.name} label={sourceName(s.name).replace(/^./, (c) => c.toUpperCase())}>
+                  <OnOff value={!s.off} onChange={(on) => void change({ source: { name: s.name, off: !on } })} />
+                </Row>
+              ))}
+              <p className="muted ds-note">{tr("asst.main.sources.note")}</p>
+            </>
+          )}
         </>
       )}
     </section>
