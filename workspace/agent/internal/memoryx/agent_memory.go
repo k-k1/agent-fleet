@@ -20,6 +20,7 @@ package memoryx
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -130,6 +131,8 @@ type agentMemCaller struct {
 	// memberProject is the id of the member's project the session belongs to (ADR 0158), which adds
 	// the memory of the repositories it lists. Not to be confused with Project, a repository.
 	memberProject string
+	// ctx is the request's; nil outside one.
+	ctx context.Context
 	// trailers go on the commit of a write this caller makes (the external client's name).
 	trailers []string
 	// noRevival makes a create refuse a name that was forgotten or ever existed (the background
@@ -166,7 +169,9 @@ func agentMemResolveCaller(name string) (agentMemCaller, error) {
 		c.Kind = m.Kind
 	}
 	c.Project = agentMemProjectFor(m.Dir)
-	c.memberProject = m.ProjectID
+	if m.ProjectID != "" && ProjectExists != nil && ProjectExists(m.ProjectID) {
+		c.memberProject = m.ProjectID
+	}
 	return c, nil
 }
 

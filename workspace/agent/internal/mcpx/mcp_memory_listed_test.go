@@ -1,6 +1,7 @@
 package mcpx
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -17,17 +18,18 @@ func listedEnv(t *testing.T) (web, api string, list func(names ...string)) {
 	t.Helper()
 	memoryTestEnv(t)
 	repos := filepath.Join(os.Getenv("HOME"), "repos")
-	old := memoryx.ListedRepos
-	t.Cleanup(func() { memoryx.ListedRepos = old })
+	old, exists := memoryx.ListedRepos, memoryx.ProjectExists
+	t.Cleanup(func() { memoryx.ListedRepos, memoryx.ProjectExists = old, exists })
+	memoryx.ProjectExists = func(id string) bool { return id == "prj_1" }
 	list = func(names ...string) {
-		memoryx.ListedRepos = func(project string) (dirs []string) {
+		memoryx.ListedRepos = func(_ context.Context, project string) (out []memoryx.ListedRepo) {
 			if project != "prj_1" {
 				t.Errorf("asked for project %q", project)
 			}
 			for _, n := range names {
-				dirs = append(dirs, filepath.Join(repos, n))
+				out = append(out, memoryx.ListedRepo{Dir: filepath.Join(repos, n), Still: func() bool { return true }})
 			}
-			return dirs
+			return out
 		}
 	}
 	for _, n := range []string{"proj", "web", "api"} {
@@ -102,6 +104,7 @@ func TestMemoryOfListedRepositoriesIsWritten(t *testing.T) {
 	wantText(t, callMemoryTool(t, "memory_feedback", map[string]any{"name": "web-only", "revision": 3, "repository": web, "verdict": "stale", "note": "gone"}), false)
 	wantText(t, callMemoryTool(t, "memory_read", map[string]any{"name": "web-only", "repository": web}), false, "webword three", "suspect")
 	wantText(t, callMemoryTool(t, "memory_save", map[string]any{"name": "x", "description": "d", "body": "b", "scope": "user", "repository": web}), true, "disagree")
+	wantText(t, callMemoryTool(t, "memory_save", map[string]any{"name": "x", "description": "d", "body": "b", "scope": "users", "repository": web}), true, "scope must be")
 	mcpSourceSession = "in-web" // the repository's own session sees the change
 	wantText(t, callMemoryTool(t, "memory_read", map[string]any{"name": "web-only"}), false, "webword three")
 }
@@ -109,6 +112,9 @@ func TestMemoryOfListedRepositoriesIsWritten(t *testing.T) {
 func TestMemoryOfAProjectSessionOutsideAnyRepository(t *testing.T) {
 	web, _, _ := listedEnv(t)
 	session.WriteMeta(session.Meta{Name: "owner01", Dir: os.Getenv("HOME"), Kind: "claude", ProjectID: "prj_1"})
+	if text := callMemoryTool(t, "memory_index", nil).Text; strings.Contains(text, "user scope only") {
+		t.Errorf("index = %s", text)
+	}
 	save := map[string]any{"name": "new", "description": "d", "body": "b"}
 	wantText(t, callMemoryTool(t, "memory_save", save), true, "memory_no_project", web+" (web)")
 	save["repository"] = web
@@ -120,7 +126,15 @@ func TestMemoryOfAProjectSessionOutsideAnyRepository(t *testing.T) {
 
 func TestMemoryOfOtherSessionsNamesNoRepository(t *testing.T) {
 	web, _, _ := listedEnv(t)
-	memoryx.ListedRepos = func(string) []string { t.Error("asked for the list of a session without a project"); return nil }
+	memoryx.ListedRepos = func(context.Context, string) []memoryx.ListedRepo {
+		t.Error("asked for the list of a session without a project")
+		return nil
+	}
+	// The id of a deleted project, which its sessions keep, is no project either.
+	session.WriteMeta(session.Meta{Name: "owner01", Dir: filepath.Join(os.Getenv("HOME"), "repos", "proj"), Kind: "claude", ProjectID: "prj_gone"})
+	if text := callMemoryTool(t, "memory_read", map[string]any{"name": "own"}).Text; strings.Contains(text, "repository") {
+		t.Errorf("read = %s", text)
+	}
 	mcpSourceSession = "in-proj"
 	if text := callMemoryTool(t, "memory_search", map[string]any{"query": "sharedword"}).Text; strings.Contains(text, "repository") || !strings.Contains(text, "[project] own") {
 		t.Errorf("search = %s", text)

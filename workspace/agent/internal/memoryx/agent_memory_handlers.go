@@ -81,7 +81,7 @@ func agentMemRequireEnabled(w http.ResponseWriter) bool {
 	return true
 }
 
-func agentMemCallerFrom(w http.ResponseWriter, name string) (agentMemCaller, bool) {
+func agentMemCallerFrom(w http.ResponseWriter, r *http.Request, name string) (agentMemCaller, bool) {
 	if !agentMemRequireEnabled(w) {
 		return agentMemCaller{}, false
 	}
@@ -90,6 +90,7 @@ func agentMemCallerFrom(w http.ResponseWriter, name string) (agentMemCaller, boo
 		agentMemWriteErr(w, err)
 		return c, false
 	}
+	c.ctx = r.Context()
 	return c, true
 }
 
@@ -97,7 +98,7 @@ func agentMemCallerFrom(w http.ResponseWriter, name string) (agentMemCaller, boo
 // cut to the optional `budget` (bytes; see agentMemClampBudget).
 func HandleAgentMemoryIndex(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	c, ok := agentMemCallerFrom(w, q.Get("session"))
+	c, ok := agentMemCallerFrom(w, r, q.Get("session"))
 	if !ok {
 		return
 	}
@@ -122,7 +123,7 @@ type agentMemSearchWire struct {
 // HandleAgentMemorySearch finds memories by text.
 func HandleAgentMemorySearch(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	c, ok := agentMemCallerFrom(w, q.Get("session"))
+	c, ok := agentMemCallerFrom(w, r, q.Get("session"))
 	if !ok {
 		return
 	}
@@ -146,7 +147,7 @@ type agentMemReadWire struct {
 // HandleAgentMemoryRead returns one memory with its body.
 func HandleAgentMemoryRead(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	c, ok := agentMemCallerFrom(w, q.Get("session"))
+	c, ok := agentMemCallerFrom(w, r, q.Get("session"))
 	if !ok {
 		return
 	}
@@ -165,7 +166,7 @@ func HandleAgentMemorySave(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeJSON(w, r, &req) {
 		return
 	}
-	c, ok := agentMemCallerFrom(w, req.Session)
+	c, ok := agentMemCallerFrom(w, r, req.Session)
 	if !ok {
 		return
 	}
@@ -190,7 +191,7 @@ func HandleAgentMemoryPatch(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeJSON(w, r, &req) {
 		return
 	}
-	c, ok := agentMemCallerFrom(w, req.Session)
+	c, ok := agentMemCallerFrom(w, r, req.Session)
 	if !ok {
 		return
 	}
@@ -215,7 +216,7 @@ func HandleAgentMemoryFeedback(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeJSON(w, r, &req) {
 		return
 	}
-	c, ok := agentMemCallerFrom(w, req.Session)
+	c, ok := agentMemCallerFrom(w, r, req.Session)
 	if !ok {
 		return
 	}
@@ -239,7 +240,7 @@ func HandleAgentMemoryForget(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeJSON(w, r, &req) {
 		return
 	}
-	c, ok := agentMemCallerFrom(w, req.Session)
+	c, ok := agentMemCallerFrom(w, r, req.Session)
 	if !ok {
 		return
 	}

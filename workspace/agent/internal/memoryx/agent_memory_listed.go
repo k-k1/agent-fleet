@@ -1,19 +1,36 @@
 package memoryx
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Memory across the repositories a project lists (ADR 0158 decision 14). A session of a project
 // can use the memory of each of them, addressed by its id. What the list adds is about relevance,
 // not protection: a session's shell can read the whole store.
 
-// ListedRepos answers the base working copies that the project lists and that can be used now,
-// wired by main. nil: this Agent has no projects.
-var ListedRepos func(projectID string) []string
+// ListedRepo is a base working copy that a project lists. Still says whether its folder holds the
+// same one yet.
+type ListedRepo struct {
+	Dir   string
+	Still func() bool
+}
+
+// Wired by main; nil: this Agent has no projects. ListedRepos answers the copies that the project
+// lists and that can be used now. ProjectExists tells a project from the id of a deleted one,
+// which its sessions keep.
+var (
+	ListedRepos   func(ctx context.Context, projectID string) []ListedRepo
+	ProjectExists func(projectID string) bool
+)
+
+// agentMemListedTimeout ends the look at the listed folders before the tool that asked gives up
+// (15 s), so that it still gets the answer without the slow ones.
+const agentMemListedTimeout = 10 * time.Second
 
 // agentMemRepoRef names a repository whose memory a session can use.
 type agentMemRepoRef struct {
@@ -23,16 +40,26 @@ type agentMemRepoRef struct {
 
 func (p agentMemProject) ref() *agentMemRepoRef { return &agentMemRepoRef{ID: p.ID, Name: p.Display} }
 
+func (c agentMemCaller) context() context.Context {
+	if c.ctx == nil {
+		return context.Background()
+	}
+	return c.ctx
+}
+
 // listed are the repositories the caller's project adds to its own one, in the project's order.
 // It looks at each folder, so only what needs them asks. Not under agentMemMu.
 func (c agentMemCaller) listed() []agentMemProject {
 	if c.memberProject == "" || ListedRepos == nil {
 		return nil
 	}
+	ctx, cancel := context.WithTimeout(c.context(), agentMemListedTimeout)
+	defer cancel()
 	var out []agentMemProject
-	for _, dir := range ListedRepos(c.memberProject) {
-		p := agentMemProjectFor(dir)
-		if p == nil || c.Project != nil && p.ID == c.Project.ID ||
+	for _, r := range ListedRepos(ctx, c.memberProject) {
+		p := agentMemProjectFor(r.Dir)
+		// Asked after the id was read from the folder: a copy put there meanwhile is not listed.
+		if p == nil || !r.Still() || c.Project != nil && p.ID == c.Project.ID ||
 			slices.ContainsFunc(out, func(o agentMemProject) bool { return o.ID == p.ID }) {
 			continue
 		}
@@ -67,10 +94,18 @@ func (c agentMemCaller) at(scope, repo string) (agentMemCaller, string, error) {
 		return c, scope, memoryErrf(http.StatusBadRequest, errCodeMemoryBadRequest,
 			"scope \"user\" and a repository disagree: pass one of them")
 	}
+	if scope != "" && scope != agentMemScopeProject {
+		_, err := agentMemScopeDir(scope, c)
+		return c, scope, err
+	}
 	if c.Project != nil && c.Project.ID == repo {
 		return c, agentMemScopeProject, nil
 	}
-	for _, p := range c.listed() {
+	listed := c.listed()
+	if err := c.context().Err(); err != nil {
+		return c, scope, err // the tool gave up and may ask again: nothing may be written for it now
+	}
+	for _, p := range listed {
 		if p.ID == repo {
 			c.Project = &p
 			return c, agentMemScopeProject, nil

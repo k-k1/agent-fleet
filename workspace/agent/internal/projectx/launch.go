@@ -20,16 +20,39 @@ var (
 
 // Launch is what a session started from a project needs of it.
 type Launch struct {
-	Dir   string // the base working copy
+	Copy
 	Block string
+}
+
+// Copy is the working copy that a listed folder held when it was looked at.
+type Copy struct {
+	Dir string // "" for a folder that held none
 
 	was, meta os.FileInfo // the copy and its version control data
 	id        string
 }
 
-// Still says whether Dir holds the very working copy that was checked. A launch asks again around
-// the start of the process: checking the other repositories and making a worktree take time.
-func (l Launch) Still() bool {
+// copyIn notes what the folder holds. It has to be asked before the repositories are judged, so
+// that one replaced meanwhile is not the one noted.
+func copyIn(folder string) (c Copy) {
+	dir, ok := gitx.ResolveRepoDir(folder)
+	if !ok {
+		return c
+	}
+	was, err := os.Stat(dir)
+	meta, gone := os.Stat(gitx.MetadataDir(dir))
+	if err != nil || gone != nil {
+		return c
+	}
+	return Copy{Dir: dir, was: was, meta: meta, id: gitx.WorkingCopyID(dir)}
+}
+
+// Still says whether Dir holds the very working copy that was noted. Whoever acts on it asks
+// again right before: checking the other repositories and making a worktree take time.
+func (l Copy) Still() bool {
+	if l.Dir == "" {
+		return false
+	}
 	is, err := os.Stat(l.Dir)
 	if err != nil || !os.SameFile(l.was, is) {
 		return false
@@ -46,16 +69,7 @@ func ForLaunch(ctx context.Context, id, folder string) (Launch, error) {
 	if err != nil {
 		return Launch{}, err
 	}
-	// Before the repositories are judged, so that one replaced meanwhile is not the one noted.
-	var l Launch
-	if dir, ok := gitx.ResolveRepoDir(folder); ok {
-		var gone error
-		l.was, err = os.Stat(dir)
-		l.meta, gone = os.Stat(gitx.MetadataDir(dir))
-		if err == nil && gone == nil {
-			l.Dir, l.id = dir, gitx.WorkingCopyID(dir)
-		}
-	}
+	l := Launch{Copy: copyIn(folder)}
 	vs := views(ctx, []Project{p})
 	if len(vs) == 0 {
 		return Launch{}, ctx.Err()
@@ -75,7 +89,7 @@ func ForLaunch(ctx context.Context, id, folder string) (Launch, error) {
 	switch {
 	case at < 0:
 		return Launch{}, ErrNotListed
-	case repos[at].State != RepoOK || l.Dir == "" || !l.Still():
+	case repos[at].State != RepoOK || !l.Still():
 		return Launch{}, ErrRepoNotUsable
 	}
 	l.Block = Block(p, repos)
