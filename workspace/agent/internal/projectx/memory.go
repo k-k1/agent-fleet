@@ -3,7 +3,9 @@ package projectx
 import (
 	"context"
 	"log"
+	"reflect"
 	"slices"
+	"sync"
 )
 
 // Exists reports whether the project is still there. A session keeps the id of a deleted one.
@@ -16,11 +18,26 @@ func Exists(id string) bool {
 // production.
 var listedJudged func()
 
+// Listed is a base working copy as an entry of a project.
+type Listed struct {
+	Copy
+	project string
+	entry   Repo
+}
+
+// Still says whether the folder holds the copy that was judged and the project still has the entry
+// it was judged for: a new link of the same folder can mean another repository.
+func (l Listed) Still() bool {
+	p, err := Get(l.project)
+	return err == nil && l.Copy.Still() &&
+		slices.ContainsFunc(p.Repos, func(r Repo) bool { return reflect.DeepEqual(r, l.entry) })
+}
+
 // ListedCopies are the base working copies the project lists whose folder holds what was linked,
 // in the project's order. Of a project that is gone, none. Looking at one repository can take
-// long, so the others are checked again at the end, and so is the list: the caller asks Still
-// once more right before it relies on a copy.
-func ListedCopies(ctx context.Context, id string) []Copy {
+// long, so all are checked again at the end, and the caller asks Still once more right before it
+// relies on one.
+func ListedCopies(ctx context.Context, id string) []Listed {
 	p, err := Get(id)
 	if err != nil {
 		if err != ErrNotFound {
@@ -28,24 +45,41 @@ func ListedCopies(ctx context.Context, id string) []Copy {
 		}
 		return nil
 	}
-	copies := make([]Copy, len(p.Repos))
+	all := make([]Listed, len(p.Repos))
 	for i, r := range p.Repos {
-		copies[i] = copyIn(r.Folder)
+		all[i] = Listed{Copy: copyIn(r.Folder), project: id, entry: r}
 	}
 	vs := views(ctx, []Project{p})
+	if len(vs) == 0 {
+		return nil
+	}
 	if listedJudged != nil {
 		listedJudged()
 	}
-	now, err := Get(id)
-	if len(vs) == 0 || err != nil {
-		return nil
-	}
-	var out []Copy
+	var out []Listed
 	for i, r := range vs[0].Repos {
-		listed := slices.ContainsFunc(now.Repos, func(n Repo) bool { return n.Folder == r.Folder })
-		if r.State == RepoOK && listed && copies[i].Still() {
-			out = append(out, copies[i])
+		switch {
+		case r.State == RepoUnconfirmed:
+			lookLonger(p)
+		case r.State == RepoOK && all[i].Still():
+			out = append(out, all[i])
 		}
 	}
 	return out
+}
+
+// longLooks are the projects lookLonger is at.
+var longLooks sync.Map
+
+// lookLonger judges the project again with all the time a request can have, in the background. A
+// history that does not fit in the shorter time of ListedCopies would be cut every time; read
+// once, it is remembered (rootsCache).
+func lookLonger(p Project) {
+	if _, busy := longLooks.LoadOrStore(p.ID, true); busy {
+		return
+	}
+	go func() {
+		defer longLooks.Delete(p.ID)
+		views(context.Background(), []Project{p})
+	}()
 }

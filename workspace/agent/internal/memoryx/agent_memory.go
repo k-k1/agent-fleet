@@ -131,6 +131,8 @@ type agentMemCaller struct {
 	// memberProject is the id of the member's project the session belongs to (ADR 0158), which adds
 	// the memory of the repositories it lists. Not to be confused with Project, a repository.
 	memberProject string
+	// still is ListedRepo.Still of Project when the member's project adds it, else nil.
+	still func() bool
 	// ctx is the request's; nil outside one.
 	ctx context.Context
 	// trailers go on the commit of a write this caller makes (the external client's name).
@@ -1134,10 +1136,11 @@ func agentMemSave(c agentMemCaller, req agentMemSaveReq, now time.Time) (agentMe
 		return agentMemWriteResult{}, &agentMemSecretErr{Findings: findings}
 	}
 
-	agentMemMu.Lock()
-	defer agentMemMu.Unlock()
-	memorySnapshotMu.Lock()
-	defer memorySnapshotMu.Unlock()
+	unlock, err := c.lockForWrite()
+	if err != nil {
+		return agentMemWriteResult{}, err
+	}
+	defer unlock()
 
 	dir, err := agentMemCheckDir(rel, true)
 	if err != nil {
@@ -1256,10 +1259,11 @@ func agentMemForget(c agentMemCaller, req agentMemForgetReq, now time.Time) (age
 		return agentMemWriteResult{}, err
 	}
 
-	agentMemMu.Lock()
-	defer agentMemMu.Unlock()
-	memorySnapshotMu.Lock()
-	defer memorySnapshotMu.Unlock()
+	unlock, err := c.lockForWrite()
+	if err != nil {
+		return agentMemWriteResult{}, err
+	}
+	defer unlock()
 
 	dir, err := agentMemCheckDir(rel, false)
 	if err != nil && !os.IsNotExist(err) {

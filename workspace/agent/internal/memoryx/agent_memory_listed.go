@@ -28,6 +28,12 @@ var (
 	ProjectExists func(projectID string) bool
 )
 
+// agentMemListedRepo is a repository that the caller's project adds.
+type agentMemListedRepo struct {
+	agentMemProject
+	still func() bool
+}
+
 // agentMemListedTimeout ends the look at the listed folders before the tool that asked gives up
 // (15 s), so that it still gets the answer without the slow ones.
 const agentMemListedTimeout = 10 * time.Second
@@ -49,26 +55,27 @@ func (c agentMemCaller) context() context.Context {
 
 // listed are the repositories the caller's project adds to its own one, in the project's order.
 // It looks at each folder, so only what needs them asks. Not under agentMemMu.
-func (c agentMemCaller) listed() []agentMemProject {
+func (c agentMemCaller) listed() []agentMemListedRepo {
 	if c.memberProject == "" || ListedRepos == nil {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(c.context(), agentMemListedTimeout)
 	defer cancel()
-	var out []agentMemProject
+	var out []agentMemListedRepo
 	for _, r := range ListedRepos(ctx, c.memberProject) {
 		p := agentMemProjectFor(r.Dir)
-		// Asked after the id was read from the folder: a copy put there meanwhile is not listed.
-		if p == nil || !r.Still() || c.Project != nil && p.ID == c.Project.ID ||
-			slices.ContainsFunc(out, func(o agentMemProject) bool { return o.ID == p.ID }) {
+		if p == nil || c.Project != nil && p.ID == c.Project.ID ||
+			slices.ContainsFunc(out, func(o agentMemListedRepo) bool { return o.ID == p.ID }) {
 			continue
 		}
-		out = append(out, *p)
+		out = append(out, agentMemListedRepo{agentMemProject: *p, still: r.Still})
 	}
-	return out
+	// Asked after every id was read from its folder, which can wait for git: a copy put there
+	// meanwhile, or taken off the list, is not listed.
+	return slices.DeleteFunc(out, func(p agentMemListedRepo) bool { return !p.still() })
 }
 
-func agentMemRefs(ps []agentMemProject) []agentMemRepoRef {
+func agentMemRefs(ps []agentMemListedRepo) []agentMemRepoRef {
 	out := make([]agentMemRepoRef, len(ps))
 	for i, p := range ps {
 		out[i] = *p.ref()
@@ -76,7 +83,7 @@ func agentMemRefs(ps []agentMemProject) []agentMemRepoRef {
 	return out
 }
 
-func agentMemRefText(ps []agentMemProject) string {
+func agentMemRefText(ps []agentMemListedRepo) string {
 	names := make([]string, len(ps))
 	for i, p := range ps {
 		names[i] = p.ID + " (" + p.Display + ")"
@@ -107,12 +114,35 @@ func (c agentMemCaller) at(scope, repo string) (agentMemCaller, string, error) {
 	}
 	for _, p := range listed {
 		if p.ID == repo {
-			c.Project = &p
-			return c, agentMemScopeProject, nil
+			return c.in(p), agentMemScopeProject, nil
 		}
 	}
-	return c, scope, memoryErrf(http.StatusBadRequest, errCodeMemoryBadRequest,
+	return c, scope, agentMemNotListed()
+}
+
+func agentMemNotListed() error {
+	return memoryErrf(http.StatusBadRequest, errCodeMemoryBadRequest,
 		"repository is not the id of one this session can use; memory_index and memory_search show them")
+}
+
+// lockForWrite takes the locks of a write. Waiting for them can take long, so what let the write
+// through is asked again under them: a request that is gone, or a repository that is no longer
+// listed, writes nothing.
+func (c agentMemCaller) lockForWrite() (unlock func(), err error) {
+	agentMemMu.Lock()
+	memorySnapshotMu.Lock()
+	unlock = func() {
+		memorySnapshotMu.Unlock()
+		agentMemMu.Unlock()
+	}
+	if err = c.context().Err(); err == nil && c.still != nil && !c.still() {
+		err = agentMemNotListed()
+	}
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	return unlock, nil
 }
 
 // atWrite is at for a write. A session of a project that works in no repository has no scope a
@@ -140,7 +170,7 @@ func agentMemReadListed(c agentMemCaller, scope, repo, name string) (agentMemEnt
 	if scope != "" || !agentMemIsNotFound(err) {
 		return e, nil, err
 	}
-	var in []agentMemProject
+	var in []agentMemListedRepo
 	for _, p := range c.listed() {
 		if agentMemHolds(c.in(p), name) {
 			in = append(in, p)
@@ -158,8 +188,8 @@ func agentMemReadListed(c agentMemCaller, scope, repo, name string) (agentMemEnt
 		"several repositories of the project have a memory by that name; pass repository, one of: %s", agentMemRefText(in))
 }
 
-func (c agentMemCaller) in(p agentMemProject) agentMemCaller {
-	c.Project = &p
+func (c agentMemCaller) in(p agentMemListedRepo) agentMemCaller {
+	c.Project, c.still = &p.agentMemProject, p.still
 	return c
 }
 

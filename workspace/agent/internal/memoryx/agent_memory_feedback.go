@@ -124,10 +124,11 @@ func agentMemFeedback(c agentMemCaller, req agentMemFeedbackReq, now time.Time) 
 		return agentMemFeedbackResult{}, err
 	}
 
-	agentMemMu.Lock()
-	defer agentMemMu.Unlock()
-	memorySnapshotMu.Lock()
-	defer memorySnapshotMu.Unlock()
+	unlock, err := c.lockForWrite()
+	if err != nil {
+		return agentMemFeedbackResult{}, err
+	}
+	defer unlock()
 
 	cur, exists, err := agentMemLoadOne(c, req.Scope, req.Name)
 	if err != nil {
