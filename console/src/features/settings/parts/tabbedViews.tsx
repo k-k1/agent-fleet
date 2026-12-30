@@ -1,8 +1,9 @@
 // A settings page split into views by a ViewNav, with every view kept mounted. Only the active
 // view is shown; the others are hidden, never unmounted, so a draft or a refusal in one view
 // survives a switch to another, and the tab of a view with unsaved edits carries a mark.
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useT } from "../../../lib/i18n/index.ts";
+import { useSettingsUI } from "../store.ts";
 import { DirtyScope } from "./dirtyScope.tsx";
 import { ViewNav } from "./viewNav.tsx";
 
@@ -42,14 +43,30 @@ export function usePageDirty(): () => boolean {
 /** useViewActive: whether the view holding the caller is the one showing. */
 export const useViewActive = () => useContext(ActiveContext);
 
-export function TabbedViews({ label, prefix, views }: { label: string; prefix: string; views: readonly TabbedView[] }) {
+/** `page` is the page's place in the settings list ("tenant.model-access"): a link to an item on it
+ *  opens the item's view. */
+export function TabbedViews({ label, prefix, page, views }: { label: string; prefix: string; page?: string; views: readonly TabbedView[] }) {
   const tr = useT();
   const [dirty, setDirty] = useState<Record<string, boolean>>({});
   // A view holding unsaved edits keeps its tab even when it says it should not exist, so the
   // edits are never left where no tab leads.
   const hasTab = (v: TabbedView) => v.shown !== false || !!dirty[v.key];
   const shown = views.filter(hasTab);
-  const [picked, setPicked] = useState(views[0]?.key ?? "");
+  const asked = useSettingsUI((s) => (page && s.orgItem?.view && `${s.orgItem.scope}.${s.orgItem.section}` === page ? s.orgItem : null));
+  // From the first render, or what a link asks for would be drawn in a hidden view first.
+  const [picked, setPicked] = useState(asked?.view ?? views[0]?.key ?? "");
+  useEffect(() => {
+    if (asked?.view) setPicked(asked.view);
+  }, [asked]);
+  // Someone who goes to another view has left what a link asked for on this page.
+  const pick = useCallback(
+    (key: string) => {
+      const { orgItem, clearOrgItem } = useSettingsUI.getState();
+      if (orgItem && `${orgItem.scope}.${orgItem.section}` === page) clearOrgItem();
+      setPicked(key);
+    },
+    [page],
+  );
   const value = shown.some((v) => v.key === picked) ? picked : (shown[0]?.key ?? "");
   const keys = views.map((v) => v.key).join("\n");
   // One stable callback per view: DirtyScope re-reports whenever its onChange changes.
@@ -75,14 +92,14 @@ export function TabbedViews({ label, prefix, views }: { label: string; prefix: s
     () => ({
       show: (k: string) => {
         focusNext.current = k;
-        setPicked(k);
+        pick(k);
       },
       has: (k: string) => shown.some((v) => v.key === k),
       dirty: () => Object.values(dirtyRef.current).some(Boolean),
     }),
     // shown is rebuilt each render; its keys are what matter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [shown.map((v) => v.key).join("\n")],
+    [shown.map((v) => v.key).join("\n"), pick],
   );
   return (
     <TabsContext.Provider value={tabs}>
@@ -93,7 +110,7 @@ export function TabbedViews({ label, prefix, views }: { label: string; prefix: s
         dirtyLabel={tr("common.unsaved_changes")}
         views={shown.map((v) => ({ key: v.key, label: v.label, dirty: !!dirty[v.key] }))}
         value={value}
-        onChange={setPicked}
+        onChange={pick}
       />
       {views.map((v) => (
         <div

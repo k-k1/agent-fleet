@@ -24,7 +24,10 @@ import { Modal } from "../../ui/Modal.tsx";
 import { useCostProfile } from "../cost/CloudCostView.tsx";
 import { TENANT_SCOPE_SECTIONS, TenantScopeBody, tenantScopeGroups } from "./tenant/tenantScope.tsx";
 import { SectionBoundary } from "./parts/SectionBoundary.tsx";
+import { SettingsLinkMiss } from "./parts/SettingsLinkMiss.tsx";
 import { useRevealActiveRailItem } from "./parts/useRevealActiveRailItem.ts";
+import { orgItemOf } from "./items/link.ts";
+import { useOrgItemLink, type PageOffer } from "./parts/useSettingsItemLink.ts";
 import type { Member, Tenant } from "./parts/adminShared.ts";
 
 export function TenantDialog() {
@@ -41,7 +44,7 @@ export function TenantDialog() {
   );
   // Mobile uses the same drill-down as personal settings: rail → body, back returns to the rail.
   const [entered, setEntered] = useState(false);
-  useBackClose(() => setEntered(false), mobileMatches() && entered);
+  useBackClose(() => backToRail(), mobileMatches() && entered);
 
   // Skip the rail when openTenantSettings(section) is called while already open (a deep link
   // from another screen). The mount pass is ignored so a phone still starts at the list.
@@ -98,10 +101,42 @@ export function TenantDialog() {
     setEntered(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reacts to a new target only
   }, [slugTarget]);
+  // A link to an item of tenant settings. The tenant it names stays the one asked for even when the
+  // list turns out not to have it: falling back to another would show the wrong tenant's settings.
+  const asked = useSettingsUI((s) => (s.orgItem?.dialog === "tenant" ? s.orgItem : null));
+  const dropLink = () => {
+    if (asked) useSettingsUI.getState().clearOrgItem();
+  };
+  // Every way back drops what a link asked for, as going on to another page does.
+  function closeMember() {
+    dropLink();
+    setMember(null);
+  }
+  function backToRail() {
+    dropLink();
+    setEntered(false);
+  }
+  const named = useRef("");
+  useEffect(() => {
+    if (asked) named.current = asked.slug;
+  }, [asked]);
+  // Taken while rendering, not in an effect: an effect leaves one commit of the page and tenant
+  // shown before, where the same item would be found, scrolled to and flashed.
+  const [taken, setTaken] = useState<typeof asked>(null);
+  if (asked && asked !== taken) {
+    setTaken(asked);
+    if (asked.section) setSection(asked.section);
+    setMember(null);
+    setEntered(true);
+    if (asked.slug) setSlug(asked.slug);
+    // The one on screen can be one that an earlier link named and that is not theirs.
+    else if (tenants) setSlug((cur) => [cur, lastTenantSlug()].find((s) => tenants.some((t) => t.slug === s)) ?? tenants[0]?.slug ?? "");
+  }
+  const contentRef = useRef<HTMLDivElement>(null);
   const railRef = useRevealActiveRailItem();
   // Device back closes the detail first rather than the whole modal: this layer is pushed after
   // the rail's, so it is popped first.
-  useBackClose(() => setMember(null), !!member);
+  useBackClose(closeMember, !!member);
 
   const load = useCallback(async () => {
     try {
@@ -113,7 +148,7 @@ export function TenantDialog() {
       const list: Tenant[] = d.tenants || [];
       setTenants(list);
       setIsSuper(!!d.super_admin);
-      setSlug((cur) => (cur && list.some((t) => t.slug === cur) ? cur : list[0]?.slug || ""));
+      setSlug((cur) => (cur && (cur === named.current || list.some((t) => t.slug === cur)) ? cur : list[0]?.slug || ""));
     } catch {
       setForbidden(true);
     }
@@ -127,11 +162,12 @@ export function TenantDialog() {
   useEffect(() => {
     rememberTenantSection(section);
   }, [section]);
-  useEffect(() => {
-    if (slug) rememberTenantSlug(slug);
-  }, [slug]);
-
   const tenant = tenants?.find((t) => t.slug === slug) || null;
+  useEffect(() => {
+    if (tenant) rememberTenantSlug(tenant.slug);
+  }, [tenant]);
+  // A tenant was asked for that is not among those the Control Plane lists for this member.
+  const refused = !!tenants && !!slug && !tenant;
   // The engine item exists only for a tenant the operator granted `allow_engine_ingest`
   // (ADR 0072 open question 11). The flag rides on the tenant row this modal already has, so
   // this costs no extra request — and it is per tenant, which is what the grant is.
@@ -144,15 +180,36 @@ export function TenantDialog() {
   // inputs are known, so a remembered cost item is not swapped out while the profile loads; the
   // stored value is left alone either way.
   const offered = groups.some((g) => g.items.some(([k]) => k === section));
-  const shown = offered || !costProfile || !tenant ? section : "signin";
+  // For a link the page stays empty instead, under the reason.
+  const offer: PageOffer = !tenant
+    ? null
+    : section === "cost"
+      ? costProfile?.unread
+        ? "unread"
+        : (costProfile?.available ?? null)
+      : section === "engines"
+        ? tenant.allow_engine_ingest
+          ? true
+          : "grant"
+        : true;
+  const held = !!asked && !!tenant && offer !== true;
+  const shown = offered || !costProfile || !tenant || held ? section : "signin";
+  const linkMiss = useOrgItemLink(asked, contentRef, `tenant.${shown}`, offer, isSuper, !!member);
   const currentLabel = tr(
     (groups.flatMap((g) => g.items).find(([k]) => k === shown)?.[1] ??
       "tenant.title") as Parameters<typeof tr>[0],
   );
 
+  // A link to an item every member has on a page of their own is still waiting for this choice.
+  const openMember = (m: Member) => {
+    if (asked && !orgItemOf(asked.id)?.ofMember) dropLink();
+    setMember(m);
+  };
+
   const body = () => {
     if (forbidden) return <p className="muted pad">{tr("tenant.forbidden")}</p>;
     if (tenants === null) return <p className="muted pad">{tr("common.loading")}</p>;
+    if (refused || held) return null;
     if (!tenant) return <p className="muted pad">{tr("tenant.none")}</p>;
     return (
       <TenantScopeBody
@@ -161,8 +218,8 @@ export function TenantDialog() {
         section={shown}
         isSuper={isSuper}
         member={member}
-        onOpenMember={setMember}
-        onCloseMember={() => setMember(null)}
+        onOpenMember={openMember}
+        onCloseMember={closeMember}
         onChanged={load}
       />
     );
@@ -176,18 +233,20 @@ export function TenantDialog() {
             {/* A switcher for people who administer several tenants. With only one there is
                 nothing to choose, so it is not rendered — as in personal settings, no controls
                 that do nothing. */}
-            {(tenants?.length || 0) > 1 && (
+            {(tenants?.length || 0) > (refused ? 0 : 1) && (
               <div className="settings-rail-group">
                 <div className="settings-rail-head">{tr("tenant.picker")}</div>
                 <select
                   className="tenant-picker"
-                  value={slug}
+                  value={refused ? "" : slug}
                   onChange={(e) => {
+                    dropLink();
                     setSlug(e.target.value);
                     setMember(null); // don't leave the previous tenant's person on another roster
                   }}
                   aria-label={tr("tenant.picker")}
                 >
+                  {refused && <option value="">{tr("tenant.pick")}</option>}
                   {tenants?.map((t) => (
                     <option key={t.slug} value={t.slug}>
                       {t.name || t.slug}
@@ -206,6 +265,7 @@ export function TenantDialog() {
                     className={"settings-rail-item" + (shown === key ? " settings-rail-item--active" : "")}
                     aria-current={shown === key ? "page" : undefined}
                     onClick={() => {
+                      dropLink();
                       setSection(key);
                       setMember(null);
                       setEntered(true);
@@ -217,15 +277,16 @@ export function TenantDialog() {
               </div>
             ))}
           </nav>
-          <div className="settings-content">
+          <div className="settings-content" ref={contentRef}>
             <div className="settings-crumb">
-              <button type="button" className="settings-back" onClick={() => setEntered(false)}>
+              <button type="button" className="settings-back" onClick={backToRail}>
                 ‹ {tr("tenant.back")}
               </button>
               <span className="settings-current" aria-current="page">
                 {currentLabel}
               </span>
             </div>
+            <SettingsLinkMiss miss={refused ? { why: "tenant" } : linkMiss} />
             <SectionBoundary resetKey={`${slug}/${shown}/${member?.user_key ?? ""}`}>{body()}</SectionBoundary>
           </div>
         </div>

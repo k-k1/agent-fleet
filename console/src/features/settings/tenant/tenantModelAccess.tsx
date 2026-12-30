@@ -97,6 +97,7 @@ export function TenantModelAccessView({ slug, isSuper = false }: { slug: string;
       <TabbedViews
         label={tr("tenant.model_access_title")}
         prefix="tenant-mpol"
+        page="tenant.model-access"
         views={[
           { key: "overview", label: tr("tenant.model_access_view_overview"), node: overview },
           {

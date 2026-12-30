@@ -990,6 +990,7 @@ export const admin = {
   "tenant.engine_access_ticks_note":
     "チェックが適用されるのは「許可したメンバーだけ」を選んだ種類だけです。テナント管理者も自動では許可されません。変更は実行中のワークスペースにもすぐ届きます。",
   "tenant.picker": "テナント",
+  "tenant.pick": "テナントを選択",
   "tenant.none": "管理しているテナントがありません。",
   "tenant.forbidden": "このテナントの設定を見る権限がありません。",
   "tenant.rules_readonly_note": "変更できるのはデプロイメント管理者だけです",

@@ -137,6 +137,12 @@ describe("tenant store boot hint", () => {
     return useTenantStore.getState().tenant;
   };
 
+  it("does not move the member for a link to another tenant's settings", async () => {
+    expect(await boot("?settings=tenant.mcp.servers&tenant=sales", ["dev", "sales"], "dev")).toBe("dev");
+    expect(getTenant()).toBe("dev");
+    expect(await boot("?settings=display.theme&tenant=sales", ["dev", "sales"], "dev")).toBe("sales");
+  });
+
   it("prefers the hinted tenant over the persisted selection", async () => {
     expect(await boot("?tenant=sales", ["dev", "sales"], "dev")).toBe("sales");
   });

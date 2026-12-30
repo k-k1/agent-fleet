@@ -994,6 +994,7 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "tenant.engine_access_ticks_note":
     "A tick only matters for a role set to granted members only. Tenant admins are not granted automatically. Changes reach running workspaces at once.",
   "tenant.picker": "Tenant",
+  "tenant.pick": "Choose a tenant",
   "tenant.none": "You don't administer any tenant.",
   "tenant.forbidden": "You don't have permission to view this tenant's settings.",
   "tenant.rules_readonly_note": "only a deployment administrator can change these",

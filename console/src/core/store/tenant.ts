@@ -11,6 +11,7 @@ import type { Whoami, Tenant } from "../../types/app.ts";
 import { invalidateJiraProjects } from "../../features/workitems/jiraProjects.ts";
 import { confirmDirtyNavigation } from "../../features/editor/dirtyRegistry.ts";
 import { forgetPushOwner, recordPushOwner } from "../../features/push/pushOwner.ts";
+import { isTenantItemId } from "../../features/settings/items/linkUrl.ts";
 
 /** The scope a pending, scope-bound piece of UI state belongs to: the active tenant and the
  *  signed-in identity, named the way this store names it (email first, then user: the real
@@ -80,7 +81,9 @@ export function setLandingTenantHint(slug: string): void {
 function tenantHintFromURL(): string {
   if (landingHint) return landingHint;
   try {
-    return new URLSearchParams(location.search).get("tenant") || "";
+    const q = new URLSearchParams(location.search);
+    // A link to a tenant's setting names whose settings to open; the member stays where they work.
+    return isTenantItemId(q.get("settings")) ? "" : q.get("tenant") || "";
   } catch {
     return "";
   }

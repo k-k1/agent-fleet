@@ -1,9 +1,9 @@
 import { useEffect, useState, type RefObject } from "react";
 import { useWorkspaceStore } from "../../../core/store/workspace.ts";
 import { getSettings, subscribe } from "../../../lib/settings.ts";
-import { settingsItemOf } from "../items/link.ts";
-import type { ItemText, SettingsItem } from "../items/types.ts";
-import { useSettingsUI } from "../store.ts";
+import { orgItemOf, settingsItemOf } from "../items/link.ts";
+import type { ItemText, OrgItem, SettingsItem } from "../items/types.ts";
+import { useSettingsUI, type OrgItemAsk } from "../store.ts";
 import { flashSettingsItem } from "./useSettingsTarget.ts";
 
 /** How long a page may take to draw the item before the dialog says that it is not there. */
@@ -17,10 +17,17 @@ const CHECKING_MS = 10000;
 
 /** Why the item a link asked for is not on the page. `of` names what it depends on. */
 export interface LinkMiss {
-  item?: SettingsItem;
-  why: "unknown" | "page" | "unread" | "without" | "needs" | "stopped" | "agent" | "other";
+  item?: Pick<SettingsItem, "label" | "under" | "requires">;
+  why:
+    | "unknown" | "page" | "unread" | "without" | "needs" | "stopped" | "agent" | "other"
+    /** Of tenant settings and Admin. */
+    | "tenant" | "grant" | "role" | "member";
   of?: ItemText;
 }
+
+/** Whether there is a page to look on: false = this deployment has none, null = not known yet,
+ *  "unread" = that could not be read, "grant" = the tenant was not given it. */
+export type PageOffer = boolean | null | "unread" | "grant";
 
 const drawn = (root: HTMLElement, id: string) =>
   [...root.querySelectorAll<HTMLElement>("[data-settings-item]")].find((e) => e.dataset.settingsItem === id);
@@ -46,36 +53,80 @@ function reasonFor(item: SettingsItem, root: HTMLElement): LinkMiss {
   return { item, why: "other" };
 }
 
+function orgReasonFor(item: OrgItem, root: HTMLElement): LinkMiss {
+  const near = item.needs ? orgItemOf(item.needs) : undefined;
+  return near && drawn(root, near.id) ? { item, why: "needs", of: near.label } : { item, why: "other" };
+}
+
+/** What differs between the personal settings and the organisation's. */
+interface LinkKind<I> {
+  of: (id: string) => I | undefined;
+  /** The page of the item, as the dialog names the one it shows. */
+  page: (item: I) => string;
+  reason: (item: I, root: HTMLElement) => LinkMiss;
+}
+type LinkedItem = Pick<SettingsItem, "id" | "label" | "under" | "page" | "requires"> & Pick<OrgItem, "ofMember">;
+const PERSONAL: LinkKind<SettingsItem> = { of: settingsItemOf, page: (i) => i.section, reason: reasonFor };
+const ORG: LinkKind<OrgItem> = { of: orgItemOf, page: (i) => `${i.scope}.${i.section}`, reason: orgReasonFor };
+
 const same = (a: LinkMiss | null, b: LinkMiss | null) => a?.item === b?.item && a?.why === b?.why && a?.of === b?.of;
 
-/** Honours openSettingsItem: scrolls the item's element into view and flashes it once the page has
- *  drawn it. Returns why it is not there when the page does not draw it, for the dialog to say; the
- *  item is still found when it appears later, and the reason goes. `offered` is false for a page this
- *  deployment does not have, null while that is not known, and "unread" when it could not be read. */
-export function useSettingsItemLink(content: RefObject<HTMLElement | null>, section: string, offered: boolean | null | "unread"): LinkMiss | null {
+/** Honours openSettingsItem in the personal settings. */
+export function useSettingsItemLink(content: RefObject<HTMLElement | null>, section: string, offered: PageOffer): LinkMiss | null {
   const asked = useSettingsUI((s) => s.settingsItem);
   const clear = useSettingsUI((s) => s.clearSettingsItem);
+  return useItemLink(PERSONAL, asked, clear, content, section, offered);
+}
+
+/** The same in tenant settings and Admin. `asked` is the request when it is for this dialog, and
+ *  `onMember` says that the page of one member is open. */
+export function useOrgItemLink(
+  asked: OrgItemAsk | null,
+  content: RefObject<HTMLElement | null>,
+  page: string,
+  offered: PageOffer,
+  isSuper: boolean,
+  onMember: boolean,
+): LinkMiss | null {
+  const clear = useSettingsUI((s) => s.clearOrgItem);
+  const item = asked ? orgItemOf(asked.id) : undefined;
+  const known = item?.role === "super_admin" && !isSuper ? "role" : item?.ofMember && !onMember ? "member" : undefined;
+  return useItemLink(ORG, asked, clear, content, page, offered, known);
+}
+
+/** Scrolls the item's element into view and flashes it once the page has drawn it. Returns why it is
+ *  not there when the page does not draw it, for the dialog to say; the item is still found when it
+ *  appears later, and the reason goes. `known` is a reason that needs no waiting. */
+function useItemLink<I extends LinkedItem>(
+  kind: LinkKind<I>,
+  asked: { id: string } | null,
+  clear: () => void,
+  content: RefObject<HTMLElement | null>,
+  page: string,
+  offered: PageOffer,
+  known?: "role" | "member",
+): LinkMiss | null {
   const [miss, setMiss] = useState<LinkMiss | null>(null);
   useEffect(() => {
     const root = content.current;
     if (!asked || !root) return;
     const forget = () => setMiss(null);
-    const item = settingsItemOf(asked.id);
+    const item = kind.of(asked.id);
     if (!item) {
       setMiss({ why: "unknown" });
       return forget;
     }
     // While the dialog switches pages, the old one is still drawn for a render.
-    if (item.section !== section || offered === null) return;
+    if (kind.page(item) !== page || offered === null) return;
     if (offered !== true) {
-      setMiss({ item, why: offered === false ? "page" : "unread" });
+      setMiss({ item, why: offered === false ? "page" : offered });
       return forget;
     }
     if (item.page) {
       clear();
       return;
     }
-    let late = false;
+    let late = !!known;
     let settle: ReturnType<typeof setTimeout> | undefined;
     let giveUp: ReturnType<typeof setTimeout> | undefined;
     let settled = false;
@@ -100,7 +151,7 @@ export function useSettingsItemLink(content: RefObject<HTMLElement | null>, sect
         settled = false;
         if (!late) return;
         // Setting an equal reason again would draw the notice again, which this observer sees.
-        const next = reasonFor(item, root);
+        const next: LinkMiss = known ? { item, why: known } : kind.reason(item, root);
         setMiss((cur) => (same(cur, next) ? cur : next));
         return;
       }
@@ -121,7 +172,8 @@ export function useSettingsItemLink(content: RefObject<HTMLElement | null>, sect
       }, SETTLE_MS);
     };
     const observer = new MutationObserver(look);
-    observer.observe(root, { childList: true, subtree: true, attributeFilter: ["data-settings-without", "data-settings-checking"] });
+    // `hidden`: what a page keeps in a view not showing (tabbedViews.tsx) can only be scrolled to after.
+    observer.observe(root, { childList: true, subtree: true, attributeFilter: ["data-settings-without", "data-settings-checking", "hidden"] });
     // A switch the reason names can change without the page drawing anything else.
     const unsubscribe = subscribe(look);
     inputs.forEach((e) => root.addEventListener(e, touch, { passive: true }));
@@ -139,6 +191,6 @@ export function useSettingsItemLink(content: RefObject<HTMLElement | null>, sect
       clearTimeout(giveUp);
       forget();
     };
-  }, [asked, section, offered, content, clear]);
+  }, [kind, asked, page, offered, known, content, clear]);
   return miss;
 }

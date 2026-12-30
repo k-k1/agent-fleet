@@ -56,8 +56,8 @@ const LIMITS: OrgItem[] = [
   operator("limits.engine-image", "admin.allow_engine_image", ["setw.engine", "setw.image"], { under: "admin.engine_use_title" }),
   admin("limits.machine", "tenant.machine_title", ["setw.machine_size"]),
   admin("limits.boost", "tenant.boost_enabled", ["setw.machine_size"], { under: "tenant.boost_title" }),
-  admin("limits.boost-size", "tenant.boost_max", ["setw.machine_size"], { under: "tenant.boost_title" }),
-  admin("limits.boost-hours", "tenant.boost_hours", ["setw.budget"], { under: "tenant.boost_title" }),
+  admin("limits.boost-size", "tenant.boost_max", ["setw.machine_size"], { under: "tenant.boost_title", needs: "tenant.limits.boost" }),
+  admin("limits.boost-hours", "tenant.boost_hours", ["setw.budget"], { under: "tenant.boost_title", needs: "tenant.limits.boost" }),
   admin("limits.push-text", "tenant.push_include_text", ["setw.push"], { under: "tenant.push_title" }),
   operator("limits.delete", "admin.delete_tenant", ["setw.delete"], { holds: "area", adminOnly: true }),
 ];

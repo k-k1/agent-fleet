@@ -563,6 +563,8 @@ export function TenantScopeBody({
   onDeleted?: () => void;
 }) {
   const tr = useT();
+  // Every view that holds state is keyed by the tenant: without it a commit under the next
+  // tenant's name still has this one's values, drafts and open confirmations (deleting a tenant).
   // The machine class belongs to the tenant admin, so unlike the limits themselves it is not
   // switched on isSuper (docs/log/70 §70.4.3; the PUT is gated by tenantAdminFor). On a
   // deployment with a single class the component renders nothing, so no condition is needed.
@@ -570,7 +572,7 @@ export function TenantScopeBody({
     return (
       <>
         {isSuper ? (
-          <TenantLimits slug={slug} tenant={tenant} hasPool={hasPool} onChanged={onChanged} />
+          <TenantLimits key={"limits-" + slug} slug={slug} tenant={tenant} hasPool={hasPool} onChanged={onChanged} />
         ) : (
           <TenantSummary tenant={tenant} />
         )}
@@ -578,7 +580,7 @@ export function TenantScopeBody({
         <TenantBoostView key={"boost-" + slug} slug={slug} />
         <TenantPushView key={"push-" + slug} slug={slug} />
         {/* Delete goes last: a destructive action never sits above the two everyday views. */}
-        {isSuper && onDeleted && <TenantDeletePanel slug={slug} onDeleted={onDeleted} />}
+        {isSuper && onDeleted && <TenantDeletePanel key={"delete-" + slug} slug={slug} onDeleted={onDeleted} />}
       </>
     );
   }
@@ -587,7 +589,7 @@ export function TenantScopeBody({
   // that says only the deployment admin can change this.
   if (section === "rules") {
     return isSuper ? (
-      <TenantLoginRules slug={slug} tenant={tenant} onChanged={onChanged} />
+      <TenantLoginRules key={slug} slug={slug} tenant={tenant} onChanged={onChanged} />
     ) : (
       <TenantLoginRulesView slug={slug} tenant={tenant} />
     );
@@ -643,7 +645,7 @@ export function TenantScopeBody({
         </>
       );
     }
-    return <MembersPanel slug={slug} isSuper={isSuper} onOpenMember={onOpenMember} />;
+    return <MembersPanel key={slug} slug={slug} isSuper={isSuper} onOpenMember={onOpenMember} />;
   }
   // The manage views get only the single tenant this screen is looking at. isSuper={false} here
   // does not mean "you are not a deployment admin"; it means "this view does not cross tenants"

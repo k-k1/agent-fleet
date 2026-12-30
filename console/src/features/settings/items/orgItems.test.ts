@@ -88,7 +88,7 @@ const NOT_ITEMS: NotItem[] = [
     ["admin/adminTenants.tsx#TenantsList", "onOpen(t.slug)"],
     ["admin/adminModelAccess.tsx#TenantRow", "onOpen(tenant.slug)"],
     ["admin/adminEngines.tsx#EnginesAdminView", "openCatalog("],
-    ["admin/AdminTab.tsx#AdminTab", "leaveScope", "settings-rail-item", "setEntered(false)"],
+    ["admin/AdminTab.tsx#AdminTab", "leaveScope", "settings-rail-item", "backToRail"],
   ),
   ...not("draws a retry when a page fails", ["admin/AdminTab.tsx#AdminTab", "<SectionBoundary"]),
   ...not(
@@ -116,7 +116,7 @@ const NOT_ITEMS: NotItem[] = [
 /** What the two dialogs draw around the pages. */
 const FRAME: NotItem[] = [
   ...not("picks the tenant shown", ["TenantDialog.tsx#TenantDialog", "tenant-picker"]),
-  ...not("goes to another page", ["TenantDialog.tsx#TenantDialog", "settings-rail-item", "setEntered(false)"]),
+  ...not("goes to another page", ["TenantDialog.tsx#TenantDialog", "settings-rail-item", "backToRail"]),
   ...not("draws a retry when a page fails", ["TenantDialog.tsx#TenantDialog", "<SectionBoundary"]),
 ];
 
