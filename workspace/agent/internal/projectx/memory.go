@@ -110,7 +110,8 @@ func lookLonger(cut []Listed) {
 	go func() {
 		defer longLooks.running.Done()
 		for _, l := range cut {
-			again := views(context.Background(), []Project{{Repos: []Repo{l.entry}}})[0].Repos[0].cut
+			// Its turn can come minutes later, when nobody wants it any more.
+			again := l.Still() && views(context.Background(), []Project{{Repos: []Repo{l.entry}}})[0].Repos[0].cut
 			longLooks.Lock()
 			longLooks.paused = slices.DeleteFunc(longLooks.paused, func(p pausedLook) bool { return p.same(l.Copy) })
 			if again {
