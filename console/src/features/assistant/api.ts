@@ -70,6 +70,8 @@ export interface Said {
   state: string;
   opening?: string;
   proposals?: SaidOf[];
+  /** The sources it was made from, absent from an earlier Agent. */
+  from?: string[];
 }
 
 export interface SaidOf {

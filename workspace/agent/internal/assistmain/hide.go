@@ -204,17 +204,10 @@ func (in material) stale(v Voice, quoted bool, now time.Time) bool {
 	if v.lapsed(in.sources(quoted)) || len(v.hides.inSight(in.facts, now)) < len(in.facts) {
 		return true
 	}
-	if !quoted {
-		return false
-	}
-	// A fact hidden since that was not there yet: whether an extract is about it is not known.
-	if slices.ContainsFunc(v.hides.Facts, func(x Hidden) bool {
-		return !slices.Contains(in.hid, x) && !slices.ContainsFunc(in.around, func(f Fact) bool { return f.Key == x.Key && f.Version == x.Version })
-	}) {
-		return true
-	}
-	kept, _ := v.extracts(in.extracts, in.around, nil, now) // their threads are in the sources
-	return len(kept) < len(in.extracts)
+	// Which facts a session is linked with can have changed since, so an extract does not outlive any new
+	// hiding.
+	return quoted && (slices.ContainsFunc(v.hides.Facts, func(x Hidden) bool { return !slices.Contains(in.hides.Facts, x) }) ||
+		slices.ContainsFunc(v.hides.Off, func(s string) bool { return !in.hides.off(s) }))
 }
 
 func join(a, b []string) []string {

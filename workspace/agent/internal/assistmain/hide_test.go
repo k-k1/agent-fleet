@@ -399,21 +399,32 @@ func TestAReplyAboutWhatWasHiddenDuringTheCallIsDropped(t *testing.T) {
 	}
 }
 
-// The extract is of a session that a fact in sight is about too.
-func TestAQuestionHiddenAsTheTextGoesOut(t *testing.T) {
-	around := []Fact{{Fact: assistfacts.Fact{Key: "q", Version: "v", Kind: "session", Sessions: []assistfacts.SessionRef{{Name: "a"}}}},
-		{Fact: assistfacts.Fact{Key: "pr", Version: "v", Kind: "pull_request", Sessions: []assistfacts.SessionRef{{Name: "a"}}}}}
-	in := material{facts: around[1:], around: around, extracts: []assistfacts.Extract{{Session: "a", Text: "x"}}}
-	v := Voice{hides: hides{Facts: []Hidden{{Key: "q", Version: "v"}}}}
-	if in.stale(Voice{}, true, time.Now()) || !in.stale(v, true, time.Now()) || in.stale(v, false, time.Now()) {
-		t.Error("the question goes out by the other fact")
+// A link between a session and a fact can come during the call, which the extract then is about too.
+func TestAnExtractDoesNotOutliveANewHiding(t *testing.T) {
+	was := hides{Facts: []Hidden{{Key: "a", Version: "v"}}, Off: []string{sourceQueues}}
+	in := material{facts: []Fact{{Fact: fact("session", "question")}}, hides: was}
+	more, off := was, was
+	more.Facts = append(slices.Clone(was.Facts), Hidden{Key: "b", Version: "v"})
+	off.Off = append(slices.Clone(was.Off), assistfacts.SourcePullRequests)
+	for name, c := range map[string]struct {
+		h      hides
+		quoted bool
+		stale  bool
+	}{"nothing new": {was, true, false}, "a fact": {more, true, true}, "a source": {off, true, true}, "without extracts": {more, false, false}} {
+		if got := in.stale(Voice{hides: c.h}, c.quoted, time.Now()); got != c.stale {
+			t.Errorf("%s: %v", name, got)
+		}
 	}
-	v.hides.Facts = []Hidden{{Key: "later", Version: "v"}}
-	if !in.stale(v, true, time.Now()) {
-		t.Error("a fact that came and was hidden during the call can be about the extract")
-	}
-	if in.hid = v.hides.Facts; in.stale(v, true, time.Now()) {
-		t.Error("one that was hidden before is no reason")
+}
+
+func TestNoExtractWithoutTheThreads(t *testing.T) {
+	f, calls := speaking(t, good)
+	f.own.Extracts = []assistfacts.Extract{{Session: "s1", Kind: "answer", Text: "a plum"}}
+	_ = os.WriteFile(f.k.threadsPath(), []byte("{"), 0o600)
+	f.open()
+	f.k.writes.Wait()
+	if len(*calls) != 1 || strings.Contains((*calls)[0].prompt, "plum") {
+		t.Errorf("calls = %+v", *calls)
 	}
 }
 

@@ -24,6 +24,7 @@ vi.stubGlobal(
 );
 Element.prototype.scrollIntoView = () => {};
 
+const { lapsed } = await import("./facts.ts");
 const { AssistantMain } = await import("./AssistantMain.tsx");
 const { VoiceSettings } = await import("./VoiceSettings.tsx");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
@@ -199,6 +200,51 @@ describe("a source that is off", () => {
     await act(async () => answer(json(view())));
     await settle();
     expect(button("To do 1")).toBeTruthy();
+  });
+
+  it("stays so when the Agent gives no answer", async () => {
+    main = () => json(view({ voice: { ...voice, sources: sources(["sessions"]) }, hidden: [{ key: "b", version: "1" }] }));
+    await show(<AssistantMain />);
+    main = () => json(view({ workspace: "failed", messages: undefined, voice: undefined, hidden: undefined }));
+    await press("Collect the present state again");
+    await press("To do");
+    expect(cards()).toEqual([]);
+    await press("1 hidden");
+    expect((button("Show again: Nightly") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("counts beside a first load that began before", async () => {
+    let answer!: (r: Response) => void;
+    main = () => new Promise((r) => (answer = r));
+    await show(<AssistantMain />);
+    const { useSettingsChanged } = await import("./open.ts");
+    await act(async () => useSettingsChanged.setState((s) => ({ n: s.n + 1, sources: sources(["queues"]) })));
+    await act(async () => answer(json(view())));
+    await settle();
+    expect(button("To do 1")).toBeTruthy();
+  });
+
+  it("takes what a model added to a first prompt with it", () => {
+    const v = view({ voice: { ...voice, sources: sources(["queues"]) } });
+    expect(lapsed({ state: "done", from: ["queues", "sessions"] }, v)).toBe(true);
+    expect(lapsed({ state: "done", from: ["sessions"] }, v)).toBe(false);
+    expect(lapsed({ state: "done" }, v)).toBe(true);
+    expect(lapsed({ state: "done" }, view())).toBe(false);
+    expect(lapsed({ state: "done", from: ["extracts"] }, view({ voice: { ...voice, extracts: false } }))).toBe(true);
+  });
+
+  it("does not reach the view of another tenant", async () => {
+    const { useSettingsChanged } = await import("./open.ts");
+    const { setFoldScope } = await import("../../lib/foldStore.ts");
+    await show(<VoiceSettings />);
+    const n = useSettingsChanged.getState().n;
+    setVoice = () => {
+      setFoldScope({ user: "someone", tenant: "elsewhere" });
+      return json(voice);
+    };
+    await act(async () => [...host.querySelectorAll<HTMLElement>(".ds-row button")].filter((x) => x.textContent === "Off").at(-1)!.click());
+    await settle();
+    expect(useSettingsChanged.getState().n).toBe(n);
   });
 
   it("says when an Agent did not keep it", async () => {

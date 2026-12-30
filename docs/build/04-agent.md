@@ -959,7 +959,7 @@ the member has read; it never goes back.
 - **What the member hid is in `assistant-main/hidden.json`**: single occurrences (`POST /assistant/hide`, signed, by key
   and version, "Later" until the member's next midnight and "Not needed" until the version changes) and the sources
   that are off (`source` of `POST /assistant/voice`). None of it is in a new message or goes to a model. It is looked at again right before the text goes out, and
-  before a reply is stored: text of a call that was given something hidden since is thrown away, but its place in the day's
+  before a reply is stored: text of a call that was given something hidden since is thrown away, and so is that of a call with an extract once anything more was hidden, but its place in the day's
   limit stays taken. An extract stays back when a hidden fact is about its session. The answer still holds these facts, with `hidden` and `voice.sources`
   beside them, because the Control Plane refuses an answer that lost one of its own; the Console draws them apart.
   A damaged file reads as everything off; while it cannot be read, the view is not answered.

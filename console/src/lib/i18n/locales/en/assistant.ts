@@ -155,7 +155,7 @@ export const assistant: Record<keyof typeof jaAssistant, string> = {
   "asst.main.load_failed": "This could not be loaded. Try again with the reload button above.",
   "asst.main.reload_failed": "This could not be updated. It shows the state of {time}.",
   "asst.main.stopped": "The workspace is not running, so the conversation and what the workspace knows (sessions, pull requests and so on) were not read. Below is only what is known without it, with what you hid or turned off.",
-  "asst.main.agent_failed": "The workspace gave no answer. Below is only what is known without it. This also happens right after a start, or while an older image is running.",
+  "asst.main.agent_failed": "The workspace gave no answer. Below is only what is known without it, which can include what you hid or turned off. This also happens right after a start, or while an older image is running.",
   "asst.main.no_talk": "Nothing waits in what can be read now.",
   "asst.main.no_talk_some": "Something waits for you in To do.",
   "asst.main.to_todo": "See To do",

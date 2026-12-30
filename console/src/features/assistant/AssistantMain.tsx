@@ -32,12 +32,12 @@ import { useAssistantAsked, useSettingsChanged } from "./open.ts";
 import { messageShown } from "./talk.ts";
 import { useNotificationStore } from "../notifications/store.ts";
 import { unseenAssistantEventIDs } from "../notifications/read.ts";
-import type { Destination, Fact, HideUntil, MainView, Message, SaidOf, Source, Thread, ThreadLine, Voice } from "./api.ts";
+import type { Destination, Fact, HideUntil, MainView, Message, SaidOf, Source, SourceChoice, Thread, ThreadLine, Voice } from "./api.ts";
 import { FIRST, FirstMessage } from "./FirstMessage.tsx";
 import { factActions } from "./actions.ts";
 import { Answer, questionFor } from "./Answer.tsx";
 import { offerFor, Start, startPrompt, threadFor, ThreadMessage } from "./Start.tsx";
-import { factState, factTitle, factWhy, gapSources, gapWhy, groupFacts, KIND_ICONS, kindName, outOfSight, sourceName } from "./facts.ts";
+import { factState, factTitle, factWhy, gapSources, gapWhy, groupFacts, KIND_ICONS, kindName, lapsed, outOfSight, sourceName } from "./facts.ts";
 import "./assistant.css";
 
 // The guide assistant (workspace/agent/assistants.go: afAssistantID). Until the Assistant answers
@@ -88,6 +88,8 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
   const knowsLook = useRef(false);
   // Counts the answers to "Later" and to a change of the sources: a load that was under way meanwhile holds an older state.
   const hides = useRef(0);
+  // The sources of the last change of the settings, which can come before there is a view.
+  const setSources = useRef<SourceChoice[] | undefined>(undefined);
   const [hiding, setHiding] = useState(false);
   const prefix = useId();
   const panel = useRef<HTMLDivElement>(null);
@@ -134,11 +136,13 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
     knowsLook.current = r.voice?.terms !== undefined;
     setFailed(false);
     const messages = r.messages?.map((m) => (m.said?.state === "writing" && dropped.current.has(m.id) ? drop(m) : m));
-    setView((now) =>
-      hidesThen === hides.current || !now
-        ? { ...r, messages }
-        : { ...r, messages, hidden: now.hidden, voice: r.voice && { ...r.voice, sources: now.voice?.sources ?? r.voice.sources } },
-    );
+    const older = hidesThen !== hides.current;
+    setView((now) => {
+      // The Control Plane's facts alone: what is hidden goes on being so.
+      if (r.workspace === "failed") return { ...r, hidden: now?.hidden, voice: now?.voice };
+      const sources = older ? (setSources.current ?? now?.voice?.sources) : undefined;
+      return { ...r, messages, hidden: older ? (now?.hidden ?? r.hidden) : r.hidden, voice: r.voice && { ...r.voice, sources: sources ?? r.voice.sources } };
+    });
     if (r.voice) putVoice(r.voice);
     if (r.voice && !wasTold(r.voice)) shownFor.current = null; // another tab can have been told of another one
     // Without a message of its own the press waits for the summary that is being written. With none
@@ -270,6 +274,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
     const { sources } = useSettingsChanged.getState();
     if (sources) {
       hides.current++;
+      setSources.current = sources;
       setView((now) => now && { ...now, voice: now.voice && { ...now.voice, sources } });
     }
     void load(undefined, true);
@@ -666,7 +671,7 @@ function Summary({ m, view, onTodo, reload, starts }: { m: Message; view: MainVi
         </p>
       )}
       {facts.map((f) => (
-        <Proposal key={f.key} f={f} said={said?.proposals?.find((p) => p.key === f.key)} view={view} reload={reload} starts={starts(f.key)} />
+        <Proposal key={f.key} f={f} advises={!!said && !lapsed(said, view)} said={said?.proposals?.find((p) => p.key === f.key)} view={view} reload={reload} starts={starts(f.key)} />
       ))}
       {said && <p className="asstmain-faint">{tr("asst.main.said.by")}</p>}
       {unsure.length > 0 && (
@@ -686,7 +691,7 @@ function Summary({ m, view, onTodo, reload, starts }: { m: Message; view: MainVi
 }
 
 /** A fact of a message as it was then, with what became of it. The actions follow the present state. */
-function Proposal({ f, said, view, reload, starts }: { f: Fact; said?: SaidOf; view: MainView; reload(): Promise<boolean>; starts: boolean }) {
+function Proposal({ f, said, advises, view, reload, starts }: { f: Fact; said?: SaidOf; advises: boolean; view: MainView; reload(): Promise<boolean>; starts: boolean }) {
   const tr = useT();
   const state = factState(f, view);
   const opens = useOpens();
@@ -707,7 +712,7 @@ function Proposal({ f, said, view, reload, starts }: { f: Fact; said?: SaidOf; v
       {state.is === "unknown" && <p className="asstmain-faint">{tr("asst.main.unknown")}</p>}
       {"fact" in state && hidden && <HiddenNote f={state.fact} view={view} />}
       {"fact" in state && !hidden && starts && (
-        <Start key={state.fact.key + state.fact.version} f={state.fact} advice={state.is === "same" ? said?.prompt : undefined} shown={offerFor(state.fact, view)} thread={threadFor(state.fact, view)} opens={opens} reload={reload} />
+        <Start key={state.fact.key + state.fact.version} f={state.fact} advice={state.is === "same" && advises ? said?.prompt : undefined} shown={offerFor(state.fact, view)} thread={threadFor(state.fact, view)} opens={opens} reload={reload} />
       )}
       {"fact" in state && !hidden && starts && <Answer key={"answer" + state.fact.key + state.fact.version} f={state.fact} view={view} reload={reload} />}
       {"fact" in state && !hidden && (
@@ -735,7 +740,7 @@ function FactText({ f }: { f: Fact }) {
 function HideButtons({ f, view }: { f: Fact; view: MainView }) {
   const tr = useT();
   const { busy, hide } = useContext(Hide);
-  if (!view.hidden) return null;
+  if (!view.hidden || view.workspace !== "read") return null;
   return (["day", "change"] as const).map((until) => (
     <Button key={until} small variant="ghost" aria-disabled={busy || undefined} title={tr(`asst.main.hide.${until}_hint`)} aria-label={`${tr(`asst.main.hide.${until}`)}: ${factTitle(f)}`} onClick={() => void hide(f, until)}>
       {tr(`asst.main.hide.${until}`)}
@@ -753,7 +758,7 @@ function HiddenNote({ f, view }: { f: Fact; view: MainView }) {
   return (
     <div className="asstmain-foot">
       <span className="asstmain-faint">{tr(why.until ? "asst.main.hide.is_day" : "asst.main.hide.is_change")}</span>
-      <Button small aria-disabled={busy || undefined} aria-label={`${tr("asst.main.hide.undo")}: ${factTitle(f)}`} onClick={() => void hide(f, "")}>
+      <Button small disabled={view.workspace !== "read"} aria-disabled={busy || undefined} aria-label={`${tr("asst.main.hide.undo")}: ${factTitle(f)}`} onClick={() => void hide(f, "")}>
         {tr("asst.main.hide.undo")}
       </Button>
     </div>

@@ -326,8 +326,8 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 	}
 	if writing != nil {
 		// Taken here: v is the result, which a return below replaces.
-		in := material{facts: waits, offers: v.Offers, unsure: writing.Unsure, told: rec.told(writing.ID), morning: handed.morning, around: facts, hid: now.hides.Facts}
-		if !unthreaded || !voice.lapsed(nil) {
+		in := material{facts: waits, offers: v.Offers, unsure: writing.Unsure, told: rec.told(writing.ID), morning: handed.morning, hides: now.hides}
+		if !unthreaded { // what the sessions were started with is not known then
 			in.extracts, in.bred = voice.extracts(own.Extracts, facts, rec.Threads, k.Now())
 		}
 		k.writes.Add(1)

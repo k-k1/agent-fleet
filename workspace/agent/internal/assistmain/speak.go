@@ -190,10 +190,8 @@ type material struct {
 	extracts []assistfacts.Extract
 	unsure   []Unsure
 	told     map[string]bool
-	// around are all facts there were with the extracts, also those that are hidden.
-	around []Fact
-	// hid is what was hidden then.
-	hid []Hidden
+	// hides are those the facts and extracts were chosen by.
+	hides hides
 	// bred are the sources behind the extracts (Voice.extracts).
 	bred []string
 	// day is set for a message during the day: from is the beginning (dayVoice.From) and zone the place

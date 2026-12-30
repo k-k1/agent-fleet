@@ -39,7 +39,9 @@ function Of({ running }: { running: boolean }) {
   const change = async (c: { off?: boolean; extracts?: boolean; limit?: number; quiet?: Quiet; source?: SourceChoice }) => {
     if (busy) return;
     setBusy(true);
+    const rev = getFoldScopeRev();
     const v = await setAssistantVoice(c).catch(() => null);
+    if (rev !== getFoldScopeRev()) return; // of another user or tenant
     if (v && "seen" in v) setVoice(v);
     useSettingsChanged.setState((s) => ({ n: s.n + 1, sources: v && "seen" in v ? v.sources : undefined }));
     // An Agent that was replaced by an older one ignores what it does not know.

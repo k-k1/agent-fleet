@@ -1,7 +1,7 @@
 // What the main conversation says about a fact, in fixed wording and without a model.
 import { t, tMaybe } from "../../lib/i18n/index.ts";
 import { kindLabel } from "../../lib/sessionkind.ts";
-import type { Fact, Gap, Hidden, MainView, Source } from "./api.ts";
+import type { Fact, Gap, Hidden, MainView, Said, Source } from "./api.ts";
 
 /** The groups of "To do", what waits for an answer first. A kind this Console does not know comes last. */
 const KINDS = ["session", "sign_in", "queue", "schedule", "pull_request", "working_copy", "work_item"];
@@ -63,6 +63,13 @@ const sourceOf = (f: Fact): string | undefined => (f.kind === "sign_in" ? SIGN_I
 
 type Sight = Pick<MainView, "hidden" | "voice">;
 export const isOff = (source: string | undefined, view: Sight): boolean => !!view.voice?.sources?.some((s) => s.off && s.name === source);
+
+/** Whether what a model wrote was made from something that is off now. The Agent refuses a first prompt
+ *  with such text (Voice.lapsed). */
+export const lapsed = (said: Said, view: Sight): boolean =>
+  said.from
+    ? said.from.some((s) => isOff(s, view) || (s === "extracts" && view.voice?.extracts === false))
+    : view.voice?.extracts === false || !!view.voice?.sources?.some((s) => s.off);
 
 /** Why the member does not want to see it now: its source is "off", or what they pressed. */
 export function outOfSight(f: Fact, view: Sight): "off" | Hidden | undefined {

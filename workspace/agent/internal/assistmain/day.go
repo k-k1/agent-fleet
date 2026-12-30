@@ -336,8 +336,8 @@ func (k *Keeper) claimDay(ctx context.Context) (in material, v Voice, err error)
 		return in, v, err
 	}
 	in.facts, in.offers, in.day, in.from = facts, k.offers(own.Facts, v.hides), true, v.day.From
-	in.around, in.hid = asFacts(own.Facts), v.hides.Facts
-	quotes, bred := v.extracts(own.Extracts, in.around, rec.Threads, now)
+	in.hides = v.hides
+	quotes, bred := v.extracts(own.Extracts, asFacts(own.Facts), rec.Threads, now)
 	in.bred = bred
 	for _, e := range quotes { // of the sessions it is about: the others are the summary's
 		if slices.ContainsFunc(facts, func(f Fact) bool {
