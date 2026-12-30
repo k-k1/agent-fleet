@@ -488,13 +488,15 @@ func trashStoppedSession(m session.Meta, belongs func(session.Meta) bool) error 
 // handoff proposals (session-handoffs/), transcript marks (session-marks/), the cached
 // answer translations (session-translations/) and the throwaway ~/.af-work/<name>. They are
 // annotations about a conversation that is being deleted, or scratch made for it, not part of
-// it, so they do not go into the archive and a restore does not bring them back. The exception is
-// a project's first prompt that has not arrived, which archiveSessionForDelete carries. (Names are never reused — they are random slugs — so the files
+// it, so they do not go into the archive and a restore does not bring them back. The exceptions,
+// which archiveSessionForDelete carries, are the record of injected prompts and a project's first
+// prompt that has not arrived. (Names are never reused — they are random slugs — so the files
 // would not resurface on another session; they would only sit on disk for ever.)
 func removeSessionSideFiles(name string) {
 	sessionx.RemoveHandoffProposals(name)
 	sessionx.RemoveSessionMarks(name)
 	sessionx.RemoveProjectPrompt(name) // the member's task and the project's instructions
+	sessionx.RemoveSessionInjections(name)
 	removeSessionTranslations(name)
 	kiro.ForgetRecorder(name) // the kiro ACP recorder holds every ACP message of the session
 	// The throwaway directory ($AF_WORK_DIR) goes too: by definition nothing in it is
@@ -625,6 +627,7 @@ func archiveSessionForDelete(m session.Meta) (string, error) {
 		as.JSONLPaths = append(as.JSONLPaths, src)
 		as.JSONLNames = append(as.JSONLNames, entry)
 	}
+	addInjectionsPayload(m.Name, &as, payloads)
 	addTerminalHistoryPayload(m, &as, payloads)
 	man := cleanupManifest{
 		ID: newCleanupID(nowUTC(), idSlug(m.Name)), At: nowUTC().Format(time.RFC3339),
@@ -693,9 +696,27 @@ func addTerminalHistoryPayload(m session.Meta, as *cleanupArchivedSession, paylo
 	as.HistoryMod = fi.ModTime().UTC().Format(time.RFC3339Nano)
 }
 
-// readHandoverBounded reads p, refusing a file a restore could not read back
+// addInjectionsPayload carries the record of the prompts Agent Fleet sent into the session, which
+// marks and folds their turns in the chat view. The prompts themselves are in the conversation, so
+// a record that cannot be read is logged and left out rather than refusing the delete.
+func addInjectionsPayload(name string, as *cleanupArchivedSession, payloads map[string][]byte) {
+	src := sessionx.SessionInjectionsPath(name)
+	b, err := readArchivable(src)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("trash %s: the record of injected prompts was not archived: %v", name, err)
+		}
+		return
+	}
+	entry := "sessions/" + idSlug(name) + "/injections.json"
+	payloads[entry] = b
+	as.JSONLPaths = append(as.JSONLPaths, src)
+	as.JSONLNames = append(as.JSONLNames, entry)
+}
+
+// readArchivable reads p, refusing a file a restore could not read back
 // (maxCleanupEntryBytes). It never allocates more than the limit plus one byte.
-func readHandoverBounded(p string) ([]byte, error) {
+func readArchivable(p string) ([]byte, error) {
 	f, err := os.Open(p)
 	if err != nil {
 		return nil, err
@@ -722,7 +743,7 @@ func addHandoverPayloads(name string, as *cleanupArchivedSession, payloads map[s
 	dir := paths.SessionWorkDir(name)
 	for _, n := range names {
 		src := filepath.Join(dir, n)
-		b, err := readHandoverBounded(src)
+		b, err := readArchivable(src)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}

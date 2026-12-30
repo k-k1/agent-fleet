@@ -85,6 +85,7 @@ func TestStartFromChatInheritsFromThreadSession(t *testing.T) {
 func TestChatStartLaunchTaskIsBadged(t *testing.T) {
 	chatCmdFixture(t)
 	req := CreateReq{InitialPrompt: "task from phone", chatSource: TurnSourceSlack}
+	publishSession(t, "cc-new")
 	noteCreateOrigin("cc-new", &req, "", session.OriginUser)
 	if got := injectionSourceOf("cc-new", "task from phone"); got != TurnSourceSlack {
 		t.Fatalf("badge = %q, want %q", got, TurnSourceSlack)

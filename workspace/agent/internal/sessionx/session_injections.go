@@ -13,7 +13,6 @@ package sessionx
 
 import (
 	"strings"
-	"sync"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
@@ -149,9 +148,13 @@ type injectedPrompt struct {
 // shape and is treated as empty, which only drops badges on in-flight sessions at upgrade.)
 var injectionStore = fstore.JSON[[]injectedPrompt](paths.AgentStateDir, "session-injections", ".json")
 
-// injectionMu serializes recordInjection's read-modify-write — concurrent injections
-// (operator + scheduler) would otherwise drop each other's record (= a missing badge).
-var injectionMu sync.Mutex
+// SessionInjectionsPath is the file of a session's injected prompts, which the trash carries: a
+// restored session has its badges and folds from it.
+func SessionInjectionsPath(name string) string { return injectionStore.Path(name) }
+
+// RemoveSessionInjections drops a deleted session's injected prompts. Call it once the meta is
+// gone: from then on storeInjection writes nothing for the name.
+func RemoveSessionInjections(name string) { injectionStore.Remove(name) }
 
 // recordInjection remembers a prompt injected into a session, tagged with its origin, so the
 // transcript can attribute the matching user turn. Deduped by text (a resend needn't
@@ -181,12 +184,18 @@ func recordNotice(name, text string, n *transcript.Notice) {
 	storeInjection(name, injectedPrompt{Text: strings.TrimSpace(text), Source: TurnSourceNotice, Notice: n})
 }
 
+// storeInjection adds one record under the meta lock. The lock serializes the read-modify-write
+// (concurrent injections would drop each other's record), and a delete takes it to remove the
+// meta: a record stored after that would leave the prompt's text behind for good.
 func storeInjection(name string, in injectedPrompt) {
 	if !session.ValidName(name) || in.Text == "" {
 		return
 	}
-	injectionMu.Lock()
-	defer injectionMu.Unlock()
+	sessionLockMu.Lock()
+	defer sessionLockMu.Unlock()
+	if _, st := session.ReadMetaState(name); st == session.MetaAbsent {
+		return
+	}
 	list, _ := injectionStore.Read(name)
 	for i, e := range list {
 		if e.Text == in.Text {

@@ -158,6 +158,7 @@ func TestScheduleRefOf(t *testing.T) {
 // badges it as the operator's.
 func TestHeldMarkKeepsTheBadge(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	publishSession(t, "held_badge")
 	recordInjection("held_badge", "do the thing", TurnSourceOperator)
 	turns := []transcript.Turn{{Role: "user",
 		Text: agents.MarkHeldInstruction("do the thing", time.Date(2026, 10, 3, 9, 0, 0, 0, time.UTC))}}

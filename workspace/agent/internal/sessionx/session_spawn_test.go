@@ -444,6 +444,7 @@ func TestNoteCreateOriginRecordsSpawnOnly(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spawnFixture(t)
+			publishSession(t, "slot01")
 			noteCreateOrigin("slot01", &tc.req, tc.parent, session.OriginUser)
 			got := injectionSourceOf("slot01", "task")
 			if got != tc.want {
