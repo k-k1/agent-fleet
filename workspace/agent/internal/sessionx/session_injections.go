@@ -336,10 +336,9 @@ func tagInjectedTurns(name string, turns []transcript.Turn) {
 			if !ok {
 				continue
 			}
-			if orig, held := agents.StripHeldMark(prompt); held {
-				prompt = strings.TrimSpace(orig)
-			}
-			if prompt == list[i].Text {
+			// As logged first: the recorded text may itself end in a held mark.
+			orig, held := agents.StripHeldMark(prompt)
+			if prompt == list[i].Text || held && strings.TrimSpace(orig) == list[i].Text {
 				return list[i], true
 			}
 		}
