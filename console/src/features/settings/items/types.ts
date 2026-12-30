@@ -98,9 +98,8 @@ export interface OrgItem extends Pick<SettingsItem, "id" | "section" | "label" |
   /** Who sees it on the page. A tenant administrator can see one that only the deployment
    *  administrator changes. The Control Plane decides what is allowed; this never does. */
   role: "tenant_admin" | "super_admin";
-  /** What stands behind it: one setting, one setting edited with several controls, or a form,
-   *  table or action. */
-  holds: "value" | "list" | "area";
+  /** What stands behind it: one setting, or a form, table or action. */
+  holds: "value" | "area";
   /** Drawn only where Admin shows a tenant, not in tenant settings. */
   adminOnly?: true;
   /** On the detail page of one member, whom a link cannot name. */

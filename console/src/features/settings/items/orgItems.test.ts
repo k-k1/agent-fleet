@@ -33,8 +33,7 @@ const coverOf = (id: RegExp) => {
   if (id.test(PERSONAL)) return "area";
   const hit = ALL.filter((i) => id.test(i.id));
   if (!hit.length) return undefined;
-  if (hit.some((i) => i.holds === "area")) return "area";
-  return hit.some((i) => i.holds === "list") ? "list" : "value";
+  return hit.some((i) => i.holds === "area") ? "area" : "value";
 };
 
 const SKIP = new Set(["ui/Modal.tsx", "ui/ToastProvider.tsx", "ui/ConfirmProvider.tsx", "ui/ConfirmDialog.tsx"]);
@@ -233,12 +232,16 @@ describe("a control left out on purpose", { timeout: 30_000 }, () => {
     }
   });
 
-  it("is reported when a switch is added to a report page", () => {
-    const file = S + "admin/adminEngineCatalogLauncher.tsx";
-    const at = '<p className="muted pad">{tr("common.loading")}</p>';
-    const page = changed(file, at, `<><OnOff value={true} onChange={() => {}} />${at}</>`);
-    const withImport = (f: string) => (f === file ? 'import { OnOff } from "../parts/controls.tsx";\n' + page(f) : page(f));
-    expect(check(scanOf(withImport)).missing).toEqual([expect.stringContaining("<OnOff")]);
+  it("is reported when a switch is added to a report page or inside a table's entry", () => {
+    const onOff = "<OnOff value={true} onChange={() => {}} />";
+    for (const [file, at, to] of [
+      [S + "admin/adminEngineCatalogLauncher.tsx", '<p className="muted pad">{tr("common.loading")}</p>', (x: string) => `<>${onOff}${x}</>`],
+      [S + "tenant/tenantEngineAccess.tsx", '<th>{tr("tenant.tab_members")}</th>', (x: string) => x.replace("</th>", `${onOff}</th>`)],
+    ] as const) {
+      const page = changed(file, at, to(at));
+      const withImport = (f: string) => (f === file ? 'import { OnOff } from "../parts/controls.tsx";\n' + page(f) : page(f));
+      expect(check(scanOf(withImport)).missing, file).toEqual([expect.stringContaining("<OnOff")]);
+    }
   });
 
   it("is reported when it joins the field of another setting", () => {

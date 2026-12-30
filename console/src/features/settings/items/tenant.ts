@@ -101,7 +101,7 @@ const MEMBERS: OrgItem[] = [
 const ACCESS: OrgItem[] = [
   admin("engine-access.llm", "tenant.engine_access_llm", ["setw.engine"], { under: "tenant.engine_access_title" }),
   admin("engine-access.image", "tenant.engine_access_image", ["setw.engine", "setw.image"], { under: "tenant.engine_access_title" }),
-  admin("engine-access.members", "tenant.tab_members", ["setw.engine"], { under: "tenant.engine_access_title", holds: "list" }),
+  admin("engine-access.members", "tenant.tab_members", ["setw.engine"], { under: "tenant.engine_access_title", holds: "area" }),
   operator("model-access.cap", "admin.mpol_layer_tenant_cap", ["setw.route", "setw.model"], { holds: "area", view: "restrictions" }),
   admin("model-access.rule", "tenant.model_access_rule", ["setw.route", "setw.model"], { holds: "area", view: "restrictions" }),
   operator("model-access.grant", "admin.prov_grant_title", ["setw.provided"], { holds: "area", view: "provided" }),
