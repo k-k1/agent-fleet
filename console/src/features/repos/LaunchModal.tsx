@@ -1245,6 +1245,8 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
           attach.clear();
         }
       }
+      // onClose leaves a hub that a newer opening took over on screen: it must not stay locked.
+      setBusy(false);
       onClose();
       return;
     }

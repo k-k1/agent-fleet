@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
@@ -13,12 +15,13 @@ import (
 )
 
 // Deleting a session drops the files that hold its text: the kiro ACP recorder (the whole ACP
-// traffic) and the stored first prompt of a project.
+// traffic), the stored first prompt of a project and the prompts Agent Fleet sent.
 func TestRemoveSessionSideFilesDropsItsText(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	files := []string{
 		filepath.Join(paths.AgentStateDir(), "kiro-acp", "sdel1.jsonl"),
 		filepath.Join(paths.AgentStateDir(), "session-project-prompt", "sdel1.json"),
+		filepath.Join(paths.AgentStateDir(), "session-injections", "sdel1.json"),
 	}
 	for _, p := range files {
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
@@ -142,5 +145,158 @@ func TestTrashStopsForAProjectPromptBeingSent(t *testing.T) {
 		if trashHolds(t, name) {
 			t.Fatalf("%s: the aborted trash left its archive behind", name)
 		}
+	}
+}
+
+// The record of injected prompts leaves the disk with its session, for a deleted shell too, and a
+// restore brings it back as it was, for the badges and folds of the chat view.
+func TestTrashCarriesTheInjectedPrompts(t *testing.T) {
+	for name, kind := range map[string]string{"sinject1": session.KindClaude, "sinject2": "codex", "sinject3": session.KindShell} {
+		cacheTestHome(t)
+		tmuxSays(t, tmuxNoServer)
+		session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: kind})
+		file := sessionx.SessionInjectionsPath(name)
+		body := []byte(`[{"text":"do it","source":"operator"},{"text":"rules\n\ntask","source":"","block":"rules"}]`)
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m, _ := session.ReadMeta(name)
+		id, _, err := trashSession(m, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(file); !os.IsNotExist(err) {
+			t.Fatalf("%s: the injected prompts outlived their session: %v", name, err)
+		}
+		if _, err := restoreCleanupArchive(id); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(file); err != nil || !bytes.Equal(got, body) {
+			t.Fatalf("%s: restored record = %q, %v", name, got, err)
+		}
+	}
+}
+
+// A record the trash cannot hold costs the restored session its badges, never the delete.
+func TestTrashGoesOnWithoutAnUnreadableInjectionRecord(t *testing.T) {
+	cacheTestHome(t)
+	tmuxSays(t, tmuxNoServer)
+	session.WriteMeta(session.Meta{Name: "sinject4", Dir: t.TempDir(), Kind: "codex"})
+	if err := os.MkdirAll(sessionx.SessionInjectionsPath("sinject4"), 0o700); err != nil { // reads fail
+		t.Fatal(err)
+	}
+	m, _ := session.ReadMeta("sinject4")
+	id, _, err := trashSession(m, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restoreCleanupArchive(id); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := session.ReadMeta("sinject4"); !ok {
+		t.Fatal("the session did not come back")
+	}
+}
+
+// Some senders record a prompt only once it was delivered. A record that lands after the archive was
+// written is in no archive, so the delete stops, for a session on its own and with its folder.
+func TestTrashStopsForAPromptRecordedMeanwhile(t *testing.T) {
+	for _, before := range []string{"", `[{"text":"first","source":"slack"}]`} {
+		for name, trash := range map[string]func(m session.Meta) error{
+			"sinject5": func(m session.Meta) error { _, _, err := trashSession(m, false); return err },
+			"sinject6": func(m session.Meta) error {
+				_, err := removeWithShellTrash([]session.Meta{m}, func(session.Meta) bool { return true }, func() error { return nil })
+				return err
+			},
+		} {
+			cacheTestHome(t)
+			tmuxSays(t, tmuxNoServer)
+			session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindShell})
+			file := sessionx.SessionInjectionsPath(name)
+			if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if before != "" {
+				if err := os.WriteFile(file, []byte(before), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			after := []byte(`[{"text":"first","source":"slack"},{"text":"late","source":"slack"}]`)
+			prev := trashAfterArchive
+			trashAfterArchive = func(session.Meta) {
+				if err := os.WriteFile(file, after, 0o600); err != nil {
+					t.Error(err)
+				}
+			}
+			m, _ := session.ReadMeta(name)
+			err := trash(m)
+			trashAfterArchive = prev
+			if err == nil {
+				t.Fatalf("%s: deleted with a record that is in no archive", name)
+			}
+			if _, ok := session.ReadMeta(name); !ok {
+				t.Fatalf("%s: the session is gone", name)
+			}
+			if got, err := os.ReadFile(file); err != nil || !bytes.Equal(got, after) {
+				t.Fatalf("%s: record = %q, %v", name, got, err)
+			}
+			if trashHolds(t, name) {
+				t.Fatalf("%s: the aborted trash left its archive behind", name)
+			}
+		}
+	}
+}
+
+// A record that could not be removed is the text still on disk: the delete is done by then, so it
+// has to be said.
+func TestTrashReportsAnInjectionRecordLeftBehind(t *testing.T) {
+	cacheTestHome(t)
+	if err := os.MkdirAll(filepath.Join(sessionx.SessionInjectionsPath("sinject7"), "x"), 0o700); err != nil { // not removable
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	removeSessionSideFiles("sinject7")
+	if !strings.Contains(out.String(), "trash sinject7: could not remove the record of injected prompts") {
+		t.Fatalf("log = %q", out.String())
+	}
+}
+
+// The record compared before the removal is the one the archive holds: a prompt recorded again from
+// another source while the archive is written, and then as before, must not leave the archive with
+// the state in between.
+func TestTrashArchivesTheRecordItCompares(t *testing.T) {
+	cacheTestHome(t)
+	tmuxSays(t, tmuxNoServer)
+	session.WriteMeta(session.Meta{Name: "sinject8", Dir: t.TempDir(), Kind: session.KindClaude})
+	file := sessionx.SessionInjectionsPath("sinject8")
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	put := func(source string) {
+		if err := os.WriteFile(file, []byte(`[{"text":"go","source":"`+source+`"}]`), 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	put("slack")
+	prevMatch, prevArchive := archiveAfterMatch, trashAfterArchive
+	defer func() { archiveAfterMatch, trashAfterArchive = prevMatch, prevArchive }()
+	during := false
+	archiveAfterMatch = func(session.Meta) { during = true; put("operator") }
+	trashAfterArchive = func(session.Meta) { put("slack") }
+	m, _ := session.ReadMeta("sinject8")
+	id, _, err := trashSession(m, false)
+	if err != nil || !during {
+		t.Fatalf("trash: %v, changed during the archive: %v", err, during)
+	}
+	if _, err := restoreCleanupArchive(id); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(file); err != nil || !strings.Contains(string(got), `"slack"`) {
+		t.Fatalf("restored record = %q, %v", got, err)
 	}
 }
