@@ -161,7 +161,7 @@ export function ReleaseNoticeAdminView() {
           </button>
         </div>
         <p className="muted">{tr("admin.relnotice_note")}</p>
-        <label className="brand-field">
+        <label className="brand-field" data-settings-item="deployment.release-notice.tell">
           <input
             type="checkbox"
             id="relnotice-enabled"

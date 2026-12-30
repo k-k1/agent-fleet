@@ -395,7 +395,7 @@ function PolicyEditor({
     );
   };
   return (
-    <div className="admin-fgroup prov-policy">
+    <div className="admin-fgroup prov-policy" data-settings-item="tenant.model-access.who">
       <h5 className="admin-subhead">{tr("admin.prov_policy")}</h5>
       <span className="seg sm" role="radiogroup" aria-label={tr("admin.prov_policy")}>
         {[false, true].map((only) => (
@@ -612,7 +612,7 @@ function TenantProvidedRoutesBody({ slug, onServed, ruleStops, isSuper = false, 
       )}
       <TenantProvidedSummary view={view} />
       {isSuper && (
-        <div className="model-access-provided-grant" data-tenant={slug}>
+        <div className="model-access-provided-grant" data-settings-item="tenant.model-access.grant" data-tenant={slug}>
           <h5 className="admin-subhead">{tr("admin.prov_grant_title")}</h5>
           <GrantEditor
             key={`${view.granted}:${view.ceiling_micro}`}
@@ -629,7 +629,7 @@ function TenantProvidedRoutesBody({ slug, onServed, ruleStops, isSuper = false, 
       {view.members.length === 0 ? (
         <p className="muted">{tr("admin.prov_no_members")}</p>
       ) : (
-        <table className="admin-table prov-members">
+        <table className="admin-table prov-members" data-settings-item="tenant.model-access.budgets">
           <thead>
             <tr>
               <th>{tr("tenant.tab_members")}</th>

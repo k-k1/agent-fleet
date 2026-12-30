@@ -114,7 +114,7 @@ export function TenantEngineAccessView({ slug }: { slug: string }) {
       <h4>{tr("tenant.engine_access_title")}</h4>
       <p className="admin-hint">{tr("tenant.engine_access_note")}</p>
       {view.roles.map((r) => (
-        <div key={r.role} className="admin-fgroup" data-role={r.role}>
+        <div key={r.role} className="admin-fgroup" data-role={r.role} data-settings-item={`tenant.engine-access.${r.role}`}>
           <h5 className="admin-subhead">{tr(ROLE_LABEL[r.role])}</h5>
           {!r.tenant_allowed && <p className="admin-hint admin-hint--warn">{tr("tenant.engine_access_tenant_denied")}</p>}
           {/* The same segmented toggle as the other admin mode switches (egress log-only /
@@ -143,7 +143,7 @@ export function TenantEngineAccessView({ slug }: { slug: string }) {
           </span>
         </div>
       ))}
-      <table className="admin-table engine-access-table">
+      <table className="admin-table engine-access-table" data-settings-item="tenant.engine-access.members">
         <thead>
           <tr>
             <th>{tr("tenant.tab_members")}</th>
@@ -200,7 +200,7 @@ export function MemberEngineAccessPanel({ slug, userKey }: { slug: string; userK
   };
 
   return (
-    <section className="admin-panel member-engine-access">
+    <section className="admin-panel member-engine-access" data-settings-item="tenant.members.engine-access">
       <h4>{tr("tenant.engine_access_title")}</h4>
       {view.roles.map((r) => (
         <div key={r.role} className="admin-fgroup" data-role={r.role}>

@@ -81,7 +81,7 @@ export function TenantNetworkView({ slug }: { slug: string }) {
           <span className="af-note">{on ? tr("tenant.net_on") : tr("tenant.net_off")}</span>
         </h4>
         <div className="admin-fgrid">
-          <label className="admin-fld wide">
+          <label className="admin-fld wide" data-settings-item="tenant.network.addresses">
             <span className="af-cap">{tr("tenant.net_allowed")}</span>
             <input {...NO_AUTOFILL}
               type="text"

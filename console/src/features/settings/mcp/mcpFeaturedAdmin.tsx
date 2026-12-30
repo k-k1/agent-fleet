@@ -212,7 +212,7 @@ export function FeaturedCard({ slug }: { slug: string }) {
   const removed = changes?.removed ?? [];
   const changed = changes?.changed ?? [];
   return (
-    <section className="admin-panel mcp-featured-card" data-testid="mcp-featured-card">
+    <section className="admin-panel mcp-featured-card" data-settings-item="tenant.mcp.featured" data-testid="mcp-featured-card">
       <h4>{tr("mcp.featured_title")}</h4>
       <p className="muted">{tr("mcp.featured_intro")}</p>
       {err && <p className="form-err">{err}</p>}
@@ -318,7 +318,7 @@ export function FeaturedCard({ slug }: { slug: string }) {
                 <Icon name="loading" spin /> {tr("mcp.featured_fetching")}
               </span>
             )}
-            <label className="mcp-check">
+            <label className="mcp-check" data-settings-item="tenant.mcp.featured-auto">
               <input
                 type="checkbox"
                 checked={v.autoApply}

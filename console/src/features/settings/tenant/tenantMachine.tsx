@@ -95,7 +95,7 @@ export function TenantMachineView({ slug }: { slug: string }) {
   const deployDefault = view.classes.find((c) => c.id === view.default_slot_class);
 
   return (
-    <section className="admin-panel machine-picker">
+    <section className="admin-panel machine-picker" data-settings-item="tenant.limits.machine">
       <h4>{tr("tenant.machine_title")}</h4>
       <p className="admin-hint">{tr("tenant.machine_note")}</p>
       <form

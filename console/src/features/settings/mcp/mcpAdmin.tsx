@@ -183,7 +183,7 @@ export function McpAdminView({ tenants }: { tenants: Tenant[] }) {
       {slug && <CatalogPolicyCard key={slug} slug={slug} />}
       {slug && <FeaturedCard key={"featured-" + slug} slug={slug} />}
 
-      <section className="admin-panel">
+      <section className="admin-panel" data-settings-item="tenant.mcp.servers">
         <h4>{tr("admin.mcp_distributed")}</h4>
         {rows === null ? (
           <p className="muted">{tr("common.loading")}</p>

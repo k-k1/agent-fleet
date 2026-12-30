@@ -63,7 +63,7 @@ export function TenantExternalMemoryView({ slug }: { slug: string }) {
         </p>
       ) : (
         <>
-          <span className="seg sm" role="radiogroup" aria-label={tr("tenant.ext_memory_title")}>
+          <span className="seg sm" data-settings-item="tenant.external-memory.use" role="radiogroup" aria-label={tr("tenant.ext_memory_title")}>
             <button
               type="button"
               role="radio"

@@ -107,7 +107,7 @@ export function HfTokenPanel() {
 
   if (!st) return null;
   return (
-    <section className="admin-panel">
+    <section className="admin-panel" data-settings-item="deployment.engine-tokens.huggingface">
       <div className="usage-toolbar">
         <span>{tr("admin.engines_hf_token")}</span>
       </div>
@@ -217,7 +217,7 @@ export function CivitaiTokenPanel() {
 
   if (!st) return null;
   return (
-    <section className="admin-panel">
+    <section className="admin-panel" data-settings-item="deployment.engine-tokens.civitai">
       <div className="usage-toolbar">
         <span>{tr("admin.engines_civitai_token")}</span>
       </div>
@@ -306,7 +306,7 @@ export function CivitaiRedPanel() {
 
   if (!st) return null;
   return (
-    <section className="admin-panel">
+    <section className="admin-panel" data-settings-item="deployment.engine-tokens.civitai-red">
       <div className="usage-toolbar">
         <span>{tr("admin.engines_civitai_red")}</span>
       </div>

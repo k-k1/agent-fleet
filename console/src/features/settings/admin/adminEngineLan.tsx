@@ -72,7 +72,7 @@ export function ComfyLanPanel({ status, onChanged }: { status: ComfyLanStatus; o
 
   const source = st.source || "";
   return (
-    <section className="admin-panel" data-testid="comfy-lan-panel">
+    <section className="admin-panel" data-settings-item="deployment.engines.lan" data-testid="comfy-lan-panel">
       <div className="usage-toolbar">
         <span>{tr("admin.engines_comfy_lan")}</span>
       </div>

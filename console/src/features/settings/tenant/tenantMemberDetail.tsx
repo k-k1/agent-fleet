@@ -665,7 +665,7 @@ export function MemberView({
           and this says of what — read together, and neither is an operation on anybody,
           which is why they are no longer separated by the cost and uptime cards with the
           editor hidden at the bottom of the page among the destructive buttons. */}
-      <section className="admin-panel ws-size">
+      <section className="admin-panel ws-size" data-settings-item="tenant.members.size">
         <h4>{tr("admin.ws_size_heading")}</h4>
         {!onSlots && (
           <div className="ws-size-now">
@@ -835,7 +835,7 @@ export function MemberView({
       </section>
 
       {isSuper && (
-        <section className="admin-panel">
+        <section className="admin-panel" data-settings-item="tenant.members.role">
           <h4>{tr("admin.permissions")}</h4>
           {member.super_admin ? (
             <p className="muted">
@@ -873,10 +873,10 @@ export function MemberView({
           {/* Enabled while "starting" too: a start that never converges (an unplaceable task, a
               slot that never registers) has no other exit, and the CP stops a converging start
               cleanly on every runtime. */}
-          <button disabled={!memberStopAvailable(stats)} onClick={() => setConfirmStop(true)}>
+          <button data-settings-item="tenant.members.stop" disabled={!memberStopAvailable(stats)} onClick={() => setConfirmStop(true)}>
             <Icon name="debug-stop" /> {tr("admin.force_stop_ws")}
           </button>
-          <button disabled={busy} onClick={() => setConfirmRotate(true)}>
+          <button data-settings-item="tenant.members.git-token" disabled={busy} onClick={() => setConfirmRotate(true)}>
             <Icon name="key" /> {tr("admin.rotate_git_token")}
           </button>
         </div>
@@ -889,17 +889,17 @@ export function MemberView({
                 the department knows who left, so the whole offboarding sequence
                 belongs to it rather than half of it being a ticket to IT. */}
             {homeErase && (
-              <button className="danger-btn" onClick={() => setConfirmClean(true)}>
+              <button data-settings-item="tenant.members.clean-home" className="danger-btn" onClick={() => setConfirmClean(true)}>
                 <Icon name="trash" /> {tr("admin.clean_home")}
               </button>
             )}
             {homeBackups && backups && backups.count > 0 && (
-              <button className="danger-btn" disabled={busy} onClick={() => void openDeleteBackups()}>
+              <button data-settings-item="tenant.members.delete-backups" className="danger-btn" disabled={busy} onClick={() => void openDeleteBackups()}>
                 <Icon name="trash" /> {tCount("admin.delete_backups", backups.count)}
               </button>
             )}
             {member.status !== "removed" ? (
-              <button className="danger-btn" disabled={busy} onClick={() => setConfirmRemove(true)}>
+              <button data-settings-item="tenant.members.remove" className="danger-btn" disabled={busy} onClick={() => setConfirmRemove(true)}>
                 <Icon name="close" /> {tr("admin.remove_member")}
               </button>
             ) : (
@@ -907,12 +907,12 @@ export function MemberView({
                 {/* has_workspace is absent from an older CP: unknown offers both, since Destroy is
                     a no-op without a row and the delete is refused with a clear 409 with one. */}
                 {member.has_workspace !== false && (
-                  <button className="danger-btn" disabled={busy} onClick={() => setConfirmDestroy(true)}>
+                  <button data-settings-item="tenant.members.destroy" className="danger-btn" disabled={busy} onClick={() => setConfirmDestroy(true)}>
                     <Icon name="trash" /> {tr("admin.destroy_ws")}
                   </button>
                 )}
                 {member.has_workspace !== true && (
-                  <button className="danger-btn" disabled={busy} onClick={() => setConfirmPurgeRow(true)}>
+                  <button data-settings-item="tenant.members.delete-record" className="danger-btn" disabled={busy} onClick={() => setConfirmPurgeRow(true)}>
                     <Icon name="trash" /> {tr("admin.delete_member_row")}
                   </button>
                 )}

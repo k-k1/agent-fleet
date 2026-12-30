@@ -165,7 +165,7 @@ export function AdminProvidedSourceCard({ read }: { read: SourceRead }) {
   }
   const src = load.value.source;
   return (
-    <section className="admin-panel model-access-provided-source">
+    <section className="admin-panel model-access-provided-source" data-settings-item="deployment.model-access.source">
       <h4>{tr("admin.prov_source_title")}</h4>
       <p className="admin-hint">{tr("admin.prov_source_note")}</p>
       {src ? (

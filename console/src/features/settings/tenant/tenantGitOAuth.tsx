@@ -385,7 +385,7 @@ function GitOAuthCard({
   };
 
   return (
-    <section className="admin-panel admin-fgroup" data-settings-target={app.provider}>
+    <section className="admin-panel admin-fgroup" data-settings-item={`tenant.git-oauth.${app.provider}`} data-settings-target={app.provider}>
       <h4>
         {PROVIDER_LABEL[app.provider] || app.provider}
         <span className="af-note">{registered ? tr("tenant.git_oauth_on") : tr("tenant.git_oauth_off")}</span>
@@ -592,7 +592,7 @@ function GitHubOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuth
   const label = (s: GitHubSource) => tr(`tenant.gh_src_${s}`);
   const canSave = source !== "custom" || !!clientID.trim();
   return (
-    <section className="admin-panel admin-fgroup">
+    <section className="admin-panel admin-fgroup" data-settings-item="tenant.git-oauth.github">
       <h4>
         GitHub
         <span className="af-note">

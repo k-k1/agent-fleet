@@ -1,4 +1,4 @@
-// Finds the controls of personal settings in the source, and whether each one sits under an element
+// Finds the controls of the settings dialogs in the source, and whether each one sits under an element
 // that names an entry of the settings list (features/settings/items). The coverage test runs it over
 // the real tree; it takes the source through a reader so a test can hand it a changed copy.
 //
@@ -40,6 +40,9 @@ export interface Finding {
 
 export interface ScanOptions {
   read: (file: string) => string | undefined;
+  /** The files that switch between pages by section; pages() takes one of them. All are named up
+   *  front, because a file is read once and its pages have to be told apart then. */
+  dialogs: ReadonlySet<string>;
   /** What the entry (or entries, for a pattern) behind an id covers; undefined for an unknown id. */
   coverOf: (id: RegExp) => Cover | undefined;
   /** Files whose controls are not part of settings: a dialog's own buttons, a viewer. */
@@ -80,6 +83,7 @@ interface Decl {
   names: ReadonlyMap<string, string>;
   leaves: { line: number; source: string; cover: Cover | null }[];
   edges: Edge[];
+  anchors: Anchor[];
 }
 
 interface Module {
@@ -131,17 +135,16 @@ export class SettingsScan {
     this.opts = opts;
   }
 
-  private dialog = "";
   /** What each page draws: section key -> the branches of the dialog behind `section === "<key>"`, as
    *  references to walk. The key "" is the dialog around them. */
   pages(dialog: string): Map<string, string[]> {
-    this.dialog = dialog;
+    if (!this.opts.dialogs.has(dialog)) throw new Error(`${dialog} is not one of the dialogs`);
     const out = new Map<string, string[]>();
     for (const name of this.module(dialog)!.decls.keys()) {
-      const key = /\/page:(\w+)/.exec(name)?.[1];
+      const key = /\/page:([\w-]+):\d+$/.exec(name)?.[1];
       if (key) out.set(key, [...(out.get(key) ?? []), `${dialog}#${name}`]);
     }
-    const frames = new Set([...out.values()].flat().map((ref) => ref.split("/page:")[0]));
+    const frames = new Set([...out.values()].flat().map((ref) => `${dialog}#${ref.slice(dialog.length + 1).split("/")[0]}`));
     out.set("", [...frames]);
     return out;
   }
@@ -192,6 +195,22 @@ export class SettingsScan {
   anchors(): { anchors: Anchor[]; problems: string[] } {
     const mods = [...this.modules.values()];
     return { anchors: mods.flatMap((m) => m.anchors), problems: [...mods.flatMap((m) => m.problems), ...this.unfollowed, ...this.crowded()] };
+  }
+
+  /** Every `data-settings-item` that `root` (`file#name`) can draw, through what it uses. */
+  anchorsFrom(root: string): Anchor[] {
+    const out: Anchor[] = [];
+    const seen = new Set<string>();
+    const walk = (ref: string) => {
+      const target = this.resolve(ref);
+      if (!target || seen.has(target)) return;
+      seen.add(target);
+      const d = this.decl(target)!;
+      out.push(...d.anchors);
+      for (const e of d.edges) walk(e.to);
+    };
+    walk(root);
+    return out;
   }
 
   /** Components whose source was not found: what they draw is unknown, so the test cannot vouch for it. */
@@ -363,15 +382,28 @@ export class SettingsScan {
         if (!ts.isJsxElement(n) && !ts.isJsxSelfClosingElement(n)) ts.forEachChild(n, findLocals);
       };
       findLocals(body);
-      // The dialog's page branches too, so that a page is walked by itself and not from the dialog.
+      // The dialog's page branches too, so that a page is walked by itself and not from the dialog:
+      // `section === "x" && <X />` or `if (section === "x") return <X />`. A page after the last `if`
+      // has no branch and is walked with the dialog.
+      const inLocals = new Set<ts.Node>(locals.map(([, b]) => b));
+      const pageKey = (test: ts.Expression) => /\b(?:\w*S|s)ection === "([\w-]+)"/.exec(test.getText(sf))?.[1];
       const findPages = (n: ts.Node): void => {
-        const key = ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && /\bsection === "(\w+)"/.exec(n.left.getText(sf))?.[1];
-        if (key && drawsJsx((n as ts.BinaryExpression).right)) locals.push([`page:${key}:${line(n)}`, (n as ts.BinaryExpression).right]);
-        else ts.forEachChild(n, findPages);
+        if (inLocals.has(n)) return;
+        const branch =
+          ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+            ? { test: n.left, then: n.right, rest: undefined }
+            : ts.isIfStatement(n)
+              ? { test: n.expression, then: n.thenStatement, rest: n.elseStatement }
+              : undefined;
+        const key = branch && pageKey(branch.test);
+        if (branch && key && drawsJsx(branch.then)) {
+          locals.push([`page:${key}:${line(n)}`, branch.then]);
+          if (branch.rest) findPages(branch.rest);
+        } else ts.forEachChild(n, findPages);
       };
-      if (file === this.dialog && !name.includes("/")) findPages(body);
+      if (this.opts.dialogs.has(file) && !name.includes("/page:")) findPages(body);
       const localBodies = new Set<ts.Node>(locals.map(([, b]) => b));
-      const d: Decl = { body, sf, names, leaves: [], edges: [] };
+      const d: Decl = { body, sf, names, leaves: [], edges: [], anchors: [] };
       // What the attribute on this element covers; null when it carries none (or one that does nothing).
       const coverOn = (el: ts.JsxOpeningLikeElement): Cover | null => {
         const attr = el.attributes.properties.find((p): p is ts.JsxAttribute => ts.isJsxAttribute(p) && p.name.getText(sf) === ITEM_ATTR);
@@ -401,7 +433,9 @@ export class SettingsScan {
           const c = this.opts.coverOf(id);
           if (!c) m.problems.push(`${where}: no entry for ${src(attr)}`);
           else {
-            m.anchors.push({ id, text: src(attr), at: where });
+            const anchor = { id, text: src(attr), at: where };
+            m.anchors.push(anchor);
+            d.anchors.push(anchor);
             if (cover !== "area") cover = cover === "list" ? cover : c;
           }
         }
@@ -474,4 +508,28 @@ export class SettingsScan {
     }
     return m;
   }
+}
+
+/** A control that sets nothing, and why. `source` is a part of the control's own tag. */
+export interface NotItem {
+  at: string;
+  source: string;
+  why: string;
+}
+
+/** The controls of `dialog` that no entry covers and `notItems` does not explain, and the
+ *  explanations met. `reports` are the pages that one entry stands for as a whole. */
+export function unexplained(scan: SettingsScan, dialog: string, reports: ReadonlySet<string>, notItems: readonly NotItem[]): { missing: string[]; used: Set<NotItem> } {
+  const used = new Set<NotItem>();
+  const missing = new Set<string>();
+  for (const [section, roots] of scan.pages(dialog)) {
+    for (const root of roots) {
+      for (const f of scan.uncovered(root, reports.has(section))) {
+        const known = notItems.filter((x) => x.at === f.at && f.source.includes(x.source));
+        known.forEach((x) => used.add(x));
+        if (!known.length) missing.add(`${f.at.replace("#", `:${f.line} in `)}: ${f.source.slice(0, 160)}`);
+      }
+    }
+  }
+  return { missing: [...missing], used };
 }

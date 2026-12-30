@@ -132,7 +132,7 @@ export function TtsAdminView() {
       <section className="admin-panel">
         <div className="usage-toolbar">
           <span>{tr("admin.tts_engine_label")}</span>
-          <span className="seg sm">
+          <span className="seg sm" data-settings-item="deployment.tts.engine">
             <button
               type="button"
               className={"seg-btn" + (mode === "off" ? " seg-btn--active" : "")}
@@ -184,7 +184,7 @@ export function TtsAdminView() {
         {err && <p className="form-err">{err}</p>}
         <p className="muted">{tr("admin.tts_disable_note")}</p>
       </section>
-      <section className="admin-panel">
+      <section className="admin-panel" data-settings-item="deployment.tts.dictionary">
         <div className="usage-toolbar">
           <span>{tr("admin.tts_dict_title")}</span>
           <button

@@ -67,7 +67,7 @@ export function TenantPushView({ slug }: { slug: string }) {
     <section className="admin-panel push-policy">
       <h4>{tr("tenant.push_title")}</h4>
       <p className="admin-hint">{tr("tenant.push_note")}</p>
-      <label className="admin-check">
+      <label className="admin-check" data-settings-item="tenant.limits.push-text">
         <input type="checkbox" checked={includeText} disabled={busy} onChange={(e) => void save(e.target.checked)} /> {tr("tenant.push_include_text")}
       </label>
     </section>

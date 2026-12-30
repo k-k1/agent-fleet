@@ -61,7 +61,7 @@ export function TenantWatchSourcesView({ slug }: { slug: string }) {
         </p>
       ) : (
         <>
-          <span className="seg sm" role="radiogroup" aria-label={tr("tenant.watch_src_title")}>
+          <span className="seg sm" data-settings-item="tenant.watch-sources.use" role="radiogroup" aria-label={tr("tenant.watch_src_title")}>
             <button
               type="button"
               role="radio"

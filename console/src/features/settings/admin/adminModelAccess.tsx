@@ -367,7 +367,7 @@ export function AdminModelAccessView({
 
   const overview = <AdminOverview view={view} source={source} />;
   const deployment = (
-    <section className="admin-panel model-access-deployment">
+    <section className="admin-panel model-access-deployment" data-settings-item="deployment.model-access.rule">
       <h4>
         {tr("admin.mpol_layer_deployment")}
         <span className="af-note">{tr("admin.mpol_revision", { n: view.deployment.revision })}</span>

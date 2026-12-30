@@ -96,7 +96,7 @@ export function DevIdpAdminView() {
         </div>
         <p className="muted">{tr("admin.devidp_note")}</p>
         <p className="form-err">{tr("admin.devidp_warn_prod")}</p>
-        <label className="brand-field">
+        <label className="brand-field" data-settings-item="deployment.dev-idp.serve">
           <input
             type="checkbox"
             id="devidp-enabled"

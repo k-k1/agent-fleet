@@ -61,7 +61,7 @@ export function TenantMemoQueuesView({ slug }: { slug: string }) {
         </p>
       ) : (
         <>
-          <span className="seg sm" role="radiogroup" aria-label={tr("tenant.memo_queues_title")}>
+          <span className="seg sm" data-settings-item="tenant.memo-queues.use" role="radiogroup" aria-label={tr("tenant.memo_queues_title")}>
             <button
               type="button"
               role="radio"

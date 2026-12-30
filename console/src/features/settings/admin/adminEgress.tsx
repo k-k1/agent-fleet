@@ -201,7 +201,7 @@ export function EgressView() {
           {/* "log-only" / "enforce" are the server-side mode identifiers themselves — the
               admin.egress_*_note copy refers to them by the same words — so they are
               deliberately left untranslated. */}
-          <span className="seg sm">
+          <span className="seg sm" data-settings-item="deployment.egress.mode">
             <button
               type="button"
               className={"seg-btn" + (!enforce ? " seg-btn--active" : "")}
@@ -233,7 +233,7 @@ export function EgressView() {
 
       {/* agent-proposed entries awaiting approval (docs/log/20 M4) */}
       {proposed.length > 0 && (
-        <section className="admin-panel">
+        <section className="admin-panel" data-settings-item="deployment.egress.proposed">
           <h4>{tr("admin.egress_proposed")}</h4>
           {proposed.map((e) => (
             <Fragment key={e.id}>
@@ -261,7 +261,7 @@ export function EgressView() {
 
       {/* hosts an enabled agent needs that the product leaves to the admin */}
       {suggested.length > 0 && (
-        <section className="admin-panel" data-testid="egress-suggest">
+        <section className="admin-panel" data-settings-item="deployment.egress.suggested" data-testid="egress-suggest">
           <h4>{tr("admin.egress_suggest_title")}</h4>
           {suggested.map((h) => (
             <div key={h} className="adm-allow-row">
@@ -277,7 +277,7 @@ export function EgressView() {
       {suggestErr && <p className="form-err" data-testid="egress-suggest-err">{suggestErr}</p>}
 
       {/* active allowlist + add */}
-      <section className="admin-panel">
+      <section className="admin-panel" data-settings-item="deployment.egress.allowlist">
         <h4>{tr("admin.egress_allowlist")}</h4>
         <form className="egress-add" onSubmit={addEntry}>
           <span className="seg sm">
