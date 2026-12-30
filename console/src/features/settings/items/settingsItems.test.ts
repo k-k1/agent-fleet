@@ -1,0 +1,290 @@
+// The settings list covers every control of personal settings (ADR 0160 decision 1). Read this when
+// it fails on a control you added:
+//
+//  1. Add an entry to ./personal.ts, ./agents.ts, ./connections.ts or ./workspace.ts.
+//  2. Put `data-settings-item="<id>"` on the element that holds the control and its label.
+//
+// A control that sets nothing (a retry, a link to another page, a filter on a list) goes into
+// NOT_ITEMS below, with the reason.
+import { existsSync, readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { ja } from "../../../lib/i18n/locales/ja.ts";
+import { en } from "../../../lib/i18n/locales/en.ts";
+import { DEFAULTS, isDeviceLocalSetting, type Settings } from "../../../lib/settings/prefs.ts";
+import { SettingsScan, type Finding } from "../../../test/settingsItemScan.ts";
+import { SETTINGS_ITEMS, SETTINGS_SECTIONS, type SettingsItem } from "./index.ts";
+
+const SRC = new URL("../../../", import.meta.url);
+const DIALOG = "features/settings/SettingsDialog.tsx";
+const read = (file: string) => {
+  const url = new URL(file, SRC);
+  return existsSync(url) ? readFileSync(url, "utf8") : undefined;
+};
+
+const byId = new Map(SETTINGS_ITEMS.map((i) => [i.id, i]));
+const coverOf = (id: RegExp) => {
+  const hit = SETTINGS_ITEMS.filter((i) => id.test(i.id));
+  return hit.length ? (hit.some((i) => i.values.type === "none") ? "area" : "value") : undefined;
+};
+// The dialogs and toasts a page opens: their buttons answer the control that opened them.
+const SKIP = new Set(["ui/Modal.tsx", "ui/ToastProvider.tsx", "ui/ConfirmProvider.tsx", "ui/ConfirmDialog.tsx"]);
+const scanOf = (reader = read) => new SettingsScan({ read: reader, coverOf, skip: SKIP });
+
+const S = "features/settings/";
+/** Controls that set nothing. `source` is a part of the control's own tag; one that no longer
+ *  matches fails, so the list cannot outlive the code. */
+const NOT_ITEMS: { at: string; source: string; why: string }[] = [
+  ...[
+    "credentials/CredentialsTab.tsx#CredentialsTab",
+    "agents/AgentsTab.tsx#AgentsTab",
+    "personal/InstructionsTab.tsx#InstructionsTab",
+    "personal/SkillsTab.tsx#SkillsTab",
+    "connect/GitTab.tsx#GitTab",
+    "connect/OpsTab.tsx#OpsTab",
+    "connect/TrackerTab.tsx#TrackerTab",
+    "chat/ChatTab.tsx#ChatTab",
+    "mcp/McpTab.tsx#McpTab",
+    "memory/MemoryTab.tsx#MemoryTab",
+    "memory/MemorySnapshotsTab.tsx#MemorySnapshotsTab",
+  ].map((at) => ({ at: S + at, source: "void startWs()", why: "starts the Workspace the page needs" })),
+  { at: S + "credentials/CredentialsTab.tsx#CredentialsTab", source: "onClick={reload}", why: "reads the page again" },
+  { at: S + "memory/MemorySnapshotsTab.tsx#MemorySnapshotsTab", source: "setReload(", why: "reads the page again" },
+  { at: "features/push/PushSection.tsx#PushSection", source: "loadPrefs()", why: "reads the page again" },
+  { at: "features/limits/LimitBoardView.tsx#LimitBoardView", source: "onClick={more}", why: "reads more of the list" },
+  { at: "features/limits/LimitBoardView.tsx#LimitBoardView", source: "onClick={save}", why: "saves limits.audience, limits.members and limits.level" },
+  { at: S + "agents/AgentsTab.tsx#AgentsTab", source: 'openSettings("credentials")', why: "goes to another page" },
+  { at: S + "agents/HarnessHead.tsx#HarnessHead", source: 'openSettings("credentials")', why: "goes to another page" },
+  { at: S + "memory/ExternalMemoryHelpLink.tsx#ExternalMemoryHelpLink", source: 'openSettings("tokens")', why: "goes to another page" },
+  { at: S + "connect/TokenCapabilities.tsx#TokenCapabilities", source: 'openSettings("memory:settings")', why: "goes to another page" },
+  { at: S + "connect/TokensTab.tsx#TokensTab", source: "<DirectionNote", why: "goes to another page" },
+  { at: S + "mcp/McpTab.tsx#McpTab/direction", source: "<DirectionNote", why: "goes to another page" },
+  { at: S + "memory/MemoryTab.tsx#MemoryTab", source: "closeSettings()", why: "goes to the memory view" },
+  { at: S + "memory/MemoryTab.tsx#MemoryTab", source: "<ViewNav", why: "switches the view of the page" },
+  { at: S + "memory/MemorySnapshotsTab.tsx#MemorySnapshotsTab", source: "<ViewNav", why: "switches the view of the page" },
+  { at: S + "memory/views/AgentMemoryStatus.tsx#AgentMemoryStatus", source: "onOpenSettings", why: "switches the view of the page" },
+  { at: S + "agents/AgentCardParts.tsx#CardSettings", source: "<SettingsDisclosure", why: "folds the card's rows" },
+  { at: S + "personal/InstructionsTab.tsx#InstructionsTab", source: "setPeek(null)", why: "closes the text shown" },
+  { at: S + "personal/TtsTab.tsx#EngineState", source: "onClick={wake}", why: "wakes the sleeping speech engine, as reading aloud does" },
+  { at: "lib/authExpiredToast.tsx#AuthExpiredToast", source: "openAgentsSettings(kind)", why: "a toast, reached through its trigger" },
+  ...["setFwId", "setVariantByFw((m)", "onChange={(e) => setVariantByFw", "setPortPick", "setPreview(", "setValues("].map((source) => ({
+    at: S + "workspace/DevIdpSection.tsx#Examples",
+    source,
+    why: "picks the sample code shown",
+  })),
+  { at: S + "workspace/DevIdpSection.tsx#CodeBox", source: "copy(fileText", why: "copies the sample code" },
+  ...["setRef(", "goToCrumb(-1)", "goToCrumb(i)", "openEntry(e)"].map((source) => ({
+    at: S + "workspace/InternalRepoBrowser.tsx#InternalRepoBrowser",
+    source,
+    why: "looks through a repository's files",
+  })),
+  ...(
+    [
+      ["useGcpLoginAttempt.tsx#GcpLoginAttemptView", "window.open(a.url"],
+      ["useGcpLoginAttempt.tsx#CodeForm", 'id="gcp-login-code"'],
+      ["useGcpLoginAttempt.tsx#CodeForm", 'type="submit"'],
+      ["GcpProfileLoginModal.tsx#GcpProfileLoginModal", "onClick={onClose}"],
+      ["GcpProfileLoginModal.tsx#GcpProfileLoginModal", "onClick={a.start}"],
+    ] as const
+  ).map(([at, source]) => ({ at: "features/gcplogin/" + at, source, why: "the sign-in opened from gcp.profiles" })),
+];
+
+const isPage = new Set(SETTINGS_ITEMS.filter((i) => i.page).map((i) => i.section));
+
+function check(scan: SettingsScan): { missing: string[]; used: Set<object> } {
+  const used = new Set<object>();
+  const missing = new Set<string>();
+  const say = (f: Finding) => `${f.at.split("#")[0]}:${f.line} in ${f.at.split("#")[1]}: ${f.source.slice(0, 160)}`;
+  for (const [section, roots] of scan.pages(DIALOG)) {
+    for (const root of roots) {
+      for (const f of scan.uncovered(root, isPage.has(section))) {
+        const known = NOT_ITEMS.filter((x) => x.at === f.at && f.source.includes(x.source));
+        known.forEach((x) => used.add(x));
+        if (!known.length) missing.add(say(f));
+      }
+    }
+  }
+  return { missing: [...missing], used };
+}
+
+/** The real tree with one file changed; the change must take. */
+function changed(file: string, from: string, to: string): (f: string) => string | undefined {
+  const text = read(file)!;
+  expect(text.split(from).length, `${file} no longer holds ${from}`).toBe(2);
+  return (f) => (f === file ? text.replace(from, to) : read(f));
+}
+
+describe("every control in personal settings has an entry", () => {
+  const scan = scanOf();
+  const { missing, used } = check(scan);
+  const { anchors, problems } = scan.anchors();
+
+  it("finds the entry of every control", () => {
+    expect(missing).toEqual([]);
+  });
+
+  it("names only entries that exist, on elements that reach the page", () => {
+    expect(problems).toEqual([]);
+  });
+
+  it("draws every entry", () => {
+    const undrawn = SETTINGS_ITEMS.filter((i) => !i.page && !anchors.some((a) => a.id.test(i.id)));
+    expect(undrawn.map((i) => i.id)).toEqual([]);
+  });
+
+  it("keeps no reason for a control that is gone", () => {
+    expect(NOT_ITEMS.filter((x) => !used.has(x)).map((x) => `${x.at} ${x.source}`)).toEqual([]);
+  });
+
+  it("reads every page of the dialog", () => {
+    expect([...scan.pages(DIALOG).keys()].sort()).toEqual(SETTINGS_SECTIONS.map((s) => s.key).sort());
+  });
+});
+
+// Each case reads the whole tree again, which takes seconds on a busy host.
+describe("a control left out on purpose", { timeout: 30_000 }, () => {
+  const missingWith = (file: string, from: string, to: string) => check(scanOf(changed(file, from, to))).missing;
+
+  it("is reported when its row loses its id", () => {
+    const missing = missingWith(S + "personal/DisplayTab.tsx", ' data-settings-item="display.theme"', "");
+    expect(missing).toHaveLength(1);
+    expect(missing[0]).toContain(S + "personal/DisplayTab.tsx");
+  });
+
+  it("is reported when a native control is added to a page", () => {
+    const line = '<p className="ds-hint">{tr("instr.intro")}</p>';
+    const missing = missingWith(S + "personal/InstructionsTab.tsx", line, line + '<input type="checkbox" id="left-out" />');
+    expect(missing).toEqual([expect.stringContaining('id="left-out"')]);
+  });
+
+  it("is reported when a switch is added inside a form's entry", () => {
+    const at = '<div className="danger-zone-row" data-settings-item="danger.recreate">';
+    const file = S + "workspace/DangerTab.tsx";
+    const source = changed(file, at, at + "<OnOff value={true} onChange={() => {}} />");
+    const withImport = (f: string) => (f === file ? 'import { OnOff } from "../parts/controls.tsx";\n' + source(f) : source(f));
+    expect(check(scanOf(withImport)).missing).toEqual([expect.stringContaining("<OnOff")]);
+  });
+
+  it("is reported when a switch is added to a report page", () => {
+    const file = S + "personal/AboutTab.tsx";
+    const at = '<div className="display-settings about-tab">';
+    const source = changed(file, at, at + "<OnOff value={true} onChange={() => {}} />");
+    const withImport = (f: string) => (f === file ? 'import { OnOff } from "../parts/controls.tsx";\n' + source(f) : source(f));
+    expect(check(scanOf(withImport)).missing).toEqual([expect.stringContaining("<OnOff")]);
+  });
+
+  it("is reported when the id has no entry", () => {
+    const scan = scanOf(changed(S + "personal/DisplayTab.tsx", 'item="display.theme"', 'item="display.no-such"'));
+    expect(check(scan).missing).toHaveLength(1);
+    expect(scan.anchors().problems).toEqual([expect.stringContaining("display.no-such")]);
+  });
+});
+
+describe("the entries", () => {
+  it("have ids of their own, made of their page and a name", () => {
+    expect(byId.size).toBe(SETTINGS_ITEMS.length);
+    expect(SETTINGS_ITEMS.filter((i) => !/^[a-z]+(\.[\w-]+)+$/.test(i.id)).map((i) => i.id)).toEqual([]);
+  });
+
+  it("are on a page of the rail, whose order and names the list repeats", () => {
+    const rail = /export const GROUPS[\s\S]*?\n\];/.exec(read(DIALOG)!)![0];
+    const items = [...rail.matchAll(/\["(\w+)", "([\w.]+)"\]/g)].map((m) => [m[1], m[2]]);
+    expect(items.length).toBeGreaterThan(30);
+    expect(SETTINGS_SECTIONS.map((s) => [s.key, s.label])).toEqual(items);
+    const keys = new Set(SETTINGS_SECTIONS.map((s) => s.key));
+    expect(SETTINGS_ITEMS.filter((i) => !keys.has(i.section)).map((i) => i.id)).toEqual([]);
+    expect([...keys].filter((k) => !SETTINGS_ITEMS.some((i) => i.section === k))).toEqual([]);
+  });
+
+  it("have a label and search words in both languages", () => {
+    const empty: string[] = [];
+    for (const cat of [ja, en] as Record<string, string>[]) {
+      const has = (key: string) => !!cat[key]?.trim();
+      for (const i of SETTINGS_ITEMS) {
+        for (const x of [i.label, i.under]) if (x && !(typeof x === "string" ? has(x) : x.name.trim())) empty.push(`${i.id} ${JSON.stringify(x)}`);
+        if (!i.words.length) empty.push(`${i.id} words`);
+      }
+      for (const words of [...SETTINGS_ITEMS.flatMap((i) => i.words), ...SETTINGS_SECTIONS.map((s) => s.words)]) {
+        if (!cat[words]?.split(",").every((w) => w.trim())) empty.push(words);
+      }
+    }
+    expect([...new Set(empty)]).toEqual([]);
+  });
+
+  it("use every list of search words", () => {
+    const used = new Set<string>([...SETTINGS_ITEMS.flatMap((i) => i.words), ...SETTINGS_SECTIONS.map((s) => s.words)]);
+    expect(Object.keys(ja).filter((k) => k.startsWith("setw.") && !used.has(k))).toEqual([]);
+  });
+
+  it("reset only entries that exist", () => {
+    expect(SETTINGS_ITEMS.flatMap((i) => (i.resets ?? []).filter((r) => !byId.has(r) || r === i.id).map((r) => `${i.id} -> ${r}`))).toEqual([]);
+  });
+
+  it("put nothing but the member's own class on a sign-in, a connection or an action", () => {
+    const loose = SETTINGS_ITEMS.filter((i) => i.class !== "member" && ["credentials", "git", "ops", "tracker", "chat", "mcp", "gcp", "tokens", "ssh", "danger", "skills", "instructions"].includes(i.section));
+    expect(loose.map((i) => i.id)).toEqual([]);
+  });
+
+  it("keep connections, tokens and keys out of a file", () => {
+    const secret = SETTINGS_ITEMS.filter((i) => i.file !== "no" && ["git", "ops", "tracker", "chat", "mcp", "tokens", "ssh"].includes(i.section));
+    expect(secret.map((i) => i.id)).toEqual([]);
+    expect(SETTINGS_ITEMS.filter((i) => i.file !== "no" && i.id.startsWith("assistant.source.")).map((i) => i.id)).toEqual([]);
+  });
+});
+
+/** Preferences no control in Settings writes. */
+const NOT_A_CONTROL: Partial<Record<keyof Settings, string>> = {
+  browserTimeZone: "this browser's own zone, published for the server",
+  defaultModel: "a copy of agents.claude.model for older Consoles",
+  usageResetNotify: "the old switch behind the notification table's usage-reset row",
+  agentSkillCuration: "has no control",
+  workItemBranchTemplate: "has no control",
+  workItemRepoMap: "learned when a session is launched",
+  ssmHostUsage: "counted when a host is opened",
+  launchHistory: "the prompts sent",
+  launchTemplates: "edited in the launch dialog",
+  workingSets: "edited in the left pane",
+  workingSetActive: "chosen in the left pane",
+  railViewsOff: "chosen in the activity bar's menu",
+  usageChipsPinned: "chosen in the usage chip's menu",
+  usageChipsFolded: "chosen in the usage chip's menu",
+  readerVertical: "chosen in the reader",
+  readerVoice: "chosen in the reader",
+};
+
+/** A default that is not a value its control offers. */
+const UNSET: Record<string, string> = {
+  "credentials.opencode.enabled": "off", // one key for the switch and the route below it
+  "credentials.opencode.usage": "off", // credentials.opencode.enabled is off
+  "agents.claude.resume-after-limit": "inherit", // not chosen yet: follows the older shared switch
+};
+
+describe("the preferences", () => {
+  const named = new Set(SETTINGS_ITEMS.flatMap((i) => i.keys ?? []));
+
+  it("are each written by an entry, or listed as no setting of the dialog", () => {
+    const keys = Object.keys(DEFAULTS) as (keyof Settings)[];
+    expect(keys.filter((k) => !named.has(k) && !NOT_A_CONTROL[k])).toEqual([]);
+    expect(Object.keys(NOT_A_CONTROL).filter((k) => named.has(k as keyof Settings) || !(k in DEFAULTS))).toEqual([]);
+  });
+
+  it("are held where the key's scope says", () => {
+    const mixed = SETTINGS_ITEMS.filter((i) => i.keys && new Set(i.keys.map(isDeviceLocalSetting)).size > 1);
+    expect(mixed.map((i) => i.id)).toEqual([]);
+    expect(SETTINGS_ITEMS.filter((i) => i.holder === "prefs" && !i.keys?.length).map((i) => i.id)).toEqual([]);
+  });
+
+  // The default is the one value known here to be good; a range or a list of choices that leaves it
+  // out is wrong.
+  it("have a default their entry allows", () => {
+    const allows = ({ id, values }: SettingsItem, v: unknown): boolean => {
+      if (id in UNSET) return UNSET[id] === v;
+      if (values.type === "choice") return values.of.includes(v as string);
+      if (values.type === "number") return typeof v === "number" && v >= values.min && v <= values.max;
+      if (values.type === "switch") return typeof v === "boolean";
+      return true;
+    };
+    const plain = SETTINGS_ITEMS.filter((i) => i.keys?.length === 1 && typeof DEFAULTS[i.keys[0]] !== "object");
+    expect(plain.length).toBeGreaterThan(40);
+    expect(plain.filter((i) => !allows(i, DEFAULTS[i.keys![0]])).map((i) => `${i.id}: ${String(DEFAULTS[i.keys![0]])}`)).toEqual([]);
+  });
+});

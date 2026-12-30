@@ -106,7 +106,7 @@ export function ConsolidationSettings({ running, reload = 0 }: { running: boolea
   const enabled = s.memoryConsolidation;
   return (
     <>
-      <Row label={tr("mem.cs_switch")}>
+      <Row data-settings-item="memory.tidy-up" label={tr("mem.cs_switch")}>
         <OnOff value={enabled} onChange={(v) => setSetting("memoryConsolidation", v)} />
       </Row>
       <p className="muted ds-note">{tr("mem.cs_switch_note")}</p>
@@ -125,7 +125,7 @@ export function LintScheduleSettings() {
   const enabled = s.memoryLintSchedule;
   return (
     <>
-      <Row label={tr("mem.ls_switch")}>
+      <Row data-settings-item="memory.lint" label={tr("mem.ls_switch")}>
         <OnOff value={enabled} onChange={(v) => setSetting("memoryLintSchedule", v)} />
       </Row>
       <p className="muted ds-note">{tr("mem.ls_switch_note")}</p>
@@ -276,7 +276,7 @@ function ConsolidationStatus({ reload }: { reload: number }) {
   const next = Number.isNaN(lastRun) ? NaN : lastRun + parseGoDuration(st.config.minInterval);
   const pending = st.counts.pending ?? 0;
   return (
-    <div className="mem-cs-status" role="status">
+    <div className="mem-cs-status" role="status" data-settings-item="memory.tidy-up-run">
       <h4>{tr("mem.cs_status_title")}</h4>
       <p>
         {last

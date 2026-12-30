@@ -178,7 +178,7 @@ function HostUpdateSection() {
   };
 
   return (
-    <section className="ds-group">
+    <section className="ds-group" data-settings-item="env.update">
       <h4 className="ds-title">{tr("env.update_title")}</h4>
       <Row label={tr("env.update_current")}>
         <span className="muted">v{st.current}</span>
@@ -249,7 +249,7 @@ function ToolVersions({ running, cliRelease }: { running: boolean; cliRelease?: 
   };
 
   return (
-    <section className="ds-group">
+    <section className="ds-group" data-settings-item="env.tool-versions">
       <h4 className="ds-title">
         {tr("env.tool_versions")}
         {running && (
@@ -397,7 +397,7 @@ function Toolchains({
         {tr("env.tc_note_2")}
       </p>
       {!running && <p className="muted ds-note">{tr("env.tc_ws_stopped")}</p>}
-      <Row label={tr("env.timezone")}>
+      <Row data-settings-item="env.time-zone" label={tr("env.timezone")}>
         <select value={tz} disabled={!running} onChange={(e) => update({ timezone: e.target.value })}>
           {tzList.map((v) => (
             <option key={v} value={v}>
@@ -407,7 +407,7 @@ function Toolchains({
         </select>
       </Row>
       <NodeRow d={d} update={update} running={running} reload={reload} nodeOpts={nodeOpts} />
-      <Row label="Go (GOROOT)">
+      <Row data-settings-item="env.go" label="Go (GOROOT)">
         <span className="env-tool-pick">
           <select value={goSelection} disabled={!running} onChange={(e) => update({ go: e.target.value })}>
             {goOpts.map((v) => (
@@ -424,7 +424,7 @@ function Toolchains({
         </span>
       </Row>
       {d.rust_version && (
-        <Row label="Rust">
+        <Row data-settings-item="env.rust" label="Rust">
           <span className="env-tool-pick">
             {d.rust_baked || d.rust_ready ? (
               <span>{d.rust_version}</span>
@@ -653,7 +653,7 @@ function JavaRow({
 
   return (
     <>
-      <Row label="Java (JAVA_HOME)">
+      <Row data-settings-item="env.java" label="Java (JAVA_HOME)">
         {javaOpts.length === 0 ? (
           <span className="muted">{tr("env.no_jdk")}</span>
         ) : (
@@ -793,7 +793,7 @@ function NodeRow({
 
   return (
     <>
-      <Row label="Node.js">
+      <Row data-settings-item="env.node" label="Node.js">
         <span className="env-tool-pick env-node-pick">
           <select
             value={selected}
@@ -932,7 +932,7 @@ function InstalledVersions({ gen, running, reload }: { gen: number; running: boo
   );
 
   return (
-    <section className="ds-group env-installed">
+    <section className="ds-group env-installed" data-settings-item="env.installed">
       <h4 className="ds-title">{tr("env.installed_title")}</h4>
       <p className="muted ds-note">{tr("env.installed_note")}</p>
       <table className="tool-ver">
@@ -962,7 +962,7 @@ function SigninStartRow({ au, onChange }: { au: WsSettings; onChange: (on: boole
   return (
     <section className="ds-group">
       <h4 className="ds-title">{tr("env.signin_start_title")}</h4>
-      <Row label={tr("env.signin_start_label")}>
+      <Row data-settings-item="env.start-at-sign-in" label={tr("env.signin_start_label")}>
         <OnOff value={au.signinStart !== false} onChange={onChange} />
       </Row>
       <p className="muted ds-note">{tr("env.signin_start_note")}</p>
@@ -978,7 +978,7 @@ function AutoImageRefreshRow({ au, onChange }: { au: WsSettings; onChange: (on: 
   return (
     <section className="ds-group">
       <h4 className="ds-title">{tr("env.auto_refresh_title")}</h4>
-      <Row label={tr("env.auto_refresh_label")}>
+      <Row data-settings-item="env.image-refresh" label={tr("env.auto_refresh_label")}>
         <OnOff value={!!au.autoImageRefresh} onChange={onChange} />
       </Row>
       <p className="muted ds-note">{tr("env.auto_refresh_note")}</p>
@@ -996,7 +996,7 @@ function AgentUpdateRow({ au, onChange }: { au: WsSettings; onChange: (on: boole
     <section className="ds-group">
       <h4 className="ds-title">{tr("env.agent_update_title")}</h4>
       {/* segmented OnOff, like every other toggle in the modal (was a bare checkbox). */}
-      <Row label={tr("env.agent_update_label")}>
+      <Row data-settings-item="env.agent-update" label={tr("env.agent_update_label")}>
         <OnOff value={!!au.agentUpdate} onChange={onChange} />
       </Row>
       <p className="muted ds-note">{tr("env.agent_update_note")}</p>

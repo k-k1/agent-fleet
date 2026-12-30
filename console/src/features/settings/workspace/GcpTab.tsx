@@ -242,7 +242,7 @@ export function GcpTab() {
         <b>{tr("gcp.intro_bold")}</b>
         {tr("gcp.intro_3")}
       </p>
-      <section className="ds-group">
+      <section className="ds-group" data-settings-item="gcp.profiles">
         <div className="ds-title">{tr("gcp.profile_cat")}</div>
         {loadErr && <p className="ssm-load-err">{tr(profiles === null ? "ssm.load_failed" : "ssm.refresh_failed", { msg: loadErr })}</p>}
         {profiles === null ? (

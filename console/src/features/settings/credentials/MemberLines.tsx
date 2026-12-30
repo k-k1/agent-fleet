@@ -97,7 +97,7 @@ export function UnusableLine({ running }: { running: boolean }) {
   };
 
   return (
-    <div className="agents-ws-hint cred-line" data-testid="cred-unusable-line">
+    <div className="agents-ws-hint cred-line" data-testid="cred-unusable-line" data-settings-item="credentials.remove-unusable">
       <p className="muted ds-note">{tr("cred.unusable_line")}</p>
       <Button icon="trash" disabled={busy} onClick={() => void remove()}>
         {tr("cred.unusable_remove")}
@@ -151,7 +151,7 @@ export function OwnSettingsLine({
   };
 
   return (
-    <div className="agents-ws-hint cred-line" data-testid="cred-own-settings-line">
+    <div className="agents-ws-hint cred-line" data-testid="cred-own-settings-line" data-settings-item="credentials.reset-own">
       <p className="muted ds-note">{tr(line)}</p>
       <Button icon="refresh" disabled={busy} onClick={() => void reset()}>
         {tr("cred.own_settings_reset")}

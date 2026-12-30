@@ -986,7 +986,7 @@ function ProfileSection({
   );
 
   return (
-    <section className="ds-group">
+    <section className="ds-group" data-settings-item="ssm.profiles">
       <div className="ds-title">{tr("ssm.profile_cat")}</div>
       <div className="field-help">
         {tr("ssm.profile_help_1")}
@@ -1111,7 +1111,7 @@ function HostColorPicker({ hostId }: { hostId: string }) {
   const setColor = (id: string) =>
     setSetting("ssmHostColors", { ...(settings.ssmHostColors || {}), [hostId]: id });
   return (
-    <div className="ssm-host-color">
+    <div className="ssm-host-color" data-settings-item="ssm.host-color">
       <span className="ssm-meta-k">{tr("ssm.term_color")}</span>
       <div className="ssm-swatches">
         {SSM_HOST_COLORS.map((c) => {
@@ -1282,7 +1282,7 @@ function HostSection({
   );
 
   return (
-    <section className="ds-group">
+    <section className="ds-group" data-settings-item="ssm.hosts">
       <div className="ds-title">{tr("ssm.host_cat")}</div>
       <div className="field-help">
         {tr("ssm.host_help_1")}

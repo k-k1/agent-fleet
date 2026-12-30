@@ -149,7 +149,7 @@ export function McpCatalog({
   const policy = result ? result.policy : info.policy;
   const isDefault = result ? result.policyIsDefault === true : info.policyIsDefault;
   return (
-    <section className="mcp-catalog" aria-label={tr("mcp.catalog_title")}>
+    <section className="mcp-catalog" data-settings-item="mcp.catalog" aria-label={tr("mcp.catalog_title")}>
       <div className="mcp-catalog-head">
         <h4>{tr("mcp.catalog_title")}</h4>
         <button type="button" className="ghost mcp-btn" onClick={onClose}>

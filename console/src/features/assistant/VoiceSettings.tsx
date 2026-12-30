@@ -56,12 +56,12 @@ function Of({ running }: { running: boolean }) {
         <p className="muted ds-note">{tr(!running ? "asst.main.voice.stopped" : voice === null ? "asst.main.voice.unreadable" : "common.loading")}</p>
       ) : (
         <>
-          <Row label={tr(voice.limit === undefined ? "asst.main.voice.daily" : "asst.main.voice.writes")}>
+          <Row data-settings-item="assistant.writes" label={tr(voice.limit === undefined ? "asst.main.voice.daily" : "asst.main.voice.writes")}>
             <OnOff value={!voice.off} onChange={(v) => void change({ off: !v })} />
           </Row>
           <p className="muted ds-note">{tr(voice.limit === undefined ? "asst.main.voice.note_daily" : "asst.main.voice.note_writes")}</p>
           {voice.limit !== undefined && voice.quiet && <Day limit={voice.limit} quiet={voice.quiet} change={change} />}
-          <Row label={tr("asst.main.voice.extracts")}>
+          <Row data-settings-item="assistant.extracts" label={tr("asst.main.voice.extracts")}>
             <OnOff value={voice.extracts} onChange={(v) => void change({ extracts: v })} />
           </Row>
           <p className="muted ds-note">{tr("asst.main.voice.note_extracts")}</p>
@@ -74,7 +74,7 @@ function Of({ running }: { running: boolean }) {
             <>
               <h4 className="ds-title">{tr("asst.main.sources.title")}</h4>
               {voice.sources.map((s) => (
-                <Row key={s.name} label={sourceName(s.name).replace(/^./, (c) => c.toUpperCase())}>
+                <Row data-settings-item={`assistant.source.${s.name}`} key={s.name} label={sourceName(s.name).replace(/^./, (c) => c.toUpperCase())}>
                   <OnOff value={!s.off} onChange={(on) => void change({ source: { name: s.name, off: !on } })} />
                 </Row>
               ))}
@@ -95,13 +95,13 @@ function Day({ limit, quiet, change }: { limit: number; quiet: Quiet; change(c: 
   const limits = [...new Set([...LIMITS, limit])].sort((a, b) => a - b);
   return (
     <>
-      <Row label={tr("asst.main.voice.limit")}>
+      <Row data-settings-item="assistant.day-limit" label={tr("asst.main.voice.limit")}>
         <Select value={limit} options={limits.map((n) => [n, n ? String(n) : tr("asst.main.voice.limit_none")] as const)} onChange={(n) => void change({ limit: n })} />
       </Row>
-      <Row label={tr("asst.main.voice.quiet_from")}>
+      <Row data-settings-item="assistant.quiet-from" label={tr("asst.main.voice.quiet_from")}>
         <Select value={quiet.from} options={HOURS} onChange={(from) => void change({ quiet: { ...quiet, from } })} />
       </Row>
-      <Row label={tr("asst.main.voice.quiet_to")}>
+      <Row data-settings-item="assistant.quiet-to" label={tr("asst.main.voice.quiet_to")}>
         <Select value={quiet.to} options={HOURS} onChange={(to) => void change({ quiet: { ...quiet, to } })} />
       </Row>
       <p className="muted ds-note">{tr("asst.main.voice.note_day")}</p>

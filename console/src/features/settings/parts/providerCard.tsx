@@ -149,18 +149,21 @@ export function ProviderCard({
   name,
   status,
   children,
+  "data-settings-item": item,
 }: {
   id: string;
   name: string;
   status: ReactNode;
   children?: ReactNode;
+  /** The card's entry in the settings list (../items). */
+  "data-settings-item"?: string;
 }) {
   const icon = id === "forge" ? "server" : badgeBrand(id);
   const phase = useContext(ConnChecking);
   const note = useContext(CardNote);
   const tr = useT();
   return (
-    <div className="p-card" data-settings-target={id}>
+    <div className="p-card" data-settings-target={id} data-settings-item={item}>
       <div className="p-head">
         <span className={"p-badge pb-" + id + " " + kindColorClasses(id, "p-badge")}>
           {icon ? <Icon name={icon} /> : BADGE_SHORT[id]}

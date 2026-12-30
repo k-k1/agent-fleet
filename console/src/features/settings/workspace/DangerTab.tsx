@@ -75,7 +75,7 @@ export function DangerTab() {
         <h4 className="danger-zone-title">
           <Icon name="warning" /> {tr("env.danger_zone")}
         </h4>
-        <div className="danger-zone-row">
+        <div className="danger-zone-row" data-settings-item="danger.recreate">
           <div className="danger-zone-text">
             <strong>{tr("env.recreate_head")}</strong>
             <span className="muted">
@@ -88,7 +88,7 @@ export function DangerTab() {
             {tr("env.recreate_btn")}
           </button>
         </div>
-        <div className="danger-zone-row">
+        <div className="danger-zone-row" data-settings-item="danger.clean-home">
           <div className="danger-zone-text">
             <strong>{tr("env.cleanhome_head")}</strong>
             <span className="muted">

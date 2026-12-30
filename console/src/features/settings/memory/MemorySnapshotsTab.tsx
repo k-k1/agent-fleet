@@ -304,7 +304,7 @@ export function MemorySnapshotsTab() {
       {err && <p className="mem-warn">{err}</p>}
 
       {/* Status header: the three things worth knowing from any view */}
-      <div className="mem-status">
+      <div className="mem-status" data-settings-item="memorysnapshots.now">
         <div className="mem-status-line">
           {/* Nothing is asserted until the roots have been read: an unread or failed load is not "off" or "never". */}
           {data ? (
@@ -355,7 +355,11 @@ export function MemorySnapshotsTab() {
                       })}
                     </span>
                     {r.busy && <span className="mem-badge busy">{tr("mem.busy_badge")}</span>}
-                    {r.toggleable && <OnOff value={!!r.enabled} onChange={(v) => void setCodexMemories(v)} />}
+                    {r.toggleable && (
+                      <span data-settings-item="memorysnapshots.codex">
+                        <OnOff value={!!r.enabled} onChange={(v) => void setCodexMemories(v)} />
+                      </span>
+                    )}
                     {r.projects.length > 0 && (
                       <span className="mem-projects">
                         {r.projects.map((p) => (
@@ -371,7 +375,11 @@ export function MemorySnapshotsTab() {
                   <li key={r.kind} className="mem-root mem-root-off">
                     <span className={"mem-kind " + kindColorClasses(r.kind, "mem-kind")}>{r.label}</span>
                     <span className="muted">{reasonLabel(r.reason)}</span>
-                    {r.toggleable && <OnOff value={!!r.enabled} onChange={(v) => void setCodexMemories(v)} />}
+                    {r.toggleable && (
+                      <span data-settings-item="memorysnapshots.codex">
+                        <OnOff value={!!r.enabled} onChange={(v) => void setCodexMemories(v)} />
+                      </span>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -388,7 +396,7 @@ export function MemorySnapshotsTab() {
             {agentMemoryOn && [...(data?.roots ?? []), ...(data?.inactive ?? [])].some((r) => r.toggleable && r.enabled) && (
               <p className="muted ds-hint">{tr("mem.codex_dual_hint")}</p>
             )}
-            <Row label={tr("mem.auto_label")}>
+            <Row data-settings-item="memorysnapshots.auto" label={tr("mem.auto_label")}>
               <OnOff value={!!data?.auto} onChange={(v) => void setAuto(v)} />
             </Row>
             <p className="muted ds-hint">{data?.autoLocked ? tr("mem.auto_locked") : tr("mem.auto_hint")}</p>
@@ -398,7 +406,7 @@ export function MemorySnapshotsTab() {
         {/* History and diffs */}
         {view === "history" && (
           <>
-            <section className="mem-section">
+            <section className="mem-section" data-settings-item="memorysnapshots.history">
               <div className="mem-head">
                 <label className="mem-jump">
                   <span className="muted">{tr("mem.jump_at")}</span>

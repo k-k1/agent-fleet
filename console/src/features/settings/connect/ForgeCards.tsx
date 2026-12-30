@@ -117,7 +117,7 @@ function ForgeCard({ f, reload }: { f: ForgeConn; reload: () => void }) {
     reload();
   };
   return (
-    <ProviderCard id={f.kind} name={forgeName(f)} status={<StatusPill on>{tr("conn.connected")}</StatusPill>}>
+    <ProviderCard data-settings-item="git.forge" id={f.kind} name={forgeName(f)} status={<StatusPill on>{tr("conn.connected")}</StatusPill>}>
       <div className="p-who">
         <span className="p-em" title={f.email || f.username || ""}>
           {f.username || tr("conn.connected")}
@@ -213,7 +213,7 @@ function ForgeAddCard({ reload }: { reload: () => void }) {
 
   const link = tokenPage(kind, base);
   return (
-    <ProviderCard id={stage.at === "idle" ? "forge" : kind} name={tr("git.forge_add_title")} status={<StatusPill>{tr("git.forge_add_status")}</StatusPill>}>
+    <ProviderCard data-settings-item="git.forge" id={stage.at === "idle" ? "forge" : kind} name={tr("git.forge_add_title")} status={<StatusPill>{tr("git.forge_add_status")}</StatusPill>}>
       {stage.at === "idle" ? (
         <>
           <div className="p-desc">{tr("git.forge_desc")}</div>

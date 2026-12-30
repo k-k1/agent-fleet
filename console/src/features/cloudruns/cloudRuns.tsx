@@ -150,7 +150,7 @@ export function RecentCloudRuns({ provider }: { provider?: string } = {}) {
   }, [provider]);
   useEffect(load, [load]);
   return (
-    <section className="cloud-runs-recent">
+    <section className="cloud-runs-recent" data-settings-item={provider === "gcp" ? "gcp.runs" : "ssm.runs"}>
       <h3>
         {tr("cloudruns.recent")}
         <button type="button" className="ghost" title={tr("cloudruns.reload")} onClick={load}>

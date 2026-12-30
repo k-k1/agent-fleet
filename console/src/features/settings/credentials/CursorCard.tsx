@@ -131,6 +131,7 @@ function BrowserSignInCard({ kind, running, st, reload }: SignInCardProps & { ki
   return (
     <ProviderCard
       id={kind}
+      data-settings-item={`credentials.${kind}`}
       name={kindDisplayName(kind)}
       status={
         running ? (

@@ -124,6 +124,7 @@ function PagerDutyCard({ st, reload }: { st: PagerDutyConn | undefined; reload: 
   return (
     <ProviderCard
       id="pagerduty"
+      data-settings-item="ops.pagerduty"
       name="PagerDuty"
       status={<StatusPill on={st?.connected}>{st?.connected ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
     >
@@ -147,7 +148,7 @@ function PagerDutyCard({ st, reload }: { st: PagerDutyConn | undefined; reload: 
               {tr("conn.connect")}
             </button>
           </div>
-          <div className="ps-row">
+          <div className="ps-row" data-settings-item="ops.pagerduty.eu">
             <span className="ps-label">
               {tr("ops.pd_eu_region")}
               <span className="sub">{tr("ops.pd_eu_sub")}</span>
@@ -183,6 +184,7 @@ function GrafanaCard({ st, reload }: { st: GrafanaConn | undefined; reload: () =
   return (
     <ProviderCard
       id="grafana"
+      data-settings-item="ops.grafana"
       name="Grafana"
       status={<StatusPill on={ops.connected}>{ops.connected ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
     >
@@ -238,6 +240,7 @@ function ZabbixCard({ st, reload }: { st: ZabbixConn | undefined; reload: () => 
   return (
     <ProviderCard
       id="zabbix"
+      data-settings-item="ops.zabbix"
       name="Zabbix"
       status={<StatusPill on={ops.connected}>{ops.connected ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
     >
@@ -421,6 +424,7 @@ function CloudWatchCard({ st, reload }: { st: CloudWatchConn | undefined; reload
   return (
     <ProviderCard
       id="cloudwatch"
+      data-settings-item="ops.cloudwatch"
       name="Amazon CloudWatch"
       status={<StatusPill on={ops.connected}>{ops.connected ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
     >
@@ -476,6 +480,7 @@ function AWSCard({ st, reload }: { st: AwsMcpConn | undefined; reload: () => voi
   return (
     <ProviderCard
       id="aws"
+      data-settings-item="ops.aws"
       name="Agent Toolkit for AWS"
       status={<StatusPill on={ops.connected}>{ops.connected ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
     >
@@ -511,7 +516,7 @@ function AWSCard({ st, reload }: { st: AwsMcpConn | undefined; reload: () => voi
               </select>
               <OpsSaveButtons ops={ops} ok={p.ok} onSave={() => void save()} />
             </div>
-            <div className="ps-row">
+            <div className="ps-row" data-settings-item="ops.aws.write">
               <span className="ps-label">
                 {tr("ops.aws_write")}
                 <span className="sub">{tr("ops.aws_write_sub")}</span>

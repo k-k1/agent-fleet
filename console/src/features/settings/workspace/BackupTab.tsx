@@ -216,7 +216,7 @@ export function BackupTab() {
       <p className="field-help">{tr("backup.intro")}</p>
       <p className="field-help">{tr("backup.secrets_note")}</p>
 
-      <section className="ds-group">
+      <section className="ds-group" data-settings-item="backup.export">
         <h4 className="ds-title">{tr("backup.export_title")}</h4>
         <ul className="backup-picks">
           <Pick
@@ -252,7 +252,7 @@ export function BackupTab() {
         </div>
       </section>
 
-      <section className="ds-group">
+      <section className="ds-group" data-settings-item="backup.import">
         <h4 className="ds-title">{tr("backup.import_title")}</h4>
         <input
           ref={fileRef}

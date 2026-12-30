@@ -5,10 +5,20 @@ import { useState } from "react";
 // behaviour settings and the chat cards' notification settings render exactly this markup, so
 // it lives once here rather than as two copies that drift.
 
-// SettingRow: a labeled row inside a card's settings area (.ps-row).
-export function SettingRow({ label, sub, children }: { label: ReactNode; sub?: ReactNode; children?: ReactNode }) {
+// SettingRow: a labeled row inside a card's settings area (.ps-row). `data-settings-item` as on Row.
+export function SettingRow({
+  label,
+  sub,
+  children,
+  "data-settings-item": item,
+}: {
+  label: ReactNode;
+  sub?: ReactNode;
+  children?: ReactNode;
+  "data-settings-item"?: string;
+}) {
   return (
-    <div className="ps-row">
+    <div className="ps-row" data-settings-item={item}>
       <span className="ps-label">
         {label}
         {sub && <span className="sub">{sub}</span>}

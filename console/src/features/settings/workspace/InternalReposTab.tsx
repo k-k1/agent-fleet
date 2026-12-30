@@ -104,6 +104,7 @@ export function InternalReposTab() {
     <div className="conns">
       <ProviderCard
         id="internal"
+        data-settings-item="internalrepos.list"
         name={tr("git.internal_name")}
         status={<StatusPill on>{count ? tr("git.count", { count }) : tr("git.available")}</StatusPill>}
       >

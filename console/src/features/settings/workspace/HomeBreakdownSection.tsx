@@ -137,7 +137,7 @@ export function HomeBreakdownSection({ own }: { own: boolean }) {
   const reclaimable = u ? u.categories.reduce((n, c) => n + c.reclaimable, 0) : 0;
 
   return (
-    <section className="ds-group">
+    <section className="ds-group" data-settings-item="machine.home">
       <h4 className="ds-title">{tr("machine.home_title")}</h4>
       {failed && <p className="muted ds-note">{tr("machine.home_failed")}</p>}
       {st?.error && <p className="muted ds-note">{tr("machine.home_walk_failed", { error: st.error })}</p>}

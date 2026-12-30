@@ -98,7 +98,7 @@ function LearnedQuickReplies() {
   const onceTexts = oneTimeQuickReplies(learned, pinned);
   if (!rows.length && !hidden.length) return null;
   return (
-    <div className="qr-learned">
+    <div className="qr-learned" data-settings-item="keys.learned-replies">
       <div className="kb-head">
         <h5 className="kb-sec-title">{t("keys.kt.qrLearnedTitle", { n: rows.length })}</h5>
         <span className="kb-head-actions">
@@ -206,18 +206,18 @@ export function KeysTab() {
     <div className="display-settings keys-settings">
       <section className="ds-group">
         <h4 className="ds-title">{t("keys.kt.termPrioTitle")}</h4>
-        <div className="ds-row">
+        <div className="ds-row" data-settings-item="keys.terminal-priority">
           <span className="ds-label">{t("keys.kt.termPrioLabel")}</span>
           <OnOff value={s.terminalPriority} onChange={(v) => setSetting("terminalPriority", v)} />
         </div>
         <p className="muted ds-note">{t("keys.kt.termPrioNote")}</p>
-        <div className="ds-row">
+        <div className="ds-row" data-settings-item="keys.shell-passthrough">
           <span className="ds-label">{t("keys.kt.shellPassLabel")}</span>
           <OnOff value={s.shellTermPassthrough} onChange={(v) => setSetting("shellTermPassthrough", v)} />
         </div>
         <p className="muted ds-note">{t("keys.kt.shellPassNote")}</p>
 
-        <Row label={t("display.send_key")}>
+        <Row data-settings-item="keys.send-key" label={t("display.send_key")}>
           <Choice
             value={s.mirrorSend}
             options={MIRROR_SEND_MODES.map((m) => [m.id, t(m.labelKey)])}
@@ -226,7 +226,7 @@ export function KeysTab() {
         </Row>
         <p className="muted ds-note">{s.mirrorSend === "enter" ? t("display.send_note_enter") : t("display.send_note_mod")}</p>
 
-        <div className="ds-row">
+        <div className="ds-row" data-settings-item="keys.reply-suggestions">
           <span className="ds-label">{t("keys.kt.quickRepliesLabel")}</span>
           <OnOff value={s.quickRepliesEnabled} onChange={(v) => setSetting("quickRepliesEnabled", v)} />
         </div>
@@ -238,7 +238,7 @@ export function KeysTab() {
             what actually applies. */}
       </section>
 
-      <section className="ds-group">
+      <section className="ds-group" data-settings-item="keys.shortcuts">
         {/* The reset button sits inside the heading so the underline spans the row; the label
             keeps the button's text out of the heading's accessible name. */}
         <h4 className="ds-title kb-head" aria-labelledby={assignTitleId}>

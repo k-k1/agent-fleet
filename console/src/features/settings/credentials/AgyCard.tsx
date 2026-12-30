@@ -80,6 +80,7 @@ export function AgyCard({
   return (
     <ProviderCard
       id="agy"
+      data-settings-item="credentials.agy"
       name={kindDisplayName("agy")}
       status={
         running ? (

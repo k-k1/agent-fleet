@@ -161,6 +161,7 @@ export function MuseCard({
   return (
     <ProviderCard
       id="muse"
+      data-settings-item="credentials.muse"
       name={kindDisplayName("muse")}
       status={
         running ? (

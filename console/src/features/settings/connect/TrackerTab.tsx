@@ -170,6 +170,7 @@ function JiraCard({ st, reload, oauthAvailable }: { st: JiraConn | undefined; re
   return (
     <ProviderCard
       id="jira"
+      data-settings-item="tracker.jira"
       name="Jira"
       status={<StatusPill on={st?.connected}>{st?.connected ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
     >

@@ -175,6 +175,7 @@ function SvnCard({ servers, reload }: { servers: SvnServer[]; reload: () => void
   return (
     <ProviderCard
       id="svn"
+      data-settings-item="git.svn"
       name="Subversion"
       status={
         <StatusPill on={servers.length > 0}>
@@ -258,7 +259,7 @@ function GlobalIdentity() {
   return (
     <>
       <div className="ds-title">{tr("git.global_identity_cat")}</div>
-      <div className="git-identity git-identity-solo">
+      <div className="git-identity git-identity-solo" data-settings-item="git.identity">
         <div className="gi-row">
           <input autoComplete="name" className="cinput" placeholder="name" value={name} onChange={(e) => setName(e.target.value)} />
           <input autoComplete="email" className="cinput" placeholder="email" value={email} onChange={(e) => setEmail(e.target.value)} />
@@ -354,6 +355,7 @@ function GithubRow({ st, reload, oauthAvailable, installURL }: RowProps & { inst
   return (
     <ProviderCard
       id="github"
+      data-settings-item="git.github"
       name="GitHub"
       status={<StatusPill on={st?.connected}>{st?.connected ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
     >
@@ -517,6 +519,7 @@ function BitbucketRow({ st, reload, oauthAvailable }: RowProps) {
   return (
     <ProviderCard
       id="bitbucket"
+      data-settings-item="git.bitbucket"
       name="Bitbucket"
       status={<StatusPill on={st?.connected}>{st?.connected ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
     >

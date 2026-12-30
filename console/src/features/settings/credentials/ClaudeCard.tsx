@@ -83,6 +83,7 @@ export function ClaudeCard({
   return (
     <ProviderCard
       id="claude"
+      data-settings-item="credentials.claude"
       name={kindDisplayName("claude")}
       status={
         running ? (

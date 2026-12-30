@@ -184,7 +184,7 @@ export function PushSection() {
       {!supported ? (
         <p className="muted ds-note">{tr("push.unsupported")}</p>
       ) : (
-        <div className="ds-row">
+        <div className="ds-row" data-settings-item="notifications.push.device">
           <label>
             <input
               type="checkbox"
@@ -211,7 +211,7 @@ export function PushSection() {
       <fieldset className="push-kinds" disabled={busy || prefs === null}>
         <legend className="muted ds-note">{tr("push.kinds")}</legend>
         {PUSH_KINDS.map((k) => (
-          <label key={k} className="push-kind">
+          <label key={k} className="push-kind" data-settings-item={`notifications.push.kind.${k}`}>
             <input type="checkbox" role="switch" className="noti-switch" checked={!(prefs?.off ?? []).includes(k)} onChange={(e) => void toggleKind(k, e.target.checked)} />{" "}
             {tr(KIND_LABEL[k])}
           </label>
@@ -223,7 +223,7 @@ export function PushSection() {
           <div key={row.self} className="push-origin-row">
             <span className="push-origin-name">{tr(row.label)}</span>{" "}
             {([row.self, row.child] as const).map((o) => (
-              <label key={o} className="push-origin">
+              <label key={o} className="push-origin" data-settings-item={`notifications.push.origin.${o}`}>
                 <input type="checkbox" role="switch" className="noti-switch" aria-label={`${tr(row.label)}: ${tr(o === row.self ? "push.origin_self" : "push.origin_children")}`} checked={!(prefs?.offOrigins ?? []).includes(o)} onChange={(e) => toggleOrigin(o, e.target.checked)} />{" "}
                 {tr(o === row.self ? "push.origin_self" : "push.origin_children")}
               </label>
@@ -235,7 +235,7 @@ export function PushSection() {
       {devices.length === 0 ? (
         <p className="muted ds-note">{tr("push.no_devices")}</p>
       ) : (
-        <ul className="push-devices">
+        <ul className="push-devices" data-settings-item="notifications.push.devices">
           {devices.map((d) => (
             <li key={d.id}>
               <span className="push-device-name">

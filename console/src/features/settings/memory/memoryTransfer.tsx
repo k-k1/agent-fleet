@@ -196,7 +196,7 @@ export function TransferSection({
   };
 
   return (
-    <section className="mem-section">
+    <section className="mem-section" data-settings-item="memorysnapshots.transfer">
       {/* Export */}
       <div className="mem-transfer">
         <div className="mem-scope">

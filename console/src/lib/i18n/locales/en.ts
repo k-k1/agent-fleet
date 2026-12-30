@@ -29,6 +29,7 @@ import { repos } from "./en/repos.ts";
 import { schedules } from "./en/schedules.ts";
 import { sessions } from "./en/sessions.ts";
 import { settings } from "./en/settings.ts";
+import { settingsitems } from "./en/settingsitems.ts";
 import { sharing } from "./en/sharing.ts";
 import { tools } from "./en/tools.ts";
 import { usage } from "./en/usage.ts";
@@ -39,6 +40,7 @@ export const en: Record<keyof typeof ja, string> = {
   ...common,
   ...errors,
   ...settings,
+  ...settingsitems,
   ...tools,
   ...memory,
   ...assistant,

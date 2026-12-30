@@ -152,7 +152,7 @@ export function InstructionsTab() {
       <p className="ds-hint">{tr("instr.intro")}</p>
       {err && <div className="form-err">{err}</div>}
 
-      <Row label={tr("instr.enabled")}>
+      <Row data-settings-item="instructions.enabled" label={tr("instr.enabled")}>
         <OnOff
           value={data?.enabled ?? true}
           onChange={(v) => void put({ enabled: v })}
@@ -163,6 +163,7 @@ export function InstructionsTab() {
         {tr("instr.body_label")}
       </label>
       <textarea {...NO_AUTOFILL}
+        data-settings-item="instructions.text"
         id="instr-body"
         className="instr-editor"
         spellCheck={false}
@@ -178,7 +179,7 @@ export function InstructionsTab() {
         {/* The limit exists for cost, not truncation: say that it is a fixed cost added to
             every session. */}
         <span>{tr("instr.cost_hint")}</span>
-        <span className="instr-actions">
+        <span className="instr-actions" data-settings-item="instructions.text">
           <Button disabled={!dirty || over || busy} onClick={() => void save()}>
             {tr("common.save")}
           </Button>
@@ -197,7 +198,7 @@ export function InstructionsTab() {
       <p className="ds-hint">{tr("instr.new_sessions_only")}</p>
       {/* Explicit roles: the narrow layout restyles the rows with display: block / flex, which
           drops the native table semantics in some browsers. */}
-      <table className="instr-targets" role="table">
+      <table className="instr-targets" role="table" data-settings-item="instructions.targets">
         <tbody role="rowgroup">
           {(data?.targets ?? []).map((t) => (
             <tr role="row" key={t.kind} className={t.supported ? "" : "instr-unsupported"}>
@@ -256,11 +257,13 @@ export function InstructionsTab() {
         </tbody>
       </table>
 
-      <h4 className="ds-title">{tr("instr.fleet_head")}</h4>
-      <p className="ds-hint">{tr("instr.fleet_hint")}</p>
-      <Button variant="ghost" onClick={() => void openPeek("fleet")}>
-        {tr("instr.fleet_view")}
-      </Button>
+      <div data-settings-item="instructions.fleet">
+        <h4 className="ds-title">{tr("instr.fleet_head")}</h4>
+        <p className="ds-hint">{tr("instr.fleet_hint")}</p>
+        <Button variant="ghost" onClick={() => void openPeek("fleet")}>
+          {tr("instr.fleet_view")}
+        </Button>
+      </div>
 
       {peek && (
         <div className="instr-peek">

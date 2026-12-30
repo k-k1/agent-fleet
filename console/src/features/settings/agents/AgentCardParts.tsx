@@ -42,7 +42,7 @@ export function ThinkingRow({ kind }: { kind: string }) {
   const tr = useT();
   return (
     <>
-      <SettingRow label={tr("agents.expand_thinking")}>
+      <SettingRow data-settings-item={`agents.${kind}.thinking`} label={tr("agents.expand_thinking")}>
         <OnOff
           value={s.expandThinking[kind] === true}
           onChange={(v) => setSettings({ expandThinking: { ...s.expandThinking, [kind]: v } })}
@@ -67,7 +67,7 @@ export function StreamRepliesRow({ kind }: { kind: string }) {
   ];
   return (
     <>
-      <SettingRow label={tr("agents.stream_replies")}>
+      <SettingRow data-settings-item={`agents.${kind}.stream`} label={tr("agents.stream_replies")}>
         <Choice
           value={streamReplies(s, kind)}
           options={options}
@@ -131,7 +131,7 @@ export function LaunchDefaults({ kind }: { kind: Exclude<SessionKind, "shell" | 
   useAutoConcreteModel(kind, row.model, (model) => update({ model, effort: "" }));
   return (
     <>
-      <SettingRow label={tr("agents.default_model")}>
+      <SettingRow data-settings-item={`agents.${kind}.model`} label={tr("agents.default_model")}>
         {/* opencode offers dozens of candidates and muse four long ones; neither fits a
             segmented control (tooWideForSegments). */}
         {kind === "claude" ? (
@@ -153,7 +153,7 @@ export function LaunchDefaults({ kind }: { kind: Exclude<SessionKind, "shell" | 
           passes it on every muse spawn and refuses to switch it on without the member's mark. */}
       {kind === "muse" && (
         <>
-          <SettingRow label={tr("agents.muse_contributor")}>
+          <SettingRow data-settings-item="agents.muse.contributor" label={tr("agents.muse_contributor")}>
             <OnOff value={s.museContributorMode} onChange={(museContributorMode) => setSettings({ museContributorMode })} />
           </SettingRow>
           <p className="ps-note">{tr("agents.muse_contributor_note")}</p>
@@ -162,7 +162,7 @@ export function LaunchDefaults({ kind }: { kind: Exclude<SessionKind, "shell" | 
       {/* agy bakes the effort equivalent into the model name ("(Medium)" and so on), so the row
           is omitted entirely. */}
       {desc.caps.effort && (
-        <SettingRow label={tr("agents.default_effort")}>
+        <SettingRow data-settings-item={`agents.${kind}.effort`} label={tr("agents.default_effort")}>
           {tooWideForSegments(efforts) ? (
             <Select value={row.effort} options={efforts} onChange={(effort) => update({ effort })} />
           ) : (
@@ -175,7 +175,7 @@ export function LaunchDefaults({ kind }: { kind: Exclude<SessionKind, "shell" | 
           supports tuiStartMode, i.e. launching in plan (cursor/copilot/kiro — the same gate as
           the launch UI). */}
       {(desc.caps.planMode || desc.caps.tuiStartMode) && (
-        <SettingRow label={tr("agents.start_mode")}>
+        <SettingRow data-settings-item={`agents.${kind}.start-mode`} label={tr("agents.start_mode")}>
           <Choice
             value={row.startMode}
             options={[["normal", nonPlanModeLabel(kind, row.skipPermissions) || tr("agents.mode_normal")], ["plan", "Plan"]]}
@@ -190,7 +190,7 @@ export function LaunchDefaults({ kind }: { kind: Exclude<SessionKind, "shell" | 
           allowing it off for a kind that cannot be answered would let a stuck session be
           created. */}
       {desc.caps.permissionChoice && (
-        <SettingRow label={tr("agents.skip_permissions")} sub={tr("agents.skip_permissions_sub")}>
+        <SettingRow data-settings-item={`agents.${kind}.permission-prompts`} label={tr("agents.skip_permissions")} sub={tr("agents.skip_permissions_sub")}>
           <OnOff value={!row.skipPermissions} onChange={(ask) => update({ skipPermissions: !ask })} />
         </SettingRow>
       )}
@@ -217,7 +217,7 @@ function ClaudeCustomModelsRow() {
     setValue("");
   };
   return (
-    <SettingRow label={tr("agents.claude_custom_models")} sub={tr("agents.claude_custom_models_sub")}>
+    <SettingRow data-settings-item="agents.claude.custom-models" label={tr("agents.claude_custom_models")} sub={tr("agents.claude_custom_models_sub")}>
       <div className="hidden-models">
         {s.claudeCustomModels.length > 0 && (
           <div className="hm-chips">
@@ -298,7 +298,7 @@ function HiddenModelsRow({ kind }: { kind: string }) {
   };
 
   return (
-    <SettingRow label={tr("agents.hidden_models")} sub={tr("agents.hidden_models_sub")}>
+    <SettingRow data-settings-item={`agents.${kind}.hidden-models`} label={tr("agents.hidden_models")} sub={tr("agents.hidden_models_sub")}>
       <div className="hidden-models">
         {hidden.length > 0 && (
           <div className="hm-chips">
@@ -339,17 +339,19 @@ function HiddenModelsRow({ kind }: { kind: string }) {
 // RtkRow: the shared "RTK (token saving)" settings row — a toggle when the workspace
 // has rtk, else an "unavailable" note. Used by all three agent cards.
 export function RtkRow({
+  kind,
   available,
   value,
   onChange,
 }: {
+  kind: string;
   available?: boolean;
   value?: boolean;
   onChange: (v: boolean) => void;
 }) {
   const tr = useT();
   return (
-    <SettingRow label={tr("agents.rtk_row")}>
+    <SettingRow data-settings-item={`agents.${kind}.rtk`} label={tr("agents.rtk_row")}>
       {available ? (
         <OnOff value={value} onChange={onChange} />
       ) : (

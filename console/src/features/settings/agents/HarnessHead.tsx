@@ -77,7 +77,7 @@ export function HarnessHead({
     <div className="p-body harness-head">
       {!ownSwitch && (
         <>
-          <SettingRow label={tr("agents.enabled")}>
+          <SettingRow data-settings-item={`agents.${kind}.enabled`} label={tr("agents.enabled")}>
             <OnOff
               value={s.agentEnabled[kind] !== false}
               onChange={(v) => {
@@ -94,7 +94,7 @@ export function HarnessHead({
       )}
       {(choices.length > 0 || saved) && (
         <>
-          <SettingRow label={tr("agents.default_route")}>
+          <SettingRow data-settings-item={`agents.${kind}.route`} label={tr("agents.default_route")}>
             <Select
               value={saved && !savedMatches ? SAVED_DEFAULT : savedKey}
               options={options}

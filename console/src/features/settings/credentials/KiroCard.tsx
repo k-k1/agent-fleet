@@ -86,6 +86,7 @@ export function KiroCard({ running, st, reload }: { running: boolean; st: Provid
   return (
     <ProviderCard
       id="kiro"
+      data-settings-item="credentials.kiro"
       name={kindDisplayName("kiro")}
       status={
         running ? (

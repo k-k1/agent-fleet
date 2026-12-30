@@ -182,7 +182,7 @@ export function LimitBoardView() {
         <h4 className="ds-title">{tr("limits.publish_title")}</h4>
         <p className="muted ds-note">{tr("limits.publish_note")}</p>
         <div className="lb-form">
-          <label>
+          <label data-settings-item="limits.audience">
             <span>{tr("limits.audience")}</span>
             <select value={audience} onChange={(e) => setAudience(e.target.value as Audience)}>
               <option value="none">{tr("limits.audience.none")}</option>
@@ -190,7 +190,7 @@ export function LimitBoardView() {
               <option value="members">{tr("limits.audience.members")}</option>
             </select>
           </label>
-          <label>
+          <label data-settings-item="limits.level">
             <span>{tr("limits.level")}</span>
             <select value={level} disabled={audience === "none"} onChange={(e) => setLevel(e.target.value as Level)}>
               <option value="state">{tr("limits.level.state")}</option>
@@ -201,7 +201,7 @@ export function LimitBoardView() {
         </div>
         {audience !== "none" && <p className="muted ds-note">{tr(`limits.level.${level}_note` as MsgKey)}</p>}
         {audience === "members" && (
-          <ul className="lb-pick" aria-label={tr("limits.audience.members")}>
+          <ul className="lb-pick" data-settings-item="limits.members" aria-label={tr("limits.audience.members")}>
             {pickable.length === 0 && <li className="muted">{tr("limits.no_members")}</li>}
             {pickable.map(([key, email]) => (
               <li key={key}>

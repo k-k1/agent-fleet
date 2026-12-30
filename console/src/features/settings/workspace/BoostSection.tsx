@@ -71,7 +71,7 @@ export function BoostView({ d, reload }: { d: WsSizingView; reload: () => Promis
   };
 
   return (
-    <section className="ds-group boost-section">
+    <section className="ds-group boost-section" data-settings-item="machine.boost">
       <h4 className="ds-title">{tr("boost.title")}</h4>
       {next && (
         <Row label={tr("boost.next_start")}>

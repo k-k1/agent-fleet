@@ -78,6 +78,7 @@ export function ProviderKeyCard({
   return (
     <ProviderCard
       id={id}
+      data-settings-item={`credentials.${id}`}
       name={name}
       status={<StatusPill on={stored.length > 0}>{stored.length > 0 ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
     >

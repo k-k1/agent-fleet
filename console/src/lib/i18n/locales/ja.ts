@@ -33,6 +33,7 @@ import { repos } from "./ja/repos.ts";
 import { schedules } from "./ja/schedules.ts";
 import { sessions } from "./ja/sessions.ts";
 import { settings } from "./ja/settings.ts";
+import { settingsitems } from "./ja/settingsitems.ts";
 import { sharing } from "./ja/sharing.ts";
 import { tools } from "./ja/tools.ts";
 import { usage } from "./ja/usage.ts";
@@ -43,6 +44,7 @@ export const ja = {
   ...common,
   ...errors,
   ...settings,
+  ...settingsitems,
   ...tools,
   ...memory,
   ...assistant,

@@ -1,0 +1,77 @@
+// The shape of one entry of the settings list (ADR 0160 decision 1, ADR 0162). An entry is what the
+// member operates, not a storage key: one key may hold several (an agent's default model and its
+// permission prompts), and one may stand for a whole form or page.
+import type { MsgKey } from "../../../lib/i18n/index.ts";
+import type { Settings } from "../../../lib/settings/prefs.ts";
+
+/** A catalogue key, or a name that is the same in every language ("GitHub"). */
+export type ItemText = MsgKey | { name: string };
+
+/** Who holds the value. Only "prefs" (ui-prefs.json) can be proposed by the Assistant. */
+export type ItemHolder =
+  | "prefs"
+  /** Another store of the Agent: the instructions, MCP servers, sign-ins, memory. */
+  | "agent"
+  /** A CLI's own settings file. */
+  | "cli"
+  | "control-plane"
+  /** This browser only. */
+  | "browser";
+
+/** Who may change it (ADR 0160 decision 2). "member" is anything that loosens a permission, sends
+ *  data out or destroys it, also indirectly; when in doubt, "member". */
+export type ItemClass = "ordinary" | "careful" | "member";
+
+export type ItemValues =
+  | { type: "switch" }
+  | { type: "choice"; of: readonly (string | number)[] }
+  | { type: "number"; min: number; max: number; step: number }
+  /** The same members in another order. */
+  | { type: "order"; of?: readonly string[] }
+  /** A model, route or version out of a live catalogue; not known here. */
+  | { type: "live" }
+  | { type: "text" }
+  /** Entries the member adds and removes (hidden models, key assignments). */
+  | { type: "list" }
+  /** Not a value: a form, an action or a report. */
+  | { type: "none" };
+
+/** Whether it may be written to a file. "apart" is a part of its own, not ticked: text the member
+ *  once sent. */
+export type ItemFile = "yes" | "no" | "apart";
+
+export type ItemEffect =
+  | "now"
+  /** Sessions created or started after the change; a running one keeps the old value. */
+  | "new-session"
+  | "workspace-start";
+
+export interface SettingsItem {
+  /** Stable: links and stored history use it, so it stays when the item moves to another page. */
+  id: string;
+  /** The page it is on: a key of the settings rail. */
+  section: string;
+  label: ItemText;
+  /** The heading or card it sits under, where the label alone does not name it ("Font"). */
+  under?: ItemText;
+  holder: ItemHolder;
+  class: ItemClass;
+  values: ItemValues;
+  file: ItemFile;
+  effect: ItemEffect;
+  /** Catalogue keys of comma-separated search words, former names included. */
+  words: readonly MsgKey[];
+  /** The preferences it writes. */
+  keys?: readonly (keyof Settings)[];
+  /** Items its change also resets; they are part of the change and of its undo. */
+  resets?: readonly string[];
+  /** The page as a whole: nothing on it is a setting, so it has no element of its own. */
+  page?: true;
+}
+
+export interface SettingsSection {
+  key: string;
+  label: MsgKey;
+  /** As SettingsItem.words; they count for every item on the page. */
+  words: MsgKey;
+}

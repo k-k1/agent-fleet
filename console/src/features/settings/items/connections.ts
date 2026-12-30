@@ -1,0 +1,105 @@
+import type { MsgKey } from "../../../lib/i18n/index.ts";
+import { agentName } from "./agents.ts";
+import { LIST, NONE, SWITCH, TEXT, held, oneOf, pref } from "./define.ts";
+import type { ItemText, SettingsItem } from "./types.ts";
+
+// A connection card is one item: its form is typed and sent as a whole, and nothing in it can be
+// proposed or written to a file. A switch the card saves by itself is an item of its own.
+const card = (id: string, label: ItemText, words: readonly MsgKey[], under?: ItemText): SettingsItem =>
+  held("agent", id, label, "member", NONE, words, under ? { under } : {});
+
+const LOGINS = ["claude", "codex", "opencode", "agy", "muse", "copilot", "cursor", "grok", "kiro", "lcpp"] as const;
+
+export const CREDENTIALS: SettingsItem[] = [
+  ...LOGINS.map((k) => card(`credentials.${k}`, agentName(k), ["setw.sign_in", `setw.vendor_${k}`])),
+  pref("credentials.opencode.enabled", "agents.oc_enabled", "member", SWITCH, ["setw.agent_enabled", "setw.vendor_opencode"], "opencodeCatalog", { under: agentName("opencode") }),
+  pref("credentials.opencode.usage", "agents.oc_usage", "member", oneOf(["own", "free", "go", "zen"]), ["setw.billing", "setw.vendor_opencode"], "opencodeCatalog", { under: agentName("opencode") }),
+  card("credentials.remove-unusable", "cred.unusable_remove", ["setw.sign_in"]),
+  // Also drawn on the Agents page.
+  pref("credentials.reset-own", "cred.own_settings_reset", "member", NONE, ["setw.agent_enabled", "setw.reset"], ["agentEnabled", "lcppEnabled"], { file: "no" }),
+  card("credentials.pi", "conn.pi_chatgpt", ["setw.sign_in", "setw.vendor_pi"]),
+  card("credentials.anthropic", "cred.card_anthropic_key", ["setw.api_key", "setw.vendor_claude"]),
+  card("credentials.openai", "cred.card_openai_key", ["setw.api_key", "setw.vendor_codex"]),
+  card("credentials.google", "cred.card_gemini_key", ["setw.api_key", "setw.vendor_agy"]),
+  card("credentials.provider-keys", "cred.card_other_keys", ["setw.api_key", "setw.other_providers"]),
+  held("control-plane", "credentials.amazon-bedrock", { name: "Amazon Bedrock" }, "member", NONE, ["setw.aws"]),
+  held("control-plane", "credentials.af-engine", "cred.engine_name", "member", NONE, ["setw.engine"]),
+];
+
+export const GIT: SettingsItem[] = [
+  card("git.github", { name: "GitHub" }, ["setw.git_host"]),
+  card("git.bitbucket", { name: "Bitbucket" }, ["setw.git_host"]),
+  card("git.forge", "git.forge_add_title", ["setw.git_host"]),
+  card("git.svn", { name: "Subversion" }, ["setw.svn"]),
+  card("git.identity", "git.global_identity_cat", ["setw.git_identity"]),
+];
+
+export const OPS: SettingsItem[] = [
+  card("ops.pagerduty", { name: "PagerDuty" }, ["setw.monitoring"], "ops.cat_incident"),
+  held("agent", "ops.pagerduty.eu", "ops.pd_eu_region", "member", SWITCH, ["setw.monitoring"], { under: { name: "PagerDuty" } }),
+  card("ops.grafana", { name: "Grafana" }, ["setw.monitoring"], "ops.cat_monitoring"),
+  card("ops.zabbix", { name: "Zabbix" }, ["setw.monitoring"], "ops.cat_monitoring"),
+  card("ops.cloudwatch", { name: "Amazon CloudWatch" }, ["setw.monitoring", "setw.aws"], "ops.cat_monitoring"),
+  card("ops.aws", { name: "Agent Toolkit for AWS" }, ["setw.aws"], "ops.cat_cloud"),
+  held("agent", "ops.aws.write", "ops.aws_write", "member", SWITCH, ["setw.aws"], { under: { name: "Agent Toolkit for AWS" } }),
+];
+
+export const TRACKER: SettingsItem[] = [card("tracker.jira", { name: "Jira" }, ["setw.tracker"])];
+
+const CHAT_EVENTS = [
+  ["answer-ready", "ops.ev_answer_ready"],
+  ["question", "ops.ev_question"],
+  ["permission-request", "ops.ev_permission"],
+  ["exit", "ops.ev_exit"],
+  ["session-report", "ops.ev_report"],
+] as const;
+
+function chatService(kind: "discord" | "slack", name: string): SettingsItem[] {
+  const under = { name };
+  const row = (id: string, label: MsgKey, values = SWITCH as SettingsItem["values"]) =>
+    held("agent", `chat.${kind}.${id}`, label, "member", values, ["setw.chat_notify"], { under });
+  return [
+    card(`chat.${kind}`, under, ["setw.chat_notify"]),
+    row("threads", "ops.dc_threads_label"),
+    kind === "discord" ? row("mention", "ops.dc_mention_label", TEXT) : row("member-id", "ops.sl_user_label", TEXT),
+    row("receive", "ops.dc_receive_label"),
+    row("mirror", "ops.dc_mirror_label"),
+    ...CHAT_EVENTS.map(([k, label]) => row(`event.${k}`, label)),
+    row("full-text", "ops.dc_fulltext_label"),
+  ];
+}
+
+export const CHAT: SettingsItem[] = [
+  ...chatService("discord", "Discord"),
+  ...chatService("slack", "Slack"),
+  card("chat.teams", { name: "Microsoft Teams" }, ["setw.chat_notify"]),
+];
+
+export const MCP: SettingsItem[] = [
+  held("agent", "mcp.servers", "set.tab_mcp", "member", NONE, ["setw.mcp"], { effect: "new-session" }),
+  held("agent", "mcp.catalog", "mcp.catalog_title", "member", NONE, ["setw.mcp", "setw.catalog"], { effect: "new-session" }),
+];
+
+export const SSM: SettingsItem[] = [
+  held("control-plane", "ssm.profiles", "ssm.profile_cat", "member", NONE, ["setw.aws", "setw.cloud_profile"], { file: "yes" }),
+  held("control-plane", "ssm.hosts", "ssm.host_cat", "member", NONE, ["setw.aws", "setw.hosts"], { file: "yes" }),
+  pref("ssm.host-color", "ssm.term_color", "ordinary", LIST, ["setw.color", "setw.hosts"], "ssmHostColors", { under: "ssm.host_cat" }),
+  held("agent", "ssm.runs", "cloudruns.recent", "member", NONE, ["setw.cloud_runs"]),
+];
+
+export const GCP: SettingsItem[] = [
+  held("control-plane", "gcp.profiles", "gcp.profile_cat", "member", NONE, ["setw.gcp", "setw.cloud_profile"], { file: "yes" }),
+  held("agent", "gcp.runs", "cloudruns.recent", "member", NONE, ["setw.cloud_runs"]),
+];
+
+export const TOKENS: SettingsItem[] = [
+  held("control-plane", "tokens.issue", "tokens.issue", "member", NONE, ["setw.token"]),
+  held("control-plane", "tokens.list", "seti.issued_tokens", "member", NONE, ["setw.token"]),
+  held("control-plane", "tokens.apps", "tokens.apps_title", "member", NONE, ["setw.token", "setw.apps"]),
+];
+
+export const SSH: SettingsItem[] = [
+  held("control-plane", "ssh.devices", "tokens.ssh_title", "member", NONE, ["setw.ssh"]),
+  held("control-plane", "ssh.workspace", "tokens.ssh_ws_title", "member", NONE, ["setw.ssh"]),
+  held("control-plane", "ssh.install", "tokens.ssh_install_title", "member", NONE, ["setw.ssh", "setw.install"]),
+];

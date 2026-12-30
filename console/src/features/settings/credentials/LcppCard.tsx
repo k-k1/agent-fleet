@@ -103,6 +103,7 @@ export function LcppCard({
   return (
     <ProviderCard
       id="lcpp"
+      data-settings-item="credentials.lcpp"
       name={kindDisplayName("lcpp")}
       status={
         running ? (

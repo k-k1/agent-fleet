@@ -356,7 +356,7 @@ function DiskSection() {
     name ? (tMaybe("machine.disk_part_" + name.replace(/-/g, "_")) ?? name) : tr("machine.disk_part_other");
 
   return (
-    <section className="ds-group">
+    <section className="ds-group" data-settings-item="machine.trash">
       <h4 className="ds-title">{tr("machine.disk_title")}</h4>
       {err ? (
         <p className="muted ds-note">{tr("machine.disk_failed")}</p>
@@ -456,7 +456,7 @@ function ToolCacheSection() {
   };
 
   return (
-    <section className="ds-group">
+    <section className="ds-group" data-settings-item="machine.tool-caches">
       <h4 className="ds-title">{tr("machine.tool_title")}</h4>
       {err && <p className="muted ds-note">{tr("machine.tool_failed")}</p>}
       {rows && rows.length === 0 && <p className="muted ds-note">{tr("machine.tool_none")}</p>}
@@ -485,7 +485,7 @@ function ToolCacheSection() {
       {msg && <p className="ds-note">{msg}</p>}
       {truncated && <p className="muted ds-note">{tr("machine.disk_truncated")}</p>}
       <p className="muted ds-note">{tr("machine.tool_note")}</p>
-      <Row label={tr("machine.go_trim_switch")}>
+      <Row data-settings-item="machine.go-cache" label={tr("machine.go_trim_switch")}>
         <OnOff value={s.goCacheAutoTrim} onChange={(v) => setSetting("goCacheAutoTrim", v)} />
       </Row>
       <p className="muted ds-note">{tr("machine.go_trim_note")}</p>
@@ -577,7 +577,7 @@ function LeftoverSection() {
   // Outside a Workspace image the Agent does not touch home, so there is nothing to offer.
   if (hidden) return null;
   return (
-    <section className="ds-group">
+    <section className="ds-group" data-settings-item="machine.leftovers">
       <h4 className="ds-title">{tr("machine.left_title")}</h4>
       {err && <p className="muted ds-note">{tr("machine.left_failed")}</p>}
       {rows?.map((r) => (
