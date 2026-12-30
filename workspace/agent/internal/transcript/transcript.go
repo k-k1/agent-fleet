@@ -134,10 +134,13 @@ type Turn struct {
 	PeerFrom string `json:"peerFrom,omitempty"`
 	// Notice is what an Agent notice says, as data, for the chat view to word (notice.go). Set
 	// with Source, from the same record; nil for a turn whose record has none.
-	Notice    *Notice `json:"notice,omitempty"`
-	Model     string  `json:"model,omitempty"`     // assistant only: the model that answered
-	Effort    string  `json:"effort,omitempty"`    // assistant only: reasoning effort/variant (codex reasoning_effort, opencode variant); "" when the agent records none (claude)
-	CtxWindow int     `json:"ctxWindow,omitempty"` // assistant only: the model's real context-window size when the agent records it (codex model_context_window; opencode the declared provider limit); 0 = let the Console guess from the model name
+	Notice *Notice `json:"notice,omitempty"`
+	// Project marks the user turn the Agent put a project's text in front of (ADR 0158). The chat
+	// view folds that text only here: the same marks in another turn are the member's quote.
+	Project   bool   `json:"project,omitempty"`
+	Model     string `json:"model,omitempty"`     // assistant only: the model that answered
+	Effort    string `json:"effort,omitempty"`    // assistant only: reasoning effort/variant (codex reasoning_effort, opencode variant); "" when the agent records none (claude)
+	CtxWindow int    `json:"ctxWindow,omitempty"` // assistant only: the model's real context-window size when the agent records it (codex model_context_window; opencode the declared provider limit); 0 = let the Console guess from the model name
 	// ContextSnapshot is the session-level reading attached to the last parsed turn.
 	// It can mark the context unknown while preserving every turn's billing fields.
 	ContextSnapshot *Context `json:"-"`

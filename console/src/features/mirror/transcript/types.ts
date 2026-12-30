@@ -142,6 +142,7 @@ export interface Turn {
   // (docs/log/58 §58.16).
   peerFrom?: string;
   notice?: Notice; // what an Agent notice says; absent from an older Agent or record
+  project?: boolean; // the Agent put a project's text in front of this turn (ADR 0158)
   parts?: Part[];
   sidechain?: boolean;
   compact?: boolean;
@@ -240,6 +241,7 @@ export interface Group {
   source?: string; // user group origin: "operator" = fleet-operator injected (docs/log/30 ②)
   peerFrom?: string; // sender of a source==="peer" group when the Agent named it (Turn.peerFrom)
   notice?: Notice; // Turn.notice; a block with one is never folded with another turn
+  project?: boolean; // Turn.project; never folded with another turn either
 }
 
 // foldParts output: a run of tool traces, or a single passthrough part.

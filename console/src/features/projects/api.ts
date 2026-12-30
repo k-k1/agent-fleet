@@ -61,8 +61,9 @@ const post = async <T,>(path: string, body: unknown, ok: (r: Partial<T>) => bool
 const write = (path: string, body: unknown): Promise<Written> =>
   post<{ id: string; revision: number }>(path, body, (r) => typeof r.id === "string" && typeof r.revision === "number");
 
-/** Sends a session's stored first prompt: once its files are uploaded, or `again` on the member's word. */
-export const deliverProjectPrompt = (session: string, prompt: string, opts: { files?: string[]; again?: boolean }) =>
+/** Sends a session's stored first prompt: once its files are uploaded, or `again` on the member's
+ *  word. `mayDuplicate`: they accept a second copy, without which only one that failed is sent again. */
+export const deliverProjectPrompt = (session: string, prompt: string, opts: { files?: string[]; again?: boolean; mayDuplicate?: boolean }) =>
   post<{ session: string; state: string; mayDuplicate?: boolean; held?: boolean }>(
     "api/projects/deliver",
     { session, prompt, ...opts },

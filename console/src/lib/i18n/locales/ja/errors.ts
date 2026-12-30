@@ -686,7 +686,7 @@ export const errors = {
   "err.project_kind_refused": "シェルはプロジェクトから起動できません。",
   "err.project_repo_not_listed": "このリポジトリはプロジェクトの一覧にありません。",
   "err.project_repo_not_usable": "このフォルダの中身が、プロジェクトに登録したリポジトリと一致しません。プロジェクトを編集して結び直してください。",
-  "err.project_prompt_not_stored": "最初の依頼を保存できなかったため、セッションを起動しませんでした。",
+  "err.project_prompt_not_stored": "最初の依頼を保存できなかったため、何も送っていません。",
   "err.project_prompt_not_found": "送るはずの最初の依頼が見つかりません。",
   "err.project_prompt_sent": "最初の依頼はすでに 1 回送られています。",
   "err.project_prompt_busy": "最初の依頼を送っている途中か、セッションを引っ越している途中です。",

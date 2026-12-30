@@ -303,7 +303,7 @@ func tagInjectedTurns(name string, turns []transcript.Turn) {
 			}
 		}
 		if hit {
-			turns[i].Source, turns[i].Notice = rec.Source, rec.Notice
+			turns[i].Source, turns[i].Notice, turns[i].Project = rec.Source, rec.Notice, rec.Block != ""
 		}
 	}
 }

@@ -39,8 +39,13 @@ export function FirstPromptBand({ session }: { session?: Session | null }) {
     if (unknown) {
       const ok = await askConfirm({ title: tr("pjx.first_again_title"), body: tr("pjx.first_again_body"), confirmLabel: tr("pjx.first_again") });
       if (!ok || !current()) return;
+    } else if (waiting && !files.length) {
+      // The files of the launch live in one tab, so a reload loses them, and the Agent only knows
+      // that there were some.
+      const ok = await askConfirm({ title: tr("pjx.first_nofiles_title"), body: tr("pjx.first_nofiles_body"), confirmLabel: tr("pjx.first_nofiles") });
+      if (!ok || !current()) return;
     }
-    await sendFirstPrompt(name, first.id, waiting ? files : [], { again: !waiting, toast, current });
+    await sendFirstPrompt(name, first.id, waiting ? files : [], { again: !waiting, mayDuplicate: unknown, toast, current });
     if (current()) void useSessionsStore.getState().refresh();
   };
 

@@ -993,6 +993,17 @@ describe("a launch from a project", () => {
     expect(apiJSONStatus).not.toHaveBeenCalled();
   });
 
+  it("opens nothing in a workspace the member moved to meanwhile", async () => {
+    openSessionChat.mockClear();
+    apiJSON.mockImplementation(async () => {
+      setTenant("second");
+      useTenantStore.setState({ tenant: "second" } as never);
+      return { name: "s1" };
+    });
+    expect(await fromProject([])).toEqual({ ok: true, name: "s1" });
+    expect(openSessionChat).not.toHaveBeenCalled();
+  });
+
   it("sends the stored prompt once its files are uploaded", async () => {
     pasteImage.mockResolvedValue({ status: 200, path: "/p/a.png" });
     apiJSONStatus.mockResolvedValue({ status: 202, res: { session: "s1", state: "pending" } });

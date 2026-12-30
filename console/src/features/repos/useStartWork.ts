@@ -107,7 +107,7 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
     // it is skipped; the result the original scope needs (the session's name) is still returned.
     const current = () => {
       if (take?.sameScope && !take.sameScope()) return false;
-      if (!withImages) return true;
+      if (!withImages && !project) return true;
       const active = useTenantStore.getState();
       return !active.notProvisioned && launchDraftOwner(active).prefix === owner.prefix && getTenant() === sentTo;
     };
@@ -239,6 +239,7 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
       // A definite refusal from the tenant the launch has left: its wording, its worktree path
       // and the lists it would refresh belong to a screen the member is no longer on.
       if (take?.sameScope && !take.sameScope()) return { ok: false };
+      if (project && !current()) return { ok: false };
       // The space was removed since the list was read: read it again, so the form shows that it is
       // gone instead of offering the same pick for a retry.
       if (code === "space_not_found") void useSpacesStore.getState().refresh();
