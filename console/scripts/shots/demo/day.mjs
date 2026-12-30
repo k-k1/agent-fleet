@@ -135,7 +135,7 @@ export function fixtures(locale, fx) {
         lastSay: back
           ? L(
               locale,
-              "再現テストを書いて修正案を当てました。テストは緑です。差分を worktree に置いたので確認してください。",
+              "再現テストを書いて修正案を当てました。テストは緑です。差分をワークツリーに置いたので確認してください。",
               "Reproduced it with a failing test and drafted the fix — the test passes now. The diff is in the worktree for review.",
             )
           : L(locale, "まず Issue を読みます。", "Reading the issue first."),
@@ -146,6 +146,7 @@ export function fixtures(locale, fx) {
     return {
       ...base,
       state: back ? "question" : "working",
+      lastAnswerModel: s.model,
     };
   };
 
@@ -162,7 +163,7 @@ export function fixtures(locale, fx) {
       name,
       kind,
       driver: body?.driver || "",
-      model: kind === "claude" ? "claude-sonnet-5-5" : "gpt-6-luna",
+      model: kind === "claude" ? "claude-sonnet-5-6" : "gpt-6-luna",
       title: body?.title || issueOf(kind)?.title || "",
       branch,
       repo: `webshop@${branch.replace(/\//g, "-")}`,
@@ -370,10 +371,10 @@ function text(locale) {
     },
     ja: {
       cap: [
-        "Claude Code と Codex に別々の Issue を頼む。それぞれ自分の git worktree で。",
+        "Claude Code と Codex に別々の Issue を頼む。それぞれ自分のワークツリーで。",
         "ノートを閉じて出かける。どちらもサーバーの上で作業を続ける。",
         "片方が許可を求める。依頼はセッションの Slack スレッドに届き、スマートフォンから答える。",
-        "机に戻ると、どれが終わりどれがあなたを待っているか、各 worktree の変更まで分かる。",
+        "机に戻ると、どれが終わりどれがあなたを待っているか、各ワークツリーの変更まで分かる。",
       ],
       away: "ノートは閉じたまま",
       phone: {
@@ -434,7 +435,7 @@ export async function script(c) {
   await c.sleep(1000);
   await c.click(find(".ui-modal .ui-btn-default"));
   await c.sleep(900);
-  await c.hover(find(".ui-modal .launch-sec-head", "worktree"));
+  await c.hover(find(".ui-modal .launch-sec-head", "worktree|ワークツリー"));
   await c.sleep(900);
   await c.click(find(".ui-modal .ui-btn-primary"));
   await c.waitFor(`!!${find(".ovw-card", `#${claude.number}`)}`);
@@ -444,6 +445,9 @@ export async function script(c) {
   await c.sleep(800);
   await c.click(find(".ui-modal .ui-btn-default"));
   await c.sleep(800);
+  // The agent list opens from the strip's agent chip (the combined one where the dialog is narrow).
+  await c.click(find(".ui-modal .run-chip--agent, .ui-modal .run-chip--combo"));
+  await c.sleep(600);
   await c.click(find(".ui-modal .seg-btn.kind-codex"));
   // codex's model list is fetched on selection; start only once the picker has it.
   await c.waitFor(`!document.querySelector(".model-picker-loading")`);

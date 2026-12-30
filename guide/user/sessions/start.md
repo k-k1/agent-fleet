@@ -15,7 +15,7 @@ In the Sessions view of the left pane, sessions appear under **Repositories** be
 
 Press **"＋ Start"** on the workspace action bar to open the **Start** screen. Three sections are available, with one expanded at a time (reopening the section you used last, or **"Start in a space"** on your first visit).
 
-![The Start screen with "Start in a space" open: the "What would you like done?" box, the agent, route and model strip under the box, the "New space" place with an optional name, the folded Details and a "Start in a new space with Claude Code · Sonnet" button. "Start in a repository" and "Other" are folded below](../../assets/sessions-start-en-light.webp)
+![The Start screen with "Start in a space" open: the "What would you like done?" box, the agent, route and model strip under the box, the "New space" place with an optional name, the folded Details and a "Start · Claude Code · Sonnet" button. "Start in a repository" and "Other" are folded below](../../assets/sessions-start-en-light.webp)
 
 | Section | Contents |
 |---|---|
