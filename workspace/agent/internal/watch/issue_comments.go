@@ -36,11 +36,15 @@ const (
 	postIssueBot = "issue_bot"
 	// issueBotPosts is the type the bots' comments are kept under; no event has it.
 	issueBotPosts = "issue.commented.bot"
+	// issueUnread is where the comments that were never read are counted. Whose they were is not
+	// known, so they add a warning to a notice and never make one.
+	issueUnread = "issue.commented.unread"
 )
 
-// issueCommentReads is how many reads one state of the issue gets at most, when GraphQL's answers
-// stay older than REST's.
-const issueCommentReads = 5
+// issueCommentReads is how many reads one state of the issue gets at most, while GraphQL's answers
+// stay behind REST's. The wait doubles from issueConfirmAfter, so the last is about two hours after
+// the first.
+const issueCommentReads = 8
 
 // asksComments reports whether one of patterns asks for typ, a comment type. issue.* does not: a
 // session that waits for the close must not be woken by a comment.
@@ -59,6 +63,12 @@ type issueTalk struct {
 	ReadAt  time.Time `json:"read_at,omitzero"`
 	Reads   int       `json:"reads,omitempty"`
 	Settled bool      `json:"settled,omitempty"`
+	// Last is the id of the newest comment of the last whole read. Times have whole seconds, and
+	// alone do not say where that read got.
+	Last string `json:"last,omitempty"`
+	// Short is how many comments REST counted more than GraphQL when they last settled (Counted).
+	Short   int  `json:"short,omitempty"`
+	Counted bool `json:"counted,omitempty"`
 }
 
 func newIssueTalk(since, now time.Time) issueTalk {
@@ -104,10 +114,11 @@ func (a *GitHubIssues) pollComments(ctx context.Context, repo string, n int, cur
 // limit at once and any other failure after discussionFailLimit in a row.
 func (a *GitHubIssues) readComments(ctx context.Context, repo string, n int, cur *issueCursor) error {
 	c, now := &cur.Talk, a.GH.clock()
-	if c.ETag != "" && c.ETag == cur.Issue.ETag && (c.Settled || now.Before(c.ReadAt.Add(issueConfirmAfter))) {
+	again := c.ETag != "" && c.ETag == cur.Issue.ETag
+	if again && (c.Settled || now.Before(c.ReadAt.Add(issueConfirmAfter<<max(c.Reads-1, 0)))) {
 		return nil
 	}
-	behind, err := a.readCommentPages(ctx, repo, n, cur)
+	got, err := a.commentsSince(ctx, repo, n, c)
 	var rl *ErrRateLimited
 	switch {
 	case errors.As(err, &rl):
@@ -123,58 +134,90 @@ func (a *GitHubIssues) readComments(ctx context.Context, repo string, n int, cur
 		if r.Failed < discussionFailLimit {
 			return nil
 		}
-		return fmt.Errorf("the issue's comments could not be read %d times: %w", r.Failed, err)
+		err = fmt.Errorf("the issue's comments could not be read %d times: %w", r.Failed, err)
+		if len(got.posts) == 0 {
+			return err
+		}
+		// An older page that never answers must not hold the newer comments back for good.
+		got.gap = true
 	}
-	if c.ETag != cur.Issue.ETag {
-		c.ETag, c.Reads = cur.Issue.ETag, 0
+	seen := c.Read[n].At
+	issue := ghDiscussion{Number: n}
+	for _, p := range got.posts {
+		role := postIssue
+		if p.isBot() {
+			role = postIssueBot
+		}
+		c.take(issue, role, []ghPost{p}, c.Since, seen)
+	}
+	if got.gap {
+		if c.Cuts == nil {
+			c.Cuts = map[string]discCut{}
+		}
+		c.N++
+		c.Cuts[issueUnread] = c.Cuts[issueUnread].miss(discMiss{N: c.N, At: got.posts[0].CreatedAt}, c.fresh)
+	}
+	if k := len(got.posts); k > 0 {
+		c.Last = got.posts[k-1].ID
+		if at := got.posts[k-1].CreatedAt; at.After(seen) {
+			seen = at
+		}
+	}
+	c.Read = map[int]discRead{n: {At: seen}}
+
+	if !again {
+		c.ETag, c.Reads, c.Settled = cur.Issue.ETag, 0, false
 	}
 	c.Reads++
 	c.ReadAt = now
-	c.Settled = c.Reads > 1 && !behind || c.Reads >= issueCommentReads
-	return nil
+	// REST's count and GraphQL's differ for good on some issues, so only a difference that grew says
+	// that GraphQL lacks a comment.
+	short := cur.Issue.Val.Comments - got.total
+	behind := got.updated.Before(rfcTime(cur.Issue.Val.UpdatedAt)) || c.Counted && short > c.Short
+	if c.Settled = c.Reads > 1 && !behind || c.Reads >= issueCommentReads; c.Settled {
+		c.Counted, c.Short = true, short
+	}
+	return err
 }
 
-// readCommentPages takes the comments from the newest page back to where the last whole read got.
-// behind says the answer is older than REST's.
-func (a *GitHubIssues) readCommentPages(ctx context.Context, repo string, n int, cur *issueCursor) (behind bool, err error) {
-	c := &cur.Talk
-	seen := c.Read[n].At
-	top, floor := seen, c.Since
-	if seen.After(floor) {
-		floor = seen
+// issueComments are the comments of one read, oldest first, with the issue's updated_at and number
+// of comments in the newest page's answer. gap says that comments older than these were not read
+// although the last read had not met them.
+type issueComments struct {
+	posts   []ghPost
+	updated time.Time
+	total   int
+	gap     bool
+}
+
+// commentsSince reads from the newest page back to where the last whole read got. Nothing is taken
+// before every page is read: a watch told the newest page's comments could end without the rest. On
+// an error it returns the pages it has.
+func (a *GitHubIssues) commentsSince(ctx context.Context, repo string, n int, c *issueTalk) (got issueComments, err error) {
+	floor := c.Since
+	if at := c.Read[n].At; at.After(floor) {
+		floor = at
 	}
-	issue := ghDiscussion{Number: n}
 	before := ""
 	for page := 1; ; page++ {
 		p, err := a.GH.issueCommentPage(ctx, repo, n, before)
 		if err != nil {
-			return false, err
+			return got, err
 		}
-		c.take(issue, postIssue, p.people, c.Since, seen)
-		c.take(issue, postIssueBot, p.bots, c.Since, seen)
 		if page == 1 {
-			behind = p.updated.Before(rfcTime(cur.Issue.Val.UpdatedAt))
-			if p.newest.After(top) {
-				top = p.newest
-			}
+			got.updated, got.total = p.updated, p.total
 		}
-		if before = p.before; before == "" || p.oldest.Before(floor) {
-			break
+		got.posts = append(p.posts, got.posts...)
+		if p.before == "" || len(p.posts) == 0 || p.posts[0].CreatedAt.Before(floor) ||
+			c.Last != "" && slices.ContainsFunc(p.posts, func(x ghPost) bool { return x.ID == c.Last }) {
+			return got, nil
 		}
 		if page == discussionPages {
-			// Whose comments the pages not read hold is not known, so every watch is warned.
-			if c.Cuts == nil {
-				c.Cuts = map[string]discCut{}
-			}
-			c.N++
-			for _, typ := range []string{EventIssueCommented, issueBotPosts} {
-				c.Cuts[typ] = c.Cuts[typ].miss(discMiss{N: c.N, At: p.oldest}, c.fresh)
-			}
-			break
+			got.gap = true
+			return got, nil
 		}
+		before = p.before
 	}
-	c.Read = map[int]discRead{n: {At: top}}
-	return behind, nil
 }
 
 // events are the comment events, on the pattern of ev. Narrow words them for each watch.
@@ -212,9 +255,13 @@ func (a *GitHubIssues) Narrow(ev Event, cursor json.RawMessage, sub Subscription
 	if json.Unmarshal(cursor, &cur) != nil {
 		return ev, false
 	}
-	news, upTo, missing := cur.Talk.unheard(func(t string) bool { return issueCommentType(ev.Type, t) }, atoi(told), sub.Created)
+	last := atoi(told)
+	news, upTo, missing := cur.Talk.unheard(func(t string) bool { return issueCommentType(ev.Type, t) }, last, sub.Created)
 	if len(news) == 0 && !missing {
 		return ev, false
+	}
+	if _, n, unread := cur.Talk.unheard(func(t string) bool { return t == issueUnread }, last, sub.Created); unread {
+		missing, upTo = true, max(upTo, n)
 	}
 	ev.Version = strconv.Itoa(upTo)
 	ev.Data = nil
@@ -226,16 +273,20 @@ func (a *GitHubIssues) Narrow(ev Event, cursor json.RawMessage, sub Subscription
 }
 
 const issueCommentsQuery = `query($owner:String!,$name:String!,$number:Int!,$before:String){repository(owner:$owner,name:$name){` +
-	`issue(number:$number){updatedAt comments(last:100,before:$before){pageInfo{hasPreviousPage startCursor} ` +
+	`issue(number:$number){updatedAt comments(last:100,before:$before){totalCount pageInfo{hasPreviousPage startCursor} ` +
 	`nodes{id url createdAt viewerDidAuthor author{__typename login}}}}}}`
 
-// issuePage is one page of an issue's comments: when the issue was updated in the same answer, when
-// the page's oldest and newest comment were written, and before as in discPage.
+// issuePage is one page of an issue's comments, oldest first, with the issue's updatedAt and number
+// of comments in the same answer, and before as in discPage.
 type issuePage struct {
-	updated, oldest, newest time.Time
-	people, bots            []ghPost
-	before                  string
+	updated time.Time
+	total   int
+	posts   []ghPost
+	before  string
 }
+
+// isBot reports whether GitHub marks the author as a bot. Only an issue's comments are read with it.
+func (p ghPost) isBot() bool { return p.Author != nil && p.Author.Typename == "Bot" }
 
 // issueCommentPage reads the page of issue n's comments that ends before a cursor, the newest one
 // for "".
@@ -250,7 +301,8 @@ func (g *GitHub) issueCommentPage(ctx context.Context, repo string, n int, befor
 			Issue *struct {
 				UpdatedAt time.Time `json:"updatedAt"`
 				Comments  struct {
-					PageInfo struct {
+					TotalCount int `json:"totalCount"`
+					PageInfo   struct {
 						HasPreviousPage bool   `json:"hasPreviousPage"`
 						StartCursor     string `json:"startCursor"`
 					} `json:"pageInfo"`
@@ -266,18 +318,12 @@ func (g *GitHub) issueCommentPage(ctx context.Context, repo string, n int, befor
 		return issuePage{}, fmt.Errorf("GitHub's GraphQL answer has no issue %s#%d", repo, n)
 	}
 	is := ans.Repository.Issue
-	p := issuePage{updated: is.UpdatedAt}
-	if nodes := is.Comments.Nodes; len(nodes) > 0 {
-		p.oldest, p.newest = nodes[0].CreatedAt, nodes[len(nodes)-1].CreatedAt
-	}
-	for _, c := range is.Comments.Nodes {
-		if c.Author != nil && c.Author.Typename == "Bot" {
+	p := issuePage{updated: is.UpdatedAt, total: is.Comments.TotalCount, posts: is.Comments.Nodes}
+	for _, c := range p.posts {
+		if c.isBot() {
 			// REST and the web page mark a bot's name this way; GraphQL leaves the mark out.
 			c.Author.Login = strings.TrimSuffix(c.Author.Login, "[bot]") + "[bot]"
-			p.bots = append(p.bots, c)
-			continue
 		}
-		p.people = append(p.people, c)
 	}
 	if is.Comments.PageInfo.HasPreviousPage {
 		p.before = is.Comments.PageInfo.StartCursor

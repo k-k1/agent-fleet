@@ -115,6 +115,7 @@ type ghIssue struct {
 	ClosedAt    string          `json:"closed_at"`
 	UpdatedAt   string          `json:"updated_at"`
 	HTMLURL     string          `json:"html_url"`
+	Comments    int             `json:"comments"`
 	PullRequest json.RawMessage `json:"pull_request,omitempty"`
 	Labels      []struct {
 		NodeID string `json:"node_id"`

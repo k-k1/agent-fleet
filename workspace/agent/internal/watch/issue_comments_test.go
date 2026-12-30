@@ -22,8 +22,12 @@ type talkFake struct {
 	// trail makes GraphQL answer from before the newest comment, fail answers its comments read with
 	// a 502 and limited with a rate limit. during runs while a REST read is in flight.
 	trail, fail, limited bool
-	during               func()
-	rest, free, pages    int
+	// level keeps the updatedAt of an answer that trails at REST's, failOld fails every page but the
+	// newest, and drift is how many comments GraphQL's count lacks for good.
+	level, failOld    bool
+	drift             int
+	during            func()
+	rest, free, pages int
 }
 
 type talkComment struct {
@@ -75,7 +79,7 @@ func (f *talkFake) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	f.pages++
 	switch {
-	case f.fail:
+	case f.fail || f.failOld && req.Variables.Before != "":
 		w.WriteHeader(http.StatusBadGateway)
 		return
 	case f.limited:
@@ -87,7 +91,10 @@ func (f *talkFake) serve(w http.ResponseWriter, r *http.Request) {
 	if f.trail {
 		cs, updated = cs[:len(cs)-1], updated.Add(-time.Minute)
 	}
-	end := len(cs)
+	if f.level {
+		updated = f.updated
+	}
+	total, end := len(cs)-f.drift, len(cs)
 	if req.Variables.Before != "" {
 		end = atoi(req.Variables.Before)
 	}
@@ -102,7 +109,7 @@ func (f *talkFake) serve(w http.ResponseWriter, r *http.Request) {
 		nodes = append(nodes, n)
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"repository": map[string]any{"issue": map[string]any{
-		"updatedAt": updated, "comments": map[string]any{
+		"updatedAt": updated, "comments": map[string]any{"totalCount": total,
 			"pageInfo": map[string]any{"hasPreviousPage": start > 0, "startCursor": strconv.Itoa(start)}, "nodes": nodes}}}}})
 }
 
@@ -318,13 +325,31 @@ func TestIssueCommentsAreReadAgainWhileGraphQLTrails(t *testing.T) {
 	r.tick(3)
 	r.told()
 	r.f.trail = false
-	r.tick(1)
+	r.tick(4)
 	r.told("comment by ann")
+	// Within one second only the number of comments shows it, also on an issue whose two counts
+	// always differ.
+	r.f.drift = 3
+	r.say("2", discMe)
+	r.tick(200)
+	pages := r.f.pages
+	r.say("3", discMe)
+	r.tick(20)
+	if n := r.f.pages - pages; n != 2 {
+		t.Errorf("%d reads with counts that always differ, want 2", n)
+	}
+	r.f.trail, r.f.level = true, true
+	r.say("4", "kim")
+	r.tick(60)
+	r.told()
+	r.f.trail, r.f.level = false, false
+	r.tick(64)
+	r.told("comment by kim")
 	// An answer that never catches up is not read for ever.
 	r.f.trail = true
-	r.say("2", "eve")
-	pages := r.f.pages
-	r.tick(20)
+	r.say("5", "eve")
+	pages = r.f.pages
+	r.tick(300)
 	r.told()
 	if n := r.f.pages - pages; n != issueCommentReads {
 		t.Errorf("%d reads, want %d", n, issueCommentReads)
@@ -488,20 +513,103 @@ func TestIssueCommentPages(t *testing.T) {
 	if n := r.sink.cards[0]; n.Result != "" {
 		t.Errorf("result %q", n.Result)
 	}
-	r.c.add(time.Minute)
-	r.say("2", "ann")
-	for i := range 100 * discussionPages {
-		r.c.add(time.Second)
+	// Bots alone do not wake it, however many; the warning comes with the next reply.
+	for i := range 100*discussionPages + 1 {
 		r.bot(fmt.Sprintf("c%d", i))
 	}
 	pages := r.f.pages
 	r.tick(3)
-	r.told("There were new comments in issue o/r#3. Some may be missing here")
-	if n := r.f.pages - pages; n != discussionPages+1 {
-		t.Errorf("%d pages, want %d", n, discussionPages+1)
+	r.told()
+	r.say("3", "ann")
+	r.tick(1)
+	r.told("1 new comment in issue o/r#3. Some may be missing here")
+	if n := r.f.pages - pages; n != discussionPages+2 {
+		t.Errorf("%d pages, want %d", n, discussionPages+2)
 	}
 	r.tick(3)
 	r.told()
+}
+
+// The read that confirms finds the same comments, so it does not warn of the same gap again, also
+// when they were all written in one second.
+func TestIssueCommentGapIsWarnedOfOnce(t *testing.T) {
+	r := newTalkRig(t)
+	r.watch("a", UntilDeadline, EventIssueCommentedAny)
+	r.tick(3)
+	for i := range 100*discussionPages + 1 {
+		r.bot(fmt.Sprintf("b%d", i))
+	}
+	r.tick(1)
+	r.told("Some may be missing here")
+	r.tick(5)
+	r.told()
+	r.say("1", "ann")
+	r.tick(1)
+	r.told("1 new comment in issue o/r#3. https")
+}
+
+// Nothing is told of a read before all its pages are there, or a watch that ends with its first
+// notice would not hear the rest. A page that keeps failing is given up with a warning.
+func TestIssueCommentPagesAreToldTogether(t *testing.T) {
+	for _, recovers := range []bool{true, false} {
+		r := newTalkRig(t)
+		r.watch("a", UntilFirst, EventIssueCommented)
+		r.tick(3)
+		r.say("1", "ann")
+		for i := range 120 {
+			r.c.add(time.Second)
+			r.bot(fmt.Sprintf("b%d", i))
+		}
+		r.say("2", "eve")
+		r.f.failOld = true
+		r.tick(discussionFailLimit - 1)
+		r.told()
+		r.f.failOld = !recovers
+		r.tick(1)
+		if recovers {
+			r.told("2 new comments in issue o/r#3. https")
+		} else {
+			r.told("1 new comment in issue o/r#3. Some may be missing here")
+		}
+	}
+}
+
+// The comment the last read got to can be deleted; its time then says where to stop.
+func TestIssueCommentReadStopsWhereADeletedOneWas(t *testing.T) {
+	r := newTalkRig(t)
+	r.watch("a", UntilDeadline, EventIssueCommented)
+	for i := range 250 {
+		r.c.add(time.Second)
+		r.say(fmt.Sprintf("c%d", i), discMe)
+	}
+	r.tick(5)
+	r.f.comments = r.f.comments[:len(r.f.comments)-1]
+	pages := r.f.pages
+	r.say("1", "ann")
+	r.tick(1)
+	r.told("comment by ann")
+	if n := r.f.pages - pages; n != 1 {
+		t.Errorf("%d pages, want 1", n)
+	}
+}
+
+// Comments of one second keep GitHub's order over the pages: the newest are kept and come first.
+func TestIssueCommentsOfOneSecondKeepTheirOrder(t *testing.T) {
+	r := newTalkRig(t)
+	r.watch("a", UntilDeadline, EventIssueCommented)
+	r.tick(3)
+	for i := range discussionPosts + 20 {
+		r.say(fmt.Sprintf("c%d", i), "ann")
+	}
+	r.tick(1)
+	r.told(fmt.Sprintf("%d new comments in issue o/r#3. Some may be missing here", discussionPosts))
+	if u := r.sink.cards[0].Items[0].URL; !strings.HasSuffix(u, fmt.Sprintf("-c%d", discussionPosts+19)) {
+		t.Errorf("first is %s", u)
+	}
+	var cur issueCursor
+	if err := json.Unmarshal(r.e.state.Subjects["github:o/r/issues/3"].Cursor, &cur); err != nil || cur.Talk.Posts[0].ID != "c20" {
+		t.Errorf("the oldest kept is %s (%v)", cur.Talk.Posts[0].ID, err)
+	}
 }
 
 // A bot that writes a lot does not push out a person's comment, also for a watch that hears it late.
@@ -536,6 +644,18 @@ func TestIssueCommentWatchesOfOneSessionTellOnce(t *testing.T) {
 	r.say("1", "ann")
 	r.tick(3)
 	r.told("comment by ann")
+	if n := len(r.e.List("a")); n != 1 {
+		t.Errorf("%d watches left, want the deadline one", n)
+	}
+	// The wider one tells first, though the other was made first.
+	r = newTalkRig(t)
+	r.watch("a", UntilFirst, EventIssueCommented)
+	r.watch("a", UntilDeadline, EventIssueCommentedAny)
+	r.tick(2)
+	r.say("1", "ann")
+	r.bot("2")
+	r.tick(3)
+	r.told("2 new comments")
 	if n := len(r.e.List("a")); n != 1 {
 		t.Errorf("%d watches left, want the deadline one", n)
 	}

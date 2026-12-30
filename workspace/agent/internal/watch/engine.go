@@ -1036,9 +1036,29 @@ func (e *Engine) candidatesLocked(now time.Time) []candidate {
 			continue
 		}
 		seen[s.Owner] = true
+		s = e.widerLocked(s)
 		out = append(out, candidate{s.ID, s.Owner, eventsKey(s.offer()), false})
 	}
 	return out
+}
+
+// widerLocked is the watch to deliver from in place of s, whose turn it is: another of the owner's
+// that holds the comments s would tell and more (issue.commented.any beside issue.commented). Told
+// first, it tells for s as well (collapseTwinsLocked); told second, it would repeat them.
+func (e *Engine) widerLocked(s Subscription) Subscription {
+	ev := s.offer()[0]
+	if s.Builtin != "" || !isIssueComment(ev.Type) {
+		return s
+	}
+	for _, t := range e.state.Subs {
+		if t.ID == s.ID || t.Owner != s.Owner || t.Subject != s.Subject || t.Done || t.Builtin != "" {
+			continue
+		}
+		if slices.ContainsFunc(t.Pending, func(p Event) bool { return toldBy(ev, p) && !toldBy(p, ev) }) {
+			return t
+		}
+	}
+	return s
 }
 
 // claimed is an offer recorded as told on disk and about to be delivered.

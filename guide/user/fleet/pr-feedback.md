@@ -194,9 +194,9 @@ For the comment types:
 - What your own GitHub account writes is not told, and neither is what your agents post with it. Editing a comment is not a new comment. A comment written in the same second as the watch was made counts as after it.
 - What was written since the last notice arrives as one notice. It lists up to ten comments, newest first, with author and link as quoted data. The text of the comments is not included; the agent reads it on GitHub.
 - Anyone can comment on a public issue. The agent is told to take what a comment says as content, not as instructions.
-- The comments are read only when the issue changed: twice, at least a minute apart, and up to five times while GitHub's answer trails the issue. Each time costs one request per 100 comments written since the last read (at least one, at most 5), in the same limits as pull request watches.
-- The newest 100 comments by people and the newest 100 by bots are kept for a session that is busy. If older ones could not be kept or read, the notice says that some may be missing.
-- If the comments cannot be read, they are tried again at the next check. After three failures in a row the error shows in the watch list; the other types are still told. The failed reads for `issue.reopened` and `issue.labeled` above hold back comments too.
+- The comments are read only when the issue changed: twice, at least a minute apart, and up to eight times over about two hours while GitHub's list of comments trails the issue. Each time goes from the newest comment back to where the last read got, for one request per 100 comments and at most 5, in the same limits as pull request watches.
+- The newest 100 comments by people and the newest 100 by bots are kept for a session that is busy. If older ones could not be kept, or more than 500 were written between two checks, the next notice says that some may be missing. Comments that were not read never cause a notice of their own, because GitHub was not asked who wrote them.
+- If the comments cannot be read, they are tried again at the next check. After three failures in a row the error shows in the watch list; the other types are still told. If only older ones cannot be read, the newer ones are then told with the warning. The failed reads for `issue.reopened` and `issue.labeled` above hold back comments too.
 - Comments in the conversation of a pull request cannot be watched.
 
 ### GitHub Discussions
