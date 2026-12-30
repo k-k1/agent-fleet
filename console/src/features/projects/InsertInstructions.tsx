@@ -34,7 +34,7 @@ export function InsertInstructions({ session, projectId, disabled, onInsert }: {
     const project = res.projects.find((p) => p.id === projectId);
     const text = project?.instructions.trim();
     if (!project) toast(tr("pjx.insert_gone"), { kind: "error" });
-    else if (!text) toast(tr("pjx.insert_none", { name: project.name }));
+    else if (!text) toast(tr("pjx.insert_none", { name: project.name }), { kind: "info" });
     else onInsert(`Instructions of the project ${JSON.stringify(project.name)}:\n${text}`);
   };
 
