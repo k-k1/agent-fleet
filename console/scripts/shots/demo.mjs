@@ -276,7 +276,18 @@ try {
   await ev(fs.readFileSync(path.join(HERE, "demo-overlay.js"), "utf8"));
   await sleep(600); // the Console re-lays out into the shortened #root
 
-  await S.script(ctx);
+  try {
+    await S.script(ctx);
+  } catch (e) {
+    // The error names a selector; the screen it stopped on says which step the UI changed under.
+    const shot = path.join(OUT, `demo-${SCENARIO}-${LOCALE}-failed.png`);
+    const r = await cdp.send("Page.captureScreenshot", { format: "png" }).catch(() => null);
+    if (r?.data) {
+      fs.writeFileSync(shot, Buffer.from(r.data, "base64"));
+      console.error(`[demo] stopped on this screen: ${shot}`);
+    }
+    throw e;
+  }
   if (!started) throw new Error(`scenario ${SCENARIO} never called record()`);
 
   await cdp.send("Page.stopScreencast");

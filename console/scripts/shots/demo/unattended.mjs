@@ -52,6 +52,7 @@ export function fixtures(locale) {
             branch: "main",
             alive: true,
             model: "claude-sonnet-5-6",
+            lastAnswerModel: "claude-sonnet-5-6",
             origin: "schedule",
             createdAt: iso(9, 0),
             state: state.phase === "limited" ? "limited" : state.phase === "done" ? "idle" : "working",
@@ -173,6 +174,7 @@ export function seed() {
       activeCellId: "g1",
     },
     sections: { assistant: 0, workitems: 0, memos: 0, schedules: 1, repos: 1, files: 0 },
+    storage: { "af-left-view": "schedules" },
     // The story clock: Date answers story time, offset from the real clock so time still passes.
     init: `(() => {
       const R = Date;
@@ -234,5 +236,7 @@ export async function script(c) {
   await c.ev(`__demo.clock("14:26")`);
   await c.phase("done");
   await c.waitFor(`/${L(c.locale, "テストは全部通っています", "All tests pass")}/.test(document.body.innerText)`);
+  // The overview reads the session list on its own poll, after the chat.
+  await c.waitFor(`!/working/.test((${find(".ovw-card")})?.className || "working")`);
   await c.sleep(3000);
 }

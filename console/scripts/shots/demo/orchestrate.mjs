@@ -99,6 +99,7 @@ export function fixtures(locale) {
       branch: "main",
       alive: true,
       model: "claude-opus-5-6",
+      lastAnswerModel: "claude-opus-5-6",
       createdAt: at(150),
       origin: "user",
       state: state.phase === "working" ? "working" : state.phase === "r3" ? "idle" : "idle",
@@ -115,7 +116,7 @@ export function fixtures(locale) {
           branch: k.branch,
           worktree: true,
           alive: true,
-          ...(k.model ? { model: k.model } : {}),
+          ...(k.model ? { model: k.model, lastAnswerModel: k.model } : {}),
           createdAt: at(121 - i),
           origin: "session",
           originSession: PARENT,
@@ -234,7 +235,7 @@ function text(locale) {
     ],
     ja: [
       "セッションは他のセッションを指揮できる。Claude が設計レビューを 3 種のエージェントに分担させる。",
-      "レビュー役はそれぞれ自分の worktree で作業し、報告を 1 本ずつ返す。",
+      "レビュー役はそれぞれ自分のワークツリーで作業し、報告を 1 本ずつ返す。",
       "親が報告をまとめ、やり取りの全体はフリート俯瞰図に描かれる。",
     ],
   }[locale];
@@ -280,7 +281,8 @@ export async function script(c) {
   // poll (console/src/features/repos/store.ts); the story's clock is compressed, so press the
   // rail's own Refresh now instead of waiting it out on camera.
   await c.ev(`document.querySelector(".proj-head-sep")?.parentElement.querySelector('button[aria-label="Refresh"], button[aria-label="更新"]')?.click()`);
-  await c.waitFor(`document.querySelectorAll(".ovw-card").length === 4`);
+  // The rail's hidden Active view draws the selected session with the same card class.
+  await c.waitFor(`[...document.querySelectorAll(".ovw-card")].filter((e) => e.offsetWidth).length === 4`);
   await c.sleep(700);
   await c.hover(find(".mirror-turn", "create_session"), 700);
   await c.sleep(1200);

@@ -2545,7 +2545,8 @@ export function movePreview(locale, name) {
       { kind: "copilot", eligible: true },
       { kind: "opencode", eligible: true },
       { kind: "kiro", eligible: true },
-      { kind: "claude", eligible: false, reason: "same_kind" },
+      { kind: "claude", eligible: true },
+      { kind: "cursor", eligible: false, reason: "not_measured" },
       { kind: "shell", eligible: false, reason: "not_an_agent" },
     ],
     git: {
