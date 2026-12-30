@@ -663,13 +663,13 @@ func TestListedCopiesReadALongHistoryOnce(t *testing.T) {
 	old := rootsTimeout
 	rootsTimeout = 3 * time.Second
 	t.Cleanup(func() { rootsTimeout = old })
-	never := Listed{Copy: copyIn("never"), entry: p.Repos[0]}
+	never := Listed{Copy: copyIn("never"), project: p.ID, entry: p.Repos[0]}
 	lookLonger([]Listed{never})
 	longLooks.running.Wait()
 	if got := paused(); !slices.Equal(got, []string{"never"}) {
 		t.Fatalf("paused after a long look that was cut = %v", got)
 	}
-	lookLonger([]Listed{never, {Copy: copyIn("web"), entry: p.Repos[1]}})
+	lookLonger([]Listed{never, {Copy: copyIn("web"), project: p.ID, entry: p.Repos[1]}})
 	longLooks.running.Wait()
 	if got := paused(); !slices.Equal(got, []string{"never"}) {
 		t.Errorf("paused = %v", got)
@@ -692,18 +692,29 @@ func TestLongLooksDoNotShareTheirTime(t *testing.T) {
 		refs = append(refs, RepoRef{Folder: f})
 	}
 	p := mustCreate(t, Draft{Name: "P", Repos: refs})
+	walked := filepath.Join(h, "walked")
 	var cut []Listed
 	for _, r := range p.Repos {
-		r.WorkingCopyID = "wc_before"
-		cut = append(cut, Listed{Copy: copyIn(r.Folder), entry: r})
+		if err := os.RemoveAll(filepath.Join(h, "repos", r.Folder)); err != nil {
+			t.Fatal(err)
+		}
+		clone(t, h, src, r.Folder)
+		cut = append(cut, Listed{Copy: copyIn(r.Folder), project: p.ID, entry: r})
 	}
+	// Not on the list any more when its turn comes.
+	clone(t, h, src, "gone")
+	gone := cut[0]
+	gone.Copy, gone.entry.Folder = copyIn("gone"), "gone"
 	clear(rootsCache.m)
-	swapGit(t, h, `case "$*" in *rev-list*) sleep 1.2;; esac`)
+	swapGit(t, h, `case "$*" in *rev-list*) echo "$PWD $*" >> `+walked+`; sleep 1.2;; esac`)
 	old := rootsTimeout
 	rootsTimeout = 2 * time.Second
 	t.Cleanup(func() { rootsTimeout = old })
-	lookLonger(cut)
+	lookLonger(append(slices.Clone(cut), gone))
 	longLooks.running.Wait()
+	if b, err := os.ReadFile(walked); err != nil || strings.Contains(string(b), "gone") || strings.Count(string(b), "\n") != len(cut) {
+		t.Errorf("histories read: %v\n%s", err, b)
+	}
 	for _, l := range cut {
 		if state, _ := l.entry.lookState(t.Context(), time.Millisecond); state != RepoOK {
 			t.Errorf("%s: %s", l.entry.Folder, state)
