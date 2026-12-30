@@ -13,6 +13,40 @@ From 0.24.0, a line that came from a GitHub issue ends with its number, linked t
 <https://github.com/k-k1/agent-fleet/issues>, where bugs and requests are tracked.
 
 ---
+## [0.64.0](0.64.0.md) — 2026-12-30
+
+**New / Improved**
+
+- **[projects]** Give sessions shared instructions and a list of repositories, with the memories of those repositories ([#7059](https://github.com/k-k1/agent-fleet/issues/7059))
+- **[assistant]** A daily summary at 08:00 and messages during the day, written by a model ([#7088](https://github.com/k-k1/agent-fleet/issues/7088))
+- **[assistant]** Buttons to start work on a pull request or answer a Managed session's question ([#7088](https://github.com/k-k1/agent-fleet/issues/7088))
+- **[mcp]** Search and restore archived sessions over `/mcp`, and link restored and active sessions to the Console ([#7387](https://github.com/k-k1/agent-fleet/pull/7387), [#7388](https://github.com/k-k1/agent-fleet/pull/7388), [#7396](https://github.com/k-k1/agent-fleet/pull/7396), [#7414](https://github.com/k-k1/agent-fleet/issues/7414))
+- **[workspace]** Keep the AWS SSO, Google Cloud, Antigravity, Grok, Kiro and OpenCode Console sign-ins through Clean home ([#7332](https://github.com/k-k1/agent-fleet/issues/7332))
+- **[mobile]** Paste into the terminal with a long press ([#7339](https://github.com/k-k1/agent-fleet/issues/7339))
+- **[console]** A ＋ button on the Spaces heading to start in a new space ([#7461](https://github.com/k-k1/agent-fleet/issues/7461))
+- **[agent]** Less repeated work with many sessions or a long conversation ([#7430](https://github.com/k-k1/agent-fleet/issues/7430))
+- **[claude]** Longer waits for a silent call on Amazon Bedrock with your own AWS profile ([#7015](https://github.com/k-k1/agent-fleet/issues/7015))
+- **[console]** Say "repository" instead of "project" for a repository ([#7059](https://github.com/k-k1/agent-fleet/issues/7059))
+
+**Fixed**
+
+- **[codex]** Questions that stay open after the turn were lost or answered by automatic messages ([#7390](https://github.com/k-k1/agent-fleet/issues/7390))
+- **[claude]** Chat messages typed into the usage-limit menu or the agents screen of a terminal session
+- **[mirror]** Return the text of a withdrawn message on a resend, and report a send over a draft correctly ([#7195](https://github.com/k-k1/agent-fleet/issues/7195), [#7330](https://github.com/k-k1/agent-fleet/issues/7330), [#7196](https://github.com/k-k1/agent-fleet/issues/7196))
+- **[console]** Error 415 when resuming a session behind some reverse proxies ([#7306](https://github.com/k-k1/agent-fleet/pull/7306))
+- **[console]** Refuse a save made after another user signed in from a different tab, and launches before the tenant is known ([#7289](https://github.com/k-k1/agent-fleet/issues/7289), [#7136](https://github.com/k-k1/agent-fleet/issues/7136))
+- **[sign-in]** Access tokens and MCP connections revoked on an outdated sign-in rule ([#7350](https://github.com/k-k1/agent-fleet/issues/7350), [#7371](https://github.com/k-k1/agent-fleet/issues/7371))
+- **[sign-in]** Apply a second edit of a sign-in method within one second ([#7393](https://github.com/k-k1/agent-fleet/issues/7393))
+- **[admin]** Invites that failed or lost the address when they coincided with another change ([#7301](https://github.com/k-k1/agent-fleet/issues/7301), [#7319](https://github.com/k-k1/agent-fleet/issues/7319), [#7347](https://github.com/k-k1/agent-fleet/issues/7347))
+- **[memo]** Judge quick auto-runs by a `Done:` answer, and first turns on Managed OpenCode correctly ([#7243](https://github.com/k-k1/agent-fleet/issues/7243), [#7391](https://github.com/k-k1/agent-fleet/issues/7391))
+- **[watch]** Repeated check results of a pull request, and inaccurate warnings about missed Discussions posts ([#7311](https://github.com/k-k1/agent-fleet/issues/7311), [#7222](https://github.com/k-k1/agent-fleet/issues/7222))
+- **[chat bridge]** Try Discord and Slack notifications again when they could not be queued ([#7411](https://github.com/k-k1/agent-fleet/issues/7411))
+- **[console]** Keep the top bar and the launch dialog inside narrow screens, and close the remaining left-pane menus on scroll ([#7367](https://github.com/k-k1/agent-fleet/issues/7367), [#7377](https://github.com/k-k1/agent-fleet/issues/7377), [#7366](https://github.com/k-k1/agent-fleet/issues/7366), [#7239](https://github.com/k-k1/agent-fleet/issues/7239), [#7275](https://github.com/k-k1/agent-fleet/issues/7275))
+- **[terminal]** Terminal history lost by a crash or a full disk while it is shortened ([#7204](https://github.com/k-k1/agent-fleet/issues/7204))
+- **[opencode]** Say that a session without messages cannot be forked, and try another port when a route's server exits during startup ([#7238](https://github.com/k-k1/agent-fleet/issues/7238), [#7389](https://github.com/k-k1/agent-fleet/issues/7389))
+
+**CLI pins** — OpenCode 2.7.0 / Antigravity 1.6.5 / Grok Build 2.0.31
+
 ## [0.63.0](0.63.0.md) — 2026-12-28
 
 **New / Improved**

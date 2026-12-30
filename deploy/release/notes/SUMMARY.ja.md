@@ -12,6 +12,40 @@
 <https://github.com/k-k1/agent-fleet/issues>（不具合と要望の管理先）へリンクしています。
 
 ---
+## [0.64.0](0.64.0.ja.md) — 2026-12-30
+
+**New / Improved**
+
+- **[プロジェクト]** 共通の指示とリポジトリの一覧をセッションに渡し、一覧にあるリポジトリのメモリも利用 ([#7059](https://github.com/k-k1/agent-fleet/issues/7059))
+- **[アシスタント]** 8:00 の毎日のまとめと日中のメッセージをモデルで作成 ([#7088](https://github.com/k-k1/agent-fleet/issues/7088))
+- **[アシスタント]** プルリクエストへの対応の開始と、マネージドのセッションの質問への回答をボタンで実行 ([#7088](https://github.com/k-k1/agent-fleet/issues/7088))
+- **[MCP]** `/mcp` からアーカイブ済みのセッションを検索して復元。復元したセッションと一覧のセッションには Console へのリンクも返す ([#7387](https://github.com/k-k1/agent-fleet/pull/7387), [#7388](https://github.com/k-k1/agent-fleet/pull/7388), [#7396](https://github.com/k-k1/agent-fleet/pull/7396), [#7414](https://github.com/k-k1/agent-fleet/issues/7414))
+- **[ワークスペース]** ホームのクリーンアップ後も AWS SSO、Google Cloud、Antigravity、Grok、Kiro、OpenCode Console のサインインを保持 ([#7332](https://github.com/k-k1/agent-fleet/issues/7332))
+- **[モバイル]** ターミナルの長押しで貼り付け ([#7339](https://github.com/k-k1/agent-fleet/issues/7339))
+- **[Console]** 「スペース」の見出しの ＋ ボタンから、新しいスペースで開始 ([#7461](https://github.com/k-k1/agent-fleet/issues/7461))
+- **[エージェント]** セッションが多いときや会話が長いときの繰り返し処理を削減 ([#7430](https://github.com/k-k1/agent-fleet/issues/7430))
+- **[Claude Code]** 自分の AWS プロファイルを使う Amazon Bedrock で、応答を待つ時間を延長 ([#7015](https://github.com/k-k1/agent-fleet/issues/7015))
+- **[Console]** リポジトリを指す「プロジェクト」を「リポジトリ」に変更 ([#7059](https://github.com/k-k1/agent-fleet/issues/7059))
+
+**Fixed**
+
+- **[Codex]** ターンの終了後も残る質問が失われたり、自動のメッセージが回答と扱われたりする問題を修正 ([#7390](https://github.com/k-k1/agent-fleet/issues/7390))
+- **[Claude Code]** チャットからのメッセージが、ターミナルの利用上限のメニューやエージェントの画面に入力される問題を修正
+- **[ミラー]** 取り消したメッセージの再送時に文章を入力欄へ戻し、下書きがあるときの送信結果を正しく表示 ([#7195](https://github.com/k-k1/agent-fleet/issues/7195), [#7330](https://github.com/k-k1/agent-fleet/issues/7330), [#7196](https://github.com/k-k1/agent-fleet/issues/7196))
+- **[Console]** 一部のリバースプロキシ経由で、セッションの再開がエラー 415 になる問題を修正 ([#7306](https://github.com/k-k1/agent-fleet/pull/7306))
+- **[Console]** 別のタブでほかのユーザーがサインインしたあとの保存を拒否し、テナントが確定する前の起動も拒否 ([#7289](https://github.com/k-k1/agent-fleet/issues/7289), [#7136](https://github.com/k-k1/agent-fleet/issues/7136))
+- **[サインイン]** 古いサインインの設定による、アクセストークンと MCP の接続の取り消しを防止 ([#7350](https://github.com/k-k1/agent-fleet/issues/7350), [#7371](https://github.com/k-k1/agent-fleet/issues/7371))
+- **[サインイン]** サインイン方法を 1 秒以内に 2 回編集したときも、2 回目の内容を反映 ([#7393](https://github.com/k-k1/agent-fleet/issues/7393))
+- **[管理]** ほかの変更と重なった招待が失敗したり、メールアドレスが失われたりする問題を修正 ([#7301](https://github.com/k-k1/agent-fleet/issues/7301), [#7319](https://github.com/k-k1/agent-fleet/issues/7319), [#7347](https://github.com/k-k1/agent-fleet/issues/7347))
+- **[メモ]** 短時間で終わった自動実行を `Done:` の回答で判定し、マネージドの OpenCode の最初のターンも正しく判定 ([#7243](https://github.com/k-k1/agent-fleet/issues/7243), [#7391](https://github.com/k-k1/agent-fleet/issues/7391))
+- **[ウォッチ]** プルリクエストのチェック結果の重複と、Discussions の取りこぼしに関する不正確な警告を修正 ([#7311](https://github.com/k-k1/agent-fleet/issues/7311), [#7222](https://github.com/k-k1/agent-fleet/issues/7222))
+- **[チャットブリッジ]** 送信待ちに入れられなかった Discord と Slack への通知を再送 ([#7411](https://github.com/k-k1/agent-fleet/issues/7411))
+- **[Console]** 狭い画面でトップバーと起動ダイアログのはみ出しを防ぎ、左ペインの残りのメニューもスクロール時に閉じる ([#7367](https://github.com/k-k1/agent-fleet/issues/7367), [#7377](https://github.com/k-k1/agent-fleet/issues/7377), [#7366](https://github.com/k-k1/agent-fleet/issues/7366), [#7239](https://github.com/k-k1/agent-fleet/issues/7239), [#7275](https://github.com/k-k1/agent-fleet/issues/7275))
+- **[ターミナル]** 履歴を短くしている途中の異常終了やディスク不足で、履歴が失われる問題を修正 ([#7204](https://github.com/k-k1/agent-fleet/issues/7204))
+- **[OpenCode]** メッセージのないセッションはフォークできないことを表示し、起動中に経路のサーバーが終了したら別のポートでやり直し ([#7238](https://github.com/k-k1/agent-fleet/issues/7238), [#7389](https://github.com/k-k1/agent-fleet/issues/7389))
+
+**CLI ピン** — OpenCode 2.7.0 / Antigravity 1.6.5 / Grok Build 2.0.31
+
 ## [0.63.0](0.63.0.ja.md) — 2026-12-28
 
 **New / Improved**
