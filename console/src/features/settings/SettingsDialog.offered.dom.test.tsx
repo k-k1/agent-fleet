@@ -74,12 +74,14 @@ describe("a link to a setting that needs VOICEVOX", () => {
       await pass(3500);
       expect(row()).toBeNull();
       expect(notice()).toMatch(NO_ENGINE);
+      await pass(15000); // the limit on the wait ended with the wait
+      expect(notice()).toMatch(NO_ENGINE);
     });
 
     it.each([
       ["there is one", engine(true)],
       ["the status cannot be read", async () => FAILED],
-      ["there is no answer", async () => Promise.reject(new Error("offline"))],
+      ["the request fails", async () => Promise.reject(new Error("offline"))],
     ])("ends the link at the row when %s", async (_, answer) => {
       await use({ ttsEnabled: true, ttsProvider: "auto" });
       answers = { "api/tts/status": later(answer) };
@@ -91,6 +93,28 @@ describe("a link to a setting that needs VOICEVOX", () => {
       expect(row()).not.toBeNull();
       expect(notice()).toBe("");
       expect(useSettingsUI.getState().settingsItem).toBeNull();
+    });
+
+    it("stops pulling the page to the row, and gives up, when no answer ever comes", async () => {
+      await use({ ttsEnabled: true, ttsProvider: "auto" });
+      answers = { "api/tts/status": () => new Promise(() => {}) };
+      await open("tts.emotion"); // 3.1 s: found and settled
+      const scroll = vi.fn();
+      const old = Element.prototype.scrollIntoView;
+      Element.prototype.scrollIntoView = scroll;
+      try {
+        document.querySelector(".settings-content")!.append(document.createElement("i"));
+        await pass(100);
+        expect(row()).not.toBeNull();
+        expect(scroll).not.toHaveBeenCalled();
+      } finally {
+        Element.prototype.scrollIntoView = old;
+      }
+      const { useSettingsUI } = await import("./store.ts");
+      expect(useSettingsUI.getState().settingsItem).not.toBeNull();
+      await pass(9000);
+      expect(useSettingsUI.getState().settingsItem).toBeNull();
+      expect(notice()).toBe("");
     });
   });
 

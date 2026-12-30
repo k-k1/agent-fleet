@@ -10,6 +10,10 @@ import { flashSettingsItem } from "./useSettingsTarget.ts";
 const MISSING_MS = 3000;
 /** How long the item is kept in view after it was found: what is above it may still be loading. */
 const SETTLE_MS = 1500;
+/** How long the link then waits for a page that is still checking whether it can offer the item. The
+ *  check has no time limit of its own. An answer after this changes the page as it does without a
+ *  link: an item that goes then goes without a reason. */
+const CHECKING_MS = 10000;
 
 /** Why the item a link asked for is not on the page. `of` names what it depends on. */
 export interface LinkMiss {
@@ -73,6 +77,8 @@ export function useSettingsItemLink(content: RefObject<HTMLElement | null>, sect
     }
     let late = false;
     let settle: ReturnType<typeof setTimeout> | undefined;
+    let giveUp: ReturnType<typeof setTimeout> | undefined;
+    let settled = false;
     let shown: HTMLElement | undefined;
     // Someone already using the page is not scrolled away from what they are doing.
     let touched = false;
@@ -80,19 +86,25 @@ export function useSettingsItemLink(content: RefObject<HTMLElement | null>, sect
       touched = true;
     };
     const inputs = ["pointerdown", "wheel", "touchstart", "keydown"] as const;
+    const finish = () => {
+      if (item.requires && root.querySelector(`[data-settings-checking="${item.requires}"]`)) giveUp ??= setTimeout(clear, CHECKING_MS);
+      else clear();
+    };
     const look = () => {
       const el = drawn(root, item.id);
       if (!el) {
         // Gone again before it settled: the link waits for it as before.
         clearTimeout(settle);
-        settle = shown = undefined;
+        clearTimeout(giveUp);
+        settle = giveUp = shown = undefined;
+        settled = false;
         if (!late) return;
         // Setting an equal reason again would draw the notice again, which this observer sees.
         const next = reasonFor(item, root);
         setMiss((cur) => (same(cur, next) ? cur : next));
         return;
       }
-      if (!touched) {
+      if (!touched && !settled) {
         const tall = el.offsetHeight > root.clientHeight / 2;
         el.scrollIntoView?.({ block: tall ? "start" : "center" });
       }
@@ -102,7 +114,11 @@ export function useSettingsItemLink(content: RefObject<HTMLElement | null>, sect
         setMiss(null);
         flashSettingsItem(el);
       }
-      if (!item.requires || !root.querySelector(`[data-settings-checking="${item.requires}"]`)) settle ??= setTimeout(clear, SETTLE_MS);
+      if (settled) finish();
+      settle ??= setTimeout(() => {
+        settled = true;
+        finish();
+      }, SETTLE_MS);
     };
     const observer = new MutationObserver(look);
     observer.observe(root, { childList: true, subtree: true, attributeFilter: ["data-settings-without", "data-settings-checking"] });
@@ -120,6 +136,7 @@ export function useSettingsItemLink(content: RefObject<HTMLElement | null>, sect
       inputs.forEach((e) => root.removeEventListener(e, touch));
       clearTimeout(missing);
       clearTimeout(settle);
+      clearTimeout(giveUp);
       forget();
     };
   }, [asked, section, offered, content, clear]);
