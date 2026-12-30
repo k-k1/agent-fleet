@@ -99,3 +99,7 @@ On 2026-12-26 the owner took the recommended answer to the two questions this re
 - Every new item needs an entry and a class, and a place that a link can find.
 - Step 2 changes how every preference is saved, before anything new is visible. It also removes the lost updates between tabs.
 - A mistaken change to a setting the Control Plane holds is repaired by hand, with a download as the record, if there is one.
+
+## Note, 2026-12-30 (ADR 0162)
+
+[0162](0162-settings-screen.md) decision 2 adds tenant and deployment settings to the list of decision 1, which decision 2 here had left out. They are in the third class and serve links and search only. The dialog that decision 6 opens becomes a full-screen screen; the address stays the same.
