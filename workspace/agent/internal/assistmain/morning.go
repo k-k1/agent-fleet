@@ -105,8 +105,21 @@ func (k *Keeper) notifyUnsent() error {
 	case v.speaksByDay() && v.quiet(k.localOf(k.Now())):
 		return nil
 	}
+	rec, err := k.load()
+	if err != nil {
+		return err
+	}
 	k.unsent = slices.DeleteFunc(k.unsent, func(u unsent) bool {
 		if u.from != v.day.From {
+			return true
+		}
+		i := slices.IndexFunc(rec.Messages, func(m Message) bool { return m.ID == u.id })
+		if i < 0 {
+			return true
+		}
+		m := rec.Messages[i]
+		// By what is still in sight: the rest can have a notification of its own.
+		if m.Facts = v.hides.inSight(m.Facts, k.Now()); len(m.Facts) == 0 || m.Kind == KindDay && !k.unheard(m) {
 			return true
 		}
 		e := k.Notify(u.id)

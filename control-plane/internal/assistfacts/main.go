@@ -43,6 +43,7 @@ type mainAnswer struct {
 	Threads     json.RawMessage `json:"threads,omitempty"`
 	Questions   json.RawMessage `json:"questions,omitempty"`
 	Given       json.RawMessage `json:"given,omitempty"`
+	Hidden      json.RawMessage `json:"hidden,omitempty"`
 	Voice       json.RawMessage `json:"voice,omitempty"`
 }
 
@@ -178,6 +179,7 @@ type answerMessage struct {
 	}
 	Said *struct {
 		State, Opening string
+		From           []string
 		Proposals      []struct{ Key, Opinion, Result, Prompt string }
 	}
 }
@@ -185,6 +187,10 @@ type answerMessage struct {
 type answerVoice struct {
 	To                            *struct{ Kind, Route string }
 	Checking, Seen, Off, Extracts bool
+	Sources                       []struct {
+		Name string
+		Off  *bool
+	}
 }
 
 func (f answerFact) whole() bool {
@@ -220,12 +226,26 @@ func checkAnswer(out mainAnswer, handed []byte) error {
 		if v.To != nil && (v.To.Kind == "" || v.To.Route == "") {
 			return fmt.Errorf("a destination without its fields")
 		}
+		for _, s := range v.Sources {
+			if s.Name == "" || s.Off == nil {
+				return fmt.Errorf("a source of the voice without its fields")
+			}
+		}
 	}
 	if err := checkThreads(out); err != nil {
 		return err
 	}
 	if err := checkQuestions(out); err != nil {
 		return err
+	}
+	if len(out.Hidden) > 0 {
+		var hidden []struct{ Key, Version, Until string }
+		if err := json.Unmarshal(out.Hidden, &hidden); err != nil {
+			return fmt.Errorf("hidden of the answer: %w", err)
+		}
+		if slices.ContainsFunc(hidden, func(h struct{ Key, Version, Until string }) bool { return h.Key == "" || h.Version == "" }) {
+			return fmt.Errorf("something hidden without its fields")
+		}
 	}
 	if facts == nil || len(messages) == 0 { // null decodes too
 		return fmt.Errorf("an answer without facts or messages")
@@ -260,6 +280,9 @@ func checkAnswer(out mainAnswer, handed []byte) error {
 		}
 		if m.Said != nil && m.Said.State == "" {
 			return fmt.Errorf("a summary that does not say whether it was written")
+		}
+		if m.Said != nil && slices.Contains(m.Said.From, "") { // null decodes as ""
+			return fmt.Errorf("a summary made from something without a name")
 		}
 		for _, u := range m.Unsure {
 			if u.Source == "" || len(u.Reasons) == 0 {

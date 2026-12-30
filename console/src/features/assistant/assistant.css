@@ -22,7 +22,7 @@
 }
 /* Too narrow for one line: the tabs get their own, up to the pane's edges, which the band's padding
    keeps free only for the controls of the first line. */
-@container paneview (max-width: 340px) {
+@container paneview (max-width: 480px) {
   .asstmain .view-head {
     flex-wrap: wrap;
   }

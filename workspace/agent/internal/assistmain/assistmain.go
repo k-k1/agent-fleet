@@ -71,6 +71,8 @@ type Message struct {
 	Facts []Fact `json:"facts"`
 	// More counts the facts it left to "To do".
 	More int `json:"more,omitempty"`
+	// Hidden is how many the member had hidden, told when nothing else waited.
+	Hidden int `json:"hidden,omitempty"`
 	// Unsure names the sources that did not tell everything, so that a short summary is not taken
 	// for a quiet day.
 	Unsure []Unsure `json:"unsure,omitempty"`
@@ -120,6 +122,9 @@ type View struct {
 	// Questions are those one press can answer, Given what was pressed for the ones still waiting.
 	Questions []AnswerOffer `json:"questions"`
 	Given     []Given       `json:"given"`
+	// Hidden are those of Facts that the member hid. Which sources are off, whose facts are here too, is
+	// in Voice.
+	Hidden []Hidden `json:"hidden"`
 	// Voice is absent when its record could not be read.
 	Voice *VoiceView `json:"voice,omitempty"`
 }
@@ -218,17 +223,13 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 		}
 		return handed.signed && voice.speaks(press != "") && voiceView.reaches(voice)
 	}
-	own, err := k.Collect(ctx, may() && !voice.NoExtracts && !look && k.due(at, press))
+	own, err := k.Collect(ctx, may() && voice.quotes() && !look && k.due(at, press))
 	if err != nil {
 		return View{}, nil, err
 	}
-	facts := make([]Fact, 0, len(own.Facts)+len(handed.Facts))
-	for _, f := range own.Facts {
-		facts = append(facts, Fact{Fact: f})
-	}
-	facts = append(facts, handed.Facts...)
+	facts := append(asFacts(own.Facts), handed.Facts...)
 	slices.SortStableFunc(facts, func(a, b Fact) int { return rank(a) - rank(b) })
-	v = View{CollectedAt: own.CollectedAt, Facts: facts, Sources: append(slices.Clone(own.Sources), handed.Sources...), Offers: k.offers(own.Facts), Voice: voiceView}
+	v = View{CollectedAt: own.CollectedAt, Facts: facts, Sources: append(slices.Clone(own.Sources), handed.Sources...), Voice: voiceView}
 	v.Questions, v.Given = k.questions(own.Facts)
 
 	unlock, err := k.lock()
@@ -237,25 +238,40 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 	}
 	defer unlock()
 	at = k.localOf(asked) // a summary stored meanwhile can have settled the day
-	if handed.morning {   // it can have been turned off during the collection, and on again
-		if now, err := k.voice(); err != nil || !now.speaksByDay() || now.day.From != handed.from {
-			return View{}, nil, err
-		}
+	now, err := k.voice()
+	if handed.morning && (err != nil || !now.speaksByDay() || now.day.From != handed.from) {
+		return View{}, nil, err // turned off during the collection, and maybe on again
 	}
+	if err != nil {
+		log.Printf("assistant: %v", err)
+		voice = Voice{} // no model: what may go to it is not known
+	}
+	// It can have changed during the collection. Without it a summary could name what the member hid.
+	if now.hides, err = k.readHides(); err != nil {
+		return View{}, nil, err
+	}
+	voice.hides = now.hides
+	if v.Voice != nil {
+		v.Voice.Sources = now.hides.choices()
+	} else if len(now.hides.Off) > 0 {
+		return View{}, nil, errors.New("the view cannot tell which sources are off")
+	}
+	v.Hidden, v.Offers = now.hides.among(facts, k.Now()), k.offers(own.Facts, now.hides)
+	waits := now.hides.inSight(facts, k.Now())
 	rec, err := k.load()
 	if err != nil {
 		return View{}, nil, err
 	}
 	// Before the summary: what a thread did came first.
-	threadsChanged := false
+	threadsChanged, unthreaded := false, false
 	if rec.Threads, err = k.loadThreads(); err != nil {
 		// The conversation stays readable. Nothing can be started without the threads.
 		log.Printf("assistant: %v", err)
-		v.Offers = []Offer{}
+		v.Offers, unthreaded = []Offer{}, true
 	} else {
 		was := slices.Clone(rec.Threads)
-		k.follow(&rec, own.Facts)
-		threadsChanged = !slices.Equal(was, rec.Threads)
+		k.follow(&rec, now.hides.inSight(asFacts(own.Facts), k.Now()))
+		threadsChanged = !sameThreads(was, rec.Threads)
 	}
 	claims, err := k.claims()
 	if err != nil {
@@ -271,10 +287,13 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 	var writing *Message
 	claimed := false
 	if day, due := rec.due(at, k.Now().In(at.Location()), press); due && !look {
-		n := min(len(facts), maxProposals)
+		n := min(len(waits), maxProposals)
 		m := Message{ID: newID(), Kind: KindSummary, At: asked.UTC().Format(time.RFC3339), Day: day, Press: press,
-			Facts: facts[:n:n], More: len(facts) - n, Unsure: unsure(v.Sources)}
-		if err == nil && len(facts) > 0 && may() && !(press == "" && claims.day(day)) {
+			Facts: waits[:n:n], More: len(waits) - n, Unsure: unsure(v.Sources, now.hides, n == 0)}
+		if n == 0 {
+			m.Hidden = len(v.Hidden)
+		}
+		if err == nil && len(waits) > 0 && may() && !(press == "" && claims.day(day)) {
 			m.Said, writing = &Said{State: SaidWriting}, &m
 		}
 		// Before the message: without its claim nothing may be shown as being written. A press is
@@ -307,7 +326,10 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 	}
 	if writing != nil {
 		// Taken here: v is the result, which a return below replaces.
-		in := material{facts: facts, offers: v.Offers, extracts: own.Extracts, unsure: writing.Unsure, told: rec.told(writing.ID), morning: handed.morning}
+		in := material{facts: waits, offers: v.Offers, unsure: writing.Unsure, told: rec.told(writing.ID), morning: handed.morning, hides: now.hides}
+		if !unthreaded { // what the sessions were started with is not known then
+			in.extracts, in.bred = voice.extracts(own.Extracts, facts, rec.Threads, k.Now())
+		}
 		k.writes.Add(1)
 		go func() {
 			defer k.writes.Done()
@@ -424,9 +446,16 @@ func (k *Keeper) save(rec record, check func() error) error {
 	return nil
 }
 
-func unsure(sources []assistfacts.Source) (out []Unsure) {
+// unsure leaves out what is off, unless the message says that nothing waits.
+func unsure(sources []assistfacts.Source, h hides, none bool) (out []Unsure) {
 	for _, s := range sources {
 		var why []string
+		if h.off(s.Name) {
+			if none {
+				out = append(out, Unsure{Source: s.Name, Reasons: []string{"off"}})
+			}
+			continue
+		}
 		if !s.Read {
 			why = append(why, assistfacts.GapUnreadable)
 		}

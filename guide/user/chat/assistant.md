@@ -27,7 +27,7 @@ Click "**Assistant**" at the top of the "**Assistants**" view. The pane has two 
 | **Conversation** | What the Assistant wrote: a summary each day and messages during the day. The newest 200 messages stay, and each entry says when its state has changed since. |
 | **To do** | Everything that waits, by kind: sessions that need an answer or whose last turn failed, pull requests, working copies with uncommitted or unpushed work, sign-ins that ended, work items, schedules, and message queues. |
 
-What could not be checked is listed under "**Not fully known**". The reload button collects the present state again. While the workspace is stopped, only work items, schedules and message queues are shown. Opening the pane does not start the workspace.
+What could not be checked is listed under "**Not fully known**". The reload button collects the present state again.
 
 ### What the Assistant writes, and when
 
@@ -50,7 +50,16 @@ What could not be checked is listed under "**Not fully known**". The reload butt
 - Nothing is started, answered or changed until you press a button.
 - To ask something, type at the bottom of **Conversation** and press "**Ask**". A chat with the Agent Fleet Assistant opens with your text as a draft; send it there.
 
-### Choose what it writes
+### Hide what you do not need now
+
+| Button | Hides it |
+|---|---|
+| "**Later**" | Until the next day in your time zone. |
+| "**Not needed**" | Until its state changes, such as when the checks fail again after a fix. |
+
+What you hid is left out of new messages, of "**To do**" and of what a model is given from then on. It stands behind the link "**1 hidden**" (with the number) at the end of "**To do**", where "**Show again**" brings it back. A message that is already in the conversation stays readable.
+
+### Choose what it writes and looks at
 
 Under **⚙ Settings → Assistant**, while the workspace is running:
 
@@ -60,6 +69,11 @@ Under **⚙ Settings → Assistant**, while the workspace is running:
 | Messages during the day, at most | What happens beyond the limit stands in "**To do**" alone. A new limit counts from the next day. |
 | Quiet hours from / until | No message is written during the day in these hours. |
 | Let it read your sessions' questions and last answers | When off, none of that text goes to a model, and the answer buttons stay: the Assistant knows that a session waits, but not what it asks. |
+| What the Assistant looks at | Turns each source on or off, such as pull requests or schedules. A source that is off is in no new message, not in "**To do**", and is not given to a model. |
+
+### While the workspace is stopped
+
+Only work items, schedules and message queues are shown, including those you hid or turned off. Opening the pane does not start the workspace; press "**Start workspace**" for that.
 
 ## Start a chat
 

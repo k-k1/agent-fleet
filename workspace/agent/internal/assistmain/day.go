@@ -161,11 +161,11 @@ func (d dayBook) place() *time.Location {
 
 // news are the events of facts to tell now, none until the first of them is old enough: then those of
 // the last minutes go along, but not a wait that may still be a short one.
-func (k *Keeper) news(facts []assistfacts.Fact, rec record, told []string, from, now time.Time) (out []Fact) {
+func (k *Keeper) news(facts []Fact, rec record, told []string, from, now time.Time) (out []Fact) {
 	before := rec.covered()
 	ripe := false
-	for _, f := range facts {
-		x := Fact{Fact: f}
+	for _, x := range facts {
+		f := x.Fact
 		age, is := ageOf(f)
 		since, err := time.Parse(time.RFC3339, f.Since)
 		if !is || f.Seen != assistfacts.SeenNow || err != nil || since.Before(from.Truncate(time.Second)) || before[event(x)] || slices.Contains(told, event(x)) || k.attended(f, rec.Threads) {
@@ -279,7 +279,7 @@ func (k *Keeper) claimDay(ctx context.Context) (in material, v Voice, err error)
 		return in, v, err
 	}
 	began := v.day.From
-	own, err := k.collectFor(ctx, !v.NoExtracts)
+	own, err := k.collectFor(ctx, v.quotes())
 	if err != nil {
 		return in, v, err
 	}
@@ -321,7 +321,7 @@ func (k *Keeper) claimDay(ctx context.Context) (in material, v Voice, err error)
 	if in.zone = book.place(); v.quiet(now.In(in.zone)) {
 		return in, v, nil
 	}
-	facts := k.news(own.Facts, rec, book.Told, from, now)
+	facts := k.news(v.hides.inSight(asFacts(own.Facts), now), rec, book.Told, from, now)
 	if len(facts) == 0 {
 		return in, v, nil
 	}
@@ -335,8 +335,11 @@ func (k *Keeper) claimDay(ctx context.Context) (in material, v Voice, err error)
 	if err := k.saveDayBook(book); err != nil || !place {
 		return in, v, err
 	}
-	in.facts, in.offers, in.day, in.from = facts, k.offers(own.Facts), true, v.day.From
-	for _, e := range own.Extracts { // of the sessions it is about: the others are the summary's
+	in.facts, in.offers, in.day, in.from = facts, k.offers(own.Facts, v.hides), true, v.day.From
+	in.hides = v.hides
+	quotes, bred := v.extracts(own.Extracts, asFacts(own.Facts), rec.Threads, now)
+	in.bred = bred
+	for _, e := range quotes { // of the sessions it is about: the others are the summary's
 		if slices.ContainsFunc(facts, func(f Fact) bool {
 			return slices.ContainsFunc(f.Sessions, func(s assistfacts.SessionRef) bool { return s.Name == e.Session })
 		}) {
@@ -351,15 +354,19 @@ func (k *Keeper) followNow(rec *record, facts []assistfacts.Fact) (err error) {
 	if rec.Threads, err = k.loadThreads(); err != nil {
 		return err
 	}
+	h, err := k.readHides()
+	if err != nil {
+		return err
+	}
 	was := slices.Clone(rec.Threads)
-	k.follow(rec, facts)
+	k.follow(rec, h.inSight(asFacts(facts), k.Now()))
 	if rec.said {
 		if err := k.save(*rec, nil); err != nil {
 			return err
 		}
 		rec.said = false
 	}
-	if slices.Equal(was, rec.Threads) {
+	if sameThreads(was, rec.Threads) {
 		return nil
 	}
 	return k.saveThreads(rec.Threads)
@@ -392,7 +399,7 @@ func (k *Keeper) finish(ctx context.Context) error {
 	if slices.ContainsFunc(rec.Messages, func(m Message) bool { return m.Said != nil && m.Said.State == SaidWriting && !m.lost(now) }) {
 		return nil // which facts that summary keeps is not known yet
 	}
-	left, whole, unsure := k.left(d.in.facts, own.Facts, rec)
+	left, whole, unsure := k.left(d.in.facts, own.Facts, rec, v)
 	unsure = unsure && now.Sub(d.at) < unsureFor
 	if len(left) == 0 && !unsure || !v.speaksByDay() || v.day.From != d.in.from || v.quiet(now.In(d.in.zone)) {
 		k.draft = nil
@@ -404,8 +411,9 @@ func (k *Keeper) finish(ctx context.Context) error {
 	m := Message{ID: newID(), Kind: KindDay, At: now.UTC().Format(time.RFC3339), Facts: left[:min(len(left), maxProposals)]}
 	// The opening can speak of every fact the model was given, so its text goes with the first that changed.
 	to, known := k.To()
-	if d.said != nil && whole && v.modelByDay(d.to) && (!known || to == d.to) && !(d.quoted && v.NoExtracts) {
+	if d.said != nil && whole && v.modelByDay(d.to) && (!known || to == d.to) && !d.in.stale(v, d.quoted, now) {
 		m.Said, m.Facts = d.said, d.chosen
+		m.Said.From = d.in.sources(d.quoted)
 	}
 	m.More = len(left) - len(m.Facts)
 	rec.say(m)
@@ -422,13 +430,13 @@ func (k *Keeper) finish(ctx context.Context) error {
 	return nil
 }
 
-// left are the facts of told that still hold and that nobody attends to, as they are now. whole: all of
+// left are the facts of told that still hold, are in sight and that nobody attends to, as they are now. whole: all of
 // them, for the same reasons. unsure: one could not be read again, and is not known to be over.
-func (k *Keeper) left(told []Fact, facts []assistfacts.Fact, rec record) (out []Fact, whole, unsure bool) {
+func (k *Keeper) left(told []Fact, facts []assistfacts.Fact, rec record, v Voice) (out []Fact, whole, unsure bool) {
 	whole = true
 	covered := rec.covered()
 	for _, t := range told {
-		if covered[event(t)] { // by a summary that was written since
+		if covered[event(t)] || v.hides.covers(t, k.Now()) { // by a summary that was written since, or hidden
 			whole = false
 			continue
 		}
