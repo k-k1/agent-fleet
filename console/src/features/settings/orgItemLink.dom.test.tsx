@@ -39,7 +39,7 @@ const { t } = await import("../../lib/i18n/index.ts");
 
 const shots = (name: string) => JSON.parse(readFileSync(`scripts/shots/model-access/${name}.json`, "utf8"));
 const POLICY = shots("policy-open");
-const tenantRow = (slug: string) => ({ slug, name: `Name of ${slug}`, users: 1, running: 0, allow_engine_ingest: slug === "sales" });
+const tenantRow = (slug: string) => ({ session_idle_timeout: `idle-${slug}`, auto_join_domains: `${slug}.example.com`, slug, name: `Name of ${slug}`, users: 1, running: 0, allow_engine_ingest: slug === "sales" });
 const PROVIDED = {
   granted: true, ceiling_micro: null, members_only: false, member_default_micro: 0, month: "2026-12", spent_micro: 0, reserved_micro: 0,
   members: [{ membership_id: "M1", user_key: "alice", email: "a@example.com", granted: true, budget_micro: null, effective_micro: 0, spent_micro: 0, reserved_micro: 0 }],
@@ -61,7 +61,7 @@ const standard = (path: string): unknown => {
   if (path === "api/admin/provided-routes/deployment") return { source: SOURCE };
   if (path.endsWith("/provided-routes/deployment")) return PROVIDED;
   if (path.endsWith("/route-policy")) return POLICY["tenant/acme"];
-  if (path.endsWith("/members")) return { members: [{ membership_id: "M1", user_key: "alice", email: "a@example.com", role: "member", status: "active" }] };
+  if (path.endsWith("/members")) return { members: [{ membership_id: "M1", user_key: `alice-${path.split("/")[3]}`, email: "a@example.com", role: "member", status: "active" }] };
   if (path.endsWith("/idp")) return { providers: [] };
   if (path === "api/admin/brand") return { color: "", label: "", hex: "", name: "", presets: [], max_label: 12 };
   if (path === "api/admin/mcp-oauth/trusted-hosts") return { hosts: [], source: "default", fallback: [], fallback_source: "default", served: true };
@@ -86,6 +86,8 @@ let host: HTMLDivElement;
 const scrolled: string[] = [];
 /** The tenant or member on screen at each scroll. */
 const scrolledIn: string[] = [];
+/** What the page held at each scroll: its text and the values of its fields. */
+const scrolledOver: string[] = [];
 const settle = (ms = 50) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
 async function open(id: string, tenant?: string) {
   act(() => openSettingsItem(id, tenant));
@@ -120,13 +122,15 @@ beforeEach(() => {
     if (this.dataset.settingsItem && !this.closest("[hidden]")) {
       scrolled.push(this.dataset.settingsItem);
       scrolledIn.push(q(".admin-crumbs .here")?.textContent || q(".admin-scope-name")?.textContent?.trim() || picker()?.value || "");
+      const page = q(".settings-content")!;
+      scrolledOver.push([page.textContent, ...[...page.querySelectorAll("input")].map((i) => i.value)].join("\n"));
     }
   };
   host = document.body.appendChild(document.createElement("div"));
   answers = standard;
   slugs = ["acme", "sales"];
   isSuper = false;
-  reads.length = writes.length = scrolled.length = scrolledIn.length = 0;
+  reads.length = writes.length = scrolled.length = scrolledIn.length = scrolledOver.length = 0;
 });
 afterEach(() => {
   act(() => {
@@ -200,7 +204,7 @@ describe("a link to a tenant's item", () => {
     act(() => void card.dispatchEvent(new Event("pointerdown", { bubbles: true })));
     await act(async () => card.click());
     await settle();
-    expect(q(".admin-crumbs .here")?.textContent).toBe("alice");
+    expect(q(".admin-crumbs .here")?.textContent).toBe("alice-sales");
     expect(miss()).toBe("");
     expect(flashed()).toEqual(["tenant.members.git-token"]);
     expect(scrolled).toContain("tenant.members.git-token"); // the press that chose the member does not stop it
@@ -357,6 +361,30 @@ describe("a link to an item of Admin", () => {
     expect(scrolledIn).toEqual([]);
     expect(q("[data-settings-item]")).toBeNull();
     expect(miss()).toBe(t("set.link_tenant"));
+  });
+
+  it.each([
+    ["tenant.limits.workspaces", "idle-sales"],
+    ["tenant.rules.auto-join", "sales.example.com"],
+    ["tenant.members.add", "alice-sales"],
+  ])("never draws %s of the tenant before under the name of the next", async (id, mark) => {
+    await open(id, "acme");
+    expect(scrolledOver.join()).toContain("acme");
+    await settle(4000);
+    scrolledOver.length = 0;
+    await open(id, "sales");
+    expect(scrolledOver.length).toBeGreaterThan(0);
+    expect(scrolledOver.join()).toContain(mark);
+    expect(scrolledOver.join()).not.toMatch(/idle-acme|acme\.example\.com|alice-acme/);
+  });
+
+  it("does not carry the confirmation to delete a tenant over to the next", async () => {
+    await open("tenant.limits.delete", "acme");
+    act(() => q<HTMLButtonElement>('[data-settings-item="tenant.limits.delete"] .danger-btn')!.click());
+    expect(document.body.textContent).toContain(t("admin.delete_tenant_confirm_title", { slug: "acme" }));
+    await open("tenant.limits.delete", "sales");
+    expect(document.body.textContent).not.toContain(t("admin.delete_tenant_confirm_title", { slug: "sales" }));
+    expect(document.body.textContent).not.toContain(t("admin.delete_tenant_confirm_title", { slug: "acme" }));
   });
 
   it("without a tenant opens the one last used in Admin, then in tenant settings, then the first", async () => {
