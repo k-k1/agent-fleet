@@ -32,7 +32,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -801,7 +800,7 @@ func agentMemListIndex(c agentMemCaller, budget int) (agentMemIndex, error) {
 	listed := c.listed()
 	agentMemMu.RLock()
 	defer agentMemMu.RUnlock()
-	others := agentMemRefs(slices.DeleteFunc(listed, func(p agentMemListedRepo) bool { return !p.still() }))
+	others := agentMemRefs(agentMemDropGone(listed, func(p agentMemListedRepo) bool { return !p.still() }))
 	out := agentMemIndex{Project: c.Project, Others: others, Entries: []agentMemEntry{}}
 	var all []agentMemEntry
 	for _, scope := range agentMemScopes(c) {

@@ -3,7 +3,7 @@ package projectx
 import (
 	"context"
 	"log"
-	"maps"
+	"os"
 	"reflect"
 	"slices"
 	"sync"
@@ -71,46 +71,59 @@ func ListedCopies(ctx context.Context, id string) []Listed {
 	return out
 }
 
-// longLooks holds, by working copy, until when lookLonger is not to look at it again.
+// longLooks holds the working copies lookLonger is at, or is not to look at again yet.
 var longLooks = struct {
 	sync.Mutex
-	m       map[string]time.Time
+	paused  []pausedLook
 	running sync.WaitGroup // for the test, which must not end before them
-}{m: map[string]time.Time{}}
+}{}
+
+type pausedLook struct {
+	Copy
+	until time.Time
+}
 
 // longLookPause keeps a history that does not fit in a whole request either from being walked at
 // every lookup.
 const longLookPause = 10 * time.Minute
 
-// lookLonger judges the entries again with all the time a request can have, in the background. A
-// history that does not fit in the shorter time of ListedCopies would be cut every time; read
-// once, it is remembered (rootsCache). One that is cut again pauses its own copy only: another
-// clone in the folder, or another repository, may well fit.
+// lookLonger judges the entries again in the background, each with all the time a request can
+// have: together, the slow ones would leave the last too little. A history that does not fit in
+// the shorter time of ListedCopies would be cut every time; read once, it is remembered
+// (rootsCache). One that is cut again pauses its own copy only: another clone in the folder, or
+// another repository, may well fit.
 func lookLonger(cut []Listed) {
-	key := func(l Listed) string { return l.Dir + "\x00" + l.id }
 	longLooks.Lock()
 	defer longLooks.Unlock()
 	now := time.Now()
-	maps.DeleteFunc(longLooks.m, func(_ string, until time.Time) bool { return now.After(until) })
-	cut = slices.DeleteFunc(cut, func(l Listed) bool { _, paused := longLooks.m[key(l)]; return paused })
+	longLooks.paused = slices.DeleteFunc(longLooks.paused, func(p pausedLook) bool { return now.After(p.until) })
+	cut = slices.DeleteFunc(cut, func(l Listed) bool {
+		return l.Dir == "" || slices.ContainsFunc(longLooks.paused, func(p pausedLook) bool { return p.same(l.Copy) })
+	})
 	if len(cut) == 0 {
 		return
 	}
-	var p Project
 	for _, l := range cut {
-		longLooks.m[key(l)] = now.Add(longLookPause)
-		p.Repos = append(p.Repos, l.entry)
+		longLooks.paused = append(longLooks.paused, pausedLook{l.Copy, now.Add(longLookPause)})
 	}
 	longLooks.running.Add(1)
 	go func() {
 		defer longLooks.running.Done()
-		v := views(context.Background(), []Project{p})[0]
-		longLooks.Lock()
-		defer longLooks.Unlock()
-		for i, l := range cut {
-			if !v.Repos[i].cut {
-				delete(longLooks.m, key(l))
+		for _, l := range cut {
+			again := views(context.Background(), []Project{{Repos: []Repo{l.entry}}})[0].Repos[0].cut
+			longLooks.Lock()
+			longLooks.paused = slices.DeleteFunc(longLooks.paused, func(p pausedLook) bool { return p.same(l.Copy) })
+			if again {
+				longLooks.paused = append(longLooks.paused, pausedLook{l.Copy, time.Now().Add(longLookPause)})
 			}
+			longLooks.Unlock()
 		}
 	}()
+}
+
+// same says whether both are the same working copy. Without an id an inode number used again
+// could make a new copy look like the old one, so the time of its data counts too.
+func (l Copy) same(o Copy) bool {
+	return l.Dir == o.Dir && l.id == o.id && os.SameFile(l.was, o.was) && os.SameFile(l.meta, o.meta) &&
+		(l.id != "" || l.meta.ModTime().Equal(o.meta.ModTime()))
 }

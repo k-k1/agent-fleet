@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -136,5 +137,19 @@ func TestAgentMemoryReadAsksAgainUnderItsLock(t *testing.T) {
 		if <-done {
 			t.Errorf("%s: found in a repository taken off the list", name)
 		}
+	}
+}
+
+// An edit that removes two repositories between their checks leaves neither.
+func TestDropGoneIsOfOneMoment(t *testing.T) {
+	removed := false
+	got := agentMemDropGone([]string{"a", "b", "own"}, func(s string) bool {
+		if s == "b" {
+			removed = true // while b is looked at, after a
+		}
+		return removed && s != "own"
+	})
+	if !slices.Equal(got, []string{"own"}) {
+		t.Errorf("left = %v", got)
 	}
 }
