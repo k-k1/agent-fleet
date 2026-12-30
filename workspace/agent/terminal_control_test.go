@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -134,6 +136,20 @@ func (l pipeListener) Accept() (net.Conn, error) {
 func (l pipeListener) Close() error   { return nil }
 func (l pipeListener) Addr() net.Addr { return &net.TCPAddr{} }
 
+// deadlineConn notes a write that ran out of time.
+type deadlineConn struct {
+	net.Conn
+	timedOut *atomic.Bool
+}
+
+func (c deadlineConn) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		c.timedOut.Store(true)
+	}
+	return n, err
+}
+
 // A browser that stops reading without closing must not keep the tmux client for ever.
 func TestHandlePTY_ControlAttachToAPeerThatStopsReading(t *testing.T) {
 	const name = "af-test-control-stuck"
@@ -141,14 +157,14 @@ func TestHandlePTY_ControlAttachToAPeerThatStopsReading(t *testing.T) {
 	client, server := net.Pipe()
 	defer client.Close()
 	l := pipeListener{make(chan net.Conn, 1)}
-	l.conns <- server
+	var timedOut atomic.Bool
+	l.conns <- deadlineConn{server, &timedOut}
 	defer close(l.conns)
-	const writeWait = 300 * time.Millisecond
 	returned := make(chan struct{})
 	go func() {
 		_ = http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer close(returned)
-			attachControl(w, r, name, writeWait)
+			attachControl(w, r, name, 300*time.Millisecond)
 		}))
 	}()
 	u := &url.URL{Scheme: "ws", Host: "agent", Path: "/"}
@@ -160,15 +176,13 @@ func TestHandlePTY_ControlAttachToAPeerThatStopsReading(t *testing.T) {
 	if _, data, err := conn.ReadMessage(); err != nil || string(data) != string(controlMsg) {
 		t.Fatalf("first frame = %q %v, want the control marker", data, err)
 	}
-	// The output starts with the resize, so no write can time out before writeWait from here.
-	sent := time.Now()
-	if err := conn.WriteJSON(map[string]any{"type": "resize", "cols": 80, "rows": 24}); err != nil {
-		t.Fatal(err)
-	}
+	// The error is not checked: after controlFirstSizeWait the output starts without a size, and
+	// the attach may then have timed out and closed before this arrives.
+	_ = conn.WriteJSON(map[string]any{"type": "resize", "cols": 80, "rows": 24})
 	select {
 	case <-returned:
-		if d := time.Since(sent); d < writeWait {
-			t.Fatalf("the attach ended after %v, before a write could time out", d)
+		if !timedOut.Load() {
+			t.Fatal("the attach ended without a write timing out")
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the attach is still running")
