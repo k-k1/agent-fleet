@@ -32,6 +32,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -797,9 +798,10 @@ type agentMemIndex struct {
 // agentMemListIndex ranks what the caller sees and applies the byte budget (0 = default).
 func agentMemListIndex(c agentMemCaller, budget int) (agentMemIndex, error) {
 	agentMemWarmScan(c)
-	others := agentMemRefs(c.listed())
+	listed := c.listed()
 	agentMemMu.RLock()
 	defer agentMemMu.RUnlock()
+	others := agentMemRefs(slices.DeleteFunc(listed, func(p agentMemListedRepo) bool { return !p.still() }))
 	out := agentMemIndex{Project: c.Project, Others: others, Entries: []agentMemEntry{}}
 	var all []agentMemEntry
 	for _, scope := range agentMemScopes(c) {
@@ -861,6 +863,10 @@ func agentMemRead(c agentMemCaller, scope, name string) (agentMemEntry, error) {
 	}
 	agentMemMu.RLock()
 	defer agentMemMu.RUnlock()
+	// Under the lock: the wait for it can outlast the entry in the project.
+	if err := c.stillListed(); err != nil {
+		return agentMemEntry{}, err
+	}
 	for _, s := range scopes {
 		l, ok, err := agentMemLoadOne(c, s, name)
 		if err != nil {

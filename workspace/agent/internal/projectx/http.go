@@ -34,6 +34,8 @@ type View struct {
 type RepoView struct {
 	Folder string    `json:"folder"`
 	State  RepoState `json:"state"`
+	// cut: the history could not be read to its end, so more time may give another state.
+	cut bool
 }
 
 type listResponse struct {
@@ -114,7 +116,7 @@ func views(caller context.Context, ps []Project) []View {
 		}
 		out, where = append(out, v), append(where, is)
 	}
-	states := make([]RepoState, len(entries))
+	states, cuts := make([]RepoState, len(entries)), make([]bool, len(entries))
 	var todo []int
 	for i, r := range entries {
 		if caller.Err() != nil {
@@ -135,11 +137,12 @@ func views(caller context.Context, ps []Project) []View {
 		if ctx.Err() == nil {
 			states[i], cut = entries[i].lookState(ctx, walk)
 		}
+		cuts[i] = cut
 		return cut
 	})
 	for p, is := range where {
 		for r, i := range is {
-			out[p].Repos[r].State = states[i]
+			out[p].Repos[r].State, out[p].Repos[r].cut = states[i], cuts[i]
 		}
 	}
 	return out

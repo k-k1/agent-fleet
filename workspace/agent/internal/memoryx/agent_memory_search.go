@@ -2,6 +2,7 @@ package memoryx
 
 import (
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -107,6 +108,8 @@ func agentMemSearchRanked(c agentMemCaller, query string, limit int) (hits []age
 	agentMemWarmSrcs(srcs)
 	agentMemMu.RLock()
 	defer agentMemMu.RUnlock()
+	// Under the lock: the scan and the wait can outlast an entry in the project.
+	srcs = slices.DeleteFunc(srcs, func(s agentMemSearchSrc) bool { return s.c.stillListed() != nil })
 	found, fallback, err := agentMemRankLocked(srcs, c.Kind, terms, limit, true, nil)
 	if err != nil {
 		return nil, "", err
