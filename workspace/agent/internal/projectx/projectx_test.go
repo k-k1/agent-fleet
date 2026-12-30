@@ -1,6 +1,7 @@
 package projectx
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -557,7 +558,28 @@ func TestListedCopies(t *testing.T) {
 	if got := listed(p.ID); got != nil {
 		t.Fatalf("with an entry removed meanwhile = %v", got)
 	}
+	// A new link of the same folder does not take over the verdict on the old one.
+	src2 := source(t, h, "src2")
+	p = mustCreate(t, Draft{Name: "Q", Repos: []RepoRef{{Folder: "api"}}})
+	listedJudged = func() {
+		aside := filepath.Join(h, "aside")
+		if err := os.Rename(api, aside); err != nil {
+			t.Error(err)
+		}
+		clone(t, h, src2, "api")
+		var err error
+		if p, err = Update(t.Context(), p.ID, p.Revision, Draft{Name: "Q", Repos: []RepoRef{{Folder: "api", Relink: true}}}); err != nil {
+			t.Error(err)
+		}
+		if err := errors.Join(os.RemoveAll(api), os.Rename(aside, api)); err != nil {
+			t.Error(err)
+		}
+	}
+	if got := listed(p.ID); got != nil {
+		t.Fatalf("with an entry linked again meanwhile = %v", got)
+	}
 	listedJudged = nil
+	p = mustCreate(t, Draft{Name: "R", Repos: []RepoRef{{Folder: "web"}}})
 
 	c := ListedCopies(t.Context(), p.ID)
 	if len(c) != 1 || !c[0].Still() {
@@ -571,5 +593,38 @@ func TestListedCopies(t *testing.T) {
 	}
 	if got := listed("prj_gone"); got != nil || Exists("prj_gone") {
 		t.Fatalf("of a deleted project = %v", got)
+	}
+}
+
+// A history too long for the time a memory tool has is read in the background, for the next call.
+func TestListedCopiesReadALongHistoryOnce(t *testing.T) {
+	h := home(t)
+	src := source(t, h, "src")
+	dir := clone(t, h, src, "web")
+	p := mustCreate(t, Draft{Name: "P", Repos: []RepoRef{{Folder: "web"}}})
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	clone(t, h, src, "web") // cloned again: told apart by its history only
+	clear(rootsCache.m)
+	swapGit(t, h, `case "$*" in *rev-list*) sleep 2;; esac`)
+	look := func() int {
+		ctx, cancel := context.WithTimeout(t.Context(), lookTimeout-rootsTimeout+time.Second)
+		defer cancel()
+		return len(ListedCopies(ctx, p.ID))
+	}
+	if n := look(); n != 0 {
+		t.Fatalf("%d copies: the history was not cut", n)
+	}
+	for end := time.Now().Add(15 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		if _, busy := longLooks.Load(p.ID); !busy {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("the long look does not end")
+		}
+	}
+	if n := look(); n != 1 {
+		t.Fatalf("%d copies after the history was read", n)
 	}
 }
