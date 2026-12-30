@@ -219,6 +219,8 @@ const TYPE_KEYS = {
   "issue.closed": "mirror.watch_type_closed",
   "issue.reopened": "mirror.watch_type_reopened",
   "issue.labeled": "mirror.watch_type_labeled",
+  "issue.commented": "mirror.watch_type_commented",
+  "issue.commented.any": "mirror.watch_type_commented_any",
   "discussion.created": "mirror.watch_type_discussion_created",
   "discussion.commented": "mirror.watch_type_discussion_commented",
   "discussion.answered": "mirror.watch_type_discussion_answered",

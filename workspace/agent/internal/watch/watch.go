@@ -280,6 +280,13 @@ type Narrower interface {
 	Narrow(ev Event, cursor json.RawMessage, sub Subscription, told string) (Event, bool)
 }
 
+// Warner is a Source whose reads can succeed and still leave one watch without something it waits
+// for. Warn returns what list_watches shows for sub then, "" for nothing: an error of the subject
+// would show on every watch of it.
+type Warner interface {
+	Warn(cursor json.RawMessage, sub Subscription) string
+}
+
 // StaleJudge is a Source that can show that a read which began before a watch was made reports,
 // for that watch, a condition that had already ended when it was made. Stale is asked about a
 // watch made while the read was in flight, with the read's answer (cursor) and the Seed of the
@@ -427,6 +434,11 @@ type Subscription struct {
 	// Pending are matched events not yet delivered, at most one per type (the newest state
 	// replaces an older one that was never delivered, ADR 0133 §5).
 	Pending []Event `json:"pending,omitempty"`
+	// Heard are the links of comments not older than Told says that another watch of the session
+	// showed it meanwhile (hear). The next notice leaves them out.
+	Heard []string `json:"heard,omitempty"`
+	// HeardAt is when the first of Heard was shown: the watch that waits longest tells next.
+	HeardAt time.Time `json:"heard_at,omitzero"`
 	// Done marks a first-match subscription whose notice is being injected. It is claimed on
 	// disk before the injection, so a crash in between loses that notice instead of repeating
 	// it; a load drops it.

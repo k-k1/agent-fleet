@@ -281,6 +281,20 @@ describe("watch notice card", () => {
     expect(lines(opened)[0]).toContain(tCount("mirror.notice_discussions", 1) + "o/r");
   });
 
+  it.each(["issue.commented", "issue.commented.any"])("counts new comments on an issue and links each (%s)", (type) => {
+    const post = "https://github.com/o/r/issues/3#issuecomment-4";
+    const el = render(
+      watch({
+        source: "github_issues", type, ref: "o/r#3", result: "incomplete", more: 2,
+        items: [{ role: "comment", text: "github-actions[bot]", url: post }],
+      }),
+    );
+    expect(lines(el)[0]).toContain(tCount("mirror.notice_issue_comments", 3) + "o/r#3");
+    expect(lines(el)[1]).toBe(t("mirror.notice_discussions_missed"));
+    expect(items(el)).toEqual([t("mirror.notice_role_comment") + "github-actions[bot]", t("mirror.notice_more", { count: 2 })]);
+    expect(links(el)).toEqual([["github-actions[bot]", post]]);
+  });
+
   it("says who mentioned the member, when, and links the posts on a Teams host only", () => {
     const post = "https://teams.microsoft.com/l/message/1";
     const at = "2026-12-27T02:22:00Z";

@@ -258,7 +258,9 @@ const discussionLost = 1000
 // those posts. One as old as At is not taken any more: telling a post twice is worse than missing one
 // that turns up behind a hundred newer ones, which the notice then says.
 type discCut struct {
-	At     time.Time  `json:"at"`
+	At time.Time `json:"at"`
+	// Seq is that post's discPost.Seq.
+	Seq    int64      `json:"seq,omitempty"`
 	Missed []discMiss `json:"missed,omitempty"`
 }
 
@@ -325,6 +327,9 @@ type discPost struct {
 	Author string    `json:"author,omitempty"`
 	URL    string    `json:"url,omitempty"`
 	At     time.Time `json:"at"`
+	// Seq orders the posts of one second, 0 where that order is not known. N does not: an older post
+	// can be found later.
+	Seq int64 `json:"seq,omitempty"`
 }
 
 func newDiscCursor(list []ghDiscussion, now time.Time) discCursor {
@@ -346,7 +351,7 @@ func newestUpdate(list []ghDiscussion) time.Time {
 // got: a post older than a cut that is not older than that is missing from every notice, and counts
 // as not kept. One of the very second of seen may have been read then; Posts and Lost say which.
 func (c *discCursor) take(d ghDiscussion, role string, posts []ghPost, since, seen time.Time) {
-	typ := discussionType(role)
+	typ := postType(role)
 	for _, p := range posts {
 		known := slices.IndexFunc(c.Posts, func(k discPost) bool { return k.ID == p.ID })
 		if p.DeletedAt != "" && known >= 0 {
@@ -356,7 +361,7 @@ func (c *discCursor) take(d ghDiscussion, role string, posts []ghPost, since, se
 			slices.ContainsFunc(c.Lost, func(l discLost) bool { return l.ID == p.ID }) {
 			continue
 		}
-		if cut := c.Cuts[typ]; !p.CreatedAt.After(cut.At) {
+		if cut := c.Cuts[typ]; cmp.Or(p.CreatedAt.Compare(cut.At), cmp.Compare(p.seq(), cut.Seq)) <= 0 {
 			if !p.CreatedAt.Before(seen) {
 				c.N++
 				c.Cuts[typ] = cut.miss(discMiss{N: c.N, At: p.CreatedAt}, c.fresh)
@@ -366,15 +371,15 @@ func (c *discCursor) take(d ghDiscussion, role string, posts []ghPost, since, se
 		}
 		c.N++
 		c.Posts = append(c.Posts, discPost{N: c.N, ID: p.ID, Role: role, Num: d.Number, Title: CleanText(d.Title, noticeTextMax),
-			Author: CleanText(p.author(), noticeTextMax), URL: SafeURL(p.URL), At: p.CreatedAt})
+			Author: CleanText(p.author(), noticeTextMax), URL: SafeURL(p.URL), At: p.CreatedAt, Seq: p.seq()})
 	}
 }
 
 // trim drops the oldest posts of each type there is no room for. It runs once a poll's posts are all
 // taken: a cut would otherwise hide an older discussion's posts read after a busier one's.
 func (c *discCursor) trim() {
-	slices.SortStableFunc(c.Posts, func(a, b discPost) int { return a.At.Compare(b.At) })
-	for _, typ := range []string{EventDiscussionCreated, EventDiscussionCommented} {
+	slices.SortStableFunc(c.Posts, func(a, b discPost) int { return cmp.Or(a.At.Compare(b.At), cmp.Compare(a.Seq, b.Seq)) })
+	for _, typ := range []string{EventDiscussionCreated, EventDiscussionCommented, EventIssueCommented, issueBotPosts} {
 		over := -discussionPosts
 		for _, p := range c.Posts {
 			if p.typ() == typ {
@@ -390,7 +395,7 @@ func (c *discCursor) trim() {
 				c.Cuts = map[string]discCut{}
 			}
 			cut := c.Cuts[typ].miss(discMiss{N: p.N, At: p.At}, c.fresh)
-			cut.At = p.At
+			cut.At, cut.Seq = p.At, p.Seq
 			c.Cuts[typ] = cut
 			c.lose(p.ID, p.Role, p.Num, p.At)
 			return true
@@ -487,7 +492,7 @@ func (a *GitHubDiscussions) Poll(ctx context.Context, subject SubjectID, raw jso
 		return Event{Source: a.Kind(), Subject: subject, Type: typ, Version: strconv.Itoa(cur.N), At: at, Ref: ref}
 	}
 	for _, typ := range []string{EventDiscussionCreated, EventDiscussionCommented} {
-		if len(cur.Cuts[typ].Missed) > 0 || slices.ContainsFunc(cur.Posts, func(p discPost) bool { return p.typ() == typ }) {
+		if cur.has(func(t string) bool { return t == typ }) {
 			evs = append(evs, event(typ)) // Narrow words it for each watch
 		}
 	}
@@ -619,17 +624,66 @@ func (a *GitHubDiscussions) readPages(ctx context.Context, repo string, d ghDisc
 }
 
 // typ is the event type a post belongs to.
-func (p discPost) typ() string { return discussionType(p.Role) }
+func (p discPost) typ() string { return postType(p.Role) }
 
-func discussionType(role string) string {
-	if role == RoleDiscussion {
+func postType(role string) string {
+	switch role {
+	case RoleDiscussion:
 		return EventDiscussionCreated
+	case postIssue:
+		return EventIssueCommented
+	case postIssueBot:
+		return issueBotPosts
 	}
 	return EventDiscussionCommented
 }
 
+// has reports whether there is anything to say about the posts of the types is selects.
+func (c *discCursor) has(is func(typ string) bool) bool {
+	for typ, cut := range c.Cuts {
+		if is(typ) && len(cut.Missed) > 0 {
+			return true
+		}
+	}
+	return slices.ContainsFunc(c.Posts, func(p discPost) bool { return is(p.typ()) })
+}
+
+// unheard is what a watch made at made and last told number last did not hear of the posts of the
+// types is selects: the posts, the highest number among them, and whether some were not kept. A post
+// of the watch's own second counts as after it, as for an issue's events.
+func (c *discCursor) unheard(is func(typ string) bool, last int, made time.Time) (news []discPost, upTo int, missing bool) {
+	after := func(t time.Time) bool { return t.Truncate(time.Second).Add(time.Second).After(made) }
+	for _, p := range c.Posts {
+		if p.N > last && is(p.typ()) && after(p.At) {
+			news = append(news, p)
+			upTo = max(upTo, p.N)
+		}
+	}
+	for typ, cut := range c.Cuts {
+		for _, m := range cut.Missed {
+			if is(typ) && m.N > last && after(m.At) {
+				missing, upTo = true, max(upTo, m.N)
+			}
+		}
+	}
+	return news, upTo, missing
+}
+
+// sumPosts words the summary of a notice about n posts in where.
+func (ev *Event) sumPosts(n int, one, many, where string, missing bool) {
+	if n > 0 {
+		ev.Summary = plural(n, one, many) + " in " + where + "."
+	} else {
+		ev.Summary = "There were " + many + " in " + where + "."
+	}
+	if missing {
+		ev.Summary += " Some may be missing here: there were too many to keep."
+		ev.Result = "incomplete"
+	}
+}
+
 // Narrow implements Narrower: a watch hears the posts written since it was made that it was not
-// told yet. A post of the watch's own second counts as after it, as for an issue's events.
+// told yet.
 func (a *GitHubDiscussions) Narrow(ev Event, cursor json.RawMessage, sub Subscription, told string) (Event, bool) {
 	if ev.Type == EventDiscussionAnswered {
 		return ev, true
@@ -638,22 +692,7 @@ func (a *GitHubDiscussions) Narrow(ev Event, cursor json.RawMessage, sub Subscri
 	if json.Unmarshal(cursor, &cur) != nil {
 		return ev, false
 	}
-	last := atoi(told)
-	after := func(t time.Time) bool { return t.Truncate(time.Second).Add(time.Second).After(sub.Created) }
-	var news []discPost
-	upTo := 0
-	for _, p := range cur.Posts {
-		if p.N > last && p.typ() == ev.Type && after(p.At) {
-			news = append(news, p)
-			upTo = max(upTo, p.N)
-		}
-	}
-	missing := false
-	for _, m := range cur.Cuts[ev.Type].Missed {
-		if m.N > last && after(m.At) {
-			missing, upTo = true, max(upTo, m.N)
-		}
-	}
+	news, upTo, missing := cur.unheard(func(t string) bool { return t == ev.Type }, atoi(told), sub.Created)
 	if len(news) == 0 && !missing {
 		return ev, false
 	}
@@ -673,15 +712,7 @@ func (a *GitHubDiscussions) Narrow(ev Event, cursor json.RawMessage, sub Subscri
 	case a.one:
 		where = "discussion " + ev.Ref
 	}
-	if len(news) > 0 {
-		ev.Summary = plural(len(news), one, many) + " in " + where + "."
-	} else {
-		ev.Summary = "There were " + many + " in " + where + "."
-	}
-	if missing {
-		ev.Summary += " Some may be missing here: there were too many to keep."
-		ev.Result = "incomplete"
-	}
+	ev.sumPosts(len(news), one, many, where, missing)
 	return ev, true
 }
 
@@ -707,7 +738,7 @@ func plural(n int, one, many string) string {
 // newestPerDiscussion orders posts newest first, with the newest of each discussion before the
 // rest: a notice shows only the first few, and should name every discussion it can.
 func newestPerDiscussion(posts []discPost) []discPost {
-	slices.SortStableFunc(posts, func(a, b discPost) int { return cmp.Or(b.At.Compare(a.At), b.N-a.N) })
+	slices.SortStableFunc(posts, func(a, b discPost) int { return cmp.Or(b.At.Compare(a.At), cmp.Compare(b.Seq, a.Seq), b.N-a.N) })
 	seen := map[int]bool{}
 	var first, rest []discPost
 	for _, p := range posts {
@@ -729,8 +760,16 @@ type ghPost struct {
 	DeletedAt       string    `json:"deletedAt"` // comments and replies only
 	ViewerDidAuthor bool      `json:"viewerDidAuthor"`
 	Author          *struct {
-		Login string `json:"login"`
+		Typename string `json:"__typename"` // read for an issue's comments only
+		Login    string `json:"login"`
 	} `json:"author"`
+	// Seq is GitHub's number of the post, read for an issue's comments only.
+	Seq json.Number `json:"fullDatabaseId"`
+}
+
+func (p ghPost) seq() int64 {
+	n, _ := p.Seq.Int64()
+	return n
 }
 
 // author is the login, or GitHub's name for a deleted account, which the API answers as null.

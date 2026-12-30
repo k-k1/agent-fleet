@@ -577,6 +577,7 @@ func (e *Engine) extendExistingLocked(i int, expires time.Time) (Subscription, e
 func answerOf(s Subscription) Subscription {
 	s.Own = nil
 	s.RunSeen = ""
+	s.Heard, s.HeardAt = nil, time.Time{}
 	return s
 }
 
@@ -702,6 +703,11 @@ func (e *Engine) List(owner string) []Listed {
 		if endedPending(s) {
 			// An ended watch reports nothing of the subject, which another watcher may still read.
 			l.LastPoll, l.NextPoll, l.LastErr, l.View = time.Time{}, time.Time{}, "", nil
+		}
+		if src, ok := e.Source(s.Source); ok && l.LastErr == "" && !endedPending(s) {
+			if w, ok := src.(Warner); ok {
+				l.LastErr = w.Warn(ss.Cursor, s)
+			}
 		}
 		l.Subscription = answerOf(s)
 		l.Told, l.Pending = nil, nil
@@ -1036,9 +1042,34 @@ func (e *Engine) candidatesLocked(now time.Time) []candidate {
 			continue
 		}
 		seen[s.Owner] = true
+		s = e.commentTurnLocked(s)
 		out = append(out, candidate{s.ID, s.Owner, eventsKey(s.offer()), false})
 	}
 	return out
+}
+
+// commentTurnLocked is the watch to deliver from when it is s's turn to tell comments on an issue:
+// of the owner's watches on that issue, the one that has waited longest with what another's notice
+// did not show (hear). Behind an older watch that has news every time it would wait for good, and
+// its Heard would grow. It takes the turn of a comment notice only, and only to tell comments: a
+// watch that has something else to tell first, such as the close, waits for its own place.
+func (e *Engine) commentTurnLocked(s Subscription) Subscription {
+	if s.Builtin != "" || !isIssueComment(s.offer()[0].Type) {
+		return s
+	}
+	next := s
+	for _, t := range e.state.Subs {
+		if e.twinLocked(s, t) && len(t.Pending) > 0 && isIssueComment(t.offer()[0].Type) && len(t.Heard) > 0 &&
+			(len(next.Heard) == 0 || t.HeardAt.Before(next.HeardAt)) {
+			next = t
+		}
+	}
+	return next
+}
+
+// twinLocked reports whether t is another session watch of s's owner on the same subject.
+func (e *Engine) twinLocked(s, t Subscription) bool {
+	return t.ID != s.ID && !t.Done && t.Builtin == "" && t.Notify != NotifyMember && t.Owner == s.Owner && t.Subject == s.Subject
 }
 
 // claimed is an offer recorded as told on disk and about to be delivered.
@@ -1053,6 +1084,8 @@ type claimed struct {
 	// twins are the owner's other watches on the same subject that held the same events and
 	// were advanced by this one notice, without a notice of their own.
 	twins []claimed
+	// heard are the comments that a twin still had to tell and that this notice shows (hear).
+	heard []string
 }
 
 // deliver asks each candidate's owner whether it can take a notice (without the lock), claims
@@ -1241,13 +1274,17 @@ func sameResult(a, b Event) bool {
 // consumed without a notice of its own. Two watches with different baselines (BaselineSeeder)
 // can hold events of one read that tell different sets of tags, under the same newest tag or
 // not: the twin is told only when ev's set holds all of p's. So can two watches of one subject's
-// discussions that were made at different times (Narrower). Every other pair is sameResult, and
-// of one type it must also read the same.
+// discussions, or one issue's comments, that were made at different times (Narrower), and there one
+// comment is told under either comment type. Every other pair is sameResult, and of one type it must
+// also read the same.
 func toldBy(p, ev Event) bool {
 	if p.Type == EventTagCreated && ev.Type == EventTagCreated {
 		return p.Subject == ev.Subject && tagsCover(ev, p)
 	}
 	if p.Type == ev.Type && (p.Type == EventDiscussionCreated || p.Type == EventDiscussionCommented) {
+		return p.Subject == ev.Subject && postsCover(ev, p)
+	}
+	if isIssueComment(p.Type) && isIssueComment(ev.Type) {
 		return p.Subject == ev.Subject && postsCover(ev, p)
 	}
 	if !sameResult(p, ev) {
@@ -1273,7 +1310,7 @@ func (e *Engine) collapseTwinsLocked(i int, evs []Event) []claimed {
 	var out []claimed
 	for j := range e.state.Subs {
 		t := &e.state.Subs[j]
-		if j == i || t.Done || t.Builtin != "" || t.Notify == NotifyMember || t.Owner != src.Owner || t.Subject != src.Subject {
+		if !e.twinLocked(*src, *t) {
 			continue
 		}
 		var same []Event
@@ -1284,10 +1321,14 @@ func (e *Engine) collapseTwinsLocked(i int, evs []Event) []claimed {
 				}
 			}
 		}
+		before := cloneSub(*t)
 		if len(same) == 0 {
+			if heard := t.hear(evs, e.now()); len(heard) > 0 {
+				t.Heard = keptComments(e.state.Subjects[t.Subject].Cursor, t.Heard)
+				out = append(out, claimed{sub: before, heard: heard})
+			}
 			continue
 		}
-		before := cloneSub(*t)
 		for _, ev := range same {
 			t.setTold(ev)
 			t.dropPending(ev.Type)
@@ -1301,6 +1342,59 @@ func (e *Engine) collapseTwinsLocked(i int, evs []Event) []claimed {
 	return out
 }
 
+// hear takes out of what s holds the comments on an issue that evs, another watch's notice, shows,
+// and returns their links. Two watches made at different times, or one on each comment type, can
+// each hold a comment the other lacks: neither notice covers the other, and what they share would
+// come twice. A comment that evs only counts stays with s, which shows other ones than evs does. (A
+// watch that would show the same ones is told by evs as a whole, see toldBy.)
+func (s *Subscription) hear(evs []Event, now time.Time) []string {
+	var heard []string
+	for _, ev := range evs {
+		if !isIssueComment(ev.Type) {
+			continue
+		}
+		shown := ev.Data[:dataShown(ev.Data)]
+		for i, p := range s.Pending {
+			if !isIssueComment(p.Type) {
+				continue
+			}
+			var left []DataItem
+			for _, d := range p.Data {
+				if d.URL != "" && slices.ContainsFunc(shown, d.same) {
+					heard = append(heard, d.URL)
+				} else {
+					left = append(left, d)
+				}
+			}
+			if len(left) < len(p.Data) {
+				p.Data = left
+				p.sumIssueComments(p.Result != "")
+				s.Pending[i] = p
+			}
+		}
+	}
+	if len(s.Heard) == 0 && len(heard) > 0 {
+		s.HeardAt = now.UTC()
+	}
+	s.Heard = append(s.Heard, heard...)
+	return heard
+}
+
+// unhear undoes hear, for a notice that was not delivered. before is s as it was.
+func (s *Subscription) unhear(heard []string, before Subscription) {
+	s.Heard = slices.DeleteFunc(s.Heard, func(u string) bool { return slices.Contains(heard, u) })
+	if len(s.Heard) == 0 {
+		s.HeardAt = time.Time{}
+	}
+	for i, p := range s.Pending {
+		for _, old := range before.Pending {
+			if isIssueComment(p.Type) && old.Type == p.Type && old.Version == p.Version {
+				s.Pending[i] = old
+			}
+		}
+	}
+}
+
 func (s *Subscription) dropPending(typ string) {
 	if j := slices.IndexFunc(s.Pending, func(p Event) bool { return p.Type == typ }); j >= 0 {
 		s.Pending = slices.Delete(s.Pending, j, j+1)
@@ -1310,6 +1404,7 @@ func (s *Subscription) dropPending(typ string) {
 func cloneSub(s Subscription) Subscription {
 	c := s
 	c.Pending = append([]Event(nil), s.Pending...)
+	c.Heard = slices.Clone(s.Heard)
 	if s.Told != nil {
 		c.Told = make(map[string]string, len(s.Told))
 		for k, v := range s.Told {
@@ -1347,6 +1442,9 @@ func (e *Engine) releaseLocked(c claimed) {
 	} else {
 		return // ended since
 	}
+	if len(c.heard) > 0 {
+		s.unhear(c.heard, c.sub)
+	}
 	all := append(slices.Clone(c.evs), c.extra...)
 	for i := len(all) - 1; i >= 0; i-- {
 		ev := all[i]
@@ -1363,6 +1461,8 @@ func (e *Engine) releaseLocked(c claimed) {
 			s.RunSeen = c.sub.RunSeen
 		case typeChecksFailed:
 			s.SavedCover = c.sub.SavedCover
+		case EventIssueCommented, EventIssueCommentedAny:
+			s.Heard, s.HeardAt = slices.Clone(c.sub.Heard), c.sub.HeardAt
 		}
 		// First in line again, unless a newer state of the type is pending by now. A built-in's
 		// next observation replaces it if it no longer holds.
