@@ -76,6 +76,10 @@ func TranscriptRead(sid string) (lines [][]byte, path string, matched []string) 
 // readConversation is TranscriptRead's choice over an mtime-ordered list. A failed read can
 // fall back to another sibling. Callers that require complete evidence must check readOK.
 func readConversation(matched []string, requireComplete bool) (lines [][]byte, path string, readOK bool) {
+	return readConversationWith(matched, func(p string) ([][]byte, error) { return readJSONLLinesErr(p, requireComplete) })
+}
+
+func readConversationWith(matched []string, read func(string) ([][]byte, error)) (lines [][]byte, path string, readOK bool) {
 	if len(matched) == 0 {
 		return nil, "", true
 	}
@@ -83,7 +87,7 @@ func readConversation(matched []string, requireComplete bool) (lines [][]byte, p
 	var fallback [][]byte
 	fallbackPath := matched[0]
 	for i, p := range matched {
-		ls, err := readJSONLLinesErr(p, requireComplete)
+		ls, err := read(p)
 		if err != nil {
 			readOK = false
 		}
@@ -298,14 +302,12 @@ func readJSONLLinesErr(p string, requireComplete bool) ([][]byte, error) {
 	if i < 0 {
 		return nil, nil // nothing but a partially-written first line
 	}
-	var out [][]byte
-	for _, ln := range strings.Split(string(b[:i+1]), "\n") {
-		if strings.TrimSpace(ln) != "" {
-			line := []byte(ln)
-			if requireComplete && !json.Valid(line) {
+	out := appendLines(nil, b[:i+1])
+	if requireComplete {
+		for _, line := range out {
+			if !json.Valid(line) {
 				return nil, errors.New("invalid transcript record")
 			}
-			out = append(out, line)
 		}
 	}
 	return out, nil

@@ -88,7 +88,7 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sid := session.UUID(meta.Dir, name)
-	lines, jpath, jmatched := claude.TranscriptRead(sid)
+	lines, jpath, jmatched := claude.TranscriptPoll(sid)
 	// A just-forked session's OWN jsonl isn't materialized until claude finishes copying
 	// the source conversation (buildProgram runs --fork-session on first launch).
 	// Until then, show the source's history (identical up to the fork point) instead of an
@@ -96,7 +96,7 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 	// sees the fork's own jsonl trips the `since > len(lines)` reset below and swaps to it.
 	forkPreview := false
 	if meta.ForkFrom != "" && !claude.HasConversation(lines) {
-		if srcLines, srcPath, srcMatched := claude.TranscriptRead(meta.ForkFrom); claude.HasConversation(srcLines) {
+		if srcLines, srcPath, srcMatched := claude.TranscriptPoll(meta.ForkFrom); claude.HasConversation(srcLines) {
 			lines, jpath, jmatched = srcLines, srcPath, srcMatched
 			forkPreview = true
 		}
