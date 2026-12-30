@@ -292,6 +292,9 @@ export function StartModal({ kinds, access, claudeExpired, settling, draft, onLa
             <HubComposer draft={draft} busy={busy} onSubmit={() => spaceSubmit.current?.()} />
             <SpaceSupportHint support={spaceSupport} onRecheck={recheckSpaces} />
             <SpaceLaunchForm
+              // Asked for the space section, the form starts over on a new space: an existing one
+              // picked in an earlier opening of a hub still open is not this opening's.
+              key={startStage === "space" ? `space:${opening}` : "usual"}
               kinds={kinds}
               access={access}
               claudeExpired={claudeExpired}

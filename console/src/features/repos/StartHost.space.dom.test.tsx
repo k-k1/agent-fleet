@@ -221,6 +221,20 @@ describe("Start hub — start in a space", () => {
       expect(openSec()).toBe(t("start.sec_space"));
     });
 
+    it.each([["ordinary", null], ["space", "space"]] as const)("is on a new space again after an existing one was picked in the %s opening", async (_name, first) => {
+      apiGet.mockImplementation(async (path: string) => (path === "api/spaces" ? { spaces: [{ folder: "old-aaa", name: "Budget", dir: "/home/dev/spaces/old-aaa" }] } : []));
+      writeFoldValue("af-start-section", "space");
+      const place = () => document.querySelector<HTMLButtonElement>(".start-place-chip--btn")!;
+      await openAt(first);
+      await click(place());
+      await click([...document.querySelectorAll(".start-place-opt")].find((b) => b.textContent?.includes("Budget"))!);
+      expect(place().textContent).toContain("Budget");
+      await openAt("space");
+      expect(place().textContent).toContain(t("start.place_new_space"));
+      await click(spaceGo());
+      expect(createCalls()[0][2]).toMatchObject({ space: { name: "" } });
+    });
+
     it("still reaches the login of an SSM session whose create was out", async () => {
       let answer: (v: unknown) => void = () => {};
       apiGet.mockImplementation(async (path: string) =>
