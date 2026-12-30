@@ -93,10 +93,10 @@ export function StartHost() {
   // is no opening, so it makes nothing stale. `opened` is what a render captures; the ref is
   // what is true now.
   //
-  // The space, title and agent the opening was seeded with are taken in the same update as its
-  // tick. Read live from the seed, they changed a render before the tick did, and the form
+  // The space, title and agent the opening was seeded with, and its stage, are taken in the
+  // same update as its tick. Read live from the seed, they changed a render before the tick did, and the form
   // mounted once for the new seed under the old opening and again under the new one.
-  const [opening, setOpening] = useState({ tick: startTick, space: "", kind: "", title: "", scope });
+  const [opening, setOpening] = useState({ tick: startTick, space: "", kind: "", title: "", stage: null as "ssm" | "space" | null, scope });
   // The seed this opening took belongs to the scope it was taken in: a tenant or account switch
   // clears the seed without a start request, and the hub must not stay locked to a space of the
   // previous tenant.
@@ -105,10 +105,11 @@ export function StartHost() {
   // A switch away drops the seed for good: switching back must not bring the old place back, so
   // the snapshot is emptied rather than only hidden.
   useEffect(() => {
-    setOpening((o) => (o.scope === scope ? o : { ...o, space: "", kind: "", title: "", scope }));
+    setOpening((o) => (o.scope === scope ? o : { ...o, space: "", kind: "", title: "", stage: null, scope }));
   }, [scope]);
   const seedSpace = sameScope ? opening.space : "";
   const openingTitle = sameScope ? opening.title : "";
+  const startStage = sameScope ? opening.stage : null;
   const openedRef = useRef(opened);
   // The draft as this opening of the hub hands it to its forms. A form keeps the object it was
   // rendered with, so a launch that answers after a newer opening restarted the draft finds the
@@ -146,7 +147,7 @@ export function StartHost() {
       if (useSpaceHandoff.getState().offerId) return;
       openedRef.current = startTick;
       const seed = useLaunchSeed.getState();
-      setOpening({ tick: startTick, space: seed.space, kind: seed.spaceKind, title: seed.title, scope });
+      setOpening({ tick: startTick, space: seed.space, kind: seed.spaceKind, title: seed.title, stage: useSessionsStore.getState().startStage, scope });
       clearLaunch();
       setHome(false);
       setProjects(false);
@@ -181,9 +182,11 @@ export function StartHost() {
     <>
       {show && (
         <StartModal
-          // A space-seeded opening starts the hub over, also when one is already open: the form
-          // reads its space and title only when it mounts.
-          key={seedSpace ? `space:${opened}` : "hub"}
+          // An opening that names its place (a seeded space, or a stage) starts the hub over, also
+          // when one is already open, and so does the ordinary opening after it: the hub reads its
+          // space, title and stage only when it mounts.
+          key={seedSpace || startStage ? `at:${opened}` : "hub"}
+          startStage={startStage}
           kinds={agentKinds}
           access={ctx.access}
           claudeExpired={ctx.claudeExpired}

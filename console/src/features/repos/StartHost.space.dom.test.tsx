@@ -96,7 +96,7 @@ async function openHub(section: "space" | "repo" | "other" = "space"): Promise<v
 beforeEach(async () => {
   ws.tenant = "";
   localStorage.clear();
-  useTenantStore.setState({ resolved: true, whoami: { email: "member@example.com" } });
+  useTenantStore.setState({ tenant: "", resolved: true, whoami: { email: "member@example.com" } });
   pasteImage.mockClear();
   stashLaunchDraft.mockClear();
   fetchMemoAttachments.mockReset();
@@ -183,6 +183,35 @@ describe("Start hub — start in a space", () => {
     await settle();
     expect(head(t("start.sec_repo")).getAttribute("aria-expanded")).toBe("true");
     expect(head(t("start.sec_space")).getAttribute("aria-expanded")).toBe("false");
+  });
+
+  describe("an opening that arrives while the hub is already open", () => {
+    const openAt = async (stage: "ssm" | "space" | null) => {
+      await act(async () => (stage ? useSessionsStore.getState().openStartAt(stage) : useSessionsStore.getState().openStart()));
+      await settle();
+    };
+    const openSec = () => document.querySelector(".start-sec--open .start-sec-label")?.textContent ?? null;
+    beforeEach(() => writeFoldValue("af-start-section", "repo"));
+
+    it.each([
+      ["space, then ordinary", "space", null, "start.sec_repo"],
+      ["ordinary, then space", null, "space", "start.sec_space"],
+      ["SSM, then space", "ssm", "space", "start.sec_space"],
+      ["SSM, then ordinary", "ssm", null, "start.sec_repo"],
+    ] as const)("follows the newer one: %s", async (_name, first, second, label) => {
+      await openAt(first);
+      expect(document.querySelector(".ui-modal-body")).not.toBeNull();
+      await openAt(second);
+      expect(openSec()).toBe(t(label));
+    });
+
+    it("goes back to the remembered section when the tenant switches under it", async () => {
+      await openAt("space");
+      expect(openSec()).toBe(t("start.sec_space"));
+      await act(async () => useTenantStore.setState({ tenant: "other-tenant" }));
+      await settle();
+      expect(openSec()).toBe(t("start.sec_repo"));
+    });
   });
 
   it("starts the draft over at each opening of the hub", async () => {

@@ -31,7 +31,7 @@ interface SessionsStore {
   startTick: number;
   /** Where the next hub opens: "ssm" = the SSM host picker, "space" = the places list with the space
    *  section open whatever section is remembered, null = the places list on the remembered one. Set
-   *  by openStartAt, and read once by the hub when it mounts. */
+   *  by openStartAt, and taken by StartHost with the opening it was asked for. */
   startStage: "ssm" | "space" | null;
   openStart(): void;
   /** Open the Start hub at one place: its SSM host picker (the Terminal view's "SSM session") or its

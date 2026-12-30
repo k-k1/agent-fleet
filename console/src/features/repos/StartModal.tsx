@@ -68,6 +68,9 @@ interface StartModalProps {
   seedSpace?: string;
   seedKind?: string;
   seedTitle?: string;
+  /** Where this opening starts (the sessions store's startStage). Read when the hub mounts, so the
+   *  host remounts it for an opening that names another place. */
+  startStage?: "ssm" | "space" | null;
 }
 
 type Stage = "place" | "clone" | "newdir" | "ssm";
@@ -89,7 +92,7 @@ function HubSection({ open, icon, label, disabled, onOpen, children }: { open: b
   );
 }
 
-export function StartModal({ kinds, access, claudeExpired, settling, draft, onLaunchSpace, onClose, onPickRepo, onPickHome, onPickProjects, pickPending = false, seedSpace = "", seedKind, seedTitle = "" }: StartModalProps) {
+export function StartModal({ kinds, access, claudeExpired, settling, draft, onLaunchSpace, onClose, onPickRepo, onPickHome, onPickProjects, pickPending = false, seedSpace = "", seedKind, seedTitle = "", startStage = null }: StartModalProps) {
   useKindCatalogVersion(); // effort / start-mode rows and the driver sent depend on the catalog's facts
   const toast = useToast();
   const tr = useT();
@@ -98,7 +101,6 @@ export function StartModal({ kinds, access, claudeExpired, settling, draft, onLa
   const startWork = useStartWork();
 
   // The Terminal view opens the hub on the SSM host picker; every other way in starts at the places.
-  const [startStage] = useState(() => useSessionsStore.getState().startStage);
   const [stage, setStage] = useState<Stage>(startStage === "ssm" ? "ssm" : "place");
   const [busy, setBusy] = useState(false);
   // After creating a kind=ssm session: the created name while the SSO handshake runs.
