@@ -142,7 +142,10 @@ Getting back from the agents view to the main conversation (measured; used by Le
   cursor stays on the agent's row after Enter.
 - Cursor on main: **Enter** selects main, then **↑** closes the rail. Characters typed afterwards
   land in the main transcript.
-- On the agents home screen: **Esc**.
+- On the agents home screen: **Esc**. The conversation behind it usually has no rail. On 2.1.358 ←
+  does not open the home screen while an agent is selected: a running one raises "Background this
+  session?" and with a stopped one nothing happens.
+- The empty input box of a selected agent always holds the placeholder, also after the agent stopped.
 - **Esc with an agent selected and the cursor in the input box stops that agent**, and ↑ there
   recalls a prompt from the history ("─── History 1/1 ───"). So neither is ever sent blind.
 - A draft moves along between main and the agents. With one in the box nothing is pressed: Enter on

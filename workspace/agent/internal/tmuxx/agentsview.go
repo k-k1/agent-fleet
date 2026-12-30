@@ -16,7 +16,7 @@ const (
 	leaveAgentsPoll    = 50 * time.Millisecond
 
 	// A screen counts once this many reads in a row agree. The conversation behind the agents home
-	// screen may have no rail, so one that shows none gets time to draw it.
+	// screen usually has no rail, so one that shows none gets time to draw it.
 	leaveAgentsReads       = 2
 	leaveAgentsReadsNoRail = 10
 )
@@ -114,7 +114,7 @@ func (p agentsPane) settled(from agentsScreen, wait time.Duration) (at agentsScr
 		seen := now.away || now.main
 		if !now.rail && !now.home {
 			need = leaveAgentsReadsNoRail
-			seen = seen && from.home
+			seen = seen && from.home && conversationBox(frame)
 		}
 		if seen && now != from && reads >= need {
 			return now, frame, spent, true
@@ -195,16 +195,7 @@ var composerRuleRe = regexp.MustCompile(`^\x{2500}{4,}`)
 // without its styles ghost text cannot be told from a draft and counts as one.
 func composerEmpty(styled string) bool {
 	rows, plain := StyledRows(styled)
-	top, bottom := -1, -1
-	for i := len(plain) - 1; i >= 0 && top < 0; i-- {
-		switch {
-		case !composerRuleRe.MatchString(plain[i]):
-		case bottom < 0:
-			bottom = i
-		default:
-			top = i
-		}
-	}
+	top, bottom := composerRules(plain)
 	if top < 0 {
 		return false
 	}
@@ -217,4 +208,31 @@ func composerEmpty(styled string) bool {
 		empty = empty && (t == "" || t == "\u276f")
 	}
 	return empty || prompt == top+1 && OnlyGhostText(rows, prompt, bottom-1)
+}
+
+// composerRules returns the rows of the input box's two rules; top is -1 when the box is not drawn.
+func composerRules(plain []string) (top, bottom int) {
+	top, bottom = -1, -1
+	for i := len(plain) - 1; i >= 0 && top < 0; i-- {
+		switch {
+		case !composerRuleRe.MatchString(plain[i]):
+		case bottom < 0:
+			bottom = i
+		default:
+			top = i
+		}
+	}
+	return top, bottom
+}
+
+// agentPlaceholderRe matches the ghost text in the empty input box of a selected agent.
+var agentPlaceholderRe = regexp.MustCompile(`^\x{276F}\s*Message @`)
+
+// conversationBox tells the conversation's input box from a selected agent's without the rail: the
+// box is empty and lacks the placeholder that an agent's empty box always holds (measured on
+// 2.1.358). A draft answers false, because it stays in the box from one to the other.
+func conversationBox(styled string) bool {
+	_, plain := StyledRows(styled)
+	top, _ := composerRules(plain)
+	return composerEmpty(styled) && !agentPlaceholderRe.MatchString(plain[top+1])
 }

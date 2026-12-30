@@ -229,6 +229,11 @@ func TestLeaveAgentsView(t *testing.T) {
 			pane: railModel{agents: 1, bound: 1, cursor: 1, lostAfter: 1, lostAt: 4}, keys: []string{"Up"}},
 		"the home screen over a conversation without agents": {
 			pane: railModel{cursor: railNoCursor, home: true}, want: true, keys: []string{"Escape"}},
+		"the home screen over a selected agent whose rail never comes": {
+			pane: railModel{agents: 1, bound: 1, cursor: railNoCursor, home: true, lostAfter: 1, lostAt: 4},
+			keys: []string{"Escape"}},
+		"the home screen over a draft without a rail": {
+			pane: railModel{cursor: railNoCursor, home: true, draft: "half a thought"}, keys: []string{"Escape"}},
 		"the home screen over a selected agent": {
 			pane: railModel{agents: 1, bound: 1, cursor: railNoCursor, home: true, torn: 5, tornAt: 4}, want: true,
 			keys: []string{"Escape", "Down", "Enter", "Up"}},
