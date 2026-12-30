@@ -126,6 +126,7 @@ export const settingsitems = {
   "setw.pronunciation": "発音,読み方,辞書,カタカナ,読み仮名",
   "setw.pull_request": "プルリクエスト,PR,レビュー,CI",
   "setw.push": "プッシュ通知,スマホ,携帯,端末",
+  "setw.push_origin": "プッシュする起動元,起動元",
   "setw.quick_replies": "返信サジェスト,候補,定型文,チップ,履歴",
   "setw.reader": "リーダー,読書,縦書き",
   "setw.recreate": "作り直す,再作成,リセット,コンテナ",

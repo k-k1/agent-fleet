@@ -134,20 +134,21 @@ export const NOTIFICATIONS: SettingsItem[] = [
       ["turn-failed", "push.kind_turn_failed"],
     ] as const
   ).map(([k, label]) => held("control-plane", `notifications.push.kind.${k}`, label, "careful", SWITCH, ["setw.push"], { under: "push.kinds", file: "yes" })),
+  // A row of the table names who started the session, its two switches the session itself and the
+  // ones it starts.
   ...(
     [
       ["own", "push.origin_own"],
-      ["own-child", "push.origin_own"],
       ["autorun", "push.origin_autorun"],
-      ["autorun-child", "push.origin_autorun"],
       ["schedule", "push.origin_schedule"],
-      ["schedule-child", "push.origin_schedule"],
     ] as const
-  ).map(([o, label]) =>
-    held("control-plane", `notifications.push.origin.${o}`, label, "careful", SWITCH, ["setw.push", o.endsWith("-child") ? "setw.child_sessions" : "setw.own_sessions"], {
-      under: "push.origins",
-      file: "yes",
-    }),
+  ).flatMap(([origin, row]) =>
+    ([["", "push.origin_self", "setw.own_sessions"], ["-child", "push.origin_children", "setw.child_sessions"]] as const).map(([suffix, label, words]) =>
+      held("control-plane", `notifications.push.origin.${origin}${suffix}`, label, "careful", SWITCH, ["setw.push", "setw.push_origin", words], {
+        under: row,
+        file: "yes",
+      }),
+    ),
   ),
   held("control-plane", "notifications.push.devices", "push.devices", "member", NONE, ["setw.push"], { under: "push.title" }),
   ...["Discord", "Slack"].map((name) =>

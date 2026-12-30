@@ -122,6 +122,7 @@ export const settingsitems: Record<keyof typeof jaSettingsitems, string> = {
   "setw.pronunciation": "pronunciation,dictionary,reading,kana",
   "setw.pull_request": "pull request,pr,review,ci",
   "setw.push": "push notification,phone,mobile,device",
+  "setw.push_origin": "sessions started by,origin",
   "setw.quick_replies": "reply suggestions,canned replies,chips,history",
   "setw.reader": "reader,reading view",
   "setw.recreate": "recreate,rebuild,reset,container",

@@ -9,6 +9,8 @@ export interface HostUpdateStatus {
   systemd?: boolean;
 }
 
+export const getHostUpdateStatus = () => api("api/update/status");
+
 // useHostUpdate — shared source for the host self-update banner. GET /api/update/status
 // is NATIVE-ONLY: on Docker / ECS / dev the CP does not register the route, api()
 // resolves to an http_404 error, and this returns null so every caller renders nothing
@@ -19,7 +21,7 @@ export function useHostUpdate(): HostUpdateStatus | null {
   const [st, setSt] = useState<HostUpdateStatus | null>(null);
   useEffect(() => {
     let live = true;
-    api("api/update/status")
+    getHostUpdateStatus()
       .then((res) => {
         if (live) setSt(res && !res.error ? res : null);
       })
