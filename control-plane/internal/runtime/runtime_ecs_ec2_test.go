@@ -1092,17 +1092,19 @@ func (f *fakeContainerInstances) ListTasks(_ context.Context, in *ecs.ListTasksI
 		}
 		return out, nil
 	}
+	// A workspace's task definition family has its service's name.
+	service := aws.ToString(in.ServiceName) + aws.ToString(in.Family)
 	if in.DesiredStatus == ecstypes.DesiredStatusRunning {
 		out := &ecs.ListTasksOutput{}
 		for _, t := range f.running {
-			if aws.ToString(t.Group) == "service:"+aws.ToString(in.ServiceName) {
+			if aws.ToString(t.Group) == "service:"+service {
 				out.TaskArns = append(out.TaskArns, aws.ToString(t.TaskArn))
 			}
 		}
 		return out, nil
 	}
-	if aws.ToString(in.ServiceName) != "af-ws-acme-alice" || in.DesiredStatus != ecstypes.DesiredStatusStopped {
-		f.badTaskCalls = append(f.badTaskCalls, aws.ToString(in.ServiceName)+"/"+string(in.DesiredStatus))
+	if service != "af-ws-acme-alice" || in.DesiredStatus != ecstypes.DesiredStatusStopped {
+		f.badTaskCalls = append(f.badTaskCalls, service+"/"+string(in.DesiredStatus))
 	}
 	start := 0
 	if in.NextToken != nil {
@@ -1115,7 +1117,7 @@ func (f *fakeContainerInstances) ListTasks(_ context.Context, in *ecs.ListTasksI
 	out := &ecs.ListTasksOutput{}
 	for _, t := range f.stopping[start:end] {
 		// A task that names another service is that service's (two workspaces in one test).
-		if g := aws.ToString(t.Group); g != "" && g != "service:"+aws.ToString(in.ServiceName) {
+		if g := aws.ToString(t.Group); g != "" && g != "service:"+service {
 			continue
 		}
 		out.TaskArns = append(out.TaskArns, aws.ToString(t.TaskArn))

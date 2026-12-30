@@ -156,7 +156,7 @@ func (e *ecsEC2Runtime) wipeMountedHome(ctx context.Context, p ec2Placement) err
 	}
 	// Stop only set the desired count to 0; the old task may still be draining, and it
 	// holds the home as its bind mount.
-	if err := e.waitTasksGone(ctx); err != nil {
+	if err := e.waitTasksGone(ctx, p.instanceID); err != nil {
 		return fmt.Errorf("wait for the old task: %w", err)
 	}
 	if err := e.runOnSlot(ctx, p.instanceID, cmd); err != nil {
