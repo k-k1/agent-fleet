@@ -143,11 +143,12 @@ func TestHandlePTY_ControlAttachToAPeerThatStopsReading(t *testing.T) {
 	l := pipeListener{make(chan net.Conn, 1)}
 	l.conns <- server
 	defer close(l.conns)
+	const writeWait = 300 * time.Millisecond
 	returned := make(chan struct{})
 	go func() {
 		_ = http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer close(returned)
-			attachControl(w, r, name, 300*time.Millisecond)
+			attachControl(w, r, name, writeWait)
 		}))
 	}()
 	u := &url.URL{Scheme: "ws", Host: "agent", Path: "/"}
@@ -155,14 +156,20 @@ func TestHandlePTY_ControlAttachToAPeerThatStopsReading(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := conn.ReadMessage(); err != nil { // the control marker, then nothing more
-		t.Fatal(err)
+	// The control marker, then nothing more.
+	if _, data, err := conn.ReadMessage(); err != nil || string(data) != string(controlMsg) {
+		t.Fatalf("first frame = %q %v, want the control marker", data, err)
 	}
+	// The output starts with the resize, so no write can time out before writeWait from here.
+	sent := time.Now()
 	if err := conn.WriteJSON(map[string]any{"type": "resize", "cols": 80, "rows": 24}); err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case <-returned:
+		if d := time.Since(sent); d < writeWait {
+			t.Fatalf("the attach ended after %v, before a write could time out", d)
+		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the attach is still running")
 	}
