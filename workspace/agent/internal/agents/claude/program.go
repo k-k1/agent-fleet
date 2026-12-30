@@ -573,16 +573,39 @@ func resumableAt(id, cwd string) bool { return resumablePaths(rawJSONLPathsIn(id
 
 func resumablePaths(paths []string) bool {
 	for _, p := range paths {
-		b, err := os.ReadFile(p)
-		if err != nil {
-			continue
-		}
-		s := string(b)
-		if strings.Contains(s, `"type":"user"`) || strings.Contains(s, `"type":"assistant"`) {
+		if fileHasTurn(p) {
 			return true
 		}
 	}
 	return false
+}
+
+// resumableBlock is how much of a log fileHasTurn reads at a time.
+const resumableBlock = 64 << 10
+
+// fileHasTurn stops at the first turn. The session list asks this about every session it can fork
+// from, and the first turn is near the start of a log that can be over 100 MB (#7430).
+func fileHasTurn(p string) bool {
+	f, err := os.Open(p)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	user, assistant := []byte(`"type":"user"`), []byte(`"type":"assistant"`)
+	overlap := len(assistant) - 1 // a marker can lie across two blocks
+	buf := make([]byte, overlap+resumableBlock)
+	kept := 0
+	for {
+		n, err := f.Read(buf[kept:])
+		b := buf[:kept+n]
+		if bytes.Contains(b, user) || bytes.Contains(b, assistant) {
+			return true
+		}
+		if err != nil {
+			return false
+		}
+		kept = copy(buf, b[max(0, len(b)-overlap):])
+	}
 }
 
 // valueFlags are the claude options that take exactly one separate value, so the word after one

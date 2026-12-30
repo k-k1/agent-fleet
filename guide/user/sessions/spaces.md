@@ -11,7 +11,7 @@ A **space** is a dedicated folder under `~/spaces` for work that has no reposito
 
 ## Start in a new space
 
-1. Press **"＋ Start"** on the workspace action bar and open **"Start in a space"** (expanded by default on first visit).
+1. Press **"＋ Start"** on the workspace action bar and open **"Start in a space"** (expanded by default on first visit). Once the Sessions view shows a **Spaces** section, its **＋** ("Start in a new space") opens the same screen there directly.
 2. Describe the task under **"What would you like done?"** (this text is sent as the first prompt). Paste, drag and drop, or attach files with **＋**.
 3. Under **"Place"**, **"New space"** is selected. Enter an optional display name (if omitted, the folder name is shown).
 4. **"Details"** remains collapsed with a summary of the selected agent, model, and options. Expand it only to change the agent, model route, model, execution method, reasoning effort, start mode, or tool permissions (no branch field exists because a space is not a repository).

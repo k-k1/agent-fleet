@@ -7,10 +7,12 @@ import { parseSearchQuery, matchesSearchText } from "../../lib/searchQuery.ts";
 // under that space (spaceTree); the folders themselves stay flat.
 import { memo, useEffect, useId, useState, type CSSProperties } from "react";
 import { Section } from "../../ui/Section.tsx";
+import { IconButton } from "../../ui/Button.tsx";
 import { useSessionsStore } from "../sessions/store.ts";
 import { useSessionActions } from "../sessions/useSessionActions.tsx";
 import { SessionRow } from "../sessions/SessionRow.tsx";
 import type { SessionActions } from "../sessions/useSessionActions.tsx";
+import { useLaunchSeed, useSpaceHandoff } from "../repos/store.ts";
 import { useRepoRailContext, type RepoRailContext } from "../repos/useRepoRail.ts";
 import { useShownSchedules } from "../schedules/store.ts";
 import { shellPlaceKey, spaceGroups, spaceTree, type SpaceGroup, type SpaceTreeNode } from "../../lib/project.ts";
@@ -83,8 +85,23 @@ export const SpacesSection = memo(function SpacesSection() {
 
   if (groups.length === 0) return null;
 
+  // A fresh start in a new space: what an earlier opening left in the seed (a prompt, an existing
+  // space) is not part of it. An open space handoff holds the screen and the hub would not open.
+  const startNew = () => {
+    if (useSpaceHandoff.getState().offerId) return;
+    useLaunchSeed.getState().clear();
+    useSessionsStore.getState().openStartAt("space");
+  };
+
   return (
-    <Section id="spaces" title={tr("pj.spaces")} icon="folder" count={count} unread={unread}>
+    <Section
+      id="spaces"
+      title={tr("pj.spaces")}
+      icon="folder"
+      count={count}
+      unread={unread}
+      actions={<IconButton icon="add" label={tr("start.space_launch")} disabled={!ctx.running} onClick={startNew} />}
+    >
       <ul
         className="sess-list space-list"
         ref={rail.ref}
