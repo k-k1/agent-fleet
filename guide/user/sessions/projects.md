@@ -40,7 +40,7 @@ The session gets the project's name, instructions and list of repositories in fr
 | With a first task | Yes |
 | Without a task, or with a slash command | No. Insert it later (below) |
 
-When you launch from a [handoff proposal](handoff.md), the dialog offers a **Project** if one lists that repository. None is chosen for you. A shell, a schedule and a child session that an agent starts do not belong to a project.
+When you launch from a [handoff proposal](handoff.md), the dialog offers a **Project** if one lists that repository. None is chosen for you. It is not offered for a launch into an existing worktree. A shell, a schedule and a child session that an agent starts do not belong to a project.
 
 ## Change the instructions
 
@@ -62,7 +62,7 @@ Deleting a project removes its name, instructions and list. The repositories and
 
 ### "The first task has not been sent: it waits for its files."
 
-An upload did not finish. Press **"Send"** above the message box to try again; pick the files again if you reloaded the page. The task itself is kept.
+An upload did not finish. Press **"Send"** above the message box to try again. The files stay in the browser you launched from, also when you reload the page; in another browser, pick them again with **"Add files"**. If that browser could not keep them, a line there says so: send the task before you leave the page. The task itself is kept.
 
 ### "It is not known whether the first task arrived."
 
