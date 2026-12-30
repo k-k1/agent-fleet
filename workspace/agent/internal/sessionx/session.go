@@ -220,19 +220,8 @@ func wireSession(m session.Meta, alive bool) session.Session {
 			s.RateLimitResumeAt = at
 		}
 	}
-	if !alive && rateLimitWatched(m) {
-		now := time.Now()
-		episode, limit := currentRateLimitEpisode(m, now, false)
-		if limit == "" {
-			limit, _, _ = refusedRunWaits(m, turnEnd, now)
-		} else {
-			forgetRefusedRun(m.Name)
-		}
-		s.StoppedLimit = limit
-		// A candidate resume time without a scheduler booking is no promise to restart.
-		if limit == agents.StateLimited && episode.ScheduleID != "" {
-			s.RateLimitResumeAt = futureInstant(episode.ResumeAt, now)
-		}
+	if !alive {
+		s.StoppedLimit, s.RateLimitResumeAt = stoppedAtLimit(m, turnEnd, time.Now())
 	}
 	if turnEnd.Limit && !refusedRunOver(m, turnEnd.At, time.Now()) {
 		// The queue closes a run on one row with this reason (control-plane memoCloseFailed), a
