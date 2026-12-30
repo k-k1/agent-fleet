@@ -195,7 +195,7 @@ export function TenantMemberDefaultsPanel({ slug }: { slug: string }) {
             ["aws_role_name", "tenant.member_defaults_role"],
           ] as const
         ).map(([k, label]) => (
-          <label className="admin-fld" data-settings-item="tenant.member-defaults.operations" key={k}>
+          <label className="admin-fld" data-settings-item={`tenant.member-defaults.ops-${k}`} key={k}>
             <span className="af-cap">{tr(label)}</span>
             <input {...NO_AUTOFILL} value={ops[k]} onChange={(e) => setOps({ ...ops, [k]: e.target.value.trim() })} />
           </label>

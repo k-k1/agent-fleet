@@ -194,11 +194,15 @@ describe("every control in tenant settings and Admin has an entry", () => {
     }
   });
 
-  it("has an entry for every provider and engine role a page repeats itself for", () => {
+  it("has an entry for every provider, engine role and operations field a page repeats itself for", () => {
     const keys = (file: string, name: string) => [...new RegExp(`const ${name}[^=]*= \\{([^}]*)\\}`).exec(read(file)!)![1].matchAll(/(\w+): "/g)].map((m) => m[1]);
     const named = (prefix: string) => TENANT_ITEMS.filter((i) => i.id.startsWith(prefix)).map((i) => i.id.slice(prefix.length));
     expect(named("tenant.git-oauth.").sort()).toEqual(keys(S + "tenant/tenantGitOAuth.tsx", "PROVIDER_LABEL").sort());
     expect(named("tenant.engine-access.").sort()).toEqual([...keys(S + "tenant/tenantEngineAccess.tsx", "ROLE_LABEL"), "members"].sort());
+    const fields = [...read(S + "tenant/tenantMemberDefaults.tsx")!.matchAll(/\["(\w+)", "(tenant\.member_defaults_\w+)"\]/g)].map((m) => [m[1], m[2]]);
+    const prefix = "tenant.member-defaults.ops-";
+    expect(fields).toHaveLength(4);
+    expect(TENANT_ITEMS.filter((i) => i.id.startsWith(prefix)).map((i) => [i.id.slice(prefix.length), i.label])).toEqual(fields);
   });
 });
 
