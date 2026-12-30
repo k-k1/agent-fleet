@@ -1444,6 +1444,54 @@ func withLastError(turns []transcript.Turn, ce *codexError) []transcript.Turn {
 	})
 }
 
+// splitAttachments sorts what buildInput attaches: pictures go as localImage items, the other
+// files as paths in the text.
+func splitAttachments(attachments []string) (pictures, files []string) {
+	for _, p := range attachments {
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		switch strings.ToLower(filepath.Ext(p)) {
+		case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp":
+			pictures = append(pictures, p)
+		default:
+			files = append(files, p)
+		}
+	}
+	return pictures, files
+}
+
+// fileList is how the text names the files. The Console strips it by the same words
+// (CODEX_FILES_PROMPT).
+func fileList(files []string) string { return "添付ファイル:\n" + strings.Join(files, "\n") }
+
+// PromptOfTurn is agents.AttachmentEcho. A logged turn has after its prompt the list of files,
+// then one tag pair per picture: Codex writes the pair around each localImage item as two text
+// items, joined to the rest with nothing between (measured, 0.180.0).
+func (agentImpl) PromptOfTurn(text string, attachments []string) (string, bool) {
+	pictures, files := splitAttachments(attachments)
+	if len(pictures)+len(files) == 0 {
+		return "", false
+	}
+	for i := len(pictures) - 1; i >= 0; i-- {
+		head, ok := strings.CutSuffix(text, ` path="`+pictures[i]+`"></image>`)
+		at := strings.LastIndex(head, "<image name=")
+		if !ok || at < 0 {
+			return "", false
+		}
+		text = head[:at]
+	}
+	text = strings.TrimSpace(text)
+	if len(files) > 0 {
+		head, ok := strings.CutSuffix(text, fileList(files))
+		if !ok {
+			return "", false
+		}
+		text = strings.TrimSpace(head)
+	}
+	return text, true
+}
+
 // buildInput assembles the turn/start and turn/steer input items: prompt text plus
 // attachments (§10.2-3: managed attaches through the API instead of pasting into tmux).
 // Images become localImage items; other files have their paths written into the text,
@@ -1452,23 +1500,15 @@ func withLastError(turns []transcript.Turn, ce *codexError) []transcript.Turn {
 func buildInput(in agents.TurnInput) []map[string]any {
 	var items []map[string]any
 	text := strings.TrimSpace(in.Prompt)
-	var nonImage []string
-	for _, p := range in.Attachments {
-		if strings.TrimSpace(p) == "" {
-			continue
-		}
-		switch strings.ToLower(filepath.Ext(p)) {
-		case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp":
-			items = append(items, map[string]any{"type": "localImage", "path": p})
-		default:
-			nonImage = append(nonImage, p)
-		}
+	pictures, files := splitAttachments(in.Attachments)
+	for _, p := range pictures {
+		items = append(items, map[string]any{"type": "localImage", "path": p})
 	}
-	if len(nonImage) > 0 {
+	if len(files) > 0 {
 		if text != "" {
 			text += "\n\n"
 		}
-		text += "添付ファイル:\n" + strings.Join(nonImage, "\n")
+		text += fileList(files)
 	}
 	if text != "" {
 		// Put the text first in input: "text → image" is the order the TUI's attachment

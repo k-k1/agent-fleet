@@ -1076,7 +1076,7 @@ func noteCreateOrigin(name string, req *CreateReq, spawnParent, origin string) {
 	switch {
 	case req.projectPrompt != nil:
 		if hasPrompt {
-			noteProjectPrompt(name, *req.projectPrompt, req.InitialPrompt)
+			noteProjectPrompt(name, *req.projectPrompt, req.InitialPrompt, req.managed)
 		}
 	case req.mcp != nil:
 		// The same record /mcp-input makes: a badge, and nothing else. No ledger row, no

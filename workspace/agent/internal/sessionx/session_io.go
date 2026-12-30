@@ -217,7 +217,7 @@ func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta
 	// For managed, the user turn is already in the store when Send returns, so recording
 	// afterwards opens the same gap as the tmux path — merely a shorter one.
 	if src := badgeOriginOf(peerFrom, reportTo, source); src != "" {
-		recordInjection(meta.Name, prompt, src)
+		recordInjection(meta.Name, prompt, src, attachments...)
 		if peerFrom == "" { // peer was already recorded in the {prompt} handler above
 			recordFleetGraphInstruct(meta.Name, src, reportTo, "", prompt)
 		}

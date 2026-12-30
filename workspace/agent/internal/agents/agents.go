@@ -198,6 +198,14 @@ type LiveInfo struct {
 // files, as the Console's buildImagePrompt writes them.
 type AttachmentInstructor interface{ AttachmentInstruction() string }
 
+// AttachmentEcho is a kind whose logged user turn holds more than the prompt of a Managed input
+// that had attachments: their paths, or the CLI's own tags for them.
+type AttachmentEcho interface {
+	// PromptOfTurn takes off the end of a logged text exactly what these attachments add to it.
+	// ok is false when the text does not end that way, or when they add nothing.
+	PromptOfTurn(text string, attachments []string) (prompt string, ok bool)
+}
+
 // Agent is the per-kind behavior seam. Implementations are stateless value types
 // (the registry holds one of each); all session state is derived from the passed
 // meta and the on-disk stores.

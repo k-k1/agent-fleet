@@ -28,3 +28,11 @@ func promptMessage(prompt string, attachments []string) string {
 	}
 	return prompt + " " + tail
 }
+
+// PromptOfTurn is agents.AttachmentEcho: the text without the line promptMessage put after the
+// prompt.
+func (agentImpl) PromptOfTurn(text string, attachments []string) (string, bool) {
+	line := promptMessage("", attachments)
+	head, ok := strings.CutSuffix(text, line)
+	return strings.TrimSpace(head), ok && line != ""
+}
