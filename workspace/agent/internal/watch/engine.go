@@ -1051,14 +1051,16 @@ func (e *Engine) candidatesLocked(now time.Time) []candidate {
 // commentTurnLocked is the watch to deliver from when it is s's turn to tell comments on an issue:
 // of the owner's watches on that issue, the one that has waited longest with what another's notice
 // did not show (hear). Behind an older watch that has news every time it would wait for good, and
-// its Heard would grow. It takes the turn of a comment notice only, so no other watch waits longer.
+// its Heard would grow. It takes the turn of a comment notice only, and only to tell comments: a
+// watch that has something else to tell first, such as the close, waits for its own place.
 func (e *Engine) commentTurnLocked(s Subscription) Subscription {
 	if s.Builtin != "" || !isIssueComment(s.offer()[0].Type) {
 		return s
 	}
 	next := s
 	for _, t := range e.state.Subs {
-		if e.twinLocked(s, t) && len(t.Pending) > 0 && len(t.Heard) > 0 && (len(next.Heard) == 0 || t.HeardAt.Before(next.HeardAt)) {
+		if e.twinLocked(s, t) && len(t.Pending) > 0 && isIssueComment(t.offer()[0].Type) && len(t.Heard) > 0 &&
+			(len(next.Heard) == 0 || t.HeardAt.Before(next.HeardAt)) {
 			next = t
 		}
 	}
@@ -1322,6 +1324,7 @@ func (e *Engine) collapseTwinsLocked(i int, evs []Event) []claimed {
 		before := cloneSub(*t)
 		if len(same) == 0 {
 			if heard := t.hear(evs, e.now()); len(heard) > 0 {
+				t.Heard = keptComments(e.state.Subjects[t.Subject].Cursor, t.Heard)
 				out = append(out, claimed{sub: before, heard: heard})
 			}
 			continue

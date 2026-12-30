@@ -945,6 +945,30 @@ func TestIssueCommentTurnsAreFair(t *testing.T) {
 	r.told("type=issue.closed")
 }
 
+// A watch on the close and the comments does not tell the close in the turn of a comment.
+func TestIssueCommentTurnIsNotTakenForTheClose(t *testing.T) {
+	r := newTalkRig(t)
+	r.watch("a", UntilDeadline, EventIssueCommented)
+	r.watch("a", UntilDeadline, EventIssueClosed, EventIssueCommentedAny)
+	r.tick(2)
+	r.bot("bot")
+	r.f.closedAt = r.c.t.Format(time.RFC3339)
+	// It waits as long as the older watch has news, and keeps no more than the cursor does.
+	for i := range discussionPosts + 30 {
+		r.say(fmt.Sprintf("p%d", i), "ann")
+		r.tick(1)
+		r.told(fmt.Sprintf("#issuecomment-p%d\n", i))
+		if n := len(r.e.state.Subs[1].Heard); n == 0 || n > discussionPosts {
+			t.Fatalf("%d comments kept as heard after %d", n, i+1)
+		}
+	}
+	r.tick(3)
+	r.told("type=issue.closed", "issuecomment-bot\n")
+	if h := r.e.state.Subs[1].Heard; len(h) != 0 {
+		t.Errorf("still kept: %v", h)
+	}
+}
+
 // A watch whose own notice would show nothing that the first did not is told by it, with the ones
 // that both only count.
 func TestIssueCommentWatchToldByAFullNotice(t *testing.T) {

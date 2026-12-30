@@ -290,6 +290,18 @@ func (ev *Event) sumIssueComments(missing bool) {
 	ev.sumPosts(len(ev.Data), "new comment", "new comments", "issue "+ev.Ref, missing)
 }
 
+// keptComments returns those of links that cursor still keeps: the others are in no later notice.
+// It bounds what a watch has to remember while it waits for its place.
+func keptComments(cursor json.RawMessage, links []string) []string {
+	var cur issueCursor
+	if json.Unmarshal(cursor, &cur) != nil {
+		return links
+	}
+	return slices.DeleteFunc(links, func(u string) bool {
+		return !slices.ContainsFunc(cur.Talk.Posts, func(p discPost) bool { return p.URL == u })
+	})
+}
+
 // Warn implements Warner: comments that were not read are in no notice of their own, since they can
 // all be a bot's, so the watches that waited for them show it until their next notice does.
 func (a *GitHubIssues) Warn(cursor json.RawMessage, sub Subscription) string {
