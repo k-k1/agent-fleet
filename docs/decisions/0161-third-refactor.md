@@ -35,7 +35,7 @@ Measured at `cca4b1e9b` (2026-12-27), non-test files. The first column is 0124's
    |---|---|---|---|
    | P1 | `HandleSessionInput` into stages: check, origin, delivery, record. Its answers are pinned by tests first | No stage above 150 lines; `/turn` uses the same delivery stage | #7164 and #7174 are merged, and the part of #7088 that changes how sessions start or take input has landed |
    | P2 | `resolveWorkingCopy` (377 lines) into space, existing branch, new branch and clone | Answers and error codes unchanged | P1 is merged |
-   | P3 | Families with few ties leave `sessionx`: skills, then `cache_orphans`, then the usage-limit resume | No import back into `sessionx`; its line count falls | P2 is merged |
+   | P3 | Families with few ties leave `sessionx`: skills, then `cache_orphans`, then the usage-limit resume (it stayed, see "What P3 moved, and what it left") | No import back into `sessionx`; its line count falls | P2 is merged |
    | P4 | CP families leave package main, the SSH files first. The allowlist refuses a net increase | The file count falls with every PR | No open PR touches the family being moved |
    | P5 | `MemoQueueSection` and `LaunchModal` split; the hook rule on, with a ceiling | The ceiling is at most 84 and only falls | The Console's new components and its rules for toasts and notices are decided |
 
@@ -46,7 +46,7 @@ Measured at `cca4b1e9b` (2026-12-27), non-test files. The first column is 0124's
 
 ## What P3 moved, and what it left
 
-Skills (`internal/skillsx`, #7438) and the cache orphan scan (`internal/cleanupx`, #7442) left `sessionx`, about 2,300 lines with the frontmatter parser they needed. None of them imports `sessionx` back. The package has 52,249 lines, 271 fewer than at the survey, because other work kept adding to it.
+Skills (`internal/skillsx`, #7438) and the cache orphan scan (`internal/cleanupx`, #7442) left `sessionx`, about 2,300 lines with the frontmatter parser they needed. None of them imports `sessionx` back. The package has about 52,300 lines, only some 240 fewer than at the survey, because other work kept adding to it.
 
 **The usage-limit resume stays in `sessionx`** (about 3,400 lines). It was counted as a family with few ties, and it was not one:
 
