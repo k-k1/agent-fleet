@@ -898,7 +898,10 @@ func AgentsViewActive(name string) bool {
 // front of "main" — hollow variants are enumerated so that ANY unknown glyph reads as "not
 // in the agents view". That direction matters: a drift then costs us the guard (the old
 // behaviour) instead of blocking every legitimate injection.
-var railMainUnselectedRe = regexp.MustCompile(`(?m)^\s*(?:\x{276F} )?[\x{25EF}\x{25CB}\x{25CC}] main\s*$`)
+//
+// With more agents than the rail has room for, the main row stays in place and also says how many
+// rows are scrolled out above ("◯ main      ↑ 4 more", measured on 2.1.358).
+var railMainUnselectedRe = regexp.MustCompile(`(?m)^\s*(?:\x{276F} )?[\x{25EF}\x{25CB}\x{25CC}] main(?:\s+\x{2191} \d+ more)?\s*$`)
 
 // composerBorderRe matches the full-width rule claude draws under its input box. It is the
 // structural anchor for reading the footer/rail region: everything after the LAST one
@@ -916,7 +919,7 @@ func agentsViewActive(s string) bool {
 	}
 	// The agents home screen's footer offers "enter to return" (to the conversation);
 	// its composer creates a NEW session, so it is just as wrong a place to type into.
-	if strings.Contains(tail, "enter to return") {
+	if atAgentsHome(tail) {
 		return true
 	}
 	return railMainUnselectedRe.MatchString(tail)
@@ -937,67 +940,6 @@ func afterLastComposerBorder(s string) string {
 		return ""
 	}
 	return s[loc[len(loc)-1][1]:]
-}
-
-// LeaveAgentsView tries to put a claude pane's input box back on the session's own
-// conversation, and reports whether it ended up there. Both routes are measured (control
-// probe, claude 2.1.220 / 2026-07-30):
-//
-//   - bound to the rail: ↓ opens the rail selection with the cursor always on the first row
-//     (main) → Enter returns to main's view → ↑ closes the rail selection (↑ on the first row
-//     is the key that leaves it).
-//   - agents home screen: Esc returns to the conversation (the screen itself says "esc
-//     returns to it").
-//
-// Does nothing while a draft is present: Enter during rail selection has been confirmed to
-// open the selection rather than send, but if the view had drifted, sending someone's
-// half-written text would be unrecoverable. Callers should treat false as "could not get
-// back" and give up on sending — failing beats silently misdelivering.
-func LeaveAgentsView(name string) bool {
-	pane := SessionPaneID(session.TmuxName(name))
-	if pane == "" {
-		return false
-	}
-	frame := CapturePane(session.TmuxName(name))
-	if !agentsViewActive(frame) {
-		return true
-	}
-	keys := []string{"Down", "Enter", "Up"}
-	if strings.Contains(afterLastComposerBorder(frame), "enter to return") {
-		keys = []string{"Escape"} // agents home screen
-	} else if !composerEmpty(frame) {
-		return false
-	}
-	for _, k := range keys {
-		if err := Run("send-keys", "-t", pane, k); err != nil {
-			return false
-		}
-		time.Sleep(250 * time.Millisecond)
-	}
-	return !agentsViewActive(CapturePane(session.TmuxName(name)))
-}
-
-// composerRuleRe matches EITHER of the input box's rules. The top one carries the title
-// ("───── Sleep then reply DONE ──"), so it is not a pure run like the bottom one —
-// composerEmpty needs both to bound the region, hence the looser form.
-var composerRuleRe = regexp.MustCompile(`(?m)^\s*\x{2500}{4,}.*$`)
-
-// composerEmpty reports whether the input box holds no draft: the composer region (between
-// its two rules) is just the bare "❯" prompt.
-func composerEmpty(s string) bool {
-	loc := composerRuleRe.FindAllStringIndex(s, -1)
-	if len(loc) < 2 {
-		return false
-	}
-	region := s[loc[len(loc)-2][1]:loc[len(loc)-1][0]]
-	for _, ln := range strings.Split(region, "\n") {
-		t := strings.TrimSpace(ln)
-		if t == "" || t == "\u276f" {
-			continue
-		}
-		return false
-	}
-	return true
 }
 
 // modalMarkers are fragments of the dialogs that claude draws OVER the input box

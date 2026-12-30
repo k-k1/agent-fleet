@@ -43,9 +43,9 @@ var reclaimCapture = func(pane string) string {
 // long as the suggestion shows, and nobody can clear it (issue #7307). A typed draft, a restored
 // prompt and a paste placeholder are not faint (measured on 2.1.358), so they stay.
 func withoutComposerHint(styled string) string {
-	rows, plain := styledRows(styled)
+	rows, plain := tmuxx.StyledRows(styled)
 	draft, _, promptRow, ok := claudeBoxAt(strings.Join(plain, "\n"))
-	if ok && strings.TrimSpace(draft) != "" && onlyComposerHint(rows, draft, promptRow) {
+	if ok && strings.TrimSpace(draft) != "" && tmuxx.OnlyGhostText(rows, promptRow, promptRow+strings.Count(draft, "\n")) {
 		plain[promptRow] = "❯ "
 		for i := 1; i <= strings.Count(draft, "\n"); i++ {
 			plain[promptRow+i] = ""

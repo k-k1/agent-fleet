@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -31,6 +32,7 @@ func (p inputPane) install(t *testing.T) (typed func() []string) {
 	bin := t.TempDir()
 	log := filepath.Join(bin, "tmux.log")
 	writeFile(t, filepath.Join(bin, "pane.txt"), p.frame)
+	writeFile(t, filepath.Join(bin, "pane-plain.txt"), agents.AnsiRe.ReplaceAllString(p.frame, ""))
 	script := `#!/bin/sh
 case "$1" in send-keys|load-buffer|paste-buffer) printf '%s\n' "$*" >> "` + log + `" ;; esac
 case "$1" in load-buffer) /bin/sed 's/^/| /' >> "` + log + `"; echo >> "` + log + `" ;; esac
@@ -38,7 +40,10 @@ case "$1" in load-buffer) /bin/sed 's/^/| /' >> "` + log + `"; echo >> "` + log 
 case "$1" in
   has-session) exit ` + map[bool]string{true: "1", false: "0"}[p.stopped] + ` ;;
   list-panes) ` + map[bool]string{true: ":", false: `printf '1 %%7\n'`}[p.noPane] + ` ;;
-  capture-pane) /bin/cat "` + filepath.Join(bin, "pane.txt") + `" ;;
+  capture-pane) case " $* " in
+    *" -e "*) /bin/cat "` + filepath.Join(bin, "pane.txt") + `" ;;
+    *) /bin/cat "` + filepath.Join(bin, "pane-plain.txt") + `" ;;
+  esac ;;
 esac
 exit 0
 `

@@ -142,8 +142,6 @@ tmux send-keys -t %7 Down
 ## agents view that cannot be left
 409 {"error":{"code":"agents_view","message":"session pane's input box is bound to a background agent / the agents screen, not the session's conversation; typing there does not reach the session (and could not be returned automatically — a draft may be open in the composer). Return the pane to the main conversation and send again."}}
 tmux send-keys -t %7 Down
-tmux send-keys -t %7 Enter
-tmux send-keys -t %7 Up
 
 ## prompt
 200 {"sent":"NAME"}
