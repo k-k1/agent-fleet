@@ -181,6 +181,93 @@ describe("the settings search", () => {
     expect(useSettingsUI.getState().settingsOpen).toBe(false);
   });
 
+  it("gives the focus back to a page of the rail, which the results took off the screen", async () => {
+    await open();
+    const rail = () => q<HTMLButtonElement>('.settings-rail [data-section="keys"]')!;
+    act(() => rail().focus());
+    await type("テーマ");
+    expect(rail()).toBeNull();
+    await press("Escape");
+    expect(document.activeElement).toBe(rail());
+  });
+
+  it("gives the focus to the current page's entry when a result took away what had it", async () => {
+    await open();
+    act(() => q<HTMLButtonElement>(".settings-content [data-settings-item] button")!.focus());
+    await type("読み上げ");
+    await press("Enter");
+    await press("Escape");
+    expect(document.activeElement).toBe(q(".settings-rail-item--active"));
+    expect((document.activeElement as HTMLElement).dataset.section).toBe("tts");
+  });
+
+  it("keeps the choice when a late answer takes out a result above it", async () => {
+    let tell: (v: unknown) => void = () => {};
+    const late = new Promise((resolve) => (tell = resolve));
+    answers = (path) => (path === "api/mcp-catalog" ? late : standard(path));
+    await open();
+    await type("mcp");
+    const above = hits().indexOf("mcp.catalog");
+    const below = hits()[above + 1];
+    expect(above).toBeGreaterThanOrEqual(0);
+    expect(below).toBeTruthy();
+    while (chosen() !== below) await press("ArrowDown");
+    tell({ enabled: false });
+    await settle();
+    expect(hits()).not.toContain("mcp.catalog");
+    expect(chosen()).toBe(below);
+  });
+
+  it("does not take the previous tenant's answer after a switch", async () => {
+    let tell: (v: unknown) => void = () => {};
+    const late = new Promise((resolve) => (tell = resolve));
+    answers = (path) => (path === "api/mcp-catalog" ? late : standard(path));
+    await open();
+    await type("catalog");
+    answers = standard;
+    act(() => useTenantStore.setState((s) => ({ identityRev: s.identityRev + 1 })));
+    await settle();
+    tell({ enabled: false });
+    await settle();
+    expect(hits()).toContain("mcp.catalog");
+  });
+
+  it("shows what the Agents page has just asked the Agent again", async () => {
+    let allowed: readonly string[] = CARD_KINDS.filter((k) => k !== "kiro");
+    answers = (path) => (path === "api/agents/kinds" ? catalogOf(allowed) : standard(path));
+    await open();
+    act(() => useSettingsUI.getState().openSettings("agents"));
+    await settle();
+    expect(await results("kiro")).not.toContain("agents.kiro.enabled");
+    allowed = CARD_KINDS;
+    const off = [...document.querySelectorAll<HTMLButtonElement>('[data-settings-item="agents.claude.enabled"] button')].at(-1)!;
+    act(() => off.click());
+    // The page asks again once the save has landed, or after giving up on it; the periodic
+    // refresh is further off.
+    await settle(16_000);
+    expect(hits()).toContain("agents.kiro.enabled");
+  });
+
+  it("lets the field go on a phone once a result is open", async () => {
+    const before = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: true,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })) as never;
+    try {
+      await open();
+      await type("テーマ");
+      expect(document.activeElement).toBe(field());
+      await press("Enter");
+      expect(document.activeElement).not.toBe(field());
+      expect(q(".settings-layout.entered")).not.toBeNull();
+    } finally {
+      window.matchMedia = before;
+    }
+  });
+
   it("sends nothing of what is typed and writes nothing", async () => {
     await open();
     await type("zzqx");

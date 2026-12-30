@@ -1,6 +1,7 @@
 // The search field at the top of the settings rail. While it holds words, its results stand where the
 // pages were; the content pane stays, so results can be opened one after another.
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { useT } from "../../../lib/i18n/index.ts";
 import { mobileMatches } from "../../../lib/device.ts";
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
@@ -31,7 +32,8 @@ export function SettingsSearch({
 }) {
   const tr = useT();
   const [query, setQuery] = useState("");
-  const [picked, setPicked] = useState(0);
+  /** The chosen result by id; null is the first one. */
+  const [picked, setPicked] = useState<string | null>(null);
   const listId = useId();
   const input = useRef<HTMLInputElement>(null);
   /** What had the focus before the search took it; Escape gives it back. */
@@ -41,8 +43,9 @@ export function SettingsSearch({
   const itemOffered = useOfferedItems(used);
   const searching = query.trim() !== "";
   const hits = searching ? searchSettings(query, { section: hasPage, item: itemOffered }) : [];
-  // The results can shrink under the choice: an answer about the deployment arrives late.
-  const sel = Math.min(picked, Math.max(0, hits.length - 1));
+  // Not by place: a late answer about the deployment can take out a result above the choice, and
+  // Enter would then open its neighbour. A choice that is itself taken out falls to the first.
+  const sel = Math.max(0, hits.findIndex((h) => idOf(h) === picked));
   const selRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     selRef.current?.scrollIntoView?.({ block: "nearest" });
@@ -56,10 +59,19 @@ export function SettingsSearch({
   };
 
   const leave = () => {
-    setQuery("");
-    setPicked(0);
-    const to = before.current;
-    if (to?.isConnected) to.focus();
+    // The pages have to be back before the focus moves: what had it may be one of them.
+    flushSync(() => {
+      setQuery("");
+      setPicked(null);
+    });
+    const from = before.current;
+    if (!from) return;
+    if (from.isConnected) return from.focus();
+    // Gone meanwhile: a page of the rail is drawn anew, and anything in the content went with the
+    // page a result left, so the current page's entry stands in for it.
+    const rail = input.current?.closest(".settings-rail");
+    const key = from.dataset.section;
+    rail?.querySelector<HTMLElement>(key ? `[data-section="${key}"]` : ".settings-rail-item--active")?.focus();
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -76,7 +88,8 @@ export function SettingsSearch({
     if (composing(e) || !searching) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
-      setPicked(Math.max(0, Math.min(sel + (e.key === "ArrowDown" ? 1 : -1), hits.length - 1)));
+      const next = hits[sel + (e.key === "ArrowDown" ? 1 : -1)];
+      if (next) setPicked(idOf(next));
     } else if (e.key === "Enter") {
       e.preventDefault();
       if (hits[sel]) open(hits[sel]);
@@ -105,7 +118,7 @@ export function SettingsSearch({
           value={query}
           onChange={(e) => {
             setQuery(e.target.value);
-            setPicked(0);
+            setPicked(null);
           }}
           onFocus={(e) => {
             setUsed(true);
@@ -131,7 +144,7 @@ export function SettingsSearch({
               className={"settings-search-hit" + (i === sel ? " settings-search-hit--sel" : "")}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => {
-                setPicked(i);
+                setPicked(idOf(h));
                 open(h);
               }}
             >

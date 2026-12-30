@@ -57,6 +57,24 @@ describe("useMemberCatalog", () => {
     expect(seen!.pending).toBeFalsy();
   });
 
+  it("takes the answer to what another mounted reader asks, with one request", async () => {
+    let other: ReturnType<typeof useMemberCatalog> | null = null;
+    const Other = () => {
+      other = useMemberCatalog(true);
+      return null;
+    };
+    await act(async () => root!.render(<><Probe /><Other /></>));
+    expect(pending).toHaveLength(1);
+    pending[0].resolve(answer("claude"));
+    await flush();
+    await act(async () => void other!.refresh());
+    expect(pending).toHaveLength(2);
+    pending[1].resolve(answer("codex"));
+    await flush();
+    expect([...seen!.kinds!.keys()]).toEqual(["codex"]);
+    expect([...other!.kinds!.keys()]).toEqual(["codex"]);
+  });
+
   it("never shows the previous principal's catalogue after an identity switch", async () => {
     await act(async () => root!.render(<Probe />));
     pending[0].resolve(answer("claude"));
