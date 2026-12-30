@@ -290,6 +290,74 @@ describe.each(switches)("a dialog stacked on the hub when %s comes", (_, move) =
       expect(useLaunchSeed.getState().prompt).toBe("new scope's seed");
     });
   });
+
+  // Opened from outside the hub (a clone's toast), so it can also cover an SSM login or a hub
+  // locked to a space.
+  describe.each(["an SSM login", "a hub seeded with a space"])("over %s", (what) => {
+    it.each(["Escape", "back"] as const)("stays above the new scope's hub, and is what %s closes", async (key) => {
+      if (what === "an SSM login") {
+        let created!: (v: unknown) => void;
+        apiPost.mockImplementation((...a: unknown[]) => (a[0] === "api/sessions" ? new Promise((r) => (created = r)) : Promise.resolve({})));
+        await openAt("ssm");
+        await click(button("web"));
+        // Not at once: the lock's own history.back() has to land before the unlock pushes again,
+        // since jsdom drops a traversal that a pushState overtakes.
+        await act(async () => await new Promise((r) => setTimeout(r, 30)));
+        await act(async () => created({ name: "ssm-1" }));
+        await settle();
+        expect(byTest("ssm-login")).not.toBeNull();
+      } else {
+        useLaunchSeed.getState().set("older text");
+        useLaunchSeed.getState().setSpace("old-aaa");
+        await openAt();
+      }
+      await act(async () => useLaunchTarget.getState().open({ name: "app", path: "/home/dev/repos/app", branch: "main" } as never));
+      await settle();
+      const panels = () => [...document.querySelectorAll(".ui-modal")];
+      const dialog = panels().pop()!;
+      await move();
+      expect(byTest("ssm-login")).toBeNull();
+      expect(panels()).toHaveLength(2);
+      expect(panels()[1]).toBe(dialog);
+      await act(async () => void peel[key]());
+      await settle();
+      expect(panels()).toHaveLength(1);
+      expect(hubBox()).not.toBeNull();
+      expect(document.querySelector<HTMLButtonElement>(".start-place-chip--btn")!.disabled).toBe(false); // no longer locked to the older scope's space
+    });
+  });
+});
+
+it("neither clones in the scope switched to nor unlocks its hub when a team clone's connection check answers late", async () => {
+  useUIStateStore.setState({ state: { effective: { launch: { agent: "", model: "", driver: "", permission_mode: "", budget_usd: null }, repos: ["team/fresh"], ops: {} } } as never });
+  useReposStore.setState({ repos: [{ name: "app", path: "/home/dev/repos/app", branch: "main" }] as never });
+  const conns = { github: { connected: true } };
+  const answers: ((v: unknown) => void)[] = [];
+  let hold = false;
+  const usual = apiGet.getMockImplementation()!;
+  apiGet.mockImplementation((path: string) => (path !== "api/connections" ? usual(path) : hold ? new Promise((r) => answers.push(r)) : Promise.resolve(conns)));
+  writeFoldValue("af-start-section", "repo");
+  await openAt();
+  hold = true;
+  await click(button("team/fresh"));
+  expect(answers).toHaveLength(1);
+  hold = false;
+  await switchTo({ tenant: "other" });
+  // The new scope's own work, out while the older check answers.
+  writeFoldValue("af-start-section", "other");
+  await settle();
+  initRepo.mockReturnValue(new Promise(() => {}));
+  await click([...document.querySelectorAll(".start-sec-head")].find((b) => b.textContent?.includes(t("start.sec_other"))));
+  await click(button(t("start.newdir_title")));
+  await typeInto(document.querySelector<HTMLInputElement>(".ui-modal-body input")!, "mine");
+  await click(button(t("start.create_and_continue")));
+  expect(initRepo).toHaveBeenCalledTimes(1);
+  const locked = () => !!document.querySelector(".ui-modal-lock")!.hasAttribute("inert");
+  expect(locked()).toBe(true);
+  await act(async () => answers[0](conns));
+  await settle();
+  expect(cloneRepo).not.toHaveBeenCalled();
+  expect(locked()).toBe(true);
 });
 
 describe("a launch that finishes late", () => {

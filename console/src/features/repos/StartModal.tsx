@@ -105,63 +105,69 @@ export function StartModal(props: StartModalProps) {
   // previous scope. The Modal around them stays mounted, or it would come back on top of a dialog
   // stacked on the hub, on screen and for Escape and back alike.
   const run = useScopeSwitches((s) => s.n);
+  const inScope = () => useScopeSwitches.getState().n === run;
   // Held here because the Modal's close lock needs it. It belongs to the scope that set it: work
   // still out from the previous one neither locks nor unlocks the new one's hub.
   const [busyOf, setBusyOf] = useState({ run, on: false });
   const busy = busyOf.on && busyOf.run === run;
-  const setBusy = (on: boolean) => setBusyOf((cur) => (on || cur.run === run ? { run, on } : cur));
+  const setBusy = (on: boolean) => {
+    if (inScope()) setBusyOf({ run, on });
+  };
   // After creating a kind=ssm session: the created name while the SSO handshake runs, and the
   // onClose of the opening it was created in, which does nothing once a newer one has the hub.
   // Shown only in the scope it was created in: in another one it would poll, and delete on
   // cancel, a session name that means something else there.
   const [ssmLogin, setSsmLogin] = useState<{ run: number; name: string; close: () => void } | null>(null);
   const onSsmStarted = (name: string) => {
-    if (useScopeSwitches.getState().n === run) setSsmLogin({ run, name, close: onClose });
+    if (inScope()) setSsmLogin({ run, name, close: onClose });
+  };
+  const login = ssmLogin?.run === run ? ssmLogin : null;
+  // The login goes either way: a newer opening that kept the hub is in front again.
+  const endLogin = () => {
+    setSsmLogin(null);
+    login?.close();
   };
 
-  // SSO handshake takes over the dialog (modal swap — safe since backClose
-  // suppresses its own history echoes).
-  if (ssmLogin?.run === run) {
-    // Gone either way: a newer opening that kept the hub is shown again.
-    const done = () => {
-      setSsmLogin(null);
-      ssmLogin.close();
-    };
-    return (
-      <SsmLoginModal
-        name={ssmLogin.name}
-        onReady={(n) => {
-          void refreshSessions();
-          openSessionTerminal(n);
-          done();
-        }}
-        onCancel={done}
-      />
-    );
-  }
-
   return (
-    <Modal
-      title={
-        <>
-          <Icon name="rocket" /> {tr("start.begin")}
-        </>
-      }
-      onClose={onClose}
-      lockClose={busy}
-    >
-      <StartContents key={run} {...props} busy={busy} setBusy={setBusy} onSsmStarted={onSsmStarted} />
-    </Modal>
+    <>
+      <Modal
+        title={
+          <>
+            <Icon name="rocket" /> {tr("start.begin")}
+          </>
+        }
+        onClose={onClose}
+        lockClose={busy}
+      >
+        {/* Also started over when a seeded space is dropped: the form reads it only on mount. */}
+        <StartContents key={`${run}:${props.seedSpace ?? ""}`} {...props} busy={busy} setBusy={setBusy} inScope={inScope} onSsmStarted={onSsmStarted} />
+      </Modal>
+      {/* The SSO handshake, stacked on the hub rather than swapped in: a hub mounted again when the
+          login goes would come up over a dialog opened on top of the login meanwhile. */}
+      {login && (
+        <SsmLoginModal
+          name={login.name}
+          onReady={(n) => {
+            void refreshSessions();
+            openSessionTerminal(n);
+            endLogin();
+          }}
+          onCancel={endLogin}
+        />
+      )}
+    </>
   );
 }
 
 interface StartContentsProps extends StartModalProps {
   busy: boolean;
   setBusy: (on: boolean) => void;
+  /** Whether the scope these contents were mounted for is still the active one. */
+  inScope: () => boolean;
   onSsmStarted: (name: string) => void;
 }
 
-function StartContents({ busy, setBusy, onSsmStarted, kinds, access, claudeExpired, settling, draft, onLaunchSpace, onClose, onPickRepo, onPickHome, onPickProjects, pickPending = false, seedSpace = "", seedKind, seedTitle = "", startStage = null, opening = 0, isCurrent = () => true }: StartContentsProps) {
+function StartContents({ busy, setBusy, inScope, onSsmStarted, kinds, access, claudeExpired, settling, draft, onLaunchSpace, onClose, onPickRepo, onPickHome, onPickProjects, pickPending = false, seedSpace = "", seedKind, seedTitle = "", startStage = null, opening = 0, isCurrent = () => true }: StartContentsProps) {
   useKindCatalogVersion(); // effort / start-mode rows and the driver sent depend on the catalog's facts
   const toast = useToast();
   const tr = useT();
@@ -293,6 +299,8 @@ function StartContents({ busy, setBusy, onSsmStarted, kinds, access, claudeExpir
     setBusy(true);
     try {
       const d = await api("api/connections").catch(() => null);
+      // The clone would be sent to the scope switched to.
+      if (!inScope()) return;
       if (!d || d.error || teamCloneHost(d as ConnectionsStatus) !== c.host) {
         setConns(d && !d.error ? (d as ConnectionsStatus) : null);
         toast(tr("start.team_clone_host_changed"), { kind: "error" });
@@ -499,7 +507,10 @@ function StartContents({ busy, setBusy, onSsmStarted, kinds, access, claudeExpir
       )}
 
       {stage === "ssm" && (
-        <SsmStage busy={busy} setBusy={setBusy} ssmProfiles={ssmProfiles} onStarted={onSsmStarted} layout="modal" onBack={() => setStage("place")} onClose={onClose} />
+        <SsmStage busy={busy} setBusy={setBusy} ssmProfiles={ssmProfiles} onStarted={(name) => {
+          if (isCurrent()) setStage("place"); // the hub stays mounted below the login — leave it reset
+          onSsmStarted(name);
+        }} layout="modal" onBack={() => setStage("place")} onClose={onClose} />
       )}
     </>
   );
