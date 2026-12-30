@@ -85,6 +85,23 @@ func TestReadAgentsScreen(t *testing.T) {
 	}
 }
 
+// The recorded boxes, not the model's: what stands between "❯" and the text is part of the check.
+func TestConversationBox(t *testing.T) {
+	for name, want := range map[string]bool{
+		"agents_rail_placeholder_cursor_on_agent.txt": false,
+		"agents_rail_placeholder_cursor_in_box.txt":   false,
+		"agents_rail_scrolled_narrow.txt":             false,
+		"agents_rail_draft.txt":                       false,
+		"agents_rail_back_on_main.txt":                true,
+		"idle_bypass_hint.txt":                        true,
+		"modal_folder_trust.txt":                      false,
+	} {
+		if got := conversationBox(readFrame(t, name)); got != want {
+			t.Errorf("conversationBox(%s) = %v, want %v", name, got, want)
+		}
+	}
+}
+
 // railModel answers keys the way claude's rail was measured to (testdata/footers/SOURCE.txt).
 type railModel struct {
 	agents    int
@@ -157,9 +174,9 @@ func (m *railModel) capture() (string, bool) {
 // render draws five agent rows at most, as claude does, with the rest counted.
 func (m *railModel) render() string {
 	const rule = "────────────────────────"
-	box := "❯ " + m.draft
+	box := "❯\u00a0" + m.draft
 	if m.bound > 0 && m.draft == "" {
-		box = "❯ \x1b[2mMessage @general-purpose…\x1b[0m"
+		box = "❯\u00a0\x1b[2mMessage @general-purpose…\x1b[0m"
 	}
 	if m.home {
 		return rule + "\n❯ \x1b[2mdescribe a task for a new session\x1b[0m\n" + rule + "\n  bypass permissions · enter to return"

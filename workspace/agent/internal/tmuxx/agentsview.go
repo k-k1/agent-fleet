@@ -225,12 +225,14 @@ func composerRules(plain []string) (top, bottom int) {
 	return top, bottom
 }
 
-// agentPlaceholderRe matches the ghost text in the empty input box of a selected agent.
-var agentPlaceholderRe = regexp.MustCompile(`^\x{276F}\s*Message @`)
+// agentPlaceholderRe matches the ghost text in the empty input box of a selected agent. Claude puts
+// a NON-BREAKING space (U+00A0) after "❯", which \s does not match.
+var agentPlaceholderRe = regexp.MustCompile(`^\x{276F}[\s\x{00A0}]*Message @`)
 
 // conversationBox tells the conversation's input box from a selected agent's without the rail: the
 // box is empty and lacks the placeholder that an agent's empty box always holds (measured on
-// 2.1.358). A draft answers false, because it stays in the box from one to the other.
+// 2.1.358). A draft answers false, because it stays in the box from one to the other. 2.1.220 draws no
+// placeholder; what holds there is that Esc on the home screen always came back to main.
 func conversationBox(styled string) bool {
 	_, plain := StyledRows(styled)
 	top, _ := composerRules(plain)
