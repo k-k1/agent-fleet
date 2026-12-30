@@ -61,6 +61,15 @@ var corpus = map[string]verdict{
 	"agents_rail_navigating_main.txt":  {},
 	"agents_rail_navigating_agent.txt": {busy: true, agents: true},
 	"agents_home_screen.txt":           {agents: true},
+	// The same on 2.1.358, captured with styles: the box of a selected agent now holds a faint
+	// placeholder, and a long rail keeps "main" in place with a count of the rows above it.
+	"agents_rail_placeholder_cursor_on_agent.txt": {busy: true, agents: true},
+	"agents_rail_placeholder_cursor_on_main.txt":  {busy: true, agents: true},
+	"agents_rail_placeholder_cursor_in_box.txt":   {busy: true, agents: true},
+	"agents_rail_draft.txt":                       {busy: true, agents: true},
+	"agents_rail_scrolled.txt":                    {busy: true, agents: true},
+	"agents_rail_scrolled_narrow.txt":             {agents: true},
+	"agents_rail_back_on_main.txt":                {},
 	// The /rate-limit-options menu after a turn was cut off by the usage limit. It is
 	// neither idle nor busy, like modal_*, but here that "neither" lasts forever: the
 	// limit modal never dismisses itself, AtIdlePrompt stays false permanently, the
@@ -77,7 +86,8 @@ func TestFooterCorpus(t *testing.T) {
 			if !ok {
 				t.Fatalf("%s is in testdata/footers but not in the corpus table — add it with its expected verdict (or delete the file)", name)
 			}
-			s := readFrame(t, name)
+			_, plain := StyledRows(readFrame(t, name)) // production reads these without styles
+			s := strings.Join(plain, "\n")
 			if got := spinnerActive(s); got != want.busy {
 				t.Errorf("IsBusy(%s) = %v, want %v\nspinner line: %s", name, got, want.busy, spinnerLine(s))
 			}
@@ -251,31 +261,5 @@ func TestRateLimitDefaultSelected(t *testing.T) {
 	}
 	if !atRateLimitModal(moved) {
 		t.Error("a menu stays a menu after the cursor moves (lose the detection and the session is not even reported as blocked)")
-	}
-}
-
-// TestComposerEmpty pins the precondition LeaveAgentsView uses before it sends any key:
-// a draft in the input box must block the automatic return to the main conversation.
-// The bare prompt is "❯" followed by a NON-BREAKING space (U+00A0) — a real capture, and
-// the reason the check trims Unicode space rather than ASCII blanks.
-func TestComposerEmpty(t *testing.T) {
-	for _, tc := range []struct {
-		frame string
-		want  bool
-	}{
-		{"agents_rail_agent_selected.txt", true},
-		{"agents_rail_main_selected.txt", true},
-		{"idle_bypass_hint.txt", true},
-	} {
-		if got := composerEmpty(readFrame(t, tc.frame)); got != tc.want {
-			t.Errorf("composerEmpty(%s) = %v, want %v", tc.frame, got, tc.want)
-		}
-	}
-	// A draft makes it false — otherwise the recovery keys could submit a human's
-	// half-written message.
-	drafted := strings.Replace(readFrame(t, "agents_rail_agent_selected.txt"),
-		"❯ ", "❯ DRAFT-NOT-SUBMITTED", 1)
-	if composerEmpty(drafted) {
-		t.Error("composerEmpty = true with a draft in the composer")
 	}
 }

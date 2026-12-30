@@ -16,6 +16,7 @@ func TestTurnRefusesAPaneThatTakesTheTextAsSomethingElse(t *testing.T) {
 	for frame, want := range map[string]string{
 		"modal_rate_limit.txt":           "rate_limit_modal",
 		"agents_rail_agent_selected.txt": "agents_view",
+		"agents_rail_scrolled.txt":       "agents_view",
 	} {
 		for _, op := range []string{"start", "steer"} {
 			for _, confirm := range []string{"", `,"confirm_submit":true`} {

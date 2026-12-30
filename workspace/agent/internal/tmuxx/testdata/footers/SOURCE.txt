@@ -117,21 +117,46 @@ modal_rate_limit.txt           The `/rate-limit-options` menu after a turn was c
                                was masked. Only the structural parts — the menu, the ruled
                                lines and the spinner row — are kept.
 
+The same screens on claude 2.1.358 (2026-12-30), taken with `capture-pane -p -e`, so they keep
+their styles; the corpus test strips them for the predicates that read the pane without styles:
+
+agents_rail_placeholder_cursor_on_agent.txt  Right after ↓ ↓ Enter on an agent. **The input box
+                               holds a placeholder, "Message @general-purpose…"**, faint
+                               (ESC[2m); without styles it reads like a draft. The rail's cursor
+                               stays on the agent's row.
+agents_rail_placeholder_cursor_on_main.txt   Then ↑: the cursor on main, the agent still selected.
+agents_rail_placeholder_cursor_in_box.txt    Then ↑ again: the cursor is back in the input box and
+                               the placeholder's first cell is in reverse video, not faint.
+agents_rail_draft.txt          Text typed to the agent: not faint.
+agents_rail_back_on_main.txt   ↓ and Enter on main: main is selected and the rail is still open.
+agents_rail_scrolled.txt       14 agents, the 9th selected. The rail shows five rows; main stays in
+                               place and its row also says "↑ 4 more".
+agents_rail_scrolled_narrow.txt  The same at 20 columns: the placeholder is cut off.
+
 Getting back from the agents view to the main conversation (measured; used by LeaveAgentsView)
 ----------------------------------------------------------------------------------------------
-- When the rail is bound to an agent: **↓ -> Enter -> ↑**. ↓ opens the rail selection with
-  the cursor on the first row (main) / Enter returns to main's view / ↑ on the first row
-  closes the rail selection. Characters typed afterwards were confirmed to land in the main
-  transcript.
+- Agent selected, cursor in the input box: **↓** opens the rail with the cursor on main, on both
+  versions and also when the rail is scrolled.
+- Cursor on an agent's row: **↑** moves up a row (2.1.358; one at a time, scrolling as needed).
+  2.1.220 needed ↓ Enter ↑ in every case; on 2.1.358 that leaves the agent selected, because the
+  cursor stays on the agent's row after Enter.
+- Cursor on main: **Enter** selects main, then **↑** closes the rail. Characters typed afterwards
+  land in the main transcript.
 - On the agents home screen: **Esc**.
-- Do nothing while a draft is left in the box (Enter during rail selection was confirmed not
-  to send, but if the display had drifted, sending something a person was still writing
-  would be unrecoverable). Measured: with a draft present composerEmpty=false and no
-  recovery is attempted.
+- **Esc with an agent selected and the cursor in the input box stops that agent**, and ↑ there
+  recalls a prompt from the history ("─── History 1/1 ───"). So neither is ever sent blind.
+- A draft moves along between main and the agents. With one in the box nothing is pressed: Enter on
+  the rail was confirmed not to send, but if the display had drifted, sending something a person was
+  still writing would be unrecoverable.
+
+A real background agent is not needed to repeat this: an isolated claude (own HOME,
+CLAUDE_CONFIG_DIR and tmux socket, a fake API key) with ANTHROPIC_BASE_URL at a local server that
+answers the first request with `Agent` tool calls (run_in_background) and the agents' requests with
+`Bash sleep 900` draws the same rail and spends no quota.
 
 Notes
 -----
-- **The five agents_* frames are control probes on claude 2.1.220** (2026-07-30). One
+- **The first five agents_* frames are control probes on claude 2.1.220** (2026-07-30). One
   background agent (`sleep 150`) was run, and the rail operations, the agent view and the
   agents home screen were walked through in order. The rail's circles are U+25CF (selected)
   / U+25EF (unselected), and the input box row is "❯ + U+00A0" — an emptiness test that
