@@ -274,6 +274,9 @@ shape a change has to fit.
     What can hide an item has to open for it: a disclosure says what it `holds`, a page with
     views names the item's `view`, and an item another setting hides names it in `needs`,
     and one that only some deployments can have names what it `requires`.
+  - Tenant settings and admin have entries too, in lists of their own (`items/tenant.ts`,
+    `items/deployment.ts`), each with the role that sees it. They hold no value: whatever
+    proposes, backs up or restores settings reads the personal list only.
   - **Showing a setting never saves one.** Opening a link only opens
     (`SettingsDialog.item.dom.test.tsx` opens every page and expects no write).
   - A tab whose capability the deployment lacks is not shown at all — for example cloud

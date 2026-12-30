@@ -149,7 +149,7 @@ export function TenantBranchRulesView({ slug }: { slug: string }) {
           </span>
         </h4>
         <p className="admin-hint">{tr("tenant.branch_rules_note")}</p>
-        <label className="admin-fld wide">
+        <label className="admin-fld wide" data-settings-item="tenant.branch-rules.rules">
           <span className="af-cap">{tr("tenant.branch_rules_json")}</span>
           <textarea {...NO_AUTOFILL}
             className="branch-rules-json"

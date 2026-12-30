@@ -215,12 +215,12 @@ export function TenantLoginRules({
       <div className="admin-fgroup">
         <h4>{tr("admin.login_rules")}<span className="af-note">{tr("admin.login_rules_note")}</span></h4>
         <div className="admin-fgrid">
-          <label className="admin-fld">
+          <label className="admin-fld" data-settings-item="tenant.rules.auto-join">
             <span className="af-cap">{tr("admin.auto_join_domains")}</span>
             <input {...NO_AUTOFILL} type="text" placeholder="@sales.acme.co.jp" value={autoJoin} onChange={(e) => setAutoJoin(e.target.value)} />
             <span className="af-unit">{tr("admin.auto_join_domains_unit")}</span>
           </label>
-          <label className="admin-fld">
+          <label className="admin-fld" data-settings-item="tenant.rules.invite">
             <span className="af-cap">{tr("admin.invite_domains")}</span>
             <input {...NO_AUTOFILL} type="text" placeholder="@acme.co.jp" value={domains} onChange={(e) => setDomains(e.target.value)} />
             <span className="af-unit">{tr("admin.invite_domains_unit")}</span>
@@ -262,8 +262,8 @@ export function TenantLoginRulesView({
 }) {
   const tr = useT();
   const loginURL = new URL("login/" + encodeURIComponent(slug), document.baseURI).toString();
-  const row = (cap: string, value: string, note: string) => (
-    <div className="admin-fld">
+  const row = (name: "auto-join" | "invite", cap: string, value: string, note: string) => (
+    <div className="admin-fld" data-settings-item={`tenant.rules.${name}`}>
       <span className="af-cap">{cap}</span>
       <span className={"af-val" + (value ? "" : " unset")}>{value || tr("tenant.rules_unset")}</span>
       <span className="af-unit">{note}</span>
@@ -277,8 +277,8 @@ export function TenantLoginRulesView({
           <span className="af-note">{tr("tenant.rules_readonly_note")}</span>
         </h4>
         <div className="admin-fgrid">
-          {row(tr("admin.auto_join_domains"), (tenant?.auto_join_domains || "").trim(), tr("tenant.rules_autojoin_note"))}
-          {row(tr("admin.invite_domains"), (tenant?.allowed_domains || "").trim(), tr("tenant.rules_invite_note"))}
+          {row("auto-join", tr("admin.auto_join_domains"), (tenant?.auto_join_domains || "").trim(), tr("tenant.rules_autojoin_note"))}
+          {row("invite", tr("admin.invite_domains"), (tenant?.allowed_domains || "").trim(), tr("tenant.rules_invite_note"))}
         </div>
         {/* The two method columns are not here (§61.17.5). A read-only CSV would not answer
             "how do we sign in", so point at the sign-in methods surface, which lists them as

@@ -313,7 +313,7 @@ export function EnginesAdminView() {
                 An external row gets two: `off` closes the route, `on` opens it, and `ondemand`
                 has nothing to buy or stop — the API refuses it with 400 (ADR 0076 decision 5). */}
             {isSuper && (
-              <span className="seg sm">
+              <span className="seg sm" data-settings-item="deployment.engines.mode">
                 {engineModes(e).map((m) => (
                   <button
                     key={m}
@@ -496,7 +496,7 @@ function EngineIdle({ row, busy, onSave }: { row: EngineRow; busy: boolean; onSa
   const minutes = Number(draft);
   const valid = Number.isInteger(minutes) && minutes >= minimum && minutes <= 1440;
   return (
-    <div className="engines-negative">
+    <div className="engines-negative" data-settings-item="deployment.engines.idle">
       <label className="engines-model-add-row">
         <span>{tr("admin.engines_idle_label")}</span>
         <input {...NO_AUTOFILL}
@@ -566,7 +566,7 @@ function EngineNegative({
   const max = row.negative_max || 500;
   const tooLong = draft.length > max;
   return (
-    <div className="engines-negative">
+    <div className="engines-negative" data-settings-item="deployment.engines.negative">
       <label className="engines-model-add-row">
         <span>{tr("admin.engines_negative_label")}</span>
         <input {...NO_AUTOFILL}
@@ -650,7 +650,7 @@ function EngineClassPicker({
       : "";
   const trail = row.offer_trail || [];
   return (
-    <div className="engines-class">
+    <div className="engines-class" data-settings-item="deployment.engines.class">
       {/* Which offer is answering, in the panel's first line about this box. Decision 11 takes it
           from the service's strategy and not from what the CP chose: a remembered choice starts
           lying the moment CloudFormation rewrites the service, which is the shape of the ADR 0074
@@ -792,7 +792,7 @@ function EngineClassPicker({
           answer being generated is lost, and the next request waits out a cold start of minutes.
           An administrator who has read that is the only one who should be able to tick this. */}
       {spotGate && (
-        <div className="engines-spot">
+        <div className="engines-spot" data-settings-item="deployment.engines.spot">
           <label className="engines-spot-allow">
             <input
               type="checkbox"

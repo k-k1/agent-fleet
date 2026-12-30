@@ -1,7 +1,7 @@
 // From prefs.ts, not the lib/settings.ts barrel: that one starts the sync, which needs a browser.
 import { isDeviceLocalSetting, type Settings } from "../../../lib/settings/prefs.ts";
 import type { MsgKey } from "../../../lib/i18n/index.ts";
-import type { ItemClass, ItemText, ItemValues, SettingsItem } from "./types.ts";
+import type { ItemClass, ItemText, ItemValues, OrgItem, SettingsItem } from "./types.ts";
 
 type Rest = Partial<Pick<SettingsItem, "under" | "file" | "effect" | "resets" | "view" | "needs" | "requires">>;
 
@@ -54,3 +54,28 @@ export const LIST: ItemValues = { type: "list" };
 export const TEXT: ItemValues = { type: "text" };
 export const oneOf = (of: readonly (string | number)[]): ItemValues => ({ type: "choice", of });
 export const range = (min: number, max: number, step: number): ItemValues => ({ type: "number", min, max, step });
+
+type OrgRest = Partial<Pick<OrgItem, "under" | "view" | "holds" | "adminOnly" | "ofMember" | "page">>;
+
+/** Entries for one side of the organisation's settings. The id is `<scope>.<page>.<name>`: a page
+ *  there can have the name of a personal one. */
+export const orgItems =
+  (scope: OrgItem["scope"], role: OrgItem["role"]) =>
+  (name: string, label: ItemText, words: readonly MsgKey[], rest: OrgRest = {}): OrgItem => ({
+    id: `${scope}.${name}`,
+    section: sectionOf(name),
+    scope,
+    role,
+    label,
+    class: "member",
+    file: "no",
+    holds: "value",
+    words,
+    ...rest,
+  });
+
+/** A page that is read as a whole: a report, with nothing on it to set. */
+export const reportPage = (scope: OrgItem["scope"], role: OrgItem["role"]) => {
+  const item = orgItems(scope, role);
+  return (section: string, label: MsgKey, words: readonly MsgKey[]): OrgItem => item(`${section}.page`, label, words, { holds: "area", page: true });
+};

@@ -1,4 +1,5 @@
-// The settings list covers every control of personal settings (ADR 0160 decision 1). Read this when
+// The settings list covers every control of personal settings (ADR 0160 decision 1); orgItems.test.ts
+// does the same for tenant settings and Admin. Read this when
 // it fails on a control you added:
 //
 //  1. Add an entry to ./personal.ts, ./agents.ts, ./connections.ts or ./workspace.ts.
@@ -11,8 +12,10 @@ import { describe, expect, it } from "vitest";
 import { ja } from "../../../lib/i18n/locales/ja.ts";
 import { en } from "../../../lib/i18n/locales/en.ts";
 import { DEFAULTS, TTS_RESET, type Settings } from "../../../lib/settings/prefs.ts";
-import { SettingsScan, type Finding } from "../../../test/settingsItemScan.ts";
+import { SettingsScan, unexplained, type NotItem } from "../../../test/settingsItemScan.ts";
+import { DEPLOYMENT_ITEMS, DEPLOYMENT_SECTIONS } from "./deployment.ts";
 import { SETTINGS_ITEMS, SETTINGS_SECTIONS, type SettingsItem } from "./index.ts";
+import { TENANT_ITEMS, TENANT_SECTIONS } from "./tenant.ts";
 
 const SRC = new URL("../../../", import.meta.url);
 const DIALOG = "features/settings/SettingsDialog.tsx";
@@ -34,12 +37,12 @@ const SKIP = new Set(["ui/Modal.tsx", "ui/ToastProvider.tsx", "ui/ConfirmProvide
 const SINGLE = new Set(["ui/ModelPicker.tsx#ModelPicker"]);
 // What a keyboard command runs.
 const LOADS = new Set(["features/sessions/attentionJump.ts"]);
-const scanOf = (reader = read) => new SettingsScan({ read: reader, coverOf, skip: SKIP, single: SINGLE, loads: LOADS });
+const scanOf = (reader = read) => new SettingsScan({ read: reader, dialogs: new Set([DIALOG]), coverOf, skip: SKIP, single: SINGLE, loads: LOADS });
 
 const S = "features/settings/";
 /** Controls that set nothing. `source` is a part of the control's own tag; one that no longer
  *  matches fails, so the list cannot outlive the code. */
-const NOT_ITEMS: { at: string; source: string; why: string }[] = [
+const NOT_ITEMS: NotItem[] = [
   ...[
     "credentials/CredentialsTab.tsx#CredentialsTab",
     "agents/AgentsTab.tsx#AgentsTab",
@@ -102,21 +105,7 @@ const NOT_ITEMS: { at: string; source: string; why: string }[] = [
 
 const isPage = new Set(SETTINGS_ITEMS.filter((i) => i.page).map((i) => i.section));
 
-function check(scan: SettingsScan): { missing: string[]; used: Set<object> } {
-  const used = new Set<object>();
-  const missing = new Set<string>();
-  const say = (f: Finding) => `${f.at.split("#")[0]}:${f.line} in ${f.at.split("#")[1]}: ${f.source.slice(0, 160)}`;
-  for (const [section, roots] of scan.pages(DIALOG)) {
-    for (const root of roots) {
-      for (const f of scan.uncovered(root, isPage.has(section))) {
-        const known = NOT_ITEMS.filter((x) => x.at === f.at && f.source.includes(x.source));
-        known.forEach((x) => used.add(x));
-        if (!known.length) missing.add(say(f));
-      }
-    }
-  }
-  return { missing: [...missing], used };
-}
+const check = (scan: SettingsScan) => unexplained(scan, DIALOG, isPage, NOT_ITEMS);
 
 /** The real tree with one file changed; the change must take. */
 function changed(file: string, from: string, to: string): (f: string) => string | undefined {
@@ -302,7 +291,9 @@ describe("the entries", () => {
   });
 
   it("use every list of search words", () => {
-    const used = new Set<string>([...SETTINGS_ITEMS.flatMap((i) => i.words), ...SETTINGS_SECTIONS.map((s) => s.words)]);
+    const items = [...SETTINGS_ITEMS, ...TENANT_ITEMS, ...DEPLOYMENT_ITEMS];
+    const sections = [...SETTINGS_SECTIONS, ...TENANT_SECTIONS, ...DEPLOYMENT_SECTIONS];
+    const used = new Set<string>([...items.flatMap((i) => i.words), ...sections.map((s) => s.words)]);
     expect(Object.keys(ja).filter((k) => k.startsWith("setw.") && !used.has(k))).toEqual([]);
   });
 

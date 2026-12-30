@@ -87,3 +87,22 @@ export interface SettingsSection {
   /** As SettingsItem.words; they count for every item on the page. */
   words: MsgKey;
 }
+
+/** An entry for tenant settings or Admin (ADR 0162 decision 2). It is there for links and the search
+ *  only, so it carries what those need and no value, and it is kept in lists of its own: what
+ *  proposes, backs up, exports or restores a setting reads SETTINGS_ITEMS and never meets one. */
+export interface OrgItem extends Pick<SettingsItem, "id" | "section" | "label" | "under" | "words" | "view" | "page"> {
+  scope: "tenant" | "deployment";
+  class: "member";
+  file: "no";
+  /** Who sees it on the page. A tenant administrator can see one that only the deployment
+   *  administrator changes. The Control Plane decides what is allowed; this never does. */
+  role: "tenant_admin" | "super_admin";
+  /** What stands behind it: one setting, one setting edited with several controls, or a form,
+   *  table or action. */
+  holds: "value" | "list" | "area";
+  /** Drawn only where Admin shows a tenant, not in tenant settings. */
+  adminOnly?: true;
+  /** On the detail page of one member, whom a link cannot name. */
+  ofMember?: true;
+}

@@ -753,13 +753,13 @@ function AddMember({ slug, isSuper, onAdded }: { slug: string; isSuper: boolean;
     }
   };
   return (
-    <form className="form add-member" onSubmit={submit}>
+    <form className="form add-member" data-settings-item="tenant.members.add" onSubmit={submit}>
       <h5 className="admin-subhead">{tr("admin.add_member")}</h5>
       <div className="form-row">
         <input autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="email" />
         <input {...NO_AUTOFILL} value={key} onChange={(e) => setKey(e.target.value)} placeholder={tr("admin.or_user_key")} />
         {isSuper && (
-          <select value={role} onChange={(e) => setRole(e.target.value)}>
+          <select data-settings-item="tenant.members.add-role" value={role} onChange={(e) => setRole(e.target.value)}>
             <option value="member">member</option>
             <option value="tenant_admin">tenant_admin</option>
           </select>

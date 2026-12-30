@@ -108,7 +108,7 @@ export function TenantModelAccessView({ slug, isSuper = false }: { slug: string;
                     here (ADR 0138 D16, note of 2026-11-17). A tenant administrator never sees it,
                     and the CP refuses their cap write. */}
                 {isSuper && (
-                  <section className="admin-panel model-access-cap" data-cap-editor={slug}>
+                  <section className="admin-panel model-access-cap" data-settings-item="tenant.model-access.cap" data-cap-editor={slug}>
                     <h4>
                       {tr("admin.mpol_layer_tenant_cap")}
                       <span className="af-note">{tr("admin.mpol_revision", { n: view.cap.revision })}</span>
@@ -127,7 +127,7 @@ export function TenantModelAccessView({ slug, isSuper = false }: { slug: string;
                     />
                   </section>
                 )}
-                <section className="admin-panel model-access-rule">
+                <section className="admin-panel model-access-rule" data-settings-item="tenant.model-access.rule">
                   <h4>
                     {tr("tenant.model_access_rule")}
                     <span className="af-note">{tr("admin.mpol_revision", { n: view.tenant.revision })}</span>

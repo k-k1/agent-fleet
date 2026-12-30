@@ -114,7 +114,7 @@ export function McpTrustedHostsView() {
           </p>
         )}
         {data && !data.served && <p className="form-err">{tr("admin.mcptrust_not_served")}</p>}
-        <div className="brand-field">
+        <div className="brand-field" data-settings-item="deployment.mcp-trusted.hosts">
           <label htmlFor="mcptrust-hosts">{tr("admin.mcptrust_hosts")}</label>
           <textarea {...NO_AUTOFILL}
             id="mcptrust-hosts"

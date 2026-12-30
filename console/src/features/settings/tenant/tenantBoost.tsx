@@ -103,13 +103,13 @@ export function TenantBoostView({ slug }: { slug: string }) {
     <section className="admin-panel boost-policy">
       <h4>{tr("tenant.boost_title")}</h4>
       <p className="admin-hint">{tr("tenant.boost_note")}</p>
-      <label className="admin-check">
+      <label className="admin-check" data-settings-item="tenant.limits.boost">
         <input type="checkbox" checked={view.enabled} disabled={busy} onChange={(e) => save({ enabled: e.target.checked })} />{" "}
         {tr("tenant.boost_enabled")}
       </label>
       {view.enabled && (
         <>
-          <div className="le-presets">
+          <div className="le-presets" data-settings-item="tenant.limits.boost-size">
             <span className="admin-hint">{tr("tenant.boost_max")}</span>
             <button className={view.max_mem_mib === 0 ? "chip chip--on" : "chip"} aria-pressed={view.max_mem_mib === 0} disabled={busy} onClick={() => save({ max_mem_mib: 0 })}>
               {tr("tenant.boost_max_top")}
@@ -123,7 +123,7 @@ export function TenantBoostView({ slug }: { slug: string }) {
           <p className="admin-hint boost-current">
             {tr("tenant.boost_current", { size: view.max_mem_mib === 0 ? tr("tenant.boost_max_top") : fmtGbHint(view.max_mem_mib) })}
           </p>
-          <label className="admin-field">
+          <label className="admin-field" data-settings-item="tenant.limits.boost-hours">
             <span className="admin-hint">{tr("tenant.boost_hours")}</span>
             <input {...NO_AUTOFILL}
               type="number"

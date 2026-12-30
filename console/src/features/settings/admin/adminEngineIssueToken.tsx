@@ -132,7 +132,7 @@ export function EngineIssueTokenPanel() {
   };
 
   return (
-    <section className="admin-panel engines-issue">
+    <section className="admin-panel engines-issue" data-settings-item="deployment.engines.borrowing-token">
       <div className="usage-toolbar">
         <span>{tr("admin.engines_issue_head")}</span>
       </div>

@@ -400,7 +400,7 @@ export function PoolView() {
 
   return (
     <div className="admin-stage pool-view">
-      <section className="admin-panel">
+      <section className="admin-panel" data-settings-item="deployment.pool.slots">
         <h4>{tr("pool.slots_title")}</h4>
         <div className="res-tiles">
           <PoolTile label={tr("pool.provisioned")} value={`${pool.length}`} sub={tr("pool.of_max", { n: String(st.max_slots ?? 0) })} warn={atCap} />

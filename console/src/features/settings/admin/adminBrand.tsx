@@ -113,7 +113,7 @@ export function BrandAdminView() {
         </div>
         <p className="muted">{tr("admin.brand_note")}</p>
 
-        <div className="brand-field">
+        <div className="brand-field" data-settings-item="deployment.brand.color">
           <label>{tr("admin.brand_color")}</label>
           <div className="swatch-row">
             {presets.map((p) => (
@@ -131,7 +131,7 @@ export function BrandAdminView() {
           </div>
         </div>
 
-        <div className="brand-field">
+        <div className="brand-field" data-settings-item="deployment.brand.label">
           <label htmlFor="brand-label">{tr("admin.brand_label")}</label>
           <input {...NO_AUTOFILL}
             id="brand-label"

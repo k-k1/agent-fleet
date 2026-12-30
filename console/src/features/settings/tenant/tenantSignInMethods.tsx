@@ -342,8 +342,8 @@ export function TenantSignInMethods({
     if (!isSuper) {
       return (
         <span className="idp-flags">
-          <span className={"idp-flag" + (accepted ? " idp-flag--on" : "")}>{tr("admin.idp_accept")}</span>
-          <span className={"idp-flag" + (shown ? " idp-flag--on" : "")}>{tr("admin.idp_show")}</span>
+          <span data-settings-item="tenant.signin.accept" className={"idp-flag" + (accepted ? " idp-flag--on" : "")}>{tr("admin.idp_accept")}</span>
+          <span data-settings-item="tenant.signin.show" className={"idp-flag" + (shown ? " idp-flag--on" : "")}>{tr("admin.idp_show")}</span>
         </span>
       );
     }
@@ -354,7 +354,7 @@ export function TenantSignInMethods({
     const showLocked = shown && locks.showOffLocked;
     return (
       <span className="idp-flags">
-        <label className={"idp-flag" + (accepted ? " idp-flag--on" : "")} title={acceptLocked ? tr("admin.idp_accept_last") : undefined}>
+        <label data-settings-item="tenant.signin.accept" className={"idp-flag" + (accepted ? " idp-flag--on" : "")} title={acceptLocked ? tr("admin.idp_accept_last") : undefined}>
           <input
             type="checkbox"
             checked={accepted}
@@ -365,7 +365,7 @@ export function TenantSignInMethods({
         </label>
         {/* "show" is subordinate to "accept": the render path requires allowed even inside the
             hidden check, so turning "show" on for a row that is not accepted does nothing. */}
-        <label
+        <label data-settings-item="tenant.signin.show"
           className={"idp-flag" + (shown ? " idp-flag--on" : "")}
           title={!accepted ? tr("admin.idp_show_needs_accept") : showLocked ? tr("admin.idp_show_last") : undefined}
         >
@@ -391,7 +391,7 @@ export function TenantSignInMethods({
   });
 
   return (
-    <section className="admin-panel" ref={rootRef}>
+    <section className="admin-panel" data-settings-item="tenant.signin.methods" ref={rootRef}>
       <h4>
         {tr("admin.idp_title")}
         <span className="af-note">{tr("admin.idp_note")}</span>
@@ -457,7 +457,7 @@ export function TenantSignInMethods({
                     admin (decision 30). Hiding the button is presentation only — the CP's
                     setStatus is what actually enforces it. */}
                 {isSuper && row.status !== "active" && (
-                  <button type="button" className="ghost xs" disabled={busy} onClick={() => setStatus(row, "active")}>
+                  <button type="button" data-settings-item="tenant.signin.approve" className="ghost xs" disabled={busy} onClick={() => setStatus(row, "active")}>
                     {tr("admin.idp_approve")}
                   </button>
                 )}
@@ -791,7 +791,7 @@ export function SignInMethodRegister() {
   }
   const pending = rows.filter((r) => r.status === "pending").length;
   return (
-    <section className="admin-panel">
+    <section className="admin-panel" data-settings-item="deployment.register.methods">
       <h4>
         {tr("admin.idp_register")}
         {pending > 0 && <span className="af-note">{tr("admin.idp_pending_count", { n: pending })}</span>}

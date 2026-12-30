@@ -64,7 +64,7 @@ export function CatalogPolicyCard({ slug }: { slug: string }) {
   };
 
   return (
-    <section className="admin-panel mcp-catalog-policy-card" data-testid="mcp-catalog-policy-card">
+    <section className="admin-panel mcp-catalog-policy-card" data-settings-item="tenant.mcp.catalog-policy" data-testid="mcp-catalog-policy-card">
       <h4>{tr("mcp.catalog_policy_title")}</h4>
       <p className="muted">{tr("mcp.catalog_policy_intro")}</p>
       {err && <p className="form-err">{err}</p>}

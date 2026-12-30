@@ -62,7 +62,7 @@ export function TenantSSHView({ slug }: { slug: string }) {
   if (!view || !view.served) return null;
   return (
     <section className="admin-panel" style={{ marginTop: 12 }}>
-      <div className="admin-fgroup">
+      <div className="admin-fgroup" data-settings-item="tenant.network.ssh">
         <h4>{tr("tenant.ssh_title")}</h4>
         <label className="admin-check">
           <input type="checkbox" checked={enabled} disabled={busy} onChange={(e) => setEnabled(e.target.checked)} />

@@ -290,7 +290,7 @@ export function TenantLimits({
       <div className="admin-fgroup">
         <h4>{tr("admin.limits")}<span className="af-note">{tr("admin.zero_unlimited")}</span></h4>
         <div className="admin-fgrid">
-          <label className="admin-fld">
+          <label className="admin-fld" data-settings-item="tenant.limits.workspaces">
             <span className="af-cap">{tr("admin.max_workspace")}</span>
             <input {...NO_AUTOFILL} type="number" min="0" value={maxWs} onChange={(e) => setMaxWs(e.target.value)} />
             {/* State next to the field what the limit counts. On a slot-pool deployment,
@@ -298,22 +298,22 @@ export function TenantLimits({
                 stopped workspace still holds its instance but is not counted here. */}
             <span className="af-note">{tr("admin.max_workspace_note")}</span>
           </label>
-          <label className="admin-fld">
+          <label className="admin-fld" data-settings-item="tenant.limits.sessions">
             <span className="af-cap">{tr("admin.max_session")}</span>
             <input {...NO_AUTOFILL} type="number" min="0" value={maxSs} onChange={(e) => setMaxSs(e.target.value)} />
           </label>
-          <label className="admin-fld">
+          <label className="admin-fld" data-settings-item="tenant.limits.repositories">
             <span className="af-cap">{tr("admin.max_repos")}</span>
             <input {...NO_AUTOFILL} type="number" min="0" value={maxRepos} onChange={(e) => setMaxRepos(e.target.value)} />
           </label>
-          <label className="admin-fld">
+          <label className="admin-fld" data-settings-item="tenant.limits.lfs">
             <span className="af-cap">{tr("admin.max_lfs")}</span>
             <span className="af-inputwrap">
               <input {...NO_AUTOFILL} type="number" min="0" value={maxLfsMb} onChange={(e) => setMaxLfsMb(e.target.value)} />
               <span className="af-suffix">MB</span>
             </span>
           </label>
-          <div className="admin-fld">
+          <div className="admin-fld" data-settings-item="tenant.limits.workspace-memory">
             <FieldLabel htmlFor="ts-max-ws-mem" plain className="af-cap" info={<>{tr("admin.ws_mem_hint_1")}<code>WS_MEMORY</code>{tr("admin.ws_mem_hint_2")}<code>AF_MAX_WORKSPACE_MEM</code>{tr("admin.ws_mem_hint_3")}<b>{tr("admin.ws_mem_hint_bold")}</b>{tr("admin.ws_mem_hint_4")}</>}>{tr("admin.max_ws_mem")}</FieldLabel>
             <span className="af-inputwrap">
               <input {...NO_AUTOFILL} id="ts-max-ws-mem" type="number" min="0" step="256" value={maxWsMemMb} onChange={(e) => setMaxWsMemMb(e.target.value)} />
@@ -321,7 +321,7 @@ export function TenantLimits({
             </span>
             <span className="af-unit">{+maxWsMemMb > 0 ? tr("admin.per_container", { hint: fmtGbHint(+maxWsMemMb) }) : tr("admin.zero_no_tenant_cap")}</span>
           </div>
-          <label className="admin-fld">
+          <label className="admin-fld" data-settings-item="tenant.limits.token-days">
             <span className="af-cap">{tr("admin.pat_max_days")}</span>
             <span className="af-inputwrap">
               <input {...NO_AUTOFILL} type="number" min="0" max="3650" value={patMaxDays} onChange={(e) => setPatMaxDays(e.target.value)} />
@@ -337,7 +337,7 @@ export function TenantLimits({
       <div className="admin-fgroup">
         <h4>{tr("admin.memo_run_group")}</h4>
         <div className="admin-fgrid">
-          <label className="admin-fld">
+          <label className="admin-fld" data-settings-item="tenant.limits.memo-runs">
             <span className="af-cap">{tr("admin.memo_run_limit_default")}</span>
             <input {...NO_AUTOFILL} ref={runLimitRef} type="number" min="1" max="10" value={memoRunLimit} onChange={(e) => setMemoRunLimit(e.target.value)} />
             <span className="af-note">{tr("admin.memo_run_limit_range")}</span>
@@ -348,23 +348,23 @@ export function TenantLimits({
       <div className="admin-fgroup">
         <h4>{tr("admin.idle_autostop")}<span className="af-note">{tr("admin.empty_deploy_default")}</span></h4>
         <div className="admin-fgrid">
-          <label className="admin-fld">
+          <label className="admin-fld" data-settings-item="tenant.limits.session-halt">
             <span className="af-cap">{tr("admin.session_halt")}</span>
             <input {...NO_AUTOFILL} type="text" placeholder={tr("admin.idle_ph_30m")} value={sessIdle} onChange={(e) => setSessIdle(e.target.value)} />
           </label>
-          <div className="admin-fld">
+          <div className="admin-fld" data-settings-item="tenant.limits.decision-halt">
             <FieldLabel htmlFor="ts-interaction-halt" plain className="af-cap" info={tr("admin.interaction_hint")}>{tr("admin.interaction_halt")}</FieldLabel>
             <input id="ts-interaction-halt" {...NO_AUTOFILL} type="text" placeholder={tr("admin.interaction_ph")} value={interIdle} onChange={(e) => setInterIdle(e.target.value)} />
           </div>
-          <label className="admin-fld">
+          <label className="admin-fld" data-settings-item="tenant.limits.background-hold">
             <span className="af-cap">{tr("admin.background_hold")}</span>
             <input {...NO_AUTOFILL} type="text" placeholder={tr("admin.background_hold_ph")} value={bgHold} onChange={(e) => setBgHold(e.target.value)} />
           </label>
-          <label className="admin-fld">
+          <label className="admin-fld" data-settings-item="tenant.limits.workspace-stop">
             <span className="af-cap">{tr("admin.ws_stop")}</span>
             <input {...NO_AUTOFILL} type="text" placeholder={tr("admin.idle_ph_60m")} value={wsIdle} onChange={(e) => setWsIdle(e.target.value)} />
           </label>
-          <div className="admin-fld">
+          <div className="admin-fld" data-settings-item="tenant.limits.image-refresh">
             <FieldLabel htmlFor="ts-image-refresh-quiet" plain className="af-cap" info={tr("admin.image_refresh_hint")}>{tr("admin.image_refresh_quiet")}</FieldLabel>
             <input id="ts-image-refresh-quiet" {...NO_AUTOFILL} type="text" placeholder={tr("admin.image_refresh_quiet_ph")} value={refreshQuiet} onChange={(e) => setRefreshQuiet(e.target.value)} />
           </div>
@@ -380,7 +380,7 @@ export function TenantLimits({
         <div className="admin-fgroup">
           <h4>{tr("admin.hibernate_title")}<span className="af-note">{tr("admin.empty_deploy_default")}</span></h4>
           <div className="admin-fgrid">
-            <label className="admin-fld">
+            <label className="admin-fld" data-settings-item="tenant.limits.home-hibernate">
               <span className="af-cap">{tr("admin.hibernate_after")}</span>
               <input {...NO_AUTOFILL} type="text" placeholder={tr("admin.hibernate_ph")} value={homeHib} onChange={(e) => setHomeHib(e.target.value)} />
             </label>
@@ -396,7 +396,7 @@ export function TenantLimits({
         <div className="admin-fgroup">
           <h4>{tr("admin.backup_title")}<span className="af-note">{tr("admin.empty_deploy_default")}</span></h4>
           <div className="admin-fgrid">
-            <div className="admin-fld">
+            <div className="admin-fld" data-settings-item="tenant.limits.home-backup">
               <FieldLabel htmlFor="ts-backup-every" plain className="af-cap" info={tr("admin.backup_hint")}>{tr("admin.backup_every")}</FieldLabel>
               <input id="ts-backup-every" {...NO_AUTOFILL} type="text" placeholder={tr("admin.backup_ph")} value={homeBackup} onChange={(e) => setHomeBackup(e.target.value)} />
             </div>
@@ -407,7 +407,7 @@ export function TenantLimits({
 
       <div className="admin-fgroup">
         <h4>{tr("admin.term_log_title")}</h4>
-        <label className="admin-fld">
+        <label className="admin-fld" data-settings-item="tenant.limits.terminal-log">
           <span className="af-cap">{tr("admin.retention")}</span>
           <select value={termRetention} onChange={(e) => setTermRetention(Number(e.target.value))}>
             <option value={0}>{tr("admin.retention_off")}</option>
@@ -421,7 +421,7 @@ export function TenantLimits({
 
       <div className="admin-fgroup">
         <h4>{tr("admin.signin_start_title")}</h4>
-        <label className="admin-check">
+        <label className="admin-check" data-settings-item="tenant.limits.sign-in-start">
           <input type="checkbox" checked={signinStart} onChange={(e) => setSigninStart(e.target.checked)} />
           <span>{tr("admin.signin_start")}</span>
         </label>
@@ -430,7 +430,7 @@ export function TenantLimits({
 
       <div className="admin-fgroup">
         <h4>{tr("admin.agent_cli_update")}</h4>
-        <label className="admin-check">
+        <label className="admin-check" data-settings-item="tenant.limits.agent-update">
           <input type="checkbox" checked={allowUpd} onChange={(e) => setAllowUpd(e.target.checked)} />
           <span>{tr("admin.allow_self_update")}</span>
         </label>
@@ -443,7 +443,7 @@ export function TenantLimits({
           that is expensive to discover later. */}
       <div className="admin-fgroup">
         <h4>{tr("admin.engine_ingest_title")}</h4>
-        <label className="admin-check">
+        <label className="admin-check" data-settings-item="tenant.limits.engine-ingest">
           <input type="checkbox" checked={allowIngest} onChange={(e) => setAllowIngest(e.target.checked)} />
           <span>{tr("admin.allow_engine_ingest")}</span>
         </label>
@@ -456,11 +456,11 @@ export function TenantLimits({
           the catalogue itself has no tenant axis (ADR 0072). */}
       <div className="admin-fgroup">
         <h4>{tr("admin.engine_use_title")}</h4>
-        <label className="admin-check">
+        <label className="admin-check" data-settings-item="tenant.limits.engine-chat">
           <input type="checkbox" checked={allowLlm} onChange={(e) => setAllowLlm(e.target.checked)} />
           <span>{tr("admin.allow_engine_llm")}</span>
         </label>
-        <label className="admin-check">
+        <label className="admin-check" data-settings-item="tenant.limits.engine-image">
           <input type="checkbox" checked={allowImage} onChange={(e) => setAllowImage(e.target.checked)} />
           <span>{tr("admin.allow_engine_image")}</span>
         </label>
@@ -507,7 +507,7 @@ function TenantDeletePanel({ slug, onDeleted }: { slug: string; onDeleted: () =>
   };
   return (
     <section className="admin-panel">
-      <div className="admin-fgroup">
+      <div className="admin-fgroup" data-settings-item="tenant.limits.delete">
         <h4>{tr("admin.delete_tenant_title")}</h4>
         <p className="admin-hint">{tr("admin.delete_tenant_hint")}</p>
         <p className="admin-hint">{tr("admin.delete_tenant_repo_hint")}</p>
