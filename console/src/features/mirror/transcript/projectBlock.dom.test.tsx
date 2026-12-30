@@ -35,3 +35,19 @@ it("folds the project's text of a marked turn and leaves a quote of it whole", (
   // The quote stays in the message, its first line included.
   expect(host.textContent!.split("[agent-fleet:project id=prj_1]")).toHaveLength(2);
 });
+
+it("copies the task, and the whole message while the project's text is open", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  render([{ role: "user", text, idx: 1, anchorId: "u1", project: true }]);
+  const copy = () => act(async () => host.querySelector<HTMLButtonElement>(".mt-copy")!.click());
+  await copy();
+  expect(writeText).toHaveBeenLastCalledWith("Look at it.");
+  const details = host.querySelector<HTMLDetailsElement>(".mt-project")!;
+  await act(async () => {
+    details.open = true;
+    details.dispatchEvent(new Event("toggle"));
+  });
+  await copy();
+  expect(writeText).toHaveBeenLastCalledWith(text);
+});

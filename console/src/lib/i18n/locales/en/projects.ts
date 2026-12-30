@@ -58,7 +58,7 @@ export const projects: Record<keyof typeof jaProjects, string> = {
   "pjx.first_again_title": "Send the first task again?",
   "pjx.first_again_body": "If the earlier one did arrive, the agent gets the same task twice. Look at the conversation first.",
   "pjx.first_nofiles_title": "Send without files?",
-  "pjx.first_nofiles_body": "The files chosen at the launch are not in this tab. If the task needs them, choose them again with Add files first.",
+  "pjx.first_nofiles_body": "The files chosen at the launch are not in this browser. If the task needs them, choose them again with Add files first.",
   "pjx.first_nofiles": "Send without files",
   "pjx.first_unclear": "It could not be confirmed whether the first task arrived.",
   "pjx.open": "Projects",
