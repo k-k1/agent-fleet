@@ -33,7 +33,7 @@ function text(locale) {
       "platform-infra で Codex のセッションを立てて、checkout-api に REDIS_POOL_SIZE=32 を入れさせて。",
       "Start a Codex session in platform-infra to set REDIS_POOL_SIZE=32 for checkout-api.",
     ),
-    opsStep: L(locale, "新しい worktree で Codex のセッションを起動します。", "Starting a Codex session in a new worktree."),
+    opsStep: L(locale, "新しいワークツリーで Codex のセッションを起動します。", "Starting a Codex session in a new worktree."),
     started: L(
       locale,
       `**${FIX}** を \`${FIX_REPO}\` で起動しました。依頼: checkout-api のタスク定義に \`REDIS_POOL_SIZE=32\` を足し、\`terraform plan\` の結果を添えて報告すること。いま作業中で、報告はこの会話に届きます。`,
@@ -172,6 +172,7 @@ export function fixtures(locale, fx) {
     worktree: true,
     alive: true,
     model: "gpt-6-luna",
+    lastAnswerModel: "gpt-6-luna",
     origin: "operator",
     createdAt: new Date().toISOString(),
     state: "working",
@@ -226,7 +227,7 @@ function captions(locale) {
     ja: [
       "SRE アシスタントに何が起きているか聞く。PagerDuty と CloudWatch を読んで絞り込む（読み取り専用）。",
       "SRE アシスタントは何も変えられないので、修正はフリートオペレーターに任せる。",
-      "オペレーターが新しい worktree でセッションを立て、修正が動き出す。",
+      "オペレーターが新しいワークツリーでセッションを立て、修正が動き出す。",
     ],
   }[locale];
 }

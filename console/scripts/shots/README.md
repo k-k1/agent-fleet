@@ -15,7 +15,12 @@ Three README pictures do not come from that run, so retake them too:
   `sessions-start-*-light.webp` and `active-view-*-light.webp`. Take those two scenes with
   `--theme light --only <scene> --out guide/assets`, one per run, and copy the files.
 - `docs/img/demo-day-*.webp` is recorded by `demo.mjs --scenario day`. A changed dialog stops the
-  recording at the step whose control it cannot find; follow the new dialog in `demo/day.mjs`.
+  recording at the step whose control it cannot find and leaves the screen it stopped on in
+  `demo-<scenario>-<locale>-failed.png`; follow the new dialog in `demo/<scenario>.mjs`.
+
+A capture that exits 0 can still be the wrong picture: on a busy host the Console reads the
+workspace as stopped, and a menu that did not open leaves a plausible screen. Run at most two
+captures at a time and look at every picture.
 
 ## How it works
 

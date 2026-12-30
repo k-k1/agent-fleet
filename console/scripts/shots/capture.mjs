@@ -387,27 +387,21 @@ const SCENES = [
     // each with the session and agent that wrote it, opened from the account menu like usage.
     name: "memory",
     sections: FOCUS_TREE,
-    settings: "memory",
+    // The pinned project memory in a pane of its own, beside the left pane's list of every scope.
+    view: "memory",
     width: 1500,
     height: 1000,
-    layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
-    action: `(async () => {
-      document.querySelector(".acct-btn")?.click();
-      await new Promise((r) => setTimeout(r, 500));
-      const items = [...document.querySelectorAll(".acct-item")];
-      items.find((el) => /設定|Settings/.test(el.textContent || ""))?.click();
-      // The list lives in the Memory pane, which Settings › Agent memory opens from its
-      // "Open memory view" link. Open the pinned project memory so the detail pane shows a body
-      // and its author.
-      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-      for (let i = 0; i < 50 && !document.querySelector(".mem-open-view button"); i++) await wait(200);
-      document.querySelector(".mem-open-view button")?.click();
-      for (let i = 0; i < 50 && !document.querySelector(".mem-md-pick"); i++) await wait(200);
-      document.querySelector(".mem-md-pick")?.click();
-    })()`,
-    settle: 2000,
-    // A click on an element that is not there does nothing and still yields a plausible picture.
-    verify: `!!document.querySelector(".mem-md-pick.active")`,
+    layout: {
+      cols: [
+        col("c0", [
+          pane("p0", null, { kind: "memoryEntry", scope: "project", project: "p-webshop", projectName: "webshop", name: "checkout-tests-need-payment-mock" }),
+        ]),
+      ],
+      colRatios: [1],
+      activeId: "p0",
+    },
+    ready: `!!document.querySelector(".memrail-row--active") && !!document.querySelector(".mentry-md")`,
+    settle: 1500,
   },
   {
     // The member inbox (ADR 0111), for the features page: a request waiting to be taken, one this
@@ -434,11 +428,21 @@ const SCENES = [
     height: 1000,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
     action: `(async () => {
-      const row = [...document.querySelectorAll(".sess-menu-wrap")].find((el) =>
-        /チェックアウトの入力検証|Checkout input validation/.test(el.closest("li, .sess-row, [class*=row]")?.textContent || ""));
-      row?.querySelector(".sess-menu-btn")?.click();
+      // The rail can still be filling in, and a redraw closes the menu: open it until it stays.
+      for (let i = 0, held = 0; i < 40 && held < 4; i++) {
+        const row = [...document.querySelectorAll(".sess-menu-wrap")].find((el) =>
+          /チェックアウトの入力検証|Checkout input validation/.test(el.closest("li, .sess-row, [class*=row]")?.textContent || ""));
+        if (document.querySelector(".sess-menu")) held++;
+        else {
+          held = 0;
+          row?.querySelector(".sess-menu-btn")?.click();
+        }
+        await new Promise((r) => setTimeout(r, 300));
+      }
     })()`,
-    settle: 1200,
+    settle: 300,
+    // Without the menu the picture is still a plausible session.
+    verify: `!!document.querySelector(".sess-menu")`,
   },
   {
     // Moving a session to another agent (ADR 0115), for the features page: the dialog opened from
