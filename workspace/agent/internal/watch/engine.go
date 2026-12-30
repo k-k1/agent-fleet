@@ -1042,23 +1042,44 @@ func (e *Engine) candidatesLocked(now time.Time) []candidate {
 	return out
 }
 
-// widerLocked is the watch to deliver from in place of s, whose turn it is: another of the owner's
-// that holds the comments s would tell and more (issue.commented.any beside issue.commented). Told
-// first, it tells for s as well (collapseTwinsLocked); told second, it would repeat them.
+// widerLocked is the watch to deliver from in place of s, whose turn it is: when s would tell the
+// comments of people on an issue, another of the owner's that holds those of anyone. Its notice
+// tells for s as well (joinCommentsLocked); after s's own, it would repeat them.
 func (e *Engine) widerLocked(s Subscription) Subscription {
-	ev := s.offer()[0]
-	if s.Builtin != "" || !isIssueComment(ev.Type) {
+	if s.Builtin != "" || s.offer()[0].Type != EventIssueCommented {
 		return s
 	}
 	for _, t := range e.state.Subs {
-		if t.ID == s.ID || t.Owner != s.Owner || t.Subject != s.Subject || t.Done || t.Builtin != "" {
-			continue
-		}
-		if slices.ContainsFunc(t.Pending, func(p Event) bool { return toldBy(ev, p) && !toldBy(p, ev) }) {
+		if e.twinLocked(s, t) && slices.ContainsFunc(t.Pending, func(p Event) bool { return p.Type == EventIssueCommentedAny }) {
 			return t
 		}
 	}
 	return s
+}
+
+// twinLocked reports whether t is another session watch of s's owner on the same subject.
+func (e *Engine) twinLocked(s, t Subscription) bool {
+	return t.ID != s.ID && !t.Done && t.Builtin == "" && t.Notify != NotifyMember && t.Owner == s.Owner && t.Subject == s.Subject
+}
+
+// joinCommentsLocked adds to evs, which s is about to tell, the comments that the owner's watches
+// on people's comments hold, so that collapseTwinsLocked finds those told.
+func (e *Engine) joinCommentsLocked(s Subscription, evs []Event) {
+	for i, ev := range evs {
+		if ev.Type != EventIssueCommentedAny {
+			continue
+		}
+		for _, t := range e.state.Subs {
+			if !e.twinLocked(s, t) {
+				continue
+			}
+			for _, p := range t.Pending {
+				if p.Type == EventIssueCommented {
+					evs[i] = joinComments(evs[i], p)
+				}
+			}
+		}
+	}
 }
 
 // claimed is an offer recorded as told on disk and about to be delivered.
@@ -1162,6 +1183,7 @@ func (e *Engine) deliver(cands []candidate, now time.Time) {
 		}
 		var extra []Event
 		if s.Builtin == "" && !member {
+			e.joinCommentsLocked(*s, evs)
 			// What this watch still holds that tells the same thing (a failed run's completed and
 			// failed events) is told by this notice too.
 			for _, p := range slices.Clone(s.Pending) {
@@ -1297,7 +1319,7 @@ func (e *Engine) collapseTwinsLocked(i int, evs []Event) []claimed {
 	var out []claimed
 	for j := range e.state.Subs {
 		t := &e.state.Subs[j]
-		if j == i || t.Done || t.Builtin != "" || t.Notify == NotifyMember || t.Owner != src.Owner || t.Subject != src.Subject {
+		if !e.twinLocked(*src, *t) {
 			continue
 		}
 		var same []Event

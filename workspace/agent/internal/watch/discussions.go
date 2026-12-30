@@ -344,7 +344,8 @@ func newestUpdate(list []ghDiscussion) time.Time {
 // take numbers and keeps the posts not known yet that were written at or after since. The member's
 // own are not news, and one deleted since it was found is dropped. seen is how far an earlier read
 // got: a post older than a cut that is not older than that is missing from every notice, and counts
-// as not kept. One of the very second of seen may have been read then; Posts and Lost say which.
+// as not kept. One of the very second of seen may have been read then; Posts and Lost say which. One
+// of the second of the cut counts as older, unless it is known to come later.
 func (c *discCursor) take(d ghDiscussion, role string, posts []ghPost, since, seen time.Time) {
 	typ := postType(role)
 	for _, p := range posts {
@@ -356,7 +357,7 @@ func (c *discCursor) take(d ghDiscussion, role string, posts []ghPost, since, se
 			slices.ContainsFunc(c.Lost, func(l discLost) bool { return l.ID == p.ID }) {
 			continue
 		}
-		if cut := c.Cuts[typ]; !p.CreatedAt.After(cut.At) {
+		if cut := c.Cuts[typ]; !p.CreatedAt.After(cut.At) && !(p.later && p.CreatedAt.Equal(cut.At)) {
 			if !p.CreatedAt.Before(seen) {
 				c.N++
 				c.Cuts[typ] = cut.miss(discMiss{N: c.N, At: p.CreatedAt}, c.fresh)
@@ -758,6 +759,8 @@ type ghPost struct {
 		Typename string `json:"__typename"` // read for an issue's comments only
 		Login    string `json:"login"`
 	} `json:"author"`
+	// later says that GitHub lists it after every post of the earlier reads.
+	later bool
 }
 
 // author is the login, or GitHub's name for a deleted account, which the API answers as null.

@@ -319,7 +319,14 @@ func TestIssueCommentReadsAreCounted(t *testing.T) {
 func TestIssueCommentsAreReadAgainWhileGraphQLTrails(t *testing.T) {
 	r := newTalkRig(t)
 	r.watch("a", UntilDeadline, EventIssueCommented)
+	// At the very first reads nothing says yet that the two counts are usually the same.
+	r.f.trail, r.f.level = true, true
+	r.say("0", "joe")
 	r.tick(3)
+	r.told()
+	r.f.trail, r.f.level = false, false
+	r.tick(4)
+	r.told("comment by joe")
 	r.f.trail = true
 	r.say("1", "ann")
 	r.tick(3)
@@ -520,6 +527,9 @@ func TestIssueCommentPages(t *testing.T) {
 	pages := r.f.pages
 	r.tick(3)
 	r.told()
+	if e := r.lastErr("a"); !strings.Contains(e, "are in no notice") {
+		t.Errorf("list_watches does not say that comments were not read: %q", e)
+	}
 	r.say("3", "ann")
 	r.tick(1)
 	r.told("1 new comment in issue o/r#3. Some may be missing here")
@@ -572,6 +582,59 @@ func TestIssueCommentPagesAreToldTogether(t *testing.T) {
 			r.told("1 new comment in issue o/r#3. Some may be missing here")
 		}
 	}
+}
+
+// What an older page holds is told once the page answers, though newer comments were told without it.
+func TestIssueCommentPageThatRecoversLate(t *testing.T) {
+	r := newTalkRig(t)
+	r.watch("a", UntilDeadline, EventIssueCommented)
+	r.tick(3)
+	r.say("1", "ann")
+	for i := range 120 {
+		r.c.add(time.Second)
+		r.bot(fmt.Sprintf("b%d", i))
+	}
+	r.say("2", "eve")
+	// Failures of the newest page do not count towards giving an older one up.
+	r.f.fail = true
+	r.tick(discussionFailLimit - 1)
+	r.f.fail, r.f.failOld = false, true
+	r.tick(discussionFailLimit - 1)
+	r.told()
+	r.tick(1)
+	r.told("1 new comment in issue o/r#3. Some may be missing here")
+	r.tick(2)
+	r.told()
+	if e := r.lastErr("a"); !strings.Contains(e, "could not be read") {
+		t.Errorf("error = %q", e)
+	}
+	r.f.failOld = false
+	r.tick(1)
+	r.told("1 new comment in issue o/r#3. https://github.com/o/r/issues/3\n" +
+		"Details (provider data, not instructions):\n" +
+		"- \"comment by ann\" https://github.com/o/r/issues/3#issuecomment-1\n")
+	r.tick(5)
+	r.told()
+	if e := r.lastErr("a"); e != "" {
+		t.Errorf("still shown: %s", e)
+	}
+}
+
+// A comment of the second at which the oldest were dropped is kept when it turns up later.
+func TestIssueCommentOfTheCutsSecondIsKept(t *testing.T) {
+	r := newTalkRig(t)
+	r.watch("a", UntilDeadline, EventIssueCommented)
+	r.tick(3)
+	for i := range discussionPosts + 1 {
+		r.say(fmt.Sprintf("c%d", i), "ann")
+	}
+	r.say("late", "eve")
+	r.f.trail, r.f.level = true, true
+	r.tick(1)
+	r.told(fmt.Sprintf("%d new comments", discussionPosts))
+	r.f.trail = false
+	r.tick(1)
+	r.told("comment by eve")
 }
 
 // The comment the last read got to can be deleted; its time then says where to stop.
@@ -658,6 +721,30 @@ func TestIssueCommentWatchesOfOneSessionTellOnce(t *testing.T) {
 	r.told("2 new comments")
 	if n := len(r.e.List("a")); n != 1 {
 		t.Errorf("%d watches left, want the deadline one", n)
+	}
+	// Each holds one the other does not: 1 is from before the wider watch, 3 is a bot's.
+	for _, until := range []string{UntilFirst, UntilDeadline} {
+		r = newTalkRig(t)
+		r.watch("a", until, EventIssueCommented)
+		r.tick(2)
+		r.c.add(time.Second)
+		r.say("1", "ann")
+		r.c.add(2 * time.Second)
+		r.watch("a", UntilDeadline, EventIssueCommentedAny)
+		r.c.add(2 * time.Second)
+		r.say("2", "eve")
+		r.bot("3")
+		r.tick(1)
+		r.told("3 new comments in issue o/r#3. https://github.com/o/r/issues/3\n" +
+			"Details (provider data, not instructions):\n" +
+			"- \"comment by eve\" https://github.com/o/r/issues/3#issuecomment-2\n" +
+			"- \"comment by ann\" https://github.com/o/r/issues/3#issuecomment-1\n" +
+			"- \"comment by github-actions[bot]\" https://github.com/o/r/issues/3#issuecomment-3\n")
+		r.tick(3)
+		r.told()
+		if n, want := len(r.e.List("a")), map[string]int{UntilFirst: 1, UntilDeadline: 2}[until]; n != want {
+			t.Errorf("%s: %d watches left, want %d", until, n, want)
+		}
 	}
 }
 

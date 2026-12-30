@@ -66,9 +66,13 @@ type issueTalk struct {
 	// Last is the id of the newest comment of the last whole read. Times have whole seconds, and
 	// alone do not say where that read got.
 	Last string `json:"last,omitempty"`
-	// Short is how many comments REST counted more than GraphQL when they last settled (Counted).
-	Short   int  `json:"short,omitempty"`
-	Counted bool `json:"counted,omitempty"`
+	// Short is how many comments REST counted more than GraphQL when they last settled.
+	Short int `json:"short,omitempty"`
+	// Cut counts the reads since the last whole one that failed after their newest page. From
+	// discussionFailLimit on, Partial is set and what they had is taken, but Last and Read stay, so
+	// that the older comments are still found once their page answers.
+	Cut     int  `json:"cut,omitempty"`
+	Partial bool `json:"partial,omitempty"`
 }
 
 func newIssueTalk(since, now time.Time) issueTalk {
@@ -107,6 +111,10 @@ func (a *GitHubIssues) pollComments(ctx context.Context, repo string, n int, cur
 	err := a.readComments(ctx, repo, n, cur)
 	c.trim()
 	c.forget()
+	if m := c.Cuts[issueUnread].Missed; err == nil && len(m) > 0 {
+		// No notice may ever come to say it: the comments that were read can all be a bot's.
+		err = fmt.Errorf("more comments were written between two checks than are read: some from before %s are in no notice", m[0].At.UTC().Format(time.RFC3339))
+	}
 	return err
 }
 
@@ -131,25 +139,20 @@ func (a *GitHubIssues) readComments(ctx context.Context, repo string, n int, cur
 			log.Printf("watch: comments of issue %s#%d: %v", repo, n, err)
 		}
 		c.Read = map[int]discRead{n: r}
+		if len(got.posts) > 0 {
+			if c.Cut++; c.Cut >= discussionFailLimit {
+				// An older page that never answers must not hold the newer comments back for good.
+				c.Partial = true
+				c.takeComments(n, got.posts)
+			}
+		}
 		if r.Failed < discussionFailLimit {
 			return nil
 		}
-		err = fmt.Errorf("the issue's comments could not be read %d times: %w", r.Failed, err)
-		if len(got.posts) == 0 {
-			return err
-		}
-		// An older page that never answers must not hold the newer comments back for good.
-		got.gap = true
+		return fmt.Errorf("the issue's comments could not be read %d times: %w", r.Failed, err)
 	}
-	seen := c.Read[n].At
-	issue := ghDiscussion{Number: n}
-	for _, p := range got.posts {
-		role := postIssue
-		if p.isBot() {
-			role = postIssueBot
-		}
-		c.take(issue, role, []ghPost{p}, c.Since, seen)
-	}
+	c.Cut, c.Partial = 0, false
+	c.takeComments(n, got.posts)
 	if got.gap {
 		if c.Cuts == nil {
 			c.Cuts = map[string]discCut{}
@@ -157,6 +160,7 @@ func (a *GitHubIssues) readComments(ctx context.Context, repo string, n int, cur
 		c.N++
 		c.Cuts[issueUnread] = c.Cuts[issueUnread].miss(discMiss{N: c.N, At: got.posts[0].CreatedAt}, c.fresh)
 	}
+	seen := c.Read[n].At
 	if k := len(got.posts); k > 0 {
 		c.Last = got.posts[k-1].ID
 		if at := got.posts[k-1].CreatedAt; at.After(seen) {
@@ -171,13 +175,27 @@ func (a *GitHubIssues) readComments(ctx context.Context, repo string, n int, cur
 	c.Reads++
 	c.ReadAt = now
 	// REST's count and GraphQL's differ for good on some issues, so only a difference that grew says
-	// that GraphQL lacks a comment.
+	// that GraphQL lacks a comment. The first one cannot be told from such a difference, and costs
+	// the issue the full number of reads once.
 	short := cur.Issue.Val.Comments - got.total
-	behind := got.updated.Before(rfcTime(cur.Issue.Val.UpdatedAt)) || c.Counted && short > c.Short
+	behind := got.updated.Before(rfcTime(cur.Issue.Val.UpdatedAt)) || short > c.Short
 	if c.Settled = c.Reads > 1 && !behind || c.Reads >= issueCommentReads; c.Settled {
-		c.Counted, c.Short = true, short
+		c.Short = short
 	}
-	return err
+	return nil
+}
+
+// takeComments takes the comments of one read, oldest first.
+func (c *issueTalk) takeComments(n int, posts []ghPost) {
+	last := slices.IndexFunc(posts, func(p ghPost) bool { return c.Last != "" && p.ID == c.Last })
+	for i, p := range posts {
+		role := postIssue
+		if p.isBot() {
+			role = postIssueBot
+		}
+		p.later = last >= 0 && i > last
+		c.take(ghDiscussion{Number: n}, role, []ghPost{p}, c.Since, c.Read[n].At)
+	}
 }
 
 // issueComments are the comments of one read, oldest first, with the issue's updated_at and number
@@ -263,13 +281,34 @@ func (a *GitHubIssues) Narrow(ev Event, cursor json.RawMessage, sub Subscription
 	if _, n, unread := cur.Talk.unheard(func(t string) bool { return t == issueUnread }, last, sub.Created); unread {
 		missing, upTo = true, max(upTo, n)
 	}
+	missing = missing || cur.Talk.Partial
 	ev.Version = strconv.Itoa(upTo)
 	ev.Data = nil
 	for _, p := range newestPerDiscussion(news) {
 		ev.Data = append(ev.Data, DataItem{Text: "comment by " + p.Author, URL: p.URL, Role: RoleComment, Name: p.Author})
 	}
-	ev.sumPosts(len(news), "new comment", "new comments", "issue "+ev.Ref, missing)
+	ev.sumIssueComments(missing)
 	return ev, true
+}
+
+func (ev *Event) sumIssueComments(missing bool) {
+	ev.sumPosts(len(ev.Data), "new comment", "new comments", "issue "+ev.Ref, missing)
+}
+
+// joinComments is ev, the comments of a watch on EventIssueCommentedAny, with those of p, a watch
+// of the same session on EventIssueCommented. Either can hold comments the other was made too late
+// for, so neither notice alone tells everything and the two would repeat what they share. p's come
+// first: a notice shows only the first few, and people's replies are not to be behind the bots'.
+func joinComments(ev, p Event) Event {
+	data := slices.Clone(p.Data)
+	for _, d := range ev.Data {
+		if !slices.ContainsFunc(p.Data, d.same) {
+			data = append(data, d)
+		}
+	}
+	ev.Data = data
+	ev.sumIssueComments(ev.Result != "" || p.Result != "")
+	return ev
 }
 
 const issueCommentsQuery = `query($owner:String!,$name:String!,$number:Int!,$before:String){repository(owner:$owner,name:$name){` +
