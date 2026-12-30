@@ -68,51 +68,8 @@ func writeGateErr(w http.ResponseWriter, err error) {
 	}
 }
 
-// noteBookingRefusedDuringMove handles a scheduled send the gate refused because a move closed
-// input, when it was the session's own usage-limit booking: that once-schedule is spent, and the
-// watch never replaces an id the episode still holds. While the move runs, the refusal is
-// recorded for its rollback to repair; if the move has rolled back by the time this runs (the
-// request stalled between its refusal and here), nobody else will repair it, so it is repaired
-// here. A committed move cancelled the booking and closed the episode, and needs nothing.
-func noteBookingRefusedDuringMove(name, source, scheduleID string, now time.Time) {
-	if scheduleID == "" || injectionSource(source) != TurnSourceSchedule {
-		return
-	}
-	if beforeNoteRefusal != nil {
-		beforeNoteRefusal()
-	}
-	episodeMu := rateLimitEpisodeLock(name)
-	episodeMu.Lock()
-	defer episodeMu.Unlock()
-	st, ok := RateLimitStates.Read(name)
-	if !ok || st.ScheduleID != scheduleID {
-		return
-	}
-	// Under the meta lock, so a rewrite by an ordinary writer is never read half-done. A meta
-	// that still cannot be read is taken as moving: the gate did refuse this booking, so it is
-	// spent either way, and if the move has in fact rolled back, the sweep repairs the record
-	// (rateLimitTickSession) — dropping it would leave the dead id in place for good.
-	var m session.Meta
-	ok = false
-	WithSessionMetaLock(func() { m, ok = session.ReadMeta(name) })
-	switch {
-	case ok && m.MovedTo != "":
-		return
-	case !ok || m.Moving != "":
-		if st.FiredDuringMove != scheduleID {
-			st.FiredDuringMove = scheduleID
-			_ = RateLimitStates.Write(name, st)
-			log.Printf("move: %s: its usage-limit resume %s fired while its input was closed", name, scheduleID)
-		}
-	default:
-		log.Printf("move: %s: its usage-limit resume %s was refused by a move that has rolled back since", name, scheduleID)
-		rebookSpentRateLimitBooking(m, st, now)
-	}
-}
-
-// Test seams: beforeNoteRefusal runs between a refusal and its record, afterMoveRepair inside a
-// rollback between the repair and the reopening.
-var beforeNoteRefusal, afterMoveRepair func()
+// afterMoveRepair is a test seam: it runs inside a rollback between the repair and the reopening.
+var afterMoveRepair func()
 
 // moveSourceState is the source's state and its pending interaction ("" for none), as the move
 // judges it. A variable so tests need neither tmux nor a runtime.
@@ -254,31 +211,27 @@ func checkMoveSource(m session.Meta) error {
 // decision 11.4). The usage-limit booking is repaired first, while input is still closed, so a
 // sweep that runs as soon as it opens finds the episode already settled and books nothing twice.
 func (mv *sourceMove) rollback(now time.Time) error {
-	// The episode lock (rateLimitEpisodeLock) makes the repair, the reopening and a refusal's record
-	// one step against each other: a refusal sees the move either still running or fully settled.
-	episodeMu := rateLimitEpisodeLock(mv.source)
-	episodeMu.Lock()
-	defer episodeMu.Unlock()
-	repairRateLimitBookingAfterMove(mv.source, now)
-	if afterMoveRepair != nil {
-		afterMoveRepair()
-	}
-	if _, ok, err := updateSessionMetaChecked(mv.source, func(cur *session.Meta) bool {
-		if cur.Moving != mv.target {
-			return false
+	return repairBookingThen(mv.source, now, func() error {
+		if afterMoveRepair != nil {
+			afterMoveRepair()
 		}
-		cur.Moving = ""
-		return true
-	}); err != nil {
-		return fmt.Errorf("reopening %s: %w", mv.source, err) // still closed, on disk and in memory
-	} else if !ok {
-		if m, exists := session.ReadMeta(mv.source); exists && m.Moving != "" {
-			return fmt.Errorf("session %s is moving to %s, not %s", mv.source, m.Moving, mv.target)
+		if _, ok, err := updateSessionMetaChecked(mv.source, func(cur *session.Meta) bool {
+			if cur.Moving != mv.target {
+				return false
+			}
+			cur.Moving = ""
+			return true
+		}); err != nil {
+			return fmt.Errorf("reopening %s: %w", mv.source, err) // still closed, on disk and in memory
+		} else if !ok {
+			if m, exists := session.ReadMeta(mv.source); exists && m.Moving != "" {
+				return fmt.Errorf("session %s is moving to %s, not %s", mv.source, m.Moving, mv.target)
+			}
 		}
-	}
-	lifegate.Reopen(mv.source)
-	log.Printf("move: %s: rolled back the move to %s; input is open again", mv.source, mv.target)
-	return nil
+		lifegate.Reopen(mv.source)
+		log.Printf("move: %s: rolled back the move to %s; input is open again", mv.source, mv.target)
+		return nil
+	})
 }
 
 // commit records that the target exists (ADR 0115 decision 11.5): moving becomes movedTo, which
@@ -288,59 +241,37 @@ func (mv *sourceMove) rollback(now time.Time) error {
 // lets go of it only after that: an Agent that stops at any point leaves the id in one store
 // or the other. A record that cannot be written fails the commit with nothing changed.
 func (mv *sourceMove) commit() error {
-	episodeMu := rateLimitEpisodeLock(mv.source)
-	episodeMu.Lock()
-	m, ok := session.ReadMeta(mv.source)
-	if !ok || m.Moving != mv.target {
-		episodeMu.Unlock()
-		return fmt.Errorf("session %s is not moving to %s", mv.source, mv.target)
-	}
-	st, hasEpisode := RateLimitStates.Read(mv.source)
-	booked := unknownBookings(st)
-	if st.ScheduleID != "" {
-		booked = append(booked, st.ScheduleID)
-	}
-	for _, id := range booked {
-		if err := recordRateLimitCancel(mv.source, id); err != nil {
-			episodeMu.Unlock()
-			return fmt.Errorf("recording the cancellation of the usage-limit resume: %w", err)
+	notMoving := fmt.Errorf("session %s is not moving to %s", mv.source, mv.target)
+	check := func() error {
+		if m, ok := session.ReadMeta(mv.source); !ok || m.Moving != mv.target {
+			return notMoving
 		}
+		return nil
 	}
-	if _, ok, err := updateSessionMetaChecked(mv.source, func(cur *session.Meta) bool {
-		if cur.Moving != mv.target {
-			return false
-		}
-		cur.Moving, cur.MovedTo = "", mv.target
-		graph := session.ReadQueueGraph()
-		if _, queue := graph.Lineage(cur.Name); queue && graph.Current(cur.Name) == cur.Name {
-			cur.QueueSuccessor = mv.target
-		}
-		return true
-	}); err != nil || !ok {
-		// The source stays moving with its episode; the recorded id is treated as spent by a
-		// rollback (repairRateLimitBookingAfterMove), so a failed commit loses no resume.
-		episodeMu.Unlock()
-		if err != nil {
+	if err := closeEpisodeWith(mv.source, check, func() error {
+		// When this fails the source stays moving with its episode; the recorded id is treated as spent
+		// by a rollback (repairBookingThen), so a failed commit loses no resume.
+		if _, ok, err := updateSessionMetaChecked(mv.source, func(cur *session.Meta) bool {
+			if cur.Moving != mv.target {
+				return false
+			}
+			cur.Moving, cur.MovedTo = "", mv.target
+			graph := session.ReadQueueGraph()
+			if _, queue := graph.Lineage(cur.Name); queue && graph.Current(cur.Name) == cur.Name {
+				cur.QueueSuccessor = mv.target
+			}
+			return true
+		}); err != nil {
 			return fmt.Errorf("recording the move of %s: %w", mv.source, err)
+		} else if !ok {
+			return notMoving
 		}
-		return fmt.Errorf("session %s is not moving to %s", mv.source, mv.target)
+		lifegate.SetClosed(mv.source, mv.target, true)
+		lifegate.DropReopen(mv.source)
+		return nil
+	}); err != nil {
+		return err
 	}
-	lifegate.SetClosed(mv.source, mv.target, true)
-	lifegate.DropReopen(mv.source)
-	if hasEpisode {
-		RateLimitStates.Remove(mv.source) // nothing shows the source as waiting for a reset
-	}
-	pending := cancelsLeavingPaused(mv.source)
-	for _, id := range pending {
-		// Recorded only now: a commit that failed above keeps the source, and with it a paused row.
-		if err := recordRateLimitCancel(mv.source, id); err != nil {
-			log.Printf("rate-limit: could not record that %s of %s goes paused or not: %v", id, mv.source, err)
-		}
-	}
-	episodeMu.Unlock()
-	// Outside the lock: the CP may take its timeout. A failure stays recorded for the sweep, and a
-	// booking that fires before then is refused by the gate.
-	finishRateLimitCancels(append(pending, booked...))
 	log.Printf("move: %s: moved to %s", mv.source, mv.target)
 	return nil
 }
@@ -373,56 +304,4 @@ func reopenMovedSession(name string) error {
 	}
 	lifegate.Reopen(name)
 	return nil
-}
-
-// repairRateLimitBookingAfterMove books the resume again when the source's booking is spent:
-// it fired during the move and the gate refused it, or it was recorded for cancellation (a
-// commit that recorded it and then stopped or failed; the sweep may have cancelled it since).
-// The watch would never replace it: scheduleRateLimitResume declines while the episode holds an
-// id. Called with the episode lock held.
-func repairRateLimitBookingAfterMove(name string, now time.Time) {
-	st, ok := RateLimitStates.Read(name)
-	if !ok {
-		return
-	}
-	id := st.ScheduleID
-	if bookingUnknown(st) {
-		id = bookingOpKey(st.BookingOp)
-	}
-	if id == "" || st.FiredDuringMove != id && !rateLimitCancelRecorded(id) {
-		return
-	}
-	m, ok := session.ReadMeta(name)
-	if !ok {
-		return
-	}
-	rebookSpentRateLimitBooking(m, st, now)
-}
-
-// rebookSpentRateLimitBooking cancels the spent row (or it stays in the Console's list) and books
-// the resume again, at the original instant or as soon as the scheduler allows when that has
-// passed. Called with the episode lock held.
-func rebookSpentRateLimitBooking(m session.Meta, st rateLimitState, now time.Time) {
-	name := m.Name
-	_ = cancelRateLimitSchedule(name, st.ScheduleID)
-	st.ScheduleID, st.BookingOp, st.FiredDuringMove = "", "", ""
-	if !rateLimitBookingEnabled(m) || claudeOwnsLimitWait(m) {
-		st.ResumeAt = ""
-		_ = RateLimitStates.Write(name, st)
-		return
-	}
-	at := now.Add(rateLimitResumeLead)
-	if t, err := time.Parse(time.RFC3339, st.ResumeAt); err == nil && t.After(at) {
-		at = t
-	}
-	st.ResumeAt = at.Format(time.RFC3339)
-	st.ScheduleTries = 1 // this attempt; a failure leaves the sweep its usual retries
-	st, err := bookUnderOp(m, st, at)
-	if err != nil {
-		// Left without an id, so the sweep finds the row or books it as it does any failed booking.
-		log.Printf("move: %s: could not book the usage-limit resume again: %v", name, err)
-	} else {
-		log.Printf("move: %s: booked the usage-limit resume again at %s (schedule=%s)", name, st.ResumeAt, st.ScheduleID)
-	}
-	_ = RateLimitStates.Write(name, st)
 }
