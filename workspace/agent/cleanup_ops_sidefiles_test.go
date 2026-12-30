@@ -265,3 +265,38 @@ func TestTrashReportsAnInjectionRecordLeftBehind(t *testing.T) {
 		t.Fatalf("log = %q", out.String())
 	}
 }
+
+// The record compared before the removal is the one the archive holds: a prompt recorded again from
+// another source while the archive is written, and then as before, must not leave the archive with
+// the state in between.
+func TestTrashArchivesTheRecordItCompares(t *testing.T) {
+	cacheTestHome(t)
+	tmuxSays(t, tmuxNoServer)
+	session.WriteMeta(session.Meta{Name: "sinject8", Dir: t.TempDir(), Kind: session.KindClaude})
+	file := sessionx.SessionInjectionsPath("sinject8")
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	put := func(source string) {
+		if err := os.WriteFile(file, []byte(`[{"text":"go","source":"`+source+`"}]`), 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	put("slack")
+	prevMatch, prevArchive := archiveAfterMatch, trashAfterArchive
+	defer func() { archiveAfterMatch, trashAfterArchive = prevMatch, prevArchive }()
+	during := false
+	archiveAfterMatch = func(session.Meta) { during = true; put("operator") }
+	trashAfterArchive = func(session.Meta) { put("slack") }
+	m, _ := session.ReadMeta("sinject8")
+	id, _, err := trashSession(m, false)
+	if err != nil || !during {
+		t.Fatalf("trash: %v, changed during the archive: %v", err, during)
+	}
+	if _, err := restoreCleanupArchive(id); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(file); err != nil || !strings.Contains(string(got), `"slack"`) {
+		t.Fatalf("restored record = %q, %v", got, err)
+	}
+}

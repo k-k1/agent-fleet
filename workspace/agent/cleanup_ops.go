@@ -148,8 +148,8 @@ func trashSessionIn(m session.Meta, stop bool, belongs func(session.Meta) bool) 
 	// this much; anything beyond it at removal time was written after, and is not in the gz.
 	before := transcriptSizes(m)
 	_, prompt, _ := sessionx.UndeliveredProjectPrompt(m) // an error here refuses the archive below
-	injected, _ := injectionRecord(m.Name)
-	arch, err := archiveSessionForDelete(m)
+	injected := injectionRecord(m.Name)
+	arch, err := archiveSessionForDelete(m, injected)
 	if err != nil {
 		return "", sessionx.TrashErrArchive, err
 	}
@@ -305,8 +305,8 @@ func removeWithShellTrash(shells []session.Meta, belongs func(session.Meta) bool
 			return name, errors.New("session is running or locked")
 		}
 		usagesvc.FinalizeSessionUsage(m)
-		injected, _ := injectionRecord(name)
-		id, err := archiveSessionForDelete(m)
+		injected := injectionRecord(name)
+		id, err := archiveSessionForDelete(m, injected)
 		if err != nil {
 			return name, err
 		}
@@ -554,8 +554,9 @@ func readLiveLog(p string) (data []byte, fi os.FileInfo, stable bool, err error)
 // archiveSessionForDelete bundles a session's meta + jsonl(s) into a cleanup archive
 // and returns the archive id. Non-claude transcripts live in the agent's native store
 // (codex rollout / opencode sqlite), which we do not reclaim here — the meta is still
-// archived so restore brings the row back.
-func archiveSessionForDelete(m session.Meta) (string, error) {
+// archived so restore brings the row back. injected is the session's injectionRecord: the caller
+// reads it, so that what it compares before the removal is what the archive holds.
+func archiveSessionForDelete(m session.Meta, injected []byte) (string, error) {
 	kept := m
 	if m.ProjectID != "" && m.InitialPromptState == session.InitialPromptPending {
 		// The delivery ends with the session, so nothing would settle it after a restore.
@@ -634,7 +635,12 @@ func archiveSessionForDelete(m session.Meta) (string, error) {
 		as.JSONLPaths = append(as.JSONLPaths, src)
 		as.JSONLNames = append(as.JSONLNames, entry)
 	}
-	addInjectionsPayload(m.Name, &as, payloads)
+	if injected != nil {
+		entry := "sessions/" + idSlug(m.Name) + "/injections.json"
+		payloads[entry] = injected
+		as.JSONLPaths = append(as.JSONLPaths, sessionx.SessionInjectionsPath(m.Name))
+		as.JSONLNames = append(as.JSONLNames, entry)
+	}
 	addTerminalHistoryPayload(m, &as, payloads)
 	man := cleanupManifest{
 		ID: newCleanupID(nowUTC(), idSlug(m.Name)), At: nowUTC().Format(time.RFC3339),
@@ -703,39 +709,28 @@ func addTerminalHistoryPayload(m session.Meta, as *cleanupArchivedSession, paylo
 	as.HistoryMod = fi.ModTime().UTC().Format(time.RFC3339Nano)
 }
 
-// addInjectionsPayload carries the record of the prompts Agent Fleet sent into the session, which
-// marks and folds their turns in the chat view. The prompts themselves are in the conversation, so
-// a record that cannot be read is logged and left out rather than refusing the delete.
-func addInjectionsPayload(name string, as *cleanupArchivedSession, payloads map[string][]byte) {
-	b, err := injectionRecord(name)
-	if err != nil {
-		log.Printf("trash %s: the record of injected prompts was not archived: %v", name, err)
-	}
-	if b == nil {
-		return
-	}
-	entry := "sessions/" + idSlug(name) + "/injections.json"
-	payloads[entry] = b
-	as.JSONLPaths = append(as.JSONLPaths, sessionx.SessionInjectionsPath(name))
-	as.JSONLNames = append(as.JSONLNames, entry)
-}
-
-// injectionRecord is the stored record of the prompts sent into a session, nil when there is none.
-func injectionRecord(name string) ([]byte, error) {
+// injectionRecord is the stored record of the prompts Agent Fleet sent into a session, which marks
+// and folds their turns in the chat view; nil when there is none. The prompts themselves are in the
+// conversation, so a record that cannot be read is logged and left out rather than refusing the
+// delete.
+func injectionRecord(name string) []byte {
 	b, err := readArchivable(sessionx.SessionInjectionsPath(name))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("trash %s: the record of injected prompts was not read: %v", name, err)
+		}
+		return nil
 	}
-	return b, err
+	return b
 }
 
 // injectionsMoved reports whether a prompt was recorded since archived was read. Some senders
 // record only after the prompt was delivered, so its turn can be in the archive without its
 // record, and the delete would drop the only copy. The caller holds the meta lock, which a record
-// takes. What cannot be read is not in the archive either way and does not count as a change.
+// takes. What cannot be read now does not count as a change.
 func injectionsMoved(name string, archived []byte) bool {
-	now, err := injectionRecord(name)
-	return err == nil && !bytes.Equal(now, archived)
+	now := injectionRecord(name)
+	return now != nil && !bytes.Equal(now, archived)
 }
 
 // readArchivable reads p, refusing a file a restore could not read back
