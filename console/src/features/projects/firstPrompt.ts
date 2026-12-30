@@ -32,16 +32,22 @@ export function setFirstPromptFiles(prompt: string, files: LaunchFile[]): void {
   void checkKept(prompt);
 }
 
+// The check of each prompt that started last. An older one can end later, with what it read before.
+const lastCheck = new Map<string, symbol>();
+
 /** Notes whether the browser holds the files of this page, once the write has landed: it can be
  *  refused (quota, a private window) without a word, and another tab can put its own there. */
-async function checkKept(prompt: string): Promise<void> {
+export async function checkKept(prompt: string): Promise<void> {
+  const me = Symbol();
+  lastCheck.set(prompt, me);
   await settleAttachDraft(storeKey(prompt));
+  if (lastCheck.get(prompt) !== me) return;
   const files = useFirstPrompts.getState().files[prompt] ?? [];
   const recs = files.length ? await readAttachDraft(storeKey(prompt)) : [];
   const same = await Promise.all(files.map((f, i) => sameFile(f, recs[i])));
-  useFirstPrompts.setState((s) =>
-    (s.files[prompt] ?? files) === files ? { unkept: { ...s.unkept, [prompt]: recs.length !== files.length || same.includes(false) } } : s,
-  );
+  if (lastCheck.get(prompt) !== me) return;
+  const unkept = recs.length !== files.length || same.includes(false);
+  useFirstPrompts.setState((s) => ({ unkept: { ...s.unkept, [prompt]: unkept } }));
 }
 
 async function sameFile({ file, path }: LaunchFile, rec?: AttachDraftRec): Promise<boolean> {
