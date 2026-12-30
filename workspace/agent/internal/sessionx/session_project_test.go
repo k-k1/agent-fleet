@@ -573,4 +573,13 @@ func TestTheProjectTurnIsMarked(t *testing.T) {
 	if !turns[0].Project || turns[1].Project {
 		t.Errorf("marked %v, %v", turns[0].Project, turns[1].Project)
 	}
+
+	// A fork holds a copy of the turn under its own name.
+	recordInjection(m.Name, "from the operator", TurnSourceOperator)
+	copyProjectInjection(m.Name, "sfork01")
+	turns = []transcript.Turn{{Role: "user", Text: sent}, {Role: "user", Text: "from the operator"}}
+	tagInjectedTurns("sfork01", turns)
+	if !turns[0].Project || turns[1].Source != "" {
+		t.Errorf("the fork's turns: %+v", turns)
+	}
 }

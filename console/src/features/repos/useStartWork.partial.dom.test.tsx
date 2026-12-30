@@ -968,12 +968,12 @@ describe("after a switch that moved only the request side", () => {
 // when it is told that they are there.
 describe("a launch from a project", () => {
   const apiJSONStatus = vi.mocked(statusCall);
-  const fromProject = async (images: File[]) => {
+  const fromProject = async (images: File[], driver = "") => {
     let r!: Awaited<ReturnType<NonNullable<typeof start>>>;
     await act(async () => {
       r = await start!(
         { dir: "/repos/x", repo: "x", seedless: true, project: { id: "prj_1", folder: "x" } },
-        { kind: "claude", driver: "", model: "", effort: "", startMode: "normal", prompt: "look", title: "", images, subdir: "", base: "", newBranch: "", worktree: false },
+        { kind: "claude", driver, model: "", effort: "", startMode: "normal", prompt: "look", title: "", images, subdir: "", base: "", newBranch: "", worktree: false },
       );
     });
     return r;
@@ -1002,6 +1002,15 @@ describe("a launch from a project", () => {
     });
     expect(await fromProject([])).toEqual({ ok: true, name: "s1" });
     expect(openSessionChat).not.toHaveBeenCalled();
+  });
+
+  it("does not launch again as another account when managed is refused", async () => {
+    apiJSON.mockImplementation(async () => {
+      useTenantStore.setState({ whoami: { email: "other@example.com" } } as never);
+      return { error: { code: "driver_unsupported" } };
+    });
+    expect(await fromProject([], "managed")).toEqual({ ok: false });
+    expect(apiJSON).toHaveBeenCalledOnce();
   });
 
   it("sends the stored prompt once its files are uploaded", async () => {
