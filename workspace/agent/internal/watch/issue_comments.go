@@ -111,10 +111,6 @@ func (a *GitHubIssues) pollComments(ctx context.Context, repo string, n int, cur
 	err := a.readComments(ctx, repo, n, cur)
 	c.trim()
 	c.forget()
-	if m := c.Cuts[issueUnread].Missed; err == nil && len(m) > 0 {
-		// No notice may ever come to say it: the comments that were read can all be a bot's.
-		err = fmt.Errorf("more comments were written between two checks than are read: some from before %s are in no notice", m[0].At.UTC().Format(time.RFC3339))
-	}
 	return err
 }
 
@@ -187,13 +183,11 @@ func (a *GitHubIssues) readComments(ctx context.Context, repo string, n int, cur
 
 // takeComments takes the comments of one read, oldest first.
 func (c *issueTalk) takeComments(n int, posts []ghPost) {
-	last := slices.IndexFunc(posts, func(p ghPost) bool { return c.Last != "" && p.ID == c.Last })
-	for i, p := range posts {
+	for _, p := range posts {
 		role := postIssue
 		if p.isBot() {
 			role = postIssueBot
 		}
-		p.later = last >= 0 && i > last
 		c.take(ghDiscussion{Number: n}, role, []ghPost{p}, c.Since, c.Read[n].At)
 	}
 }
@@ -275,6 +269,7 @@ func (a *GitHubIssues) Narrow(ev Event, cursor json.RawMessage, sub Subscription
 	}
 	last := atoi(told)
 	news, upTo, missing := cur.Talk.unheard(func(t string) bool { return issueCommentType(ev.Type, t) }, last, sub.Created)
+	news = slices.DeleteFunc(news, func(p discPost) bool { return slices.Contains(sub.Heard, p.URL) })
 	if len(news) == 0 && !missing {
 		return ev, false
 	}
@@ -295,25 +290,23 @@ func (ev *Event) sumIssueComments(missing bool) {
 	ev.sumPosts(len(ev.Data), "new comment", "new comments", "issue "+ev.Ref, missing)
 }
 
-// joinComments is ev, the comments of a watch on EventIssueCommentedAny, with those of p, a watch
-// of the same session on EventIssueCommented. Either can hold comments the other was made too late
-// for, so neither notice alone tells everything and the two would repeat what they share. p's come
-// first: a notice shows only the first few, and people's replies are not to be behind the bots'.
-func joinComments(ev, p Event) Event {
-	data := slices.Clone(p.Data)
-	for _, d := range ev.Data {
-		if !slices.ContainsFunc(p.Data, d.same) {
-			data = append(data, d)
-		}
+// Warn implements Warner: comments that were not read are in no notice of their own, since they can
+// all be a bot's, so the watches that waited for them show it until their next notice does.
+func (a *GitHubIssues) Warn(cursor json.RawMessage, sub Subscription) string {
+	var cur issueCursor
+	if !asksComments(sub.Types, EventIssueCommented) && !asksComments(sub.Types, EventIssueCommentedAny) || json.Unmarshal(cursor, &cur) != nil {
+		return ""
 	}
-	ev.Data = data
-	ev.sumIssueComments(ev.Result != "" || p.Result != "")
-	return ev
+	told := max(atoi(sub.Told[EventIssueCommented]), atoi(sub.Told[EventIssueCommentedAny]))
+	if _, _, unread := cur.Talk.unheard(func(t string) bool { return t == issueUnread }, told, sub.Created); !unread {
+		return ""
+	}
+	return "more comments were written between two checks than are read: some are in no notice"
 }
 
 const issueCommentsQuery = `query($owner:String!,$name:String!,$number:Int!,$before:String){repository(owner:$owner,name:$name){` +
 	`issue(number:$number){updatedAt comments(last:100,before:$before){totalCount pageInfo{hasPreviousPage startCursor} ` +
-	`nodes{id url createdAt viewerDidAuthor author{__typename login}}}}}}`
+	`nodes{id fullDatabaseId url createdAt viewerDidAuthor author{__typename login}}}}}}`
 
 // issuePage is one page of an issue's comments, oldest first, with the issue's updatedAt and number
 // of comments in the same answer, and before as in discPage.

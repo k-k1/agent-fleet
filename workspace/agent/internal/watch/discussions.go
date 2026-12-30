@@ -258,7 +258,9 @@ const discussionLost = 1000
 // those posts. One as old as At is not taken any more: telling a post twice is worse than missing one
 // that turns up behind a hundred newer ones, which the notice then says.
 type discCut struct {
-	At     time.Time  `json:"at"`
+	At time.Time `json:"at"`
+	// Seq is that post's discPost.Seq.
+	Seq    int64      `json:"seq,omitempty"`
 	Missed []discMiss `json:"missed,omitempty"`
 }
 
@@ -325,6 +327,9 @@ type discPost struct {
 	Author string    `json:"author,omitempty"`
 	URL    string    `json:"url,omitempty"`
 	At     time.Time `json:"at"`
+	// Seq orders the posts of one second, 0 where that order is not known. N does not: an older post
+	// can be found later.
+	Seq int64 `json:"seq,omitempty"`
 }
 
 func newDiscCursor(list []ghDiscussion, now time.Time) discCursor {
@@ -344,8 +349,7 @@ func newestUpdate(list []ghDiscussion) time.Time {
 // take numbers and keeps the posts not known yet that were written at or after since. The member's
 // own are not news, and one deleted since it was found is dropped. seen is how far an earlier read
 // got: a post older than a cut that is not older than that is missing from every notice, and counts
-// as not kept. One of the very second of seen may have been read then; Posts and Lost say which. One
-// of the second of the cut counts as older, unless it is known to come later.
+// as not kept. One of the very second of seen may have been read then; Posts and Lost say which.
 func (c *discCursor) take(d ghDiscussion, role string, posts []ghPost, since, seen time.Time) {
 	typ := postType(role)
 	for _, p := range posts {
@@ -357,7 +361,7 @@ func (c *discCursor) take(d ghDiscussion, role string, posts []ghPost, since, se
 			slices.ContainsFunc(c.Lost, func(l discLost) bool { return l.ID == p.ID }) {
 			continue
 		}
-		if cut := c.Cuts[typ]; !p.CreatedAt.After(cut.At) && !(p.later && p.CreatedAt.Equal(cut.At)) {
+		if cut := c.Cuts[typ]; cmp.Or(p.CreatedAt.Compare(cut.At), cmp.Compare(p.seq(), cut.Seq)) <= 0 {
 			if !p.CreatedAt.Before(seen) {
 				c.N++
 				c.Cuts[typ] = cut.miss(discMiss{N: c.N, At: p.CreatedAt}, c.fresh)
@@ -367,14 +371,14 @@ func (c *discCursor) take(d ghDiscussion, role string, posts []ghPost, since, se
 		}
 		c.N++
 		c.Posts = append(c.Posts, discPost{N: c.N, ID: p.ID, Role: role, Num: d.Number, Title: CleanText(d.Title, noticeTextMax),
-			Author: CleanText(p.author(), noticeTextMax), URL: SafeURL(p.URL), At: p.CreatedAt})
+			Author: CleanText(p.author(), noticeTextMax), URL: SafeURL(p.URL), At: p.CreatedAt, Seq: p.seq()})
 	}
 }
 
 // trim drops the oldest posts of each type there is no room for. It runs once a poll's posts are all
 // taken: a cut would otherwise hide an older discussion's posts read after a busier one's.
 func (c *discCursor) trim() {
-	slices.SortStableFunc(c.Posts, func(a, b discPost) int { return a.At.Compare(b.At) })
+	slices.SortStableFunc(c.Posts, func(a, b discPost) int { return cmp.Or(a.At.Compare(b.At), cmp.Compare(a.Seq, b.Seq)) })
 	for _, typ := range []string{EventDiscussionCreated, EventDiscussionCommented, EventIssueCommented, issueBotPosts} {
 		over := -discussionPosts
 		for _, p := range c.Posts {
@@ -391,7 +395,7 @@ func (c *discCursor) trim() {
 				c.Cuts = map[string]discCut{}
 			}
 			cut := c.Cuts[typ].miss(discMiss{N: p.N, At: p.At}, c.fresh)
-			cut.At = p.At
+			cut.At, cut.Seq = p.At, p.Seq
 			c.Cuts[typ] = cut
 			c.lose(p.ID, p.Role, p.Num, p.At)
 			return true
@@ -734,7 +738,7 @@ func plural(n int, one, many string) string {
 // newestPerDiscussion orders posts newest first, with the newest of each discussion before the
 // rest: a notice shows only the first few, and should name every discussion it can.
 func newestPerDiscussion(posts []discPost) []discPost {
-	slices.SortStableFunc(posts, func(a, b discPost) int { return cmp.Or(b.At.Compare(a.At), b.N-a.N) })
+	slices.SortStableFunc(posts, func(a, b discPost) int { return cmp.Or(b.At.Compare(a.At), cmp.Compare(b.Seq, a.Seq), b.N-a.N) })
 	seen := map[int]bool{}
 	var first, rest []discPost
 	for _, p := range posts {
@@ -759,8 +763,13 @@ type ghPost struct {
 		Typename string `json:"__typename"` // read for an issue's comments only
 		Login    string `json:"login"`
 	} `json:"author"`
-	// later says that GitHub lists it after every post of the earlier reads.
-	later bool
+	// Seq is GitHub's number of the post, read for an issue's comments only.
+	Seq json.Number `json:"fullDatabaseId"`
+}
+
+func (p ghPost) seq() int64 {
+	n, _ := p.Seq.Int64()
+	return n
 }
 
 // author is the login, or GitHub's name for a deleted account, which the API answers as null.

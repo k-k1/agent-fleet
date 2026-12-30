@@ -442,6 +442,8 @@ func (s *Subscription) setTold(ev Event) {
 		s.RunSeen = ev.Version
 	case typeChecksFailed:
 		s.SavedCover = nil // a record of its own; setSavedCover marks the other kind again
+	case EventIssueCommented, EventIssueCommentedAny:
+		s.Heard = nil // ev's version is past them
 	}
 }
 
