@@ -59,7 +59,7 @@ export const projects = {
   "pjx.first_again_title": "最初の依頼をもう一度送りますか？",
   "pjx.first_again_body": "前の送信が届いていた場合、同じ依頼が 2 回になります。会話を確かめてから送ってください。",
   "pjx.first_nofiles_title": "ファイルなしで送りますか？",
-  "pjx.first_nofiles_body": "起動のときに選んだファイルは、このタブには残っていません。必要なら「ファイルを追加」で選び直してから送ってください。",
+  "pjx.first_nofiles_body": "起動のときに選んだファイルは、このブラウザには残っていません。必要なら「ファイルを追加」で選び直してから送ってください。",
   "pjx.first_nofiles": "ファイルなしで送る",
   "pjx.first_unclear": "最初の依頼が届いたかどうか確かめられませんでした。",
   "pjx.open": "プロジェクト",

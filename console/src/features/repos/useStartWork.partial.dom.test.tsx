@@ -1025,7 +1025,7 @@ describe("a launch from a project", () => {
     pasteImage.mockResolvedValue({ status: 413, error: { code: "paste_too_large" } });
     expect((await fromProject([file("a.png")])).incomplete).toMatchObject({ prompt: true, held: true });
     expect(apiJSONStatus).not.toHaveBeenCalled();
-    expect(useFirstPrompts.getState().files.s1.map((f) => f.file.name)).toEqual(["a.png"]);
+    expect(useFirstPrompts.getState().files.pp_1.map((f) => f.file.name)).toEqual(["a.png"]);
     expect(useHeldLaunchDrafts.getState().drafts).toEqual({}); // or the prompt could be sent twice
     expect(stash).not.toHaveBeenCalled();
   });
