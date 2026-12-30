@@ -72,7 +72,19 @@ func (c agentMemCaller) listed() []agentMemListedRepo {
 	}
 	// Asked after every id was read from its folder, which can wait for git: a copy put there
 	// meanwhile, or taken off the list, is not listed.
-	return slices.DeleteFunc(out, func(p agentMemListedRepo) bool { return !p.still() })
+	return agentMemDropGone(out, func(p agentMemListedRepo) bool { return !p.still() })
+}
+
+// agentMemDropGone drops the repositories that are gone from the project, as it is at one moment.
+// They are asked one by one, and an edit in between could keep one of two that it removes. A pass
+// that finds nothing gone proves that all that are left were listed when it began.
+func agentMemDropGone[T any](all []T, gone func(T) bool) []T {
+	for {
+		n := len(all)
+		if all = slices.DeleteFunc(all, gone); len(all) == n {
+			return all
+		}
+	}
 }
 
 func agentMemRefs(ps []agentMemListedRepo) []agentMemRepoRef {

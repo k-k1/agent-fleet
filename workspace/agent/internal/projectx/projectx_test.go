@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -620,9 +621,9 @@ func TestListedCopiesReadALongHistoryOnce(t *testing.T) {
 	paused := func() (dirs []string) {
 		longLooks.Lock()
 		defer longLooks.Unlock()
-		for key := range longLooks.m {
-			if dir, _, _ := strings.Cut(key, "\x00"); strings.HasPrefix(dir, h) {
-				dirs = append(dirs, filepath.Base(dir))
+		for _, p := range longLooks.paused {
+			if strings.HasPrefix(p.Dir, h) {
+				dirs = append(dirs, filepath.Base(p.Dir))
 			}
 		}
 		return dirs
@@ -677,5 +678,62 @@ func TestListedCopiesReadALongHistoryOnce(t *testing.T) {
 	defer cancel()
 	if got := ListedCopies(short, p.ID); len(got) != 1 || filepath.Base(got[0].Dir) != "web" {
 		t.Errorf("beside a history that never fits = %v", got)
+	}
+}
+
+// Several histories that each fit in a whole request, but not together, are all read.
+func TestLongLooksDoNotShareTheirTime(t *testing.T) {
+	h := home(t)
+	src := source(t, h, "src")
+	var refs []RepoRef
+	for i := range lookers + 1 {
+		f := "r" + strconv.Itoa(i)
+		clone(t, h, src, f)
+		refs = append(refs, RepoRef{Folder: f})
+	}
+	p := mustCreate(t, Draft{Name: "P", Repos: refs})
+	var cut []Listed
+	for _, r := range p.Repos {
+		r.WorkingCopyID = "wc_before"
+		cut = append(cut, Listed{Copy: copyIn(r.Folder), entry: r})
+	}
+	clear(rootsCache.m)
+	swapGit(t, h, `case "$*" in *rev-list*) sleep 1.2;; esac`)
+	old := rootsTimeout
+	rootsTimeout = 2 * time.Second
+	t.Cleanup(func() { rootsTimeout = old })
+	lookLonger(cut)
+	longLooks.running.Wait()
+	for _, l := range cut {
+		if state, _ := l.entry.lookState(t.Context(), time.Millisecond); state != RepoOK {
+			t.Errorf("%s: %s", l.entry.Folder, state)
+		}
+	}
+}
+
+// Without an id for its data a copy is told from the next one in its folder all the same.
+func TestCopyWithoutIDIsNotTheNextOne(t *testing.T) {
+	h := home(t)
+	src := source(t, h, "src")
+	noID := func(data string) Copy {
+		dir := clone(t, h, src, "web")
+		if err := errors.Join(os.Rename(filepath.Join(dir, ".git"), filepath.Join(h, data)), os.Symlink(filepath.Join(h, data), filepath.Join(dir, ".git"))); err != nil {
+			t.Fatal(err)
+		}
+		c := copyIn("web")
+		if c.Dir == "" || c.id != "" {
+			t.Fatalf("not a copy without an id: %+v", c)
+		}
+		return c
+	}
+	first := noID("data1")
+	if !first.same(copyIn("web")) {
+		t.Error("a copy is not itself")
+	}
+	if err := os.RemoveAll(filepath.Join(h, "repos", "web")); err != nil {
+		t.Fatal(err)
+	}
+	if first.same(noID("data2")) {
+		t.Error("the next copy in the folder passes for the first")
 	}
 }
