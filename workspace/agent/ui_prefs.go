@@ -337,12 +337,26 @@ func handlePutUIPrefs(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_json", "body must be a JSON object")
 		return
 	}
-	defer uiprefs.Lock()()
+	// The retired memory review keys (ADR 0130 decision 2) are dropped on save, whatever sent
+	// them: nothing reads them any more, and a stale Console would otherwise keep writing them.
+	stored := dropRetiredPrefs(body, obj)
+	unlock := uiprefs.Lock()
 	prev := uiprefs.Read()
 	if prefsNeedMark(prev, obj) && !memberorigin.RequireBody(w, r, body) {
+		unlock()
 		return
 	}
-	storePrefs(w, prev, obj, body)
+	err = storePrefs(prev, obj, stored)
+	unlock() // before the answer: a client that does not read it must not hold up the next save
+	answerPrefs(w, obj, err)
+}
+
+func answerPrefs(w http.ResponseWriter, prefs map[string]any, err error) {
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, "write_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, prefs)
 }
 
 // handleEditUIPrefs changes only the places the request names, and only while each still holds the
@@ -367,35 +381,51 @@ func handleEditUIPrefs(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_json", "body must be a JSON object with changes")
 		return
 	}
+	next, err := editPrefsLocked(w, r, body, req.Changes)
+	if next == nil && err == nil {
+		return // refused, and answered
+	}
+	answerPrefs(w, next, err)
+}
+
+// editPrefsLocked carries out handleEditUIPrefs's edit under the write lock and returns the new
+// preferences, or nil and nil when it has answered a refusal (a short one: it fits the response
+// buffer, so it is sent after the lock is released).
+func editPrefsLocked(w http.ResponseWriter, r *http.Request, body []byte, changes []uiprefs.Change) (map[string]any, error) {
 	defer uiprefs.Lock()()
-	prev, err := uiprefs.ReadForWrite()
+	prev, broken, err := uiprefs.ReadForWrite()
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "read_failed", err.Error())
-		return
+		return nil, nil
 	}
-	next, err := uiprefs.Apply(prev, req.Changes)
+	next, err := uiprefs.Apply(prev, changes)
 	var conflict *uiprefs.ConflictError
-	switch {
-	case errors.As(err, &conflict):
-		httpx.WriteErr(w, http.StatusConflict, "prefs_conflict", err.Error())
-		return
-	case err != nil:
-		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", err.Error())
-		return
+	if errors.As(err, &conflict) {
+		httpx.WriteErr(w, http.StatusConflict, "prefs_conflict", "the preferences were changed since they were read")
+		return nil, nil
 	}
-	if prefsNeedMark(prev, next) && !memberorigin.RequireBody(w, r, body) {
-		return
+	var out []byte
+	if err == nil {
+		dropRetiredPrefs(nil, next)
+		out, err = uiprefs.Encode(next)
 	}
-	out, err := json.Marshal(next)
 	if err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, "write_failed", err.Error())
-		return
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "the changes are not valid")
+		return nil, nil
 	}
 	if len(out) > uiprefs.MaxBytes {
 		httpx.WriteErr(w, http.StatusRequestEntityTooLarge, "too_large", "prefs too large")
-		return
+		return nil, nil
 	}
-	storePrefs(w, prev, next, out)
+	if prefsNeedMark(prev, next) && !memberorigin.RequireBody(w, r, body) {
+		return nil, nil
+	}
+	if broken != nil {
+		if err := uiprefs.KeepBroken(broken); err != nil {
+			return nil, err
+		}
+	}
+	return next, storePrefs(prev, next, out)
 }
 
 // prefsNeedMark says whether replacing prev with next takes a decision that is the member's and not
@@ -414,24 +444,18 @@ func prefsNeedMark(prev, next map[string]any) bool {
 		memoryLintScheduleNeedsMark(prev, next) || agentSkillCurationNeedsMark(prev, next)
 }
 
-// storePrefs replaces the preferences prev with obj, whose JSON is body, carries out what the change
-// means for the rest of the Agent, and answers the new preferences. The caller holds uiprefs.Lock.
-func storePrefs(w http.ResponseWriter, prev, obj map[string]any, body []byte) {
-	// The retired memory review keys (ADR 0130 decision 2) are dropped on save, whatever sent
-	// them: nothing reads them any more, and a stale Console would otherwise keep writing them.
-	body = dropRetiredPrefs(body, obj)
+// storePrefs replaces the preferences prev with obj, whose JSON is body, and carries out what the
+// change means for the rest of the Agent. The caller holds uiprefs.Lock.
+func storePrefs(prev, obj map[string]any, body []byte) error {
 	if err := os.MkdirAll(filepath.Dir(uiprefs.Path()), 0o700); err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, "mkdir_failed", err.Error())
-		return
+		return err
 	}
 	// Only a write that shrinks accumulated data keeps a copy of the previous version before
 	// replacing it. Copying on every write would flush the version worth restoring on the very
 	// next one — what matters is holding on to the state just before the accident.
 	if lost := uiprefs.ShrunkKeys(prev, obj); len(lost) > 0 {
-		if old, err := os.ReadFile(uiprefs.Path()); err == nil && len(old) > 0 {
-			if err := os.WriteFile(uiprefs.BackupPath(), old, 0o600); err != nil {
-				log.Printf("ui-prefs: backup before shrinking write failed: %v", err)
-			}
+		if err := uiprefs.KeepPrevious(); err != nil {
+			log.Printf("ui-prefs: backup before shrinking write failed: %v", err)
 		}
 		log.Printf("ui-prefs: incoming prefs drop accumulated keys %v (previous copy kept at %s)",
 			lost, uiprefs.BackupPath())
@@ -443,8 +467,7 @@ func storePrefs(w http.ResponseWriter, prev, obj map[string]any, body []byte) {
 	sessionSearchBefore := uiprefs.SessionSearch()
 	agentMemoryBefore := uiprefs.AgentMemory()
 	if err := uiprefs.WriteAtomic(body); err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, "write_failed", err.Error())
-		return
+		return err
 	}
 	// Toggling peer messaging (docs/log/58) changes the launch argument of the session-side af
 	// server (--peer-messaging). Each CLI's native MCP config is written at materialize time, so
@@ -478,5 +501,5 @@ func storePrefs(w http.ResponseWriter, prev, obj map[string]any, body []byte) {
 	if after := uiprefs.OpencodeCatalog(); after != before {
 		opencode.ApplyUsageChange(before + " → " + after)
 	}
-	httpx.WriteJSON(w, http.StatusOK, obj)
+	return nil
 }

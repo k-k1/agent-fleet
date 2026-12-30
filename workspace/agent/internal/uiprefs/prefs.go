@@ -689,8 +689,10 @@ func EffectiveTimeZone() string { return ZoneName(Read()) }
 // pins the wrong environment on a long-lived host. The temp file is created beside the target
 // (same filesystem, so the rename is atomic); a symlinked prefs file is written through to its
 // target rather than replaced.
-func WriteAtomic(body []byte) error {
-	path, err := resolveLink(Path())
+func WriteAtomic(body []byte) error { return writeAtomic(Path(), body) }
+
+func writeAtomic(path string, body []byte) error {
+	path, err := resolveLink(path)
 	if err != nil {
 		return err
 	}
@@ -721,11 +723,13 @@ func resolveLink(path string) (string, error) {
 	for i := 0; i < 40; i++ {
 		// Physical parent first: a relative target with ".." is resolved by the kernel from the
 		// link's real directory, which a lexical Join over a symlinked parent gets wrong.
-		dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+		// Split, not Dir: Dir would clean "link/.." away before EvalSymlinks sees the link.
+		parent, name := filepath.Split(path)
+		dir, err := filepath.EvalSymlinks(parent)
 		if err != nil {
 			return "", err
 		}
-		path = filepath.Join(dir, filepath.Base(path))
+		path = filepath.Join(dir, name)
 		fi, err := os.Lstat(path)
 		if err != nil || fi.Mode()&os.ModeSymlink == 0 {
 			return path, nil
@@ -735,7 +739,7 @@ func resolveLink(path string) (string, error) {
 			return "", err
 		}
 		if !filepath.IsAbs(dest) {
-			dest = filepath.Join(filepath.Dir(path), dest)
+			dest = dir + string(filepath.Separator) + dest
 		}
 		path = dest
 	}

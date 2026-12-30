@@ -82,8 +82,8 @@ func TestApply(t *testing.T) {
 // Writing back what Read answers for a file it could not read would erase the member's settings.
 func TestReadForWrite(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	if got, err := ReadForWrite(); err != nil || len(got) != 0 {
-		t.Fatalf("no file: %v, %v", got, err)
+	if got, broken, err := ReadForWrite(); err != nil || broken != nil || got == nil || len(got) != 0 {
+		t.Fatalf("no file: %v, %q, %v", got, broken, err)
 	}
 	if err := os.MkdirAll(filepath.Dir(Path()), 0o700); err != nil {
 		t.Fatal(err)
@@ -91,11 +91,8 @@ func TestReadForWrite(t *testing.T) {
 	if err := os.WriteFile(Path(), []byte(`{"wrap":tr`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := ReadForWrite(); err != nil || len(got) != 0 {
-		t.Fatalf("a broken file: %v, %v", got, err)
-	}
-	if b, err := os.ReadFile(Path() + ".broken"); err != nil || string(b) != `{"wrap":tr` {
-		t.Fatalf("the broken file was not kept: %q, %v", b, err)
+	if got, broken, err := ReadForWrite(); err != nil || got == nil || len(got) != 0 || string(broken) != `{"wrap":tr` {
+		t.Fatalf("a broken file: %v, %q, %v", got, broken, err)
 	}
 	// A directory in its place cannot be read at all: an error, not an empty object.
 	if err := os.Remove(Path()); err != nil {
@@ -104,7 +101,52 @@ func TestReadForWrite(t *testing.T) {
 	if err := os.Mkdir(Path(), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := ReadForWrite(); err == nil {
+	if got, _, err := ReadForWrite(); err == nil {
 		t.Fatalf("an unreadable file read as %v", got)
+	}
+}
+
+// The kernel resolves "link/.." from the directory the link leads to. A write that cleaned the path
+// first would replace a file of the same name somewhere else and leave the real one as it was.
+func TestAWriteReachesTheFileThatIsRead(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Dir(Path())
+	real := filepath.Join(home, "store", "real.json")
+	for _, d := range []string{dir, filepath.Join(home, "store", "deep")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(real, []byte(`{"wrap":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "store", "deep"), filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("link/../real.json", Path()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := ReadForWrite(); err != nil || got["wrap"] != true {
+		t.Fatalf("read %v, %v", got, err)
+	}
+	if err := WriteAtomic([]byte(`{"wrap":false}`)); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(real); string(b) != `{"wrap":false}` {
+		t.Fatalf("the file read still holds %s", b)
+	}
+}
+
+func TestEncode(t *testing.T) {
+	if b, err := Encode(map[string]any{"a": "<&>"}); err != nil || string(b) != `{"a":"<&>"}` {
+		t.Fatalf("got %s, %v", b, err)
+	}
+	var deep any
+	for range 10_001 {
+		deep = []any{deep}
+	}
+	if _, err := Encode(map[string]any{"a": deep}); err == nil {
+		t.Fatal("stored something that cannot be read back")
 	}
 }

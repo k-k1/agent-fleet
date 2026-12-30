@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin/memberorigintest"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
@@ -35,10 +37,11 @@ func TestEditUIPrefsKeepsWhatAnotherTabSaved(t *testing.T) {
 		t.Fatalf("first edit: %d %s", rec.Code, rec.Body)
 	}
 	rec := editPrefs(t, `[{"path":["tabSize"],"was":4,"now":2}]`, false)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"wrap":true`) {
-		t.Fatalf("second edit: %d %s; want the whole preferences back", rec.Code, rec.Body)
-	}
 	want := map[string]any{"wrap": true, "tabSize": 2.0, "unknownKey": map[string]any{"x": 1.0}}
+	var answer map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &answer); rec.Code != http.StatusOK || err != nil || !reflect.DeepEqual(answer, want) {
+		t.Fatalf("second edit: %d %s; want the whole preferences as stored", rec.Code, rec.Body)
+	}
 	if got := uiprefs.Read(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("stored %v, want %v", got, want)
 	}
@@ -82,7 +85,7 @@ func TestEditUIPrefsNeedsTheMarkForTheMembersSwitches(t *testing.T) {
 		if rec := editPrefs(t, on, true); rec.Code != http.StatusOK || uiprefs.Read()[key] != true {
 			t.Errorf("%s: a marked edit: %d %s", key, rec.Code, rec.Body)
 		}
-		if rec := editPrefs(t, `[{"path":["`+key+`"],"was":true,"now":false}]`, false); rec.Code != http.StatusOK {
+		if rec := editPrefs(t, `[{"path":["`+key+`"],"was":true,"now":false}]`, false); rec.Code != http.StatusOK || uiprefs.Read()[key] != false {
 			t.Errorf("%s: switching off without a mark: %d %s", key, rec.Code, rec.Body)
 		}
 	}
@@ -106,5 +109,87 @@ func TestEditUIPrefsSavesLikeThePut(t *testing.T) {
 	}
 	if rec := editPrefs(t, `[]`, false); rec.Code != http.StatusBadRequest {
 		t.Fatalf("no change: %d", rec.Code)
+	}
+}
+
+// While one save is between its comparison and its write, neither route may write.
+func TestBothPrefsRoutesWaitForASaveInProgress(t *testing.T) {
+	for name, save := range map[string]func() int{
+		"edit": func() int { return editPrefs(t, `[{"path":["wrap"],"was":false,"now":true}]`, false).Code },
+		"put":  func() int { return putPrefs(t, `{"wrap":true}`, false).Code },
+	} {
+		writeUIPrefs(t, `{"wrap":false}`)
+		unlock := uiprefs.Lock()
+		done := make(chan int, 1)
+		go func() { done <- save() }()
+		select {
+		case <-done:
+			t.Errorf("%s: written while another save was in progress", name)
+			unlock()
+			continue
+		case <-time.After(100 * time.Millisecond):
+		}
+		unlock()
+		if code := <-done; code != http.StatusOK || uiprefs.Read()["wrap"] != true {
+			t.Errorf("%s: after the other save: %d, %v", name, code, uiprefs.Read())
+		}
+	}
+}
+
+// A client that does not read its answer must not hold up the next save.
+type blockedWriter struct {
+	*httptest.ResponseRecorder
+	writing, release chan struct{}
+}
+
+func (b blockedWriter) Write(p []byte) (int, error) {
+	close(b.writing)
+	<-b.release
+	return b.ResponseRecorder.Write(p)
+}
+
+func TestEditUIPrefsAnswersAfterItsSave(t *testing.T) {
+	writeUIPrefs(t, `{}`)
+	w := blockedWriter{httptest.NewRecorder(), make(chan struct{}), make(chan struct{})}
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		handleEditUIPrefs(w, httptest.NewRequest(http.MethodPost, "/env/ui-prefs/edit", strings.NewReader(`{"changes":[{"path":["wrap"],"now":true}]}`)))
+	}()
+	<-w.writing
+	next := make(chan int, 1)
+	go func() { next <- editPrefs(t, `[{"path":["wrap"],"was":true,"now":false}]`, false).Code }()
+	select {
+	case code := <-next:
+		if code != http.StatusOK {
+			t.Errorf("the next save: %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the next save waits for the answer to the first")
+	}
+	close(w.release)
+	<-finished
+}
+
+// A refused edit writes nothing, the copy of a broken file included.
+func TestEditUIPrefsPutsABrokenFileAsideOnlyWhenItWrites(t *testing.T) {
+	const damaged = `{"wrap":tr`
+	writeUIPrefs(t, damaged)
+	aside := uiprefs.Path() + ".broken"
+	if err := os.WriteFile(aside, []byte("older"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	content := func(p string) string { b, _ := os.ReadFile(p); return string(b) }
+	if rec := editPrefs(t, `[{"path":["wrap"],"was":false,"now":true}]`, false); rec.Code != http.StatusConflict {
+		t.Fatalf("an edit of a value the broken file does not hold: %d", rec.Code)
+	}
+	if content(uiprefs.Path()) != damaged || content(aside) != "older" {
+		t.Fatalf("a refused edit wrote: %q, %q", content(uiprefs.Path()), content(aside))
+	}
+	if rec := editPrefs(t, `[{"path":["wrap"],"now":true}]`, false); rec.Code != http.StatusOK {
+		t.Fatalf("an edit from nothing: %d %s", rec.Code, rec.Body)
+	}
+	if content(uiprefs.Path()) != `{"wrap":true}` || content(aside) != damaged {
+		t.Fatalf("stored %q, put aside %q", content(uiprefs.Path()), content(aside))
 	}
 }

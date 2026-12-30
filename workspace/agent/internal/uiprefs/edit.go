@@ -160,22 +160,63 @@ func with(m map[string]any, path []string, v any) map[string]any {
 
 // ReadForWrite is Read for a caller that is about to write the whole file back from what it read.
 // Read answers an empty object for a file it could not read, and writing that back would erase the
-// member's settings. A file that is not a JSON object cannot be saved over in any other way, so it is put
-// aside and counts as empty.
-func ReadForWrite() (map[string]any, error) {
-	b, err := os.ReadFile(Path())
-	if errors.Is(err, os.ErrNotExist) || (err == nil && len(bytes.TrimSpace(b)) == 0) {
-		return map[string]any{}, nil
+// member's settings: here it is an error. A file that is not a JSON object cannot be saved over in
+// any other way, so it counts as empty, and broken holds its bytes for the caller to put aside
+// (KeepBroken) once it does write.
+func ReadForWrite() (prefs map[string]any, broken []byte, err error) {
+	// The file WriteAtomic will replace, found the same way.
+	path, err := resolveLink(Path())
+	var fi os.FileInfo
+	if err == nil {
+		fi, err = os.Stat(path)
+	}
+	if errors.Is(err, os.ErrNotExist) { // the file, or its directory: nothing was ever saved
+		return map[string]any{}, nil, nil
 	}
 	if err != nil {
+		return nil, nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(bytes.TrimSpace(b)) == 0 {
+		return map[string]any{}, nil, nil
+	}
+	if json.Unmarshal(b, &prefs) == nil && prefs != nil {
+		return prefs, nil, nil
+	}
+	return map[string]any{}, b, nil
+}
+
+// Encode is the JSON to store. Without the HTML escapes of json.Marshal, which would push a file
+// of many "<" and "&" over MaxBytes although the member added nothing. It fails on what Read could
+// not read back (nesting past the decoder's limit).
+func Encode(prefs map[string]any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(prefs); err != nil {
 		return nil, err
 	}
-	var obj map[string]any
-	if json.Unmarshal(b, &obj) == nil && obj != nil {
-		return obj, nil
+	out := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+	if !json.Valid(out) {
+		return nil, fmt.Errorf("%w: nested too deep", ErrBadEdit)
 	}
-	if err := os.WriteFile(Path()+".broken", b, 0o600); err != nil {
-		return nil, err
+	return out, nil
+}
+
+// KeepBroken puts aside the bytes of a preferences file that was not JSON, before it is replaced.
+func KeepBroken(b []byte) error { return writeAtomic(Path()+".broken", b) }
+
+// KeepPrevious parks the version before a write that shrinks learned data (ShrunkKeys).
+func KeepPrevious() error {
+	b, err := os.ReadFile(Path())
+	if err != nil || len(b) == 0 {
+		return err
 	}
-	return map[string]any{}, nil
+	return writeAtomic(BackupPath(), b)
 }

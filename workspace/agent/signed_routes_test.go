@@ -25,7 +25,7 @@ const signedRoutesPath = "internal/memberorigin/signed_routes.txt"
 // handler function that must ask memberorigin for it.
 var conditionalMarkHandlers = map[string]struct{ dir, fn, call string }{
 	"PUT /env/ui-prefs":       {".", "handlePutUIPrefs", "RequireBody"},
-	"POST /env/ui-prefs/edit": {".", "handleEditUIPrefs", "RequireBody"},
+	"POST /env/ui-prefs/edit": {".", "editPrefsLocked", "RequireBody"},
 	"POST /assistant/main":    {"internal/assistmain", "handleOpen", "Verify"},
 }
 
