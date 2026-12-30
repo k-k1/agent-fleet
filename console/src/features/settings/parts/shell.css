@@ -148,6 +148,51 @@
   font-weight: 600;
 }
 
+/* The search stays at the top of the rail while the pages or the results scroll under it. */
+.settings-search {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  flex: 0 0 auto;
+  padding: 2px 0 6px;
+  background: var(--bg);
+}
+
+.settings-modal .settings-search input {
+  width: 100%;
+  box-sizing: border-box;
+  font-size: 12.5px;
+}
+
+.settings-search-none {
+  margin: 0;
+  padding: 6px 10px;
+  color: var(--dialog-muted);
+  font-size: 12.5px;
+}
+
+.settings-search-hit {
+  display: flex;
+  flex-direction: column;
+  /* Clear of the sticky field when the choice scrolls up to it. */
+  scroll-margin-top: 40px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  cursor: pointer;
+  word-break: auto-phrase;
+  overflow-wrap: anywhere;
+}
+
+.settings-search-hit--sel {
+  background: var(--active-bg);
+}
+
+.settings-search-page {
+  color: var(--dialog-muted);
+  font-size: var(--fs-11);
+}
+
 .settings-content {
   flex: 1;
   min-height: 0;

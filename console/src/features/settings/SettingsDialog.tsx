@@ -26,6 +26,8 @@ import { SectionBoundary } from "./parts/SectionBoundary.tsx";
 import { useSettingsItemLink } from "./parts/useSettingsItemLink.ts";
 import { SettingsLinkMiss } from "./parts/SettingsLinkMiss.tsx";
 import { useRevealActiveRailItem } from "./parts/useRevealActiveRailItem.ts";
+import { SettingsSearch } from "./search/SettingsSearch.tsx";
+import { openSettingsItem } from "./items/link.ts";
 import { DisplayTab } from "./personal/DisplayTab.tsx";
 import { AccountTab } from "./personal/AccountTab.tsx";
 import { KeysTab } from "./personal/KeysTab.tsx";
@@ -292,6 +294,18 @@ export function SettingsDialog() {
 
   const railRef = useRevealActiveRailItem();
 
+  // Pages only some deployments have. The search asks the same, so it finds no page the rail lacks.
+  const inRail = (key: string) =>
+    key === "cost"
+      ? !!costProfile?.available
+      : key === "preview"
+        ? previewAvail === true
+        : key === "ssh"
+          ? sshServed === true
+          : key === "danger"
+            ? homeWipe
+            : true;
+
   const pick = (key: string) => {
     // Mirror the rail choice into the store: the follow-effect above only fires when the
     // requested section changes, so a stale store value would swallow a later
@@ -304,38 +318,41 @@ export function SettingsDialog() {
   // The current section's rail label — shown as a heading in the mobile drill-down,
   // where the rail (and its .active highlight) is hidden, so the user can still tell
   // which tab they're viewing. Falls back to the modal title if a stale key slips in.
-  const currentLabel = tr(
-    (GROUPS.flatMap((g) => g.items).find(([k]) => k === section)?.[1] ??
-      "set.title") as Parameters<typeof tr>[0],
-  );
+  const labelOf = (key: string) =>
+    tr((GROUPS.flatMap((g) => g.items).find(([k]) => k === key)?.[1] ?? "set.title") as Parameters<typeof tr>[0]);
+  const currentLabel = labelOf(section);
 
   return (
     <Modal title={tr("set.title")} onClose={closeSettings} className="settings-modal ui-bare-btns ui-bare-btns--settings">
       <div className="ui-modal-body settings-modal-body">
         <div className={"settings-layout" + (entered ? " entered" : "")}>
           <nav className="settings-rail" ref={railRef} aria-label={tr("set.title")}>
-            {GROUPS.map((g) => (
-              <div key={g.key} className="settings-rail-group">
-                <div className="settings-rail-head">{tr(g.label as Parameters<typeof tr>[0])}</div>
-                {g.items
-                  .filter(([key]) => key !== "cost" || costProfile?.available)
-                  .filter(([key]) => key !== "preview" || previewAvail === true)
-                  .filter(([key]) => key !== "ssh" || sshServed === true)
-                  .filter(([key]) => key !== "danger" || homeWipe)
-                  .map(([key, label]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      className={"settings-rail-item" + (section === key ? " settings-rail-item--active" : "")}
-                      data-section={key}
-                      aria-current={section === key ? "page" : undefined}
-                      onClick={() => pick(key)}
-                    >
-                      {tr(label as Parameters<typeof tr>[0])}
-                    </button>
-                  ))}
-              </div>
-            ))}
+            <SettingsSearch
+              hasPage={inRail}
+              sectionLabel={labelOf}
+              onPage={pick}
+              onItem={(item) => openSettingsItem(item.id)}
+            >
+              {GROUPS.map((g) => (
+                <div key={g.key} className="settings-rail-group">
+                  <div className="settings-rail-head">{tr(g.label as Parameters<typeof tr>[0])}</div>
+                  {g.items
+                    .filter(([key]) => inRail(key))
+                    .map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        className={"settings-rail-item" + (section === key ? " settings-rail-item--active" : "")}
+                        data-section={key}
+                        aria-current={section === key ? "page" : undefined}
+                        onClick={() => pick(key)}
+                      >
+                        {tr(label as Parameters<typeof tr>[0])}
+                      </button>
+                    ))}
+                </div>
+              ))}
+            </SettingsSearch>
           </nav>
           <div className="settings-content" ref={contentRef}>
             <div className="settings-crumb">
