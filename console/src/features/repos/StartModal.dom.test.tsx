@@ -54,7 +54,7 @@ const access = { kinds: { get: (k: string) => ({ kind: k }), has: () => true } a
 // The draft is the host's (StartHost); a stand-in host owns it the same way.
 function Host({ kinds, pickPending }: { kinds: string[]; pickPending?: boolean }) {
   const draft = useHubDraft();
-  return <StartModal kinds={kinds} access={access} draft={draft} pickPending={pickPending} onLaunchSpace={onLaunchSpace} onClose={onClose} onPickRepo={onPickRepo} onPickHome={onPickHome}
+  return <StartModal kinds={kinds} access={access} draft={draft} startStage={useSessionsStore.getState().startStage} pickPending={pickPending} onLaunchSpace={onLaunchSpace} onClose={onClose} onPickRepo={onPickRepo} onPickHome={onPickHome}
           onPickProjects={vi.fn()} />;
 }
 
