@@ -157,7 +157,11 @@ inspected afterwards.
 Covered by the runbook in [docs/log/35 §35.8.2](../../../docs/log/35-packaging.md); the parts
 that concern this directory:
 
-1. Write `<version>.md` and `<version>.ja.md`.
+1. Write `<version>.md` and `<version>.ja.md`. In the same PR, bring the front pages
+   up to date: read `README*.md` and `dist-repo/README*.md` against the notes, and **look at
+   every picture in `docs/img/`** beside the Console being released. Nothing else catches a
+   stale one: the publish and the site only check that the files match, not what they show.
+   Retake the ones that differ ([how](../../../console/scripts/shots/README.md)).
 2. Add the version's section to `SUMMARY.md` and `SUMMARY.ja.md` (CLI pins read from
    the build commit, not from the notes — see
    [Keeping SUMMARY current](#keeping-summary-current)).
