@@ -1,44 +1,68 @@
 // The first prompt of a session started from a project is stored on the Agent, which sends it once
 // its files are there (ADR 0158 decision 6). This holds the files of a launch whose upload did not
-// finish, so that the band in the session can send them. They live in this tab only: after a
-// reload the member picks them again, and the task itself is still on the Agent.
+// finish, so that the band in the session can send them. They are kept in this browser too: a
+// pasted screenshot has no file on disk to choose again after a reload.
 import { create } from "zustand";
 import { uploadLaunchFiles, type LaunchFile } from "../repos/launchDelivery.ts";
 import { errText } from "../../core/api/client.ts";
+import { readAttachDraft, restoreAttachDraftFile, settleAttachDraft, writeAttachDraft } from "../../lib/attachDraft.ts";
 import { t } from "../../lib/i18n/index.ts";
 import type { useToast } from "../../ui/ToastProvider.tsx";
 import { deliverProjectPrompt } from "./api.ts";
 
+/** Both by the prompt's id, which no other session or workspace has. */
 interface FirstPrompts {
+  /** Absent until they were read back. */
   files: Record<string, LaunchFile[]>;
-  /** Sessions whose prompt this tab is sending: the band must not offer a second send. */
+  /** Prompts this tab is sending: the band must not offer a second send. */
   sending: Record<string, boolean>;
 }
 export const useFirstPrompts = create<FirstPrompts>(() => ({ files: {}, sending: {} }));
 
-export const setFirstPromptFiles = (session: string, files: LaunchFile[]) =>
-  useFirstPrompts.setState((s) => ({ files: { ...s.files, [session]: files } }));
+const storeKey = (prompt: string) => "af.project-prompt." + prompt;
 
-const setSending = (session: string, on: boolean) => useFirstPrompts.setState((s) => ({ sending: { ...s.sending, [session]: on } }));
+export function setFirstPromptFiles(prompt: string, files: LaunchFile[]): void {
+  useFirstPrompts.setState((s) => ({ files: { ...s.files, [prompt]: files } }));
+  void writeAttachDraft(
+    storeKey(prompt),
+    files.map(({ file, path }) => ({ name: file.name, type: file.type, image: file.type.startsWith("image/"), path, file })),
+  );
+}
+
+/** Reads back what an earlier page kept. What this page already holds is newer. */
+export async function loadFirstPromptFiles(prompt: string): Promise<void> {
+  const files = (await readAttachDraft(storeKey(prompt))).flatMap((rec) => {
+    const file = restoreAttachDraftFile(rec);
+    return file ? [{ file, path: rec.path }] : [];
+  });
+  useFirstPrompts.setState((s) => (s.files[prompt] ? s : { files: { ...s.files, [prompt]: files } }));
+}
+
+const setSending = (prompt: string, on: boolean) => useFirstPrompts.setState((s) => ({ sending: { ...s.sending, [prompt]: on } }));
 
 /** Uploads what is still missing and has the Agent send the prompt. False when it was not sent, or
  *  nobody knows: the session's row then says which, and the files are kept. */
 export async function sendFirstPrompt(session: string, prompt: string, files: LaunchFile[], opts: { again?: boolean; mayDuplicate?: boolean; toast: ReturnType<typeof useToast>; current: () => boolean }): Promise<boolean> {
   const { again, mayDuplicate, toast, current } = opts;
-  if (useFirstPrompts.getState().sending[session]) return false;
-  setSending(session, true);
+  if (useFirstPrompts.getState().sending[prompt]) return false;
+  setSending(prompt, true);
   try {
+    if (!again) setFirstPromptFiles(prompt, files); // before the upload, which a reload can end
     const uploaded = await uploadLaunchFiles(session, files, toast, current);
-    setFirstPromptFiles(session, uploaded);
-    if (!current() || uploaded.some((f) => !f.path)) return false;
+    if (!again) setFirstPromptFiles(prompt, uploaded);
+    if (!current() || uploaded.some((f) => !f.path)) {
+      // The launch form forgets its own draft next.
+      await settleAttachDraft(storeKey(prompt));
+      return false;
+    }
     const res = await deliverProjectPrompt(session, prompt, again ? { again, mayDuplicate } : { files: uploaded.map((f) => f.path) });
     if (res.error) {
       if (current()) toast(res.error === "unclear" ? t("pjx.first_unclear") : t("rp.first_prompt_failed", { err: errText(res.error) }), { kind: "error" });
       return false;
     }
-    setFirstPromptFiles(session, []);
+    setFirstPromptFiles(prompt, []);
     return true;
   } finally {
-    setSending(session, false);
+    setSending(prompt, false);
   }
 }
