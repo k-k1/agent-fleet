@@ -612,12 +612,13 @@ func planKeyGate(name string) *sync.RWMutex {
 }
 
 // holdForPlanKeys lets raw keys from the Console go to pane, with chat keys kept out until release,
-// and notes them for the plan that waits before them or has come by the time they are out. When a
+// and notes them for the plan that waits before them or has come by the time they are out. The caller
+// calls note right before the first key; without it, no key went out and nothing is noted. When a
 // chat key went out for that plan and decides is set (the batch has an Enter or a text step), it
 // answers the request instead and returns ok=false. Keys for another pane, or past a plan that was
 // closed, are for something else and pass. closes is decides or an Escape: what /plan-respond must not
 // type a second key after.
-func holdForPlanKeys(w http.ResponseWriter, name, pane string, decides, closes bool) (release func(), ok bool) {
+func holdForPlanKeys(w http.ResponseWriter, name, pane string, decides, closes bool) (note, release func(), ok bool) {
 	gate := planKeyGate(name)
 	gate.RLock() // a click holds it for little more than planKeyTimeout
 	meta, state := session.ReadMetaState(name)
@@ -625,10 +626,10 @@ func holdForPlanKeys(w http.ResponseWriter, name, pane string, decides, closes b
 		gate.RUnlock()
 		httpx.WriteErr(w, http.StatusServiceUnavailable, "meta_unreadable",
 			"the session's meta could not be read, so nothing was typed; send again")
-		return nil, false
+		return nil, nil, false
 	}
 	if !planRespondSupported(meta.Kind) {
-		return gate.RUnlock, true
+		return func() {}, gate.RUnlock, true
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), planKeyTimeout)
 	defer cancel()
@@ -649,20 +650,28 @@ func holdForPlanKeys(w http.ResponseWriter, name, pane string, decides, closes b
 		httpx.WriteErr(w, http.StatusConflict, "plan_answered",
 			"この計画への回答は、Console からすでに送信されています。計画がまだ承認待ちのときは、端末で回答してください / "+
 				"a decision for this plan was already sent from the Console; if the plan is still waiting, answer it in the terminal")
-		return nil, false
+		return nil, nil, false
 	}
 	if may && decides && chatKeyStillOut(ctx, sid, id, elsewhere) {
 		gate.RUnlock()
 		httpx.WriteErr(w, http.StatusConflict, "plan_key_sent",
 			"この計画への回答は、チャットからすでに送信されています。計画がまだ承認待ちのときは、端末で回答してください / "+
 				"a decision for this plan was already sent from the chat; if the plan is still waiting, answer it in the terminal")
-		return nil, false
+		return nil, nil, false
 	}
-	if id != "" && !elsewhere(ctx) {
-		notePlanKey(ctx, sid, id, closes)
+	noted := false
+	note = func() {
+		noted = true
+		ctx, cancel := context.WithTimeout(context.Background(), planKeyTimeout)
+		defer cancel()
+		if id != "" && !elsewhere(ctx) {
+			notePlanKey(ctx, sid, id, closes)
+		}
 	}
-	return func() {
-		noteWaitingPlanKey(meta, elsewhere, false, closes, dialog)
+	return note, func() {
+		if noted {
+			noteWaitingPlanKey(meta, elsewhere, false, closes, dialog)
+		}
 		gate.RUnlock()
 	}, true
 }

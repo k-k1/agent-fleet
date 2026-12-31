@@ -526,7 +526,7 @@ func (c *inputRun) sendKeys() {
 		writeViewNavErr(w)
 		return
 	}
-	release, ok := holdForPlanKeys(w, name, pane, slices.Contains(keys, "Enter"),
+	note, release, ok := holdForPlanKeys(w, name, pane, slices.Contains(keys, "Enter"),
 		slices.Contains(keys, "Enter") || slices.Contains(keys, "Escape"))
 	if !ok {
 		return
@@ -540,6 +540,7 @@ func (c *inputRun) sendKeys() {
 	// Only an Enter alone leaves nothing behind it: any other key can fill the box.
 	soleEnter := len(keys) == 1 && keys[0] == "Enter"
 	give := func() error {
+		note()
 		if !soleEnter {
 			noteUnsent(name)
 		}
@@ -605,7 +606,7 @@ func (c *inputRun) sendSeq() {
 		return
 	}
 	// A literal text step can pick a row by its number.
-	release, ok := holdForPlanKeys(w, name, pane,
+	note, release, ok := holdForPlanKeys(w, name, pane,
 		slices.ContainsFunc(seqKeys, func(k string) bool { return k == "" || k == "Enter" }),
 		slices.ContainsFunc(seqKeys, func(k string) bool { return k == "" || k == "Enter" || k == "Escape" }))
 	if !ok {
@@ -618,6 +619,7 @@ func (c *inputRun) sendSeq() {
 	submit := &submitMark{name: name, submitsNothing: submitsNothing}
 	defer submit.release()
 	if err := giveAnswer(name, arrivedOf(c.r.Context()), func() error {
+		note()
 		if len(seqKeys) != 1 || seqKeys[0] != "Enter" {
 			noteUnsent(name)
 		}

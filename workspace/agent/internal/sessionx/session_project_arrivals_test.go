@@ -588,25 +588,36 @@ func TestANoticeCutOffByAPauseIsRefused(t *testing.T) {
 }
 
 // The text of a cut-off message can stay in the box of a pane that no stop ends. It goes in a second
-// time neither beside that text nor after the member has dealt with it, but does in a new pane.
+// time neither beside that text nor after the member may have submitted it, but does when the stop saw
+// that it was still there.
 func TestALeftMessageIsNotTypedAgain(t *testing.T) {
-	for _, next := range []string{"dealt with", "new pane"} {
-		t.Run(next, func(t *testing.T) {
+	for _, c := range []struct {
+		name               string
+		dealtWith, newPane bool
+		stopped, dropped   bool
+	}{
+		{"dealt with", true, false, false, true},
+		{"dealt with, then a new pane", true, true, false, true},
+		{"the pane ended by itself", false, true, false, true},
+		{"stopped with the text in the box", false, true, true, false},
+		{"stopped after it was dealt with", true, true, true, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
 			m, _, keys, show := rejectedPlanReply(t, false)
 			enterBlocker = storedDialog
 			freshPeerRate(t)
 			shortDelivery(t)
 			session.WriteMeta(session.Meta{Name: "sender", Dir: t.TempDir(), Kind: session.KindClaude})
 			pause, lift := pausable(t, m.Name)
+			m = readBack(t, m.Name)
 			msg := agents.PendingPeer{ID: "m1", From: "sender", Intent: "notice", Message: "hello there", QueuedAt: time.Now()}
 			if err := agents.PutPendingPeer(m.Name, msg); err != nil {
 				t.Fatal(err)
 			}
-			draft := strings.Replace(composerFrame, "❯", "❯ something of the box", 1) // not erased: not the text
 			prev := submitPause
 			t.Cleanup(func() { submitPause = prev })
 			submitPause = func(time.Duration) {
-				show(draft)
+				show(strings.Replace(composerFrame, "❯", "❯ a draft and hello there", 1)) // not the text alone, so not erased
 				pause()
 				lift()
 			}
@@ -618,18 +629,21 @@ func TestALeftMessageIsNotTypedAgain(t *testing.T) {
 				}
 				return n
 			}
-			deliverPendingPeer(m.Name, msg)
-			if typed() != 1 || len(agents.PendingPeers(m.Name)) != 1 {
-				t.Fatalf("typed %d times, %d wait; keys %q", typed(), len(agents.PendingPeers(m.Name)), keys())
+			waits := func() agents.PendingPeer {
+				t.Helper()
+				list := agents.PendingPeers(m.Name)
+				if typed() != 1 || len(list) != 1 {
+					t.Fatalf("typed %d times, %d wait; keys %q", typed(), len(list), keys())
+				}
+				return list[0]
 			}
+			deliverPendingPeer(m.Name, msg)
 			submitPause = func(time.Duration) {}
-			if _, err := projectx.NoteTakenUp(context.Background(), projectsOver(readBack(t, m.Name))[0], m.Name); err != nil {
+			if _, err := projectx.NoteTakenUp(context.Background(), m.ProjectID, m.Name); err != nil {
 				t.Fatal(err)
 			}
-			deliverPendingPeer(m.Name, msg)
-			if typed() != 1 || len(agents.PendingPeers(m.Name)) != 1 {
-				t.Fatalf("beside its text: typed %d times, %d wait", typed(), len(agents.PendingPeers(m.Name)))
-			}
+			deliverPendingPeer(m.Name, waits())
+			waits()
 			other := agents.PendingPeer{ID: "m2", From: "sender", Intent: "notice", Message: "another one", QueuedAt: time.Now()}
 			if err := agents.PutPendingPeer(m.Name, other); err != nil {
 				t.Fatal(err)
@@ -638,18 +652,84 @@ func TestALeftMessageIsNotTypedAgain(t *testing.T) {
 			if strings.Contains(strings.Join(keys(), "\n"), other.Message) || !agents.TakePendingPeer(m.Name, other.ID) {
 				t.Fatalf("another one: typed or lost; keys %q", keys())
 			}
-			show(composerFrame)
-			again := next == "new pane"
-			if again {
+			if c.dealtWith {
+				show(composerFrame)
+			}
+			if c.stopped {
+				if _, err := haltSessionMeta(m); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.newPane {
+				show(composerFrame)
 				box := newBoxMark(m.Name, "%3")
 				_, _ = box.option("set-option", "-p", "-t", "%3", peerLeftOption, "")
 				_, _ = box.option("set-option", "-p", "-u", "-t", "%3", promptLeftOption)
 			}
-			deliverPendingPeer(m.Name, msg)
-			if (typed() > 1) != again || len(agents.PendingPeers(m.Name)) != 0 {
+			deliverPendingPeer(m.Name, waits())
+			if (typed() == 1) != c.dropped || len(agents.PendingPeers(m.Name)) != 0 {
 				t.Errorf("typed %d times, %d wait", typed(), len(agents.PendingPeers(m.Name)))
 			}
 		})
+	}
+}
+
+// A stop waits for the delivery that its pause has cut off, whose message is not back in the spool.
+func TestAStopWaitsForTheCutOffDelivery(t *testing.T) {
+	m, _, _, show := rejectedPlanReply(t, false)
+	pausable(t, m.Name)
+	m = readBack(t, m.Name)
+	show(strings.Replace(composerFrame, "❯", "❯ hello there", 1))
+	_, _ = newBoxMark(m.Name, "%3").option("set-option", "-p", "-t", "%3", peerLeftOption, "m1")
+	p := agents.PendingPeer{ID: "m1", From: "sender", Intent: "notice", Message: "hello there", QueuedAt: time.Now(), Left: true}
+	elsewhere := p // the same text, left in another pane
+	elsewhere.ID, elsewhere.QueuedAt = "m2", p.QueuedAt.Add(time.Second)
+	if err := agents.PutPendingPeer(m.Name, elsewhere); err != nil {
+		t.Fatal(err)
+	}
+	target := pendingTargetOf(m.Name)
+	target.mu.Lock()
+	target.inflight = &p
+	target.mu.Unlock()
+	done := make(chan struct{})
+	go func() { proveLeftUnsent(m); close(done) }()
+	time.Sleep(30 * time.Millisecond)
+	target.mu.Lock()
+	err := agents.PutPendingPeer(m.Name, p)
+	target.inflight = nil
+	target.mu.Unlock()
+	<-done
+	if list := agents.PendingPeers(m.Name); err != nil || len(list) != 2 || list[0].Left || !list[1].Left {
+		t.Errorf("%+v: %v", list, err)
+	}
+}
+
+// Keys that a pause refused answered no plan: the member's decision after it goes through.
+func TestRefusedKeysAnswerNoPlan(t *testing.T) {
+	for _, body := range []string{`{"keys":["Enter"]}`, `{"seq":[{"k":"Enter"}]}`} {
+		m, sid := planFileEnv(t, "")
+		keys, _ := dialogPane(t)
+		raisePlan(t, sid, "# Plan", "toolu_1")
+		pause, lift := pausable(t, m.Name)
+		pause()
+		if rec := postInput(t, m.Name, body); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "project_paused") {
+			t.Fatalf("%s: %d %s", body, rec.Code, rec.Body)
+		}
+		lift()
+		if code, out := postPlanRespond(t, m.Name, `{"decision":"approve"}`, nil); code != http.StatusOK || len(keys()) != 1 {
+			t.Errorf("after %s: %d %s, keys %q", body, code, out, keys())
+		}
+	}
+}
+
+// Whoever compares the count after a pause was recorded sees that it moved.
+func TestAPauseMovesTheHoldEpoch(t *testing.T) {
+	p := newArrivalProbe(t)
+	before := agents.HoldEpoch.Load()
+	p.ask(HandleProjectLift)
+	p.ask(HandleProjectPause)
+	if n := agents.HoldEpoch.Load() - before; n < 2 {
+		t.Errorf("moved by %d", n)
 	}
 }
 

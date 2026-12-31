@@ -399,3 +399,36 @@ func TestSteerQueuedReportHeldBack(t *testing.T) {
 		agents.HeldBack = prev
 	}
 }
+
+// A pause that comes while the report waits for another writer still stops it.
+func TestSteerQueuedReportHeldBackAtTheWriter(t *testing.T) {
+	m, cl := newMockCodexServer(t)
+	h, reports := setupQueuedReports(t, m, cl)
+	var looks atomic.Int32
+	var paused atomic.Bool
+	prev := agents.HeldBack
+	t.Cleanup(func() { agents.HeldBack = prev })
+	agents.HeldBack = func(string, time.Time) bool { looks.Add(1); return paused.Load() }
+	cl.wmu.Lock()
+	done := make(chan error)
+	go func() {
+		ok, err := h.SteerQueuedReport(reports[0].ClientMessageID, "turn_1")
+		if ok {
+			err = errors.New("sent")
+		}
+		done <- err
+	}()
+	for looks.Load() < 2 {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond) // to the writer
+	paused.Store(true)
+	agents.HoldEpoch.Add(1)
+	cl.wmu.Unlock()
+	if err := <-done; err != nil || m.callCount("turn/steer") != 0 || len(h.queuedPrompts()) != 2 {
+		t.Errorf("%v, %d steers, left %q", err, m.callCount("turn/steer"), h.queuedPrompts())
+	}
+	m.complete("completed")
+	waitPumpDone(t, h)
+	agents.HeldBack = prev
+}

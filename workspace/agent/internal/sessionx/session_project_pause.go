@@ -478,6 +478,7 @@ func changePause(ctx context.Context, project string, change func(context.Contex
 		return projectx.Project{}, err
 	}
 	defer release()
+	defer agents.HoldEpoch.Add(1) // before anybody is told that the project is paused
 	return change(ctx, project)
 }
 

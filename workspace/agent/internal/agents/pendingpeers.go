@@ -37,6 +37,9 @@ type PendingPeer struct {
 	// Auto: the Agent sent it on its own (a plan review's follow-up), so its delivery is not
 	// deliberate and does not start a retired session.
 	Auto bool
+	// Left: a pause left the text in the input box of a pane. It may have been submitted there since,
+	// so the message goes out again only when Left is taken off (the stop saw the text still there).
+	Left bool
 	seq  uint64
 }
 
@@ -46,7 +49,7 @@ func (p PendingPeer) file() heldPeer {
 		seq = heldSeq.Add(1)
 	}
 	return heldPeer{ID: p.ID, Prompt: p.Message, From: p.From, Intent: p.Intent,
-		BlockedOn: p.BlockedOn, QueuedAt: p.QueuedAt, Seq: seq, Auto: p.Auto}
+		BlockedOn: p.BlockedOn, QueuedAt: p.QueuedAt, Seq: seq, Auto: p.Auto, Left: p.Left}
 }
 
 // PutPendingPeer writes p. Writing it back after a failed delivery keeps its place: the order
@@ -67,7 +70,7 @@ func PendingPeers(name string) []PendingPeer {
 	var out []PendingPeer
 	for _, hp := range loadSpool(pendingSubdir, name) {
 		out = append(out, PendingPeer{ID: hp.ID, From: hp.From, Intent: hp.Intent, Message: hp.Prompt,
-			BlockedOn: hp.BlockedOn, QueuedAt: hp.QueuedAt, Auto: hp.Auto, seq: hp.Seq})
+			BlockedOn: hp.BlockedOn, QueuedAt: hp.QueuedAt, Auto: hp.Auto, Left: hp.Left, seq: hp.Seq})
 	}
 	return out
 }

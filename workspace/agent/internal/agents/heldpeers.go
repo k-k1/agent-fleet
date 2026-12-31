@@ -58,6 +58,10 @@ const unconfirmedSteerExt = ".steering"
 
 var heldSeq atomic.Uint64
 
+// HoldEpoch counts the changes that HeldBack can answer differently after. A driver that waits for a
+// writer reads it before it asks HeldBack, and compares it as it writes, where no file may be read.
+var HoldEpoch atomic.Uint64
+
 // HeldBack, when set, says that an input held for the session since then waits on: a pause of its
 // project holds it until the member takes it up (ADR 0158 decision 15). The member's own input is
 // not asked about. It runs under a driver's handle lock, so it must not block. Set once at boot.
@@ -97,6 +101,8 @@ type heldPeer struct {
 	Instr    string      `json:"instr,omitempty"`
 	// Auto: see PendingPeer.Auto.
 	Auto bool `json:"auto,omitempty"`
+	// Left: see PendingPeer.Left.
+	Left bool `json:"left,omitempty"`
 	// Unconfirmed is an interrupted runtime handoff. The driver must reconcile it before
 	// delivery, even after the Agent has restarted.
 	Unconfirmed *UnconfirmedStart `json:"unconfirmed,omitempty"`
