@@ -301,12 +301,57 @@ func TestACompactionDuringTheReconnectIsKept(t *testing.T) {
 	}
 }
 
-func TestSubscribingKeepsWhatIsKnown(t *testing.T) {
-	for before, want := range map[blockState]blockState{blockThere: blockUnsure, blockUnsure: blockUnsure, blockGone: blockGone} {
-		d := projectDebt{state: before}
-		if d.subscribed(); d.state != want {
-			t.Errorf("%v became %v", before, d.state)
+// A block the new connection answered for can still wait for the turn to take it, so that the log
+// has the compaction alone.
+func TestAnAnsweredBlockIsNotDoubted(t *testing.T) {
+	mock, cl := stageManagedLaunch(t)
+	h := newCodexTestHandle(t, cl, "sblock17")
+	h.client, h.gen, h.alive = nil, 0, false
+	h.project.reconnected(new(appClient)) // the connection it had
+	registerCodexTestHandle(t, h)
+	withProjectBlock(t, func(string) (string, error) { return "[block]", nil })
+	_, write := logOf(t, h.tid)
+	write(compactedLine)
+	mock.mu.Lock()
+	mock.threadRPC = func(string) (map[string]any, string) {
+		mock.compacted("thr_test")
+		return map[string]any{"thread": map[string]string{"id": "thr_test"}}, ""
+	}
+	mock.onSettings = func() {
+		for deadline := time.Now().Add(waitBackstop); !h.project.paid() && time.Now().Before(deadline); {
+			time.Sleep(time.Millisecond)
 		}
+	}
+	mock.mu.Unlock()
+	m := session.Meta{Name: h.name, Dir: t.TempDir(), Kind: session.KindCodex}
+	if _, err := (managedDriver{}).resumeThread(m, cl, 1); err != nil {
+		t.Fatal(err)
+	}
+	if n := mock.callCount("thread/inject_items"); n != 1 || !h.project.paid() {
+		t.Errorf("sent %d times, paid %v", n, h.project.paid())
+	}
+}
+
+func TestSubscribingKeepsWhatIsKnown(t *testing.T) {
+	for _, c := range []struct {
+		before   blockState
+		answered bool
+		want     blockState
+	}{
+		{blockThere, false, blockUnsure}, {blockThere, true, blockThere},
+		{blockUnsure, false, blockUnsure}, {blockGone, false, blockGone}, {blockGone, true, blockGone},
+	} {
+		d := projectDebt{state: c.before, answered: c.answered}
+		if d.subscribed(); d.state != c.want {
+			t.Errorf("%+v became %v", c, d.state)
+		}
+	}
+	// What an earlier connection answered says nothing about the time since.
+	d := projectDebt{answered: true}
+	d.reconnected(nil)
+	d.settle(d.seq, blockThere) // by the log
+	if d.subscribed(); d.state != blockUnsure {
+		t.Errorf("after a reconnect: %v", d.state)
 	}
 }
 

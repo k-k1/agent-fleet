@@ -49,7 +49,9 @@ type projectDebt struct {
 	cl      *appClient    // the thread's connection, nil until the first reconnected
 	attempt chan struct{} // holds one value while an attempt runs; see slot
 	state   blockState
-	seq     int // grows with every event: a request settles only what was known when it was sent
+	// answered means the thread's connection confirmed a block since it was made.
+	answered bool
+	seq      int // grows with every event: a request settles only what was known when it was sent
 }
 
 type blockRequest struct {
@@ -67,17 +69,18 @@ func (d *projectDebt) compacted() { d.note(blockGone) }
 func (d *projectDebt) reconnected(cl *appClient) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.cl = cl
+	d.cl, d.answered = cl, false
 	d.seq++
 	d.state = blockUnsure
 }
 
 // subscribed notes that compactions are heard from now on. One can have come since the log was read,
-// if it was; one that was heard already stays known.
+// if it was; one that was heard already stays known, and so does a block that this connection
+// answered for: an active turn can hold it back from the log.
 func (d *projectDebt) subscribed() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.state == blockThere {
+	if d.state == blockThere && !d.answered {
 		d.seq++
 		d.state = blockUnsure
 	}
@@ -101,6 +104,15 @@ func (d *projectDebt) read() (blockState, int) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.state, d.seq
+}
+
+// given is settle for a block whose request succeeded.
+func (d *projectDebt) given(seq int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.seq == seq {
+		d.state, d.answered = blockThere, true
+	}
 }
 
 // slot is what an attempt puts a value into. Not a mutex: the wait for it has a limit.
@@ -236,7 +248,7 @@ func (h *threadHandle) stepProject(ctx context.Context, cl *appClient) error {
 	var refused *rpcError
 	switch {
 	case r.err == nil:
-		d.settle(r.seq, blockThere)
+		d.given(r.seq)
 		return nil
 	case errors.As(r.err, &refused) && refused.Code <= -32600 && refused.Code >= -32602:
 		d.settle(r.seq, blockGone) // refused as a request; any other error can come after the item was taken
