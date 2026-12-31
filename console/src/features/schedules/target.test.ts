@@ -137,7 +137,7 @@ describe("targetReason", () => {
     expect(targetReason({ kind: "archived" }, tg, "recreate")).toBe(t("sched.target_archived_recreate", { name: "sOne" }));
   });
   it("an archived target of a project gets no new session, whatever the policy", () => {
-    const row = { name: "sOne", projectId: "prj_1" } as Session;
+    const row = { name: "sOne", underProject: true } as Session;
     const st = deriveTargetState(tg, { sessions: [], sessionsLoaded: true, archived: [row], running: true, convs: null });
     for (const policy of ["fail", "recreate"] as const) expect(targetReason(st, tg, policy)).toBe(t("sched.target_archived_project", { name: "sOne" }));
   });

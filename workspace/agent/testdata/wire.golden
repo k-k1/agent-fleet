@@ -1,7 +1,7 @@
 # JSON key sets of the DTOs the Console and CP read. Generated - do not edit by hand.
 # Update: cd workspace/agent && go test -run TestWireShapeGolden -update-wire-golden .
 # Format: <type>.<key path> <JSON type>[,omitempty] ([]=array / raw=passed-through JSON)
-# count: 300
+# count: 301
 Repo.ahead number
 Repo.behind number
 Repo.branch string
@@ -159,7 +159,7 @@ session.Session.forkAtTerminal bool,omitempty
 session.Session.generatedImages number,omitempty
 session.Session.generatedImagesPath string,omitempty
 session.Session.handoffPending bool,omitempty
-session.Session.heldByPause bool,omitempty
+session.Session.heldByPause [string],omitempty
 session.Session.initialPromptDetail string,omitempty
 session.Session.initialPromptReason string,omitempty
 session.Session.initialPromptState string,omitempty
@@ -274,6 +274,7 @@ session.Session.titleSetBy string,omitempty
 session.Session.tmux string
 session.Session.tokenSpends [number],omitempty
 session.Session.turnEndReadAt string,omitempty
+session.Session.underProject bool,omitempty
 session.Session.wakers.holders[].builtin bool,omitempty
 session.Session.wakers.holders[].id string
 session.Session.wakers.holders[].source string

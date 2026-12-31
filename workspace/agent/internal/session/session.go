@@ -299,9 +299,12 @@ type Session struct {
 	ProjectPrompt *ProjectPrompt `json:"projectPrompt,omitempty"`
 	// Coordinator: this session is the current coordinator of its project.
 	Coordinator bool `json:"coordinator,omitempty"`
-	// HeldByPause: messages or watches wait for this session since a pause of its project that has
-	// ended, until the member takes them up (ADR 0158 decision 15).
-	HeldByPause bool `json:"heldByPause,omitempty"`
+	// HeldByPause has the projects whose last pause, now over, still holds back messages or watches
+	// of this session, until the member takes them up (ADR 0158 decision 15). Only a list sets it.
+	HeldByPause []string `json:"heldByPause,omitempty"`
+	// UnderProject: the session, or one above it, belongs to a project, so that no scheduled run
+	// starts another session in its place. Only the archived list sets it.
+	UnderProject bool `json:"underProject,omitempty"`
 	// Studio / InitialPromptState mirror Meta's (ADR 0100 decision 2): which image studio this
 	// session is bound to, and how far its initial prompt got. The studio pane reads both off
 	// the list; the Control Plane's sessionWire has to carry them too or they vanish there.

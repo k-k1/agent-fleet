@@ -1,7 +1,7 @@
 # JSON key sets of the DTOs the Console reads. Generated - do not edit by hand.
 # Update: cd control-plane && go test -run TestWireShapeGolden -update-wire-golden ./...
 # Format: <type>.<key path> <JSON type>[,omitempty] ([]=array / raw=passed-through JSON)
-# count: 817
+# count: 819
 adminSessionRow.alive bool
 adminSessionRow.dir string
 adminSessionRow.email string
@@ -49,7 +49,7 @@ agentCatalogWire.sessions[].forkAtTerminal bool,omitempty
 agentCatalogWire.sessions[].generatedImages number,omitempty
 agentCatalogWire.sessions[].generatedImagesPath string,omitempty
 agentCatalogWire.sessions[].handoffPending bool,omitempty
-agentCatalogWire.sessions[].heldByPause bool,omitempty
+agentCatalogWire.sessions[].heldByPause [string],omitempty
 agentCatalogWire.sessions[].inboxOrigin raw,omitempty
 agentCatalogWire.sessions[].initialPromptDetail string,omitempty
 agentCatalogWire.sessions[].initialPromptReason string,omitempty
@@ -140,6 +140,7 @@ agentCatalogWire.sessions[].title string,omitempty
 agentCatalogWire.sessions[].titleSetBy string,omitempty
 agentCatalogWire.sessions[].tokenSpends [number],omitempty
 agentCatalogWire.sessions[].turnEndReadAt string,omitempty
+agentCatalogWire.sessions[].underProject bool,omitempty
 agentCatalogWire.sessions[].wakers.holders[].builtin bool,omitempty
 agentCatalogWire.sessions[].wakers.holders[].id string
 agentCatalogWire.sessions[].wakers.holders[].source string
@@ -586,7 +587,7 @@ sessionWire.forkAtTerminal bool,omitempty
 sessionWire.generatedImages number,omitempty
 sessionWire.generatedImagesPath string,omitempty
 sessionWire.handoffPending bool,omitempty
-sessionWire.heldByPause bool,omitempty
+sessionWire.heldByPause [string],omitempty
 sessionWire.inboxOrigin raw,omitempty
 sessionWire.initialPromptDetail string,omitempty
 sessionWire.initialPromptReason string,omitempty
@@ -677,6 +678,7 @@ sessionWire.title string,omitempty
 sessionWire.titleSetBy string,omitempty
 sessionWire.tokenSpends [number],omitempty
 sessionWire.turnEndReadAt string,omitempty
+sessionWire.underProject bool,omitempty
 sessionWire.wakers.holders[].builtin bool,omitempty
 sessionWire.wakers.holders[].id string
 sessionWire.wakers.holders[].source string

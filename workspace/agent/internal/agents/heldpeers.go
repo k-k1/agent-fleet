@@ -154,15 +154,21 @@ func DropOverRuns(name string) error {
 	return errors.Join(errs...)
 }
 
-// HeldBackWaiting reports whether the session has an input that HeldBack holds. A scheduled one does not
-// count: the pause that holds it has ended its run.
-func HeldBackWaiting(name string) bool {
+// HeldBackSince is when the oldest input of the session that HeldBack holds came, ok false for none. A
+// scheduled one does not count: the pause that holds it has ended its run.
+func HeldBackSince(name string) (since time.Time, ok bool) {
 	for _, hp := range loadHeld(name) {
-		if hp.Unconfirmed == nil && !hp.steering && !isRun(hp.origin()) && heldBack(name, hp) {
-			return true
+		if hp.Unconfirmed == nil && !hp.steering && !isRun(hp.origin()) && heldBack(name, hp) && (!ok || hp.QueuedAt.Before(since)) {
+			since, ok = hp.QueuedAt, true
 		}
 	}
-	return false
+	return since, ok
+}
+
+// HeldBackWaiting reports whether there is such an input.
+func HeldBackWaiting(name string) bool {
+	_, ok := HeldBackSince(name)
+	return ok
 }
 
 // heldClaimMu serializes claims against in-place durable state changes.

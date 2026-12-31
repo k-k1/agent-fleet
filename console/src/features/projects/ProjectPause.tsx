@@ -1,7 +1,7 @@
 // The pause of a project in its pane (ADR 0158 decision 15): the button that pauses it or lifts the
 // pause, the sessions the pause stopped, and those for which something has waited since.
 import { useEffect, useState } from "react";
-import { api, errText, raw } from "../../core/api/client.ts";
+import { errText, raw } from "../../core/api/client.ts";
 import { foldScopeKey } from "../../lib/foldStore.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { fmtDateTime } from "../../lib/intl.ts";
@@ -12,6 +12,7 @@ import { askConfirm } from "../../ui/confirmBridge.ts";
 import { toast } from "../../ui/toast.ts";
 import { restoreFailText } from "../sessions/restoreError.ts";
 import { useSessionsStore } from "../sessions/store.ts";
+import { useShelf } from "../sessions/useShelf.ts";
 import { isPaused, liftProject, pauseProject } from "./api.ts";
 import type { Project } from "./api.ts";
 import { useProjectsStore } from "./store.ts";
@@ -52,7 +53,6 @@ export function PausePanel({ project, sessions }: { project: Project; sessions: 
   const paused = isPaused(project);
   const stopping = paused && !!pause?.stopping;
   const [busy, setBusy] = useState("");
-  const [archived, setArchived] = useState<Session[]>([]);
   const [reads, setReads] = useState(0);
 
   useEffect(() => {
@@ -63,23 +63,14 @@ export function PausePanel({ project, sessions }: { project: Project; sessions: 
 
   // What is not in the list of sessions is on the shelf, or deleted.
   const stopped = pause?.stopped ?? [];
-  const gone = stopped.filter((n) => !sessions.some((s) => s.name === n)).join("\n");
-  useEffect(() => {
-    if (!gone) return setArchived([]);
-    let live = true;
-    void api("api/sessions/archived")
-      .then((d) => live && Array.isArray(d?.sessions) && setArchived(d.sessions))
-      .catch(() => {});
-    return () => {
-      live = false;
-    };
-  }, [gone, reads]);
+  const gone = stopped.filter((n) => !sessions.some((s) => s.name === n));
+  const archived = useShelf(gone, true, `${foldScopeKey()} ${reads}`); // a new count reads it again
 
-  const held = sessions.filter((s) => s.heldByPause && (s.projectId === project.id || stopped.includes(s.name)));
+  const held = sessions.filter((s) => s.heldByPause?.includes(project.id));
   const rows = stopped.flatMap((name) => {
     const s = sessions.find((x) => x.name === name);
     if (s) return s.alive ? [] : [{ s, shelf: false }];
-    const a = archived.find((x) => x.name === name);
+    const a = archived?.find((x) => x.name === name);
     return a ? [{ s: a, shelf: true }] : [];
   });
   if (!paused && !held.length && !rows.length) return null;
@@ -93,8 +84,11 @@ export function PausePanel({ project, sessions }: { project: Project; sessions: 
     }
   };
   const restore = async (name: string) => {
+    const scope = foldScopeKey();
     const res = await raw(`api/sessions/${encodeURIComponent(name)}/restore`, { method: "POST" }).catch(() => null);
-    if (!res?.ok) toast(await restoreFailText(res), { kind: "error" });
+    const failed = res?.ok ? "" : await restoreFailText(res);
+    if (scope !== foldScopeKey()) return;
+    if (failed) toast(failed, { kind: "error" });
     await useSessionsStore.getState().refresh();
     setReads((n) => n + 1);
   };

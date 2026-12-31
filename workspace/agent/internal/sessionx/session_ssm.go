@@ -149,8 +149,8 @@ func startSession(w http.ResponseWriter, r *http.Request, name string, purpose r
 			return false
 		}
 		// Reserved before the fresh start moves the transcript aside, so a delete in flight
-		// refuses the start before anything is changed (reserveLaunch); the launch reserves again.
-		release, ref := reserveLaunch(cur, &cur)
+		// refuses the start before anything is changed (reserveFolder); the launch reserves again.
+		release, ref := reserveFolder(cur, &cur, nil, purpose)
 		if ref != nil {
 			httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
 			return false

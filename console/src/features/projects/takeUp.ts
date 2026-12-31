@@ -3,10 +3,11 @@ import { errText } from "../../core/api/client.ts";
 import { foldScopeKey } from "../../lib/foldStore.ts";
 import { t } from "../../lib/i18n/index.ts";
 import { toast } from "../../ui/toast.ts";
-import { useSessionsStore } from "../sessions/store.ts";
+import { currentSessions, useSessionsStore } from "../sessions/store.ts";
 import { takeUpHeld } from "./api.ts";
 
 export async function takeUp(session: string): Promise<void> {
+  if (!currentSessions().some((s) => s.name === session)) return;
   const scope = foldScopeKey();
   const res = await takeUpHeld(session);
   if (scope !== foldScopeKey()) return;

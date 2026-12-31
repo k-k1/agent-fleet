@@ -5,13 +5,16 @@ import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { useT } from "../../lib/i18n/index.ts";
 import type { Session } from "../../types/session.ts";
+import { useSessionListIsCurrent } from "../sessions/store.ts";
 import { takeUp } from "./takeUp.ts";
 import "./projects.css";
 
 export function HeldBand({ session }: { session?: Session | null }) {
   const tr = useT();
   const [busy, setBusy] = useState(false);
-  if (!session?.heldByPause) return null;
+  // After a switch of member or tenant the row is the previous one's, whose session can share its name.
+  const current = useSessionListIsCurrent();
+  if (!current || !session?.heldByPause?.length) return null;
   return (
     <div className="pjx-band" role="status">
       <Icon name="debug-pause" />
