@@ -51,7 +51,7 @@ import { wireFilesSessionRefresh } from "../features/files/sessionRefresh.ts";
 import { startChatPolling } from "../features/chat/store.ts";
 import { publishBrowserTimeZone } from "../lib/browserTimeZone.ts";
 import { startAppearanceShuffle } from "../lib/appearanceShuffle.ts";
-import { applyTenantAppearance, watchOtherTabs, getSettings, hydrateUIPrefs, refreshUIPrefs, resyncAccumulatedForIdentitySwitch, setPrefsOwnerSource, useSettings } from "../lib/settings.ts";
+import { applyTenantAppearance, watchOtherTabs, getSettings, hydrateUIPrefs, readForKnownOwner, refreshUIPrefs, resyncAccumulatedForIdentitySwitch, setPrefsOwnerSource, useSettings } from "../lib/settings.ts";
 import { MOBILE_QUERY, coarsePointer, useIsMobile } from "../lib/device.ts";
 import { PaneHost } from "../features/panes/PaneHost.tsx";
 import { ActivityBar } from "./ActivityBar.tsx";
@@ -440,8 +440,13 @@ export function App() {
     void openBrowserAttachment(attachmentId, { fromActionURL: true });
   }, [booted, tenant]);
 
-  // Settings read or saved while the user was not known wait for this.
-  useEffect(() => (booted ? onPrefsOwnerKnown(() => void refreshUIPrefs()) : undefined), [booted]);
+  // Settings read or saved while the user was not known wait for this. Asked at once as well: whoami
+  // may have answered during the boot's own read.
+  useEffect(() => {
+    if (!booted) return;
+    readForKnownOwner();
+    return onPrefsOwnerKnown(readForKnownOwner);
+  }, [booted]);
 
   // Layout re-load ONLY — deliberately narrower than the per-tenant sync above.
   // A DELAYED whoami resolution (CP transient 5xx at boot, a retry landed later)

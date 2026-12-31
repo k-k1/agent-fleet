@@ -645,6 +645,15 @@ export async function refreshUIPrefs(): Promise<void> {
   await hydrateUIPrefs();
 }
 
+/** The user became known. A read or a save that was out at that moment went out as nobody's, and what
+ *  it brought does not count as this owner's: read again, after the save. */
+export function readForKnownOwner(): void {
+  const owner = ownerSource();
+  if (testQuiesced || !owner || readOwner === owner || saveTimer) return; // a save due reads first
+  if (saveInFlight) void saveInFlight.then(readForKnownOwner);
+  else void refreshUIPrefs();
+}
+
 /** refreshUIPrefs that says whether it read: true/false = a read ran (and succeeded or not), null =
  *  skipped because a save is pending or in flight (reading then could hand back the value from
  *  before that save). A caller that needs the answer asks again later. */

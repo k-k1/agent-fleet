@@ -198,6 +198,7 @@
    "ゴシック"
   ],
   "readerFontStack": "function/1",
+  "readForKnownOwner": "function/0",
   "refreshUIPrefs": "function/0",
   "REGION_FORMATS": [
    {

@@ -85,6 +85,7 @@ let state = load(loadedCopy);
  *  "" = the copy has no record. */
 export const loadedOwner = ownerOfCopy(loadedCopy);
 
+// The seal is read last: store() opens it before it changes anything else.
 function ownerOfCopy(raw: string | null): string {
   const owner = readStoredOwner();
   const mark = stored(SEAL_KEY);
@@ -125,6 +126,9 @@ function store(value: Settings): void {
   const raw = JSON.stringify(value);
   const owner = ownerOfState();
   const moves = owner !== readStoredOwner();
+  // Without a seal the copy is an older Console's, which a tab that starts now takes at its word. An
+  // empty one fits nothing. It comes first: when it cannot be stored, neither is the rest.
+  if (stored(SEAL_KEY) === null) localStorage.setItem(SEAL_KEY, "");
   if (moves) localStorage.setItem(OWNER_KEY, MIXED_OWNER);
   localStorage.setItem(KEY, raw);
   if (moves && owner !== MIXED_OWNER) localStorage.setItem(OWNER_KEY, owner);

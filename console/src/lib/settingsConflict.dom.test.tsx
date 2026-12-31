@@ -424,6 +424,7 @@ describe("what a tab may take for its own", { timeout: 60_000 }, () => {
 
   const OWNER = "af-display-settings-owner";
   const COPY = "af-display-settings";
+  const SEAL = "af-display-settings-seal";
 
   it.each(["before the first read", "while it waits"])("knows whose settings it started from when another tab replaces the record %s", async (when) => {
     start({ quickRepliesPinned: ["a-pin"], ttsUserDict: "a-word=x" });
@@ -556,10 +557,89 @@ describe("what a tab may take for its own", { timeout: 60_000 }, () => {
     }
   });
 
+  it("does not take the copy it read for the owner that a first write with a seal records meanwhile", async () => {
+    start({ quickRepliesPinned: ["a-pin"] });
+    await openTab("t|a");
+    const server = start({ chatSize: 15 });
+    const b = await openTab("t|b", true); // has the settings of b
+    const own = { ...localStorage };
+    // The stored copy is a's again, as an older Console left it.
+    localStorage.setItem(COPY, JSON.stringify({ quickRepliesPinned: ["a-pin"] }));
+    localStorage.setItem(OWNER, "t|a");
+    localStorage.removeItem(SEAL);
+    expect(own[COPY]).not.toContain("a-pin");
+    // b stores its settings, up to the last step, between the starting tab's read of the copy and of
+    // the record.
+    const get = Storage.prototype.getItem;
+    const set = Storage.prototype.setItem;
+    let read = false;
+    let recorded = false;
+    vi.resetModules();
+    const gets = vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, k) {
+      const v = get.call(this, k);
+      if (k !== COPY || read) return v;
+      read = true;
+      const sets = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+        if (recorded) return; // not there yet when the starting tab goes on
+        set.call(this, key, value);
+        recorded = key === OWNER && value === "t|b";
+      });
+      b.setSetting("iconSet", "vscode");
+      sets.mockRestore();
+      return v;
+    });
+    const s = await import("./settings.ts");
+    gets.mockRestore();
+    expect(recorded).toBe(true);
+    b.cancelPrefsTimersForTest();
+    expect(s.getSettings().quickRepliesPinned).toEqual(["a-pin"]);
+    s.setPrefsOwnerSource(() => "t|b");
+    await s.hydrateUIPrefs();
+    await settle();
+    expect(s.getSettings().quickRepliesPinned).toEqual([]);
+    expect(JSON.stringify(server.requests)).not.toContain("a-pin");
+  });
+
+  it.each(["the first read", "a save"])("reads for the user who becomes known during %s", async (during) => {
+    let owner = "";
+    localStorage.clear();
+    vi.resetModules();
+    const s = await import("./settings.ts");
+    s.setPrefsOwnerSource(() => owner);
+    if (during === "a save") {
+      await s.hydrateUIPrefs();
+      await settle();
+      s.setSetting("iconSet", "seti");
+      const send = agent.apiJSON;
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      agent.apiJSON = async (...args) => {
+        await gate;
+        return send(...args);
+      };
+      await settle();
+      owner = "t|local";
+      s.readForKnownOwner();
+      release();
+    } else {
+      const boot = s.hydrateUIPrefs();
+      owner = "t|local";
+      await boot;
+      s.readForKnownOwner(); // as the shell does once it has booted
+    }
+    await settle();
+    expect(localStorage.getItem(OWNER)).toBe("t|local");
+    expect(s.prefsSyncState()).toBe("synced");
+    const asked = agent.requests.length;
+    s.readForKnownOwner();
+    await settle();
+    expect(agent.requests.length).toBe(asked); // nothing left to read
+  });
+
   it("still takes a copy that an older Console wrote, which has no seal", async () => {
     start({ quickRepliesPinned: ["OK"] });
     await openTab("t|a");
-    localStorage.removeItem("af-display-settings-seal");
+    localStorage.removeItem(SEAL);
     agent.stored = { chatSize: 15 }; // the server lost it
     await openTab("t|a", true);
     await settle();

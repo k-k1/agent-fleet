@@ -135,6 +135,7 @@ export {
   hydrateUIPrefs,
   isEmptyPref,
   prefsSyncState,
+  readForKnownOwner,
   refreshUIPrefs,
   resyncAccumulatedForIdentitySwitch,
   retryPrefsSync,
