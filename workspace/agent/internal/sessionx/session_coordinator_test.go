@@ -428,29 +428,33 @@ func TestARoleGoesBackWithoutTheWrite(t *testing.T) {
 	p.wantCoordinator(old.Name)
 }
 
-// A full disk keeps both the reference and the session's state as they were.
+// A full disk keeps both the reference and the session's state as they were. Once there is room,
+// the prompt can be sent again.
 func TestARoleGoesBackWithoutAnyWrite(t *testing.T) {
-	p := newCoordinatorProbe(t)
-	old := p.coordinator(nil)
-	m := p.starting(map[string]any{"kind": "codex", "driver": "managed", "coordinator_replaces": old.Name})
-	unwritten := func() {
-		failCoordinatorRef(t)
-		noteProjectPromptNotTaken(m.Name, p.sent[len(p.sent)-1].ClientMessageID, true)
-		UpdateSessionMeta(m.Name, func(m *session.Meta) bool {
-			m.InitialPromptState = session.InitialPromptUnknown
-			return true
+	for _, state := range []string{session.InitialPromptPending, session.InitialPromptUnknown} {
+		t.Run(state, func(t *testing.T) {
+			p := newCoordinatorProbe(t)
+			old := p.coordinator(nil)
+			m := p.starting(map[string]any{"kind": "codex", "driver": "managed", "coordinator_replaces": old.Name})
+			stored, _ := projectPrompts.Read(m.Name)
+			again := map[string]any{"session": m.Name, "prompt": stored.ID, "again": true}
+			for range 2 { // the second attempt gives back what it took, not what the first one did
+				failCoordinatorRef(t)
+				noteProjectPromptNotTaken(m.Name, p.sent[len(p.sent)-1].ClientMessageID, true)
+				UpdateSessionMeta(m.Name, func(m *session.Meta) bool {
+					m.InitialPromptState = state
+					return true
+				})
+				p.wantCoordinator(old.Name)
+				writeCoordinatorRef = coordinatorRefs.Write
+				sent := len(p.sent)
+				if status, out := p.signed(HandleProjectDeliver, again); status != http.StatusOK || len(p.sent) != sent+1 {
+					t.Fatalf("sent again: %d %v, %d prompts more", status, out, len(p.sent)-sent)
+				}
+				p.wantCoordinator(m.Name)
+			}
 		})
-		p.wantCoordinator(old.Name)
-		writeCoordinatorRef = coordinatorRefs.Write
 	}
-	unwritten()
-	stored, _ := projectPrompts.Read(m.Name)
-	again := map[string]any{"session": m.Name, "prompt": stored.ID, "again": true, "mayDuplicate": true}
-	if status, out := p.signed(HandleProjectDeliver, again); status != http.StatusOK {
-		t.Fatalf("sent again: %d %v", status, out)
-	}
-	p.wantCoordinator(m.Name)
-	unwritten() // the second attempt gives back what it took, not what the first one did
 }
 
 // The list can show a starting session by its pane before it has a record.

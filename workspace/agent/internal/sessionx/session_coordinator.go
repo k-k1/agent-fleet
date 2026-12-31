@@ -90,6 +90,26 @@ func (p projectPrompt) unsent(m session.Meta) bool {
 	return ok && id == p.messageID() || m.InitialPromptState == session.InitialPromptFailed
 }
 
+// saveUnsent saves m's first prompt as failed when its last attempt p was not sent and that could not
+// be saved at the time. Until it is, the session can still read "pending", which refuses a repeat.
+func saveUnsent(m session.Meta, p projectPrompt) (session.Meta, error) {
+	if m.InitialPromptState == session.InitialPromptFailed {
+		return m, nil
+	}
+	cur, wrote, err := updateSessionMetaChecked(m.Name, func(cur *session.Meta) bool {
+		cur.InitialPromptState = session.InitialPromptFailed
+		return true
+	})
+	if err != nil {
+		return m, err
+	}
+	if !wrote {
+		return m, fmt.Errorf("the record of session %s is gone", m.Name)
+	}
+	notGivenBack.CompareAndDelete(m.Name, p.messageID())
+	return cur, nil
+}
+
 // isCoordinator reports whether m is the current coordinator of its project.
 func isCoordinator(m session.Meta) (bool, error) {
 	if m.CoordinatorKey == "" || m.ProjectID == "" || m.Archived {
@@ -348,7 +368,6 @@ func unappoint(name string) error {
 		return writeCoordinatorRef(p.Project, *ref.Prev)
 	})
 	if err == nil || errors.Is(err, projectx.ErrNotFound) {
-		notGivenBack.CompareAndDelete(name, p.messageID())
 		return nil
 	}
 	notGivenBack.Store(name, p.messageID())

@@ -374,7 +374,11 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 		beforeProjectRaise()
 	}
 	if p.Attempts > 0 && p.unsent(m) {
-		if err := unappoint(name); err != nil {
+		err := unappoint(name)
+		if err == nil {
+			m, err = saveUnsent(m, p)
+		}
+		if err != nil {
 			writeAppointErr(w, err)
 			return
 		}
