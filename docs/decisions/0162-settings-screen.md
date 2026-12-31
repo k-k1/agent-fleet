@@ -22,7 +22,7 @@ Thirteen similar tools were compared from their documentation in December 2026 (
 
 ## Decision
 
-1. **One full-screen settings screen replaces the three dialogs.** Its scopes are Me, Agents, Connections, Tenant, Deployment and Reports, and a member sees only those their role allows.
+1. **One full-screen settings screen replaces the three dialogs.** Its scopes are General, Agents, Connections, Tenant, Deployment and Reports, and a member sees only those their role allows.
    - The work screen stays mounted behind it. Terminals, streams and unsent input go on, and closing the settings returns to them as they were.
    - What the Control Plane allows does not change. Hiding a scope is a convenience, not a protection.
    - The tenant being edited is always named on the screen.

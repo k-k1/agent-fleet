@@ -1,6 +1,6 @@
 ---
 audience: "デプロイメント自身の GPU で推論エンジンを動かすデプロイメント管理者（super_admin）"
-source_of_truth: "管理モーダルの「推論エンジン」（`console/src/features/settings/admin/`）と Control Plane のエンジン制御（`control-plane/engine_*.go`）"
+source_of_truth: "「管理」の「推論エンジン」（`console/src/features/settings/admin/`）と Control Plane のエンジン制御（`control-plane/engine_*.go`）"
 ---
 
 # 自前の GPU で推論エンジンを動かす
@@ -8,7 +8,7 @@ source_of_truth: "管理モーダルの「推論エンジン」（`console/src/f
 [English](gpu.md) | 日本語
 
 デプロイメント自身の GPU で、チャットのエンジン（llm）と画像生成のエンジン（image）を動かせます。
-GPU インスタンスをいつ調達し、いつ停止し、どのサイズにするかは、管理モーダルの「**推論エンジン**」で設定します。
+GPU インスタンスをいつ調達し、いつ停止し、どのサイズにするかは、「**管理**」の「**推論エンジン**」で設定します。
 
 ## 概要
 

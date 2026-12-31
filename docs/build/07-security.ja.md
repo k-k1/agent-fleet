@@ -509,7 +509,7 @@ L2（エージェントを誰として動かすか）はユーザー本人のサ
 ⚠️ **`AF_MASTER_KEY` が無いと保管庫は平文になる。** マスター鍵が無ければ DEK も無く、agent は同じ
 保管庫を暗号化せずに `secrets.json` として書く。`AUTH=dev` ではそれが意図どおり。それ以外の `AUTH` では
 CP は起動するが、起動時に `WARNING` をログに出し、super_admin の `GET /api/admin/tenants` の
-`deployment_warnings` に `plaintext_secrets` を載せる。Console の管理モーダルはこれを帯で表示する
+`deployment_warnings` に `plaintext_secrets` を載せる。Console はデプロイメントの設定でこれを帯で表示する
 （`master_key_guard.go`）。拒否でなく警告にしたのは、鍵なしで動いている既存の配備を更新で止めないため。
 後から鍵を設定しても透過ではない。動いているワークスペースは起動時の環境のままなので、停止して起動し直す
 まで `AF_SECRET_KEY` を持たない（動作中のコンテナへの `Start` は状態を確かめるだけ）。起動し直した後の

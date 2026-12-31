@@ -23,18 +23,18 @@ Open **Settings** from the account menu in the top bar. It fills the window, and
 
 | Scope | Group | Tabs |
 |---|---|---|
-| Me | Personal | Display, Account, Keyboard, Read aloud, Notifications, Limit board, Sessions, Assistant, AI assistance, Image generation, Agent instructions, Skills, Agent memory, Memory snapshots, About |
-| Me | Workspace | Machine, Toolchains, Databases, Preview subdomains, Internal repos, Export / import, Danger zone |
+| General | Personal | Display, Account, Keyboard, Read aloud, Notifications, Limit board, Sessions, Assistant, AI assistance, Image generation, Agent instructions, Skills, Agent memory, Memory snapshots, About |
+| General | Workspace | Machine, Toolchains, Databases, Preview subdomains, Internal repos, Export / import, Danger zone |
 | Agents | | Model credentials, Agents |
 | Connections | Connections | Git hosting, Ops & monitoring, Issue tracker, Chat, MCP servers (used by sessions), AWS profiles/SSM, Google Cloud |
 | Connections | Outside access | MCP tokens & apps, Workspace SSH (where the deployment serves it) |
 | Reports | | Agent usage, Subscription usage, Cloud cost, Running time, MCP call counts |
 
-The scopes **Tenant** and **Deployment** appear for the administrators of a tenant and of the deployment. **Tenant** holds the [Tenant settings](#tenant-settings), and **Deployment** opens [Admin](#admin-modal). **Reports** is also an item of the account menu.
+The scopes **Tenant** and **Deployment** appear for the administrators of a tenant and of the deployment. **Tenant** holds the [Tenant settings](#tenant-settings), and **Deployment** holds [Admin](#admin). **Reports** is also an item of the account menu.
 
 - It remembers the tab you opened last and reopens there. Each scope also remembers its own.
 - Going to another tab, tenant or member, or back to work, with input that is not saved asks first.
-- The search field above the tabs finds a tab or a single setting by its label, tab name or a related word, including former names, in English or Japanese whatever the display language. Every word has to match; full and half width, upper and lower case, and hiragana and katakana count as the same. Arrow keys choose a result, Enter opens it and Esc clears the search. Tenant and deployment administrators also find the tabs and settings of Tenant settings and Admin there, as far as their role shows them; such a result opens there.
+- The search field above the tabs finds a tab or a single setting by its label, tab name or a related word, including former names, in English or Japanese whatever the display language. Every word has to match; full and half width, upper and lower case, and hiragana and katakana count as the same. Arrow keys choose a result, Enter opens it and Esc clears the search. Tenant and deployment administrators also find the tabs and settings of Tenant settings and Admin there, as far as their role shows them.
 - On a phone it opens as a list below the scopes, then the tab. Back returns to the list; back again closes it.
 - Some tabs need the workspace running, because the setting itself lives inside the workspace. While it is stopped the tab says so and offers a "Start workspace" button.
 - See [Where settings are saved](../user/settings/display.md#where-it-is-saved) for browser-local settings and settings that apply on another computer.
@@ -161,9 +161,9 @@ They are the scope **Tenant** of **Settings**; **Tenant settings** in the accoun
 | Cloud cost | the tenant's cloud spend, per member, only where the deployment runs on AWS ([Read running time and cloud cost](../admin/usage.md#read-cloud-cost)) |
 | Inference engine models | opens the model catalogue to add models to the self-hosted engines (only where the deployment administrator granted the tenant model ingest; enabling a model stays with the deployment administrator) |
 
-## Admin modal
+## Admin
 
-The shield-icon **Admin** item appears only for deployment administrators. See [Roles](roles.md). The navigation contains **Tenants**, **Deployment**, and **Across tenants**.
+The scope **Deployment** of **Settings**, for deployment administrators only ([Roles](roles.md)). The shield-icon **Admin** item of the account menu opens it directly. Its list of tabs contains **Tenants**, **Deployment**, and **Across tenants**.
 
 - **Slots** is available on `ecs-ec2`.
 - **Inference engines** and **API tokens** are available where the Control Plane serves the engine panel.

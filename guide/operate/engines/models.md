@@ -1,6 +1,6 @@
 ---
 audience: "a deployment administrator (super_admin) putting models on the deployment's own inference engines"
-source_of_truth: "the Admin modal's Inference engines → Model catalogue and API tokens (`console/src/features/settings/admin/`), and the Control Plane's ingest (`control-plane/engine_*.go`)"
+source_of_truth: "Admin's Inference engines → Model catalogue and API tokens (`console/src/features/settings/admin/`), and the Control Plane's ingest (`control-plane/engine_*.go`)"
 ---
 
 # Take models into the inference engines

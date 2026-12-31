@@ -1,6 +1,6 @@
 ---
 audience: "a tenant administrator who decides which model routes the team's members may use, and the deployment administrator who sets the restrictions above"
-source_of_truth: "the Console's tenant settings, Operations › Model access, and the admin modal's Deployment › Model access"
+source_of_truth: "the Console's tenant settings, Operations › Model access, and Admin's Deployment › Model access"
 ---
 
 # Choose which models members may use

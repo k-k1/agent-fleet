@@ -622,7 +622,7 @@ client secret is bound the same way to its issuer and client id.
 agent then writes the same store as `secrets.json`, unencrypted. That is the intent under
 `AUTH=dev` (which is itself opt-in outside native, above). Under any other `AUTH` the CP starts anyway but logs a `WARNING` at start-up and
 lists `plaintext_secrets` in `deployment_warnings` on a super_admin's `GET /api/admin/tenants`,
-which the Console's admin modal shows as a banner (`master_key_guard.go`). It warns rather
+which the Console shows as a banner in the Deployment settings (`master_key_guard.go`). It warns rather
 than refuses so that a deployment already running without a key is not stopped by an upgrade:
 setting the key later is not transparent. A running workspace keeps the environment it was
 started with, so it has no `AF_SECRET_KEY` until it is stopped and started again (`Start` on a
