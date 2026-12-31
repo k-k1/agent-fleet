@@ -373,7 +373,7 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 	if beforeProjectRaise != nil {
 		beforeProjectRaise()
 	}
-	if m.InitialPromptState == session.InitialPromptFailed {
+	if p.Attempts > 0 && p.unsent(m) {
 		if err := unappoint(name); err != nil {
 			writeAppointErr(w, err)
 			return

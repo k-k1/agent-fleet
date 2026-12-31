@@ -428,6 +428,54 @@ func TestARoleGoesBackWithoutTheWrite(t *testing.T) {
 	p.wantCoordinator(old.Name)
 }
 
+// A full disk keeps both the reference and the session's state as they were.
+func TestARoleGoesBackWithoutAnyWrite(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	old := p.coordinator(nil)
+	m := p.starting(map[string]any{"kind": "codex", "driver": "managed", "coordinator_replaces": old.Name})
+	unwritten := func() {
+		failCoordinatorRef(t)
+		noteProjectPromptNotTaken(m.Name, p.sent[len(p.sent)-1].ClientMessageID, true)
+		UpdateSessionMeta(m.Name, func(m *session.Meta) bool {
+			m.InitialPromptState = session.InitialPromptUnknown
+			return true
+		})
+		p.wantCoordinator(old.Name)
+		writeCoordinatorRef = coordinatorRefs.Write
+	}
+	unwritten()
+	stored, _ := projectPrompts.Read(m.Name)
+	again := map[string]any{"session": m.Name, "prompt": stored.ID, "again": true, "mayDuplicate": true}
+	if status, out := p.signed(HandleProjectDeliver, again); status != http.StatusOK {
+		t.Fatalf("sent again: %d %v", status, out)
+	}
+	p.wantCoordinator(m.Name)
+	unwritten() // the second attempt gives back what it took, not what the first one did
+}
+
+// The list can show a starting session by its pane before it has a record.
+func TestALaunchGivesWayToWhoeverHoldsItsSession(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	old := p.coordinator(nil)
+	deliverInitialPromptFn = func(string, string, initialRaise) { t.Error("a prompt was sent") }
+	launchTmuxFn = func(m session.Meta, _ bool) error {
+		unlock, ok := moveOpLock(m.Name)
+		if !ok {
+			t.Fatal("the name is taken")
+		}
+		t.Cleanup(unlock)
+		return nil
+	}
+	metas := len(session.ListMetas())
+	if status, out := p.coordinate(map[string]any{"coordinator_replaces": old.Name}); status != http.StatusConflict || errCode(out) != "project_prompt_busy" {
+		t.Errorf("answered %d %v", status, out)
+	}
+	if n := len(session.ListMetas()); n != metas {
+		t.Errorf("%d sessions, want %d", n, metas)
+	}
+	p.wantCoordinator(old.Name)
+}
+
 // The refusal of one attempt comes while the member's next one is on its way in.
 func TestARetryDoesNotPassTheFailureBeforeIt(t *testing.T) {
 	p := newCoordinatorProbe(t)
@@ -435,7 +483,6 @@ func TestARetryDoesNotPassTheFailureBeforeIt(t *testing.T) {
 	m := p.starting(map[string]any{"kind": "codex", "driver": "managed", "coordinator_replaces": old.Name})
 	id, sent := p.sent[len(p.sent)-1].ClientMessageID, len(p.sent)
 	appointing.Delete(m.Name) // the retry is past its look at it
-	failCoordinatorRef(t)
 	beforeProjectRaise = func() { noteProjectPromptNotTaken(m.Name, id, true) }
 	t.Cleanup(func() { beforeProjectRaise = nil })
 	stored, _ := projectPrompts.Read(m.Name)

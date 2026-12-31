@@ -904,14 +904,19 @@ func (c *createRun) armMeta() (session.Meta, bool) {
 
 // publish writes the meta before the first prompt or releasing the folder reservation.
 func (c *createRun) publish(m session.Meta) bool {
+	if m.CoordinatorKey != "" {
+		// From before the record until it has the role: see HandleArchiveSession. The list can show
+		// the session by its pane before that, so somebody can be at work on it already.
+		unlock, ok := moveOpLock(m.Name)
+		if !ok {
+			abandonLaunch(m)
+			httpx.WriteErr(c.w, http.StatusConflict, "project_prompt_busy", "something else was done to the session while it was being started")
+			return false
+		}
+		defer unlock()
+	}
 	if !c.storeProjectPrompt(m) {
 		return false
-	}
-	if m.CoordinatorKey != "" {
-		// Before anyone can see the session, until it has the role: see HandleArchiveSession.
-		if unlock, ok := moveOpLock(m.Name); ok {
-			defer unlock()
-		}
 	}
 	write := c.slot.publish
 	if c.req.name != "" {
