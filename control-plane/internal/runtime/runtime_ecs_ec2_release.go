@@ -44,6 +44,9 @@ func (e *ecsEC2Runtime) releaseSlotSince(ctx context.Context, gen int64) error {
 	if instanceID == "" {
 		return nil
 	}
+	if err := e.stopIfQuarantined(ctx, instanceID); err != nil {
+		return err
+	}
 	if err := e.waitTasksGone(ctx, instanceID); err != nil {
 		return err
 	}
@@ -77,24 +80,11 @@ func (e *ecsEC2Runtime) releaseSlotSince(ctx context.Context, gen int64) error {
 	if err := e.releaseGate(ctx, aws.ToString(vol.VolumeId)); err != nil {
 		return err
 	}
-	// A box that is still stopping reads as "not running" below and would be detached from
-	// mid-shutdown; wait it out first (ADR 0121 decision 3, rule 1).
-	if err := e.waitNotStopping(ctx, instanceID); err != nil {
-		return err
-	}
-	running, err := e.instanceRunning(ctx, instanceID)
+	stopped, err := e.waitSlotSettled(ctx, instanceID)
 	if err != nil {
 		return err
 	}
-	if running && e.slotRoleQuarantined(ctx, instanceID) {
-		// The quarantine left the home here because it could not be shown to be unused, and
-		// its instance stop did not take. SSM is refused on this role, so the stop is the only
-		// way to unmount; without it the home would be held here for good.
-		if err := e.stopQuarantinedSlot(ctx, instanceID); err != nil {
-			return err
-		}
-		running = false
-	}
+	running := !stopped
 	if running {
 		if err := e.umountHomeForDetach(ctx, aws.ToString(vol.VolumeId), instanceID); err != nil {
 			return fmt.Errorf("umount %s on %s: %w", e.homeMountPoint(), instanceID, err)
@@ -106,6 +96,10 @@ func (e *ecsEC2Runtime) releaseSlotSince(ctx context.Context, gen int64) error {
 		// The home is unmounted and stays attached: a Start mounts it, a later release
 		// detaches it.
 		return homeGuardOf(ctx).outcome(err)
+	}
+	if moved && stopped {
+		// Nothing was unmounted here, and a stopped box takes no command.
+		return fmt.Errorf("%s was started again while releasing its slot; leaving it attached", e.base.name)
 	}
 	if moved {
 		// Re-mount rather than detach: the workspace is coming up and needs its home.
@@ -139,32 +133,104 @@ func (e *ecsEC2Runtime) releaseSlotSince(ctx context.Context, gen int64) error {
 	return nil
 }
 
-// slotRoleQuarantined reports whether the box is af-role=quarantined. An unreadable answer is
-// "no": the release then tries the umount, which is refused there, and fails.
-func (e *ecsEC2Runtime) slotRoleQuarantined(ctx context.Context, instanceID string) bool {
+// errQuarantinedSlotUp is a release that may not take the home yet: its quarantined slot has
+// not stopped.
+var errQuarantinedSlotUp = errors.New("the quarantined slot holding the home has not stopped")
+
+// slotStateAndRole reads both from one answer: a box can be quarantined and stopped between
+// two reads, and its state then says nothing about the role read before it.
+func (e *ecsEC2Runtime) slotStateAndRole(ctx context.Context, instanceID string) (ec2types.InstanceStateName, string, error) {
 	out, err := e.ec2.DescribeInstances(ctx, &ec2.DescribeInstancesInput{InstanceIds: []string{instanceID}})
 	if err != nil {
-		return false
+		return "", "", err
 	}
 	for _, r := range out.Reservations {
 		for _, inst := range r.Instances {
-			if ec2TagValue(inst.Tags, EC2TagRole) == ec2RoleQuarantined {
-				return true
+			if inst.State != nil {
+				return inst.State.Name, ec2TagValue(inst.Tags, EC2TagRole), nil
 			}
 		}
 	}
-	return false
+	return "", "", fmt.Errorf("slot %s no longer exists", instanceID)
 }
 
-// stopQuarantinedSlot stops the box and returns once it has stopped. No start uses it again,
-// so the multi-ENI trap of a stop under a task ENI does not matter here.
+// stopIfQuarantined sends the stop to a quarantined slot that still runs: the quarantine's
+// own did not take, and nothing else would send it again. It comes before the wait for the
+// tasks, because a task ECS never reports STOPPED would hold that wait on every pass, while a
+// stopped box settles it. A service that is wanted up is left alone (waitTasksGone refuses).
+func (e *ecsEC2Runtime) stopIfQuarantined(ctx context.Context, instanceID string) error {
+	state, role, err := e.slotStateAndRole(ctx, instanceID)
+	if err != nil {
+		return err
+	}
+	if role != ec2RoleQuarantined || state != ec2types.InstanceStateNameRunning {
+		return nil
+	}
+	s, ok, err := e.base.describeService(ctx)
+	if err != nil {
+		return err
+	}
+	if ok && s.DesiredCount > 0 {
+		return nil
+	}
+	return e.stopQuarantinedSlot(ctx, instanceID)
+}
+
+// stopQuarantinedSlot sends the stop. No start uses the box again, so the multi-ENI trap of a
+// stop under a task ENI does not matter here.
 func (e *ecsEC2Runtime) stopQuarantinedSlot(ctx context.Context, instanceID string) error {
-	log.Printf("ecs-ec2: the quarantined slot %s still runs with a home on it; stopping it before the detach", instanceID)
+	log.Printf("ecs-ec2: the quarantined slot %s still runs with a home on it; stopping it", instanceID)
 	if _, err := e.ec2.StopInstances(ctx, &ec2.StopInstancesInput{InstanceIds: []string{instanceID}}); err != nil {
 		return fmt.Errorf("stop the quarantined slot %s: %w", instanceID, err)
 	}
-	return e.waitInstanceStopped(ctx, instanceID)
+	return nil
 }
+
+// waitSlotSettled returns once the box is either up with SSM usable on it (false: the home
+// has to be unmounted) or `stopped` (true: its shutdown unmounted everything). Only an
+// explicit `stopped` counts: a box still `stopping` may have the container writing. A
+// quarantined box refuses SSM, so a running one is stopped. Bounded: a box that never settles
+// (a wedged guest) is not one to detach from.
+func (e *ecsEC2Runtime) waitSlotSettled(ctx context.Context, instanceID string) (stopped bool, err error) {
+	polls, _ := ctx.Value(tasksGonePollsKey{}).(int)
+	stopSent := false
+	for i := 1; ; i++ {
+		state, role, err := e.slotStateAndRole(ctx, instanceID)
+		if err != nil {
+			return false, err
+		}
+		quarantined := role == ec2RoleQuarantined
+		switch state {
+		case ec2types.InstanceStateNameStopped:
+			return true, nil
+		case ec2types.InstanceStateNameTerminated, ec2types.InstanceStateNameShuttingDown:
+			return false, fmt.Errorf("slot %s is %s", instanceID, state)
+		case ec2types.InstanceStateNameRunning:
+			if !quarantined {
+				return false, nil
+			}
+			if !stopSent {
+				if err := e.stopQuarantinedSlot(ctx, instanceID); err != nil {
+					return false, err
+				}
+				stopSent = true
+			}
+		}
+		// A release with somewhere else to go (tasksGoneOneLook) does not wait minutes for it.
+		if quarantined && (polls == tasksGoneOneLook || i >= releaseStoppingPolls) {
+			return false, fmt.Errorf("%w: %s is %s", errQuarantinedSlotUp, instanceID, state)
+		}
+		if i >= releaseStoppingPolls {
+			return false, fmt.Errorf("slot %s is still %s; not detaching from it", instanceID, state)
+		}
+		if err := e.sleep(ctx, 3*time.Second); err != nil {
+			return false, err
+		}
+	}
+}
+
+// releaseStoppingPolls x 3 s is how long a release waits for a box to settle.
+const releaseStoppingPolls = 100
 
 // afterDetach is what a detach owes the pool: wait for the device to be free, take the home
 // off the dormant set and hand the slot back as free. Shared with the dark-slot rescue.
@@ -204,34 +270,6 @@ func (e *ecsEC2Runtime) afterDetach(ctx context.Context, volumeID, instanceID st
 	}
 	e.markSlotFree(ctx, instanceID)
 }
-
-// waitNotStopping returns once the box is no longer `stopping`. Bounded: a box that stays
-// there (a wedged guest) is not one to detach from, so the release fails and the next pass
-// asks again.
-func (e *ecsEC2Runtime) waitNotStopping(ctx context.Context, instanceID string) error {
-	for i := 0; i < releaseStoppingPolls; i++ {
-		out, err := e.ec2.DescribeInstances(ctx, &ec2.DescribeInstancesInput{InstanceIds: []string{instanceID}})
-		if err != nil {
-			return err
-		}
-		stopping := false
-		for _, r := range out.Reservations {
-			for _, inst := range r.Instances {
-				stopping = stopping || (inst.State != nil && inst.State.Name == ec2types.InstanceStateNameStopping)
-			}
-		}
-		if !stopping {
-			return nil
-		}
-		if err := e.sleep(ctx, 3*time.Second); err != nil {
-			return err
-		}
-	}
-	return fmt.Errorf("slot %s is still stopping; not detaching from it", instanceID)
-}
-
-// releaseStoppingPolls x 3 s is how long a release waits for a stopping box.
-const releaseStoppingPolls = 100
 
 // waitDeviceFree polls until the slot no longer lists the home device. The instance view
 // is the conservative one here — it keeps reporting the device while the volume side

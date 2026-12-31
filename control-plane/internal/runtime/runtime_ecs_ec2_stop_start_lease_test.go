@@ -5,24 +5,27 @@ package runtime
 import (
 	"context"
 	"errors"
-	"github.com/aws/aws-sdk-go-v2/service/ssm"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
-type claimLostSSM struct {
-	ssmCommandAPI
+// claimLostEC2 runs hook at the quarantine's re-tag, the step under the claim lock right
+// before the detach.
+type claimLostEC2 struct {
+	ec2API
 	hook func(context.Context)
 }
 
-func (w *claimLostSSM) GetCommandInvocation(ctx context.Context, in *ssm.GetCommandInvocationInput, opt ...func(*ssm.Options)) (*ssm.GetCommandInvocationOutput, error) {
+func (w *claimLostEC2) CreateTags(ctx context.Context, in *ec2.CreateTagsInput, opt ...func(*ec2.Options)) (*ec2.CreateTagsOutput, error) {
 	if f := w.hook; f != nil {
 		w.hook = nil
 		f(ctx)
 	}
-	return w.ssmCommandAPI.GetCommandInvocation(ctx, in, opt...)
+	return w.ec2API.CreateTags(ctx, in, opt...)
 }
+
 func TestECSEC2QuarantineKeepsTheHomeAfterTheClaimLeaseIsLost(t *testing.T) {
 	ctx := context.Background()
 	h, a, b, st := twoReplicas(t)
@@ -31,13 +34,13 @@ func TestECSEC2QuarantineKeepsTheHomeAfterTheClaimLeaseIsLost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &claimLostSSM{ssmCommandAPI: h.ssmc}
-	a.ssmc = w
+	w := &claimLostEC2{ec2API: h.ec2}
+	a.ec2 = w
 	stopped := false
 	w.hook = func(c context.Context) {
 		g := homeGuardOf(c)
 		if g == nil {
-			t.Fatal("positive control: command has no claim guard")
+			t.Fatal("positive control: the re-tag has no claim guard")
 		}
 		g.markLost()
 		st.mu.Lock()

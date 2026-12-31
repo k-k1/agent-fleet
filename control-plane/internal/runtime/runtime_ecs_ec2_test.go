@@ -4599,7 +4599,7 @@ func (c *ctxDetachHook) DetachVolume(ctx context.Context, in *ec2.DetachVolumeIn
 }
 
 // quarantineLockBudget bounds the wait for the mount lock, not the work under it: an
-// umount that takes longer than that wait (45s budget against 30s) must not take the
+// umount that takes longer than that wait (75s budget against 30s) must not take the
 // detach after it down with it.
 func TestECSEC2QuarantineDetachOutlivesTheLockWaitBudget(t *testing.T) {
 	ctx := context.Background()

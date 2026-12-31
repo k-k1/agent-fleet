@@ -41,14 +41,18 @@ func (e *ecsEC2Runtime) homeStillOn(ctx context.Context, p ec2Placement) bool {
 	return vol != nil && aws.ToString(vol.VolumeId) == p.volumeID && attachedInstance(vol) == p.instanceID
 }
 
-// quarantineUmountBudget bounds quarantineSlot's unmount. af-umount itself takes seconds;
-// the budget is for an SSM agent that does not answer at all.
-const quarantineUmountBudget = 45 * time.Second
+// quarantineUmountBudget bounds quarantineSlot's unmount: up to slotCommandDeliveryBound for
+// the command to start, and some 20 s for the check that no container holds the home.
+const quarantineUmountBudget = 75 * time.Second
 
 // quarantineLockBudget bounds quarantine's wait for the home's mount lock, and
-// quarantineCleanupBudget the whole of it: the instance stop at its end has to be sent
-// even when another holder keeps the lock, or the store cannot be reached.
-const quarantineCleanupBudget = 3 * time.Minute
+// quarantineCleanupBudget everything up to the re-tag and the detach. The claim and the
+// instance stop have quarantineStopBudget of their own: the stop has to be sent even when
+// another holder keeps the lock, the store cannot be reached, or SSM never answers.
+const (
+	quarantineCleanupBudget = 4 * time.Minute
+	quarantineStopBudget    = time.Minute
+)
 
 var quarantineLockBudget = 30 * time.Second // a var only so a test can shorten it
 

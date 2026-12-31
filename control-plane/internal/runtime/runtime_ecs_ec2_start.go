@@ -833,7 +833,8 @@ func (e *ecsEC2Runtime) quarantineSlot(ctx context.Context, p ec2Placement, caus
 		p.instanceID, p.volumeID, e.base.name, cause)
 	// Its own bounded context: this runs when a launch has already failed, often with the
 	// launch's context ending, and the stop below must still be sent.
-	ctx, cancelAll := context.WithTimeout(context.WithoutCancel(ctx), quarantineCleanupBudget)
+	base := context.WithoutCancel(ctx)
+	ctx, cancelAll := context.WithTimeout(base, quarantineCleanupBudget)
 	defer cancelAll()
 	// Every step that acts on the slot or its home runs through ifOwned: a Stop and a new
 	// Start may have taken the slot since the mount failed, and the rest is theirs.
@@ -844,14 +845,19 @@ func (e *ecsEC2Runtime) quarantineSlot(ctx context.Context, p ec2Placement, caus
 	} else if !e.quarantineHome(ctx, p, cause) {
 		return
 	}
-	e.ifOwned(ctx, p, func(c context.Context) {
+	sctx, cancelStop := context.WithTimeout(base, quarantineStopBudget)
+	defer cancelStop()
+	if p.volumeID != "" {
+		e.unclaimUnlessSuperseded(sctx, p)
+	}
+	e.ifOwned(sctx, p, func(c context.Context) {
 		if _, err := e.ec2.StopInstances(c, &ec2.StopInstancesInput{InstanceIds: []string{p.instanceID}}); err != nil {
 			log.Printf("ecs-ec2: stopping the quarantined slot %s: %v", p.instanceID, err)
 		}
 	})
 }
 
-// quarantineHome is quarantineSlot's steps 1-4 for a slot a home was attached to. false
+// quarantineHome is quarantineSlot's steps 1-3 for a slot a home was attached to. false
 // means the slot is no longer this Start's to touch (superseded, or ownership could not be
 // shown), and nothing more is to be done to it.
 func (e *ecsEC2Runtime) quarantineHome(ctx context.Context, p ec2Placement, cause error) bool {
@@ -880,11 +886,21 @@ func (e *ecsEC2Runtime) quarantineHome(ctx context.Context, p ec2Placement, caus
 			return false
 		}
 	} else {
-		owned := e.ifOwned(lctx, p, func(c context.Context) {
-			uctx, cancel := context.WithTimeout(c, quarantineUmountBudget)
-			umountErr := e.umountHomeForDetach(uctx, p.volumeID, p.instanceID)
+		// The unmounts run under the mount lock alone. A command not seen ending keeps the
+		// lock it was sent under for minutes (settleSlotCommands); on the claim lock that
+		// would hold back the re-tag, the claim and the stop below. The mount lock is enough
+		// for them: a newer Start mounts nothing before it has it.
+		var umountErr error
+		owned := e.ifOwned(lctx, p, func(context.Context) {})
+		if owned {
+			uctx, cancel := context.WithTimeout(lctx, quarantineUmountBudget)
+			umountErr = e.umountHomeForDetach(uctx, p.volumeID, p.instanceID)
 			cancel()
-			e.umountMemberEFS(c, p.instanceID)
+			if umountErr == nil {
+				e.umountMemberEFS(lctx, p.instanceID)
+			}
+		}
+		owned = owned && e.ifOwned(lctx, p, func(c context.Context) {
 			if !e.markQuarantined(c, p.instanceID, cause) {
 				// Left attached, the home keeps the still af-role=slot box out of freeSlots;
 				// detached, the box would be offered to the next Start at once. Whoever
@@ -917,7 +933,6 @@ func (e *ecsEC2Runtime) quarantineHome(ctx context.Context, p ec2Placement, caus
 			return false
 		}
 	}
-	e.unclaimUnlessSuperseded(ctx, p)
 	return true
 }
 

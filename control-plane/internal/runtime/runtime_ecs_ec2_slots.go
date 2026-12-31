@@ -537,8 +537,19 @@ func (e *ecsEC2Runtime) evictLongestIdle(ctx context.Context, az string) (string
 			stopping = cmp.Or(stopping, fmt.Errorf("reclaim slot %s: %w", victimSlot, err))
 			continue
 		}
+		if errors.Is(err, errQuarantinedSlotUp) {
+			stopping = cmp.Or(stopping, fmt.Errorf("reclaim slot %s: %w", victimSlot, err))
+			continue
+		}
 		if err != nil {
 			return "", "", fmt.Errorf("reclaim slot %s: %w", victimSlot, err)
+		}
+		// Its owner's own Start may have quarantined it since the candidates were read. The
+		// home is off it now, but no other home may go on.
+		if _, role, err := e.slotStateAndRole(ctx, victimSlot); err != nil || role != ec2RoleSlot {
+			log.Printf("ecs-ec2: not reusing slot %s (af-role=%q, %v)", victimSlot, role, err)
+			stopping = cmp.Or(stopping, fmt.Errorf("reclaim slot %s: it can no longer be used", victimSlot))
+			continue
 		}
 		return victimSlot, victimAZ, nil
 	}
