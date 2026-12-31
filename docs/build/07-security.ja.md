@@ -412,7 +412,7 @@ L2（エージェントを誰として動かすか）はユーザー本人のサ
 - CP のハンドラが直接署名するもの（リレー経路以外の `memberOriginSign`：作業項目のコメントとマージ、
   セッション引き継ぎの push）。
 - Agent 側では、`workspace/agent/routes.go` で `memberorigin.Require` の内側に登録されたルートと、
-  `PUT /env/ui-prefs` と `POST /env/ui-prefs/edit` の条件付き検査（`ui_prefs.go`。メンバーの判断であるスイッチを入れる書き込みのときだけ印を求める）。
+  `POST /env/ui-prefs/edit` の条件付き検査（`ui_prefs.go`。メンバーの判断であるスイッチを入れる書き込みのときだけ印を求める）。`PUT /env/ui-prefs` は断る。CP の署名は、編集のルートを持たない古い Agent のためのもの。
 
 両方のモジュールが突き合わせる、チェックイン済みの一覧は
 `workspace/agent/internal/memberorigin/signed_routes.txt` ひとつ

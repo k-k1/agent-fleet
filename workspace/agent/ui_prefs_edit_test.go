@@ -92,8 +92,8 @@ func TestEditUIPrefsNeedsTheMarkForTheMembersSwitches(t *testing.T) {
 	}
 }
 
-// What a save does besides storing is the same as for the PUT.
-func TestEditUIPrefsSavesLikeThePut(t *testing.T) {
+// What a save does besides storing.
+func TestEditUIPrefsKeepsACopyAndItsLimits(t *testing.T) {
 	writeUIPrefs(t, `{"quickReplies":{"ok":{"count":9}},"memoryReview":true}`)
 	if rec := editPrefs(t, `[{"path":["quickReplies"],"was":{"ok":{"count":9}},"now":{}}]`, false); rec.Code != http.StatusOK {
 		t.Fatalf("edit: %d %s", rec.Code, rec.Body)
@@ -113,26 +113,41 @@ func TestEditUIPrefsSavesLikeThePut(t *testing.T) {
 	}
 }
 
-// While one save is between its comparison and its write, neither route may write.
-func TestBothPrefsRoutesWaitForASaveInProgress(t *testing.T) {
-	for name, save := range map[string]func() int{
-		"edit": func() int { return editPrefs(t, `[{"path":["wrap"],"was":false,"now":true}]`, false).Code },
-		"put":  func() int { return putPrefs(t, `{"wrap":true}`, false).Code },
-	} {
-		writeUIPrefs(t, `{"wrap":false}`)
-		unlock := uiprefs.Lock()
-		done := make(chan int, 1)
-		go func() { done <- save() }()
-		select {
-		case <-done:
-			t.Errorf("%s: written while another save was in progress", name)
-			unlock()
-			continue
-		case <-time.After(100 * time.Millisecond):
-		}
+// While one save is between its comparison and its write, another may not write.
+func TestEditUIPrefsWaitsForASaveInProgress(t *testing.T) {
+	writeUIPrefs(t, `{"wrap":false}`)
+	unlock := uiprefs.Lock()
+	done := make(chan int, 1)
+	go func() { done <- editPrefs(t, `[{"path":["wrap"],"was":false,"now":true}]`, false).Code }()
+	select {
+	case <-done:
 		unlock()
-		if code := <-done; code != http.StatusOK || uiprefs.Read()["wrap"] != true {
-			t.Errorf("%s: after the other save: %d, %v", name, code, uiprefs.Read())
+		t.Fatal("written while another save was in progress")
+	case <-time.After(100 * time.Millisecond):
+	}
+	unlock()
+	if code := <-done; code != http.StatusOK || uiprefs.Read()["wrap"] != true {
+		t.Errorf("after the other save: %d, %v", code, uiprefs.Read())
+	}
+}
+
+// A page from before the edit route saves its whole copy, over whatever was changed since. It is
+// refused, signed or not, and the answer is not one that a Console takes for an older Agent.
+func TestTheSaveOfTheWholePrefsIsRefused(t *testing.T) {
+	writeUIPrefs(t, `{"wrap":true,"tabSize":2}`)
+	for _, sign := range []bool{false, true} {
+		body := `{"wrap":false,"tabSize":2}`
+		req := httptest.NewRequest(http.MethodPut, "/env/ui-prefs", strings.NewReader(body))
+		if sign {
+			memberorigintest.Install(t).Sign(req, []byte(body))
+		}
+		rec := httptest.NewRecorder()
+		handlePutUIPrefs(rec, req)
+		if rec.Code != http.StatusGone || !strings.Contains(rec.Body.String(), `"reload_required"`) {
+			t.Fatalf("signed %v: %d %s", sign, rec.Code, rec.Body)
+		}
+		if uiprefs.Read()["wrap"] != true {
+			t.Fatalf("signed %v: the refused save was stored", sign)
 		}
 	}
 }
@@ -182,7 +197,9 @@ func TestAWaitingPrefsSaveJudgesWhatTheOneBeforeItLeft(t *testing.T) {
 		want int
 	}{
 		"edit": {func() int { return editPrefs(t, `[{"path":["wrap"],"was":false,"now":true}]`, false).Code }, http.StatusConflict},
-		"put":  {func() int { return putPrefs(t, `{"memoryConsolidation":true}`, false).Code }, http.StatusForbidden},
+		"mark": {func() int {
+			return editPrefs(t, `[{"path":["memoryConsolidation"],"was":false,"now":true}]`, false).Code
+		}, http.StatusForbidden},
 	} {
 		memberorigintest.Install(t)
 		writeUIPrefs(t, `{"wrap":false,"memoryConsolidation":true}`)

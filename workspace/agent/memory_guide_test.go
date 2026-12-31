@@ -1,7 +1,6 @@
 package main
 
 import (
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -210,8 +209,7 @@ func TestUIPrefsPutOfAgentMemoryAddsAndRemovesTheGuide(t *testing.T) {
 	instrEnv(t)
 	put := func(body string) {
 		t.Helper()
-		rec := httptest.NewRecorder()
-		handlePutUIPrefs(rec, httptest.NewRequest("PUT", "/env/ui-prefs", strings.NewReader(body)))
+		rec := putPrefs(t, body, false)
 		if rec.Code != 200 {
 			t.Fatalf("PUT %s: %d %s", body, rec.Code, rec.Body)
 		}

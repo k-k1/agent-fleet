@@ -518,8 +518,8 @@ hand-kept list drifts. The source of truth is the code, in three places:
 - the CP handlers that sign directly (`memberOriginSign` outside the relay path: work-item comment and merge,
   session handoff push);
 - on the Agent, the routes registered behind `memberorigin.Require` in `workspace/agent/routes.go`, plus the
-  conditional check on `PUT /env/ui-prefs` and `POST /env/ui-prefs/edit` (`ui_prefs.go`), which ask for the mark
-  only when a write turns a member-decision switch on.
+  conditional check on `POST /env/ui-prefs/edit` (`ui_prefs.go`), which asks for the mark only when a write turns
+  a member-decision switch on. (`PUT /env/ui-prefs` is refused; the CP signs it for Agents from before the edit.)
 
 `workspace/agent/internal/memberorigin/signed_routes.txt` is the one checked-in list both modules are tested
 against (`TestSignedRoutesMatchRelayRows` in `control-plane`, `TestSignedRoutesMatchRequireRegistrations` in

@@ -11,6 +11,8 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sort"
@@ -24,7 +26,6 @@ const signedRoutesPath = "internal/memberorigin/signed_routes.txt"
 // conditionalMarkHandlers maps a route that asks for the mark only for part of a request to the
 // handler function that must ask memberorigin for it.
 var conditionalMarkHandlers = map[string]struct{ dir, fn, call string }{
-	"PUT /env/ui-prefs":       {".", "handlePutUIPrefs", "RequireBody"},
 	"POST /env/ui-prefs/edit": {".", "editPrefsLocked", "RequireBody"},
 	"POST /assistant/main":    {"internal/assistmain", "handleOpen", "Verify"},
 }
@@ -73,6 +74,7 @@ func funcAsksForMark(t *testing.T, dir, name, call string) bool {
 type signedEntry struct {
 	route, cp   string
 	conditional bool
+	refused     bool // see the column of that name in the list
 }
 
 func readSignedRoutes(t *testing.T) []signedEntry {
@@ -91,7 +93,7 @@ func readSignedRoutes(t *testing.T) []signedEntry {
 		if len(f) < 3 || (f[2] != "relay" && f[2] != "direct" && f[2] != "planned") {
 			t.Fatalf("%s: malformed line %q", signedRoutesPath, line)
 		}
-		out = append(out, signedEntry{f[0] + " " + f[1], f[2], len(f) > 3 && f[len(f)-1] == "conditional"})
+		out = append(out, signedEntry{f[0] + " " + f[1], f[2], len(f) > 3 && f[len(f)-1] == "conditional", len(f) > 3 && f[len(f)-1] == "refused"})
 	}
 	if len(out) == 0 {
 		t.Fatalf("%s lists no routes", signedRoutesPath)
@@ -171,13 +173,23 @@ func requireRegistrations(t *testing.T) map[string]bool {
 func TestSignedRoutesMatchRequireRegistrations(t *testing.T) {
 	entries := readSignedRoutes(t)
 	registered := map[string]bool{}
-	for _, r := range muxRoutes(t, buildMux()) {
+	mux := buildMux()
+	for _, r := range muxRoutes(t, mux) {
 		registered[r] = true
 	}
 	want := map[string]bool{}
 	for _, e := range entries {
 		if !registered[e.route] {
 			t.Errorf("%s lists %q, which buildMux does not register", signedRoutesPath, e.route)
+		}
+		if e.refused {
+			method, path, _ := strings.Cut(e.route, " ")
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader("{}")))
+			if rec.Code != http.StatusGone {
+				t.Errorf("%q is marked refused but answers %d", e.route, rec.Code)
+			}
+			continue
 		}
 		if e.conditional {
 			handler, ok := conditionalMarkHandlers[e.route]

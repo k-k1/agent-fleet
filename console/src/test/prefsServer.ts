@@ -74,7 +74,8 @@ export function editsAsPut(apiMock: Fn, apiJSONMock: Fn): { api: Fn; apiJSON: Fn
 }
 
 /** An Agent that compares and stores like the real one. `down` makes every request fail; `loseAnswer`
- *  stores the next edit and answers as a proxy that lost the Agent. `old` has no edit route. */
+ *  stores the next edit and answers as a proxy that lost the Agent. `old` has no edit route,
+ *  and only it takes the whole object. */
 export class FakePrefsAgent {
   requests: { method: string; path: string; body?: any }[] = [];
   down = false;
@@ -98,6 +99,7 @@ export class FakePrefsAgent {
     this.requests.push({ method, path, body: structuredClone(body) });
     if (this.down) return http(502);
     if (method === "PUT") {
+      if (!this.old) return http(410);
       this.stored = JSON.parse(JSON.stringify(body));
       return { ok: true };
     }

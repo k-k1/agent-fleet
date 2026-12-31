@@ -61,6 +61,7 @@ var settingsRelays = []agentRelay{
 	// and a session holds the same AGENT_TOKEN the relay uses. The Agent asks for the mark only on a write that arms such a
 	// setting (workspace/agent/ui_prefs.go); the rest ignore it.
 	{route: "GET /api/env/ui-prefs"},
+	// The save of the whole object: only an Agent from before the edit below still takes it.
 	{route: "PUT /api/env/ui-prefs", sign: signBody},
 	// Only what changed, refused when it was changed elsewhere since (ADR 0160 decision 3).
 	{route: "POST /api/env/ui-prefs/edit", sign: signBody},

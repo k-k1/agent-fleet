@@ -7,11 +7,9 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 )
@@ -285,15 +283,14 @@ func TestResolveOneShotHonoursHiddenModels(t *testing.T) {
 	}
 }
 
-func TestPutUIPrefsBacksUpAShrinkingWrite(t *testing.T) {
+func TestUIPrefsBacksUpAShrinkingWrite(t *testing.T) {
 	writeUIPrefs(t, `{"quickReplies":{"ok":{"text":"OK","count":9,"at":1}},"iconSet":"seti"}`)
 
-	// A PUT of a whole set of defaults that has lost the learned data — the shape of the
+	// A save of a whole set of defaults that has lost the learned data — the shape of the
 	// accident. The write itself goes through.
-	rec := httptest.NewRecorder()
-	handlePutUIPrefs(rec, httptest.NewRequest("PUT", "/env/ui-prefs", strings.NewReader(`{"quickReplies":{},"iconSet":"vscode"}`)))
+	rec := putPrefs(t, `{"quickReplies":{},"iconSet":"vscode"}`, false)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("PUT = %d", rec.Code)
+		t.Fatalf("save = %d", rec.Code)
 	}
 	if got := uiprefs.Read()["iconSet"]; got != "vscode" {
 		t.Fatalf("write must not be refused: iconSet = %v", got)
@@ -314,10 +311,9 @@ func TestPutUIPrefsBacksUpAShrinkingWrite(t *testing.T) {
 
 	// A write that does not shrink must not overwrite the backup, so a later benign
 	// version cannot flush away the one from just before the accident.
-	rec = httptest.NewRecorder()
-	handlePutUIPrefs(rec, httptest.NewRequest("PUT", "/env/ui-prefs", strings.NewReader(`{"quickReplies":{},"iconSet":"material"}`)))
+	rec = putPrefs(t, `{"quickReplies":{},"iconSet":"material"}`, false)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("second PUT = %d", rec.Code)
+		t.Fatalf("second save = %d", rec.Code)
 	}
 	b2, err := os.ReadFile(uiprefs.BackupPath())
 	if err != nil || string(b2) != string(b) {

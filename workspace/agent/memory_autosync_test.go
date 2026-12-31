@@ -1,7 +1,6 @@
 package main
 
 import (
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,8 +18,7 @@ func TestUIPrefsPutKeepsNativeMemoryOffUntilTheWriteBack(t *testing.T) {
 	instrEnv(t)
 	put := func(body string) {
 		t.Helper()
-		rec := httptest.NewRecorder()
-		handlePutUIPrefs(rec, httptest.NewRequest("PUT", "/env/ui-prefs", strings.NewReader(body)))
+		rec := putPrefs(t, body, false)
 		if rec.Code != 200 {
 			t.Fatalf("PUT %s: %d %s", body, rec.Code, rec.Body)
 		}
@@ -52,8 +50,7 @@ func TestAutoSyncWiresTheCodexFlagToConfigToml(t *testing.T) {
 	}
 	put := func(body string) {
 		t.Helper()
-		rec := httptest.NewRecorder()
-		handlePutUIPrefs(rec, httptest.NewRequest("PUT", "/env/ui-prefs", strings.NewReader(body)))
+		rec := putPrefs(t, body, false)
 		if rec.Code != 200 {
 			t.Fatalf("PUT %s: %d", body, rec.Code)
 		}
