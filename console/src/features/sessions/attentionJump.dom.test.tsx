@@ -4,7 +4,7 @@
 // unread report must open the conversation — opening the session showed nothing new and its
 // on-screen acknowledgement cleared the report unseen. And the walk continues only while the
 // layout is the one the previous jump left: a navigation of the user's own starts afresh.
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const apiJSON = vi.fn(async (..._args: unknown[]) => ({}));
 vi.mock("../../core/api/client.ts", async (orig) => ({
@@ -26,12 +26,13 @@ vi.mock("./open.ts", () => ({
     return true;
   },
 }));
+let fallback = ""; // the session that a report opens once its conversation is gone
 let conversationResult: { opened: boolean; missingConversation?: string } = { opened: true };
 vi.mock("../notifications/store.ts", async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
   openNotificationTarget: async (n: { payload: { conversation_id: string } }) => {
     opened.push("conversation:" + n.payload.conversation_id);
-    setLayout(show("", { kind: "chat", conversationId: n.payload.conversation_id, draftAssistantId: null }));
+    setLayout(fallback ? show(fallback) : show("", { kind: "chat", conversationId: n.payload.conversation_id, draftAssistantId: null }));
     return conversationResult;
   },
 }));
@@ -65,6 +66,68 @@ const seenPosts = () =>
   apiJSON.mock.calls.filter((c) => c[0] === "api/notifications/seen").map((c) => (c[2] as { eventIds?: string[] }).eventIds);
 
 describe("jumpToNextAttention", () => {
+  describe("on a phone, with the active pane in a hidden column", () => {
+    const beside = (l: Layout): Layout => ({ ...l, colRatios: [0.5, 0.5], cols: [{ id: "c9", rowRatio: 0.5, cells: [{ id: "g9", selectedViewId: null, views: [] }] }, ...l.cols] });
+    const cells = () => useLayoutStore.getState().layout.cols.map((c) => c.cells[0].id);
+    beforeEach(() => {
+      vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} }));
+      useSessionsStore.setState({ sessions: [{ name: "asks", kind: "claude", alive: true, state: "question" }] });
+      useNotificationStore.setState({ items: [] });
+    });
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("brings over the pane that the stop has there", async () => {
+      setLayout = (l) => useLayoutStore.setState({ layout: beside(l) });
+      useLayoutStore.setState({ layout: beside(show("asks")) });
+      await jumpToNextAttention();
+      expect(opened).toEqual(["session:asks"]); // it was not on screen
+      expect(cells()).toEqual(["g0", "g9"]);
+      expect(useLayoutStore.getState().layout.activeCellId).toBe("g0");
+    });
+
+    it("opens in the visible column and changes nothing after the open", async () => {
+      let atOpen: Layout | undefined;
+      setLayout = () => (atOpen = useLayoutStore.getState().layout); // waits for an answer about unsaved changes
+      useLayoutStore.setState({ layout: beside(show("other")) });
+      await jumpToNextAttention();
+      expect(atOpen!.activeCellId).toBe("g9");
+      expect(useLayoutStore.getState().layout).toBe(atOpen);
+      expect(cells()).toEqual(["g9", "g0"]);
+    });
+
+    it("brings over the reporting session's pane when the conversation is gone", async () => {
+      useSessionsStore.setState({ sessions: [{ name: "reported", kind: "claude", alive: true, state: "" }] });
+      useNotificationStore.setState({ items: [note("e1", "reported", "session-report", "2026-09-27T10:00:00Z", { conversation_id: "gone" })] });
+      conversationResult = { opened: true, missingConversation: "Gone" };
+      fallback = "reported";
+      setLayout = (l) => useLayoutStore.setState({ layout: beside(l) });
+      useLayoutStore.setState({ layout: beside(show("other")) });
+      await jumpToNextAttention();
+      fallback = "";
+      expect(opened).toEqual(["conversation:gone"]);
+      expect(cells()).toEqual(["g0", "g9"]);
+    });
+
+    it("moves no pane that is not the stop's", async () => {
+      setLayout = () => useLayoutStore.setState({ layout: beside(show("other")) }); // the member went there meanwhile
+      useLayoutStore.setState({ layout: beside(show("other")) });
+      await jumpToNextAttention();
+      expect(cells()).toEqual(["g9", "g0"]);
+    });
+
+    it("moves nothing once the press is too old", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      setLayout = (l) => {
+        useLayoutStore.setState({ layout: beside(l) });
+        vi.setSystemTime(Date.now() + 6000);
+      };
+      useLayoutStore.setState({ layout: beside(show("other")) });
+      await jumpToNextAttention();
+      vi.useRealTimers();
+      expect(cells()).toEqual(["g9", "g0"]);
+    });
+  });
+
   it("opens an unread report's conversation, and a waiting session itself", async () => {
     useSessionsStore.setState({
       sessions: [

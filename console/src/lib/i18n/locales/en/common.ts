@@ -241,6 +241,7 @@ export const common: Record<keyof typeof jaCommon, string> = {
   "pane.kind.fleetgraph": "Fleet graph",
   "pane.kind.home": "Home",
   "pane.kind.assistant": "Assistant",
+  "pane.kind.project": "Project",
   "pane.kind.memory": "Memory",
   "pane.kind.memory_new": "New memory",
   "pane.open_home": "Open Home",

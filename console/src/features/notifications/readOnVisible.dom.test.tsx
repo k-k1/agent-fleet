@@ -4,7 +4,7 @@
 // is on screen, so wearing "nobody has looked at this" is a lie the user cannot clear without
 // clicking into a pane they are already reading.
 //
-// The boundary is the SELECTED view of each cell (allPanes), not every view: a tab sitting in
+// The boundary is the SELECTED view of each cell on screen (visiblePanes), not every view: a tab sitting in
 // the background is exactly the case the dot is for.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Cell, Layout, View } from "../../layout/types.ts";
@@ -20,6 +20,7 @@ vi.mock("../../core/api/client.ts", async (orig) => ({
 const { useNotificationStore, wireNotificationReadOnVisibleSessions } = await import("./store.ts");
 const { useLayoutStore } = await import("../../layout/store.ts");
 const { useSessionsStore } = await import("../sessions/store.ts");
+const { foldScopeKey } = await import("../../lib/foldStore.ts");
 const { setSetting } = await import("../../lib/settings.ts");
 type FleetNotification = import("./store.ts").FleetNotification;
 
@@ -71,6 +72,45 @@ describe("which sessions count as looked at", () => {
     stop = wireNotificationReadOnVisibleSessions();
     await Promise.resolve();
     expect(acked()).toEqual(["e1"]);
+  });
+
+  it("leaves what is in a column that a phone hides", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} }));
+    useNotificationStore.setState({ items: [event("e1", "first"), event("e2", "hidden")] });
+    const one = layout([cell("g1", [view("p1", "first")])]);
+    useLayoutStore.setState({ layout: { ...one, colRatios: [0.5, 0.5], cols: [...one.cols, { id: "c1", rowRatio: 0.5, cells: [cell("g2", [view("p2", "hidden")])] }] } });
+    stop = wireNotificationReadOnVisibleSessions();
+    await Promise.resolve();
+    expect(acked()).toEqual(["e1"]);
+    vi.unstubAllGlobals();
+  });
+
+  it("waits for a background browser tab to be shown", async () => {
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    useNotificationStore.setState({ items: [event("e1", "s")] });
+    useLayoutStore.setState({ layout: layout([cell("g1", [view("p1", "s")])]) });
+    stop = wireNotificationReadOnVisibleSessions();
+    await Promise.resolve();
+    expect(acked()).toEqual([]);
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await Promise.resolve();
+    expect(acked()).toEqual(["e1"]);
+    hidden.mockRestore();
+  });
+
+  it("acknowledges for a project's pane once the list is this member's", async () => {
+    const rows = [{ name: "lead", kind: "claude" as const, alive: true, coordinator: true, projectId: "prj_1" }];
+    useSessionsStore.setState({ sessions: rows, owner: "before" });
+    useNotificationStore.setState({ items: [event("e1", "lead")] });
+    useLayoutStore.setState({ layout: layout([cell("g1", [{ id: "p1", session: null, content: { kind: "project", projectId: "prj_1" }, wrap: null }])]) });
+    stop = wireNotificationReadOnVisibleSessions();
+    await Promise.resolve();
+    expect(acked()).toEqual([]);
+    useSessionsStore.setState({ owner: foldScopeKey() }); // the same rows
+    await Promise.resolve();
+    expect(acked()).toEqual(["e1"]);
+    useSessionsStore.setState({ sessions: [], owner: null });
   });
 
   it("posts one acknowledgement for a session open in two panes", async () => {

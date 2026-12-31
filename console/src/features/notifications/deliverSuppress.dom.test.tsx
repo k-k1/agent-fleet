@@ -56,6 +56,22 @@ describe("OS notification suppression", () => {
     expect(raised).toEqual([]);
   });
 
+  it("raises one for the active pane of a background browser tab", () => {
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    useLayoutStore.setState({ layout: layoutShowing({ id: "p1", session: "worker", content: { kind: "terminal", chat: true }, wrap: null }) });
+    arrive({ ...report, id: "a1", kind: "answer-ready", payload: {} });
+    expect(raised).toEqual(["a1"]);
+    hidden.mockRestore();
+  });
+
+  it("raises one for the active pane in a column that a phone hides", () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} }));
+    const own = layoutShowing({ id: "p1", session: null, content: { kind: "chat", conversationId: "conv-1", draftAssistantId: null }, wrap: null });
+    useLayoutStore.setState({ layout: { ...own, colRatios: [0.5, 0.5], cols: [{ id: "c9", rowRatio: 0.5, cells: [{ id: "g9", selectedViewId: null, views: [] }] }, ...own.cols] } });
+    arrive(report);
+    expect(raised).toEqual(["r1"]);
+  });
+
   it("suppresses a finished turn while its session is in the active pane", () => {
     useLayoutStore.setState({ layout: layoutShowing({ id: "p1", session: "worker", content: { kind: "terminal", chat: true }, wrap: null }) });
     arrive({ ...report, id: "a1", kind: "answer-ready", payload: {} });
