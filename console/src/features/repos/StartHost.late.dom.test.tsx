@@ -51,7 +51,7 @@ vi.mock("../sessions/SsmLoginModal.tsx", async () => {
       const cancel = () => (cancelling ? void cancelling.then(onCancel) : onCancel());
       return (
         <Modal onClose={cancel}>
-          <div className="ui-modal-body" data-testid="ssm-login">
+          <div className="ui-modal-body" data-testid="ssm-login" data-name={name}>
             <button type="button" data-testid="ssm-ready" onClick={() => ready.current(name)} />
             <button type="button" data-testid="ssm-cancel" onClick={cancel} />
           </div>
@@ -684,18 +684,96 @@ describe("an SSM login", () => {
     expect(document.querySelectorAll(".ui-modal")).toHaveLength(2);
   });
 
-  it("is not replaced by that of a second create while it is shown", async () => {
-    const first = answer;
+  // A second connect while the first create is still out. Each session is offered its sign-in, one
+  // at a time, and the one shown is not replaced by the one that answers after it (#7548).
+  const shown = () => byTest("ssm-login")?.getAttribute("data-name") ?? null;
+  const secondConnect = async () => {
     await seededOpening();
     await act(async () => useLaunchSeed.getState().clear());
     await openAt("ssm");
     await click(button("web"));
     expect(createCalls()).toHaveLength(2);
-    await act(async () => first({ name: "ssm-1" }));
+    // Not at once: the lock's own history.back() has to land first (see spendEchoes).
+    await act(async () => await new Promise((r) => setTimeout(r, 30)));
+  };
+  const answerWith = async (create: (v: unknown) => void, name: string) => {
+    await act(async () => create({ name }));
     await settle();
-    await act(async () => answer({ name: "ssm-2" }));
+  };
+  const bothCreated = async () => {
+    const older = answer;
+    await secondConnect();
+    await answerWith(older, "ssm-1");
+    await answerWith(answer, "ssm-2");
+  };
+
+  it.each([["older", false], ["newer", true]])("offers both sign-ins in turn when the %s create answers first", async (_, newerFirst) => {
+    const older = answer;
+    await secondConnect();
+    const order: [(v: unknown) => void, string][] = [[older, "ssm-1"], [answer, "ssm-2"]];
+    if (newerFirst) order.reverse();
+    for (const [create, name] of order) await answerWith(create, name);
+    for (const [, name] of order) {
+      expect(shown()).toBe(name);
+      await click(byTest("ssm-ready"));
+    }
+    expect(openSessionTerminal.mock.calls).toEqual(order.map(([, name]) => [name]));
+    expect(document.querySelector(".ui-modal")).toBeNull();
+  });
+
+  it.each(["Escape", "back"] as const)("closes one sign-in per %s press", async (key) => {
+    await bothCreated();
+    await act(async () => void peel[key]());
     await settle();
+    expect(shown()).toBe("ssm-2");
+    await act(async () => void peel[key]());
+    await settle();
+    expect(shown()).toBeNull();
+    expect(openSessionTerminal).not.toHaveBeenCalled();
+  });
+
+  it("keeps the next sign-in when the one before it is cancelled twice while its delete is out", async () => {
+    await bothCreated();
+    let deleted!: () => void;
+    cancelling = new Promise<void>((r) => (deleted = r));
+    await click(byTest("ssm-cancel"));
+    await click(byTest("ssm-cancel"));
+    cancelling = null;
+    await act(async () => deleted());
+    await settle();
+    expect(shown()).toBe("ssm-2");
+  });
+
+  it.each(switches)("drops the waiting sign-in too on %s", async (_, move) => {
+    await bothCreated();
+    await move();
+    expect(shown()).toBeNull();
+    await openAt("ssm");
+    await click(button("web"));
+    await answerWith(answer, "ssm-3");
+    expect(shown()).toBe("ssm-3");
     await click(byTest("ssm-ready"));
-    expect(openSessionTerminal).toHaveBeenCalledWith("ssm-1");
+    expect(shown()).toBeNull();
+  });
+
+  it("puts the waiting sign-in in front of the hub that waited for the one before it", async () => {
+    const older = answer;
+    await secondConnect();
+    const newer = answer;
+    await seededOpening(); // unlocks the hub with both creates out
+    await click(document.querySelector(`button[aria-label="${t("ui.close")}"]`));
+    await answerWith(older, "ssm-1");
+    await answerWith(newer, "ssm-2");
+    await act(async () => await new Promise((r) => setTimeout(r, 30)));
+    await seededOpening();
+    expect(hubBox()).toBeNull();
+    await click(byTest("ssm-ready"));
+    expect(shown()).toBe("ssm-2");
+    expect(hubBox()).not.toBeNull();
+    expect(topPanel().querySelector("[data-testid=ssm-login]")).not.toBeNull();
+    await act(async () => void peel.Escape());
+    await settle();
+    expect(shown()).toBeNull();
+    expect(hubBox()).not.toBeNull();
   });
 });

@@ -124,27 +124,27 @@ export function StartHost() {
   // new scope, and a late answer from the previous one must not close or empty it.
   const switches = useScopeSwitches((s) => s.n);
   const isCurrent = () => openedRef.current === opened && useScopeSwitches.getState().n === switches;
-  // The SSO handshake of an SSM session created in the hub. Held here and not in the hub: a
+  // The SSO handshakes of SSM sessions created in the hub. Held here and not in the hub: a
   // space-seeded opening unlocks the hub, which can then be closed with the older create still
-  // out. `close` is the onClose of the opening the session was created in, which does nothing once
-  // a newer one has the hub. Shown only in the scope it was created in: in another one it would
-  // poll, and delete on cancel, a session name that means something else there.
+  // out, or connected again. `close` is the onClose of the opening the session was created in,
+  // which does nothing once a newer one has the hub. Shown only in the scope it was created in: in
+  // another one it would poll, and delete on cancel, a session name that means something else there.
   const refreshSessions = useSessionsStore((s) => s.refresh);
-  const [ssmLogin, setSsmLogin] = useState<{ run: number; name: string; close: () => void } | null>(null);
-  const login = ssmLogin?.run === switches ? ssmLogin : null;
+  const [ssmLogins, setSsmLogins] = useState<{ run: number; name: string; close: () => void }[]>([]);
+  // One at a time, in the order the creates answered: the one shown is never replaced mid sign-in,
+  // and the next shows when it ends.
+  const login = ssmLogins.find((l) => l.run === switches) ?? null;
   // Dialogs stack in mount order, so a hub opened while a login shows alone would cover it: the
   // hub waits for that login to end. Not mounted again above it, which would restart its poll.
   const [hubWaitsFor, setHubWaitsFor] = useState<object | null>(null);
   const hubWaits = !!login && hubWaitsFor === login;
-  // A login already shown stays: a second create still out must not replace it mid sign-in.
   const onSsmStarted = (name: string, close: () => void) => {
     const run = useScopeSwitches.getState().n;
-    setSsmLogin((cur) => (cur?.run === run ? cur : { run, name, close }));
+    setSsmLogins((cur) => [...cur.filter((l) => l.run === run), { run, name, close }]);
   };
-  // Only this one: a cancel answers after its session's delete, when a login of the next scope can
-  // be showing.
+  // Only this one: a cancel answers after its session's delete, when another login can be showing.
   const endLogin = () => {
-    setSsmLogin((cur) => (cur === login ? null : cur));
+    setSsmLogins((cur) => cur.filter((l) => l !== login));
     login?.close();
   };
   // The draft as this opening of the hub hands it to its forms. A form keeps the object it was
@@ -300,7 +300,9 @@ export function StartHost() {
       {/* The SSO handshake, stacked on the hub rather than swapped in: a hub mounted again when the
           login goes would come up over a dialog opened on top of the login meanwhile. */}
       {login && (
+        // Keyed: the next login must not start from the ended one's device code, error or poll.
         <SsmLoginModal
+          key={login.name}
           name={login.name}
           onReady={(n) => {
             void refreshSessions();
