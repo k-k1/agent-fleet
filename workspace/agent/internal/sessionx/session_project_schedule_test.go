@@ -142,7 +142,7 @@ func TestALaterTurnIsNotTheRunsToStop(t *testing.T) {
 	if status, armed := arm(run); status != http.StatusOK || !armed {
 		t.Errorf("after its prompt: %d, armed %v", status, armed)
 	}
-	NoteTerminalSent("other", []byte("a draft"))
+	NotePersonKeys("other", []byte("a draft"))
 	if !agents.LastPromptOfRun("other", run.Time) {
 		t.Error("superseded by keys that submit nothing")
 	}
@@ -152,7 +152,7 @@ func TestALaterTurnIsNotTheRunsToStop(t *testing.T) {
 	for what, ends := range map[string]func(){
 		"the member's prompt": func() { agents.NotePrompt("other", time.Time{}); cancelStopArmOnNewPrompt("other") },
 		"an Enter in the terminal": func() {
-			NoteTerminalSent("other", []byte("x\r"))
+			NotePersonKeys("other", []byte("x\r"))
 			setStopArm("other", false)
 		},
 		"an archive": func() {
@@ -490,7 +490,7 @@ func TestAnEnterAfterTheRunsIsLater(t *testing.T) {
 	if !agents.LastPromptOfRun(name, run.Time) {
 		t.Error("the run is not known at its Enter")
 	}
-	NoteTerminalSent(name, []byte("\r"))
+	NotePersonKeys(name, []byte("\r"))
 	writeFile(t, dir+"/go", "")
 	if status := <-sent; status != http.StatusOK || agents.LastPromptOfRun(name, run.Time) {
 		t.Errorf("%d: the run took the place of what came after it", status)

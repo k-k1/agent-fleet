@@ -654,7 +654,7 @@ func typeAndEnter(marks *promptMarks, pane string, guard, beforeEnter func() err
 		}
 	}
 	enter := func() error {
-		// Before the Enter: one that a person presses right after it is then noted later (NoteTerminalSent).
+		// Before the Enter: one that a person presses right after it is then noted later (NotePersonKeys).
 		if marks.startsTurn() && !marks.within {
 			agents.NotePrompt(name, marks.arrived.runAt())
 		}

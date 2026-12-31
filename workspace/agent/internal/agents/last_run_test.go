@@ -24,4 +24,9 @@ func TestLastPromptAfterAPersonsEnter(t *testing.T) {
 	if NotePrompt("typed", run); !last() {
 		t.Error("the run is not known long after the Enter")
 	}
+	NotePersonEnter("deleted since")
+	NotePersonEnter("typed")
+	if _, kept := lastRuns.person["deleted since"]; kept {
+		t.Error("an old Enter is kept")
+	}
 }

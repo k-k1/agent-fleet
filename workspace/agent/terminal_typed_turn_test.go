@@ -87,7 +87,14 @@ func testTypedPrompt(t *testing.T, name string, emptyFirst bool) {
 	}
 	// The answer can be there as soon as the Enter is in.
 	run := time.Now()
+	window := agents.PersonEnterWindow
+	agents.PersonEnterWindow = 0 // only the notes themselves count here
+	defer func() { agents.PersonEnterWindow = window }()
+	agents.NotePrompt(name, run)
 	typed("something else\r", func() {
+		if agents.LastPromptOfRun(name, run) {
+			t.Error("the run's prompt is still the last one while the keys go out")
+		}
 		add("something else", "Done: the person's")
 		agents.NotePrompt(name, run) // a run whose Enter went in just before
 	})

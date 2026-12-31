@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"maps"
 	"sync"
 	"time"
 )
@@ -23,6 +24,7 @@ func NotePersonEnter(session string) {
 	lastRuns.Lock()
 	defer lastRuns.Unlock()
 	delete(lastRuns.at, session)
+	maps.DeleteFunc(lastRuns.person, func(_ string, at time.Time) bool { return time.Since(at) >= PersonEnterWindow })
 	lastRuns.person[session] = time.Now()
 }
 
