@@ -227,6 +227,8 @@ export const GROUPS: { key: string; scope: Scope; label: string; items: [string,
   },
 ];
 const ALL_SECTIONS = GROUPS.flatMap((g) => g.items.map(([k]) => k));
+/** The first page of a scope, which every deployment has. */
+const firstPage = (scope: Scope): string => GROUPS.find((g) => g.scope === scope)!.items[0][0];
 const scopeOf = (section: string): Scope => GROUPS.find((g) => g.items.some(([k]) => k === section))?.scope ?? "me";
 
 export function SettingsScreen() {
@@ -283,14 +285,17 @@ export function SettingsScreen() {
   // first device/browser back returns to this list and the second closes the modal.
   useBackClose(() => setEntered(false), mobileMatches() && entered);
 
-  // A remembered or requested "ssh" on a deployment that serves none has no rail item to stand on
-  // and would leave an empty pane: land on Display instead. A link to it stays, to say why.
+  // A remembered or requested page this deployment turns out not to have has no rail item to stand
+  // on and would leave an empty pane: land on the first page of its scope. A link to it stays, to
+  // say why.
   const settingsItem = useSettingsUI((s) => s.settingsItem);
+  const fellBackTo = useRef<string | null>(null);
   useEffect(() => {
     if (settingsItem) return;
-    if (sshServed === false && section === "ssh") setSection("display");
-    // The same for cloud cost, which the reports may have been left on.
-    if (costProfile && !costProfile.available && !costProfile.unread && section === "cost") setSection("usage");
+    if ((section === "ssh" && sshServed === false) || (section === "cost" && costProfile && !costProfile.available)) {
+      fellBackTo.current = firstPage(scopeOf(section));
+      setSection(fellBackTo.current);
+    }
   }, [sshServed, costProfile, section, settingsItem]);
 
   // The page `go` below has shown already; the change of the store it makes asks for nothing more.
@@ -360,7 +365,9 @@ export function SettingsScreen() {
   // openSettings() restores it on the next open (first-ever open defaults to Display).
   useEffect(() => {
     rememberSettingsSection(section);
-    rememberScopeSection(scopeOf(section), section);
+    // A page landed on for want of the one asked for is no choice: an answer that could not be read
+    // this time would lose the scope's page for good.
+    if (fellBackTo.current !== section) rememberScopeSection(scopeOf(section), section);
   }, [section]);
 
   const railRef = useRevealActiveRailItem();
@@ -376,6 +383,13 @@ export function SettingsScreen() {
           : key === "danger"
             ? homeWipe
             : true;
+  // Known not to be there. While the answer is out it is not: a page last left open is opened, and
+  // the fallback above moves on once the answer is no.
+  const missing = (key: string) =>
+    (key === "cost" && !!costProfile && !costProfile.available && !costProfile.unread) ||
+    (key === "preview" && previewAvail === false) ||
+    (key === "ssh" && sshServed === false) ||
+    (key === "danger" && whoamiKnown && !homeWipe);
 
   const go = (key: string, enter: boolean) =>
     leaveSettingsPage(key, () => {
@@ -383,6 +397,7 @@ export function SettingsScreen() {
       // requested section changes, so a stale store value would swallow a later
       // openSettings() back to the section the rail just left (cross-tab links).
       placed.current = key;
+      fellBackTo.current = null;
       useSettingsUI.setState({ settingsSection: key, settingsItem: null });
       setSection(key);
       setEntered(enter);
@@ -401,10 +416,9 @@ export function SettingsScreen() {
     if (k === "deployment") return useSettingsUI.getState().openAdmin();
     setSearchRun((n) => n + 1);
     if (k === scope) return;
-    const pages = GROUPS.filter((g) => g.scope === k).flatMap((g) => g.items.map(([key]) => key)).filter(inRail);
     const last = lastScopeSection(k);
     // A phone stays on the list, which now has this scope's pages.
-    go(pages.includes(last) ? last : pages[0], false);
+    go(ALL_SECTIONS.includes(last) && scopeOf(last) === k && !missing(last) ? last : firstPage(k), false);
   };
   const groups = GROUPS.filter((g) => g.scope === scope);
   // A phone's bar does not hold every scope: bring the one shown into it. Only the bar is scrolled,

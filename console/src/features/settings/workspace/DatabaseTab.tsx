@@ -275,7 +275,7 @@ function EngineRow({ eng, onRefresh, connecting, setConnecting }: EngineRowProps
                 </button>
                 <button
                   className="db-btn db-btn-connect"
-                  disabled={busy2}
+                  disabled={busy2 || connecting}
                   onClick={() => handleConnect(db)}
                   title={tr("env.db_connect_hint")}
                 >

@@ -339,6 +339,10 @@ describe("DatabaseTab", () => {
     expect(names()).toEqual([false, false]);
     await act(async () => document.querySelector<HTMLButtonElement>(".db-btn-connect")!.click());
     expect(names()).toEqual([true, true]);
+    // One at a time: the first of two to end would open the fields under the other.
+    const connects = [...document.querySelectorAll<HTMLButtonElement>(".db-btn-connect")];
+    expect(connects.length).toBeGreaterThan(1);
+    expect(connects.every((b) => b.disabled)).toBe(true);
     // A refusal keeps the page, and its fields work again.
     await act(async () => answer({ error: { message: "no" } }));
     expect(names()).toEqual([false, false]);

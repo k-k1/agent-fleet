@@ -7,7 +7,9 @@ import { answerConfirm, confirmDialog } from "../../test/confirmDialog.ts";
 
 vi.setConfig({ testTimeout: 30_000 });
 
-let costAvailable = true;
+let costAvailable: boolean | undefined = true;
+/** Held back while set, as an answer that is still out. */
+let costHeld: Promise<void> | null = null;
 const answer = (path: string) =>
   ({
     "api/cost/profile": { available: costAvailable },
@@ -16,7 +18,10 @@ const answer = (path: string) =>
   })[path] ?? {};
 vi.mock("../../core/api/client.ts", async (importActual) => ({
   ...(await importActual<typeof import("../../core/api/client.ts")>()),
-  api: (path: string) => Promise.resolve(answer(path)),
+  api: async (path: string) => {
+    if (path === "api/cost/profile") await costHeld;
+    return answer(path);
+  },
   apiJSON: () => Promise.resolve({}),
 }));
 vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
@@ -130,6 +135,26 @@ describe("the scopes", () => {
     await pickScope("reports");
     expect(page()).toBe("usage");
     expect(pages()).not.toContain("cost");
+  });
+
+  // undefined: an answer that cannot be read.
+  it.each([
+    [true, "cost", "cost"],
+    [false, "usage", "cost"],
+    [undefined, "usage", "cost"],
+  ])("waits for the answer on whether the page last open is offered (%s)", async (available, shows, kept) => {
+    localStorage.setItem("af-settings-scopes", JSON.stringify({ reports: "cost" }));
+    let answered = () => {};
+    costHeld = new Promise((resolve) => (answered = resolve));
+    costAvailable = available;
+    await open("display");
+    await pickScope("reports");
+    await act(async () => answered());
+    expect([page(), scope()]).toEqual([shows, "reports"]);
+    expect(JSON.parse(localStorage.getItem("af-settings-scopes")!).reports).toBe(kept);
+    // A page chosen after it is the scope's again.
+    await pick("uptime");
+    expect(JSON.parse(localStorage.getItem("af-settings-scopes")!).reports).toBe("uptime");
   });
 
   it("stays on the list of a phone, and a page enters", async () => {

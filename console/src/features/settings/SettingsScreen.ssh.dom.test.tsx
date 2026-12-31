@@ -69,12 +69,12 @@ describe("Workspace SSH tab", () => {
     expect(railItem("tokens")).not.toBeNull();
   });
 
-  it("sends a request for it to Display rather than leaving an empty pane", async () => {
+  it("sends a request for it to the first page of its scope rather than leaving an empty pane", async () => {
     serve(NOT_SERVED);
     const ui = await open("ssh");
-    expect(active()).toBe("display");
+    expect(active()).toBe("git");
     expect(document.querySelector(".settings-content")!.textContent).not.toContain("SSH devices");
-    expect(ui.getState().settingsSection).toBe("ssh"); // only the dialog's own section moved
+    expect(ui.getState().settingsSection).toBe("ssh"); // only the screen's own section moved
   });
 
   it("stays there for a link to one of its settings, and says why it is empty", async () => {
@@ -86,7 +86,7 @@ describe("Workspace SSH tab", () => {
     expect(document.querySelector('[data-settings-item^="ssh."]')).toBeNull();
     // Without the link it is the empty pane again.
     await act(async () => ui.getState().openSettings("ssh"));
-    expect(active()).toBe("display");
+    expect(active()).toBe("git");
     expect(document.querySelector(".settings-link-miss")).toBeNull();
   });
 
@@ -108,7 +108,7 @@ describe("Workspace SSH tab", () => {
 
   // The probe failed, so the tab was kept; its own load then learns the deployment serves no SSH.
   // The rail follows that answer instead of keeping an item that leads to an empty pane.
-  it("drops the tab and lands on Display when the tab's own load gets the plain-text 404 after a failed probe", async () => {
+  it("drops the tab and lands on the scope's first page when the tab's own load gets the plain-text 404 after a failed probe", async () => {
     let n = 0;
     api.mockImplementation((path: string) => {
       if (path !== "api/ssh/devices") return Promise.resolve({});
@@ -118,7 +118,7 @@ describe("Workspace SSH tab", () => {
     expect(railItem("ssh")).not.toBeNull();
     await act(async () => railItem("ssh")!.click());
     expect(deviceCalls()).toBe(2);
-    expect(active()).toBe("display");
+    expect(active()).toBe("git");
     expect(document.querySelector(".settings-content")!.textContent).not.toContain("SSH devices");
     await act(async () => document.querySelector<HTMLElement>('[data-scope="connections"]')!.click());
     expect(railItem("tokens")).not.toBeNull();
