@@ -230,11 +230,30 @@ describe("a form that was saved has nothing unsaved, before anything is read aga
     expect(dirty).toBe(true);
   });
 
-  it("an integration app, for a space around its id", async () => {
-    await act(async () => root.render(<DirtyScope onChange={onChange}><TenantGitOAuthView slug="acme" /></DirtyScope>));
+  // What a save sends does not differ, so neither before one nor after it is there anything to lose.
+  it.each([
+    ["an integration app with an expiry day", 0, "app "],
+    ["an integration app with an expiry day", 1, " dir"],
+    ["the GitHub app", 4, " gh"],
+    ["the GitHub app", 5, "https://github.com/apps/acme "],
+    ["the login rules", 0, "@acme.example.com "],
+    ["the limits", 0, "05"],
+    ["the limits", "sessions", "30m "],
+  ])("%s: field %s, typed as '%s'", async (page, at, text) => {
+    github = { ...github, install_url: "https://github.com/apps/acme" };
+    const [, , node, within = "body"] = forms.find(([p]) => p === page)!;
+    await act(async () => root.render(<DirtyScope onChange={onChange}>{node}</DirtyScope>));
     await settle();
-    const id = () => fields('[data-settings-target="teams"]')[0];
-    await set(id(), "app ");
+    const field = () => (typeof at === "number" ? fields(within)[at] : fields(within).find((f) => f.value.trim() === "30m")!);
+    const was = field().value;
+    expect([was, was === text]).toEqual([String(typeof at === "number" && page === "the limits" ? +text : text.trim()), false]);
+    await set(field(), text);
     expect(dirty).toBe(false);
+    await click(`${within} button.primary`);
+    expect([mute, dirty]).toEqual([true, false]);
+    await set(field(), was);
+    expect(dirty).toBe(false);
+    await set(field(), was + "1");
+    expect(dirty).toBe(true);
   });
 });

@@ -190,6 +190,27 @@ const storedLimits = (tenant: Tenant | null | undefined) => ({
   patMaxDays: (tenant?.pat_max_days || 0) as number | string,
 });
 
+/** Those fields the way a save sends them. What is unsaved is judged on this too: a space or a
+ *  leading zero that a save drops is no change. */
+const sentLimits = (f: ReturnType<typeof storedLimits>): ReturnType<typeof storedLimits> => ({
+  ...f,
+  maxWs: +f.maxWs || 0,
+  maxSs: +f.maxSs || 0,
+  // Blank is refused, or means "not read yet"; it is not zero.
+  memoRunLimit: f.memoRunLimit === "" ? "" : Number(f.memoRunLimit),
+  maxRepos: +f.maxRepos || 0,
+  maxLfsMb: Math.round(+f.maxLfsMb || 0),
+  maxWsMemMb: Math.round(+f.maxWsMemMb || 0),
+  sessIdle: f.sessIdle.trim(),
+  wsIdle: f.wsIdle.trim(),
+  refreshQuiet: f.refreshQuiet.trim(),
+  interIdle: f.interIdle.trim(),
+  bgHold: f.bgHold.trim(),
+  homeHib: f.homeHib.trim(),
+  homeBackup: f.homeBackup.trim(),
+  patMaxDays: Math.round(+f.patMaxDays || 0),
+});
+
 // TenantLimits — the tenant-wide limits and idle auto-stop (super_admin only).
 export function TenantLimits({
   slug,
@@ -263,34 +284,33 @@ export function TenantLimits({
     setPatMaxDays(stored.patMaxDays);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `stored` is what `tenant` holds
   }, [slug, tenant]);
-  const typed: typeof stored = { maxWs, maxSs, memoRunLimit, maxRepos, maxLfsMb, maxWsMemMb, sessIdle, wsIdle, refreshQuiet, interIdle, bgHold, homeHib, homeBackup, allowUpd, signinStart, allowIngest, allowLlm, allowImage, termRetention, patMaxDays };
-  // A number field holds text once it is typed in.
-  const markSaved = useReportEdited(Object.values(typed).map(String), Object.values(stored).map(String));
+  const typed = sentLimits({ maxWs, maxSs, memoRunLimit, maxRepos, maxLfsMb, maxWsMemMb, sessIdle, wsIdle, refreshQuiet, interIdle, bgHold, homeHib, homeBackup, allowUpd, signinStart, allowIngest, allowLlm, allowImage, termRetention, patMaxDays });
+  const markSaved = useReportEdited(typed, stored);
 
   const saveLimits = async () => {
     // The server always reports the effective default, so a blank field is an error (as 0 is).
     // Only when no value was ever reported is blank "not read yet": the field is left out and the
     // stored value is kept. A number input holding "1e" reads "" too, but is never intentional.
     const unread = tenant?.memo_run_limit === undefined && !runLimitRef.current?.validity.badInput;
-    const runLimit = memoRunLimit === "" && unread ? undefined : Number(memoRunLimit);
+    const runLimit = typed.memoRunLimit === "" && unread ? undefined : Number(typed.memoRunLimit);
     if (runLimit !== undefined && (!Number.isInteger(runLimit) || runLimit < 1 || runLimit > 10)) {
       toast(tr("admin.memo_run_limit_range"), { kind: "error" });
       return;
     }
     const res = await putTenantLimits(slug, {
-      max_workspaces: +maxWs || 0,
-      max_sessions: +maxSs || 0,
+      max_workspaces: +typed.maxWs,
+      max_sessions: +typed.maxSs,
       memo_run_limit: runLimit,
-      max_git_repos: +maxRepos || 0,
-      max_lfs_bytes: Math.round(+maxLfsMb || 0) * 1048576,
-      max_workspace_mem: Math.round(+maxWsMemMb || 0) * 1048576,
-      session_idle_timeout: sessIdle.trim(),
-      ws_idle_timeout: wsIdle.trim(),
-      image_refresh_quiet: refreshQuiet.trim(),
-      interaction_idle_timeout: interIdle.trim(),
-      background_hold_max: bgHold.trim(),
-      home_hibernate_after: homeHib.trim(),
-      home_backup_every: homeBackup.trim(),
+      max_git_repos: +typed.maxRepos,
+      max_lfs_bytes: +typed.maxLfsMb * 1048576,
+      max_workspace_mem: +typed.maxWsMemMb * 1048576,
+      session_idle_timeout: typed.sessIdle,
+      ws_idle_timeout: typed.wsIdle,
+      image_refresh_quiet: typed.refreshQuiet,
+      interaction_idle_timeout: typed.interIdle,
+      background_hold_max: typed.bgHold,
+      home_hibernate_after: typed.homeHib,
+      home_backup_every: typed.homeBackup,
       allow_agent_self_update: allowUpd,
       // Always sent: this PUT rewrites the whole limits blob, so omitting it would switch it off.
       autostart_on_signin: signinStart,
@@ -300,7 +320,7 @@ export function TenantLimits({
       allow_engine_llm: allowLlm,
       allow_engine_image: allowImage,
       terminal_history_retention_days: termRetention,
-      pat_max_days: Math.round(+patMaxDays || 0),
+      pat_max_days: +typed.patMaxDays,
     });
     if (res && !isOk(res)) {
       toast(errText(res.error));

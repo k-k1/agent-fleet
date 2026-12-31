@@ -50,7 +50,7 @@ export function TenantNetworkView({ slug }: { slug: string }) {
   useEffect(() => {
     load();
   }, [load]);
-  useReportDirty(!!view && cidrs !== (view.allowed_cidrs || ""));
+  useReportDirty(!!view && cidrs.trim() !== (view.allowed_cidrs || ""));
 
   const save = async () => {
     setBusy(true);

@@ -558,8 +558,8 @@ function GitHubOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuth
     // is_default too: resetting an explicit row that named the default's own source changes
     // nothing else, and the form would keep an unsaved choice that the next save writes back.
   }, [app.source, app.client_id, app.install_url, app.is_default]);
-  // The other fields are drawn, and saved, only for the tenant's own app.
-  const own = (s: GitHubSource, id: string, url: string) => (s === "custom" ? [s, id, url] : [s]);
+  // The other fields are drawn, and saved (trimmed), only for the tenant's own app.
+  const own = (s: GitHubSource, id: string, url: string) => (s === "custom" ? [s, id.trim(), url.trim()] : [s]);
   const markSaved = useReportEdited(
     own(source, clientID, installURL),
     own(current, app.client_id || "", app.install_url ? appPage(app.install_url) : ""),

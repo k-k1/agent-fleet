@@ -186,7 +186,7 @@ export function TenantLoginRules({
     setAutoJoin(tenant?.auto_join_domains || "");
     setDomains(tenant?.allowed_domains || "");
   }, [slug, tenant]);
-  const markSaved = useReportEdited([autoJoin, domains], [tenant?.auto_join_domains || "", tenant?.allowed_domains || ""]);
+  const markSaved = useReportEdited([autoJoin.trim(), domains.trim()], [tenant?.auto_join_domains || "", tenant?.allowed_domains || ""]);
 
   const save = async () => {
     const res = await putTenantLogin(slug, {
