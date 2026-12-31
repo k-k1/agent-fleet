@@ -29,7 +29,7 @@ func dialogPane(t *testing.T) (log func() []string, show func(frame string)) {
 	dir := t.TempDir()
 	screen := filepath.Join(dir, "screen")
 	keys := filepath.Join(dir, "keys.log")
-	left := filepath.Join(dir, "left") // with left.broken beside it, tmux takes no option
+	left := filepath.Join(dir, "left") // with left.broken beside it, tmux takes and answers no option
 	script := "#!/bin/sh\ncase \"$1\" in\n" +
 		"  has-session) exit 0 ;;\n" +
 		"  list-panes) printf '1 %%3\\n' ;;\n" +
@@ -39,7 +39,7 @@ func dialogPane(t *testing.T) (log func() []string, show func(frame string)) {
 		"    -o) [ -e " + left + " ] && echo already set && exit 1; echo \"$7\" > " + left + " ;;\n" +
 		"    *) echo \"$6\" > " + left + " ;;\n" +
 		"    esac ;;\n" +
-		"  show-options) /bin/cat " + left + " 2>/dev/null || : ;;\n" +
+		"  show-options) [ -e " + left + ".broken ] && exit 1 ; /bin/cat " + left + " 2>/dev/null || : ;;\n" +
 		"  capture-pane) /bin/cat " + screen + " 2>/dev/null ;;\n" +
 		"  load-buffer) /bin/cat >> " + keys + " ; echo >> " + keys + " ;;\n" +
 		"  paste-buffer|send-keys) echo \"$@\" >> " + keys + " ;;\n" +

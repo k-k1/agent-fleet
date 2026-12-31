@@ -162,7 +162,9 @@ const promptLeftOption = "@af_prompt_left"
 type boxMark struct {
 	name, pane, token string
 	on                bool // set by this send
+	placed            bool // the same, by its latest try to type
 	stays             bool // the box may hold a text that is not this send's, or that this send leaves
+	again             bool // the prompt was typed twice, so a receipt may be the first copy's
 }
 
 var boxMarks atomic.Uint64
@@ -183,10 +185,10 @@ func (b *boxMark) read() (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-// foreign says whether the pane has the mark of another send.
+// foreign says whether the pane has the mark of another send. When in doubt, true.
 func (b *boxMark) foreign() bool {
 	token, err := b.read()
-	return err == nil && token != "" && token != b.token
+	return err != nil || token != "" && token != b.token
 }
 
 // set marks the pane. alone asks for an input box with nothing else in it: text typed behind a prompt
@@ -207,7 +209,7 @@ func (b *boxMark) set(alone bool) error {
 	if err != nil {
 		return textErr(err, out)
 	}
-	b.on = true
+	b.on, b.placed = true, true
 	return nil
 }
 
@@ -228,11 +230,11 @@ func (b *boxMark) remove() {
 }
 
 // release ends a send whose Enters are through. Each of them can have been swallowed, so the mark goes
-// only when the prompt was received or the box is seen empty, or when the box cannot be read and took
+// only when the prompt is known to be received or the box is seen empty, or when the box cannot be read and took
 // the Enters.
 func (b *boxMark) release(received, enterFailed bool) {
 	defer holdBox(b.name)()
-	if !received {
+	if !received || b.again {
 		if empty, reads := boxEmpty(b.name, b.pane); !empty && (reads || enterFailed) {
 			return
 		}

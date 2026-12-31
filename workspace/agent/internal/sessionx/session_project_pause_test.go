@@ -3,6 +3,7 @@ package sessionx
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1200,5 +1201,97 @@ func TestAFurtherEnterIsNotForAnotherSendsText(t *testing.T) {
 			t.Errorf("%s: %d Enters for the text of another send", name, n)
 		}
 		other.remove()
+	}
+}
+
+// A prompt typed a second time can get the receipt of the first copy, which says nothing of the second.
+func TestAReceiptIsNotForASecondCopy(t *testing.T) {
+	m, sid, _, show := rejectedPlanReply(t, false)
+	enterBlocker = storedDialog
+	shortDelivery(t)
+	ctx := context.Background()
+	project, err := projectx.Create(ctx, projectx.Draft{Name: "Checkout"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	UpdateSessionMeta(m.Name, func(cur *session.Meta) bool { cur.ProjectID = project.ID; return true })
+	prev := submitPause
+	t.Cleanup(func() { submitPause = prev })
+	base := deliveryBaseline(m)
+	submitPause = func(time.Duration) { // the retype is in the box
+		show(strings.Replace(composerFrame, "❯", "❯ "+leftPrompt, 1))
+		appendUserLine(t, sid, leftPrompt)
+		if _, err := changePause(ctx, project.ID, projectx.SetPaused); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := confirmPromptDelivery(m, "%3", leftPrompt, base, pendingPlanOf(m.Name)); !errors.Is(err, errSubmitLeft) {
+		t.Errorf("answered %v", err)
+	}
+	if !promptReceived(m, base, leftPrompt) {
+		t.Fatal("the receipt is not seen: the case is not set up")
+	}
+	if panesMark(t) == "" {
+		t.Error("the mark of the second copy is gone")
+	}
+}
+
+// A second try that fails before it looks at the box leaves the mark of the first.
+func TestAFailedRetypeKeepsTheFirstMark(t *testing.T) {
+	m, _, _, show := rejectedPlanReply(t, false)
+	show(composerFrame)
+	box := newBoxMark(m.Name, "%3")
+	marks := func() *promptMarks {
+		return &promptMarks{name: m.Name, prompt: "first\nsecond", unattended: true, box: box}
+	}
+	if err := typeLineAndSubmitGuarded(marks(), "%3", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	bin, _, _ := strings.Cut(os.Getenv("PATH"), ":")
+	script, err := os.ReadFile(filepath.Join(bin, "tmux"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	failing := strings.Replace(string(script), "case \"$1\" in\n", "case \"$1\" in\n  load-buffer|send-keys) echo \"can't find pane\"; exit 1 ;;\n", 1)
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(failing), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := typeLineAndSubmitGuarded(marks(), "%3", nil, nil); !errors.Is(err, errPromptNotTyped) || box.placed {
+		t.Fatalf("answered %v, placed %v: the case is not set up", err, box.placed)
+	}
+	if got := panesMark(t); got != box.token {
+		t.Errorf("the mark is %q, want the first try's", got)
+	}
+}
+
+// No key goes to a box whose mark cannot be read.
+func TestAFurtherEnterNeedsToKnowTheMark(t *testing.T) {
+	m, _, keys, show := rejectedPlanReply(t, false)
+	enterBlocker = storedDialog
+	show(strings.Replace(composerFrame, "❯", "❯ "+leftPrompt, 1))
+	bin, _, _ := strings.Cut(os.Getenv("PATH"), ":")
+	if err := os.WriteFile(filepath.Join(bin, "left.broken"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if nudgeEnter(newBoxMark(m.Name, "%3")) {
+		t.Error("the nudge says it was sent")
+	}
+	if _, err := resendEnter(m, newBoxMark(m.Name, "%3"), leftPrompt, pendingPlanOf(m.Name)); err == nil {
+		t.Error("the resend says it was sent")
+	}
+	if n := enterCount(keys()); n != 0 {
+		t.Errorf("%d Enters", n)
+	}
+}
+
+func appendUserLine(t *testing.T, sid, text string) {
+	t.Helper()
+	f, err := os.OpenFile(filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects", "p", sid+".jsonl"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := fmt.Fprintf(f, `{"type":"user","timestamp":%q,"message":{"role":"user","content":%q}}`+"\n", time.Now().UTC().Format("2006-01-02T15:04:05.000Z"), text); err != nil {
+		t.Fatal(err)
 	}
 }

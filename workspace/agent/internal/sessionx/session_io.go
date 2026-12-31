@@ -559,8 +559,9 @@ func typeLineAndSubmitGuarded(marks *promptMarks, pane string, guard, beforeEnte
 	if box == nil {
 		box = newBoxMark(marks.name, pane)
 	}
+	box.placed = false
 	err := typeAndEnter(marks, pane, guard, beforeEnter, box)
-	if err == nil && marks.box == nil || errors.Is(err, errPromptNotTyped) && !box.stays {
+	if err == nil && marks.box == nil || errors.Is(err, errPromptNotTyped) && box.placed && !box.stays {
 		box.remove()
 	}
 	return err

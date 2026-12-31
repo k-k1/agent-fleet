@@ -271,6 +271,7 @@ func confirmDelivery(m session.Meta, box *boxMark, prompt string, base deliveryS
 	}
 	if !resent {
 		log.Printf("delivery: %s prompt vanished without a turn — retyping", m.Name)
+		box.again = true
 		if err := typeLineAndSubmitGuarded(&promptMarks{name: m.Name, prompt: prompt, unattended: true, box: box}, box.pane, func() error { return pausedSend(m.Name) }, func() error { return dialogBeforeEnter(m.Name, box.pane, plan) }); err != nil {
 			return false, fmt.Errorf("delivery retry: %w", err)
 		}
@@ -287,7 +288,7 @@ func confirmDelivery(m session.Meta, box *boxMark, prompt string, base deliveryS
 func resendEnter(m session.Meta, box *boxMark, prompt, plan string) (held bool, err error) {
 	defer holdBox(m.Name)()
 	if box.foreign() {
-		return false, fmt.Errorf("delivery retry: the input box holds the prompt of another send: %w", errSubmitLeft)
+		return false, fmt.Errorf("delivery retry: the input box may hold the prompt of another send: %w", errSubmitLeft)
 	}
 	if !promptDraftVisible(tmuxx.CapturePane(session.TmuxName(m.Name)), prompt) {
 		return false, nil
