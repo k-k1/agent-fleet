@@ -259,6 +259,7 @@ func (q *TurnQueue) Accept(in TurnInput) (id string, dup bool) {
 		}
 	}
 	q.queue = append(q.queue, in)
+	NotePrompt(q.name, in.RunAt)
 	q.holdInput(&q.queue[len(q.queue)-1])
 	q.noteAccepted(in)
 	return in.ClientMessageID, false
@@ -275,6 +276,7 @@ func (q *TurnQueue) acceptRestored(in TurnInput) (string, bool) {
 		return id, true
 	}
 	q.queue = append(q.queue, in)
+	NotePrompt(q.name, in.RunAt)
 	if q.at == LedgerAtTake {
 		if q.recorded == nil {
 			q.recorded = map[string]bool{}
@@ -461,7 +463,8 @@ func (q *TurnQueue) heldBack(in TurnInput) bool {
 func (q *TurnQueue) HeldBackNow(in TurnInput) bool { return q.heldBack(in) }
 
 func (q *TurnQueue) runOver(in TurnInput) bool {
-	return isRun(in.Origin.Kind) && !in.queuedAt.IsZero() && RunOver(q.name, in.queuedAt)
+	began := runBegan(in.RunAt, in.queuedAt)
+	return isRun(in.Origin.Kind) && !began.IsZero() && RunOver(q.name, began)
 }
 
 // letWait takes in out of the queue. Its file, if it has one, stays for DeliverHeld, unless it is the

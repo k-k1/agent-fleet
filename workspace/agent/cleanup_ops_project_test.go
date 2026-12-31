@@ -17,6 +17,17 @@ func TestTrashNotesTheProjectOfASession(t *testing.T) {
 	m, _ := session.ReadMeta("sproject1")
 	m.ProjectID, m.UnderProjects = "prj_a", []string{"prj_b"}
 	session.WriteMeta(m)
+	trashAfterArchive = func(session.Meta) {
+		locked := m
+		locked.Locked = true
+		session.WriteMeta(locked)
+	}
+	_, code, _ := trashSession(m, false)
+	trashAfterArchive = nil
+	if got, err := projectx.ProjectsOfDeleted("sproject1"); code != errCodeLocked || err != nil || len(got) != 0 {
+		t.Errorf("not deleted (%s), and noted as %v, %v", code, got, err)
+	}
+	session.WriteMeta(m)
 	if _, _, err := trashSession(m, false); err != nil {
 		t.Fatal(err)
 	}

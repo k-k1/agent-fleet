@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"slices"
 	"time"
@@ -81,18 +82,23 @@ func scheduledRunAt(r *http.Request) arrival {
 	return arrival{Time: at, run: true}
 }
 
-// NoteDeletedOfProject keeps the projects of a session that is about to be deleted. It is called
-// before the session's record goes; for a session that then stays the note has no effect. Without it a
+// NoteDeletedOfProject keeps the projects of a session that is about to be deleted. Without the note a
 // schedule would replace the session, also while its project is paused, so the deletion waits for it.
-func NoteDeletedOfProject(m session.Meta) error {
+// settle is called with whether the session was deleted.
+func NoteDeletedOfProject(m session.Meta) (settle func(deleted bool), err error) {
 	ids := projectsOver(m)
 	if len(ids) == 0 {
-		return nil
+		return func(bool) {}, nil
 	}
 	if err := notePause(func(ctx context.Context) error { return projectx.NoteDeleted(ctx, m.Name, ids) }); err != nil {
-		return fmt.Errorf("its project could not be noted, so it was not deleted: %w", err)
+		return nil, fmt.Errorf("its project could not be noted, so it was not deleted: %w", err)
 	}
-	return nil
+	return func(deleted bool) {
+		// A failure leaves a note that has no effect while the session is there.
+		if err := notePause(func(ctx context.Context) error { return projectx.SettleDeleted(ctx, m.Name, deleted) }); err != nil {
+			log.Printf("delete %s: the note of its project was not settled: %v", m.Name, err)
+		}
+	}, nil
 }
 
 // admitRunHalt admits the halt that a scheduled run asks for, and announces it like a pause's stop: a

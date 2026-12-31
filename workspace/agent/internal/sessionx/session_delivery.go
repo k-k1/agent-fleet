@@ -81,7 +81,8 @@ func submitObservedClaudePrompt(ctx context.Context, w http.ResponseWriter, m se
 		return false
 	}
 	if !slashCmdRe.MatchString(strings.TrimSpace(prompt)) {
-		cancelStopArmOnNewPrompt(m.Name, arrivedOf(ctx))
+		noteTypedPrompt(m.Name, arrivedOf(ctx))
+		cancelStopArmOnNewPrompt(m.Name)
 	}
 	// Claude's hooks own the working state. The tmux exit status and the spinner can both
 	// precede a user turn or belong to other work, so neither settles this send.

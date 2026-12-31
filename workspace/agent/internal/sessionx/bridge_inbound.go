@@ -263,7 +263,8 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool, arm 
 		if agentNotice(origin) {
 			rearmAfterNotice(name)
 		} else {
-			cancelStopArmOnNewPrompt(name, arrival{})
+			noteTypedPrompt(name, arrival{})
+			cancelStopArmOnNewPrompt(name)
 		}
 	}
 	marks.submitted()
@@ -432,7 +433,7 @@ func injectManagedPrompt(lease *lifegate.Lease, meta session.Meta, prompt string
 	if agentNotice(origin) {
 		rearmAfterNotice(meta.Name)
 	} else {
-		cancelStopArmOnNewPrompt(meta.Name, arrival{}) // new work supersedes a stop-after-turn arm (docs/log/85)
+		cancelStopArmOnNewPrompt(meta.Name) // new work supersedes a stop-after-turn arm (docs/log/85)
 	}
 	return nil
 }

@@ -23,9 +23,9 @@ package sessionx
 
 import (
 	"net/http"
-	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/notice"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -58,10 +58,10 @@ func HandleSessionStopAfterTurn(w http.ResponseWriter, r *http.Request) {
 	}
 	var m session.Meta
 	ok := false
-	if run := scheduledRunAt(r); run.IsZero() {
+	if run := scheduledRunAt(r); run.IsZero() || !req.On {
 		m, ok = setStopArm(name, req.On)
 	} else if err := pressUnlessPausedFor(name, true, run, func() (err error) {
-		m, ok, err = setRunStopArm(name, req.On, run)
+		m, ok, err = setRunStopArm(name, run)
 		return err
 	}); err != nil {
 		writeAnswerRefusal(w, err)
@@ -96,23 +96,36 @@ func setStopArm(name string, on bool) (session.Meta, bool) {
 	return m, true
 }
 
-// runPrompts has the sessions whose last prompt came from a scheduled run, with that run. An Agent that
-// restarts forgets it, and the session then stays up until it is idle.
-var runPrompts = struct {
-	sync.Mutex
-	last map[string]arrival
-}{last: map[string]arrival{}}
-
 // setRunStopArm is setStopArm for the stop that belongs to the turn of a scheduled run.
-func setRunStopArm(name string, on bool, run arrival) (session.Meta, bool, error) {
-	runPrompts.Lock()
-	defer runPrompts.Unlock()
-	if last, ok := runPrompts.last[name]; !ok || !last.Equal(run.Time) {
-		return session.Meta{}, false, &sendRefused{status: http.StatusConflict, code: "run_superseded",
-			msg: "another prompt has come since that run, so its stop was not armed"}
+func setRunStopArm(name string, run arrival) (session.Meta, bool, error) {
+	superseded := &sendRefused{status: http.StatusConflict, code: "run_superseded",
+		msg: "that run's prompt is not the last one the session was given, or the session was stopped since, so its stop was not armed"}
+	if !agents.LastPromptOfRun(name, run.Time) {
+		return session.Meta{}, false, superseded
 	}
-	m, ok := setStopArm(name, on)
+	m, ok := setStopArm(name, true)
+	// A prompt or a halt that came in between has released the arm before it was set. No lock spans
+	// both: a queue notes its prompts under its driver's lock.
+	if ok && !agents.LastPromptOfRun(name, run.Time) {
+		UpdateSessionMeta(name, func(cur *session.Meta) bool {
+			if cur.StopAfterTurnAt != m.StopAfterTurnAt {
+				return false
+			}
+			cur.StopAfterTurnAt = ""
+			return true
+		})
+		return session.Meta{}, false, superseded
+	}
 	return m, ok, nil
+}
+
+// noteTypedPrompt is agents.NotePrompt for a prompt typed into a terminal, under its lock.
+func noteTypedPrompt(name string, arrived arrival) {
+	if arrived.run {
+		agents.NotePrompt(name, arrived.Time)
+	} else {
+		agents.NotePrompt(name, time.Time{})
+	}
 }
 
 // clearStopArm drops the arm from the meta on disk and returns the meta as written. Used by
@@ -142,14 +155,7 @@ func clearStopArm(m session.Meta) session.Meta {
 // A session over its spend budget (#1054) is the exception: the new prompt re-arms the stop at
 // its own instant, so the turn it starts is allowed to finish and the session then stops again.
 // Releasing it would let one prompt after the crossing run unbudgeted for as long as it is fed.
-func cancelStopArmOnNewPrompt(name string, arrived arrival) {
-	runPrompts.Lock()
-	defer runPrompts.Unlock()
-	if arrived.run {
-		runPrompts.last[name] = arrived
-	} else {
-		delete(runPrompts.last, name)
-	}
+func cancelStopArmOnNewPrompt(name string) {
 	m, ok := session.ReadMeta(name)
 	if !ok {
 		return

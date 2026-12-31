@@ -1713,6 +1713,7 @@ func haltSession(m session.Meta, promote bool) (session.Meta, error) {
 // what comes back when the meta is gone (deleted meanwhile — nothing to write).
 func stampHalted(m session.Meta) session.Meta {
 	defer invalidateOverviewFacts(m.Name)
+	agents.NotePrompt(m.Name, time.Time{}) // before the arm is cleared (setRunStopArm)
 	stoppedAt := time.Now().Format(time.RFC3339)
 	halt := func(cur *session.Meta) bool {
 		cur.StoppedAt = stoppedAt

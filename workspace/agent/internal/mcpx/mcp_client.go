@@ -81,6 +81,11 @@ func (e *cpMemoError) Error() string {
 	return fmt.Sprintf("CP メモAPI エラー (%d): %s", e.Status, e.Body)
 }
 
+// CPSchedulesConfigured says whether this deployment has the bridge at all.
+func CPSchedulesConfigured() bool {
+	return cpurl.Request() != "" && os.Getenv("AF_SCHEDULE_TOKEN") != ""
+}
+
 // CPScheduleDo calls the CP's /internal/schedules bridge (cpurl.Request, like cpMemoDo)
 // authenticated by the per-membership AF_SCHEDULE_TOKEN — schedules
 // live in the CP store (docs/log/38), not the local Agent. Mirrors cpMemoDo; both env vars
@@ -114,7 +119,7 @@ func CPScheduleGet(path string, timeout time.Duration) (int, string, error) {
 // that stopped sending exactly at the cap never sends.
 func cpScheduleRequest(method, path string, body []byte, timeout time.Duration, overCap bool) (status int, b string, readErr, err error) {
 	base := cpurl.Request()
-	if base == "" || os.Getenv("AF_SCHEDULE_TOKEN") == "" {
+	if !CPSchedulesConfigured() {
 		return 0, "", nil, fmt.Errorf("定時実行機能はこの環境では利用できません（CP の公開URL/トークンが未設定）")
 	}
 	var rdr io.Reader

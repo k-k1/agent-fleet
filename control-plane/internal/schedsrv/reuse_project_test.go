@@ -155,3 +155,25 @@ func TestFireReuseAsksAgainWhenTheSessionStaysUnready(t *testing.T) {
 		}
 	}
 }
+
+// A session that could not be stopped for a restart still runs its turn, and gets no prompt.
+func TestFireReuseNeedsItsRestartHalt(t *testing.T) {
+	t.Parallel()
+	fake := &fakeAgent{sessions: []agentsession.Session{{Name: "s", Alive: true, State: "working"}}}
+	inner := fake.handler()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/halt") {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"error":{"code":"projects_busy"}}`)
+			return
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	sch := store.Schedule{ID: "sch", SessionMode: "reuse", ReuseTarget: "s", OverlapPolicy: "restart", Prompt: "go"}
+	f, res, _, ctx := newReuseFixture(t, &fakeAgent{}, sch)
+	res.RT = stubRuntime{endpoint: srv.URL}
+	if _, _, err := f.fireReuse(ctx, res, sch, time.Now().UTC()); err == nil || len(fake.inputs) != 0 {
+		t.Errorf("%v, inputs %v", err, fake.inputs)
+	}
+}

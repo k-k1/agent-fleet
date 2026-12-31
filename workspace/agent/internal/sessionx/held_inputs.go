@@ -8,8 +8,10 @@ package sessionx
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -82,14 +84,28 @@ var scheduleNotRuns sync.WaitGroup
 // recordScheduleNotRunFn is recordScheduleNotRun behind a seam: tests must not reach a CP.
 var recordScheduleNotRunFn = recordScheduleNotRun
 
-// recordScheduleNotRun asks the Control Plane to mark the run as not executed. A failure is
-// logged only: the run history then keeps "fired", which is what it said before #1257.
+// scheduleNotRunWaits are the pauses between the tries. The scheduler writes the history of a run only
+// once all of its requests are through, and a prompt can be dropped before that.
+var scheduleNotRunWaits = []time.Duration{time.Second, 4 * time.Second, 15 * time.Second, 40 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute}
+
+// recordScheduleNotRun asks the Control Plane to mark the run as not executed. What fails to the end
+// is logged only: the run history then keeps "fired".
 func recordScheduleNotRun(d agents.HeldDrop) {
 	body, _ := json.Marshal(map[string]string{
 		"session": d.Session, "slot": d.Schedule.Slot, "reason": d.Reason,
 	})
-	if _, err := mcpx.CPScheduleDo("POST", "/internal/schedules/"+url.PathEscape(d.Schedule.ID)+"/runs/not-executed", body); err != nil {
-		log.Printf("held input: %s: record schedule %s run %s as not executed: %v",
-			d.Session, d.Schedule.ID, d.Schedule.Slot, err)
+	for try := 0; ; try++ {
+		_, err := mcpx.CPScheduleDo("POST", "/internal/schedules/"+url.PathEscape(d.Schedule.ID)+"/runs/not-executed", body)
+		if err == nil {
+			return
+		}
+		var refused *mcpx.CPScheduleError
+		again := !errors.As(err, &refused) || refused.Status >= 500 || strings.Contains(refused.Body, `"run_not_found"`)
+		if !again || try == len(scheduleNotRunWaits) || !mcpx.CPSchedulesConfigured() {
+			log.Printf("held input: %s: record schedule %s run %s as not executed: %v",
+				d.Session, d.Schedule.ID, d.Schedule.Slot, err)
+			return
+		}
+		time.Sleep(scheduleNotRunWaits[try])
 	}
 }

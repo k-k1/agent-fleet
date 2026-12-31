@@ -235,6 +235,9 @@ func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta
 	if peerFrom == "" && (reportTo != "" || delivery != nil) {
 		in.Instr = chatx.AddScheduledInstruction(meta.Name, reportTo, injectionSource(source), delivery, true)
 	}
+	if arrived.run {
+		in.RunAt = arrived.Time
+	}
 	queued := false
 	if qs, ok := h.(agents.QueueingSender); ok {
 		queued, err = qs.SendQueued(in)
@@ -254,7 +257,7 @@ func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta
 	chatx.MarkInstrSent(meta.Name, in.Instr)
 	acceptedTurns.Add(meta.Name, clientMessageID)
 	markSessionWorking(meta.Name)
-	cancelStopArmOnNewPrompt(meta.Name, arrived) // new work supersedes a stop-after-turn arm (docs/log/85)
+	cancelStopArmOnNewPrompt(meta.Name) // new work supersedes a stop-after-turn arm (docs/log/85)
 	// The usage-limit auto-resume's "resumed" notice, same as the TUI path above: Send having
 	// returned means the app-server took the turn, which is this driver's delivery proof (the
 	// user turn is already in the store). Without this the codex resume would land silently
@@ -430,7 +433,8 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		sent = typedSend{workingRev: markSessionWorkingFrom(name, pre), turn: pre, prompt: shapedPrompt(name, prompt), at: at, plan: plan}
 		// The same predicate decides that a stop-after-turn arm is superseded (docs/log/85):
 		// what releases the arm is new WORK arriving, and a slash command starts none.
-		cancelStopArmOnNewPrompt(name, marks.arrived)
+		noteTypedPrompt(name, marks.arrived)
+		cancelStopArmOnNewPrompt(name)
 	}
 	marks.submitted()
 	noteUndelivered(ctx, nil)

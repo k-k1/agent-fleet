@@ -128,13 +128,17 @@ func trashSessionIn(m session.Meta, stop bool, belongs func(session.Meta) bool) 
 	if m.Locked {
 		return "", errCodeLocked, errors.New("session is locked against deletion; unlock it first")
 	}
-	if err := sessionx.NoteDeletedOfProject(m); err != nil {
+	alive := sessionx.SessionAlive(m)
+	if alive && !stop {
+		return "", sessionx.TrashErrRunning, errors.New("session is running; stop it before deleting")
+	}
+	settle, err := sessionx.NoteDeletedOfProject(m)
+	if err != nil {
 		return "", sessionx.TrashErrArchive, err
 	}
-	if sessionx.SessionAlive(m) {
-		if !stop {
-			return "", sessionx.TrashErrRunning, errors.New("session is running; stop it before deleting")
-		}
+	deleted := false
+	defer func() { settle(deleted) }()
+	if alive {
 		halted, err := sessionx.HaltSession(m)
 		if err != nil {
 			return "", sessionx.TrashErrStop, err
@@ -203,6 +207,7 @@ func trashSessionIn(m session.Meta, stop bool, belongs func(session.Meta) bool) 
 		}
 		return "", code, errors.New(why)
 	}
+	deleted = true
 	defer releaseMeta()
 	finishTrashedSession(m)
 	return arch, "", nil

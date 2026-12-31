@@ -376,7 +376,7 @@ func handleManagedTurn(lease *lifegate.Lease, w http.ResponseWriter, meta sessio
 		// The optimistic working mark has the same motive as on tui: a poll right after the
 		// send must not read a stale idle.
 		markSessionWorking(meta.Name)
-		cancelStopArmOnNewPrompt(meta.Name, arrival{}) // new work supersedes a stop-after-turn arm (docs/log/85)
+		cancelStopArmOnNewPrompt(meta.Name) // new work supersedes a stop-after-turn arm (docs/log/85)
 	}
 	writeTurnSent(w, meta.Name, req, true)
 }

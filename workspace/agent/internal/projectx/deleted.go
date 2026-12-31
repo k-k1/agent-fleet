@@ -16,12 +16,22 @@ type DeletedSession struct {
 // deletedKept bounds the list. The oldest go first.
 const deletedKept = 2000
 
-// NoteDeleted records that a session that counted under the projects is being deleted.
+// NoteDeleted records that a session that counted under the projects is being deleted. SettleDeleted
+// says how that ended: until then the note pushes no other one out.
 func NoteDeleted(ctx context.Context, session string, projects []string) error {
 	return change(ctx, func(f *file) error {
 		f.Deleted = append(slices.DeleteFunc(f.Deleted, func(d DeletedSession) bool { return d.Session == session }),
 			DeletedSession{Session: session, Projects: projects})
-		if over := len(f.Deleted) - deletedKept; over > 0 {
+		return nil
+	})
+}
+
+// SettleDeleted takes the note back for a session that was not deleted after all.
+func SettleDeleted(ctx context.Context, session string, deleted bool) error {
+	return change(ctx, func(f *file) error {
+		if !deleted {
+			f.Deleted = slices.DeleteFunc(f.Deleted, func(d DeletedSession) bool { return d.Session == session })
+		} else if over := len(f.Deleted) - deletedKept; over > 0 {
 			f.Deleted = slices.Delete(f.Deleted, 0, over)
 		}
 		return nil

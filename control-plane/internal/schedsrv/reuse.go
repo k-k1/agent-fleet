@@ -217,6 +217,10 @@ func (f *WakeFirer) deliverReuse(ctx context.Context, rt runtime.Runtime, sch st
 			if pausedAnswer(hstatus, hbody) {
 				return "", errProjectPaused
 			}
+			if hstatus >= 300 && hstatus != http.StatusNotFound {
+				// Still running: the prompt would go into the turn it was to replace.
+				return "", fmt.Errorf("restart halt %d: %s", hstatus, strings.TrimSpace(string(hbody)))
+			}
 			alive = false
 		case "queue":
 			// Fall through: POST /input to a working session queues it as steering.

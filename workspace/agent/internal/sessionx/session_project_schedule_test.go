@@ -36,7 +36,7 @@ func TestAScheduledRunLearnsOfThePause(t *testing.T) {
 	p.has(session.Meta{Name: "gone", ProjectID: p.project.ID})
 	for _, name := range []string{"gone", "other"} {
 		m, _ := session.ReadMeta(name)
-		if err := NoteDeletedOfProject(m); err != nil {
+		if _, err := NoteDeletedOfProject(m); err != nil {
 			t.Fatal(err)
 		}
 		session.RemoveMeta(name)
@@ -113,7 +113,7 @@ func TestAPauseEndsAScheduledRun(t *testing.T) {
 	}
 	later := beginScheduledRun(t, "own").At
 	at, _ := time.Parse(time.RFC3339Nano, later)
-	cancelStopArmOnNewPrompt("own", arrival{Time: at, run: true})
+	agents.NotePrompt("own", at)
 	send("a later run", later, false)
 }
 
@@ -128,16 +128,23 @@ func TestALaterTurnIsNotTheRunsToStop(t *testing.T) {
 	if status, armed := arm(run); status != http.StatusConflict || armed {
 		t.Errorf("before its prompt: %d, armed %v", status, armed)
 	}
-	cancelStopArmOnNewPrompt("other", run)
+	agents.NotePrompt("other", run.Time)
 	if status, armed := arm(run); status != http.StatusOK || !armed {
 		t.Errorf("after its prompt: %d, armed %v", status, armed)
 	}
 	if status, _ := arm(arrival{Time: run.Add(-time.Minute), run: true}); status != http.StatusConflict {
 		t.Errorf("an earlier run: %d", status)
 	}
-	cancelStopArmOnNewPrompt("other", arrival{})
-	if status, armed := arm(run); status != http.StatusConflict || armed {
-		t.Errorf("after the member's: %d, armed %v", status, armed)
+	for what, ends := range map[string]func(){
+		"the member's prompt": func() { agents.NotePrompt("other", time.Time{}); cancelStopArmOnNewPrompt("other") },
+		"a halt":              func() { stampHalted(readBack(t, "other")) },
+		"a new process":       func() { recordProcessStarted(readBack(t, "other")); setStopArm("other", false) },
+	} {
+		agents.NotePrompt("other", run.Time)
+		ends()
+		if status, armed := arm(run); status != http.StatusConflict || armed {
+			t.Errorf("after %s: %d, armed %v", what, status, armed)
+		}
 	}
 }
 
@@ -247,7 +254,7 @@ func TestALiftedAtOncePauseDropsQueuedRuns(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	stopPaused(p.project.ID)
+	SweepProjectPauses() // of an Agent that has started since, too
 	if n := agents.HeldCount("own"); n != 0 {
 		t.Errorf("%d wait", n)
 	}
@@ -258,8 +265,7 @@ func TestATypedPromptIsKnownAsItsRuns(t *testing.T) {
 	askingPane(t, name, false)
 	run := arrival{Time: time.Now(), run: true}
 	ours := func() bool {
-		_, _, err := setRunStopArm(name, false, run)
-		return err == nil
+		return agents.LastPromptOfRun(name, run.Time)
 	}
 	if status, out := post(HandleSessionInput, name, "?"+scheduledRunQuery+"="+url.QueryEscape(run.Format(time.RFC3339Nano)), scheduledInput); status != http.StatusOK || !ours() {
 		t.Errorf("the run's: %d %s", status, out)
