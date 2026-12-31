@@ -1,9 +1,11 @@
 package projectx
 
 import (
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 )
 
 // The block a session of a project gets in its first prompt (ADR 0158 decision 5). It is context
@@ -74,4 +76,46 @@ func Compose(origin, block, task string) Prompt {
 	p.To = len(p.Text)
 	p.Text += "\n\n" + p.Task
 	return p
+}
+
+// Again splits a block for a runtime that takes only so much text at a time, limit UTF-16 units in
+// each part. The parts can reach the reader in any order, so each says which one it is.
+func Again(block string, limit int) []string {
+	const labelRoom = 100
+	var parts []string
+	var cur strings.Builder
+	size := 0
+	flush := func() {
+		if size > 0 {
+			parts = append(parts, cur.String())
+			cur.Reset()
+			size = 0
+		}
+	}
+	for line := range strings.Lines(block) {
+		// Lines stay whole where they fit in a part of their own.
+		if n := utf16Len(line); size+n > limit-labelRoom && n <= limit-labelRoom {
+			flush()
+		}
+		for _, r := range line {
+			n := max(utf16.RuneLen(r), 1)
+			if size+n > limit-labelRoom {
+				flush()
+			}
+			cur.WriteRune(r)
+			size += n
+		}
+	}
+	flush()
+	for i, p := range parts {
+		parts[i] = fmt.Sprintf("(project context after a compaction, part %d of %d)\n%s", i+1, len(parts), p)
+	}
+	return parts
+}
+
+func utf16Len(s string) (n int) {
+	for _, r := range s {
+		n += max(utf16.RuneLen(r), 1)
+	}
+	return n
 }

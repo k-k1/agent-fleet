@@ -398,6 +398,12 @@ var subcommands = []subcommand{
 		run:     sessionx.RunPushNotificationHook,
 	},
 	{
+		name:    claude.ProjectHookSubcommand,
+		summary: "claude hook: present a coordinator's project again after a compaction",
+		hidden:  true,
+		run:     sessionx.RunProjectBlockHook,
+	},
+	{
 		// The pane program of an opencode 2 Terminal session on af's shared serve: PUTs the
 		// pane's environment as the session's shell environment, then becomes the TUI.
 		name:    "opencode-attach",

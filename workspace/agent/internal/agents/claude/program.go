@@ -146,14 +146,15 @@ func ChatAutoMemorySettings() string {
 // bypass=false means the permission prompt is NOT skipped (the user's choice per docs/log/76,
 // or a plan launch).
 func buildProgram(sid, model, effort, mode, label, forkFrom string, bypass bool) string {
-	return buildProgramPinned(nil, sid, model, effort, mode, label, forkFrom, bypass, false)
+	return buildProgramPinned(nil, sid, model, effort, mode, label, forkFrom, bypass, false, false)
 }
 
 // buildProgramPinned is buildProgram with a route's pin (routeSettingsPin) merged into the one
 // `--settings` object; nil adds nothing, so a launch without a route is byte-for-byte unchanged.
 // pointFork marks the first launch of a fork at a message: its transcript already exists by now
 // (MaterializeForkAt), so it takes the resume branch but is still a fresh start for the mode.
-func buildProgramPinned(pin []string, sid, model, effort, mode, label, forkFrom string, bypass bool, pointFork bool, limitMode ...string) string {
+// coordinator adds the hooks that present the project's block after a compaction.
+func buildProgramPinned(pin []string, sid, model, effort, mode, label, forkFrom string, bypass bool, pointFork, coordinator bool, limitMode ...string) string {
 	if override := os.Getenv("AGENT_SESSION_CMD"); override != "" {
 		return override
 	}
@@ -174,6 +175,9 @@ func buildProgramPinned(pin []string, sid, model, effort, mode, label, forkFrom 
 	// Appended after AGENT_CLAUDE_FLAGS so it cannot be overridden: closing the channel is
 	// the point, so no environment variable is left that would disable it.
 	settings := pinnedSettings(launchSettings(), pin)
+	if coordinator {
+		settings = withProjectHooks(settings)
+	}
 	if len(limitMode) > 0 {
 		var doc map[string]json.RawMessage
 		if json.Unmarshal([]byte(settings), &doc) == nil {

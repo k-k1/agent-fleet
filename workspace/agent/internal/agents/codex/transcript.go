@@ -131,6 +131,7 @@ var wrapperPairs = [][2]string{
 	{"<collaboration_mode>", "</collaboration_mode>"},
 	{"<skills_instructions>", "</skills_instructions>"},
 	{"<INSTRUCTIONS>", "</INSTRUCTIONS>"},
+	{projectOpen, projectClose},
 }
 
 // parseRollout normalizes a codex rollout's lines into ordered transcript.Turns. Each
