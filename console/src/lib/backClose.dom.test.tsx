@@ -5,11 +5,31 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { useBackClose } from "./backClose.ts";
 
+/** jsdom has no Navigation API. This stands for what backClose reads of it: which way a step went and
+ *  whether anything lies ahead. Each entry made here is stamped with its index, and the listener is
+ *  added before backClose adds its own, as the browser tells of the step before the popstate. */
+const navigation = Object.assign(new EventTarget(), { currentEntry: { index: 0 }, canGoForward: false });
+let last = 0;
+const pushEntry = history.pushState.bind(history);
+history.pushState = (state, unused, url) => {
+  last = ++navigation.currentEntry.index;
+  pushEntry({ ...state, index: last }, unused, url);
+};
+window.addEventListener("popstate", () => {
+  const from = { index: navigation.currentEntry.index };
+  const index: number = history.state?.index ?? 0;
+  navigation.currentEntry = { index };
+  navigation.canGoForward = index < last;
+  navigation.dispatchEvent(Object.assign(new Event("currententrychange"), { navigationType: "traverse", from }));
+});
+Object.assign(window, { navigation });
+
 let root: Root;
 let up: string[] = [];
 const Layer = ({ name }: { name: string }) => {
   useBackClose(() => {
     if (name === locked) return "hold";
+    if (name === kept) return;
     up = up.filter((n) => n !== name);
     draw();
   });
@@ -17,6 +37,8 @@ const Layer = ({ name }: { name: string }) => {
 };
 let strict = false;
 let locked = "";
+/** A layer that takes the press and stays, as one that asks before it closes does. */
+let kept = "";
 const draw = () => {
   const layers = up.map((n) => <Layer key={n} name={n} />);
   root.render(strict ? <StrictMode>{layers}</StrictMode> : layers);
@@ -35,9 +57,15 @@ const back = async () => {
   await act(async () => history.back());
   await settle();
 };
+/** Presses Forward; every entry the history then stood on, a layer's by its depth. */
 const forward = async () => {
+  const stood: unknown[] = [];
+  const note = () => void stood.push(history.state.afModal ? history.state.depth : history.state.at);
+  window.addEventListener("popstate", note);
   await act(async () => history.forward());
   await settle();
+  window.removeEventListener("popstate", note);
+  return stood;
 };
 const at = () => (history.state as { at?: string; afModal?: boolean } | null)?.at ?? "a layer";
 
@@ -48,6 +76,7 @@ beforeEach(() => {
   root = createRoot(document.createElement("div"));
   strict = false;
   locked = "";
+  kept = "";
 });
 afterEach(async () => {
   await show();
@@ -207,41 +236,61 @@ it("adds no entry where a held press lands right", async () => {
 describe("forward", () => {
   const layout = () => history.pushState({ at: "a new layout" }, "");
 
-  it("closes nothing after a press closed the top layer, however often", async () => {
+  it("closes nothing after a press closed the top layer, and steps back off its entry", async () => {
     await show("a", "b");
     await back();
     for (let i = 0; i < 2; i++) {
-      await forward();
+      expect(await forward()).toEqual([2, 1]);
       expect(up).toEqual(["a"]);
     }
     expect(await pressAll()).toEqual([[[]], "work"]);
   });
 
-  it("closes nothing and stays off the dead entry after every layer is gone", async () => {
+  it("steps back off only the last entry after every layer is gone", async () => {
     await show("a", "b");
     await pressAll();
-    await forward();
-    expect([up, at()]).toEqual([[], "work"]);
+    expect(await forward()).toEqual([1]);
+    expect(await forward()).toEqual([2, 1]);
+    expect(up).toEqual([]);
   });
 
   it("closes nothing after a layer closed by the UI", async () => {
     await show("a", "b");
     await show("a");
     await settle();
-    await forward();
+    expect(await forward()).toEqual([2, 1]);
     expect(up).toEqual(["a"]);
     expect(await pressAll()).toEqual([[[]], "work"]);
   });
 
-  it("goes back to the other entry it left", async () => {
+  it("closes nothing on the way onto another's entry", async () => {
+    await show("a", "b");
+    layout();
+    await back();
+    expect(await forward()).toEqual(["a new layout"]);
+    expect(up).toEqual(["a"]);
+  });
+
+  it("goes back one entry, to the one it left", async () => {
     await show("a");
     layout();
     await show("a", "b");
     await back();
-    await forward();
-    expect([up, at()]).toEqual([["a"], "a new layout"]);
     await back();
-    expect(up).toEqual([]);
+    expect(await forward()).toEqual(["a new layout"]);
+    expect(await forward()).toEqual([2, "a new layout"]);
+  });
+
+  it("gets past the entry of a layer that is gone to what lies beyond", async () => {
+    // A dialog that opens something and closes: its entry stays under the new layout's.
+    await show("a");
+    layout();
+    await show();
+    await back();
+    await back();
+    expect(at()).toBe("work");
+    expect(await forward()).toEqual([1]);
+    expect(await forward()).toEqual(["a new layout"]);
   });
 
   it("does not put a held entry back", async () => {
@@ -249,13 +298,21 @@ describe("forward", () => {
     await back();
     locked = "a";
     const entries = history.length;
-    await forward();
+    expect(await forward()).toEqual([2, 1]);
     expect([up, history.length - entries]).toEqual([["a"], 0]);
-    locked = "";
-    expect(await pressAll()).toEqual([[[]], "work"]);
   });
 
-  it("is not what a press onto an entry buried when its layer closed is", async () => {
+  it("stays on the entry of a layer that is still up", async () => {
+    await show("a");
+    kept = "a";
+    await back();
+    expect(await forward()).toEqual([1]);
+    expect(up).toEqual(["a"]);
+    kept = "";
+  });
+
+  // A step back stays a press however deep it lands.
+  it("leaves a press onto an entry buried when its layer closed a press", async () => {
     await show("a", "b");
     layout();
     await show("a");
@@ -263,10 +320,12 @@ describe("forward", () => {
     expect(up).toEqual([]);
   });
 
-  it("is not what a press onto an entry from before a reload is", async () => {
-    // Left by an earlier load of the page: deeper than what is up now, and older.
-    history.pushState({ __af: true, afModal: true, depth: 2, id: Date.now() - 3_600_000 }, "");
-    await show("a");
+  it("leaves the press after two new layouts a press", async () => {
+    await show("a", "b");
+    layout();
+    layout();
+    await back();
+    expect(up).toEqual(["a"]);
     await back();
     expect(up).toEqual([]);
   });
