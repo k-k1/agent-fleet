@@ -6,10 +6,11 @@ import { foldScopeKey } from "../../lib/foldStore.ts";
 import { getSettings, subscribe as subscribeSettings } from "../../lib/settings.ts";
 import { toast } from "../../ui/toast.ts";
 import { t as tr } from "../../lib/i18n/index.ts";
-import { activePane, allPanes } from "../../layout/ops.ts";
+import { activePane, visiblePanes } from "../../layout/ops.ts";
 import { useLayoutStore } from "../../layout/store.ts";
 import { announce, sessionVoiceOpts } from "../chat/tts.ts";
-import { useSessionsStore } from "../sessions/store.ts";
+import { currentSessions, useSessionsStore } from "../sessions/store.ts";
+import { MOBILE_QUERY, mobileMatches } from "../../lib/device.ts";
 import { shownSession } from "../sessions/shown.ts";
 import type { Session } from "../../types/session.ts";
 import { agentOf } from "../../agents/registry.ts";
@@ -84,7 +85,7 @@ async function deliver(n: FleetNotification): Promise<void> {
   // left. Swallowing one per open pane would turn a background window into a silent one.
   // Suppressed only where its destination is: a report is not on screen just because its
   // session is (that pane does not acknowledge it either), and is when its conversation is.
-  if (destinationShown(n, activePane(useLayoutStore.getState().layout), useSessionsStore.getState().sessions)) {
+  if (destinationShown(n, activePane(useLayoutStore.getState().layout), currentSessions(), useLayoutStore.getState().layout)) {
     return;
   }
   // Each effect is its own cell of the notification table (prefs.ts). A row whose unread dot is
@@ -401,8 +402,8 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
 // means every VISIBLE pane, not only the focused one. For most events that is their session;
 // a report's is the operator conversation it was posted to (opensConversation), so the
 // reporting session on screen does not clear it: that shows none of the report, and clearing
-// it there loses it both from the rail and from the jump to the next session that needs you. allPanes is the selected view
-// of each cell, i.e. exactly what is on screen: a session sitting in a second pane, or on
+// it there loses it both from the rail and from the jump to the next session that needs you. visiblePanes is the selected view
+// of each cell on screen: a session sitting in a second pane, or on
 // the selected tab of another cell, is being looked at, and leaving its unread dot up would
 // mark as "not looked at" something the user can see. The dot on a pane tab is what makes
 // this matter — under the old active-pane-only rule every unfocused pane wore one.
@@ -412,11 +413,12 @@ export function wireNotificationReadOnVisibleSessions(): () => void {
   const pending = new Set<string>();
   const sync = () => {
     const items = useNotificationStore.getState().items;
-    const sessions = useSessionsStore.getState().sessions;
+    const sessions = currentSessions();
+    const { layout } = useLayoutStore.getState();
     // The same session can occupy two panes, so dedupe before posting the acknowledgement.
     const ids = [...new Set([
-      ...allPanes(useLayoutStore.getState().layout).flatMap((p) => [
-        ...unseenSessionEventIDs(items, shownSession(p, sessions)),
+      ...visiblePanes(layout, mobileMatches()).flatMap((p) => [
+        ...unseenSessionEventIDs(items, shownSession(p, sessions, layout)),
         ...(p.content.kind === "chat" ? unseenConversationEventIDs(items, p.content.conversationId || "") : []),
       ]),
       // A row whose unread cell is off is acknowledged on arrival, so it raises no dot and no
@@ -445,12 +447,13 @@ export function wireNotificationReadOnVisibleSessions(): () => void {
   const probedAt = new Map<string, number>();
   const inflight = new Set<string>();
   const checkGoneReports = (items: FleetNotification[], sessions: Session[]) => {
-    const panes = allPanes(useLayoutStore.getState().layout);
+    const { layout } = useLayoutStore.getState();
+    const panes = visiblePanes(layout, mobileMatches());
     const now = Date.now();
     for (const n of items) {
       if (n.seen || inflight.has(n.id) || now - (probedAt.get(n.id) ?? -Infinity) < REPROBE_MS) continue;
       if (!opensConversation(n) || n.target.type !== "session") continue;
-      if (!panes.some((p) => shownSession(p, sessions) === n.target.id)) continue;
+      if (!panes.some((p) => shownSession(p, sessions, layout) === n.target.id)) continue;
       inflight.add(n.id);
       void chatGet(String(n.payload.conversation_id))
         .catch(() => null)
@@ -474,8 +477,11 @@ export function wireNotificationReadOnVisibleSessions(): () => void {
   const unNotifications = useNotificationStore.subscribe((state, previous) => {
     if (state.items !== previous.items) sync();
   });
+  const phone = window.matchMedia(MOBILE_QUERY); // crossing it shows or hides columns
+  phone.addEventListener("change", sync);
   sync();
   return () => {
+    phone.removeEventListener("change", sync);
     unLayout();
     unSessions();
     unSettings();

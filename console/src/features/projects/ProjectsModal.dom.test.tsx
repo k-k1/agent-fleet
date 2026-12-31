@@ -27,6 +27,7 @@ vi.mock("../repos/useRepoRail.ts", () => ({ useRepoRailContext: () => ({ launchK
 
 const { Modal } = await import("../../ui/Modal.tsx");
 const { ProjectsModal } = await import("./ProjectsModal.tsx");
+const { useProjectsStore } = await import("./store.ts");
 const { useReposStore } = await import("../repos/store.ts");
 const { useMySharesStore } = await import("../sharing/store.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
@@ -80,6 +81,7 @@ const reopen = async () => {
 };
 
 beforeEach(async () => {
+  useProjectsStore.setState({ owner: null, projects: null, error: "" });
   shareRead = async () => true;
   calls.list.mockResolvedValue({ projects: [saved] });
   useReposStore.setState({
@@ -109,6 +111,16 @@ afterEach(async () => {
 });
 
 describe("ProjectsModal", () => {
+  it("closes when another member is on screen, and shows nothing of theirs", async () => {
+    calls.list.mockResolvedValue({ projects: [{ ...saved, name: "Theirs" }] });
+    await act(async () => setUser("somebody-else"));
+    expect(onClose).toHaveBeenCalled();
+    await act(async () => useProjectsStore.getState().load());
+    expect(text()).not.toContain("Theirs");
+    expect(text()).not.toContain("Checkout");
+    await act(async () => setUser(""));
+  });
+
   it("opens a project's pane and leaves the hub", async () => {
     const { useLayoutStore } = await import("../../layout/store.ts");
     const { allPanes } = await import("../../layout/ops.ts");
@@ -293,6 +305,7 @@ describe("ProjectsModal", () => {
 
 it("does not take a failed load for an empty list", async () => {
   calls.list.mockResolvedValue({ error: { code: "projects_unavailable", message: "x" } });
+  useProjectsStore.setState({ owner: null, projects: null }); // nothing was read before
   await reopen();
   expect(text()).toContain(t("err.projects_unavailable"));
   expect(text()).not.toContain(t("pjx.empty"));

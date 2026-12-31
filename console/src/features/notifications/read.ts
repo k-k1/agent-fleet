@@ -1,5 +1,5 @@
 import type { FleetNotification } from "./store.ts";
-import type { View } from "../../layout/types.ts";
+import type { Layout, View } from "../../layout/types.ts";
 import { wasMessageShown } from "../assistant/talk.ts";
 import { shownSession } from "../sessions/shown.ts";
 
@@ -55,8 +55,8 @@ export const unreadSessionKey = (items: FleetNotification[]): string => unreadSe
 
 /** Is this notification's destination what the view shows? A report's destination is its
  *  conversation; everything else aimed at a session is that session. */
-export function destinationShown(n: FleetNotification, view: View | null | undefined, sessions: { name: string; studio?: string }[]): boolean {
+export function destinationShown(n: FleetNotification, view: View | null | undefined, sessions: Parameters<typeof shownSession>[1], layout?: Layout): boolean {
   if (opensConversation(n)) return view?.content.kind === "chat" && view.content.conversationId === n.payload.conversation_id;
   if (n.kind === "assistant-message") return wasMessageShown(assistantMessageOf(n));
-  return n.target.type === "session" && !!n.target.id && shownSession(view, sessions) === n.target.id;
+  return n.target.type === "session" && !!n.target.id && shownSession(view, sessions, layout) === n.target.id;
 }

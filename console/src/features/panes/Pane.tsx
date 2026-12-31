@@ -55,7 +55,7 @@ import { cachedStudioSummary, ensureStudioList, useStudioCache } from "../imageg
 import { studioName as studioNameOf } from "../imagegen/studios.ts";
 import { StudioRedirect } from "../imagegen/parts/StudioRedirect.tsx";
 import { ProjectView } from "../projects/ProjectView.tsx";
-import { currentProjects, useProjectsStore } from "../projects/store.ts";
+import { useProjects, useProjectsStore } from "../projects/store.ts";
 import { AssistantMain } from "../assistant/AssistantMain.tsx";
 import { FleetGraphView } from "../fleetgraph/FleetGraphView.tsx";
 import { MemoryView } from "../memory/MemoryView.tsx";
@@ -303,13 +303,13 @@ function PopulatedPane({
   useEffect(() => {
     if (hasStudioTab && wsRunning) ensureStudioList();
   }, [hasStudioTab, wsRunning]);
-  const projects = useProjectsStore(currentProjects);
+  const { projects, scope: projectsScope } = useProjects();
   const loadProjects = useProjectsStore((s) => s.load);
   const hasProjectTab = cell.views.some((v) => v.content.kind === "project");
   const projectsKnown = projects !== null;
   useEffect(() => {
     if (hasProjectTab && wsRunning && !projectsKnown) void loadProjects();
-  }, [hasProjectTab, wsRunning, projectsKnown, loadProjects]);
+  }, [hasProjectTab, wsRunning, projectsKnown, projectsScope, loadProjects]);
   const sessionActions = useSessionActions();
   const [tabMenu, setTabMenu] = useState<{ session: string; x: number; y: number; open: boolean } | null>(null);
   const tabMenuSession = tabMenu ? sessionByName.get(tabMenu.session) ?? null : null;

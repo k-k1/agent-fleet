@@ -274,4 +274,10 @@ export function useSessionListIsCurrent(): boolean {
   return sessionListIsCurrent(owner, scope);
 }
 
+/** The list, or nothing while it is still the previous scope's: for what acts on a row by itself. */
+export const currentSessions = (): Session[] => {
+  const { owner, sessions } = useSessionsStore.getState();
+  return sessionListIsCurrent(owner, foldScopeKey()) ? sessions : [];
+};
+
 export const sessionListIsCurrent = (owner: string | null, scope: string): boolean => owner === null || owner === scope;

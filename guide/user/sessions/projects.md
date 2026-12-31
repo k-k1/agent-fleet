@@ -44,7 +44,7 @@ When you launch from a [handoff proposal](handoff.md), the dialog offers a **Pro
 
 ## See a project's sessions
 
-In **Projects**, press **"Open"** on a project's row. A pane opens with the sessions of that project, whichever repository they work in, under the states the Console shows everywhere: **Needs you**, **Working**, **Idle** and **Stopped**. None of them means that the work is finished: Agent Fleet does not know that. Archived sessions are not listed.
+In **Projects**, press **"Open"** on a project's row. A pane opens with the sessions of that project, whichever repository they work in, under the states the Console shows everywhere: **Needs you**, **Working**, **Waiting for limit reset**, **Idle** and **Stopped**. None of them means that the work is finished: Agent Fleet does not know that. Archived sessions are not listed.
 
 Click a session to open it. The pane stays in your layout like any other, so you can keep it beside a conversation. It also stays when you delete the project, as long as you want to look at its sessions.
 

@@ -92,7 +92,7 @@ export async function jumpToNextAttention(): Promise<void> {
     const layout = useLayoutStore.getState().layout;
     const prev = walk && placeKey(layout) === landedAt ? walk : null;
     const place = activePane(layout);
-    const current = prev ? prev.at : shownSession(place, sessions);
+    const current = prev ? prev.at : shownSession(place, sessions, layout);
     // Being at a session is not being at every one of its stops, and on a continued walk
     // `current` is where the walk was, not what is on screen: the current session is done
     // only when the destination of its next stop is the place on screen — the session itself
@@ -101,8 +101,8 @@ export async function jumpToNextAttention(): Promise<void> {
     const here = sessions.find((s) => s.name === current);
     const stop = here && !isWaiting(here) ? newestUnseen(items, here.name) : undefined;
     const currentDone = !here ? true
-      : isWaiting(here) ? shownSession(place, sessions) === here.name
-      : !stop || destinationShown(stop, place, sessions);
+      : isWaiting(here) ? shownSession(place, sessions, layout) === here.name
+      : !stop || destinationShown(stop, place, sessions, layout);
     const next = nextAttention(queue.map((s) => s.name), current, prev, currentDone);
     const target = next && queue.find((s) => s.name === next.at);
     walk = null;

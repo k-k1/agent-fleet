@@ -5,13 +5,14 @@ import type { Session } from "../../types/session.ts";
 
 /** The headings, in the order they are drawn. They follow the chip each session has everywhere
  *  else. None of them says "finished": nothing records that (ADR 0158 decision 12). */
-export const PROJECT_GROUPS = ["attention", "working", "idle", "stopped"] as const;
+export const PROJECT_GROUPS = ["attention", "working", "limited", "idle", "stopped"] as const;
 export type ProjectGroup = (typeof PROJECT_GROUPS)[number];
 
 export function projectGroup(s: Session): ProjectGroup {
   if (needsAttention(s)) return "attention";
   if (!s.alive) return "stopped";
   const cls = stateInfo(s).cls.split(" ");
+  if (cls.includes("limited")) return "limited";
   return cls.includes("working") || cls.includes("bg") ? "working" : "idle";
 }
 

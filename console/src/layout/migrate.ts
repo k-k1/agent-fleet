@@ -339,6 +339,7 @@ export function normalizeStored(raw: unknown): Layout | null {
   if (!l || !Array.isArray(l.cols) || l.cols.length === 0 || l.cols.length > (mode === "tabs" ? MAX_TAB_COLS : MAX_COLS)) return null;
   const cols = [];
   const seen = new Set<string>();
+  const projects = new Set<string>(); // one pane each (sameTarget): two would show one conversation twice
   for (let ci = 0; ci < l.cols.length; ci++) {
     const c = l.cols[ci];
     const id = str(c?.id);
@@ -361,6 +362,12 @@ export function normalizeStored(raw: unknown): Layout | null {
       if (!cell || seen.has(cell.id) || cell.views.some((view) => seen.has(view.id))) return null;
       seen.add(cell.id);
       cell.views.forEach((view) => seen.add(view.id));
+      cell.views = cell.views.filter(({ content: c }) => {
+        if (c.kind !== "project") return true;
+        const first = !projects.has(c.projectId);
+        projects.add(c.projectId);
+        return first;
+      });
       if (mode === "split" && cell.views.length > 1) cell.views = cell.views.slice(0, 1);
       if (!cell.views.some((v) => v.id === cell!.selectedViewId)) cell.selectedViewId = cell.views[0]?.id || null;
       cells.push(cell);

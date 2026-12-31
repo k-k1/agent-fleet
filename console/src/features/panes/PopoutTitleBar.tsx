@@ -7,7 +7,7 @@ import { useLayoutStore } from "../../layout/store.ts";
 import { activePane } from "../../layout/ops.ts";
 import { useSessionsStore } from "../sessions/store.ts";
 import { useSharedSessionsStore } from "../sharing/store.ts";
-import { currentProjects, useProjectsStore } from "../projects/store.ts";
+import { useProjects } from "../projects/store.ts";
 import { useChatTitles } from "../chat/store.ts";
 import { stateClass, stateInfo } from "../../lib/sessionview.ts";
 import { setPopoutMode } from "../../lib/popoutMode.ts";
@@ -40,7 +40,7 @@ export function PopoutTitleBar() {
   const gallerySessionName = pane && pane.content.kind === "gallery" ? pane.content.gallerySession : null;
   const gallerySession = gallerySessionName ? sessions.find((s) => s.name === gallerySessionName) : undefined;
   const projectId = pane && pane.content.kind === "project" ? pane.content.projectId : null;
-  const projectName = useProjectsStore(currentProjects)?.find((p) => p.id === projectId)?.name;
+  const projectName = useProjects().projects?.find((p) => p.id === projectId)?.name;
   const title = pane ? paneTitle(pane, session, { shared, chatTitle, gallerySession, projectName }) : "";
   const st = session ? stateInfo(session) : null;
 

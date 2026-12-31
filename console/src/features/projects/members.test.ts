@@ -24,7 +24,8 @@ it("puts each session under the state its chip shows, the newest first", () => {
   expect(groups.map((g) => [g.group, g.sessions.map((x) => x.name)])).toEqual([
     ["attention", ["asks", "stopped-asking"]],
     ["working", ["background", "busy"]],
-    ["idle", ["limited", "idle"]],
+    ["limited", ["limited"]],
+    ["idle", ["idle"]],
     ["stopped", ["stopped"]],
   ]);
 });

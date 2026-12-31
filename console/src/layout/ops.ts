@@ -50,6 +50,9 @@ export const selectedView = (cell: Cell | undefined): View | undefined =>
 export const activeView = (l: Layout): View | undefined => selectedView(activeCell(l));
 
 /** Content-oriented compatibility selectors. They never expose Cell ids. */
+/** The panes on screen. A phone shows the first column only and keeps the others mounted (PaneHost). */
+export const visiblePanes = (l: Layout, phone: boolean): Pane[] =>
+  l.cols.slice(0, phone ? 1 : undefined).flatMap((c) => c.cells).flatMap((c) => selectedView(c) || []);
 export const allPanes = (l: Layout): Pane[] => allCells(l).flatMap((c) => selectedView(c) || []);
 export const paneById = (l: Layout, id: string): Pane | undefined => viewById(l, id);
 export const activePane = activeView;

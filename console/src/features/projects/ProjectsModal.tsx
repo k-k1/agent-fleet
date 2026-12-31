@@ -1,6 +1,7 @@
 // ProjectsModal — the member's projects (ADR 0158): the list, the form that makes or edits one,
 // and the launch of a session from one.
 import { useCallback, useEffect, useRef, useState } from "react";
+import { foldScopeKey } from "../../lib/foldStore.ts";
 import { Modal } from "../../ui/Modal.tsx";
 import { Button, IconButton } from "../../ui/Button.tsx";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
@@ -12,10 +13,10 @@ import type { Repo } from "../repos/store.ts";
 import { ProjectForm } from "./ProjectForm.tsx";
 import { ProjectLaunch } from "./ProjectLaunch.tsx";
 import { useSharing } from "./useSharing.ts";
-import { deleteProject, listProjects } from "./api.ts";
+import { deleteProject } from "./api.ts";
 import type { Project } from "./api.ts";
 import { openProject } from "./open.ts";
-import { useProjectsStore, workspaceKey } from "./store.ts";
+import { useProjects, useProjectsStore } from "./store.ts";
 import "./projects.css";
 
 
@@ -27,27 +28,15 @@ export function ProjectsModal({ onClose, onLaunched }: {
   const tr = useT();
   const toast = useToast();
   const askConfirm = useConfirm();
-  const [projects, setProjects] = useState<Project[] | null>(null);
-  const [loadErr, setLoadErr] = useState("");
+  const known = useProjects();
+  const load = useProjectsStore((s) => s.load);
   const [editing, setEditing] = useState<Project | "new" | null>(null);
   const [launching, setLaunching] = useState<{ project: Project; repo: Repo } | null>(null);
   const [busy, setBusy] = useState(false);
   const repos = useReposStore((s) => s.repos);
   const { shared, sharing, checkSharing } = useSharing();
-  const owner = useRef(workspaceKey());
+  const owner = useRef(foldScopeKey());
   const live = useRef(true);
-
-  const load = useCallback(async () => {
-    const res = await listProjects();
-    if (!live.current) return;
-    if (res.error) {
-      setLoadErr(res.error === "unclear" ? tr("pjx.load_failed") : errText(res.error));
-      return;
-    }
-    setLoadErr("");
-    setProjects(res.projects);
-    if (workspaceKey() === owner.current) useProjectsStore.getState().put(res.projects); // an open pane shows the new name
-  }, [tr]);
 
   useEffect(() => {
     live.current = true;
@@ -58,7 +47,15 @@ export function ProjectsModal({ onClose, onLaunched }: {
   }, [load]);
 
   /** True when the workspace on screen is no longer the one this dialog was opened in. */
-  const moved = () => workspaceKey() !== owner.current;
+  const moved = useCallback(() => foldScopeKey() !== owner.current, []);
+  // The list is of the workspace the dialog was opened in or not there. A form stays: it holds what
+  // the member wrote, and refuses to save.
+  const hasMoved = known.scope !== owner.current;
+  const { projects, error: loadErr } = hasMoved ? { projects: null, error: "" } : known;
+  const idle = !editing && !launching;
+  useEffect(() => {
+    if (hasMoved && idle) onClose();
+  }, [hasMoved, idle, onClose]);
 
   const remove = async (p: Project) => {
     if (busy) return;

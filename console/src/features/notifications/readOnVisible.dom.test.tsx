@@ -4,7 +4,7 @@
 // is on screen, so wearing "nobody has looked at this" is a lie the user cannot clear without
 // clicking into a pane they are already reading.
 //
-// The boundary is the SELECTED view of each cell (allPanes), not every view: a tab sitting in
+// The boundary is the SELECTED view of each cell on screen (visiblePanes), not every view: a tab sitting in
 // the background is exactly the case the dot is for.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Cell, Layout, View } from "../../layout/types.ts";
@@ -71,6 +71,17 @@ describe("which sessions count as looked at", () => {
     stop = wireNotificationReadOnVisibleSessions();
     await Promise.resolve();
     expect(acked()).toEqual(["e1"]);
+  });
+
+  it("leaves what is in a column that a phone hides", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} }));
+    useNotificationStore.setState({ items: [event("e1", "first"), event("e2", "hidden")] });
+    const one = layout([cell("g1", [view("p1", "first")])]);
+    useLayoutStore.setState({ layout: { ...one, colRatios: [0.5, 0.5], cols: [...one.cols, { id: "c1", rowRatio: 0.5, cells: [cell("g2", [view("p2", "hidden")])] }] } });
+    stop = wireNotificationReadOnVisibleSessions();
+    await Promise.resolve();
+    expect(acked()).toEqual(["e1"]);
+    vi.unstubAllGlobals();
   });
 
   it("posts one acknowledgement for a session open in two panes", async () => {

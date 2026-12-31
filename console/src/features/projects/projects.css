@@ -15,9 +15,9 @@ p.pjx-warn, p.pjx-error { margin: 0; }
 .pjx-choice { margin-bottom: 10px; }
 .pjx-choice select { max-width: 100%; }
 
-.pjv { display: flex; flex-direction: column; height: 100%; min-height: 0; container: projectview / inline-size; }
+.pjv { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .pjv-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pjv-switch { display: none; }
+.pjv-switch { display: inline-flex; gap: 4px; flex: none; }
 .pjv-switch [aria-pressed="true"] { background: var(--sel-bg); }
 p.pjv-note { padding: 6px 12px; }
 .pjv-body { flex: 1; min-height: 0; display: flex; }
@@ -25,10 +25,4 @@ p.pjv-note { padding: 6px 12px; }
 .pjv-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 10px; }
 /* The pane's controls lie over the project's own head, so the conversation's reserves nothing. */
 .pjv-talk { --pane-ctl-w: 0px; position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.pjv--talk .pjv-sessions { flex: 0 0 340px; border-left: 1px solid var(--border2); }
-@container projectview (max-width: 860px) {
-  .pjv-switch { display: inline-flex; gap: 4px; flex: none; }
-  .pjv--talk .pjv-sessions { display: none; }
-  .pjv--talk.pjv--list .pjv-sessions { display: flex; flex: 1; border-left: 0; }
-  .pjv--talk.pjv--list .pjv-talk { display: none; }
-}
+.pjv--both .pjv-sessions { flex: 0 0 340px; border-left: 1px solid var(--border2); }
