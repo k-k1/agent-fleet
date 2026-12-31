@@ -51,7 +51,7 @@ vi.mock("../sessions/SsmLoginModal.tsx", async () => {
       const cancel = () => (cancelling ? void cancelling.then(onCancel) : onCancel());
       return (
         <Modal onClose={cancel}>
-          <div data-testid="ssm-login">
+          <div className="ui-modal-body" data-testid="ssm-login">
             <button type="button" data-testid="ssm-ready" onClick={() => ready.current(name)} />
             <button type="button" data-testid="ssm-cancel" onClick={cancel} />
           </div>
