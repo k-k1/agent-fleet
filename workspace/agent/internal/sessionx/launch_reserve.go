@@ -11,6 +11,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/managed"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
@@ -83,6 +84,9 @@ func reserveFolder(m session.Meta, src *session.Meta, refuse func() *SpawnRefusa
 			ref = pauseRefusal(m)
 		} else {
 			ref = pausedInputRefusal(m)
+		}
+		if ref == nil && purpose != toSend && stopUnderWay(m.Name) {
+			ref = refusedByPause(nil, projectx.ErrBusy)
 		}
 		if ref != nil {
 			return

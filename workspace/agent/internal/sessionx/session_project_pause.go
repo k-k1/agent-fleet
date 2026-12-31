@@ -31,6 +31,8 @@ const (
 	pauseWait = 15 * time.Second
 	// pauseWrite bounds one write of the record.
 	pauseWrite = 10 * time.Second
+	// pauseChange bounds how long a change by the member waits for its turn.
+	pauseChange = 20 * time.Second
 	// pauseStoppers is how many sessions are stopped at a time.
 	pauseStoppers = 4
 )
@@ -94,18 +96,42 @@ func pauseRefusal(m session.Meta) *SpawnRefusal {
 // session runs.
 func pausedInputRefusal(m session.Meta) *SpawnRefusal { return refusedByPause(pausesHolding(m)) }
 
-// pausedSend is the look at the pause right before a prompt is typed by a delivery that nobody
-// waits for: the session it was meant for can have been paused during its waits. A pause recorded
-// after this look stops what the prompt has started.
+// pausedSend looks at the pause before a prompt is typed by a delivery that nobody waits for: its
+// session can have been paused during its waits.
 func pausedSend(name string) error {
-	m, ok := session.ReadMeta(name)
-	if !ok {
-		return nil // gone, which the looks at the pane find
+	return pressUnlessPaused(name, func() error { return nil })
+}
+
+// pressUnlessPaused presses the keys that submit a prompt, unless the session is paused. The pause
+// cannot be recorded between the look and the keys: recorded before, no turn starts, and recorded
+// after, its stop finds the turn.
+func pressUnlessPaused(name string, press func() error) error {
+	return pressUnlessPausedFor(name, true, press)
+}
+
+// pressUnlessPausedFor is pressUnlessPaused for a sender that may be there. A record that cannot be
+// read holds back what nobody attends to, and lets the member's own input through as elsewhere.
+func pressUnlessPausedFor(name string, unattended bool, press func() error) error {
+	m, st := readMetaDecide(name)
+	if st == session.MetaUnreadable && !unattended {
+		return press()
 	}
+	if st == session.MetaUnreadable {
+		return &sendRefused{status: http.StatusInternalServerError, code: "meta_unreadable",
+			msg: "the session's record could not be read, so nothing was sent"}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), pauseWrite)
+	defer cancel()
+	release, err := holdPauses(ctx, projectsOver(m), false)
+	if err != nil {
+		ref := refusedByPause(nil, err)
+		return &sendRefused{status: ref.Status, code: ref.Code, msg: ref.Message}
+	}
+	defer release()
 	if ref := pausedInputRefusal(m); ref != nil {
-		return &StartRefusalError{ref}
+		return &sendRefused{status: ref.Status, code: ref.Code, msg: ref.Message}
 	}
-	return nil
+	return press()
 }
 
 func refusedByPause(held []string, err error) *SpawnRefusal {
@@ -206,7 +232,7 @@ func stopLostPanes(project, pause string) bool {
 		if _, st := session.ReadMetaState(name); st != session.MetaAbsent {
 			continue
 		}
-		if !underPause(project, pause, func(*projectx.Pause) error { return endLostPane(name) }) {
+		if !underPause(project, pause, name, func() error { return endLostPane(name) }) {
 			log.Printf("project %s: the unrecorded pane %s was not stopped", project, name)
 			all = false
 		}
@@ -234,8 +260,8 @@ var (
 )
 
 type projectLock struct {
-	// state is held for reading from the last look at the pause to the end of what follows from it,
-	// a stop or a first prompt, and for writing while the pause changes. It comes before the lock of
+	// state is held for reading from the last look at the pause until what follows from it has
+	// begun, a stop or a prompt, and for writing while the pause changes. It comes before the lock of
 	// the projects file. Take it through holdPauses only.
 	state sync.RWMutex
 	// pass admits one round of stopping at a time.
@@ -248,8 +274,8 @@ func lockOf(project string) *projectLock {
 }
 
 // holdPauses takes the state locks of the projects, or gives up with ErrBusy when ctx ends. It
-// tries again and again rather than queue: a stop can hold a lock for seconds, and a writer that
-// queues behind it would keep every new reader out.
+// tries again and again rather than queue: a first prompt can hold a lock for seconds, and a writer
+// that queues behind it would keep every new reader out.
 func holdPauses(ctx context.Context, projects []string, change bool) (release func(), err error) {
 	var held []func()
 	release = func() {
@@ -264,13 +290,9 @@ func holdPauses(ctx context.Context, projects []string, change bool) (release fu
 		if change {
 			try, unlock = l.state.TryLock, l.state.Unlock
 		}
-		for !try() {
-			select {
-			case <-ctx.Done():
-				release()
-				return func() {}, projectx.ErrBusy
-			case <-time.After(5 * time.Millisecond):
-			}
+		if !tryUntil(ctx, try) {
+			release()
+			return func() {}, projectx.ErrBusy
 		}
 		held = append(held, unlock)
 	}
@@ -279,7 +301,7 @@ func holdPauses(ctx context.Context, projects []string, change bool) (release fu
 
 // changePause runs a change of the project's pause.
 func changePause(ctx context.Context, project string, change func(context.Context, string) (projectx.Project, error)) (projectx.Project, error) {
-	ctx, cancel := context.WithTimeout(ctx, pauseWrite)
+	ctx, cancel := context.WithTimeout(ctx, pauseChange)
 	defer cancel()
 	release, err := holdPauses(ctx, []string{project}, true)
 	if err != nil {
@@ -342,10 +364,7 @@ func stopPaused(project string) {
 
 // stopHeld stops m unless the pause no longer holds it, and says whether nothing is left to do.
 func stopHeld(project, pause string, m session.Meta) bool {
-	return underPause(project, pause, func(p *projectx.Pause) error {
-		if !p.Holds(m.Name) {
-			return nil
-		}
+	return underPause(project, pause, m.Name, func() error {
 		_, err := haltPaused(m)
 		if err != nil {
 			log.Printf("project %s: session %s could not be stopped for the pause: %v", project, m.Name, err)
@@ -354,21 +373,76 @@ func stopHeld(project, pause string, m session.Meta) bool {
 	})
 }
 
-// underPause runs stop while that very pause is in force and cannot change, and says whether nothing
-// is left to do for it.
-func underPause(project, pause string, stop func(*projectx.Pause) error) bool {
+// underPause runs stop if that very pause holds the session, and says whether nothing is left to do
+// for it. A stop can take many seconds, so the pause can change meanwhile; a start of the session
+// waits for it (awaitStop).
+func underPause(project, pause, name string, stop func() error) bool {
+	over, done := admitStop(project, pause, name)
+	if done == nil {
+		return over
+	}
+	defer done()
+	return stop() == nil
+}
+
+// admitStop decides on a stop and announces it as one step. done is nil when there is none to run,
+// and over then says whether that is because the pause does not hold the session.
+func admitStop(project, pause, name string) (over bool, done func()) {
 	ctx, cancel := context.WithTimeout(context.Background(), pauseWrite)
 	defer cancel()
 	release, err := holdPauses(ctx, []string{project}, false)
 	if err != nil {
-		return false
+		return false, nil
 	}
 	defer release()
 	p, err := projectx.PauseOf(project)
 	if err != nil {
-		return false
+		return false, nil
 	}
-	return !p.InForce() || p.ID != pause || stop(p) == nil
+	if !p.Holds(name) || p.ID != pause {
+		return true, nil
+	}
+	pauseStops.Lock()
+	defer pauseStops.Unlock()
+	pauseStops.n[name]++
+	return false, func() {
+		pauseStops.Lock()
+		defer pauseStops.Unlock()
+		if pauseStops.n[name]--; pauseStops.n[name] == 0 {
+			delete(pauseStops.n, name)
+		}
+	}
+}
+
+// pauseStops counts the stops for a pause that are under way, by session.
+var pauseStops = struct {
+	sync.Mutex
+	n map[string]int
+}{n: map[string]int{}}
+
+func stopUnderWay(name string) bool {
+	pauseStops.Lock()
+	defer pauseStops.Unlock()
+	return pauseStops.n[name] > 0
+}
+
+// awaitStop waits for a stop that a pause has begun: a start beside it would be stopped as well.
+func awaitStop(ctx context.Context, name string) bool {
+	ctx, cancel := context.WithTimeout(ctx, pauseChange)
+	defer cancel()
+	return tryUntil(ctx, func() bool { return !stopUnderWay(name) })
+}
+
+// tryUntil tries until it works, or until ctx ends.
+func tryUntil(ctx context.Context, try func() bool) bool {
+	for !try() {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	return true
 }
 
 func notePause(write func(context.Context) error) error {
@@ -447,19 +521,36 @@ func HandleProjectResume(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_name", "invalid session name")
 		return
 	}
+	// One at a time for a session: a request that fails takes back only what it noted itself.
+	l, _ := resumeLocks.LoadOrStore(q.Session, &sync.Mutex{})
+	turn := l.(*sync.Mutex)
+	if !tryUntil(r.Context(), turn.TryLock) {
+		projectx.AnswerPause(w, projectx.Project{}, projectx.ErrBusy)
+		return
+	}
+	defer turn.Unlock()
+	var noted []resumeNote
 	m, ok := session.ReadMeta(q.Session)
 	if ok && !m.Archived {
-		if err := noteResumed(r.Context(), m); err != nil {
+		var err error
+		if noted, err = noteResumed(r.Context(), m); err != nil {
+			noteNotResumed(m, noted)
 			projectx.AnswerPause(w, projectx.Project{}, err)
 			return
 		}
 	}
 	if startSession(w, r, q.Session, toStartByMember) {
 		httpx.WriteJSON(w, http.StatusOK, projectResumeWire{OK: true, Session: q.Session})
-	} else if ok {
-		noteNotResumed(m)
+		return
 	}
+	noteNotResumed(m, noted)
 }
+
+// resumeLocks has one lock for each session the member has resumed.
+var resumeLocks sync.Map
+
+// resumeNote is a pause on which the member's resume of a session was noted.
+type resumeNote struct{ project, pause string }
 
 // projectResumeWire names the session, which is what the Control Plane audits.
 type projectResumeWire struct {
@@ -467,43 +558,46 @@ type projectResumeWire struct {
 	Session string `json:"session"`
 }
 
-// noteNotResumed takes the record back when the session does not run, so that a start from before
-// the pause is not left alone for it.
-func noteNotResumed(m session.Meta) {
-	err := changePauses(context.Background(), m, func(ctx context.Context, project, name string) error {
-		if sessionAliveFn(m) {
-			return nil
+// noteNotResumed takes the notes of a resume back when the session does not run, so that a start
+// from before the pause is not left alone for it.
+func noteNotResumed(m session.Meta, noted []resumeNote) {
+	for _, n := range noted {
+		_, err := changePause(context.Background(), n.project, func(ctx context.Context, id string) (projectx.Project, error) {
+			if sessionAliveFn(m) {
+				return projectx.Project{}, nil
+			}
+			return projectx.Project{}, projectx.NoteNotResumed(ctx, id, n.pause, m.Name)
+		})
+		if err != nil && !errors.Is(err, projectx.ErrNotFound) {
+			log.Printf("project %s: that session %s was not resumed is not recorded: %v", n.project, m.Name, err)
 		}
-		return projectx.NoteNotResumed(ctx, project, name)
-	})
-	if err != nil {
-		log.Printf("session %s: that it was not resumed is not recorded: %v", m.Name, err)
 	}
 }
 
-func noteResumed(ctx context.Context, m session.Meta) error {
-	return changePauses(ctx, m, projectx.NoteResumed)
-}
-
-func changePauses(ctx context.Context, m session.Meta, note func(ctx context.Context, project, session string) error) error {
-	ctx, cancel := context.WithTimeout(ctx, pauseWrite)
+// noteResumed notes the member's resume on every pause that holds the session, and lists those.
+func noteResumed(ctx context.Context, m session.Meta) (noted []resumeNote, err error) {
+	ctx, cancel := context.WithTimeout(ctx, pauseChange)
 	defer cancel()
 	over := projectsOver(m)
 	release, err := holdPauses(ctx, over, true)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer release()
 	for _, id := range over {
 		p, err := projectx.PauseOf(id)
-		if err == nil && p.InForce() {
-			err = note(ctx, id, m.Name)
-		}
 		if err != nil {
-			return err
+			return noted, err
 		}
+		if !p.Holds(m.Name) {
+			continue
+		}
+		if err := projectx.NoteResumed(ctx, id, m.Name); err != nil {
+			return noted, err
+		}
+		noted = append(noted, resumeNote{id, p.ID})
 	}
-	return nil
+	return noted, nil
 }
 
 func decodeProjectReq(w http.ResponseWriter, r *http.Request, v any) bool {

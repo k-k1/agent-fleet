@@ -248,9 +248,6 @@ func confirmPromptDelivery(m session.Meta, pane, prompt string, base deliverySna
 		return false, fmt.Errorf("prompt was delivered to a background agent, not the session " +
 			"(the pane's input box was bound to an agent); return the pane to the main conversation and resend")
 	}
-	if err := pausedSend(m.Name); err != nil {
-		return false, err
-	}
 	// Self-healing. The draft still in the composer means only the submit was lost, so
 	// resend Enter (safe: if it was submitted after all, Enter on an empty composer is a
 	// no-op). The draft gone as well means the whole line was swallowed, so retype and submit
@@ -262,10 +259,15 @@ func confirmPromptDelivery(m session.Meta, pane, prompt string, base deliverySna
 			return false, err
 		}
 		log.Printf("delivery: %s composer still holds the prompt — resending Enter", m.Name)
-		_ = tmuxx.Cmd("send-keys", "-t", pane, "Enter").Run()
+		if err := pressUnlessPaused(m.Name, func() error {
+			_ = tmuxx.Cmd("send-keys", "-t", pane, "Enter").Run()
+			return nil
+		}); err != nil {
+			return false, err
+		}
 	} else {
 		log.Printf("delivery: %s prompt vanished without a turn — retyping", m.Name)
-		if err := typeLineAndSubmitGuarded(&promptMarks{name: m.Name, prompt: prompt}, pane, nil, func() error { return dialogBeforeEnter(m.Name, pane, plan) }); err != nil {
+		if err := typeLineAndSubmitGuarded(&promptMarks{name: m.Name, prompt: prompt, unattended: true}, pane, func() error { return pausedSend(m.Name) }, func() error { return dialogBeforeEnter(m.Name, pane, plan) }); err != nil {
 			return false, fmt.Errorf("delivery retry: %w", err)
 		}
 	}

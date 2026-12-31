@@ -229,7 +229,7 @@ func watchSubmitFrom(g agents.SubmitGate, name, pane, text string, look submitLo
 				case last:
 					return submitHeld, held
 				case asked.Sub(entered) >= heldEnterEvery && submitCheckWindow-time.Since(start) >= enterObserve:
-					if pressKeys(pane, keyTimeout, "Enter") != nil {
+					if pressUnlessPausedFor(name, false, func() error { return pressKeys(pane, keyTimeout, "Enter") }) != nil {
 						return submitLeft, ""
 					}
 					entered = time.Now()
@@ -352,6 +352,6 @@ func nudgeDraft(g agents.SubmitGate, name, pane, text, launch string, mark uint6
 		return
 	}
 	if draft, read := g.ComposerDraft(s); read && g.OwnDraft(text, draft) && (taken == nil || !taken()) {
-		_ = pressKeys(pane, keyTimeout, "Enter")
+		_ = pressUnlessPaused(name, func() error { return pressKeys(pane, keyTimeout, "Enter") })
 	}
 }

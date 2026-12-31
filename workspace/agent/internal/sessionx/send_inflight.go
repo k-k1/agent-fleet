@@ -184,6 +184,8 @@ type promptMarks struct {
 	behindDraft  bool // the box held a draft when it was last looked at (lookAtBox)
 	send         *keySend
 	submit       func()
+	unattended   bool // typed by a delivery nobody waits for
+	forStop      bool // typed as a part of stopping the session, which a pause of its project does
 }
 
 // startsTurn reports that the send is a prompt. A slash command starts no turn, unless it goes in

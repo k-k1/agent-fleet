@@ -95,10 +95,11 @@ func NoteResumed(ctx context.Context, id, session string) error {
 	return err
 }
 
-// NoteNotResumed takes NoteResumed back, for a session that did not start.
-func NoteNotResumed(ctx context.Context, id, session string) error {
+// NoteNotResumed takes back what NoteResumed noted on that very pause, for a session that did not
+// start.
+func NoteNotResumed(ctx context.Context, id, pause, session string) error {
 	_, err := changePause(ctx, id, func(p *Project) {
-		if p.Pause.InForce() {
+		if p.Pause.InForce() && p.Pause.ID == pause {
 			p.Pause.Resumed = slices.DeleteFunc(p.Pause.Resumed, func(s string) bool { return s == session })
 		}
 	})

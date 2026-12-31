@@ -438,7 +438,7 @@ func TestInputDoesNotReopenAPausedRuntime(t *testing.T) {
 	p := newPauseProbe(t)
 	own := p.launch(map[string]any{"kind": "codex", "driver": "managed"})
 	p.ask(HandleProjectPause)
-	if err := noteResumed(context.Background(), own); err != nil {
+	if _, err := noteResumed(context.Background(), own); err != nil {
 		t.Fatal(err)
 	}
 	prev := managedAlive
@@ -451,38 +451,167 @@ func TestInputDoesNotReopenAPausedRuntime(t *testing.T) {
 	}
 }
 
-// A Terminal delivery waits for the CLI long after its request: it looks at the pause as it types,
-// and again before it types a second time.
+// A Terminal delivery waits for the CLI long after its request. It looks at the pause before the
+// text goes in, before each Enter, and before it types a second time.
 func TestPauseStopsADetachedDelivery(t *testing.T) {
-	for _, typed := range []int{0, 1} {
-		m, _, keys, _ := rejectedPlanReply(t, false)
-		enterBlocker = storedDialog
-		ctx := context.Background()
-		project, err := projectx.Create(ctx, projectx.Draft{Name: "Checkout"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		UpdateSessionMeta(m.Name, func(cur *session.Meta) bool { cur.ProjectID = project.ID; return true })
-		pause := func() {
-			if _, err := projectx.SetPaused(ctx, project.ID); err != nil {
-				t.Error(err)
+	for _, c := range []struct {
+		at             string
+		typings, enter int
+	}{{"before the text", 0, 0}, {"before the Enter", 1, 0}, {"before the second Enter", 1, 1}, {"before the retype", 1, 2}} {
+		t.Run(c.at, func(t *testing.T) {
+			m, _, keys, _ := rejectedPlanReply(t, false)
+			enterBlocker = storedDialog
+			ctx := context.Background()
+			project, err := projectx.Create(ctx, projectx.Draft{Name: "Checkout"})
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		n := 0
-		prevPause, prevConfirm, prevRetry := submitPause, deliveryConfirmWindow, deliveryRetryWindow
-		deliveryConfirmWindow, deliveryRetryWindow = 150*time.Millisecond, 150*time.Millisecond
-		submitPause = func(time.Duration) {
-			if n++; n == 1 {
-				pause()
+			UpdateSessionMeta(m.Name, func(cur *session.Meta) bool { cur.ProjectID = project.ID; return true })
+			reach := func(at string) {
+				if at != c.at {
+					return
+				}
+				if _, err := changePause(ctx, project.ID, projectx.SetPaused); err != nil {
+					t.Error(err)
+				}
 			}
+			typings := 0
+			prevPause, prevNudge, prevConfirm, prevRetry := submitPause, initialNudgePause, deliveryConfirmWindow, deliveryRetryWindow
+			t.Cleanup(func() {
+				submitPause, initialNudgePause, deliveryConfirmWindow, deliveryRetryWindow = prevPause, prevNudge, prevConfirm, prevRetry
+			})
+			deliveryConfirmWindow, deliveryRetryWindow = 300*time.Millisecond, 150*time.Millisecond
+			submitPause = func(time.Duration) { typings++; reach("before the Enter") }
+			initialNudgePause = func() {
+				reach("before the second Enter")
+				if c.at == "before the retype" {
+					go func() {
+						for enterCount(keys()) < 2 {
+							time.Sleep(5 * time.Millisecond)
+						}
+						reach(c.at)
+					}()
+				}
+			}
+			reach("before the text")
+			got := typeInitialPrompt(m.Name, "use tabs instead")
+			if n := enterCount(keys()); got == session.InitialPromptDelivered || typings != c.typings || n != c.enter {
+				t.Errorf("%s after %d typings and %d Enters, want %d and %d; keys %q", got, typings, n, c.typings, c.enter, keys())
+			}
+		})
+	}
+}
+
+// A record that cannot be read says nothing about a pause, so no prompt goes in on it.
+func TestPauseIsNotGuessedFromAnUnreadableSession(t *testing.T) {
+	p := newPauseProbe(t)
+	p.has(session.Meta{Name: "own", ProjectID: p.project.ID})
+	if err := os.WriteFile(session.MetaPath("own"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pressed := false
+	if err := pressUnlessPaused("own", func() error { pressed = true; return nil }); err == nil || pressed {
+		t.Errorf("answered %v, pressed %v", err, pressed)
+	}
+	if err := pressUnlessPaused("gone", func() error { pressed = true; return nil }); err != nil || !pressed {
+		t.Errorf("a session without a record: %v, pressed %v", err, pressed)
+	}
+}
+
+// A stop that takes long keeps no change of the pause waiting, and a start waits for it.
+func TestPauseChangesDuringASlowStop(t *testing.T) {
+	p := newPauseProbe(t)
+	own := p.launch(map[string]any{"kind": "codex", "driver": "managed"})
+	p.set(own.Name, true)
+	began, finish := make(chan bool), make(chan bool)
+	halt := haltPaused
+	haltPaused = func(m session.Meta) (session.Meta, error) {
+		began <- true
+		<-finish
+		return halt(m)
+	}
+	if _, err := changePause(context.Background(), p.project.ID, projectx.SetPaused); err != nil {
+		t.Fatal(err)
+	}
+	go stopPaused(p.project.ID)
+	<-began
+	at := time.Now()
+	p.ask(HandleProjectLift)
+	if took := time.Since(at); took > 2*time.Second {
+		t.Errorf("the lift took %s", took)
+	}
+	if _, ref := reserveLaunch(own, &own); ref == nil || ref.Code != "projects_busy" {
+		t.Errorf("a start beside the stop: %+v", ref)
+	}
+	started := make(chan int, 1)
+	go func() {
+		status, _ := p.signed(HandleProjectResume, map[string]any{"session": own.Name})
+		started <- status
+	}()
+	select {
+	case <-started:
+		t.Error("the start did not wait for the stop")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(finish)
+	if status := <-started; status != http.StatusOK {
+		t.Errorf("the start after the stop: %d", status)
+	}
+}
+
+// A resume that fails takes back its own note only: not that of another request for the same
+// session, nor one on a later pause.
+func TestAFailedResumeLeavesOthersAlone(t *testing.T) {
+	p := newPauseProbe(t)
+	own := p.launch(map[string]any{"kind": "codex", "driver": "managed"})
+	p.ask(HandleProjectPause)
+	ctx := context.Background()
+	old, err := noteResumed(ctx, own)
+	if err != nil || len(old) != 1 {
+		t.Fatalf("%v %v", old, err)
+	}
+	p.ask(HandleProjectLift)
+	p.ask(HandleProjectPause)
+	if _, err := noteResumed(ctx, own); err != nil {
+		t.Fatal(err)
+	}
+	noteNotResumed(own, old)
+	if got := p.stored(); !slices.Equal(got.Resumed, []string{own.Name}) {
+		t.Errorf("resumed: %v", got.Resumed)
+	}
+	second, err := noteResumed(ctx, own)
+	if err != nil || len(second) != 0 {
+		t.Errorf("a second request noted %v %v", second, err)
+	}
+
+	// Two at once: the second waits until the first is settled.
+	p.ask(HandleProjectLift)
+	p.ask(HandleProjectPause)
+	entered, answer := make(chan bool, 2), make(chan bool)
+	first := true
+	managedDrivers["codex"] = resumeDriver{promptProbeDriver{h: promptProbeHandle{sent: &p.sent}}, func() {
+		if first {
+			first = false
+			entered <- true
+			<-answer
 		}
-		t.Cleanup(func() { submitPause, deliveryConfirmWindow, deliveryRetryWindow = prevPause, prevConfirm, prevRetry })
-		if typed == 0 {
-			pause()
-		}
-		if got := typeInitialPrompt(m.Name, "use tabs instead"); got == session.InitialPromptDelivered || n != typed {
-			t.Errorf("%s after %d typings, want %d; keys %q", got, n, typed, keys())
-		}
+	}}
+	results := make(chan int, 2)
+	resume := func() {
+		status, _ := p.signed(HandleProjectResume, map[string]any{"session": own.Name})
+		results <- status
+	}
+	go resume()
+	<-entered
+	go resume()
+	select {
+	case status := <-results:
+		t.Errorf("the second resume did not wait: %d", status)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(answer)
+	if a, b := <-results, <-results; a != http.StatusOK || b != http.StatusOK {
+		t.Errorf("answered %d and %d", a, b)
 	}
 }
 

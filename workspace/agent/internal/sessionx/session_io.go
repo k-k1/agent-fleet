@@ -610,11 +610,21 @@ func typeLineAndSubmitGuarded(marks *promptMarks, pane string, guard, beforeEnte
 			mine = &sp
 		}
 	}
-	if out, err := tmuxx.CombinedOutput("send-keys", "-t", pane, "Enter"); err != nil {
+	enter := func() error {
+		if out, err := tmuxx.CombinedOutput("send-keys", "-t", pane, "Enter"); err != nil {
+			return enterErr(err, out)
+		}
+		return nil
+	}
+	press := func(keys func() error) error { return pressUnlessPausedFor(name, marks.unattended, keys) }
+	if marks.forStop {
+		press = func(keys func() error) error { return keys() }
+	}
+	if err := press(enter); err != nil {
 		if mine != nil {
 			forgetSubmitted(name, *mine)
 		}
-		return enterErr(err, out)
+		return err
 	}
 	// A slash command is copilot's own and starts no turn: nothing to watch.
 	if !gated || !marks.startsTurn() {
@@ -1014,7 +1024,7 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 	var plan string // the plan pending when the keys last went in, for the delivery retry's look
 	// The marks go on with the keys and off with the working mark (beginSubmit). Not from the boot
 	// waits above, and not after a try that typed nothing.
-	marks := &promptMarks{name: name, prompt: prompt}
+	marks := &promptMarks{name: name, prompt: prompt, unattended: true}
 	defer marks.release()
 	submit := func(again bool, until time.Time) error {
 		if gated {
@@ -1115,11 +1125,8 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 		case !time.Now().Before(until):
 			return &heldInBox{draft: draft}
 		}
-		if pausedSend(name) != nil {
-			return errSubmitLeft
-		}
 		// The Enter goes now, on the draft just read, and the watch starts from that sight.
-		if pressKeys(pane, keyTimeout, "Enter") != nil {
+		if pressUnlessPaused(name, func() error { return pressKeys(pane, keyTimeout, "Enter") }) != nil {
 			return errSubmitLeft
 		}
 		entered := time.Now()
@@ -1195,7 +1202,7 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 	} else if st, ok := status.Read(sid); !ok || st.Rev == before.Rev || !status.ModalState(st.State) {
 		// A dialog recorded since proves the first Enter submitted, and a second one would answer it.
 		if !connectorSignInOnPane(kind, pane) {
-			_ = tmuxx.Run("send-keys", "-t", pane, "Enter")
+			_ = pressUnlessPaused(name, func() error { return tmuxx.Run("send-keys", "-t", pane, "Enter") })
 		}
 	}
 	// A real task starts a turn — mark working so the chip reacts before the agent's hook,
@@ -1263,7 +1270,7 @@ func disconnectRemoteControl(name string, m session.Meta) {
 	if pane == "" {
 		return
 	}
-	if typeLineAndSubmit(name, pane, "/remote-control") != nil {
+	if typeLineAndSubmitGuarded(&promptMarks{name: name, prompt: "/remote-control", forStop: true}, pane, nil, nil) != nil {
 		return
 	}
 	time.Sleep(300 * time.Millisecond) // let the menu render

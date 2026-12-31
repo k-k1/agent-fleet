@@ -9,6 +9,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
@@ -73,6 +74,11 @@ func HandleStartSession(w http.ResponseWriter, r *http.Request) {
 func startSession(w http.ResponseWriter, r *http.Request, name string, purpose reserveFor) (started bool) {
 	if !session.ValidName(name) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_name", "invalid session name")
+		return false
+	}
+	if !awaitStop(r.Context(), name) {
+		ref := refusedByPause(nil, projectx.ErrBusy)
+		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
 		return false
 	}
 	// Lock order everywhere: the lifecycle gate, then the retire gate (a Managed input holds a
