@@ -438,8 +438,12 @@ func TestARoleGoesBackWithoutAnyWrite(t *testing.T) {
 			m := p.starting(map[string]any{"kind": "codex", "driver": "managed", "coordinator_replaces": old.Name})
 			stored, _ := projectPrompts.Read(m.Name)
 			again := map[string]any{"session": m.Name, "prompt": stored.ID, "again": true}
-			for range 2 { // the second attempt gives back what it took, not what the first one did
-				failCoordinatorRef(t)
+			// The second attempt gives back what it took, not what the first one did. At the third the
+			// role is given back, and only the state is not saved.
+			for i := range 3 {
+				if i < 2 {
+					failCoordinatorRef(t)
+				}
 				noteProjectPromptNotTaken(m.Name, p.sent[len(p.sent)-1].ClientMessageID, true)
 				UpdateSessionMeta(m.Name, func(m *session.Meta) bool {
 					m.InitialPromptState = state
@@ -455,6 +459,35 @@ func TestARoleGoesBackWithoutAnyWrite(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An attempt that cannot be recorded as on its way is not sent.
+func TestAnUnrecordedAttemptIsNotSent(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	m := p.starting(map[string]any{"kind": "codex", "driver": "managed"})
+	noteProjectPromptNotTaken(m.Name, p.sent[len(p.sent)-1].ClientMessageID, true)
+	stored, _ := projectPrompts.Read(m.Name)
+	dir := filepath.Dir(session.MetaPath(m.Name))
+	beforeProjectRaise = func() {
+		if err := os.Chmod(dir, 0o500); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { beforeProjectRaise = nil; _ = os.Chmod(dir, 0o700) })
+	again := map[string]any{"session": m.Name, "prompt": stored.ID, "again": true}
+	sent := len(p.sent)
+	if status, out := p.signed(HandleProjectDeliver, again); status != http.StatusInternalServerError || len(p.sent) != sent {
+		t.Errorf("sent over a state that was not saved: %d %v", status, out)
+	}
+	p.wantCoordinator("")
+	beforeProjectRaise = nil
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if status, out := p.signed(HandleProjectDeliver, again); status != http.StatusOK || len(p.sent) != sent+1 {
+		t.Errorf("sent once there was room: %d %v", status, out)
+	}
+	p.wantCoordinator(m.Name)
 }
 
 // The list can show a starting session by its pane before it has a record.

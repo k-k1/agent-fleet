@@ -128,6 +128,7 @@ func noteProjectPromptNotTaken(name, id string, unsent bool) {
 // Any attempt counts: the task arrived, also when a later one is on its way.
 func noteProjectPromptTaken(name, id string) {
 	defer appointing.CompareAndDelete(name, id)
+	unsentAttempts.CompareAndDelete(name, id)
 	if p, ok := projectPrompts.Read(name); !ok || !p.sentAs(id) {
 		return
 	}
@@ -370,9 +371,6 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusConflict, "project_prompt_busy", "this session's first prompt is still on its way")
 		return
 	}
-	if beforeProjectRaise != nil {
-		beforeProjectRaise()
-	}
 	if p.Attempts > 0 && p.unsent(m) {
 		err := unappoint(name)
 		if err == nil {
@@ -382,6 +380,9 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 			writeAppointErr(w, err)
 			return
 		}
+	}
+	if beforeProjectRaise != nil {
+		beforeProjectRaise()
 	}
 	mayDuplicate := p.Attempts > 0
 	p.Attempts++
@@ -522,7 +523,9 @@ const metaGone = "gone"
 // given back first (unappoint), which the caller did not do.
 func raiseProjectPrompt(name string, p projectPrompt, seen string, again, duplicate bool) (prev string, raised initialRaise, err error) {
 	prev = metaGone
-	UpdateSessionMeta(name, func(m *session.Meta) bool {
+	// Checked: an attempt sent over a state that still says "failed" would be sent again later
+	// without a word about a duplicate.
+	_, wrote, werr := updateSessionMetaChecked(name, func(m *session.Meta) bool {
 		prev = m.InitialPromptState
 		if prev == session.InitialPromptPending || p.Attempts > 1 && (prev != seen || prev == session.InitialPromptDelivered || !again || prev != session.InitialPromptFailed && !duplicate) {
 			return false
@@ -535,6 +538,12 @@ func raiseProjectPrompt(name string, p projectPrompt, seen string, again, duplic
 		raised = raiseInitialPromptLocked(name)
 		return true
 	})
+	if err == nil {
+		err = werr
+	}
+	if !wrote {
+		raised = 0
+	}
 	return prev, raised, err
 }
 

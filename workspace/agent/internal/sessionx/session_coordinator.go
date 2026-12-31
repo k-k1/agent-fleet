@@ -79,14 +79,14 @@ func readCoordinatorRef(project string) (coordinatorRef, error) {
 	return ref, nil
 }
 
-// notGivenBack holds the attempts, as session name to messageID, that certainly were not sent and
-// whose role could not be given back on disk. The same full disk can keep the session's state from
-// being saved as failed, so the outcome has to be known without it.
-var notGivenBack sync.Map
+// unsentAttempts holds the last attempt of a coordinator that certainly was not sent, as session name
+// to messageID. A full disk can keep the session's state from being saved as failed and the role from
+// being given back, so the outcome has to be known without either.
+var unsentAttempts sync.Map
 
 // unsent reports whether the last attempt at m's first prompt certainly did not arrive.
 func (p projectPrompt) unsent(m session.Meta) bool {
-	id, ok := notGivenBack.Load(m.Name)
+	id, ok := unsentAttempts.Load(m.Name)
 	return ok && id == p.messageID() || m.InitialPromptState == session.InitialPromptFailed
 }
 
@@ -106,7 +106,6 @@ func saveUnsent(m session.Meta, p projectPrompt) (session.Meta, error) {
 	if !wrote {
 		return m, fmt.Errorf("the record of session %s is gone", m.Name)
 	}
-	notGivenBack.CompareAndDelete(m.Name, p.messageID())
 	return cur, nil
 }
 
@@ -352,6 +351,7 @@ func unappoint(name string) error {
 	if m, found := session.ReadMeta(name); !ok || !found || m.CoordinatorKey == "" {
 		return nil
 	}
+	unsentAttempts.Store(name, p.messageID())
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	err := projectx.Hold(ctx, p.Project, func() error {
@@ -370,7 +370,6 @@ func unappoint(name string) error {
 	if err == nil || errors.Is(err, projectx.ErrNotFound) {
 		return nil
 	}
-	notGivenBack.Store(name, p.messageID())
 	log.Printf("session %s: its role as coordinator was not taken back on disk: %v", name, err)
 	return err
 }
