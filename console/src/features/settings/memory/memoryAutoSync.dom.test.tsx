@@ -21,7 +21,8 @@ vi.mock("../../../core/store/workspace.ts", () => ({
 const { AgentMemorySwitch } = await import("./memoryChanges.tsx");
 const { ConfirmProvider } = await import("../../../ui/ConfirmProvider.tsx");
 const { ToastProvider } = await import("../../../ui/ToastProvider.tsx");
-const { getSettings, setSettings, settingsDefaults } = await import("../../../lib/settings.ts");
+const { getSettings, setSettings, settingsDefaults, cancelPrefsTimersForTest } = await import("../../../lib/settings.ts");
+const { itHoldsPrefsSaves } = await import("../../../test/prefsSavesHeld.ts");
 const { t } = await import("../../../lib/i18n/index.ts");
 
 let root: Root | null = null;
@@ -66,6 +67,9 @@ const cancelBtn = () => document.body.querySelector<HTMLButtonElement>(".ui-conf
 const idle = { phase: "off", want: false, settled: true, nativeMemoryOff: false };
 
 beforeEach(() => {
+  // No debounced save in this file: the stand-in does not keep what is saved, so a save that a slow
+  // run lets through drops the switch the test has just set.
+  cancelPrefsTimersForTest();
   wsState = "running";
   setSettings(settingsDefaults());
 });
@@ -80,6 +84,8 @@ afterEach(() => {
   document.body.innerHTML = "";
   setSettings(settingsDefaults());
 });
+
+itHoldsPrefsSaves(await import("../../../lib/settings.ts"));
 
 describe("flipping the Agent memory switch", () => {
   it("says what the import will do, saves nothing on a no, and saves + wakes the Agent on a yes", async () => {

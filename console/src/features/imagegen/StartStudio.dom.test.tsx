@@ -71,7 +71,8 @@ const { StartStudioModal } = await import("./parts/StartStudioModal.tsx");
 const { useReposStore } = await import("../repos/store.ts");
 const { useSpacesStore } = await import("../spaces/store.ts");
 const { attachLastKey } = await import("./attachPlan.ts");
-const { getSettings, setSettings } = await import("../../lib/settings.ts");
+const { getSettings, setSettings, cancelPrefsTimersForTest } = await import("../../lib/settings.ts");
+const { itHoldsPrefsSaves } = await import("../../test/prefsSavesHeld.ts");
 const saveDefaultRoute = (route?: string, connection?: string) => {
   setSettings({ agentLaunchDefaults: { ...getSettings().agentLaunchDefaults, claude: { ...getSettings().agentLaunchDefaults.claude, route: route ? { route, ...(connection ? { connection } : {}) } : undefined } } });
   setLocale("ja");
@@ -124,6 +125,9 @@ const sessionPost = () => posts.find((p) => p.path === "api/sessions")?.body;
 const studioPost = () => posts.find((p) => p.path === "api/imagegen/studios")?.body;
 
 beforeEach(() => {
+  // No debounced save in this file: the stand-in reads the preferences back empty, and a save that a
+  // slow run lets through applies that over the language and the default the test has just set.
+  cancelPrefsTimersForTest();
   g.IS_REACT_ACT_ENVIRONMENT = true;
   // Before setLocale: writing a setting applies the stored language again.
   saveDefaultRoute(undefined);
@@ -148,10 +152,12 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  await act(async () => root.unmount());
-  host.remove();
+  await act(async () => root?.unmount());
+  host?.remove();
   document.body.innerHTML = "";
 });
+
+itHoldsPrefsSaves(await import("../../lib/settings.ts"));
 
 describe("start a studio from a working-copy row", () => {
   it("will not start until an image model is picked", async () => {

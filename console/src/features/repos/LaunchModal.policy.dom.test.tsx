@@ -33,7 +33,8 @@ vi.mock("../../core/api/client.ts", () => ({
 
 const { LaunchModal } = await import("./LaunchModal.tsx");
 const { resetAttachDraftDB } = await import("../../lib/attachDraft.ts");
-const { getSettings, setSettings } = await import("../../lib/settings.ts");
+const { getSettings, setSettings, cancelPrefsTimersForTest } = await import("../../lib/settings.ts");
+const { itHoldsPrefsSaves } = await import("../../test/prefsSavesHeld.ts");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { useSettingsUI } = await import("../settings/store.ts");
@@ -97,6 +98,9 @@ const setDefault = (kind: string, route: { route: string; connection?: string } 
   setSettings({ agentLaunchDefaults: { ...getSettings().agentLaunchDefaults, [kind]: { ...getSettings().agentLaunchDefaults[kind], route } } });
 
 beforeEach(() => {
+  // No debounced save in this file: the stand-in reads the preferences back empty, so a save that a
+  // slow run lets through removes the default the test has just set.
+  cancelPrefsTimersForTest();
   localStorage.clear();
   // These suites drive the agent, model and advanced controls, which sit in the Details fold
   // (ADR 0142 decision 7); start with it open, as a device that left it open does. The fold
@@ -118,6 +122,8 @@ afterEach(() => {
   root = null;
   host.remove();
 });
+
+itHoldsPrefsSaves(await import("../../lib/settings.ts"));
 
 describe("route step", () => {
   it("lists only the allowed routes, before the model", async () => {
