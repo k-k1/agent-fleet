@@ -20,7 +20,7 @@ vi.mock("../../../core/store/workspace.ts", () => ({
   wsStartBusy: () => false,
 }));
 
-const { SettingsDialog } = await import("../SettingsDialog.tsx");
+const { SettingsScreen } = await import("../SettingsScreen.tsx");
 const { useSettingsUI } = await import("../store.ts");
 
 let root: Root | null = null;
@@ -34,7 +34,7 @@ async function mount() {
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
-  await act(async () => root!.render(<SettingsDialog />));
+  await act(async () => root!.render(<SettingsScreen />));
   await flush();
 }
 const selectedTab = () => document.querySelector("[role=tab][aria-selected=true]")?.id.replace(/^.*-tab-/, "");

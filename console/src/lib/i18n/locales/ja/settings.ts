@@ -813,7 +813,7 @@ export const settings = {
   "display.pane_layout_note": "このブラウザだけに適用され、分割方式とタブ方式の配置はそれぞれ保存されます。",
   "keys.cmd.memoAdd": "メモを追加",
 
-  // === P5 設定ダイアログ枠（SettingsDialog タブ/タイトル） ===
+  // === The settings screen: pages and title (SettingsScreen) ===
   "set.title": "設定",
   "set.tab_display": "表示",
   "set.tab_keys": "キー操作",
@@ -853,6 +853,17 @@ export const settings = {
   "set.search_results": "検索結果",
   "set.search_page": "ページ",
   "set.back": "設定一覧",
+  "set.back_to_work": "作業に戻る",
+  "set.scopes": "設定の種類",
+  "set.scope_me": "自分",
+  "set.scope_agents": "エージェント",
+  "set.scope_connections": "接続",
+  "set.scope_tenant": "テナント",
+  "set.scope_deployment": "デプロイメント",
+  "set.scope_reports": "レポート",
+  "set.leave_title": "保存せずに移動しますか？",
+  "set.leave_body": "このページに入力した内容は、まだ保存していません。",
+  "set.leave_discard": "破棄して移動",
   "set.link_missing": "「{name}」はこのページに表示されていません。",
   "set.link_unknown": "このリンクが指す設定が見つかりません。なくなったか、別のバージョンの設定の可能性があります。",
   "set.link_page": "この環境では、このページを利用できません。",

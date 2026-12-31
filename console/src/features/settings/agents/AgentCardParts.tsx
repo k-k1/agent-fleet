@@ -14,6 +14,7 @@ import type { SessionKind } from "../../../agents/kindTable.ts";
 import { agentOf, nonPlanModeLabel } from "../../../agents/registry.ts";
 import { Choice, OnOff, Select } from "../parts/controls.tsx";
 import { SettingRow, SettingsDisclosure } from "../parts/cardSettings.tsx";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 export { SettingRow };
 
@@ -214,6 +215,7 @@ function ClaudeCustomModelsRow() {
   const s = useSettings();
   const tr = useT();
   const [value, setValue] = useState("");
+  useReportDirty(value !== "");
   const id = value.trim();
   const duplicate = s.claudeCustomModels.some((m) => m.toLowerCase() === id.toLowerCase());
   const valid = /^claude-[a-z0-9][a-z0-9._\-[\]]*$/i.test(id) && !duplicate;

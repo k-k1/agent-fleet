@@ -14,7 +14,7 @@ Configure outbound access to members’ MCP servers and inbound access from exte
 | Direction | Member action | Deployment administrator action |
 |---|---|---|
 | Outbound (session to MCP server) | Register the server in Settings → Connections → MCP servers (used by sessions). | Add the endpoint to the allowlist and allow the public paths required by OAuth servers. |
-| Inbound (external client to workspace) | Issue a token in Settings → Outside access → MCP tokens & apps, or connect with OAuth. | Enable `/mcp` and configure trusted client hosts if using OAuth. |
+| Inbound (external client to workspace) | Issue a token in Settings → Connections → Outside access → MCP tokens & apps, or connect with OAuth. | Enable `/mcp` and configure trusted client hosts if using OAuth. |
 
 ## Members’ MCP servers
 
@@ -57,7 +57,7 @@ A tenant definition distributed from the catalog is pinned to the Registry entry
 
 ## Enable inbound MCP connections
 
-Members issue a token under Settings > Outside access > MCP tokens & apps and drive the workspace from Claude Code or Claude Desktop on their own machine.
+Members issue a token under Settings > Connections > Outside access > MCP tokens & apps and drive the workspace from Claude Code or Claude Desktop on their own machine.
 
 - The entry point is `/mcp` (Bearer authentication). On the deployment side, `AF_MCP_ENABLED` and whether the ingress passes `/mcp` decide it.
 - Members choose the scope (read, write, admin:dangerous) and the expiry, and revoke tokens themselves.
@@ -249,7 +249,7 @@ mcp-call endpoint="/mcp" http_method="POST" status=400 latency_ms=2 principal="g
 | `tool_error` | A `tools/call` that ran and failed (200 with `isError`). The body is not written |
 
 - Tokens, the `Authorization` value, request arguments and tool results are never recorded; only the tool or prompt name of `tools/call` and `prompts/get` is.
-- Authenticated calls are readable by the member under Settings > Outside access > MCP tokens & apps, "**Recent calls**": the last 50 per token or connection, in memory only and lost on restart.
+- Authenticated calls are readable by the member under Settings > Connections > Outside access > MCP tokens & apps, "**Recent calls**": the last 50 per token or connection, in memory only and lost on restart.
 - "Recent calls" is **per Control Plane replica**. With several replicas, search every replica's log. 405s and unauthenticated requests are only in the log.
 
 ## Related

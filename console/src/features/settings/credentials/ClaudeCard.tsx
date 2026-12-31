@@ -9,6 +9,7 @@ import { ProviderCard, StatusPill, Hint, DisconnectButton, ReauthButton } from "
 import { ConnPaused, type LoginFlow } from "../agents/AgentCardParts.tsx";
 import type { ProviderConn } from "../../../types/session.ts";
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 // Claude: OAuth connect (start → approve in a new tab → paste code → complete). Its behaviour
 // settings (Remote Control / notifications / idle compaction / RTK) are on the Agents page.
@@ -25,6 +26,7 @@ export function ClaudeCard({
   const toast = useToast();
   const [flow, setFlow] = useState<LoginFlow | null>(null);
   const [code, setCode] = useState("");
+  useReportDirty(flow !== null && code !== "");
   const [busy, setBusy] = useState(false);
 
   const start = async () => {

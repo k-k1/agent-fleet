@@ -67,7 +67,7 @@ The muse picker receives a list from the running session over its protocol. It i
 
 ## Sign-in methods
 
-Open the agent's card under **Settings** → **Connections** → **Model credentials**.
+Open the agent's card under **Settings** → **Agents** → **Model credentials**.
 
 | Kind | Sign-in method |
 |---|---|
@@ -81,7 +81,7 @@ Open the agent's card under **Settings** → **Connections** → **Model credent
 | agy | Sign in from its card under **Model credentials**. |
 | lcpp | See [lcpp connection settings](#lcpp-connection-settings). |
 | muse | See [Muse Code installation and authentication](#muse-code-installation-and-authentication). |
-| pi | Open **Settings → Connections → Model credentials**. For **Gemini API** or **OpenAI API**, save the provider key and choose **Gemini 4 Hydrogen** or **GPT-6 Luna**, respectively. For **ChatGPT Subscription**, sign in on the **Pi · ChatGPT** card and choose a model from the signed-in account's list. |
+| pi | Open **Settings → Agents → Model credentials**. For **Gemini API** or **OpenAI API**, save the provider key and choose **Gemini 4 Hydrogen** or **GPT-6 Luna**, respectively. For **ChatGPT Subscription**, sign in on the **Pi · ChatGPT** card and choose a model from the signed-in account's list. |
 | shell | No sign-in is required. |
 | ssm | Uses the workspace's AWS SSM connection. |
 
@@ -249,7 +249,7 @@ Claude supports explicit model routes in Terminal (CLI) execution. Sessions with
 
 | Route | Authentication and billing |
 |---|---|
-| `anthropic-api` | Uses the key saved under **Settings** → **Connections** → **Model credentials** → **Anthropic API key** and bills by usage. |
+| `anthropic-api` | Uses the key saved under **Settings** → **Agents** → **Model credentials** → **Anthropic API key** and bills by usage. |
 | `anthropic-subscription` | Uses the claude.ai sign-in in the workspace. |
 | Amazon Bedrock | Uses an AWS profile with **Model route** enabled and records Amazon Bedrock usage as metered. |
 

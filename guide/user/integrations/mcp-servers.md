@@ -244,7 +244,7 @@ MCP definitions committed in a repository (such as `.mcp.json`) are not managed 
 
 ## See your MCP call counts
 
-Open **⚙ Settings → Workspace → "MCP call counts"** to view daily tool call counts sent by your workspace to tenant-distributed MCP servers, broken down by day and server. Tenant administrators see the same counts across all members.
+Open **⚙ Settings → Reports → "MCP call counts"** to view daily tool call counts sent by your workspace to tenant-distributed MCP servers, broken down by day and server. Tenant administrators see the same counts across all members.
 
 - **Sent** includes **assumed** calls: invocations dispatched without a confirmed response still count as sent.
 - **Not collected** indicates the Control Plane received no report for that day (for example, while the workspace was stopped), not zero calls. A **Partial** day may undercount actual invocations.

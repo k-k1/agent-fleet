@@ -24,7 +24,7 @@ const ROOTS: { file: string; scope: string; markers: string[] }[] = [
   { file: "features/mirror/MirrorView.tsx", scope: "mirrorview", markers: ["ui-bare-btns", "ui-bare-btns--mirror"] },
   { file: "features/sharing/SharedSessionView.tsx", scope: "shared-view", markers: ["ui-bare-btns", "ui-bare-btns--shared"] },
   { file: "features/terminal/OnboardingCard.tsx", scope: "onboard-scope", markers: ["ui-bare-btns"] },
-  { file: "features/settings/SettingsDialog.tsx", scope: "settings-modal", markers: ["ui-bare-btns", "ui-bare-btns--settings"] },
+  { file: "features/settings/SettingsScreen.tsx", scope: "settings-modal", markers: ["ui-bare-btns", "ui-bare-btns--settings"] },
   { file: "features/settings/TenantDialog.tsx", scope: "settings-modal", markers: ["ui-bare-btns", "ui-bare-btns--settings"] },
   { file: "features/settings/AdminDialog.tsx", scope: "settings-modal", markers: ["ui-bare-btns", "ui-bare-btns--settings"] },
 ];

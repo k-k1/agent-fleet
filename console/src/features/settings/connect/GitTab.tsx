@@ -31,6 +31,7 @@ import {
   type GitOAuthAvailability,
   type SvnServer,
 } from "./connectApi.ts";
+import { useReportDirty, useReportEdited } from "../parts/dirtyScope.tsx";
 
 interface RowProps {
   st: GitHostConn | undefined;
@@ -140,6 +141,7 @@ function SvnCard({ servers, reload }: { servers: SvnServer[]; reload: () => void
   const [prefix, setPrefix] = useState("");
   const [user, setUser] = useState("");
   const [pass, setPass] = useState("");
+  useReportDirty(prefix !== "" || user !== "" || pass !== "");
   const [trust, setTrust] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -233,12 +235,15 @@ function GlobalIdentity() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(["", ""]);
+  useReportEdited([name.trim(), email.trim()], saved);
   useEffect(() => {
     getGlobalGitIdentity()
       .then((d) => {
         if (isOk(d)) {
           setName(d.name || "");
           setEmail(d.email || "");
+          setSaved([d.name || "", d.email || ""]);
         }
       })
       .catch(() => {});
@@ -251,6 +256,7 @@ function GlobalIdentity() {
         toast(tr("common.save_failed_msg", { msg: String(res.error.message || res.error) }));
         return;
       }
+      setSaved([name.trim(), email.trim()]);
       toast(tr("git.global_identity_saved"), { kind: "success" });
     } finally {
       setBusy(false);
@@ -283,6 +289,7 @@ function GithubRow({ st, reload, oauthAvailable, installURL }: RowProps & { inst
   const [mode, setMode] = useState("idle"); // idle | oauth | token
   const [oauth, setOauth] = useState<{ user_code: string; verification_uri: string; status: string } | null>(null);
   const [token, setToken] = useState("");
+  useReportDirty(mode === "token" && token !== "");
   // What the last OAuth grant reported. It outlives the toast because the card it concerns
   // switches to the connected view, which is where the member has to act on it.
   const [grant, setGrant] = useState<{ notInstalled?: boolean; installURL?: string; expires?: boolean } | null>(
@@ -455,6 +462,7 @@ function BitbucketRow({ st, reload, oauthAvailable }: RowProps) {
   const [status, setStatus] = useState("");
   const [username, setUsername] = useState("");
   const [token, setToken] = useState("");
+  useReportDirty(mode === "token" && (username !== "" || token !== ""));
 
   const startOAuth = async () => {
     const res = await startBitbucketOAuth();

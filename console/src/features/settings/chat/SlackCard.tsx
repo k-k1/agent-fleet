@@ -12,6 +12,7 @@ import { isOk } from "../api.ts";
 import { inspectSlack, listSlackChannels, putSlackConn, type ChatConn } from "./chatApi.ts";
 import { SettingsPanel, PsRow, CHAT_EVENTS, ALL_EVENTS } from "./chatCardParts.tsx";
 import { useGuardedPoll } from "../../../lib/readGuard.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 // SlackCard — the Socket-Mode twin of DiscordCard (docs/log/37 Slack follow-up). Two tokens (bot
 // xoxb- + app-level xapp-) → verify → pick channel → connect; details auto-save afterward.
@@ -37,6 +38,7 @@ export function SlackCard({ st, reload }: { st: ChatConn | undefined; reload: ()
   // An unconfirmed connect may turn out saved on the re-read: the verified token must not
   // outlive that, or a later disconnect would offer to reconnect with it.
   const connected = !!view;
+  useReportDirty(!connected && (insp !== null || botToken !== "" || appToken !== ""));
   const viewRef = useRef(view);
   viewRef.current = view;
   const saveSeq = useRef(0);

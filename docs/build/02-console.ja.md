@@ -224,13 +224,20 @@ CSS を持つ。一覧は `ls console/src/features`。製品が画面ごとに�
     なっていた。対処は両側から: 転写は折り返し（`overflow-wrap: anywhere`）、縦に読む面は
     `[data-swipe-y]` を宣言して、そこでの横のはみ出しは定義上事故とする。**判定自体は緩めない
     こと**: コードや diff のビューは本当に両方向へ動く。
-- **設定のダイアログは 3 つ**: 個人の設定・テナント設定（テナント管理者のもの）・管理（配備の
-  管理者のもの）。どのタブがあってどこにあるかは [guide/ref/settings.ja.md](../../guide/ref/settings.ja.md)。
+- **設定は 1 つの全画面で、まだ移していないダイアログが 2 つある**（ADR 0162）: 全画面には個人の設定が
+  あり、テナント設定（テナント管理者のもの）と管理（配備の管理者のもの）は、その上にダイアログで開く。
+  どのタブがあってどこにあるかは [guide/ref/settings.ja.md](../../guide/ref/settings.ja.md)。
   変更するときの規則:
-  - 個人の設定はグループ分けしたレール（`features/settings/SettingsDialog.tsx` の `GROUPS`）。スマホ
-    ではレール → 内容とドリルする。セクションのキーはディープリンクの id（`openSettings(section)`）
-    なので、レールを組み替えても保つ。どのセクションがどのグループにあるかは
-    `settingsRail.dom.test.tsx` が固定している。
+  - 画面には範囲のバーがあり、範囲ごとにグループ分けしたレールがある
+    （`features/settings/SettingsScreen.tsx` の `GROUPS`）。スマホではレール → 内容とドリルする。
+    セクションのキーはディープリンクの id（`openSettings(section)`）なので、レールを組み替えても保つ。
+    どのセクションがどの範囲のどのグループにあるかは `settingsRail.dom.test.tsx` が固定している。
+    範囲はセクションから決まる。範囲を指定したり保存したりはしない。
+  - 画面の実体は、ウィンドウと同じ大きさの `ui/Modal` である。作業画面は後ろでマウントされたままで、
+    戻る・Esc・フォーカスの戻り先は、ほかのダイアログと同じ仕組みで動く。
+  - 保存するまで入力を持つフォームは、`useReportDirty` か `useReportEdited`（`parts/dirtyScope.tsx`）で
+    それを知らせる。ページを離れるときに確認を出すためである。離れる操作はすべて
+    `features/settings/store.ts` の `leaveSettingsPage` を通す。
   - 設定はどれも `features/settings/items` に項目を持ち、要素に `data-settings-item` を付ける。
     Console の URL の `?settings=<id>` でその項目が開く（`items/link.ts`）。項目を隠すものは、
     その項目のために開くこと: 折りたたみは `holds` で中身を示し、ビューのあるページの項目は
@@ -250,10 +257,10 @@ CSS を持つ。一覧は `ls console/src/features`。製品が画面ごとに�
     `workspace/agent/knowledge/settings-links.md` から取る。このファイルは `items/linksDoc.test.ts` が
     リストから作り、照合する。リストやラベルを変えたら、`AF_UPDATE_SETTINGS_LINKS=1` でそのテストを動かす。
   - **設定は、表示しただけでは保存しない。** リンクは開くだけである
-    （`SettingsDialog.item.dom.test.tsx` と `orgItemLink.dom.test.tsx` が全ページを開き、書き込みが無いことを確かめる）。
+    （`SettingsScreen.item.dom.test.tsx` と `orgItemLink.dom.test.tsx` が全ページを開き、書き込みが無いことを確かめる）。
   - 配備にその能力が無いタブは出さない — 例えば AWS の請求が無い配備のクラウド費用、発行されない
     配備のプレビュー用サブドメイン。
-  - 管理機能は別のダイアログで、個人の設定には混ぜない。
+  - 管理機能は個人の設定には混ぜない。専用の範囲を持つ。
   - **テナント設定と管理のダイアログは器を共有し、テナント 1 つ分の面は 1 つのコンポーネント**
     （`features/settings/tenant/tenantScope.tsx`）。管理のレールは 2 段で、テナントを開くとレールごと
     そのテナントへ入れ替わる。同じテナントを別の入口から見ているだけなので、IA を二重にしない。

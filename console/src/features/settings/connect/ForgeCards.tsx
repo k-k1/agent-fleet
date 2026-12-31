@@ -16,6 +16,7 @@ import {
   type ForgeConn,
   type ForgeKind,
 } from "./connectApi.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 // GitLab and Gitea / Forgejo connections (#5793). Unlike GitHub and Bitbucket these are
 // identified by a base URL the member types, so there is one card per connected server and
@@ -145,6 +146,7 @@ function ForgeAddCard({ reload }: { reload: () => void }) {
   const [kind, setKind] = useState<ForgeKind>("gitlab");
   const [base, setBase] = useState(GITLAB_COM);
   const [token, setToken] = useState("");
+  useReportDirty(stage.at !== "idle" && token !== "");
   const [busy, setBusy] = useState(false);
 
   const open = (k: ForgeKind) => {

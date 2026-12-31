@@ -23,6 +23,7 @@ import { FieldGroup, deleteRow, pick, postJSON } from "./SsmTab.tsx";
 import { GcpProfileLoginModal, type GcpLoginProfile } from "../../gcplogin/GcpProfileLoginModal.tsx";
 import { useGcpLoginStore } from "../../gcplogin/store.ts";
 import { useGcpProfileLogout } from "../../gcplogin/useGcpProfileLogout.tsx";
+import { useReportEdited } from "../parts/dirtyScope.tsx";
 
 /** One row of GET /api/gcp/profiles. */
 export interface GcpProfile {
@@ -60,6 +61,7 @@ export function GcpTab() {
   const [f, setF] = useState<Record<string, string>>(emptyProfile);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<GcpProfile | null>(null);
+  useReportEdited(f, editing ? pick(editing, emptyProfile) : emptyProfile);
   const [busy, setBusy] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   // "Log in" / "Log in again" (ADR 0107 decision 3): the row's modal, and each row's login

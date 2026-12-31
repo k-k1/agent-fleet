@@ -5,6 +5,7 @@ import { putOpencodeKey } from "./credentialsApi.ts";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { ProviderCard, StatusPill, IssueLink } from "../parts/providerCard.tsx";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 /** One provider key a card offers: its env name in the store, the route it opens, and where the
  *  provider issues one. An empty env is the free-form custom entry. */
@@ -49,6 +50,7 @@ export function ProviderKeyCard({
   const [presetId, setPresetId] = useState(presets[0]?.id ?? "");
   const [customEnv, setCustomEnv] = useState("");
   const [key, setKey] = useState("");
+  useReportDirty(key !== "");
   const [busy, setBusy] = useState(false);
   const active = presets.find((p) => p.id === presetId) ?? presets[0];
   const envName = active ? (active.env || customEnv.trim().toUpperCase()) : "";

@@ -20,6 +20,11 @@ const holdBack = () => "hold" as const;
 
 interface ModalProps {
   title?: ReactNode;
+  /** The whole head, for a surface that has a bar of its own (the settings screen). It takes the
+   * place of the title and the close button, so it has to offer the way out, and `label` names the
+   * dialog. */
+  head?: ReactNode;
+  label?: string;
   onClose?: () => void;
   className?: string;
   as?: "div" | "form";
@@ -41,6 +46,8 @@ interface ModalProps {
 
 export function Modal({
   title,
+  head,
+  label,
   onClose,
   className = "",
   as = "div",
@@ -90,6 +97,7 @@ export function Modal({
     tabIndex: -1,
   };
   if (title) panelProps["aria-labelledby"] = titleId;
+  else if (label) panelProps["aria-label"] = label;
   if (as === "form") panelProps.onSubmit = onSubmit;
   // Portal to <body>: many modals are mounted deep inside the left rail sections,
   // and on mobile the rail is an off-canvas drawer with `transform: translateX()`.
@@ -106,14 +114,16 @@ export function Modal({
       onContextMenu={(e) => e.stopPropagation()}
     >
       <Panel {...panelProps}>
-        <header className="ui-modal-head">
-          <h3 className="ui-modal-title" id={titleId}>{title}</h3>
-          {lockClose ? (
-            <Icon name="loading" spin title={tr("ui.processing")} />
-          ) : (
-            <IconButton icon="close" label={tr("ui.close")} onClick={onClose} />
-          )}
-        </header>
+        {head ?? (
+          <header className="ui-modal-head">
+            <h3 className="ui-modal-title" id={titleId}>{title}</h3>
+            {lockClose ? (
+              <Icon name="loading" spin title={tr("ui.processing")} />
+            ) : (
+              <IconButton icon="close" label={tr("ui.close")} onClick={onClose} />
+            )}
+          </header>
+        )}
         {/* The contents are disabled, not the panel: an inert panel cannot hold focus, and Tab
             then walks into whatever is behind the dialog. React 19: `inert` is a boolean prop.
             display:contents (ui.css) leaves the head / body / foot layout to the panel. */}

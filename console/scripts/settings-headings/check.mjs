@@ -44,13 +44,14 @@ const TOP_SLACK = 4;
 // failure: it means the section broke, not that it has no headings.
 const NO_HEADINGS = new Set([
   "account", "memory", "memorysnapshots", "tracker", "chat", "mcp", "tokens", "usage", "cost", "uptime", "internalrepos",
+  "sessions", "imagegen", "agents", "ssh", "mcpcalls",
 ]);
 const SKILLS = "skills";
 const SKILLS_HEADINGS = 4;
 // Sections are named by their key (the rail's data-section), never by label: labels change
 // with the locale and with copy edits, and a stale one silently drops out of these lists.
-// The stub has no fixture for the limit board, and that section takes the dialog down without one.
-const SKIP = new Set(["limits"]);
+// The stub has no fixture for these, and they fail to render without one.
+const SKIP = new Set(["limits", "subscription"]);
 
 const ACCOUNT_BTN = "[...document.querySelectorAll('button')].find((b) => (b.textContent || '').includes('@'))";
 
@@ -78,7 +79,21 @@ async function openSettings(cdp) {
   await cdp.evaluate(`${ACCOUNT_BTN}.click()`);
   await sleep(600);
   await cdp.evaluate("[...document.querySelectorAll('[role=menuitem]')].find((m) => /設定|Settings/.test(m.textContent || '')).click()");
-  return until(cdp.evaluate, "document.querySelectorAll('.settings-rail-item').length", (v) => v > 5, 100);
+  await until(cdp.evaluate, "document.querySelectorAll('.settings-rail-item').length", (v) => v > 0, 100);
+}
+
+// The rail holds the pages of one scope. Tenant and Deployment open dialogs of their own.
+const showScope = async (cdp, scope) => {
+  await cdp.evaluate(`document.querySelector('.settings-scope[data-scope="${scope}"]').click()`);
+  await sleep(300);
+};
+async function allPages(cdp) {
+  const out = [];
+  for (const scope of await cdp.evaluate("[...document.querySelectorAll('.settings-scope:not([aria-haspopup])')].map((e) => e.dataset.scope)")) {
+    await showScope(cdp, scope);
+    out.push(...(await cdp.evaluate("[...document.querySelectorAll('.settings-rail-item')].map((e) => [e.dataset.section, (e.textContent || '').trim()])")).map((p) => [scope, ...p]));
+  }
+  return out;
 }
 
 const MEASURE = `(() => {
@@ -110,13 +125,15 @@ async function walk(size, check) {
     await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
       source: `try { localStorage.setItem("af-display-settings", ${JSON.stringify(JSON.stringify({ locale: LOCALE }))}); } catch (e) {}`,
     });
-    const n = await openSettings(cdp);
+    await openSettings(cdp);
+    const pages = await allPages(cdp);
+    check(pages.length > 30, `${size}: found the pages of every scope`, `${pages.length}`);
     let measured = 0;
-    for (let i = 0; i < n; i++) {
+    for (const [scope, key, name] of pages) {
+      if (SKIP.has(key)) continue;
       if (!(await cdp.evaluate("!!document.querySelector('.settings-rail-item')"))) await openSettings(cdp);
-      const [key, name] = await cdp.evaluate(`(() => { const it = document.querySelectorAll('.settings-rail-item')[${i}]; return it ? [it.dataset.section || "", (it.textContent || "").trim()] : ["", ""]; })()`);
-      if (!key || SKIP.has(key)) continue;
-      await cdp.evaluate(`document.querySelectorAll('.settings-rail-item')[${i}].click()`);
+      await showScope(cdp, scope);
+      await cdp.evaluate(`document.querySelector('.settings-rail-item[data-section="${key}"]').click()`);
       await sleep(1500);
       if (key === SKILLS) {
         // The catalog loads after the click; wait for every scope group rather than a fixed time.

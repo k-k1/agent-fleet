@@ -111,6 +111,7 @@ export function TopBar({ toggleNav, toggleLeft, toggleLeftMode }: TopBarProps) {
   useDismiss(apprRef, apprOpen, () => setApprOpen(false));
 
   const openSettings = useSettingsUI((st) => st.openSettings);
+  const openReports = useSettingsUI((st) => st.openReports);
   const openAdmin = useSettingsUI((st) => st.openAdmin);
   const openTenantSettings = useSettingsUI((st) => st.openTenantSettings);
   // Which deployment this is (lib/brand.ts) — the chip beside the wordmark.
@@ -153,6 +154,8 @@ export function TopBar({ toggleNav, toggleLeft, toggleLeftMode }: TopBarProps) {
   // copy-link work.
   const userGuide = guideLinkProps("README");
   const run = (fn: () => void) => {
+    // The item goes with the menu. A dialog it opens gives the focus back to what had it.
+    acctRef.current?.querySelector<HTMLElement>(".acct-btn")?.focus();
     setMenuOpen(false);
     fn();
   };
@@ -405,6 +408,9 @@ export function TopBar({ toggleNav, toggleLeft, toggleLeftMode }: TopBarProps) {
                 </Button>
                 <Button className="acct-item" role="menuitem" onClick={() => run(() => openSettings())}>
                   <Icon name="gear" /> {tr("topbar.settings")}
+                </Button>
+                <Button className="acct-item" role="menuitem" onClick={() => run(openReports)}>
+                  <Icon name="graph" /> {tr("topbar.reports")}
                 </Button>
                 {/* Tenant settings are the surface for tenants you administer, so membership
                     normally decides the entry point — but super_admin gets it too. The server

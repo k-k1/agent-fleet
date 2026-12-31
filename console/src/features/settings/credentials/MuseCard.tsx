@@ -11,6 +11,7 @@ import { ConnPaused, type DeviceFlow } from "../agents/AgentCardParts.tsx";
 import { NotInstalled } from "./NotInstalled.tsx";
 import type { ProviderConn } from "../../../types/session.ts";
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 // Muse Code (ADR 0095). Three states, and the order matters because each is a precondition of
 // the next: the proprietary binary is not in the image, so a fresh workspace points to the install
@@ -63,6 +64,7 @@ export function MuseCard({
   const [flow, setFlow] = useState<DeviceFlow | null>(null);
   const [mode, setMode] = useState<"idle" | "key">("idle");
   const [key, setKey] = useState("");
+  useReportDirty(mode === "key" && key !== "");
   // The key form was opened by re-authentication, so it may show over a status that still reads
   // connected (the refetch has not landed). Without this flag a login made elsewhere while the
   // ordinary key form is open would be hidden behind the form.

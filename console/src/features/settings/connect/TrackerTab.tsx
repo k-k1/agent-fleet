@@ -23,6 +23,7 @@ import { usePolling } from "../parts/usePolling.ts";
 import { ProviderCard, StatusPill, Hint, DisconnectButton } from "../parts/providerCard.tsx";
 import { isOk } from "../api.ts";
 import { useT } from "../../../lib/i18n/index.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 export function TrackerTab() {
   const tr = useT();
@@ -91,6 +92,7 @@ function JiraCard({ st, reload, oauthAvailable }: { st: JiraConn | undefined; re
   const [site, setSite] = useState("");
   const [email, setEmail] = useState("");
   const [token, setToken] = useState("");
+  useReportDirty(mode === "token" && (site !== "" || email !== "" || token !== ""));
   const [busy, setBusy] = useState(false);
   const ready = !!site.trim() && !!email.trim() && !!token.trim();
 

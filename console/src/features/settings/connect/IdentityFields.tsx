@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { isOk } from "../api.ts";
+import { useReportEdited } from "../parts/dirtyScope.tsx";
 import { putGitProviderIdentity } from "./connectApi.ts";
 
 // IdentityFields edits the commit user.name / user.email a provider uses. The Agent
@@ -14,9 +15,12 @@ export function IdentityFields({ host, name0, email0 }: { host: string; name0?: 
   const [name, setName] = useState(name0 || "");
   const [email, setEmail] = useState(email0 || "");
   const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState([name, email]);
+  useReportEdited([name.trim(), email.trim()], saved);
   useEffect(() => {
     setName(name0 || "");
     setEmail(email0 || "");
+    setSaved([name0 || "", email0 || ""]);
   }, [name0, email0]);
   const save = async () => {
     setBusy(true);
@@ -29,6 +33,7 @@ export function IdentityFields({ host, name0, email0 }: { host: string; name0?: 
         toast(tr("common.save_failed_msg", { msg: String(res.error.message || res.error) }));
         return;
       }
+      setSaved([name.trim(), email.trim()]);
       toast(tr("git.identity_saved"), { kind: "success" });
     } finally {
       setBusy(false);

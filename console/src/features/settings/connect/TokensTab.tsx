@@ -14,6 +14,7 @@ import { ConnectedApps } from "./ConnectedApps.tsx";
 import { createPat, deletePat, listPats, type PatIssued, type PatToken } from "./connectApi.ts";
 import { RecentCalls } from "./RecentCalls.tsx";
 import { TokenCapabilities } from "./TokenCapabilities.tsx";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 // TokensTab issues and revokes Personal Access Tokens for the MCP endpoint
 // (docs/decisions/0006, P3-6). A token carries the issuer's identity+membership;
@@ -30,6 +31,7 @@ export function TokensTab() {
   const [maxTtl, setMaxTtl] = useState(365);
   const [err, setErr] = useState("");
   const [name, setName] = useState("");
+  useReportDirty(name !== "");
   const [scope, setScope] = useState("write");
   const [ttl, setTtl] = useState("90");
   const [endpoint, setEndpoint] = useState("mcp");

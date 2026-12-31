@@ -23,12 +23,12 @@ let host: HTMLDivElement;
 // The preview answer is kept for the life of the page, so every test starts from fresh modules.
 async function open(id: string) {
   vi.resetModules();
-  const { SettingsDialog } = await import("./SettingsDialog.tsx");
+  const { SettingsScreen } = await import("./SettingsScreen.tsx");
   const { openSettingsItem } = await import("./items/link.ts");
   act(() => openSettingsItem(id));
   root = createRoot(host);
   vi.useFakeTimers();
-  await act(async () => root!.render(<SettingsDialog />));
+  await act(async () => root!.render(<SettingsScreen />));
   await act(async () => void (await vi.advanceTimersByTimeAsync(3100)));
   return document.querySelector(".settings-link-miss")?.textContent ?? "";
 }

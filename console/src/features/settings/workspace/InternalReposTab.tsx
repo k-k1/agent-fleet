@@ -7,6 +7,7 @@ import { InternalRepoBrowser } from "./InternalRepoBrowser.tsx";
 import { ProviderCard, StatusPill } from "../parts/providerCard.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { assertBody, createInternalRepo, deleteInternalRepo, listInternalRepos, renameInternalRepo } from "./workspaceApi.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 // InternalReposTab manages the tenant's self-hosted git repositories (docs/reference/
 // internal-git-provider). It sits in the workspace group because, unlike the
@@ -33,6 +34,7 @@ export function InternalReposTab() {
   const askConfirm = useConfirm();
   const [repos, setRepos] = useState<InternalRepo[] | null>(null);
   const [name, setName] = useState("");
+  useReportDirty(name !== "");
   const [busy, setBusy] = useState(false);
   const [browsing, setBrowsing] = useState<string | null>(null);
 
@@ -166,6 +168,7 @@ function InternalRepoRow({
   const tr = useT();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(repo.name);
+  useReportDirty(editing && draft !== repo.name);
   const [busy, setBusy] = useState(false);
 
   const commit = async () => {

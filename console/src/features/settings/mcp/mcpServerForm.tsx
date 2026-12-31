@@ -21,6 +21,7 @@ import { AdvancedSection, AuthFields, Field, KVEditor, advancedSummary } from ".
 import { EgressNote } from "./EgressNote.tsx";
 import type { EgressCheck } from "./egressCheck.ts";
 import { ProbeView } from "./mcpServerRow.tsx";
+import { useReportEdited } from "../parts/dirtyScope.tsx";
 
 export function SecretsForm({
   s,
@@ -41,6 +42,7 @@ export function SecretsForm({
   // Token-only rows whose saved value the member chose to delete. A blank field means "keep",
   // so deleting needs its own action; the wire value is "" (SetTenantSecrets: blank clears).
   const [cleared, setCleared] = useState<Set<string>>(new Set());
+  useReportEdited([rows, [...cleared]]);
   const toggleClear = (k: string) =>
     setCleared((c) => {
       const n = new Set(c);
@@ -153,6 +155,7 @@ export function ServerForm({
   watchBlocked?: boolean;
 }) {
   const tr = useT();
+  useReportEdited(form);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
   // Opens once, at mount: an existing server whose advanced values are not the defaults.

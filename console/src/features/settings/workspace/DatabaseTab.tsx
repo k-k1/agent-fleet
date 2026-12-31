@@ -10,6 +10,7 @@ import { useSessionsStore } from "../../sessions/store.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 import { useReadGuard } from "../../../lib/readGuard.ts";
 import { useInterval } from "../../../lib/useInterval.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 // The name a member may type for a new database. Same shape the Agent enforces
 // (validateExplicitDB): checking it here turns a 400 into a disabled button with
@@ -79,6 +80,7 @@ function EngineRow({ eng, onRefresh }: { eng: DBEngine; onRefresh: () => void })
   const [busy, setBusy] = useState(false);
   const [stopMenu, setStopMenu] = useState(false);
   const [newName, setNewName] = useState("");
+  useReportDirty(eng.state === "running" && newName !== "");
   const alive = useRef(true);
   // Every action disables every other one, including the ones the Agent runs in
   // the background — a create sent while the engine is still starting has nothing
@@ -368,7 +370,7 @@ function EngineRow({ eng, onRefresh }: { eng: DBEngine; onRefresh: () => void })
 // them too.
 //
 // `running` is read here rather than taken as a prop, because the tab is now
-// mounted directly by SettingsDialog.
+// mounted directly by SettingsScreen.
 export function DatabaseTab() {
   const tr = useT();
   const running = useWorkspaceStore((s) => s.state) === "running";

@@ -41,7 +41,7 @@ import { waitPrefsSaved } from "../../../lib/settings.ts";
 import { useWorkspaceStore, wsStartBusy } from "../../../core/store/workspace.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 
-// AgentsTab is Settings > Connections > Agents: one card per harness with what it does (ADR 0138
+// AgentsTab is Settings > Agents > Agents: one card per harness with what it does (ADR 0138
 // D16), never what it signs in with — sign-ins, keys and endpoints are on Model credentials
 // (CredentialsTab). Each card's behaviour settings are the client-side launch defaults, which
 // render in every workspace state, plus the container-backed toggles (Remote Control,

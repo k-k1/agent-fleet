@@ -20,7 +20,7 @@ vi.mock("./connect/TokensTab.tsx", () => ({
   TokensTab: () => <DirectionNote text="tokens.direction" linkLabel="tokens.direction_link" target="mcp" />,
 }));
 
-const { SettingsDialog } = await import("./SettingsDialog.tsx");
+const { SettingsScreen } = await import("./SettingsScreen.tsx");
 const { useSettingsUI } = await import("./store.ts");
 const { t } = await import("../../lib/i18n/index.ts");
 
@@ -32,7 +32,7 @@ async function open(section: string) {
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
-  await act(async () => root!.render(<SettingsDialog />));
+  await act(async () => root!.render(<SettingsScreen />));
 }
 const active = () => document.querySelector(".settings-rail-item.settings-rail-item--active")?.textContent;
 const railItem = (label: string) =>

@@ -41,7 +41,7 @@ Edit from a shell or a Terminal (CLI) session. The Console's file browser does n
 > [!WARNING]
 > - Never copy `.credentials.json` or `.claude.json` anywhere.
 > - Do not put API keys or tokens in `settings.json`, in your hooks' commands or in a committed `.claude/`. The same goes for `env` and command lines.
-> - Sign-ins and credentials belong in **⚙Settings → Connections**.
+> - Sign-ins and credentials belong in **⚙Settings → Agents → Model credentials**, and those of other services in **⚙Settings → Connections**.
 
 You can also ask an agent to edit them. An agent touches these files only when asked, and only your personal skills, subagents and hooks.
 Credentials and Agent Fleet's own hook entries are off-limits to agents too.

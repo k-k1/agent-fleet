@@ -32,7 +32,7 @@ vi.mock("../../../core/api/client.ts", () => ({
   raw: () => Promise.resolve(new Response("")),
 }));
 // The tab reads the workspace state itself (it is mounted straight by
-// SettingsDialog), so the mock has to be steerable per test.
+// SettingsScreen), so the mock has to be steerable per test.
 let wsState = "running";
 vi.mock("../../../core/store/workspace.ts", () => ({
   useWorkspaceStore: (sel: (s: unknown) => unknown) => sel({ state: wsState, start: () => {} }),

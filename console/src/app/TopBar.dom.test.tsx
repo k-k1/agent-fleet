@@ -41,6 +41,7 @@ let hostUpdateStatus: unknown = null;
 vi.mock("../features/settings/hostUpdate.ts", () => ({ useHostUpdate: () => hostUpdateStatus }));
 
 import { TopBar } from "./TopBar.tsx";
+import { useSettingsUI } from "../features/settings/store.ts";
 import { useBrandStore } from "../lib/brand.ts";
 import { resetDeploymentVersionCache } from "../features/settings/deploymentVersion.ts";
 
@@ -96,6 +97,26 @@ afterEach(() => {
   host?.remove();
   root = null;
   host = null;
+});
+
+describe("the account menu's ways into the settings", () => {
+  it.each([
+    ["Settings", "display"],
+    ["Reports", "usage"],
+  ])("%s opens the screen, and the focus has a place to return to", async (label, section) => {
+    localStorage.clear();
+    api.mockResolvedValue({});
+    useSettingsUI.setState({ settingsOpen: false });
+    await mount();
+    await openMenu();
+    const item = [...host!.querySelectorAll<HTMLButtonElement>(".acct-item")].find((b) => b.textContent!.trim() === label)!;
+    item.focus();
+    await act(async () => item.click());
+    const { settingsOpen, settingsSection } = useSettingsUI.getState();
+    expect([settingsOpen, settingsSection]).toEqual([true, section]);
+    // The item is gone with the menu.
+    expect(document.activeElement).toBe(host!.querySelector(".acct-btn"));
+  });
 });
 
 describe("TopBar version zone", () => {

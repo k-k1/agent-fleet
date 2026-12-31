@@ -29,6 +29,7 @@ import { EmptyState } from "../../../ui/EmptyState.tsx";
 import { agentOf } from "../../../agents/registry.ts";
 import { OnOff, Row } from "../parts/controls.tsx";
 import { useT, tMaybe } from "../../../lib/i18n/index.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 interface Target {
   kind: string;
@@ -93,6 +94,7 @@ export function InstructionsTab() {
   const max = data?.max_bytes ?? 8192;
   const over = bytes > max;
   const dirty = draft !== null && draft !== (data?.text ?? "");
+  useReportDirty(dirty);
 
   const put = async (body: Record<string, unknown>, okMsg?: string) => {
     setBusy(true);

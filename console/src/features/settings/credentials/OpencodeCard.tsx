@@ -14,6 +14,7 @@ import { usePolling } from "../parts/usePolling.ts";
 import { useConnections } from "../parts/useConnections.ts";
 import { SettingRow, ConnPaused, type DeviceFlow } from "../agents/AgentCardParts.tsx";
 import type { ProviderConn } from "../../../types/session.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 // opencode: two independent auth paths that coexist (docs/log/54) —
 //   1. opencode account: OAuth device flow through `opencode serve`'s integration
@@ -284,6 +285,7 @@ function OpencodeWorkspaceRow({ st, reload }: { st: ProviderConn | undefined; re
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const id = st?.workspace_id || "";
+  useReportDirty(editing && draft !== id);
   const url = st?.workspace_url || "";
   const limit = st?.last_limit;
 
@@ -372,6 +374,7 @@ export function OpencodeCard({
   const [preset, setPreset] = useState("go");
   const [customEnv, setCustomEnv] = useState("");
   const [key, setKey] = useState("");
+  useReportDirty(key !== "");
   const [busy, setBusy] = useState(false);
   const [flow, setFlow] = useState<DeviceFlow | null>(null);
   const [oauthBusy, setOauthBusy] = useState(false);

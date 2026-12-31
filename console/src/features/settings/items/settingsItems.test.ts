@@ -18,7 +18,7 @@ import { SETTINGS_ITEMS, SETTINGS_SECTIONS, type SettingsItem } from "./index.ts
 import { TENANT_ITEMS, TENANT_SECTIONS } from "./tenant.ts";
 
 const SRC = new URL("../../../", import.meta.url);
-const DIALOG = "features/settings/SettingsDialog.tsx";
+const DIALOG = "features/settings/SettingsScreen.tsx";
 const read = (file: string) => {
   const url = new URL(file, SRC);
   return existsSync(url) ? readFileSync(url, "utf8") : undefined;
@@ -71,11 +71,13 @@ const NOT_ITEMS: NotItem[] = [
   { at: S + "memory/MemoryTab.tsx#MemoryTab", source: "<ViewNav", why: "switches the view of the page" },
   { at: S + "memory/MemorySnapshotsTab.tsx#MemorySnapshotsTab", source: "<ViewNav", why: "switches the view of the page" },
   { at: S + "memory/views/AgentMemoryStatus.tsx#AgentMemoryStatus", source: "onOpenSettings", why: "switches the view of the page" },
-  { at: DIALOG + "#SettingsDialog", source: "pick(key)", why: "goes to another page" },
+  { at: DIALOG + "#SettingsScreen", source: "pick(key)", why: "goes to another page" },
   { at: S + "search/SettingsSearch.tsx#SettingsSearch", source: "<input", why: "searches the settings" },
   { at: S + "search/SettingsSearch.tsx#SettingsSearch", source: "open(h)", why: "goes to a page or item" },
-  { at: DIALOG + "#SettingsDialog", source: "setEntered(false)", why: "goes back to the list of pages" },
-  { at: DIALOG + "#SettingsDialog", source: "<SectionBoundary", why: "draws a retry when a page fails" },
+  { at: DIALOG + "#SettingsScreen", source: "pickScope(k)", why: "goes to another scope" },
+  { at: DIALOG + "#SettingsScreen", source: "onClick={closeSettings}", why: "goes back to the work" },
+  { at: DIALOG + "#SettingsScreen", source: "setEntered(false)", why: "goes back to the list of pages" },
+  { at: DIALOG + "#SettingsScreen", source: "<SectionBoundary", why: "draws a retry when a page fails" },
   { at: S + "PrefsSyncBanner.tsx#PrefsSyncBanner", source: "retryPrefsSync", why: "sends the changes again" },
   { at: S + "agents/AgentCardParts.tsx#CardSettings", source: "<SettingsDisclosure", why: "folds the card's rows" },
   { at: S + "personal/InstructionsTab.tsx#InstructionsTab", source: "setPeek(null)", why: "closes the text shown" },

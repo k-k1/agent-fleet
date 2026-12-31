@@ -35,6 +35,7 @@ import {
   type SsmSignInWrite,
   type SsmSsoProfileWrite,
 } from "./ssmApi.ts";
+import { useReportEdited } from "../parts/dirtyScope.tsx";
 
 // SsmTab manages the member's own AWS profiles and SSM hosts (docs/log/p3-ssm-session.md)
 // in two tiers so the form isn't cluttered:
@@ -199,6 +200,7 @@ const STATE_KEYS: Record<string, { label: MsgKey; title: MsgKey }> = {
   none: { label: "ssm.state_none", title: "ssm.state_none_title" },
 };
 
+const emptySignIn: Record<string, string> = { name: "", startUrl: "", ssoRegion: "" };
 const emptyProfile: Record<string, string> = {
   kind: "sso",
   label: "",
@@ -262,6 +264,9 @@ function authMoved(was: { startUrl?: string; ssoRegion?: string }, now: { startU
 
 type FieldEvent = ChangeEvent<HTMLInputElement | HTMLSelectElement>;
 
+/** What the edit form opens with. */
+const profileForm = (p: SsmProfile): Record<string, string> => ({ ...pick(p, emptyProfile), signInMode: p.signIn ? "join" : "" });
+
 function ProfileSection({
   profiles,
   signIns,
@@ -298,6 +303,8 @@ function ProfileSection({
   // The sign-in whose name and portal are being edited on its header.
   const [editingSignIn, setEditingSignIn] = useState<SsmSignIn | null>(null);
   const [sf, setSf] = useState({ name: "", startUrl: "", ssoRegion: "" });
+  useReportEdited(f, editing ? profileForm(editing) : emptyProfile);
+  useReportEdited(sf, editingSignIn ? pick(editingSignIn, emptySignIn) : sf);
   const logout = useProfileLogout();
   const loggingOut = useAwsLoginStore((st) => st.loggingOut);
   // Bumped when reloginNeeded changes, which React cannot see.
@@ -396,7 +403,7 @@ function ProfileSection({
   const startEdit = (p: SsmProfile) => {
     setOpen(false);
     setEditingSignIn(null);
-    setF({ ...pick(p, emptyProfile), signInMode: p.signIn ? "join" : "" });
+    setF(profileForm(p));
     setEditing(p);
   };
   // The sign-in the profile is in after the save ("" for its own). An edit that did not touch the
@@ -1160,6 +1167,8 @@ function HostSection({
   const [open, setOpen] = useState(false);
   // The host being edited (its id); its form replaces the row's details.
   const [editing, setEditing] = useState<string | null>(null);
+  const edited = editing ? hosts?.find((h) => h.id === editing) : undefined;
+  useReportEdited(f, edited ? pick(edited, emptyHost) : emptyHost);
   const set = (k: string) => (e: FieldEvent) => setF((p) => ({ ...p, [k]: e.target.value }));
   const setVal = (k: string) => (v: string) => setF((p) => ({ ...p, [k]: v }));
   const profileOf = (id: string) => (profiles || []).find((p) => p.id === id);

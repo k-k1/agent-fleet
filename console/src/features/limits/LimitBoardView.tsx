@@ -28,6 +28,7 @@ import {
 } from "./limitBoard.ts";
 import "./limits.css";
 import { useInterval } from "../../lib/useInterval.ts";
+import { useReportDirty } from "../settings/parts/dirtyScope.tsx";
 
 const PAGE = 50;
 // How often an open board re-reads the CP: values age, publishers revoke, and a tenant
@@ -164,13 +165,15 @@ export function LimitBoardView() {
     return [...out.entries()];
   }, [me, members]);
 
+  const dirty =
+    !!me &&
+    (audience !== me.audience ||
+      level !== me.level ||
+      (audience === "members" && chosen.join("\n") !== me.members.map((m) => m.userKey).join("\n")));
+  useReportDirty(dirty);
+
   if (failed) return <p className="muted pad">{tr("limits.load_failed")}</p>;
   if (!me) return <p className="muted pad">{tr("common.loading")}</p>;
-
-  const dirty =
-    audience !== me.audience ||
-    level !== me.level ||
-    (audience === "members" && chosen.join("\n") !== me.members.map((m) => m.userKey).join("\n"));
   dirtyRef.current = dirty;
 
   return (

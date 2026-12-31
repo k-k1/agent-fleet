@@ -8,6 +8,7 @@ import { ProviderCard, StatusPill, Hint, DisconnectButton, ReauthButton } from "
 import { ConnPaused, type LoginFlow } from "../agents/AgentCardParts.tsx";
 import type { ProviderConn } from "../../../types/session.ts";
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 // The errors the Agent answers once it has taken the flow, plus no_flow: a second attempt with the
 // same flow_id can only fail. Any other error (a workspace still starting, a gateway's own page)
@@ -27,6 +28,7 @@ export function AgyCard({
   const toast = useToast();
   const [flow, setFlow] = useState<LoginFlow | null>(null);
   const [code, setCode] = useState("");
+  useReportDirty(flow !== null && code !== "");
   const [busy, setBusy] = useState(false);
   // Fixed to "oauth" while M1; the selector ships disabled so the M2 wiring
   // (method: "gcp-project" + project_id) has its place already cut.

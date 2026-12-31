@@ -40,11 +40,6 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { key: "gcp", label: "set.tab_gcp", words: "setw.page_gcp" },
   { key: "tokens", label: "set.tab_tokens", words: "setw.page_tokens" },
   { key: "ssh", label: "set.tab_ssh", words: "setw.page_ssh" },
-  { key: "usage", label: "set.tab_usage", words: "setw.page_usage" },
-  { key: "subscription", label: "set.tab_subscription", words: "setw.page_subscription" },
-  { key: "cost", label: "set.tab_cost", words: "setw.page_cost" },
-  { key: "uptime", label: "set.tab_uptime", words: "setw.page_uptime" },
-  { key: "mcpcalls", label: "set.tab_mcp_calls", words: "setw.page_mcpcalls" },
   { key: "machine", label: "set.tab_machine", words: "setw.page_machine" },
   { key: "env", label: "set.tab_env", words: "setw.page_env" },
   { key: "database", label: "set.tab_database", words: "setw.page_database" },
@@ -52,6 +47,11 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { key: "internalrepos", label: "set.tab_internalrepos", words: "setw.page_internalrepos" },
   { key: "backup", label: "set.tab_backup", words: "setw.page_backup" },
   { key: "danger", label: "set.tab_danger", words: "setw.page_danger" },
+  { key: "usage", label: "set.tab_usage", words: "setw.page_usage" },
+  { key: "subscription", label: "set.tab_subscription", words: "setw.page_subscription" },
+  { key: "cost", label: "set.tab_cost", words: "setw.page_cost" },
+  { key: "uptime", label: "set.tab_uptime", words: "setw.page_uptime" },
+  { key: "mcpcalls", label: "set.tab_mcp_calls", words: "setw.page_mcpcalls" },
 ];
 
 export const SETTINGS_ITEMS: readonly SettingsItem[] = [
