@@ -52,6 +52,23 @@ func load() (file, error) {
 	return f, nil
 }
 
+// Hold runs fn while the project id is there and cannot be changed or deleted. fn must not write
+// projects.
+func Hold(ctx context.Context, id string, fn func() error) error {
+	unlock, err := fstore.LockContext(ctx, storePath()+".lock")
+	if err != nil {
+		if ctx.Err() != nil {
+			return ErrBusy
+		}
+		return fmt.Errorf("lock the projects: %w", err)
+	}
+	defer unlock()
+	if _, err := Get(id); err != nil {
+		return err
+	}
+	return fn()
+}
+
 // change runs fn on the stored projects and saves the result, unless fn fails. The file lock
 // keeps out this process's other requests and a second Agent on the same store (two Fargate
 // tasks can overlap). A change whose turn comes after ctx ended is not made: its caller has

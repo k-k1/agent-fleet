@@ -99,9 +99,6 @@ type createRun struct {
 	copyLaunchRefusal func() *SpawnRefusal
 	launches          *gitx.LaunchWatch
 
-	// coordinatorHeld: this create holds its project in coordinatorLaunches.
-	coordinatorHeld bool
-
 	// Stage 7's answers: who the session is.
 	name                              string
 	kind                              string
@@ -919,11 +916,7 @@ func (c *createRun) publish(m session.Meta) bool {
 		httpx.WriteErr(c.w, http.StatusInternalServerError, errCodeMetaWriteFailed, err.Error())
 		return false
 	}
-	if err := c.appoint(m); err != nil {
-		httpx.WriteErr(c.w, http.StatusInternalServerError, "coordinator_not_recorded", err.Error())
-		return false
-	}
-	return true
+	return c.appointCreated(m)
 }
 
 // recordCreator names this session as the creator of the worktree the create made. It runs once

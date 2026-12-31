@@ -162,9 +162,10 @@ func TestReplacingACoordinator(t *testing.T) {
 	second := p.coordinator(again)
 	p.wantCoordinator(second.Name)
 	first, _ = session.ReadMeta(first.Name)
-	if isCoordinator(first) || first.ProjectID != p.project.ID {
+	if wiredCoordinator(first) || first.ProjectID != p.project.ID {
 		t.Errorf("the old one is %+v, want an ordinary session of the project", first)
 	}
+	first.InitialPromptState = session.InitialPromptDelivered
 	if ref := refuseForCoordinator(first); ref != nil {
 		t.Errorf("the old one is still refused: %+v", ref)
 	}
@@ -175,20 +176,156 @@ func TestReplacingACoordinator(t *testing.T) {
 	p.wantCoordinator(second.Name)
 }
 
-func TestOneCoordinatorLaunchAtATime(t *testing.T) {
+// Two launches that both pass the early look: the second to be ready is withdrawn.
+func TestOneOfTwoLaunchesBecomesTheCoordinator(t *testing.T) {
 	p := newCoordinatorProbe(t)
-	inner := 0
+	var first string
+	inside := false
 	launchTmuxFn = func(session.Meta, bool) error {
-		if inner++; inner == 1 {
-			if status, out := p.coordinate(nil); status != http.StatusConflict || errCode(out) != "coordinator_launching" {
-				t.Errorf("a second launch meanwhile: %d %v", status, out)
-			}
+		if !inside {
+			inside = true
+			first = p.coordinator(nil).Name
 		}
 		return nil
 	}
-	m := p.coordinator(nil)
+	metas := len(session.ListMetas())
+	if status, out := p.coordinate(nil); status != http.StatusConflict || errCode(out) != "coordinator_changed" {
+		t.Errorf("the later one: %d %v", status, out)
+	}
+	p.wantCoordinator(first)
+	if n := len(session.ListMetas()); n != metas+1 {
+		t.Errorf("%d sessions, want %d", n, metas+1)
+	}
+}
+
+// A prompt that certainly was not sent gives the role back; one that may have arrived keeps it.
+func TestARoleFollowsTheFirstPrompt(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	old := p.coordinator(nil)
+	raises := make(chan initialRaise, 1)
+	deliverInitialPromptFn = func(_, _ string, by initialRaise) { raises <- by }
+	m := p.coordinator(map[string]any{"coordinator_replaces": old.Name})
 	p.wantCoordinator(m.Name)
-	p.coordinator(map[string]any{"coordinator_replaces": m.Name}) // the project is free again
+	settleInitialPrompt(m.Name, <-raises, session.InitialPromptFailed)
+	p.wantCoordinator(old.Name)
+	if code, _ := post(HandleRecreateSession, m.Name, "", ""); code != http.StatusConflict {
+		t.Errorf("recreate of one whose prompt can still be sent: %d", code)
+	}
+
+	// Sent again on the member's word, it takes the role again.
+	stored, _ := projectPrompts.Read(m.Name)
+	again := map[string]any{"session": m.Name, "prompt": stored.ID, "again": true, "mayDuplicate": true}
+	if status, out := p.signed(HandleProjectDeliver, again); status != http.StatusAccepted {
+		t.Fatalf("deliver: %d %v", status, out)
+	}
+	p.wantCoordinator(m.Name)
+	settleInitialPrompt(m.Name, p.raises[0], session.InitialPromptUnknown)
+	if status, out := p.signed(HandleProjectDeliver, again); status != http.StatusAccepted {
+		t.Fatalf("deliver: %d %v", status, out)
+	}
+	settleInitialPrompt(m.Name, p.raises[1], session.InitialPromptFailed)
+	p.wantCoordinator(m.Name) // the attempt before may have arrived
+}
+
+func TestAManagedCoordinatorThatRefusesItsPrompt(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	old := p.coordinator(nil)
+	managedDrivers["codex"] = promptProbeDriver{h: promptProbeHandle{sent: &p.sent, sendErr: errors.New("refused")}}
+	m := p.coordinator(map[string]any{"kind": "codex", "driver": "managed", "coordinator_replaces": old.Name})
+	if m.InitialPromptState != session.InitialPromptFailed {
+		t.Fatalf("the first prompt is %q", m.InitialPromptState)
+	}
+	p.wantCoordinator(old.Name)
+}
+
+func TestACoordinatorWaitsForItsFiles(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	old := p.coordinator(nil)
+	m := p.coordinator(map[string]any{"coordinator_replaces": old.Name, "project_files": true})
+	p.wantCoordinator(old.Name)
+	if code, _ := post(HandleRecreateSession, m.Name, "", ""); code != http.StatusConflict {
+		t.Errorf("recreate meanwhile: %d", code)
+	}
+	stored, _ := projectPrompts.Read(m.Name)
+	deliver := map[string]any{"session": m.Name, "prompt": stored.ID, "files": []string{p.upload(m)}}
+	if status, out := p.signed(HandleProjectDeliver, deliver); status != http.StatusAccepted {
+		t.Fatalf("deliver: %d %v", status, out)
+	}
+	p.wantCoordinator(m.Name)
+
+	// Another one took the role while a third waited.
+	late := p.coordinator(map[string]any{"coordinator_replaces": m.Name, "project_files": true})
+	next := p.coordinator(map[string]any{"coordinator_replaces": m.Name})
+	typed := len(p.typed)
+	stored, _ = projectPrompts.Read(late.Name)
+	deliver = map[string]any{"session": late.Name, "prompt": stored.ID, "files": []string{p.upload(late)}}
+	if status, out := p.signed(HandleProjectDeliver, deliver); status != http.StatusConflict || errCode(out) != "coordinator_changed" {
+		t.Errorf("deliver after another took over: %d %v", status, out)
+	}
+	if len(p.typed) != typed {
+		t.Error("its prompt was sent")
+	}
+	p.wantCoordinator(next.Name)
+}
+
+// The session is listed before the project names it. What would strip it of its block is refused
+// then too.
+func TestNothingSlipsInBeforeTheAppointment(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	looked := false
+	writeCoordinatorRef = func(project string, ref coordinatorRef) error {
+		looked = true
+		for name, h := range map[string]http.HandlerFunc{"recreate": HandleRecreateSession, "move": HandleSessionMove} {
+			if code, body := post(h, ref.Session, "", `{"kind":"codex"}`); code != http.StatusConflict || !strings.Contains(body, "project_coordinator") {
+				t.Errorf("%s: %d %s", name, code, body)
+			}
+		}
+		return coordinatorRefs.Write(project, ref)
+	}
+	t.Cleanup(func() { writeCoordinatorRef = coordinatorRefs.Write })
+	p.wantCoordinator(p.coordinator(nil).Name)
+	if !looked {
+		t.Error("the reference was not written")
+	}
+}
+
+func TestAProjectDeletedWhileItsCoordinatorStarts(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	deliverInitialPromptFn = func(string, string, initialRaise) { t.Error("the block of a deleted project was sent") }
+	launchTmuxFn = func(session.Meta, bool) error {
+		return projectx.Delete(t.Context(), p.project.ID, p.project.Revision)
+	}
+	metas := len(session.ListMetas())
+	if status, out := p.coordinate(nil); status != http.StatusNotFound || errCode(out) != "project_not_found" {
+		t.Errorf("answered %d %v", status, out)
+	}
+	if n := len(session.ListMetas()); n != metas {
+		t.Errorf("%d sessions, want %d", n, metas)
+	}
+}
+
+func TestACoordinatorKeepsAnExecutionMethodThatCanCoordinate(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	m := p.coordinator(map[string]any{"kind": "codex", "driver": "managed"})
+	if code, body := post(HandleSessionDriver, m.Name, "", `{"driver":"tui"}`); code != http.StatusConflict || !strings.Contains(body, "project_coordinator") {
+		t.Errorf("to the terminal: %d %s", code, body)
+	}
+	p.wantCoordinator(m.Name)
+}
+
+func TestAListNamesOneCoordinator(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	first := p.coordinator(nil)
+	rows := []session.Session{wireSession(first, true)}
+	second := p.coordinator(map[string]any{"coordinator_replaces": first.Name})
+	rows = append(rows, wireSession(second, true))
+	if !rows[0].Coordinator || !rows[1].Coordinator {
+		t.Fatal("the rows were meant to be read around the change")
+	}
+	settleListedCoordinators(rows)
+	if rows[0].Coordinator || !rows[1].Coordinator {
+		t.Errorf("the list names %v, %v", rows[0].Coordinator, rows[1].Coordinator)
+	}
 }
 
 func TestCoordinatorLaunchRefusals(t *testing.T) {
@@ -279,7 +416,7 @@ func TestADeletedProjectHasNoCoordinator(t *testing.T) {
 	if err := projectx.Delete(t.Context(), p.project.ID, p.project.Revision); err != nil {
 		t.Fatal(err)
 	}
-	if isCoordinator(m) {
+	if mayBeCoordinator(m) {
 		t.Error("the session still coordinates a project that is gone")
 	}
 	if _, err := os.Stat(m.Dir); err != nil {

@@ -41,6 +41,8 @@ type projectPrompt struct {
 	// Attempts counts the deliveries begun. Until the first, the prompt waits for its
 	// attachments and the session's InitialPromptState says nothing about it.
 	Attempts int `json:"attempts"`
+	// Replaces is the coordinator the member saw and wants replaced by this session, "" for none.
+	Replaces string `json:"replaces,omitempty"`
 }
 
 var projectPrompts = fstore.JSON[projectPrompt](paths.AgentStateDir, "session-project-prompt", ".json")
@@ -157,7 +159,7 @@ func HandleProjectLaunch(w http.ResponseWriter, r *http.Request) {
 	task := strings.TrimSpace(req.InitialPrompt)
 	req.InitialPrompt = ""
 	if task != "" || req.ProjectFiles {
-		p := projectPrompt{ID: newProjectPromptID(), Project: req.ProjectID, Block: block, Task: task}
+		p := projectPrompt{ID: newProjectPromptID(), Project: req.ProjectID, Replaces: req.CoordinatorReplaces, Block: block, Task: task}
 		if slashCommand.MatchString(task) {
 			p.Block = ""
 		}
@@ -352,6 +354,18 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 	}
 	mayDuplicate = mayDuplicate && prev == session.InitialPromptUnknown
 	managed := m.DriverKind() == session.DriverManaged
+	err = appoint(r.Context(), name, p)
+	if errors.Is(err, projectx.ErrNotFound) {
+		if err = nil; p.Attempts == 1 { // deleted since the look above, and nothing was sent yet
+			p.Block = ""
+			err = projectPrompts.Write(name, p)
+		}
+	}
+	if err != nil {
+		settleInitialPrompt(name, raised, session.InitialPromptFailed)
+		writeAppointErr(w, err)
+		return
+	}
 	text := p.prompt(m.Kind, managed)
 	noteProjectPrompt(name, p, text, managed)
 	if !managed {

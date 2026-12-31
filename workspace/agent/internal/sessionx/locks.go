@@ -450,6 +450,9 @@ func raiseInitialPrompt(name string) initialRaise {
 // same delivery code also serves prompts that are not a create's initial one (a carried
 // interaction, a stopped session's first input), and those must not invent or end a state.
 func settleInitialPrompt(name string, by initialRaise, state string) {
+	if state == session.InitialPromptFailed && holdsInitialRaise(name, by) {
+		unappoint(name)
+	}
 	sessionLockMu.Lock()
 	defer sessionLockMu.Unlock()
 	if by == 0 || initialRaises[name] != by {
@@ -463,6 +466,12 @@ func settleInitialPrompt(name string, by initialRaise, state string) {
 	}
 	m.InitialPromptState = state
 	session.WriteMeta(m)
+}
+
+func holdsInitialRaise(name string, by initialRaise) bool {
+	sessionLockMu.Lock()
+	defer sessionLockMu.Unlock()
+	return by != 0 && initialRaises[name] == by
 }
 
 // noteInitialPromptReason records why a pending initial prompt is about to settle failed. Like

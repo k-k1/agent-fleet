@@ -6,15 +6,20 @@ package sessionx
 // session's meta carries that key. Moving the reference is therefore one atomic write that ends the
 // old coordinator and makes the new one, and an archive ends it by dropping the key from the meta,
 // so that a restore does not bring it back.
+//
+// The reference moves as part of the first prompt's delivery, right before it is sent: a session
+// that has not been given its block and task is not the coordinator yet, and one that certainly did
+// not get them gives the role back (unappoint).
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"strings"
-	"sync"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
@@ -28,6 +33,10 @@ import (
 type coordinatorRef struct {
 	Session string `json:"session"`
 	Key     string `json:"key"` // the session's Meta.CoordinatorKey
+	// Attempt is the delivery of the first prompt that made the appointment, and Prev the reference
+	// it replaced: what unappoint needs.
+	Attempt int             `json:"attempt,omitempty"`
+	Prev    *coordinatorRef `json:"prev,omitempty"`
 }
 
 var coordinatorRefs = fstore.JSON[coordinatorRef](paths.AgentStateDir, "project-coordinator", ".json")
@@ -57,17 +66,64 @@ func readCoordinatorRef(project string) (coordinatorRef, error) {
 	return ref, err
 }
 
-// isCoordinator reports whether m is the current coordinator of its project. What cannot be read
-// counts as yes: the callers refuse what a coordinator must not go through, or leave it listed.
-func isCoordinator(m session.Meta) bool {
+// isCoordinator reports whether m is the current coordinator of its project.
+func isCoordinator(m session.Meta) (bool, error) {
 	if m.CoordinatorKey == "" || m.ProjectID == "" || m.Archived {
+		return false, nil
+	}
+	ref, err := readCoordinatorRef(m.ProjectID)
+	if err != nil {
+		return false, err
+	}
+	if ref.Session != m.Name || ref.Key != m.CoordinatorKey {
+		return false, nil
+	}
+	_, err = projectx.Get(m.ProjectID)
+	if errors.Is(err, projectx.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// mayBeCoordinator is isCoordinator with "cannot tell" as yes, for what must not happen to one.
+func mayBeCoordinator(m session.Meta) bool {
+	is, err := isCoordinator(m)
+	return is || err != nil
+}
+
+// wiredCoordinator is isCoordinator with "cannot tell" as no, for what is shown.
+func wiredCoordinator(m session.Meta) bool {
+	is, err := isCoordinator(m)
+	return is && err == nil
+}
+
+// startingCoordinator reports whether m was started as a coordinator and its first prompt can still
+// make it one: not sent yet, on its way, or failed and offered again.
+func startingCoordinator(m session.Meta) bool {
+	if m.CoordinatorKey == "" || m.Archived {
 		return false
 	}
-	if ref, err := readCoordinatorRef(m.ProjectID); err == nil && (ref.Session != m.Name || ref.Key != m.CoordinatorKey) {
-		return false
+	p, ok := projectPrompts.Read(m.Name)
+	return ok && (p.Attempts == 0 || m.InitialPromptState == session.InitialPromptPending || m.InitialPromptState == session.InitialPromptFailed)
+}
+
+// settleListedCoordinators keeps one coordinator for each project in a list whose rows were read one
+// after the other: the reference can have moved in between.
+func settleListedCoordinators(sessions []session.Session) {
+	now := map[string]string{}
+	for i := range sessions {
+		s := &sessions[i]
+		if !s.Coordinator {
+			continue
+		}
+		name, ok := now[s.ProjectID]
+		if !ok {
+			ref, _ := readCoordinatorRef(s.ProjectID)
+			name = ref.Session
+			now[s.ProjectID] = name
+		}
+		s.Coordinator = s.Name == name
 	}
-	_, err := projectx.Get(m.ProjectID)
-	return !errors.Is(err, projectx.ErrNotFound)
 }
 
 // coordinatorOf is the name of a project's current coordinator, "" for none.
@@ -80,21 +136,25 @@ func coordinatorOf(project string) (string, error) {
 	switch {
 	case st == session.MetaUnreadable:
 		return "", fmt.Errorf("the record of session %s could not be read", ref.Session)
-	case st == session.MetaAbsent || !isCoordinator(m):
+	case st == session.MetaAbsent:
 		return "", nil
+	}
+	if is, err := isCoordinator(m); !is || err != nil {
+		return "", err
 	}
 	return ref.Session, nil
 }
 
 // refuseForCoordinator refuses an act that would leave the project with a coordinator that lost its
-// first prompt. These routes do not need the member's mark, so hiding them in the Console is not
+// first prompt, also while the session is still being started as one: the act and the appointment
+// could pass each other. These routes do not need the member's mark, so hiding them in the Console is not
 // enough.
 func refuseForCoordinator(m session.Meta) *SpawnRefusal {
-	if !isCoordinator(m) {
+	if !mayBeCoordinator(m) && !startingCoordinator(m) {
 		return nil
 	}
 	return &SpawnRefusal{Status: http.StatusConflict, Code: "project_coordinator",
-		Message: "this session is the coordinator of a project: start a new coordinator from the project instead"}
+		Message: "this session is, or was started to be, the coordinator of a project: start a new coordinator from the project instead"}
 }
 
 // checkCoordinatorLaunch refuses what no state could make a coordinator. The task has to be one
@@ -117,13 +177,10 @@ func checkCoordinatorLaunch(req *CreateReq) *SpawnRefusal {
 	return nil
 }
 
-// coordinatorLaunches holds the projects a coordinator is being launched for.
-var coordinatorLaunches sync.Map
-
-// claimCoordinator is a coordinator launch's part of stage 3. It runs after the idempotency claim,
-// like the other refusals that answer from state that changes: a retry of a launch that succeeded
-// finds its own session in the reference. The project stays held until releaseCoordinator, so the
-// coordinator the member chose to replace is still the current one when the reference moves.
+// claimCoordinator is a coordinator launch's part of stage 3: it refuses early what appoint would
+// refuse once the session is up. It runs after the idempotency claim, like the other refusals that
+// answer from state that changes: a retry of a launch that succeeded finds its own session in the
+// reference.
 func (c *createRun) claimCoordinator() bool {
 	if !c.req.coordinator {
 		return true
@@ -132,55 +189,126 @@ func (c *createRun) claimCoordinator() bool {
 		httpx.WriteErr(c.w, http.StatusConflict, "coordinator_steering_off", "a coordinator needs session steering to be on")
 		return false
 	}
-	if _, busy := coordinatorLaunches.LoadOrStore(c.req.projectID, true); busy {
-		httpx.WriteErr(c.w, http.StatusConflict, "coordinator_launching", "a coordinator of this project is being started")
-		return false
-	}
-	c.coordinatorHeld = true
 	now, err := coordinatorOf(c.req.projectID)
-	if err != nil {
-		httpx.WriteErr(c.w, http.StatusInternalServerError, "coordinator_unavailable", err.Error())
-		return false
+	if err == nil {
+		err = replaceable(now, c.req.CoordinatorReplaces)
 	}
-	// A coordinator that is gone meanwhile needs no replacing.
-	if now != "" && now != c.req.CoordinatorReplaces {
-		httpx.WriteErr(c.w, http.StatusConflict, "coordinator_changed", "the project has another coordinator now: "+now)
+	if err != nil {
+		writeAppointErr(c.w, err)
 		return false
 	}
 	return true
 }
 
-func (c *createRun) releaseCoordinator() {
-	if c.coordinatorHeld {
-		c.coordinatorHeld = false
-		coordinatorLaunches.Delete(c.req.projectID)
+func newCoordinatorKey() string { return rand.Text() }
+
+var errCoordinatorChanged = errors.New("the project has another coordinator now")
+
+// replaceable refuses to replace a coordinator the member did not see. One that is gone meanwhile
+// needs no replacing.
+func replaceable(now, seen string) error {
+	if now != "" && now != seen {
+		return fmt.Errorf("%w: %s", errCoordinatorChanged, now)
+	}
+	return nil
+}
+
+func writeAppointErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, errCoordinatorChanged):
+		httpx.WriteErr(w, http.StatusConflict, "coordinator_changed", err.Error())
+	case errors.Is(err, projectx.ErrNotFound):
+		httpx.WriteErr(w, http.StatusNotFound, "project_not_found", err.Error())
+	default:
+		httpx.WriteErr(w, http.StatusInternalServerError, "coordinator_not_recorded", "the project's coordinator was not recorded: "+err.Error())
 	}
 }
 
-func newCoordinatorKey() string { return rand.Text() }
+// appoint moves the project's reference to the session name, whose first prompt p is about to be
+// sent: a child it starts in its first turn has to find it there. It holds the projects' lock, so it
+// comes before or after another appointment and the deletion of the project, never beside one. It
+// does nothing for a session that was not started as a coordinator, or was archived since.
+func appoint(ctx context.Context, name string, p projectPrompt) error {
+	if m, ok := session.ReadMeta(name); ok && m.CoordinatorKey == "" {
+		return nil
+	}
+	return projectx.Hold(ctx, p.Project, func() error {
+		m, st := session.ReadMetaState(name)
+		if st != session.MetaOK {
+			return fmt.Errorf("the record of session %s could not be read", name)
+		}
+		if m.CoordinatorKey == "" {
+			return nil
+		}
+		now, err := coordinatorOf(p.Project)
+		if err != nil {
+			return err
+		}
+		if now == name {
+			return nil // an earlier attempt that may have arrived
+		}
+		if err := replaceable(now, p.Replaces); err != nil {
+			return err
+		}
+		ref := coordinatorRef{Session: name, Key: m.CoordinatorKey, Attempt: p.Attempts}
+		if now != "" {
+			prev, err := readCoordinatorRef(p.Project)
+			if err != nil {
+				return err
+			}
+			prev.Prev = nil
+			ref.Prev = &prev
+		}
+		return writeCoordinatorRef(p.Project, ref)
+	})
+}
 
-// appoint moves the project's reference to the session just published, before its first prompt is
-// sent: a child it starts in its first turn has to find it there. When that fails the session is
-// withdrawn, and the coordinator before it stays.
-func (c *createRun) appoint(m session.Meta) error {
-	if m.CoordinatorKey == "" {
-		return nil
+// unappoint gives the role back when the attempt that took it certainly sent nothing. It runs while
+// the prompt is still pending, so no other attempt can have begun. A role taken by an earlier
+// attempt stays: that one may have arrived.
+func unappoint(name string) {
+	p, ok := projectPrompts.Read(name)
+	if m, found := session.ReadMeta(name); !ok || !found || m.CoordinatorKey == "" {
+		return
 	}
-	err := writeCoordinatorRef(m.ProjectID, coordinatorRef{Session: m.Name, Key: m.CoordinatorKey})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err := projectx.Hold(ctx, p.Project, func() error {
+		ref, err := readCoordinatorRef(p.Project)
+		if err != nil || ref.Session != name || ref.Attempt != p.Attempts {
+			return err
+		}
+		if ref.Prev == nil {
+			return coordinatorRefs.Delete(p.Project)
+		}
+		return writeCoordinatorRef(p.Project, *ref.Prev)
+	})
+	if err != nil && !errors.Is(err, projectx.ErrNotFound) {
+		log.Printf("session %s keeps the role of coordinator, though its first prompt was not sent: %v", name, err)
+	}
+}
+
+// appointCreated is appoint for a session just published. When it fails the session is withdrawn:
+// it was given nothing, and the coordinator before it stays.
+func (c *createRun) appointCreated(m session.Meta) bool {
+	p := c.req.projectPrompt
+	if m.CoordinatorKey == "" || p == nil || p.Attempts == 0 {
+		return true
+	}
+	err := appoint(c.r.Context(), m.Name, *p)
 	if err == nil {
-		return nil
+		return true
 	}
-	err = fmt.Errorf("the project's coordinator was not recorded: %w", err)
-	log.Printf("launch %s: %v", m.Name, err)
+	log.Printf("launch %s: not made the coordinator: %v", m.Name, err)
 	abandonLaunch(m)
-	staged, stageErr := session.StageMetaRemoval(m.Name)
-	if stageErr != nil {
+	if staged, stageErr := session.StageMetaRemoval(m.Name); stageErr != nil {
 		// It stays listed as a session of the project that was given no task.
 		log.Printf("launch %s: the refused session stays listed: %v", m.Name, stageErr)
-		return err
+	} else {
+		staged.Commit()
+		projectPrompts.Remove(m.Name)
+		staged.Release()
 	}
-	staged.Commit()
-	projectPrompts.Remove(m.Name)
-	staged.Release()
-	return err
+	writeAppointErr(c.w, err)
+	return false
 }

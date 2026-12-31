@@ -335,6 +335,7 @@ func sessionRows(ctx context.Context, metas map[string]session.Meta, live map[st
 	})
 	linkedAt := time.Now()
 	linkSessions(sessions, dirBranch, linkedAt)
+	settleListedCoordinators(sessions)
 	// Stable order: newest first by creation time.
 	sortSessionsNewestFirst(sessions)
 	return sessions
@@ -1007,7 +1008,6 @@ func createSession(w http.ResponseWriter, r *http.Request, req CreateReq) {
 		return
 	}
 	defer c.settleClaim()
-	defer c.releaseCoordinator()
 	if !c.refuseStart() || !c.claimCoordinator() {
 		return
 	}
