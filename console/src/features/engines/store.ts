@@ -8,6 +8,7 @@
 // pills on a transient error, same as the work-item store.
 import { create } from "zustand";
 import { pushHealthy } from "../../core/push/events.ts";
+import { useTenantStore } from "../../core/store/tenant.ts";
 import { engineStatus } from "./api.ts";
 import { readEngines, type EngineMemberRow } from "./wire.ts";
 
@@ -18,6 +19,9 @@ interface EnginesState {
   reset(): void;
 }
 
+// Raised when the rows are dropped: an answer asked for before that is of another tenant or member.
+let scope = 0;
+
 export const useEnginesStore = create<EnginesState>((set) => ({
   rows: null,
   applyPush(d) {
@@ -25,6 +29,7 @@ export const useEnginesStore = create<EnginesState>((set) => ({
     if (rows) set({ rows });
   },
   async refresh() {
+    const asked = scope;
     let res: unknown;
     try {
       res = await engineStatus();
@@ -32,10 +37,21 @@ export const useEnginesStore = create<EnginesState>((set) => ({
       return;
     }
     const rows = readEngines(res);
-    if (rows) set({ rows });
+    if (rows && asked === scope) set({ rows });
   },
-  reset: () => set({ rows: null }),
+  reset() {
+    scope++;
+    set({ rows: null });
+  },
 }));
+
+// Which engines are visible is the tenant's (decision 5), and a failed refresh keeps the rows: without
+// this the engines of the tenant left would stand as this one's.
+useTenantStore.subscribe?.((s, prev) => {
+  if (s.tenant === prev.tenant && s.identityRev === prev.identityRev) return;
+  useEnginesStore.getState().reset();
+  void useEnginesStore.getState().refresh();
+});
 
 // A topbar pill, not a chat cost meter — 60s matches the work-item rail's fallback cadence
 // (features/workitems/store.ts), not the 4s the push stream itself ticks at.

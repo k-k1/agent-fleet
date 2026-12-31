@@ -155,7 +155,9 @@ export function providerState(id: ProviderId, { catalog, conns }: Pick<AgentAcce
   if (takers.length === 0) return "unknown";
   const key = KEY_CARDS[id];
   if (key) {
-    if (!conns) return "unknown";
+    // An older Agent names the keys on opencode's entry alone, which a policy can hide: with neither entry
+    // there is no answer about them.
+    if (!conns || !("provider_keys" in conns || "opencode" in conns)) return "unknown";
     const stored = storedKeysOf(conns);
     return key.presets.some((p) => stored.includes(p.env)) ? "connected" : "none";
   }

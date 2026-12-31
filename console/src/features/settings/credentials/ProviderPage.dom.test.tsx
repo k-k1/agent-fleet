@@ -63,6 +63,15 @@ describe("a shared provider's page", () => {
     expect(listed().map((b) => b.textContent)).toEqual(["OpenCode", "Pi"]);
   });
 
+  it.each([
+    ["neither entry that names the keys", { claude: {} }, undefined],
+    ["an older Agent's list on OpenCode's entry", { opencode: { envs: ["OPENAI_API_KEY"] } }, "conn.connected"],
+    ["an empty list", { provider_keys: { envs: [] } }, "agentpage.state_none"],
+  ] as const)("reads the state of a key from %s", async (_what, conns, expected) => {
+    await mount("openai", [PI], conns);
+    expect(state()).toBe(expected && t(expected));
+  });
+
   it("offers no way to choose the agents, only to open their pages", async () => {
     await mount("openai", [OPENCODE, PI], { opencode: {} });
     expect(state()).toBe(t("agentpage.state_none"));
