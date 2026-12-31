@@ -318,3 +318,84 @@ func TestRestoreDoesNotReinstateACoordinator(t *testing.T) {
 		t.Errorf("restored as %+v, %v", got, ok)
 	}
 }
+
+// orphanRecord writes a record of injected prompts for a session that may have no meta.
+func orphanRecord(t *testing.T, name string) (file string) {
+	t.Helper()
+	file = sessionx.SessionInjectionsPath(name)
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(`[{"text":"do it","source":"operator"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+// After a boot the store holds the records of the sessions that exist or can be restored. One in
+// the trash can be the only copy: an older archive has none.
+func TestBootRemovesTheInjectedPromptsOfGoneSessions(t *testing.T) {
+	cacheTestHome(t)
+	gone, live, trashed := orphanRecord(t, "sorph1"), orphanRecord(t, "sorph2"), orphanRecord(t, "sorph3")
+	session.WriteMeta(session.Meta{Name: "sorph2", Dir: t.TempDir(), Kind: session.KindClaude})
+	man := writeSessionArchive(t, session.Meta{Name: "sorph3", Kind: session.KindClaude}, 0)
+
+	sweepOrphanInjections()
+	if onDisk(t, gone) {
+		t.Error("the record of a session that is gone stayed")
+	}
+	if !onDisk(t, live) || !onDisk(t, trashed) {
+		t.Fatal("a record of a session that exists or can be restored was removed")
+	}
+
+	if _, err := purgeCleanupArchive(man.ID); err != nil {
+		t.Fatal(err)
+	}
+	sweepOrphanInjections()
+	if onDisk(t, trashed) {
+		t.Error("the record stayed after its session was purged from the trash")
+	}
+	if !onDisk(t, live) {
+		t.Error("the record of a session that exists was removed")
+	}
+}
+
+func TestBootKeepsTheInjectedPromptsWhenTheTrashIsUnreadable(t *testing.T) {
+	cacheTestHome(t)
+	file := orphanRecord(t, "sorph4")
+	if err := os.MkdirAll(filepath.Dir(cleanupStoreDir()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cleanupStoreDir(), nil, 0o600); err != nil { // not a directory
+		t.Fatal(err)
+	}
+	sweepOrphanInjections()
+	if !onDisk(t, file) {
+		t.Fatal("a record was removed although the trash could not be read")
+	}
+}
+
+// A delete that fails puts the meta back and drops its archive while it holds the session's name.
+// The sweep, which found the session without a meta, waits for it and looks again.
+func TestBootSweepWaitsForADeleteUnderWay(t *testing.T) {
+	cacheTestHome(t)
+	const name = "sorph5"
+	file := orphanRecord(t, name)
+	waiting := make(chan string, 1)
+	trashNameBusy = func(name string) { waiting <- name }
+	t.Cleanup(func() { trashNameBusy = nil })
+	unlock := lockTrashName(name)
+	done := make(chan struct{})
+	go func() { defer close(done); sweepOrphanInjections() }()
+	select {
+	case <-waiting:
+	case <-done:
+		t.Error("the sweep did not wait for the holder of the name")
+	}
+	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindShell})
+	unlock()
+	<-done
+	if !onDisk(t, file) {
+		t.Fatal("the record of a session whose delete failed was removed")
+	}
+}

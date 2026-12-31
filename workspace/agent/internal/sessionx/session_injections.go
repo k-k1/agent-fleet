@@ -12,6 +12,10 @@ package sessionx
 // matching user turn with that origin (transcript.Turn.Source → a Console badge).
 
 import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -159,6 +163,72 @@ func SessionInjectionsPath(name string) string { return injectionStore.Path(name
 // RemoveSessionInjections drops a deleted session's injected prompts. Call it once the meta is
 // gone: from then on storeInjection writes nothing for the name.
 func RemoveSessionInjections(name string) error { return injectionStore.Delete(name) }
+
+// OrphanInjections names the sessions that have a record of injected prompts and no meta. A meta
+// that was set aside as broken counts as one: a person can repair it and rename it back
+// (SetAsideBrokenMetas). A session directory that cannot be listed, or is not there, is an error:
+// every record would look orphaned.
+func OrphanInjections() ([]string, error) {
+	// The records first: a session created in between has its meta before its record.
+	records, err := os.ReadDir(injectionStore.Dir())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	metas, err := os.ReadDir(session.MetaDir())
+	if err != nil {
+		return nil, err
+	}
+	known := make(map[string]bool, len(metas))
+	for _, e := range metas {
+		if name, rest, ok := strings.Cut(e.Name(), ".json"); ok && (rest == "" || strings.HasPrefix(rest, brokenMetaSuffix)) {
+			known[name] = true
+		}
+	}
+	var orphans []string
+	for _, e := range records {
+		name, ok := strings.CutSuffix(e.Name(), ".json")
+		if ok && !e.IsDir() && session.ValidName(name) && !known[name] {
+			orphans = append(orphans, name)
+		}
+	}
+	return orphans, nil
+}
+
+// RemoveOrphanInjections drops the record of name unless the session has a meta by now, and
+// reports whether it did.
+func RemoveOrphanInjections(name string) (removed bool, err error) {
+	sessionLockMu.Lock()
+	defer sessionLockMu.Unlock()
+	if _, st := session.ReadMetaState(name); st != session.MetaAbsent {
+		return false, nil
+	}
+	if err := injectionStore.Delete(name); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ClearStagedInjections removes the unfinished copies a killed Agent left in the store: a record
+// being written, and one a restore from the trash had staged. They hold the same text, and
+// nothing reads or replaces them. Call it at Agent start, before a request can start a restore.
+func ClearStagedInjections() error {
+	sessionLockMu.Lock() // held by every write of a record
+	defer sessionLockMu.Unlock()
+	var errs []error
+	for _, pattern := range []string{filepath.Join(fstore.StagingSubdir, "*"), ".restore-*"} {
+		staged, err := filepath.Glob(filepath.Join(injectionStore.Dir(), pattern))
+		errs = append(errs, err)
+		for _, p := range staged {
+			if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
 
 // recordInjection remembers a prompt injected into a session, tagged with its origin, so the
 // transcript can attribute the matching user turn. Deduped by text and files (a resend needn't

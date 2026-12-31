@@ -700,6 +700,47 @@ func dropPurgedLedgers(purged []cleanupManifest) {
 // deleted again used to slip past both. Nil in production.
 var ledgerDropAfterList func()
 
+// sweepOrphanInjections removes the records of injected prompts of sessions that are gone for
+// good: deleted by an Agent that left the record behind, purged from the trash since, or with a
+// record the delete could not remove. Run once per Agent start.
+//
+// A session in the trash keeps its record: an archive written before archives carried it has no
+// copy. When the trash cannot be read every record stays. The names are locked as in
+// dropPurgedLedgers, because a delete or restore under way moves a session between its meta and
+// the trash and could be missed in both.
+func sweepOrphanInjections() {
+	names, err := sessionx.OrphanInjections()
+	if err != nil {
+		log.Printf("injected prompts: the sessions could not be listed, keeping every record: %v", err)
+		return
+	}
+	if len(names) == 0 {
+		return
+	}
+	defer lockTrashNames(names)()
+	held, _, err := archivedSessions()
+	if err != nil {
+		log.Printf("injected prompts: the trash could not be read, keeping every record: %v", err)
+		return
+	}
+	n := 0
+	for _, name := range names {
+		if held[name] {
+			continue
+		}
+		removed, err := sessionx.RemoveOrphanInjections(name)
+		if err != nil {
+			log.Printf("injected prompts: could not remove the record of deleted session %s: %v", name, err)
+		}
+		if removed {
+			n++
+		}
+	}
+	if n > 0 {
+		log.Printf("injected prompts: removed %d record(s) of deleted sessions", n)
+	}
+}
+
 // archivedSessions returns the sessions the trash still holds, by name and as metas. Unlike
 // listCleanupArchives it counts every archive a restore could use: the tarball alone is enough
 // for one, so a missing or broken sidecar falls back to the manifest inside it. An archive with

@@ -5,11 +5,14 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
@@ -317,5 +320,75 @@ func TestAManagedInputRecordsItsFiles(t *testing.T) {
 	tagInjectedTurns(m.Name, turns)
 	if turns[0].Source != TurnSourceSchedule {
 		t.Errorf("status %d %s, source %q", rec.Code, rec.Body, turns[0].Source)
+	}
+}
+
+// A session is an orphan only when nothing of its meta is left: an unreadable one is in doubt and
+// one set aside as broken can be repaired.
+func TestOrphanInjections(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AF_SESSIONS_DIR", "")
+	names := []string{"sorph1", "sorph2", "sorph3", "sorph4"}
+	publishSession(t, names...)
+	for _, n := range names {
+		recordOperatorInjection(n, "text of "+n)
+	}
+	if err := os.Remove(session.MetaPath("sorph1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(session.MetaPath("sorph2"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(session.MetaPath("sorph3"), brokenMetaName("sorph3")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := OrphanInjections()
+	if err != nil || !slices.Equal(got, []string{"sorph1"}) {
+		t.Fatalf("orphans = %q, %v", got, err)
+	}
+	for name, want := range map[string]bool{"sorph1": true, "sorph2": false, "sorph4": false} {
+		removed, err := RemoveOrphanInjections(name)
+		if err != nil || removed != want {
+			t.Errorf("%s: removed = %v, %v; want %v", name, removed, err, want)
+		}
+		if _, err := os.Stat(SessionInjectionsPath(name)); os.IsNotExist(err) != want {
+			t.Errorf("%s: stat = %v", name, err)
+		}
+	}
+
+	// Without the session directory every record would look orphaned.
+	if err := os.RemoveAll(session.MetaDir()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := OrphanInjections(); err == nil || got != nil {
+		t.Fatalf("no session directory: orphans = %q, %v", got, err)
+	}
+}
+
+// What a killed Agent left unfinished holds the prompt's text too. A finished record stays.
+func TestClearStagedInjections(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if err := ClearStagedInjections(); err != nil {
+		t.Fatalf("no store yet: %v", err)
+	}
+	publishSession(t, "sstage1")
+	recordOperatorInjection("sstage1", "kept")
+	dir := injectionStore.Dir()
+	staged := []string{filepath.Join(dir, fstore.StagingSubdir, "sgone2.123"), filepath.Join(dir, ".restore-456")}
+	for _, p := range staged {
+		if err := os.WriteFile(p, []byte("prompt"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := ClearStagedInjections(); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range staged {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s stayed: %v", filepath.Base(p), err)
+		}
+	}
+	if got := operatorInjections("sstage1"); !slices.Equal(got, []string{"kept"}) {
+		t.Errorf("record = %q", got)
 	}
 }
