@@ -100,6 +100,15 @@ describe("an agent's page", () => {
     asked.mockRestore();
   });
 
+  it("lists a single provider too, with who is paid and its state", async () => {
+    kinds = catalogOf([{ kind: "copilot", fixedRoutes: ["copilot-login"], usableRoutes: ["copilot-login"] }]);
+    conns = { copilot: { connected: true } };
+    await mount();
+    expect(headings("copilot").slice(0, 2)).toEqual([t("agentpage.sign_in"), t("agentpage.providers")]);
+    expect(rows("copilot")).toEqual([["copilot-login", t("agentpage.state_usable"), undefined]]);
+    expect(page("copilot").querySelector(".agent-payer")?.textContent).toBe(t("agentpage.payer_subscription"));
+  });
+
   it("does not lead from Codex's own copy of an OpenAI key to the shared key", async () => {
     kinds = catalogOf([CODEX, { kind: "opencode", fixedRoutes: ["openai-api", "opencode-zen"], usableRoutes: [] }]);
     conns = { codex: {}, opencode: {} };

@@ -70,7 +70,7 @@ On an agent's page in **⚙Settings → Agents**, "**Behavior**" sets the initia
 
 The page also has the following controls and information.
 
-- "**Use this agent**": off hides the agent from every launch and refuses a launch that names it. Its page stays in the list as "**Off**", so you can switch it on again (llama.cpp has its own "**Use llama.cpp**" instead).
+- "**Use this agent**": off hides the agent from every launch and refuses a launch that names it. Its page stays in the list as "**Off**", so you can switch it on again (llama.cpp has its own "**Use llama.cpp**" instead). A Workspace that has not been updated yet leaves the agent out of the list: use "**Reset my settings**" on Connection status, which switches every agent on again.
 - "**Default route**" applies to sessions started without an explicit route when the organization restricts routes. Only allowed routes are offered.
 - "**Model providers it can use**": the routes the agent can run on, how each is paid for, and whether it is ready.
 

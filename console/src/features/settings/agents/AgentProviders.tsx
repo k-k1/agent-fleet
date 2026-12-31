@@ -51,9 +51,8 @@ const sharedCardOf = (kind: string, route: string) =>
   SHARED_CARDS.find((id) => CREDENTIAL_USE[id].kinds.includes(kind) && CREDENTIAL_USE[id].routes.includes(route));
 
 /** The providers an agent can run on, out of the live catalogue: one the policy forbids is not named
- *  (ADR 0138 D10a). `signIn` says that the page shows the agent's own sign-in, which then says all there
- *  is to say of a single provider. */
-export function AgentProviders({ kind, live, signIn }: { kind: string; live: LiveKind | undefined; signIn: boolean }) {
+ *  (ADR 0138 D10a). A single one is listed too: nothing else on the page says who is paid for it. */
+export function AgentProviders({ kind, live }: { kind: string; live: LiveKind | undefined }) {
   const tr = useT();
   const usedUp = exhaustedRoutes(live);
   const usable = live?.usableRoutes;
@@ -61,7 +60,7 @@ export function AgentProviders({ kind, live, signIn }: { kind: string; live: Liv
     .map((route) => ({ route, shared: sharedCardOf(kind, route) }))
     // The agent's own first; the order is otherwise the catalogue's.
     .sort((a, b) => Number(!!a.shared) - Number(!!b.shared));
-  if (rows.length === 0 || (rows.length === 1 && signIn && !usedUp.length)) return null;
+  if (rows.length === 0) return null;
   const nameOf = (id: string) => {
     const key = (KEY_CARDS[id]?.name as MsgKey | undefined) ?? SHARED_NAME[id];
     return key ? tr(key) : "Amazon Bedrock";
