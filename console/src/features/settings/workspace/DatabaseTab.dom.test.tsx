@@ -330,6 +330,21 @@ describe("DatabaseTab", () => {
     off();
   });
 
+  it("no engine takes a name while Connect makes its session, which closes the page without asking", async () => {
+    api.mockResolvedValue({ engines: [pgRunning, { ...pgRunning, engine: "mysql", major: "8.4" }] });
+    let answer = (_res: unknown) => {};
+    apiJSON.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    await mount();
+    const names = () => [...document.querySelectorAll<HTMLInputElement>(".db-create-name")].map((i) => i.disabled);
+    expect(names()).toEqual([false, false]);
+    await act(async () => document.querySelector<HTMLButtonElement>(".db-btn-connect")!.click());
+    expect(names()).toEqual([true, true]);
+    // A refusal keeps the page, and its fields work again.
+    await act(async () => answer({ error: { message: "no" } }));
+    expect(names()).toEqual([false, false]);
+    expect(useSettingsUI.getState().settingsOpen).toBe(true);
+  });
+
   it("autostart POSTs on=1/on=0 and is hidden until the engine has run", async () => {
     api.mockResolvedValue({ engines: [pgRunning] });
     apiJSON.mockResolvedValue({ status: pgRunning });

@@ -71,7 +71,16 @@ function stateLabel(tr: ReturnType<typeof useT>, state: DBState): string {
   }
 }
 
-function EngineRow({ eng, onRefresh }: { eng: DBEngine; onRefresh: () => void }) {
+interface EngineRowProps {
+  eng: DBEngine;
+  onRefresh: () => void;
+  /** A Connect on this page is making its session. The screen closes after it without asking again,
+   *  so no row takes input until then. */
+  connecting: boolean;
+  setConnecting: (on: boolean) => void;
+}
+
+function EngineRow({ eng, onRefresh, connecting, setConnecting }: EngineRowProps) {
   const tr = useT();
   const toast = useToast();
   const askConfirm = useConfirm();
@@ -142,13 +151,16 @@ function EngineRow({ eng, onRefresh }: { eng: DBEngine; onRefresh: () => void })
   const handleConnect = (db: DBDatabase) => leaveSettingsPage(null, () => void connect(db));
   const connect = async (db: DBDatabase) => {
     setBusy(true);
+    setConnecting(true);
     // No dir: a home session. The database is not tied to the working copy the
     // member happens to have open, and the Connect button names it explicitly.
     const res = await createShellSession(
       `af-db connect ${eng.engine} --db=${db.name}`,
       `${eng.engine === "postgres" ? "psql" : "mysql"} ${db.name}`,
-    );
-    setBusy(false);
+    ).finally(() => {
+      setBusy(false);
+      setConnecting(false);
+    });
     if (!alive.current) return;
     if (res && res.error) {
       toast(tr("env.db_action_failed", { msg: res.error.message || "" }));
@@ -299,6 +311,7 @@ function EngineRow({ eng, onRefresh }: { eng: DBEngine; onRefresh: () => void })
           <input {...NO_AUTOFILL}
             className="db-create-name"
             value={newName}
+            disabled={connecting}
             placeholder={tr("env.db_create_placeholder")}
             aria-label={tr("env.db_create_label")}
             onChange={(e) => setNewName(e.target.value)}
@@ -374,6 +387,7 @@ function EngineRow({ eng, onRefresh }: { eng: DBEngine; onRefresh: () => void })
 // `running` is read here rather than taken as a prop, because the tab is now
 // mounted directly by SettingsScreen.
 export function DatabaseTab() {
+  const [connecting, setConnecting] = useState(false);
   const tr = useT();
   const running = useWorkspaceStore((s) => s.state) === "running";
   const [data, setData] = useState<DBPayload | null>(null);
@@ -419,7 +433,7 @@ export function DatabaseTab() {
       ) : (
         <div className="db-engine-list">
           {(data.engines || []).map((eng) => (
-            <EngineRow key={eng.engine + "-" + eng.major} eng={eng} onRefresh={load} />
+            <EngineRow key={eng.engine + "-" + eng.major} eng={eng} onRefresh={load} connecting={connecting} setConnecting={setConnecting} />
           ))}
         </div>
       )}
