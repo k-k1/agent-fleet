@@ -360,7 +360,17 @@ const exact = {
   // Admin › Inference engines for the operate engine pages (SHOT_OPERATE_ENGINES): a deployment
   // whose only image engine is a ComfyUI on the LAN, set from the panel over an AF_COMFY_URL.
   ...(process.env.SHOT_OPERATE_ENGINES ? { "/api/admin/engines": () => fx.operateEnginesLan() } : {}),
-  ...(process.env.SHOT_OPERATE_GPU ? { "/api/admin/engines": fx.operateGpuEngines } : {}),
+  // The GPU and read-aloud pages of the operate guide (SHOT_OPERATE_GPU).
+  ...(process.env.SHOT_OPERATE_GPU
+    ? {
+        "/api/admin/engines": () => fx.operateGpuEngines(),
+        "/api/admin/engines/llm/hourly": () => fx.operateGpuHourly("llm"),
+        "/api/admin/engines/llm/ingest/search": () => fx.operateGpuSearch(),
+        "/api/admin/tts": () => fx.operateGpuTts(LOCALE),
+      }
+    : {}),
+  // The recent runs below the AWS and Google Cloud profiles.
+  "/api/aws-runs": () => ({ runs: [] }),
   // Admin › Appearance for the operate pages (SHOT_OPERATE_RUN): a staging deployment branded
   // violet from this screen, over an environment that names none.
   ...(process.env.SHOT_OPERATE_RUN === "1"

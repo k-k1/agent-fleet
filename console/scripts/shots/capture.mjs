@@ -82,9 +82,10 @@ const openTenantSection = (label) => `
       [...document.querySelectorAll(".settings-rail button")].find((el) => ${label}.test((el.textContent || "").trim()))?.click();
       await new Promise((r) => setTimeout(r, 1500));`;
 
-// The windows the guide's pictures of Tenant settings and of the Deployment scope are taken in. The
-// settings fill the window, and a page much wider than this is hard to read once the guide has
-// scaled its picture down.
+// The windows the guide's pictures of the settings are taken in: the whole screen, a page of Tenant
+// settings, a page of the Deployment scope. The settings fill the window, and a page much wider than
+// this is hard to read once the guide has scaled its picture down.
+const SETTINGS_W = 1100;
 const TENANT_W = 1042;
 const ADMIN_W = 1142;
 
@@ -737,8 +738,8 @@ const SCENES = [
     pad: 0,
     sections: FOCUS_TREE,
     settings: "ssm",
-    width: 1500,
-    height: 1000,
+    width: SETTINGS_W,
+    height: 840,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
     action: `(async () => {
       document.querySelector(".acct-btn")?.click();
@@ -873,8 +874,8 @@ const SCENES = [
     pad: 0,
     sections: FOCUS_TREE,
     settings: "gcp",
-    width: 1500,
-    height: 1000,
+    width: SETTINGS_W,
+    height: 840,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
     action: `(async () => {
       document.querySelector(".acct-btn")?.click();
@@ -2386,7 +2387,7 @@ const SCENES = [
     },
     { name: "admin-signin-methods", section: "signin", target: `document.querySelector(".settings-content .admin-panel")` },
     { name: "admin-networks", section: "network", target: `document.querySelector(".settings-content .admin-panel")` },
-    { name: "admin-oauth-github", section: "git-oauth", target: `document.querySelector(".settings-content .admin-panel")` },
+    { name: "admin-oauth-github", section: "git-oauth", target: `document.querySelector('[data-settings-item="tenant.git-oauth.github"]')` },
     { name: "admin-branch-rules", section: "branch-rules", target: `document.querySelector(".settings-content .admin-panel")` },
     { name: "admin-member-defaults", section: "member-defaults", target: `document.querySelector(".settings-content .admin-panel")` },
   ].map((a) => ({
@@ -2922,8 +2923,8 @@ const SCENES = [
     pad: 0,
     sections: FOCUS_TREE,
     settings: "display",
-    width: 1500,
-    height: 1000,
+    width: SETTINGS_W,
+    height: 840,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
     action: `(async () => {
       document.querySelector(".acct-btn")?.click();
@@ -3256,7 +3257,8 @@ const SCENES = [
       document.querySelector(".acct-btn")?.click();
       await new Promise((r) => setTimeout(r, 500));
       [...document.querySelectorAll(".acct-item")].find((el) => /^\\s*(管理|Admin)\\s*$/.test(el.textContent || ""))?.click();
-      for (let i = 0; i < 50 && !document.querySelector(".settings-screen--org .settings-rail-item"); i++) await new Promise((r) => setTimeout(r, 200));
+      // The item comes with the answer of the engines probe, after the rest of the rail.
+      for (let i = 0; i < 50 && ![...document.querySelectorAll(".settings-screen--org .settings-rail-item")].some((b) => /^(推論エンジン|Inference engines)$/.test((b.textContent || "").trim())); i++) await new Promise((r) => setTimeout(r, 200));
       [...document.querySelectorAll(".settings-screen--org .settings-rail-item")].find((b) => /^(推論エンジン|Inference engines)$/.test((b.textContent || "").trim()))?.click();
       for (let i = 0; i < 50 && !document.querySelector(".settings-screen--org .engines-class"); i++) await new Promise((r) => setTimeout(r, 200));
       document.querySelector(".settings-screen--org .admin-panel")?.setAttribute("id", "shot-operate-gpu");
@@ -3278,7 +3280,8 @@ const SCENES = [
       document.querySelector(".acct-btn")?.click();
       await new Promise((r) => setTimeout(r, 500));
       [...document.querySelectorAll(".acct-item")].find((el) => /^\\s*(管理|Admin)\\s*$/.test(el.textContent || ""))?.click();
-      for (let i = 0; i < 50 && !document.querySelector(".settings-screen--org .settings-rail-item"); i++) await new Promise((r) => setTimeout(r, 200));
+      // The item comes with the answer of the engines probe, after the rest of the rail.
+      for (let i = 0; i < 50 && ![...document.querySelectorAll(".settings-screen--org .settings-rail-item")].some((b) => /^(推論エンジン|Inference engines)$/.test((b.textContent || "").trim())); i++) await new Promise((r) => setTimeout(r, 200));
       [...document.querySelectorAll(".settings-screen--org .settings-rail-item")].find((b) => /^(推論エンジン|Inference engines)$/.test((b.textContent || "").trim()))?.click();
       for (let i = 0; i < 50 && !document.querySelector(".settings-screen--org .engines-history"); i++) await new Promise((r) => setTimeout(r, 200));
       const d = document.querySelector(".settings-screen--org .engines-history");
@@ -3347,7 +3350,8 @@ const SCENES = [
       document.querySelector(".acct-btn")?.click();
       await new Promise((r) => setTimeout(r, 500));
       [...document.querySelectorAll(".acct-item")].find((el) => /^\\s*(管理|Admin)\\s*$/.test(el.textContent || ""))?.click();
-      for (let i = 0; i < 50 && !document.querySelector(".settings-screen--org .settings-rail-item"); i++) await new Promise((r) => setTimeout(r, 200));
+      // The item comes with the answer of the engines probe, after the rest of the rail.
+      for (let i = 0; i < 50 && ![...document.querySelectorAll(".settings-screen--org .settings-rail-item")].some((b) => /^(推論エンジン|Inference engines)$/.test((b.textContent || "").trim())); i++) await new Promise((r) => setTimeout(r, 200));
       [...document.querySelectorAll(".settings-screen--org .settings-rail-item")].find((b) => /^(推論エンジン|Inference engines)$/.test((b.textContent || "").trim()))?.click();
       for (let i = 0; i < 50 && !document.querySelector(${JSON.stringify(target)}); i++) await new Promise((r) => setTimeout(r, 200));
       const m = document.querySelector(".settings-screen--org");
