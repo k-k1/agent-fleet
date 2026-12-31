@@ -126,7 +126,13 @@ func TestDetachedCountsEveryGoroutine(t *testing.T) {
 			}()
 			awaitEntered(t, api.entered)
 			hangUp()
-			<-returned
+			// Bounded: the heartbeat ticker keeps fake time moving, so a handler that ignored
+			// the hang-up would never deadlock the bubble.
+			select {
+			case <-returned:
+			case <-time.After(5 * time.Second):
+				t.Fatal("control: the handler did not return after the client hung up")
+			}
 			assertCounted(t, g.Detached, release)
 		})
 	})
