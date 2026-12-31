@@ -99,7 +99,7 @@ export class FakePrefsAgent {
     this.requests.push({ method, path, body: structuredClone(body) });
     if (this.down) return http(502);
     if (method === "PUT") {
-      if (!this.old) return http(410);
+      if (!this.old) return { error: { code: "reload_required", status: 410 } };
       this.stored = JSON.parse(JSON.stringify(body));
       return { ok: true };
     }

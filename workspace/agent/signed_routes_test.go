@@ -93,6 +93,9 @@ func readSignedRoutes(t *testing.T) []signedEntry {
 		if len(f) < 3 || (f[2] != "relay" && f[2] != "direct" && f[2] != "planned") {
 			t.Fatalf("%s: malformed line %q", signedRoutesPath, line)
 		}
+		if f[len(f)-1] == "refused" && (len(f) != 4 || f[2] != "relay") {
+			t.Fatalf("%s: %q: only a relayed route can be refused, and the Control Plane must sign it", signedRoutesPath, line)
+		}
 		out = append(out, signedEntry{f[0] + " " + f[1], f[2], len(f) > 3 && f[len(f)-1] == "conditional", len(f) > 3 && f[len(f)-1] == "refused"})
 	}
 	if len(out) == 0 {
@@ -182,7 +185,7 @@ func TestSignedRoutesMatchRequireRegistrations(t *testing.T) {
 		if !registered[e.route] {
 			t.Errorf("%s lists %q, which buildMux does not register", signedRoutesPath, e.route)
 		}
-		if e.refused {
+		if e.refused { // with a real body: TestTheSaveOfTheWholePrefsIsRefused
 			method, path, _ := strings.Cut(e.route, " ")
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader("{}")))

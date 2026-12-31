@@ -11,16 +11,16 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 )
 
-// The ui-prefs PUT moves the reconciler's phase before it answers, so a claude session launched
+// Saving the preferences moves the reconciler's phase before it answers, so a claude session launched
 // right after switching off still gets native memory off until the write-back has run (#1972).
-// The loop is not started in tests: the write-back has not happened when the PUT returns.
-func TestUIPrefsPutKeepsNativeMemoryOffUntilTheWriteBack(t *testing.T) {
+// The loop is not started in tests: the write-back has not happened when the save returns.
+func TestSavingUIPrefsKeepsNativeMemoryOffUntilTheWriteBack(t *testing.T) {
 	instrEnv(t)
 	put := func(body string) {
 		t.Helper()
 		rec := putPrefs(t, body, false)
 		if rec.Code != 200 {
-			t.Fatalf("PUT %s: %d %s", body, rec.Code, rec.Body)
+			t.Fatalf("save %s: %d %s", body, rec.Code, rec.Body)
 		}
 	}
 	if claude.AutoMemoryOff() {
@@ -36,7 +36,7 @@ func TestUIPrefsPutKeepsNativeMemoryOffUntilTheWriteBack(t *testing.T) {
 	}
 }
 
-// Stage A of codex through the real PUT and config.toml: AF memory going on switches
+// Stage A of codex through a real save and config.toml: AF memory going on switches
 // features.memories off and leaves the rest of the file alone, and going off puts the member's
 // own value back.
 func TestAutoSyncWiresTheCodexFlagToConfigToml(t *testing.T) {
@@ -52,7 +52,7 @@ func TestAutoSyncWiresTheCodexFlagToConfigToml(t *testing.T) {
 		t.Helper()
 		rec := putPrefs(t, body, false)
 		if rec.Code != 200 {
-			t.Fatalf("PUT %s: %d", body, rec.Code)
+			t.Fatalf("save %s: %d", body, rec.Code)
 		}
 		memoryx.AutoSyncRunUntilIdle()
 	}

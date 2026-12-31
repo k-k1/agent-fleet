@@ -376,7 +376,16 @@ async function sendSave(gen: number, sentFor: string): Promise<void> {
     if (refused(err)) unanswered = unanswered.filter((u) => u !== sent);
     else unclear++;
     if (superseded()) return;
-    if (noEditRoute(err)) return saveWhole(sentFor);
+    if (noEditRoute(err)) {
+      try {
+        return await saveWhole(sentFor);
+      } catch (e: any) {
+        // The workspace restarted in between: its Agent refuses the whole object, and takes edits.
+        if (e?.code !== "reload_required") throw e;
+        if (superseded()) return;
+        err = { code: "prefs_conflict" };
+      }
+    }
     if (err.code === "too_large" || httpStatus(err) === 413) {
       // Either the copy grew elsewhere, or it is counted differently there: read it, and the second
       // time leave out more.

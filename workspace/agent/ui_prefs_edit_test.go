@@ -74,8 +74,7 @@ func TestEditUIPrefsAtTheSameTimeLosesNone(t *testing.T) {
 	}
 }
 
-// The switches that are the member's alone need the mark on this route as on the PUT; the rest and
-// switching off do not.
+// The switches that are the member's alone need the mark; the rest and switching off do not.
 func TestEditUIPrefsNeedsTheMarkForTheMembersSwitches(t *testing.T) {
 	for _, key := range []string{"museContributorMode", "memoryConsolidation", "memoryLintSchedule", "agentSkillCuration"} {
 		writeUIPrefs(t, `{}`)
@@ -134,6 +133,7 @@ func TestEditUIPrefsWaitsForASaveInProgress(t *testing.T) {
 // A page from before the edit route saves its whole copy, over whatever was changed since. It is
 // refused, signed or not, and the answer is not one that a Console takes for an older Agent.
 func TestTheSaveOfTheWholePrefsIsRefused(t *testing.T) {
+	mux := buildMux()
 	writeUIPrefs(t, `{"wrap":true,"tabSize":2}`)
 	for _, sign := range []bool{false, true} {
 		body := `{"wrap":false,"tabSize":2}`
@@ -142,7 +142,7 @@ func TestTheSaveOfTheWholePrefsIsRefused(t *testing.T) {
 			memberorigintest.Install(t).Sign(req, []byte(body))
 		}
 		rec := httptest.NewRecorder()
-		handlePutUIPrefs(rec, req)
+		mux.ServeHTTP(rec, req)
 		if rec.Code != http.StatusGone || !strings.Contains(rec.Body.String(), `"reload_required"`) {
 			t.Fatalf("signed %v: %d %s", sign, rec.Code, rec.Body)
 		}

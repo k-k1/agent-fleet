@@ -205,13 +205,13 @@ func TestLcppSystemPromptCarriesMemoryOnlyWhileOn(t *testing.T) {
 
 // Saving the Agent memory switch through the Console's ui-prefs route reconciles the guidance
 // at once: no restart, no second save.
-func TestUIPrefsPutOfAgentMemoryAddsAndRemovesTheGuide(t *testing.T) {
+func TestSavingAgentMemoryAddsAndRemovesTheGuide(t *testing.T) {
 	instrEnv(t)
 	put := func(body string) {
 		t.Helper()
 		rec := putPrefs(t, body, false)
 		if rec.Code != 200 {
-			t.Fatalf("PUT %s: %d %s", body, rec.Code, rec.Body)
+			t.Fatalf("save %s: %d %s", body, rec.Code, rec.Body)
 		}
 	}
 	put(`{"agentMemory":true}`)
