@@ -386,6 +386,10 @@ func (e *ecsEC2Runtime) startFrom(ctx context.Context, gen int64) error {
 		return nil
 	}
 	if err := e.launch(ctx, place, prep); err != nil {
+		if errors.Is(err, errHomeKept) {
+			e.giveUpStart(ctx, place, homeKeptWhy, err)
+			return err
+		}
 		if errors.Is(err, errSlotLost) {
 			// The slot answered placeHome and was gone by the time launch looked again.
 			// abandonLostSlot has freed the home; finding it another box is minutes of

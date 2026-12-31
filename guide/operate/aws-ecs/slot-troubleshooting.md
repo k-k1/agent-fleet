@@ -62,7 +62,8 @@ How to notice one before anybody starts is in [Notice a slot that does not answe
 | The start fails with `no workspace subnet in … (AF_ECS_WORKSPACE_SUBNETS)`. | An AZ of `AF_ECS_SUBNETS` has no workspace subnet. Add one for every AZ. |
 | Only tasks landing in one AZ never come up. | That AZ has no EFS mount target, so the logins cannot be mounted ([Before you use several AZs](slot-pool.md#before-you-use-several-azs)). |
 | On an arm64 class the slot launches but the task does not run. | The workspace image has no arm64 manifest ([Add a Graviton (arm64) class](slot-types.md#add-a-graviton-arm64-class)). |
-| A start sits at starting for a long time, then the workspace is rebuilt on another slot. | The slot was EC2-`running` but the cluster could not reach its agent. After `AF_ECS_EC2_SLOT_LOST_AFTER_SEC` (default 300 seconds) the Control Plane stops using it and rebuilds elsewhere. |
+| A start sits at starting for a long time, then the workspace is rebuilt on another slot. | The slot was EC2-`running` but the cluster could not reach its agent. After `AF_ECS_EC2_SLOT_LOST_AFTER_SEC` (default 300 seconds) the Control Plane quarantines the slot, stops the instance and rebuilds elsewhere. |
+| The start ends with `the slot this workspace was on stopped answering and has not been shut down yet`. | The home comes off such a slot only once its instance has stopped; before that the slot could still be writing to it. Have the member start again after a few minutes. If it repeats, force-stop the instance in the EC2 console, wait for `stopped`, and have the member start again. Do not detach the volume by hand before that. |
 | A member moved to a class of another architecture takes minutes longer to start. | Architecture-dependent tools are being reinstalled. The member reinstalls what they built under `~/repos` ([Move a member to a class of another architecture](slot-types.md#move-a-member-to-a-class-of-another-architecture)). |
 
 ## Slow or heavy

@@ -517,6 +517,24 @@ func clipMiddle(s string, max int) string {
 	return string(r[:head]) + " … " + string(r[len(r)-(max-head):])
 }
 
+// giveUpStart ends a background Start with a reason the member can read: the blocked phase
+// stays after the claim is gone.
+//
+// Ownership is asked on a detached context (as in ifCurrentStart): a failure is most often the
+// background budget running out, and reading the Start count on that expired context fails
+// too, which would read as "overtaken" and drop the one reason there is. Reason and claim go
+// together under one ownership check: a Stop that lands after it clears both itself, and one
+// that landed before leaves both alone.
+func (e *ecsEC2Runtime) giveUpStart(ctx context.Context, p ec2Placement, why string, err error) {
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	e.ifOwnedStrict(dctx, p, func(c context.Context) {
+		log.Printf("ecs-ec2 start: %s for %s: %v", why, e.base.name, err)
+		e.setPhase(blockedPhasePrefix + why + ": " + clipMiddle(err.Error(), 300))
+		e.unclaim(c, p.volumeID)
+	})
+}
+
 // releaseAndReplace is the background half of a size/class change: take the home off the
 // slot it no longer fits, then place it like any homeless home. ok is false when the
 // start stopped here. A real failure leaves the blocked phase as its reason, because a
@@ -529,18 +547,7 @@ func clipMiddle(s string, max int) string {
 // adopts like any attachment.
 func (e *ecsEC2Runtime) releaseAndReplace(ctx context.Context, p ec2Placement) (ec2Placement, bool) {
 	fail := func(why string, err error) (ec2Placement, bool) {
-		// Ownership is asked on a detached context (ifCurrentStart): a failure is most often
-		// the background budget running out, and reading the Start count on that expired
-		// context fails too, which would read as "overtaken" and drop the one reason there is.
-		// Reason and claim go together under one ownership check: a Stop that lands after
-		// it clears both itself, and one that landed before leaves both alone.
-		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		e.ifOwnedStrict(dctx, p, func(c context.Context) {
-			log.Printf("ecs-ec2 start: %s for %s: %v", why, e.base.name, err)
-			e.setPhase(blockedPhasePrefix + why + ": " + clipMiddle(err.Error(), 300))
-			e.unclaim(c, p.volumeID)
-		})
+		e.giveUpStart(ctx, p, why, err)
 		return ec2Placement{}, false
 	}
 	if e.superseded(ctx, p) {
@@ -548,7 +555,7 @@ func (e *ecsEC2Runtime) releaseAndReplace(ctx context.Context, p ec2Placement) (
 	}
 	e.ifCurrentStart(ctx, p.gen, func() { e.setPhase("slot: releasing") })
 	if err := e.releaseSlotSince(asHomeOwner(ctx), p.gen); err != nil {
-		return fail("the old slot could not be released after a size/class change", err)
+		return fail("the old slot could not be released", err)
 	}
 	if e.superseded(ctx, p) {
 		return ec2Placement{}, false
@@ -621,6 +628,10 @@ func (e *ecsEC2Runtime) converge(ctx context.Context, p ec2Placement, prep ec2Pr
 	}
 	if errors.Is(err, errStartSuperseded) {
 		log.Printf("ecs-ec2 start: %s was stopped while it converged on slot %s; leaving it stopped", e.base.name, p.instanceID)
+		return
+	}
+	if errors.Is(err, errHomeKept) {
+		e.giveUpStart(ctx, p, homeKeptWhy, err)
 		return
 	}
 	if errors.Is(err, errSlotLost) && retries > 0 {
@@ -705,7 +716,9 @@ func (e *ecsEC2Runtime) launch(ctx context.Context, p ec2Placement, prep ec2Prep
 				// slot is not this Start's to tear down.
 				return errStartSuperseded
 			}
-			e.abandonLostSlot(ctx, p, err)
+			if aerr := e.abandonLostSlot(ctx, p, err); aerr != nil {
+				return aerr
+			}
 			return err
 		}
 		return fmt.Errorf("slot %s not registered with the cluster: %w", p.instanceID, err)
@@ -1029,46 +1042,68 @@ func (e *ecsEC2Runtime) markQuarantined(ctx context.Context, instanceID string, 
 // So the order is inverted and one step is added at the front:
 //
 //  1. tag af-role → quarantined. First, as always: one write and the box is out of
-//     freeSlots, out of poolSize and out of placement, whatever happens below.
+//     freeSlots, out of poolSize and out of placement, whatever happens below. Without it
+//     nothing below runs: a box that still reads af-role=slot may be handed to another
+//     member once the home is off it.
 //  2. DEREGISTER the container instance, forced. This is the new step and the one that
 //     breaks the deadlock: ECS cannot stop a task whose agent is gone, so it holds the
 //     task — and its ENI — indefinitely. Forcing the deregistration makes ECS give up on
 //     it, and the ENI then detaches on its own. Safe to force here because a slot holds
 //     exactly one home and therefore at most one workspace's task: the only task this
 //     can kill is the caller's own, and it is already unreachable.
-//  3. wait for the task ENI to go, THEN stop the box — forced, because there is nothing
-//     alive in it to shut down politely.
-//  4. only once it is off, detach the home. A powered-down instance gives the volume
-//     back cleanly; a forced detach is the fallback for when it will not stop.
+//  3. give the task ENI a short while to go, THEN stop the box — forced, because an ordinary
+//     stop asks an OS that may not answer. An ENI that stays does not hold the stop back:
+//     losing egress matters to a box that is used again, and this one is quarantined.
+//  4. detach the home, only once the box reads `stopped`. "The cluster cannot reach it" says
+//     that the ECS agent is not answering, not that the kernel or the member's container has
+//     stopped writing, so the home never comes off by force.
 //
-// The claim is deliberately LEFT IN PLACE (and refreshed): the caller is about to place
-// this home somewhere else, and State() reads the claim to keep saying `starting` while
-// that happens. Dropping it here would flash `stopped` at the Console mid-recovery and
-// invite a second, racing Start. If the replacement never happens the claim expires on
-// its own (claimTTL) and the workspace becomes startable again — the same safety valve
-// State() already documents.
-func (e *ecsEC2Runtime) abandonLostSlot(ctx context.Context, p ec2Placement, cause error) {
+// nil: the home is off the box and can be placed elsewhere. The claim is then deliberately
+// LEFT IN PLACE: State() reads it to keep saying `starting` while the caller places the home.
+// Dropping it here would flash `stopped` at the Console mid-recovery and invite a second,
+// racing Start. If the replacement never happens the claim expires on its own (claimTTL).
+//
+// errHomeKept: the home stays where it is and the Start has to end. The owner's next Start
+// takes it off once the box has stopped (placeHome, releaseSlotSince).
+func (e *ecsEC2Runtime) abandonLostSlot(ctx context.Context, p ec2Placement, cause error) error {
 	log.Printf("ecs-ec2: ABANDONING slot %s — it is running but the cluster cannot reach it, so %s is being moved off it: %v",
 		p.instanceID, e.base.name, cause)
+	kept := func(why error) error {
+		log.Printf("ecs-ec2: leaving %s attached to the lost slot %s: %v", p.volumeID, p.instanceID, why)
+		return fmt.Errorf("%w (slot %s): %w", errHomeKept, p.instanceID, why)
+	}
 	// Each step that acts on the slot or its home runs through ifOwned (the waits between
 	// them do not): a Stop and a new Start can land during the minutes this takes, and the
 	// new Start may be using this very slot.
+	//
+	// The Start count does not show an eviction, and the claim that keeps one away can expire
+	// during the wait for the registration: the box may be another member's by now. With the
+	// home still on it after the re-tag, whoever takes the home off later reads the tag.
+	var notOurs error
 	if !e.ifOwned(ctx, p, func(c context.Context) {
-		// The result is ignored on purpose: the home has to come off a dead box even when
-		// the box cannot be marked, or the workspace never recovers.
-		e.markQuarantined(c, p.instanceID, cause)
+		if notOurs = e.homeShownOn(c, p.volumeID, p.instanceID); notOurs != nil {
+			return
+		}
+		if !e.markQuarantined(c, p.instanceID, cause) {
+			notOurs = errSlotNotRetagged
+			return
+		}
+		if notOurs = e.homeShownOn(c, p.volumeID, p.instanceID); notOurs != nil {
+			return
+		}
 		e.deregisterSlot(c, p.instanceID)
 	}) {
-		return
+		return errStartSuperseded
 	}
-	if err := e.waitTaskENIsGone(ctx, p.instanceID); err != nil {
-		// Not fatal, but it changes what we may do next: stopping now is the multi-ENI
-		// trap, so leave the box running and let the operator (or the sweeper, once ECS
-		// does release the ENI) finish. The home still has to come off, forcibly.
-		log.Printf("ecs-ec2: slot %s still holds a task ENI (%v); leaving it running and forcing the home off",
-			p.instanceID, err)
-		e.forceDetachHome(ctx, p)
-		return
+	if errors.Is(notOurs, errHomeLeftSlot) {
+		log.Printf("ecs-ec2: NOT stopping the lost slot %s: %v", p.instanceID, notOurs)
+		return nil
+	}
+	if notOurs != nil {
+		return kept(notOurs)
+	}
+	if err := e.waitTaskENIsGoneWithin(ctx, p.instanceID, lostSlotENIPolls); err != nil {
+		log.Printf("ecs-ec2: lost slot %s still holds a task ENI (%v); stopping it all the same", p.instanceID, err)
 	}
 	if !e.ifOwned(ctx, p, func(c context.Context) {
 		if _, err := e.ec2.StopInstances(c, &ec2.StopInstancesInput{
@@ -1079,58 +1114,42 @@ func (e *ecsEC2Runtime) abandonLostSlot(ctx context.Context, p ec2Placement, cau
 			log.Printf("ecs-ec2: force-stopping the lost slot %s: %v", p.instanceID, err)
 		}
 	}) {
-		return
+		return errStartSuperseded
 	}
 	if err := e.waitInstanceStopped(ctx, p.instanceID); err != nil {
-		log.Printf("ecs-ec2: lost slot %s did not stop (%v); forcing the home off it", p.instanceID, err)
-		e.forceDetachHome(ctx, p)
-		return
+		return kept(err)
 	}
-	// The box is off: an ordinary detach now, which is the one that cannot corrupt
-	// anything — nothing is holding the filesystem open any more.
-	if p.volumeID != "" {
-		var detachErr error
-		if !e.ifOwned(ctx, p, func(c context.Context) {
-			_, detachErr = e.ec2.DetachVolume(c, &ec2.DetachVolumeInput{
-				VolumeId:   aws.String(p.volumeID),
-				InstanceId: aws.String(p.instanceID),
-			})
-		}) {
-			return
-		}
-		if detachErr != nil {
-			log.Printf("ecs-ec2: detaching %s from the stopped lost slot %s: %v", p.volumeID, p.instanceID, detachErr)
-			e.forceDetachHome(ctx, p)
-		}
-	}
-}
-
-// forceDetachHome is the fallback when the box could not be powered off first. A forced
-// detach is a yanked cable — ext4 replays its journal on the next mount — and it is still
-// the better outcome, because the alternative is a home bolted to a machine that will
-// never run anything again.
-func (e *ecsEC2Runtime) forceDetachHome(ctx context.Context, p ec2Placement) {
-	if p.volumeID == "" {
-		return
-	}
-	e.ifOwned(ctx, p, func(c context.Context) {
-		if _, err := e.ec2.DetachVolume(c, &ec2.DetachVolumeInput{
+	var detachErr error
+	if !e.ifOwned(ctx, p, func(c context.Context) {
+		if _, detachErr = e.ec2.DetachVolume(c, &ec2.DetachVolumeInput{
 			VolumeId:   aws.String(p.volumeID),
 			InstanceId: aws.String(p.instanceID),
-			Force:      aws.Bool(true),
-		}); err != nil {
-			log.Printf("ecs-ec2: force-detaching %s from the lost slot %s: %v", p.volumeID, p.instanceID, err)
+		}); detachErr != nil && errors.Is(e.homeShownOn(c, p.volumeID, p.instanceID), errHomeLeftSlot) {
+			detachErr = nil
 		}
-	})
+	}) {
+		return errStartSuperseded
+	}
+	if detachErr != nil {
+		return kept(detachErr)
+	}
+	return nil
 }
 
-// waitTaskENIsGone polls until ECS has taken its task ENIs off the instance. Same check
-// the sweeper makes before stopping a slot, and for the same reason (decision 3-3).
-func (e *ecsEC2Runtime) waitTaskENIsGone(ctx context.Context, instanceID string) error {
-	return e.waitTaskENIsGoneWithin(ctx, instanceID, 60)
-}
+// errHomeKept is a lost slot the home could not be taken off, because the slot was not shown
+// to have stopped.
+var errHomeKept = errors.New("the home is still attached to the slot that stopped answering")
 
-// waitTaskENIsGoneWithin polls every 2s, at most `polls` times.
+// homeKeptWhy is what the member reads for it.
+const homeKeptWhy = "the slot this workspace was on stopped answering and has not been shut down yet; start again in a few minutes"
+
+// lostSlotENIPolls x 2 s is how long abandonLostSlot waits for the task ENI. Short: the wait
+// for the registration has used half the background budget (waitBudget) by then, and the rest
+// has to cover the stop and the new slot.
+const lostSlotENIPolls = 15
+
+// waitTaskENIsGoneWithin polls every 2s, at most `polls` times, until ECS has taken its task
+// ENIs off the instance: the check the sweeper makes before stopping a slot (decision 3-3).
 func (e *ecsEC2Runtime) waitTaskENIsGoneWithin(ctx context.Context, instanceID string, polls int) error {
 	for i := 0; i < polls; i++ {
 		if err := ctx.Err(); err != nil {

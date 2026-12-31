@@ -561,7 +561,7 @@ func (f *fakeEC2) DetachVolume(_ context.Context, in *ec2.DetachVolumeInput, _ .
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	// The FORCE flag is part of what a test needs to see: a forced detach is the yanked
-	// cable, only correct once the box has been proved unstoppable (abandonLostSlot).
+	// cable, and nothing may send one.
 	if aws.ToBool(in.Force) {
 		f.log("DetachVolume %s force", aws.ToString(in.VolumeId))
 	} else {
@@ -1050,7 +1050,7 @@ type fakeContainerInstances struct {
 	// to model it rather than leave the ENI there forever.
 	sink *fakeEC2
 	// stickyENI models the opposite: ECS acknowledges the deregistration but the ENI
-	// stays attached. The teardown must then refuse to stop the box (decision 3-3).
+	// stays attached.
 	stickyENI bool
 	// capacityProvider maps EC2 instance id -> the capacity provider ECS reports for it.
 	// Empty (the usual case) is a slot the CP launched from the pool's launch template;
@@ -1864,12 +1864,10 @@ func TestECSEC2LostSlotIsAbandonedAndTheWorkspaceMovesOn(t *testing.T) {
 	}
 }
 
-// The one thing this teardown may NOT do. A slot stopped while ECS still holds a task
-// ENI comes back MULTI-ENI and silently loses its egress (ADR 0045 decision 3-3) — the same
-// trap the sweeper refuses to go near. If the deregistration does not free the ENI, the
-// box stays up and only the HOME is taken back, forcibly, because leaving it bolted to a
-// machine that will never run anything again is the worse outcome.
-func TestECSEC2LostSlotIsLeftRunningWhileItHoldsATaskENI(t *testing.T) {
+// An ENI that ECS does not take off does not hold the stop back: the lost egress of a box
+// stopped with one (ADR 0045 decision 3-3) matters to a box that is used again, and this one is
+// quarantined. The home comes off the ordinary way, once the box has stopped.
+func TestECSEC2LostSlotIsStoppedThoughItHoldsATaskENI(t *testing.T) {
 	ctx := context.Background()
 	h := wedgedSlotHarness(t)
 	h.ci.stickyENI = true
@@ -1881,21 +1879,12 @@ func TestECSEC2LostSlotIsLeftRunningWhileItHoldsATaskENI(t *testing.T) {
 	}
 	h.runDeferred(ctx)
 
-	for _, c := range h.ec2.calls {
-		if c == "StopInstances i-dead" {
-			t.Fatal("stopped a slot that still had a task ENI attached")
-		}
+	if stop, detach := callIndex(h, "StopInstances i-dead"), callIndex(h, "DetachVolume vol-1"); stop < 0 || detach < stop {
+		t.Errorf("want the stop before the detach: %q", h.ec2.calls)
 	}
-	forced := false
-	for _, c := range h.ec2.calls {
-		if c == "DetachVolume vol-1 force" {
-			forced = true
-		}
+	if callIndex(h, "DetachVolume vol-1 force") >= 0 {
+		t.Errorf("the home was forced off: %q", h.ec2.calls)
 	}
-	if !forced {
-		t.Errorf("the home was never forced off the unstoppable slot: %v", h.ec2.calls)
-	}
-	// It is still out of the pool, and the user still gets their workspace.
 	if role := ec2TagValue(h.ec2.instances["i-dead"].Tags, EC2TagRole); role != ec2RoleQuarantined {
 		t.Errorf("af-role = %q, want %q", role, ec2RoleQuarantined)
 	}

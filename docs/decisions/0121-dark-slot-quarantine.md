@@ -26,7 +26,7 @@ What the tree already does about a dark slot, and where it stops:
 | Where | What it does | Gap |
 |---|---|---|
 | `waitSlotRegistered` (a Start) | polls `registeredSlots` every 3 s for `slotLostAfter` (300 s, counted as 100 polls), then checks once that EC2 says `running`, and answers `errSlotLost` | only a Start that is *waiting on this slot* ever looks; nothing looks while the member is away. The 300 s is a poll count, not a measured continuous darkness |
-| `abandonLostSlot` | tag `quarantined`, force-deregister the container instance, wait for the task ENI to go, `StopInstances` with Force, detach the home, with a forced detach as the fallback; every step under the Start's own ownership check (`ifOwned`, #2462) | reachable only from that Start |
+| `abandonLostSlot` | tag `quarantined`, force-deregister the container instance, wait up to 30 s for the task ENI to go, `StopInstances` with Force, detach the home once the box reads `stopped`, otherwise leave it attached for the owner's next Start (#7523; until then a forced detach was the fallback); every step under the Start's own ownership check (`ifOwned`, #2462) | reachable only from that Start |
 | `quarantineSlot` | for a failed mount: mount lock, bounded umount over SSM, tag `quarantined`, detach (only when the umount shows the home unused; otherwise the next release, normally the owner's Start, detaches it once the box reads `stopped`, #7504), graceful `StopInstances`, drop the claim. It does **not** deregister, and it detaches at once only with an answer over SSM | mount failures only; not usable on a dark box |
 | `sweepVolume` | `if live workspace: leave it alone` (`DesiredCount`, `RunningCount` or `PendingCount` above 0) | a workspace that is nominally running on a dark slot is exactly what it skips |
 | `sweepVolume`, dormant branch | stop the slot after `slotSleepAfter`, but never one that holds a task ENI (decision 3-3) | a dark slot keeps its task ENI, so this logs "leaving it running for now" forever |
@@ -150,8 +150,8 @@ evidence of something the logs already tell. So:
 - **L2. Quarantine** instead of leaving the box in service when it goes dark **again** within
   `darkRepeatWindow` (default 24 h) of its last `af-wedge-at`, **or** when a rescue has been blocked
   for `rescueBlockedAfter` (default 30 min). Quarantine tags the box `af-role=quarantined` with a
-  reason, keeps it, and never collects it (decision 30). For a blocked rescue it also permits the one
-  exception `abandonLostSlot` already makes, a **forced detach** of the home from a box that will not
+  reason, keeps it, and never collects it (decision 30). For a blocked rescue it also permits one
+  exception (which `abandonLostSlot` made too until #7523), a **forced detach** of the home from a box that will not
   stop. This is a last resort chosen as policy, not a safe operation: AWS documents that detaching a
   volume that is still in use can corrupt the filesystem and require a repair. The damage is neither
   bounded nor measured here, and recovery means a filesystem check and, if that fails, the home's most

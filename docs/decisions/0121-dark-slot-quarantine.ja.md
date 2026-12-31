@@ -24,7 +24,7 @@ CPU 35〜95 %）。ECS エージェントは切断し、SSM エージェント�
 | 場所 | していること | 欠けているもの |
 |---|---|---|
 | `waitSlotRegistered`（Start） | `slotLostAfter`（300 秒。100 回のポーリング）のあいだ 3 秒ごとに `registeredSlots` を見て、最後に EC2 が `running` かを 1 回確かめ、`errSlotLost` を返す | *このスロットを待っている* Start だけが見る。メンバーが不在の間は誰も見ない。300 秒はポーリング回数で、連続して暗かったことの計測ではない |
-| `abandonLostSlot` | `quarantined` タグ、コンテナインスタンスの強制登録解除、タスク ENI が消えるのを待つ、Force 付き `StopInstances`、home の切り離し（フォールバックは強制切り離し）。どの手順も Start 自身の所有権チェック（`ifOwned`、#2462）の下 | その Start からしか届かない |
+| `abandonLostSlot` | `quarantined` タグ、コンテナインスタンスの強制登録解除、タスク ENI が消えるのを 30 秒まで待つ、Force 付き `StopInstances`、箱が `stopped` と読めてから home の切り離し。読めなければ付けたまま残し、本人の次の Start が外す（#7523。それまでのフォールバックは強制切り離し）。どの手順も Start 自身の所有権チェック（`ifOwned`、#2462）の下 | その Start からしか届かない |
 | `quarantineSlot` | マウント失敗に対して：マウントロック、SSM で上限つきの umount、`quarantined` タグ、切り離し（umount で未使用と確かめられたときだけ。それ以外は、箱が `stopped` になってから次の解放、ふつうは持ち主の Start が切り離す、#7504）、通常の `StopInstances`、claim を落とす。登録解除は**しない**。その場で切り離せるのは、SSM で確かめられたときだけ | マウント失敗のみ。暗い箱には使えない |
 | `sweepVolume` | `if live workspace: leave it alone`（`DesiredCount`・`RunningCount`・`PendingCount` のどれかが 0 超） | 暗いスロットで名目上動いているワークスペースが、まさにこれに飛ばされる |
 | `sweepVolume` の休眠側 | `slotSleepAfter` 後にスロットを止める。ただしタスク ENI を持つものは止めない（決定 3-3） | 暗いスロットはタスク ENI を持ち続けるので、「leaving it running for now」と永遠にログに出る |
@@ -127,8 +127,8 @@ claim は Start が収束中であることを意味し、`slotLostAfter` によ
   （手動の強制停止か終了ボタン）。
 - **L2. 隔離**：箱が前の `af-wedge-at` から `darkRepeatWindow`（既定 24 時間）以内に**もう一度**暗くなったとき、**または**
   救出が `rescueBlockedAfter`（既定 30 分）ブロックされたままのとき、使い続ける代わりに隔離する。隔離は箱に理由つきの
-  `af-role=quarantined` を付け、残し、回収しない（決定 30）。ブロックされた救出では、`abandonLostSlot` がすでに認めている
-  唯一の例外、止まらない箱からの home の**強制切り離し**も許す。これは安全な操作ではなく、方針として選ぶ最後の手段である：
+  `af-role=quarantined` を付け、残し、回収しない（決定 30）。ブロックされた救出では、（`abandonLostSlot` も #7523 までは行っていた）
+  例外を 1 つだけ認める。止まらない箱からの home の**強制切り離し**である。これは安全な操作ではなく、方針として選ぶ最後の手段である：
   使用中のボリュームを切り離すとファイルシステムが壊れ修復が要り得ることを、AWS は文書化している。損傷の範囲は
   ここでは限定も測定もされておらず、回復はファイルシステムのチェックと、それで足りなければ home の直近のバックアップか
   ハイバネーションのスナップショット（決定 17 がコピーを持つ）になる。対するのはメンバーが無期限に塞がれること
