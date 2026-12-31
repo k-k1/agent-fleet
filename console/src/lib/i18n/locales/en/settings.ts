@@ -1028,6 +1028,7 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "cred.bedrock_none": "No AWS profile is marked as a model route.",
   "cred.bedrock_edit": "Mark profiles in AWS profiles",
   "cred.engine_name": "This deployment's engine",
+  "cred.engine_unknown": "The state of the engine is not known yet.",
   "cred.engine_none": "This deployment runs no chat engine.",
   "cred.engine_state": "{key}: {state}",
   "cred.readonly": "Read-only",

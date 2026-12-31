@@ -1023,6 +1023,7 @@ export const settings = {
   "cred.bedrock_none": "モデルの経路として印を付けた AWS プロファイルはありません。",
   "cred.bedrock_edit": "AWS プロファイルで印を付ける",
   "cred.engine_name": "このデプロイメントのエンジン",
+  "cred.engine_unknown": "エンジンの状態をまだ確認できていません。",
   "cred.engine_none": "このデプロイメントはチャット用のエンジンを動かしていません。",
   "cred.engine_state": "{key}: {state}",
   "cred.readonly": "読み取り専用",

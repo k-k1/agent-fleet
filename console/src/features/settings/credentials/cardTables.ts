@@ -54,11 +54,13 @@ export const KNOWN_ENVS: ReadonlySet<string> = new Set([...PRESETS.map((p) => p.
 /** The card a stored key's env name belongs to. */
 export const keyCardOf = (env: string): string =>
   Object.entries(KEY_CARDS).find(([, c]) => c.presets.some((p) => p.env === env))?.[0] ?? "provider-keys";
-/** The stored provider keys, by name only: their own entry, which a hidden opencode does not take away (an
- *  Agent older than it: opencode's entry, without the opencode.ai key). */
-export function storedKeysOf(conns: object | null): string[] {
+/** The stored provider keys, by name only: their own entry, which a hidden opencode does not take away. An
+ *  Agent older than it names them on opencode's entry, with the opencode.ai key, and a policy can hide that
+ *  one: with neither entry there is no answer about them, which is null. */
+export function storedKeysOf(conns: object | null): string[] | null {
   const c = conns as Record<string, { envs?: string[] } | undefined> | null;
-  return (c?.provider_keys?.envs ?? c?.opencode?.envs ?? []).filter((e) => e !== "OPENCODE_API_KEY");
+  if (!c?.provider_keys && !c?.opencode) return null;
+  return (c.provider_keys?.envs ?? c.opencode?.envs ?? []).filter((e) => e !== "OPENCODE_API_KEY");
 }
 /** The route a stored key opens, by its env name. */
 export const keyRouteOf = (env: string): string => PRESETS.find((p) => p.env === env)?.route ?? "custom-api";

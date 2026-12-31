@@ -19,17 +19,22 @@ interface EnginesState {
   reset(): void;
 }
 
-// Raised when the rows are dropped: an answer asked for before that is of another tenant or member.
-let scope = 0;
+// The order of what decides the rows: a request counts from when it was sent, a pushed frame and a reset
+// from when they came. What is older than the last one applied is dropped. A frame is sent only on a change,
+// so a late answer from before it would stay; and one from before a reset is of another tenant or member.
+let clock = 0;
+let applied = 0;
 
 export const useEnginesStore = create<EnginesState>((set) => ({
   rows: null,
   applyPush(d) {
     const rows = readEngines(d);
-    if (rows) set({ rows });
+    if (!rows) return;
+    applied = ++clock;
+    set({ rows });
   },
   async refresh() {
-    const asked = scope;
+    const asked = ++clock;
     let res: unknown;
     try {
       res = await engineStatus();
@@ -37,10 +42,12 @@ export const useEnginesStore = create<EnginesState>((set) => ({
       return;
     }
     const rows = readEngines(res);
-    if (rows && asked === scope) set({ rows });
+    if (!rows || asked < applied) return;
+    applied = asked;
+    set({ rows });
   },
   reset() {
-    scope++;
+    applied = ++clock;
     set({ rows: null });
   },
 }));

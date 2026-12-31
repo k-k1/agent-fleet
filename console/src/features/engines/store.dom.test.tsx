@@ -34,6 +34,21 @@ describe("the engines store", () => {
     expect(keys()).toBeUndefined();
   });
 
+  it("ignores an answer that is older than a pushed frame or a later answer", async () => {
+    const outs: ((v: unknown) => void)[] = [];
+    status.mockImplementation(() => new Promise((r) => outs.push(r)));
+    const [first, second, third] = [0, 1, 2].map(() => useEnginesStore.getState().refresh());
+    outs[1]({ engines: [{ key: "second", api: "chat" }] });
+    await second;
+    outs[0](CHAT);
+    await first;
+    expect(keys()).toEqual(["second"]);
+    useEnginesStore.getState().applyPush({ engines: [] });
+    outs[2](CHAT);
+    await third;
+    expect(keys()).toEqual([]);
+  });
+
   it("asks again for the new tenant, and ignores an answer still out for the old one", async () => {
     let late!: (v: unknown) => void;
     status.mockReturnValueOnce(new Promise((r) => (late = r)));

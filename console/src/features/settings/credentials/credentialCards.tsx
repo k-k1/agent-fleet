@@ -80,7 +80,8 @@ export function useCredentialCards(access: AgentAccess, ids: readonly string[]):
     return () => { active = false; };
   }, [piLoginAllowed, identity, answered]);
 
-  const storedKeys = storedKeysOf(conns);
+  const answeredKeys = storedKeysOf(conns);
+  const storedKeys = answeredKeys ?? [];
   // What makes opencode's "own" route usable, judged by the routes the policy allows opencode itself
   // (a key another harness may use but opencode may not does not count).
   const opencodeAllowed = allowedFor("opencode");
@@ -111,6 +112,7 @@ export function useCredentialCards(access: AgentAccess, ids: readonly string[]):
         name={tr(name as Parameters<typeof tr>[0])}
         presets={presets.map((p) => (p.env ? p : { ...p, label: tr("agents.oc_custom") }))}
         stored={stored}
+        storedKnown={answeredKeys !== null}
         ownsEnv={(env) => !KNOWN_ENVS.has(env)}
         reload={reload}
         restartPending={!!(conns?.opencode as { restart_required?: boolean } | undefined)?.restart_required}

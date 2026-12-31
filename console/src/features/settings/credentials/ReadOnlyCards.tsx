@@ -59,7 +59,7 @@ export function EngineCard() {
     >
       <div className="p-body">
         {chat.length === 0 ? (
-          <p className="ps-note">{tr("cred.engine_none")}</p>
+          <p className="ps-note">{tr(rows ? "cred.engine_none" : "cred.engine_unknown")}</p>
         ) : (
           <ul className="oc-keys">
             {chat.map((r) => (

@@ -22,6 +22,8 @@ const { ProviderPage } = await import("./ProviderPage.tsx");
 const { useAgentAccess } = await import("../agents/agentAccess.ts");
 const { useSettingsUI } = await import("../store.ts");
 const { resetConnectionsCache } = await import("../parts/useConnections.ts");
+const { useEnginesStore } = await import("../../engines/store.ts");
+const { useTenantStore } = await import("../../../core/store/tenant.ts");
 const { t } = await import("../../../lib/i18n/index.ts");
 type Id = Parameters<typeof ProviderPage>[0]["id"];
 
@@ -70,6 +72,23 @@ describe("a shared provider's page", () => {
   ] as const)("reads the state of a key from %s", async (_what, conns, expected) => {
     await mount("openai", [PI], conns);
     expect(state()).toBe(expected && t(expected));
+    // The card says the same.
+    expect(!!host.querySelector(".p-card .p-status")).toBe(!!expected);
+    expect(text().includes(t("conn.disconnected"))).toBe(expected === "agentpage.state_none");
+  });
+
+  it("does not say that there is no engine when a tenant switch leaves that unread", async () => {
+    act(() => useEnginesStore.setState({ rows: [{ key: "llm", api: "chat" }] }));
+    await mount("af-engine", [{ kind: "lcpp", fixedRoutes: ["af-engine-llm"] }]);
+    expect(state()).toBe(t("agentpage.state_usable"));
+    answers["api/engines/status"] = { error: { code: "http_502" } };
+    await act(async () => useTenantStore.setState({ tenant: "other" }));
+    await act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+    expect(state()).toBeUndefined();
+    expect(host.querySelector(".p-card")!.textContent).toContain(t("cred.engine_unknown"));
+    act(() => useEnginesStore.getState().applyPush({ engines: [] }));
+    expect(state()).toBe(t("agentpage.state_none"));
+    expect(host.querySelector(".p-card")!.textContent).toContain(t("cred.engine_none"));
   });
 
   it("offers no way to choose the agents, only to open their pages", async () => {

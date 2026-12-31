@@ -29,6 +29,7 @@ export function ProviderKeyCard({
   name,
   presets,
   stored,
+  storedKnown = true,
   ownsEnv,
   reload,
   restartPending,
@@ -39,6 +40,8 @@ export function ProviderKeyCard({
   presets: KeyPreset[];
   /** Stored key names (never the keys) this card shows. */
   stored: string[];
+  /** False when the Agent did not say which keys are stored: the card then claims no state. */
+  storedKnown?: boolean;
   /** Whether a custom env name belongs to this card (the "other providers" card takes any). */
   ownsEnv?: (env: string) => boolean;
   reload: () => void;
@@ -86,7 +89,7 @@ export function ProviderKeyCard({
       id={id}
       data-settings-item={`credentials.${id}`}
       name={name}
-      status={<StatusPill on={stored.length > 0}>{stored.length > 0 ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
+      status={storedKnown && <StatusPill on={stored.length > 0}>{stored.length > 0 ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
     >
       <div className="p-body">
         {stored.length > 0 && (
