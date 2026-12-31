@@ -1,9 +1,11 @@
 package sessionx
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
@@ -74,6 +77,12 @@ func TestAChildOfTheCoordinatorJoins(t *testing.T) {
 	tagInjectedTurns(m.Name, bare)
 	if bare[0].Source != TurnSourceSpawn || !bare[0].Project || bare[1].Project {
 		t.Errorf("without the record the mirror has %+v", bare)
+	}
+	publishSession(t, "sfork02")
+	copyProjectInjection(m.Name, "sfork02")
+	bare[0].Project = false
+	if tagInjectedTurns("sfork02", bare); !bare[0].Project {
+		t.Error("a fork made without the record does not fold the text")
 	}
 	// Sent again, it can come after other turns.
 	later := append([]transcript.Turn{{Role: "user", Text: "Hello?"}, {Role: "assistant", Text: "Hi."}}, turns[0], transcript.Turn{Role: "user", Text: text})
@@ -237,7 +246,82 @@ func TestALinkPointedElsewhereDuringTheStart(t *testing.T) {
 	}
 }
 
-// The child's worktree is its own, so a base copy replaced meanwhile does not stop it.
+func TestTheProjectChangesWhileAChildStarts(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	boss := p.coordinator(nil)
+	t.Cleanup(func() { childJudged = nil })
+	save := func(repos ...projectx.RepoRef) {
+		now, err := projectx.Get(p.project.ID)
+		if err == nil {
+			_, err = projectx.Update(context.Background(), now.ID, now.Revision, projectx.Draft{Name: now.Name, Repos: repos})
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	// It was listed only while another session could have had the role.
+	childJudged = func() {
+		childJudged = nil
+		save()
+	}
+	if m := p.child(boss.Name, nil); m.ProjectID != "" {
+		t.Errorf("the child is %+v", m)
+	}
+	save(projectx.RepoRef{Folder: "app"})
+	before := p.sideEffects()
+	childJudged = func() { save(projectx.RepoRef{Folder: "app"}) }
+	if status, out := p.spawn(boss.Name, nil); status != http.StatusInternalServerError || errCode(out) != "projects_unavailable" {
+		t.Errorf("with a project that never stands still: %d %v", status, out)
+	}
+	if after := p.sideEffects(); after.worktrees != before.worktrees {
+		t.Errorf("left behind %s", after.worktrees)
+	}
+}
+
+// joined runs the decision for a child in dir and returns its last check before the start.
+func (p *projectProbe) joined(parent, dir, subdir string) func() bool {
+	p.t.Helper()
+	c := &createRun{w: httptest.NewRecorder(), r: httptest.NewRequest(http.MethodPost, "/sessions", nil),
+		req: &CreateReq{Dir: dir}, spawnParent: parent, subdir: subdir}
+	if !c.joinProject() || c.req.projectID == "" || !c.req.projectStill() {
+		p.t.Fatalf("the child in %s %s did not join", dir, subdir)
+	}
+	return c.req.projectStill
+}
+
+// What the runtime enters can become another working copy under the same path.
+func TestTheWorkingCopyIsComparedBeforeTheStart(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	boss := p.coordinator(nil)
+	git := func(dir string, args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	other := filepath.Join(p.home, "repos", "other")
+	gitInit(t, other)
+
+	// The folder is gone when the child is judged, so the base counts, and is back at the start.
+	still := p.joined(boss.Name, p.repo, "late")
+	if err := os.Symlink(other, filepath.Join(p.repo, "late")); err != nil {
+		t.Fatal(err)
+	}
+	if still() {
+		t.Error("a folder that came back as a link into another repository passed")
+	}
+
+	tree := p.repo + "@old"
+	git(p.repo, "worktree", "add", tree, "feature")
+	still = p.joined(boss.Name, tree, "")
+	git(p.repo, "worktree", "remove", tree)
+	git(other, "worktree", "add", "-b", "elsewhere", tree)
+	if still() {
+		t.Error("a worktree of another repository passed under the same path")
+	}
+}
+
+// A worktree is of no use without the base it was made from.
 func TestABaseReplacedDuringTheStart(t *testing.T) {
 	for _, worktree := range []bool{true, false} {
 		p := newCoordinatorProbe(t)
@@ -250,7 +334,7 @@ func TestABaseReplacedDuringTheStart(t *testing.T) {
 			gitInit(t, p.repo)
 		}
 		status, out := p.spawn(boss.Name, map[string]any{"worktree": worktree})
-		if worktree && status/100 != 2 || !worktree && errCode(out) != "project_repo_not_usable" {
+		if errCode(out) != "project_repo_not_usable" {
 			t.Errorf("worktree %v: %d %v", worktree, status, out)
 		}
 	}

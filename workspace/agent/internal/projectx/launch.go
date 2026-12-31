@@ -25,6 +25,8 @@ var (
 type Launch struct {
 	Copy
 	Block string
+	// Revision is the project's when it was read.
+	Revision int64
 }
 
 // Copy is the working copy that a listed folder held when it was looked at.
@@ -40,6 +42,14 @@ type Copy struct {
 func copyIn(folder string) (c Copy) {
 	dir, ok := gitx.ResolveRepoDir(folder)
 	if !ok {
+		return c
+	}
+	return CopyAt(dir)
+}
+
+// CopyAt notes the working copy whose root is dir, a worktree included.
+func CopyAt(dir string) (c Copy) {
+	if dir == "" {
 		return c
 	}
 	was, err := os.Stat(dir)
@@ -72,7 +82,7 @@ func ForLaunch(ctx context.Context, id, folder string) (Launch, error) {
 	if err != nil {
 		return Launch{}, err
 	}
-	l := Launch{Copy: copyIn(folder)}
+	l := Launch{Copy: copyIn(folder), Revision: p.Revision}
 	repos, err := blockRepos(ctx, p)
 	if err != nil {
 		return Launch{}, err

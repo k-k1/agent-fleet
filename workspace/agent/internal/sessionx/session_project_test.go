@@ -589,4 +589,22 @@ func TestTheProjectTurnIsMarked(t *testing.T) {
 	if !turns[0].Project || turns[1].Source != "" {
 		t.Errorf("the fork's turns: %+v", turns)
 	}
+
+	// Without its record the stored prompt is matched, in the form it had when it was sent.
+	stored.Files = []string{"/x/a.png"}
+	if err := projectPrompts.Write(m.Name, stored); err != nil {
+		t.Fatal(err)
+	}
+	_ = injectionStore.Delete(m.Name)
+	turns = []transcript.Turn{{Role: "user", Text: stored.prompt(m.Kind, false)}, {Role: "user", Text: stored.prompt(m.Kind, true)}}
+	if tagInjectedTurns(m.Name, turns); !turns[0].Project || !turns[1].Project {
+		t.Errorf("marked %v, %v", turns[0].Project, turns[1].Project)
+	}
+	// One that was never sent is nobody's turn.
+	stored.Attempts = 0
+	_ = projectPrompts.Write(m.Name, stored)
+	turns[0].Project = false
+	if tagInjectedTurns(m.Name, turns[:1]); turns[0].Project {
+		t.Error("a prompt that was not sent marks a turn")
+	}
 }

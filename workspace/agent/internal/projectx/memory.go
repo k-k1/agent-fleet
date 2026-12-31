@@ -98,7 +98,7 @@ func lookLonger(cut []Listed) {
 	now := time.Now()
 	longLooks.paused = slices.DeleteFunc(longLooks.paused, func(p pausedLook) bool { return now.After(p.until) })
 	cut = slices.DeleteFunc(cut, func(l Listed) bool {
-		return l.Dir == "" || slices.ContainsFunc(longLooks.paused, func(p pausedLook) bool { return p.same(l.Copy) })
+		return l.Dir == "" || slices.ContainsFunc(longLooks.paused, func(p pausedLook) bool { return p.Same(l.Copy) })
 	})
 	if len(cut) == 0 {
 		return
@@ -113,7 +113,7 @@ func lookLonger(cut []Listed) {
 			// Its turn can come minutes later, when nobody wants it any more.
 			again := l.Still() && views(context.Background(), []Project{{Repos: []Repo{l.entry}}})[0].Repos[0].cut
 			longLooks.Lock()
-			longLooks.paused = slices.DeleteFunc(longLooks.paused, func(p pausedLook) bool { return p.same(l.Copy) })
+			longLooks.paused = slices.DeleteFunc(longLooks.paused, func(p pausedLook) bool { return p.Same(l.Copy) })
 			if again {
 				longLooks.paused = append(longLooks.paused, pausedLook{l.Copy, time.Now().Add(longLookPause)})
 			}
@@ -124,7 +124,7 @@ func lookLonger(cut []Listed) {
 
 // same says whether both are the same working copy. Without an id an inode number used again
 // could make a new copy look like the old one, so the time of its data counts too.
-func (l Copy) same(o Copy) bool {
+func (l Copy) Same(o Copy) bool {
 	return l.Dir == o.Dir && l.id == o.id && os.SameFile(l.was, o.was) && os.SameFile(l.meta, o.meta) &&
 		(l.id != "" || l.meta.ModTime().Equal(o.meta.ModTime()))
 }

@@ -738,13 +738,13 @@ func TestCopyWithoutIDIsNotTheNextOne(t *testing.T) {
 		return c
 	}
 	first := noID("data1")
-	if !first.same(copyIn("web")) {
+	if !first.Same(copyIn("web")) {
 		t.Error("a copy is not itself")
 	}
 	if err := os.RemoveAll(filepath.Join(h, "repos", "web")); err != nil {
 		t.Fatal(err)
 	}
-	if first.same(noID("data2")) {
+	if first.Same(noID("data2")) {
 		t.Error("the next copy in the folder passes for the first")
 	}
 }

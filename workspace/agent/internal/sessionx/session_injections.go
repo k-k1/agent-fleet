@@ -215,7 +215,7 @@ func storeInjection(name string, in injectedPrompt) {
 // so that the text is folded there too (tagInjectedTurns).
 func copyProjectInjection(from, to string) {
 	list, _ := injectionStore.Read(from)
-	for _, e := range list {
+	for _, e := range withFirstPrompt(from, list) {
 		if e.Block != "" {
 			storeInjection(to, e)
 		}
@@ -362,16 +362,22 @@ func tagInjectedTurns(name string, turns []transcript.Turn) {
 // withFirstPrompt adds a project's first prompt to the records of name when it is not among them:
 // later input can have pushed it out, or it could not be written.
 func withFirstPrompt(name string, list []injectedPrompt) []injectedPrompt {
-	p, ok := projectPrompts.Read(name)
-	if !ok || p.Block == "" {
+	m, found := session.ReadMeta(name)
+	if !found {
 		return list
 	}
-	m, _ := session.ReadMeta(name)
-	in := p.injection(p.prompt(m.Kind, m.DriverKind() == session.DriverManaged), m.DriverKind() == session.DriverManaged)
-	if slices.ContainsFunc(list, func(e injectedPrompt) bool { return e.Text == in.Text }) {
+	p, ok := readFirstPrompt(m)
+	if !ok || p.Block == "" || p.Attempts == 0 {
 		return list
 	}
-	return append([]injectedPrompt{in}, list...)
+	// In both forms: the execution method can have changed since it was sent.
+	for _, managed := range []bool{false, true} {
+		in := p.injection(p.prompt(m.Kind, managed), managed)
+		if !slices.ContainsFunc(list, func(e injectedPrompt) bool { return e.Text == in.Text && slices.Equal(e.Files, in.Files) }) {
+			list = append([]injectedPrompt{in}, list...)
+		}
+	}
+	return list
 }
 
 // turnOrigin is the TurnInput origin for an injection whose badge is badge (badgeOriginOf's

@@ -29,19 +29,30 @@ func (c *createRun) joinProject() bool {
 		httpx.WriteErr(c.w, http.StatusInternalServerError, "projects_unavailable", err.Error()+c.undoWorktree())
 		return false
 	}
+	for range 3 {
+		if settled, err := c.tryJoin(); err != nil {
+			return refuse(err)
+		} else if settled {
+			return true
+		}
+	}
+	return refuse(errors.New("the project kept changing while the session was being started; try again"))
+}
+
+// tryJoin decides the membership once. settled is false when the project changed meanwhile.
+func (c *createRun) tryJoin() (settled bool, err error) {
 	project, err := coordinatedProject(c.spawnParent)
-	if err != nil {
-		return refuse(err)
+	if project == "" || err != nil {
+		return true, err
 	}
-	if project == "" {
-		return true
+	// What the runtime enters is worked out the same way each time: a folder can come and go.
+	copyNow := func() projectx.Copy {
+		return projectx.CopyAt(workingCopyAbove(session.Meta{Dir: c.req.Dir, Subdir: c.subdir, SubdirOwned: c.req.subdirOwned}.CWD()))
 	}
-	cwd := session.Meta{Dir: c.req.Dir, Subdir: c.subdir, SubdirOwned: c.req.subdirOwned}.CWD()
-	root := workingCopyAbove(cwd)
-	place := PlaceOf(root)
-	folder := baseFolder(place)
+	own := copyNow()
+	folder := baseFolder(PlaceOf(own.Dir))
 	if folder == "" {
-		return true
+		return true, nil
 	}
 	launch, err := projectx.ForLaunch(c.r.Context(), project, folder)
 	switch {
@@ -49,29 +60,34 @@ func (c *createRun) joinProject() bool {
 	case errors.Is(err, projectx.ErrRepoNotUsable):
 		// What is in the folder is not known to be the repository of the list.
 		log.Printf("session %s: a child in %s does not join the project: %v", c.spawnParent, folder, err)
-		return true
+		return true, nil
 	case errors.Is(err, projectx.ErrNotListed), errors.Is(err, projectx.ErrNotFound):
-		return true
+		return true, nil
 	default:
-		return refuse(err)
+		return true, err
 	}
 	if childJudged != nil {
 		childJudged()
 	}
-	// Asked again, from the records: the member can have ended the parent's role before the list above
-	// was read, and the repository can have been added after that.
-	if now, err := coordinatedProject(c.spawnParent); err != nil {
-		return refuse(err)
-	} else if now != project {
-		return true
+	// The role is asked again between two looks at the same revision of the project: so there was a
+	// moment at which the parent had the role and the repository was listed.
+	now, err := coordinatedProject(c.spawnParent)
+	if now != project || err != nil {
+		return true, err
+	}
+	switch p, err := projectx.Get(project); {
+	case errors.Is(err, projectx.ErrNotFound):
+		return true, nil
+	case err != nil:
+		return true, err
+	case p.Revision != launch.Revision:
+		return false, nil
 	}
 	c.req.projectID, c.childBlock = project, launch.Block
-	c.req.projectStill = func() bool {
-		// A child in a worktree does not run in the base copy that was judged, so what becomes of that
-		// one until the start does not concern it.
-		return workingCopyAbove(cwd) == root && (place.Kind != session.PlaceRepo || launch.Still())
-	}
-	return true
+	// Its own copy says enough: a worktree keeps its data in the base, so it does not outlive a base
+	// that was replaced.
+	c.req.projectStill = func() bool { return own.Same(copyNow()) }
+	return true, nil
 }
 
 // coordinatedProject is the project the session name coordinates now, "" for none.
