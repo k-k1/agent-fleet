@@ -311,6 +311,7 @@ describe("the settings search", () => {
     await type("codex model");
     expect(hits()).toContain("agents.codex.model");
     expect(requests.map((r) => r.path)).not.toContain("api/agents/kinds");
+    expect(await results("codex")).not.toContain("page:codex");
   });
 });
 
@@ -334,6 +335,22 @@ describe("what the search offers", () => {
     expect((await results("muse")).filter((h) => /^(page:|agents\.|credentials\.)muse\b/.test(h))).toEqual([]);
     expect(await results("anthropic")).toEqual(expect.arrayContaining(["agents.claude.enabled", "credentials.anthropic"]));
     expect(await results("kiro")).toContain("agents.kiro.enabled");
+  });
+
+  it("offers an agent's page only once the catalogue allows the agent", async () => {
+    let answer: (v: unknown) => void = () => {};
+    answers = (path) => (path === "api/agents/kinds" ? new Promise((r) => (answer = r)) : standard(path));
+    await open();
+    expect((await results("codex")).filter((h) => h.startsWith("page:"))).not.toContain("page:codex");
+    await act(async () => answer(catalogOf(["codex"])));
+    expect(await results("codex")).toContain("page:codex");
+    expect((await results("claude")).filter((h) => h === "page:claude")).toEqual([]);
+  });
+
+  it("offers no agent's page when the catalogue cannot be read", async () => {
+    answers = (path) => (path === "api/agents/kinds" ? { error: { code: "http_502" } } : standard(path));
+    await open();
+    expect(await results("codex")).not.toContain("page:codex");
   });
 
   it("offers no switched-off agent when the Agent is too old to name those the policy allows", async () => {

@@ -17,7 +17,7 @@ import { probePushKey } from "../../push/pushApi.ts";
 import { getWsSettings, isOk } from "../api.ts";
 import { getGitOAuthAvailability, listMcpOAuthGrants } from "../connect/connectApi.ts";
 import { isNotServed } from "../connect/sshServed.ts";
-import { listed, pageOffer } from "../agents/agentAccess.ts";
+import { isNamed, listed, pageOffer } from "../agents/agentAccess.ts";
 import { isAgentPage } from "../agents/agentPages.ts";
 import { CARD_ROUTES, KEY_CARDS } from "../credentials/cardTables.ts";
 import { getHostUpdateStatus } from "../hostUpdate.ts";
@@ -180,6 +180,9 @@ export function useOffered(
   const org = useOrgOffered(wanted, cost, facts.push);
   return {
     page: (section, scope) => (scope ? isOrgPageOffered(scope, section.key, org) : hasPage(section.key) && hasAgentPage(section.key)),
+    // An agent's page is its name alone, which waits for the catalogue as the rail does. Its settings are
+    // found before that, and opening one says what it waits for.
+    pageHit: (section, scope) => !!scope || !isAgentPage(section.key) || isNamed(section.key, catalog),
     item: (item) => ("scope" in item ? isOrgItemOffered(item, org) : isOffered(item, by)),
     tenantOf: (hit) => (hit.scope === "tenant" ? tenantToOpen(hit.section.key, org.facts, lastTenantSlug()) : ""),
   };
