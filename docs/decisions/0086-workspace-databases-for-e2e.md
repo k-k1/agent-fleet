@@ -1197,7 +1197,7 @@ commits. That happened on ecs-ec2 ([#7499](https://github.com/k-k1/agent-fleet/i
 - **Postgres starts with `fsync=on`; `af-db up --no-durable` opts out.** The opt-out is sticky, and
   `--durable` and `--no-durable` undo each other. A datadir on the task-local disk keeps
   `fsync=off` unless `--durable` asks: a stop wipes it anyway.
-- **An existing cluster without the opt-out switches at its next start.** If its last run had
+- **An existing cluster in the home, without the opt-out, switches at its next start.** If its last run had
   `fsync` off, or that is not known, one `initdb --sync-only` comes first. `fsync=on`
   protects only what is written from then on, so what the earlier run left in the page cache has
   to be flushed first. The last command line in `postmaster.opts` says whether that is needed.

@@ -55,7 +55,7 @@ PostgreSQL のサーバーが 2 つ並んで動きます。
 | `--db=NAME` | `url`、`env`、`connect`、`create`、`drop`、`reset` | 作業ディレクトリのデータベースの代わりに `NAME` を使います。`create` と `drop` では必須です。 |
 | `--tcp` | `url`、`env` | Unix ソケットの代わりに、`127.0.0.1` の TCP でつなぐ URL を出します。 |
 | `--format=go-dsn` | `url` | `go-sql-driver/mysql` の形で出します。PostgreSQL では同じ URL になります。 |
-| `--durable` | `up` | コミットのたびにディスクへ書き切ります（PostgreSQL は `fsync`、MySQL はコミットごとのフラッシュ）。PostgreSQL ではこれがデフォルトです（前に `--no-durable` か `--ephemeral` を付けた場合を除きます）。 |
+| `--durable` | `up` | コミットのたびにディスクへ書き切ります（PostgreSQL は `fsync`、MySQL はコミットごとのフラッシュ）。ホームディレクトリに置いた PostgreSQL は、`--no-durable` を設定していないかぎり常にこの動作です。 |
 | `--no-durable` | `up` | PostgreSQL の `fsync` をオフにします。どちらのエンジンでも `--durable` を取り消します。書き込みは速くなりますが、ワークスペースやホストが落ちると、PostgreSQL の**サーバーが起動できなくなり、その中のデータベースをすべて失う**ことがあります。 |
 | `--ephemeral` | `up` | データディレクトリを作業ディスクに置きます。速い代わりに、**ワークスペースを停止すると消えます**。作業ディスクがなければ、そう表示して無視し、データはホームディレクトリに置きます。 |
 | `--purge` | `down` | データディレクトリを消します。**そのエンジンとメジャーバージョンのデータベースすべて**が消えます。 |

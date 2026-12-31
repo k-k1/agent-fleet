@@ -56,7 +56,7 @@ servers side by side.
 | `--db=NAME` | `url`, `env`, `connect`, `create`, `drop`, `reset` | Uses the database `NAME` instead of the working directory’s default database. Required for `create` and `drop`. |
 | `--tcp` | `url`, `env` | Prints a URL that connects over TCP on `127.0.0.1` instead of the Unix socket. |
 | `--format=go-dsn` | `url` | Prints the `go-sql-driver/mysql` form. For PostgreSQL the output is the same URL. |
-| `--durable` | `up` | Flushes every commit to disk (`fsync` on PostgreSQL, a flush at each commit on MySQL). PostgreSQL does this by default, unless `--no-durable` or `--ephemeral` was set earlier. |
+| `--durable` | `up` | Flushes every commit to disk (`fsync` on PostgreSQL, a flush at each commit on MySQL). In the home, PostgreSQL does this unless `--no-durable` is set. |
 | `--no-durable` | `up` | Turns `fsync` off on PostgreSQL, and undoes `--durable` on either engine. Writes are faster, but a crash of the workspace or its host can leave the PostgreSQL server **unable to start, with every database on it lost**. |
 | `--ephemeral` | `up` | Puts the data directory on the working disk, which is faster and **wiped when the workspace stops**. Without a working disk it is ignored with a notice and the data stays in the home. |
 | `--purge` | `down` | Removes the data directory: **every database on that engine and major**. |

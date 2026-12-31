@@ -137,6 +137,32 @@ func TestPostgresFsyncAcrossStarts(t *testing.T) {
 	step("the next start tries again", startOpts{}, sync+",start fsync=on")
 }
 
+// A cluster and a registry from the time fsync was off by default, where neither
+// durability key exists: the first plain start flushes it, the second does not.
+func TestPostgresFsyncFirstStartAfterUpgrade(t *testing.T) {
+	home, calls := fakePostgres(t)
+	datadir := filepath.Join(home, ".local", "state", "af-db", "postgres-17", "data")
+	if err := os.MkdirAll(datadir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(datadir, "postmaster.opts"),
+		[]byte(`/pg/bin/postgres "-D" "`+datadir+`" "-c" "fsync=off"`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"sync " + datadir + ",start fsync=on", "start fsync=on"} {
+		inst, err := ensureUp("postgres", "17", startOpts{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if inst.Durable || inst.NoDurable {
+			t.Errorf("a plain start recorded a choice nobody made: %+v", inst)
+		}
+		if got := calls(); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}
+
 func TestRanWithoutFsync(t *testing.T) {
 	for name, c := range map[string]struct {
 		opts string
@@ -146,6 +172,8 @@ func TestRanWithoutFsync(t *testing.T) {
 		"off":                      {`/pg/bin/postgres "-D" "/d" "-c" "fsync=off"`, true},
 		"off, in a misleading dir": {`/pg/bin/postgres "-D" "/tmp/fsync=on/d" "-c" "fsync=off"`, true},
 		"both":                     {`/pg/bin/postgres "-c" "fsync=on" "-c" "fsync=off"`, true},
+		"turned off by -F":         {`/pg/bin/postgres "-D" "/d" "-c" "fsync=on" "-F"`, true},
+		"turned off by --fsync":    {`/pg/bin/postgres "-D" "/d" "-c" "fsync=on" "--fsync=off"`, true},
 		"not stated":               {`/pg/bin/postgres "-D" "/d"`, true},
 		"only in the path":         {`/pg/bin/postgres "-D" "/tmp/fsync=on/d"`, true},
 	} {
@@ -224,6 +252,13 @@ func TestPostgresFsyncRealServer(t *testing.T) {
 		conn.Close(context.Background())
 		if err != nil || got != step.want {
 			t.Errorf("%+v: fsync=%q (%v), want %q", step.ask, got, err, step.want)
+		}
+		inst, err := runningInstance("postgres", "17")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if off := ranWithoutFsync(inst.Datadir); off != (step.want == "off") {
+			t.Errorf("%+v: ranWithoutFsync=%v with fsync=%s", step.ask, off, step.want)
 		}
 		if err := stopInstance("postgres", "17", false); err != nil {
 			t.Fatal(err)

@@ -555,13 +555,13 @@ func pgFsync(opts startOpts, onScratch bool) bool {
 // ranWithoutFsync reports whether the last server on this datadir may have left
 // unflushed files. Postgres writes its command line to postmaster.opts at every
 // start, each argument in double quotes, so this holds whatever the registry says.
-// The quotes are part of the match: a path may contain "fsync=on" too. When in
-// doubt, answer true: the cost is one extra sync. The file itself is not fsynced, but
+// Only the exact ending startServer produces counts as synced: a server started by
+// hand can turn fsync off again with a later -F or --fsync=off, and a path may
+// contain "fsync=on". When in doubt, answer true: the cost is one extra sync. The file itself is not fsynced, but
 // a host crash that loses it also loses the page cache this is about.
 func ranWithoutFsync(datadir string) bool {
 	b, err := os.ReadFile(filepath.Join(datadir, "postmaster.opts"))
-	opts := string(b)
-	return err != nil || !strings.Contains(opts, `"fsync=on"`) || strings.Contains(opts, `"fsync=off"`)
+	return err != nil || !strings.HasSuffix(strings.TrimSpace(string(b)), ` "-c" "fsync=on"`)
 }
 
 // syncDatadir flushes a whole datadir to disk. The exit status is not enough: initdb
@@ -1227,6 +1227,7 @@ func startServer(inst *Instance, opts startOpts) error {
 	if pgFsync(opts, onScratch) {
 		fsync = "on"
 	}
+	// fsync stays last: ranWithoutFsync reads the end of this line back.
 	serverFlags := fmt.Sprintf(
 		"-k %s -h 127.0.0.1 -p %d -c shared_buffers=32MB -c max_connections=50 -c fsync=%s",
 		sockdir, port, fsync)
@@ -1248,7 +1249,7 @@ func startServer(inst *Instance, opts startOpts) error {
 	// still break the cluster. initdb has already synced a new one.
 	if fsync == "on" && !newInit && ranWithoutFsync(datadir) {
 		if err := syncDatadir(binDir, datadir); err != nil {
-			return errStart(fmt.Sprintf("flush the datadir before turning fsync on: %v (--no-durable starts without it)", err))
+			return errStart(fmt.Sprintf("the server was not started: flushing its files to disk failed: %v (check the disk, then start again)", err))
 		}
 	}
 
