@@ -88,6 +88,7 @@ const { useUIStateStore: uiStore } = await import("../../core/store/uiState.ts")
 const { parseKindCatalog, setKindCatalog } = await import("../../agents/kindCatalog.ts");
 const { resetAttachDraftDB } = await import("../../lib/attachDraft.ts");
 const { t } = await import("../../lib/i18n/index.ts");
+const { cancelPrefsTimersForTest } = await import("../../lib/settings.ts");
 const device = await import("../../lib/device.ts");
 import type { LaunchOpts, LaunchResult } from "./LaunchModal.tsx";
 import { openAccess } from "../../test/launchAccess.ts";
@@ -214,6 +215,9 @@ async function click(el: Element): Promise<void> {
 const launchedWith = (): LaunchOpts => onLaunch.mock.calls[0][0] as LaunchOpts;
 
 beforeEach(() => {
+  // No debounced save in this file: the stand-in reads the preferences back empty, so a save that a
+  // slow run lets through removes the default the test has just set.
+  cancelPrefsTimersForTest();
   localStorage.clear();
   usageReading = null;
   usageSubs = 0;

@@ -21,7 +21,7 @@ vi.mock("../../core/api/client.ts", () => ({
 }));
 
 const { LaunchModal } = await import("./LaunchModal.tsx");
-const { getSettings, setSettings } = await import("../../lib/settings.ts");
+const { getSettings, setSettings, cancelPrefsTimersForTest } = await import("../../lib/settings.ts");
 const { rememberBedrockModel } = await import("./bedrockProfiles.ts");
 const { fmtDateTime } = await import("../../lib/intl.ts");
 const { resetAttachDraftDB } = await import("../../lib/attachDraft.ts");
@@ -57,6 +57,9 @@ const selectWith = (value: string) => [...document.querySelectorAll("select")].f
 const launchBtn = () => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("Start in a worktree"))!;
 
 beforeEach(() => {
+  // No debounced save in this file: the stand-in reads the preferences back empty, so a save that a
+  // slow run lets through removes the default the test has just set.
+  cancelPrefsTimersForTest();
   localStorage.clear();
   globalThis.indexedDB = new IDBFactory();
   resetAttachDraftDB();
