@@ -815,8 +815,11 @@ func (e *ecsEC2Runtime) finishLaunch(ctx context.Context, p ec2Placement) {
 //  2. re-tag af-role → quarantined. Every slot query filters on that tag, so this single
 //     write removes it from freeSlots, from poolSize (a replacement may be created) and
 //     from placement.
-//  3. detach the home. The volume is the user's; it has to be able to attach elsewhere,
-//     and the operator's Terminate refuses a box a home is still attached to.
+//  3. detach the home, only if step 1 showed that nothing on the box uses it any more. The
+//     volume is the user's; it has to be able to attach elsewhere, and the operator's
+//     Terminate refuses a box a home is still attached to. Otherwise it stays attached until
+//     the box has stopped: the owner's next Start finds it on a quarantined box, and its
+//     release (releaseSlotSince) waits for the stop and detaches then.
 //  4. drop the claim, so the owner's next Start is immediate rather than waiting out the
 //     claim TTL on a slot that will never work.
 //  5. stop the instance. It cannot run tasks, and a wedged kernel is not something the CP
@@ -860,9 +863,10 @@ func (e *ecsEC2Runtime) quarantineHome(ctx context.Context, p ec2Placement, caus
 	// dropped an af-role=slot box reads as free.
 	//
 	// A failed af-mount may still have mounted the home (it fails after the mount when the
-	// new filesystem cannot be written), so unmount before the detach. Bounded and
-	// best-effort: a slot that failed because SSM never answered would otherwise hold the
-	// home here for good, and quarantineSlot's instance stop unmounts on its way down.
+	// new filesystem cannot be written), and the workspace's previous container may still
+	// run here with the home in its own mount namespace, so the detach needs the same proof
+	// as a release: umountHomeForDetach. Bounded: where it fails, or SSM never answers, the
+	// home stays attached and quarantineSlot's instance stop unmounts on its way down.
 	// Without the lock the home stays attached: a detach another replica's mount could land
 	// beside is the corruption the lock exists for, and the stop unmounts.
 	//
@@ -878,9 +882,7 @@ func (e *ecsEC2Runtime) quarantineHome(ctx context.Context, p ec2Placement, caus
 	} else {
 		owned := e.ifOwned(lctx, p, func(c context.Context) {
 			uctx, cancel := context.WithTimeout(c, quarantineUmountBudget)
-			if err := e.umountHome(uctx, p.instanceID); err != nil {
-				log.Printf("ecs-ec2: unmounting %s on the quarantined slot %s before the detach: %v", p.volumeID, p.instanceID, err)
-			}
+			umountErr := e.umountHomeForDetach(uctx, p.volumeID, p.instanceID)
 			cancel()
 			e.umountMemberEFS(c, p.instanceID)
 			if !e.markQuarantined(c, p.instanceID, cause) {
@@ -889,6 +891,10 @@ func (e *ecsEC2Runtime) quarantineHome(ctx context.Context, p ec2Placement, caus
 				// releases it later gets the box again, and its next failed mount retries
 				// the quarantine.
 				log.Printf("ecs-ec2: leaving %s attached to %s: the slot could not be re-tagged", p.volumeID, p.instanceID)
+				return
+			}
+			if umountErr != nil {
+				log.Printf("ecs-ec2: leaving %s attached to the quarantined slot %s until the box has stopped; it could not be shown to be unused: %v", p.volumeID, p.instanceID, umountErr)
 				return
 			}
 			// Both locks: the mount lock keeps releases and mounts out, the claim lock (c)

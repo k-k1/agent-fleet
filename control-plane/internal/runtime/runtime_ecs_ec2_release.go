@@ -86,6 +86,15 @@ func (e *ecsEC2Runtime) releaseSlotSince(ctx context.Context, gen int64) error {
 	if err != nil {
 		return err
 	}
+	if running && e.slotRoleQuarantined(ctx, instanceID) {
+		// The quarantine left the home here because it could not be shown to be unused, and
+		// its instance stop did not take. SSM is refused on this role, so the stop is the only
+		// way to unmount; without it the home would be held here for good.
+		if err := e.stopQuarantinedSlot(ctx, instanceID); err != nil {
+			return err
+		}
+		running = false
+	}
 	if running {
 		if err := e.umountHomeForDetach(ctx, aws.ToString(vol.VolumeId), instanceID); err != nil {
 			return fmt.Errorf("umount %s on %s: %w", e.homeMountPoint(), instanceID, err)
@@ -128,6 +137,33 @@ func (e *ecsEC2Runtime) releaseSlotSince(ctx context.Context, gen int64) error {
 	e.afterDetach(outer, volumeID, instanceID, nil)
 	log.Printf("ecs-ec2: released slot %s from %s", instanceID, e.base.name)
 	return nil
+}
+
+// slotRoleQuarantined reports whether the box is af-role=quarantined. An unreadable answer is
+// "no": the release then tries the umount, which is refused there, and fails.
+func (e *ecsEC2Runtime) slotRoleQuarantined(ctx context.Context, instanceID string) bool {
+	out, err := e.ec2.DescribeInstances(ctx, &ec2.DescribeInstancesInput{InstanceIds: []string{instanceID}})
+	if err != nil {
+		return false
+	}
+	for _, r := range out.Reservations {
+		for _, inst := range r.Instances {
+			if ec2TagValue(inst.Tags, EC2TagRole) == ec2RoleQuarantined {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// stopQuarantinedSlot stops the box and returns once it has stopped. No start uses it again,
+// so the multi-ENI trap of a stop under a task ENI does not matter here.
+func (e *ecsEC2Runtime) stopQuarantinedSlot(ctx context.Context, instanceID string) error {
+	log.Printf("ecs-ec2: the quarantined slot %s still runs with a home on it; stopping it before the detach", instanceID)
+	if _, err := e.ec2.StopInstances(ctx, &ec2.StopInstancesInput{InstanceIds: []string{instanceID}}); err != nil {
+		return fmt.Errorf("stop the quarantined slot %s: %w", instanceID, err)
+	}
+	return e.waitInstanceStopped(ctx, instanceID)
 }
 
 // afterDetach is what a detach owes the pool: wait for the device to be free, take the home

@@ -23,7 +23,7 @@ A slot that could not mount a home is quarantined by the Control Plane. This is 
 | Action | Behavior |
 |---|---|
 | Takes it out of the pool. | Its tag becomes `af-role=quarantined`, and other users cannot use the slot. |
-| Detaches its home. | The home is free to use another slot. |
+| Detaches its home. | The home is free to use another slot. If the slot may still be using it, the home stays attached until the instance has stopped, and the member's next start moves it to another slot. |
 | Stops the instance. | The root volume stays and keeps billing. |
 
 A quarantined slot is not removed automatically. It stays on the **Slots** page with its reason.
@@ -34,7 +34,7 @@ A quarantined slot is not removed automatically. It stays on the **Slots** page 
 
 - The quarantine reason goes into the audit log before the instance and its tags disappear.
 - This button is the only route in the product that deletes a machine on request (`DELETE /api/admin/ec2-pool/slots/{id}`, super_admin).
-- It accepts only an instance of this pool tagged `af-role=quarantined`, with no home attached and no live claim. A working slot is refused; it leaves through `Ec2SlotTerminateAfterSec` instead.
+- It accepts only an instance of this pool tagged `af-role=quarantined`, with no home attached and no live claim. While a home is still attached, have the member start their workspace once, then terminate the slot. A working slot is refused; it leaves through `Ec2SlotTerminateAfterSec` instead.
 
 ## A slot that does not answer
 
