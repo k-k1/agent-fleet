@@ -684,8 +684,8 @@ type Listed struct {
 	View *SubjectView `json:"view,omitempty"`
 }
 
-// waitsSince is when the owner should have been told first.
-func (ev Event) waitsSince() time.Time {
+// WaitsSince is when the owner should have been told first.
+func (ev Event) WaitsSince() time.Time {
 	if ev.Since.IsZero() {
 		return ev.At
 	}
@@ -702,7 +702,7 @@ func (e *Engine) WaitsSince(owner string) (since time.Time, ok bool) {
 			continue
 		}
 		for _, ev := range s.Pending {
-			if at := ev.waitsSince(); !ok || at.Before(since) {
+			if at := ev.WaitsSince(); !ok || at.Before(since) {
 				since, ok = at, true
 			}
 		}
@@ -1632,9 +1632,10 @@ func (e *Engine) matchLocked(id SubjectID, events []Event, stale func(Subscripti
 				continue
 			}
 			replaced := false
+			ev.Since = e.now().UTC()
 			for j := range s.Pending {
 				if s.Pending[j].Type == ev.Type {
-					ev.Since = s.Pending[j].waitsSince()
+					ev.Since = s.Pending[j].WaitsSince()
 					s.Pending[j], replaced = ev, true
 					break
 				}

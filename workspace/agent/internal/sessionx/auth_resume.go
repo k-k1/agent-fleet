@@ -210,8 +210,11 @@ func authResumeAttempt(m session.Meta, st authResumeState, a claude.Abort, now t
 			authResumeFastWatch(m, st)
 		}
 	}
-	if authEpisodeStale(st, now) {
+	if stale := authEpisodeStale(st, now); stale || pausedSince(m, st.At) {
 		st.GaveUp = authGaveUpStale
+		if !stale {
+			st.GaveUp = abortGaveUpPaused
+		}
 		log.Printf("auth-resume: giving up on %s (%s)", m.Name, st.GaveUp)
 		_ = authResumeStates.Write(m.Name, st)
 		return

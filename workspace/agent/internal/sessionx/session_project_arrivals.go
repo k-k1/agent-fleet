@@ -7,6 +7,8 @@ package sessionx
 
 import (
 	"context"
+	"errors"
+	"log"
 	"net/http"
 	"time"
 
@@ -28,14 +30,87 @@ const peerBlockedPaused = "paused"
 var errInjectPaused = &sendRefused{status: http.StatusConflict, code: errCodeProjectPaused,
 	msg: "the project of this session is paused, so nothing was sent"}
 
-// arrivalRefusal refuses what is not the member's own input.
-func arrivalRefusal(name string) *SpawnRefusal {
+// arrivalRefusal refuses what is not the member's own and came, or began to wait, at that time: a pause
+// holds since then, or has come and gone. Zero is the member's own.
+func arrivalRefusal(name string, arrived time.Time) *SpawnRefusal {
+	if arrived.IsZero() {
+		return nil
+	}
 	m, st := readMetaDecide(name)
 	if st == session.MetaUnreadable {
 		return &SpawnRefusal{Status: http.StatusInternalServerError, Code: "meta_unreadable",
 			Message: "the session's record could not be read, so nothing was sent"}
 	}
-	return pauseRefusal(m)
+	return heldBackRefusal(m, arrived)
+}
+
+func heldBackRefusal(m session.Meta, arrived time.Time) *SpawnRefusal {
+	if arrived.IsZero() {
+		return nil
+	}
+	return refusedByPause(projectsHolding(m, func(p *projectx.Pause) bool { return p.HoldsBack(m.Name, arrived) }))
+}
+
+func arrivalOf(origin agents.Origin) time.Time {
+	if origin.IsMember() {
+		return time.Time{}
+	}
+	return time.Now()
+}
+
+type arrivalKey struct{}
+
+// arrivedOf is the arrival of the request's input, zero for the member's own (refusePaused).
+func arrivedOf(ctx context.Context) time.Time {
+	at, _ := ctx.Value(arrivalKey{}).(time.Time)
+	return at
+}
+
+// pausedSince says whether the session's project was paused at that time or later.
+func pausedSince(m session.Meta, at string) bool {
+	t, err := time.Parse(time.RFC3339, at)
+	if err != nil {
+		return false
+	}
+	held, _ := projectsHolding(m, func(p *projectx.Pause) bool { return p.Covers(t) })
+	return len(held) > 0
+}
+
+// answerAllowed refuses an answer that a pause holds off, the member's own too unless the member has
+// resumed the session.
+func answerAllowed(name string, arrived time.Time) error {
+	return pressUnlessPausedFor(name, false, arrived, func() error { return nil })
+}
+
+// writeAnswerRefusal answers with err when it is a refusal of answerAllowed.
+func writeAnswerRefusal(w http.ResponseWriter, err error) bool {
+	var ref *sendRefused
+	if !errors.As(err, &ref) {
+		return false
+	}
+	httpx.WriteErr(w, ref.status, ref.code, ref.msg)
+	return true
+}
+
+// refusedAnswer is answerAllowed for keys that can answer a dialog.
+func (c *inputRun) refusedAnswer() bool {
+	err := answerAllowed(c.name, arrivedOf(c.r.Context()))
+	return err != nil && writeAnswerRefusal(c.w, err)
+}
+
+// pausedAnswerFeedback is what a chat button is told when its answer was refused.
+func pausedAnswerFeedback(err error, en bool) (string, error) {
+	var ref *sendRefused
+	if errors.As(err, &ref) && ref.code == errCodeProjectPaused {
+		return Fb(en, "プロジェクトが一時停止中のため、何も送信していません", "The project is paused, so nothing was sent"), nil
+	}
+	return "", err
+}
+
+// stoppedByPause says whether a send ended without its Enter because of a pause.
+func stoppedByPause(err error) bool {
+	var ref *sendRefused
+	return errors.Is(err, errLeftByPause) || errors.As(err, &ref) && ref.code == errCodeProjectPaused
 }
 
 func errOfArrival(ref *SpawnRefusal) error {
@@ -49,8 +124,8 @@ func errOfArrival(ref *SpawnRefusal) error {
 }
 
 // refusedArrival answers the request when it is refused.
-func refusedArrival(w http.ResponseWriter, name string) bool {
-	ref := arrivalRefusal(name)
+func refusedArrival(w http.ResponseWriter, name string, arrived time.Time) bool {
+	ref := arrivalRefusal(name, arrived)
 	if ref != nil {
 		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
 	}
@@ -62,7 +137,11 @@ func pausedSenderRefusal(from string) *SpawnRefusal {
 	if !session.ValidName(from) {
 		return nil
 	}
-	ref := arrivalRefusal(from)
+	m, st := readMetaDecide(from)
+	if st == session.MetaUnreadable {
+		return arrivalRefusal(from, time.Now())
+	}
+	ref := pauseRefusal(m)
 	if ref != nil && ref.Code == errCodeProjectPaused {
 		ref.Message = "your own project is paused: until the user lifts the pause, this session cannot start, resume or message other sessions"
 	}
@@ -74,15 +153,23 @@ func byAssistant(r *http.Request) bool { return r.URL.Query().Get(mcpx.ByQuery) 
 
 // refusePaused refuses what a paused project takes neither from nor for its sessions.
 func (c *inputRun) refusePaused() bool {
+	delivery, queued := pendingDeliveryOf(c.r)
 	// A message that was queued before its sender was paused goes on.
-	if _, queued := pendingDeliveryOf(c.r); !queued {
+	if !queued {
 		if ref := pausedSenderRefusal(c.req.PeerFrom); ref != nil {
 			httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
 			return false
 		}
 	}
-	own := c.byMember() && !c.isAuto() && !byAssistant(c.r)
-	return own || !refusedArrival(c.w, c.name)
+	if c.byMember() && !c.isAuto() && !byAssistant(c.r) {
+		return true
+	}
+	arrived := time.Now()
+	if queued {
+		arrived = delivery.queuedAt
+	}
+	c.r = c.r.WithContext(context.WithValue(c.r.Context(), arrivalKey{}, arrived))
+	return !refusedArrival(c.w, c.name, arrived)
 }
 
 // heldBack is agents.HeldBack. When in doubt, it holds.
@@ -147,16 +234,25 @@ func HandleProjectTakeUp(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusConflict, "nothing_held", "nothing waits for this session any more")
 		return
 	}
-	if err := noteTakenUp(r.Context(), m); err != nil {
+	undo, err := noteTakenUp(r.Context(), m)
+	if errors.Is(err, projectx.ErrPaused) {
+		ref := refusedByPause([]string{m.ProjectID}, nil)
+		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
+		return
+	}
+	if err != nil {
 		projectx.AnswerPause(w, projectx.Project{}, err)
 		return
 	}
 	// A Managed session gets its held inputs from a resume, which the start of a live one skips.
+	ok := false
 	if m.DriverKind() == session.DriverManaged && SessionAlive(m) {
-		if !feedLive(w, r, m) {
-			return
-		}
-	} else if !startSession(w, r, q.Session, toStart) {
+		ok = feedLive(w, r, m)
+	} else {
+		ok = startSession(w, r, q.Session, toStart)
+	}
+	if !ok {
+		undo() // so that the member can press again, and no other start lets it go
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, projectResumeWire{OK: true, Session: q.Session})
@@ -181,15 +277,30 @@ func feedLive(w http.ResponseWriter, r *http.Request, m session.Meta) bool {
 	return true
 }
 
-// noteTakenUp notes it on every ended pause over the session. One in force takes no note, and refuses
-// the start.
-func noteTakenUp(ctx context.Context, m session.Meta) error {
+// noteTakenUp notes it on every pause over the session, or refuses with ErrPaused while one is in
+// force. undo takes back what this call has noted.
+func noteTakenUp(ctx context.Context, m session.Meta) (undo func(), err error) {
 	ctx, cancel := context.WithTimeout(ctx, pauseChange)
 	defer cancel()
-	for _, id := range projectsOver(m) {
-		if err := projectx.NoteTakenUp(ctx, id, m.Name); err != nil {
-			return err
+	var noted []string
+	undo = func() {
+		ctx, cancel := context.WithTimeout(context.Background(), pauseChange)
+		defer cancel()
+		for _, id := range noted {
+			if err := projectx.NoteNotTakenUp(ctx, id, m.Name); err != nil {
+				log.Printf("session %s: what waited for it is not held back again: %v", m.Name, err)
+			}
 		}
 	}
-	return nil
+	for _, id := range projectsOver(m) {
+		on, err := projectx.NoteTakenUp(ctx, id, m.Name)
+		if err != nil {
+			undo()
+			return nil, err
+		}
+		if on {
+			noted = append(noted, id)
+		}
+	}
+	return undo, nil
 }

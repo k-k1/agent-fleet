@@ -463,6 +463,12 @@ func agentResumeAndSend(name, inputPath string, body []byte) (out string, resume
 		startPath += "?peer_from=" + url.QueryEscape(from)
 	}
 	if _, err = AgentPOST(startPath, nil); err != nil {
+		// Older messages wait there for the member: this one queues behind them, and starts nothing.
+		var httpErr *agentHTTPError
+		if errors.As(err, &httpErr) && httpErr.hasCode(CodeHeldBack) {
+			out, err = agentDoTimeout(http.MethodPost, inputPath, body, 45*time.Second)
+			return out, false, err
+		}
 		return "", false, fmt.Errorf("停止中セッションの再開に失敗しました: %w", err)
 	}
 	if err = agentWaitSessionReady(name, 30*time.Second, 500*time.Millisecond); err != nil {
@@ -476,6 +482,9 @@ func agentResumeAndSend(name, inputPath string, body []byte) (out string, resume
 	}
 	return out, true, nil
 }
+
+// CodeHeldBack is the Agent's refusal to start a session for another one's message.
+const CodeHeldBack = "held_back"
 
 func peerFrom(body []byte) string {
 	var peer struct {

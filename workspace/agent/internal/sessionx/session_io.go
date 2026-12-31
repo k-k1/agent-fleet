@@ -187,7 +187,7 @@ func writePeerErr(w http.ResponseWriter, err error) {
 // start op (session_turn.go) — same ThreadHandle.Send delivery, but keeps /input's
 // report_to contract (addInstruction / recordOperatorInjection) that /turn doesn't
 // carry, so send_to_session's docs/log/30 auto-report keeps working for managed sessions.
-func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta session.Meta, prompt string, attachments []string, clientMessageID, reportTo, source, peerFrom string, sched agents.ScheduleRef, delivery *chatx.ScheduleDelivery, deliberate bool) {
+func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta session.Meta, prompt string, attachments []string, clientMessageID, reportTo, source, peerFrom string, sched agents.ScheduleRef, delivery *chatx.ScheduleDelivery, deliberate bool, arrived time.Time) {
 	if err := lease.Check(meta.Name); err != nil {
 		writeGateErr(w, err)
 		return
@@ -211,6 +211,9 @@ func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta
 	h, err := resumeManagedAs(d, meta, true, deliberate)
 	if err != nil {
 		writeRuntimeErr(w, err)
+		return
+	}
+	if refusedArrival(w, meta.Name, arrived) { // the resume can take a while
 		return
 	}
 	// Same reason as the TUI path: record the origin before sending (see recordInjection).
@@ -360,7 +363,7 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		writeSendRefusal(w, errPaneAsksMember, meta.Kind)
 		return typedSend{}, false
 	}
-	marks := &promptMarks{name: name, prompt: prompt}
+	marks := &promptMarks{name: name, prompt: prompt, arrived: arrivedOf(ctx)}
 	defer marks.release() // after the working mark is written
 	if confirmSubmit {
 		meta, ok := session.ReadMeta(name)
@@ -584,7 +587,7 @@ func typeAndEnter(marks *promptMarks, pane string, guard, beforeEnter func() err
 			if look, err = lookBeforeSubmit(gate, pane, marks.startsTurn()); err != nil {
 				return err
 			}
-			look.unattended = marks.unattended
+			look.unattended, look.arrived = marks.unattended, marks.arrived
 		}
 		if marks.unattended || !marks.forStop && inProject(name) {
 			if err := box.set(marks.unattended); err != nil {
@@ -633,7 +636,9 @@ func typeAndEnter(marks *promptMarks, pane string, guard, beforeEnter func() err
 		}
 	}
 	enter := func() error { return pressEnter(pane) }
-	press := func(keys func() error) error { return pressUnlessPausedFor(name, marks.unattended, keys) }
+	press := func(keys func() error) error {
+		return pressUnlessPausedFor(name, marks.unattended, marks.arrived, keys)
+	}
 	if marks.forStop {
 		press = func(keys func() error) error { return keys() }
 	}

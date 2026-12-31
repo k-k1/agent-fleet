@@ -428,7 +428,7 @@ func TestAChatReplyAnswersTheCodexQuestion(t *testing.T) {
 	m, _ := codexAsking(t, "cxq_chat")
 	fakeModalTmux(t, time.Date(2026, 9, 30, 2, 24, 0, 0, time.UTC), "")
 	for source, want := range map[string]error{TurnSourceDiscord: nil, TurnSourceSlack: nil, TurnSourceAutoResume: errInjectQuestionPending} {
-		if got := injectRefusal(m.Name, turnOrigin(source, "")); got != want {
+		if got := injectRefusal(m.Name, turnOrigin(source, ""), arrivalOf(turnOrigin(source, ""))); got != want {
 			t.Errorf("%s: %v, want %v", source, got, want)
 		}
 	}

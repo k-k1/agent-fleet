@@ -142,8 +142,10 @@ func answerClaudeQuestion(meta session.Meta, pi bridge.ParsedInteraction, en boo
 	if err != nil {
 		return "", err
 	}
-	if err := sendNamedKeys(pane, buildClaudeSingleSelectKeys(len(qs), st.Picks)); err != nil {
-		return "", err
+	if err := pressUnlessPausedFor(meta.Name, false, time.Time{}, func() error {
+		return sendNamedKeys(pane, buildClaudeSingleSelectKeys(len(qs), st.Picks))
+	}); err != nil {
+		return pausedAnswerFeedback(err, en)
 	}
 	markSessionWorking(meta.Name)
 	clearBridgeAnswer(meta.Name)
@@ -219,6 +221,9 @@ func applyManagedQuestion(h agents.ThreadHandle, name string, pi bridge.ParsedIn
 	}
 	reply := agents.InteractionReply{
 		ID: inter.ID, Decision: agents.DecisionAnswer, Answers: buildInteractionAnswers(st.Picks, len(qs)),
+	}
+	if err := answerAllowed(name, time.Time{}); err != nil {
+		return pausedAnswerFeedback(err, en)
 	}
 	if err := h.Respond(reply); err != nil {
 		return "", err
@@ -314,6 +319,9 @@ func answerClaudePlan(meta session.Meta, pi bridge.ParsedInteraction, en bool) (
 			"This button is not for the plan that is waiting now. Review the plan in the Console."), nil
 	}
 	if before.State != "plan" || now.state != "plan" {
+		if err := answerAllowed(meta.Name, time.Time{}); err != nil {
+			return pausedAnswerFeedback(err, en)
+		}
 		return typePlanKey(ctx, sid, id, pi.Choice, dialog, en), nil
 	}
 	if !held {
@@ -330,8 +338,10 @@ func answerClaudePlan(meta session.Meta, pi bridge.ParsedInteraction, en bool) (
 	if paneErr != nil {
 		return "", paneErr
 	}
-	if err := sendPlanDecision(meta.Name, pane, pi.Choice); err != nil {
-		return "", err
+	if err := pressUnlessPausedFor(meta.Name, false, time.Time{}, func() error {
+		return sendPlanDecision(meta.Name, pane, pi.Choice)
+	}); err != nil {
+		return pausedAnswerFeedback(err, en)
 	}
 	planClicked.Store(meta.Name, id)
 	return decisionFeedback(pi.Choice, en), nil

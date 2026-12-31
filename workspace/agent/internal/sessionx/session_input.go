@@ -393,7 +393,7 @@ func (c *inputRun) deliver() {
 		if meta, ok := session.ReadMeta(c.name); ok && meta.DriverKind() == session.DriverManaged {
 			handleManagedInputPrompt(c.lease, c.w, meta, req.Prompt, nil, "", req.ReportTo, req.Source, req.PeerFrom,
 				scheduleRefOf(req.Source, req.ScheduleID, req.ScheduleSlot), c.delivery,
-				!c.autoPeer && !c.isAuto() && deliberateInput(req.Source, req.PeerFrom, req.ScheduleID, req.ScheduleSlot, req.ScheduleDelivery != nil))
+				!c.autoPeer && !c.isAuto() && deliberateInput(req.Source, req.PeerFrom, req.ScheduleID, req.ScheduleSlot, req.ScheduleDelivery != nil), arrivedOf(c.r.Context()))
 			return
 		}
 	}
@@ -526,6 +526,9 @@ func (c *inputRun) sendKeys() {
 		writeViewNavErr(w)
 		return
 	}
+	if slices.Contains(keys, "Enter") && c.refusedAnswer() {
+		return
+	}
 	release, ok := holdForPlanKeys(w, name, pane, slices.Contains(keys, "Enter"),
 		slices.Contains(keys, "Enter") || slices.Contains(keys, "Escape"))
 	if !ok {
@@ -590,6 +593,9 @@ func (c *inputRun) sendSeq() {
 	}
 	if !allowViewNavKeys(name, seqKeys) {
 		writeViewNavErr(w)
+		return
+	}
+	if c.refusedAnswer() {
 		return
 	}
 	// A literal text step can pick a row by its number.
@@ -734,7 +740,7 @@ func (c *inputRun) typePrompt() bool {
 		c.held, c.heldReason = confirmCursorSubmit(confirmMeta, req.Prompt)
 	} else if req.Confirm && confirmMeta.Name != "" {
 		var err error
-		if c.held, err = confirmPromptDelivery(confirmMeta, c.pane, req.Prompt, confirmBase, sent.plan); err != nil {
+		if c.held, err = confirmArrival(confirmMeta, c.pane, req.Prompt, confirmBase, sent.plan, arrivedOf(c.r.Context())); err != nil {
 			withdrawOptimisticWorking(confirmMeta, confirmBase, sent.workingRev)
 			var refused *sendRefused
 			if errors.As(err, &refused) {

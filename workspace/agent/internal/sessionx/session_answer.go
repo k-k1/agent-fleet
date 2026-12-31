@@ -77,7 +77,7 @@ func picksOf(choices []int) map[int]int {
 // call: snapshot the live interaction, validate the full-form choices against it,
 // Respond. The live re-read (same as the bridge / /respond) makes staleness
 // self-guarding — an already-answered or changed form fails validation or Respond.
-func applyManagedAnswerAll(h agents.ThreadHandle, name string, choices []int) ([]string, error) {
+func applyManagedAnswerAll(h agents.ThreadHandle, name string, choices []int, arrived time.Time) ([]string, error) {
 	snap, err := h.Snapshot()
 	if err != nil {
 		return nil, err
@@ -99,6 +99,9 @@ func applyManagedAnswerAll(h agents.ThreadHandle, name string, choices []int) ([
 	reply := agents.InteractionReply{
 		ID: inter.ID, Decision: agents.DecisionAnswer,
 		Answers: buildInteractionAnswers(picksOf(choices), len(inter.Questions)),
+	}
+	if err := answerAllowed(name, arrived); err != nil {
+		return nil, err
 	}
 	if err := h.Respond(reply); err != nil {
 		return nil, err
@@ -144,7 +147,12 @@ func HandleSessionAnswerQuestion(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session: "+name)
 		return
 	}
-	if byAssistant(r) && refusedArrival(w, name) {
+	arrived := time.Time{}
+	if byAssistant(r) {
+		arrived = time.Now()
+	}
+	if err := answerAllowed(name, arrived); err != nil {
+		writeAnswerRefusal(w, err)
 		return
 	}
 	notePersonAct(name) // a person's answer
@@ -161,8 +169,11 @@ func HandleSessionAnswerQuestion(w http.ResponseWriter, r *http.Request) {
 			writeRuntimeErr(w, err)
 			return
 		}
-		labels, err := applyManagedAnswerAll(h, name, req.Choices)
+		labels, err := applyManagedAnswerAll(h, name, req.Choices, arrived)
 		if err != nil {
+			if writeAnswerRefusal(w, err) {
+				return
+			}
 			if err == errNoPendingQuestion {
 				httpx.WriteErr(w, http.StatusConflict, "no_question", "no pending question (already answered?)")
 				return
@@ -202,7 +213,12 @@ func HandleSessionAnswerQuestion(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusConflict, "not_running", err.Error())
 		return
 	}
-	if err := sendNamedKeys(pane, buildClaudeSingleSelectKeys(len(qs), picksOf(req.Choices))); err != nil {
+	if err := pressUnlessPausedFor(name, false, arrived, func() error {
+		return sendNamedKeys(pane, buildClaudeSingleSelectKeys(len(qs), picksOf(req.Choices)))
+	}); err != nil {
+		if writeAnswerRefusal(w, err) {
+			return
+		}
 		httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
 		return
 	}
@@ -841,7 +857,12 @@ func HandleSessionPlanRespond(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session: "+name)
 		return
 	}
-	if (byAssistant(r) || req.ExpectPlan != "") && refusedArrival(w, name) {
+	arrived := time.Time{}
+	if byAssistant(r) || req.ExpectPlan != "" {
+		arrived = time.Now()
+	}
+	if err := answerAllowed(name, arrived); err != nil {
+		writeAnswerRefusal(w, err)
 		return
 	}
 	if req.ExpectPlan == "" { // the automatic plan review sets it; a person's decision does not
@@ -925,9 +946,14 @@ func HandleSessionPlanRespond(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusConflict, "not_running", err.Error())
 		return
 	}
-	// Before the key: one whose tmux call failed may have gone out all the same.
-	notePlanKey(keyCtx, sid, keyID, true)
-	if err := sendPlanDecision(name, pane, req.Decision); err != nil {
+	if err := pressUnlessPausedFor(name, false, arrived, func() error {
+		// Before the key: one whose tmux call failed may have gone out all the same.
+		notePlanKey(keyCtx, sid, keyID, true)
+		return sendPlanDecision(name, pane, req.Decision)
+	}); err != nil {
+		if writeAnswerRefusal(w, err) {
+			return
+		}
 		httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
 		return
 	}
@@ -946,7 +972,7 @@ func HandleSessionPlanRespond(w http.ResponseWriter, r *http.Request) {
 		for i := 0; i < 20; i++ { // ~5s: the dialog closes fast; boot-like stalls don't apply
 			time.Sleep(250 * time.Millisecond)
 			if tmuxx.AtIdlePrompt(name) {
-				delivered = typeLineAndSubmit(name, pane, req.Feedback) == nil
+				delivered = typeLineAndSubmitGuarded(&promptMarks{name: name, prompt: req.Feedback, arrived: arrived}, pane, nil, nil) == nil
 				break
 			}
 		}

@@ -347,6 +347,9 @@ func sharedCopyNoticeStepOne(child string) bool {
 		if done {
 			continue
 		}
+		if st == session.MetaOK && pausedSince(m, rec.QueuedAt.Format(time.RFC3339Nano)) {
+			continue // dropped for this sibling: the end of the pause starts no turn
+		}
 		if st == session.MetaUnreadable {
 			sharedCopyNoticeMu.Lock()
 			delete(noticeReadyOnce, key) // a look that read nothing breaks the run of ready looks

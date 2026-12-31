@@ -870,11 +870,11 @@ func TestInjectArmedNoticeArmsRightBeforeTheKeys(t *testing.T) {
 		}
 	}
 	strandedPrompts.Store(name, struct{}{})
-	if err := injectArmedNotice(name, "a mention", arm); !errors.Is(err, errInjectPromptInBox) || armed != 0 {
+	if err := injectArmedNotice(name, "a mention", arm, time.Now()); !errors.Is(err, errInjectPromptInBox) || armed != 0 {
 		t.Fatalf("refused inject = %v, armed %d", err, armed)
 	}
 	pane = paneEmpty
-	if err := injectArmedNotice(name, "a mention", arm); err != nil || armed != 1 {
+	if err := injectArmedNotice(name, "a mention", arm, time.Now()); err != nil || armed != 1 {
 		t.Fatalf("inject = %v, armed %d", err, armed)
 	}
 	if got := typed(t, logPath); !strings.Contains(got, "a mention") {

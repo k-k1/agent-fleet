@@ -443,6 +443,25 @@ func (q *TurnQueue) StopPending() bool { return q.stopPending }
 // Episode reports whether a stop episode is open (the next stop is a second stop).
 func (q *TurnQueue) Episode() bool { return q.episode }
 
+// heldBack says that in must not become a turn now (HeldBack). What nobody could resend waits from
+// when it was queued; the rest is not kept, so for it only a pause in force counts.
+func (q *TurnQueue) heldBack(in TurnInput) bool {
+	if in.Origin.IsMember() {
+		return false
+	}
+	at := in.queuedAt
+	if !isHeld(in) || at.IsZero() {
+		at = q.now()
+	}
+	return HeldBack(q.name, at)
+}
+
+// letWait takes in out of the queue. Its file, if it has one, stays for DeliverHeld.
+func (q *TurnQueue) letWait(in TurnInput) {
+	delete(q.recorded, in.ClientMessageID)
+	q.noteDropped(in)
+}
+
 // Take moves the first entry out of the queue as cancellable. nil when the queue is empty or
 // an entry is already taken (one at a time). On LedgerAtTake, a resend is recorded and dropped
 // here, as the drivers did before.
@@ -458,6 +477,10 @@ func (q *TurnQueue) Take() *Taken {
 		q.queue = q.queue[1:]
 		if q.persistAll && heldCancelPending(q.name, in.ClientMessageID) {
 			delete(q.recorded, in.ClientMessageID)
+			continue
+		}
+		if q.heldBack(in) {
+			q.letWait(in)
 			continue
 		}
 		if q.recorded[in.ClientMessageID] {
@@ -501,13 +524,17 @@ func (q *TurnQueue) Hold(t *Taken, held bool) (redirect bool) {
 }
 
 // Commit is the pump's last act under the lock before it hands t to the runtime. false: a stop
-// or a removal cancelled t (or t is stale), or a drop claimed its held file (an archive racing a
+// or a removal cancelled t (or t is stale), a pause came while t waited, or a drop claimed its held file (an archive racing a
 // Resume) and reported it as not run; the pump must not send it.
 func (q *TurnQueue) Commit(t *Taken) bool {
 	if t != q.head {
 		return false
 	}
-	if !q.releaseInput(t.In) {
+	held := q.heldBack(t.In)
+	if held {
+		q.letWait(t.In)
+	}
+	if held || !q.releaseInput(t.In) {
 		q.head, q.stopPending, q.pendingFirst = nil, false, false
 		q.maybeEndEpisode()
 		return false

@@ -1318,7 +1318,7 @@ func TestNoInputBesideAStopThatIsUnderWay(t *testing.T) {
 			press := func() error { pressed++; return nil }
 			for _, unattended := range []bool{true, false} {
 				var refused *sendRefused
-				if err := pressUnlessPausedFor(own.Name, unattended, press); !errors.As(err, &refused) || refused.code != "projects_busy" {
+				if err := pressUnlessPausedFor(own.Name, unattended, time.Time{}, press); !errors.As(err, &refused) || refused.code != "projects_busy" {
 					t.Errorf("unattended %v: answered %v", unattended, err)
 				}
 			}
@@ -1334,7 +1334,7 @@ func TestNoInputBesideAStopThatIsUnderWay(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, unattended := range []bool{true, false} {
-				if err := pressUnlessPausedFor(own.Name, unattended, press); err == nil {
+				if err := pressUnlessPausedFor(own.Name, unattended, time.Time{}, press); err == nil {
 					t.Errorf("unattended %v: pressed without a record", unattended)
 				}
 			}

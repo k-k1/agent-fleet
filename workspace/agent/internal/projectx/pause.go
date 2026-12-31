@@ -2,6 +2,7 @@ package projectx
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 )
@@ -37,15 +38,20 @@ func (p *Pause) Holds(session string) bool {
 	return p.InForce() && !slices.Contains(p.Resumed, session)
 }
 
+// Covers says whether the pause was in force at the time or came later.
+func (p *Pause) Covers(at time.Time) bool {
+	if p == nil {
+		return false
+	}
+	lifted, err := time.Parse(time.RFC3339, p.Lifted)
+	return err != nil || !at.After(lifted)
+}
+
 // HoldsBack says whether what has waited for the session since then must go on waiting: the pause is
 // in force, also for a session the member has resumed, or it waited when the pause ended and the
 // member has not taken it up (NoteTakenUp refuses that while it is in force).
 func (p *Pause) HoldsBack(session string, since time.Time) bool {
-	if p == nil || slices.Contains(p.TakenUp, session) {
-		return false
-	}
-	lifted, err := time.Parse(time.RFC3339, p.Lifted)
-	return err != nil || !since.After(lifted)
+	return p.Covers(since) && !slices.Contains(p.TakenUp, session)
 }
 
 // SetPaused records that the project is paused. One that is paused already stays as it is, so a
@@ -74,12 +80,31 @@ func LiftPause(ctx context.Context, id string) (Project, error) {
 // lift notes the end to the nanosecond: what arrives next is not held back (HoldsBack).
 func (p *Pause) lift() { p.Lifted, p.Stopping = now().UTC().Format(time.RFC3339Nano), false }
 
-// NoteTakenUp records that the member lets go what the ended pause holds back for the session.
-func NoteTakenUp(ctx context.Context, id, session string) error {
-	return change(ctx, func(f *file) error {
+// ErrPaused refuses what the end of the pause has to come before.
+var ErrPaused = errors.New("the project is paused")
+
+// NoteTakenUp records that the member lets go what the ended pause holds back for the session. noted
+// is false when there is nothing to record.
+func NoteTakenUp(ctx context.Context, id, session string) (noted bool, err error) {
+	err = change(ctx, func(f *file) error {
 		p := f.pause(id)
-		if p != nil && !p.InForce() && !slices.Contains(p.TakenUp, session) {
+		if p != nil && p.InForce() {
+			return ErrPaused
+		}
+		noted = p != nil && !slices.Contains(p.TakenUp, session)
+		if noted {
 			p.TakenUp = append(p.TakenUp, session)
+		}
+		return nil
+	})
+	return noted && err == nil, err
+}
+
+// NoteNotTakenUp takes that note back, for a session that could not be started.
+func NoteNotTakenUp(ctx context.Context, id, session string) error {
+	return change(ctx, func(f *file) error {
+		if p := f.pause(id); p != nil {
+			p.TakenUp = slices.DeleteFunc(p.TakenUp, func(s string) bool { return s == session })
 		}
 		return nil
 	})

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -79,10 +80,10 @@ func TestAPausedSessionTakesTheMembersInputOnly(t *testing.T) {
 			t.Errorf("%s: %d %s", c.name, status, out)
 		}
 	}
-	if err := injectRefusal("own", agents.Origin{Kind: agents.OriginNotice}); !errors.Is(err, errInjectPaused) {
+	if err := injectRefusal("own", agents.Origin{Kind: agents.OriginNotice}, arrivalOf(agents.Origin{Kind: agents.OriginNotice})); !errors.Is(err, errInjectPaused) {
 		t.Errorf("a notice: %v", err)
 	}
-	if err := injectRefusal("own", agents.Origin{Kind: agents.OriginDiscord}); err != nil {
+	if err := injectRefusal("own", agents.Origin{Kind: agents.OriginDiscord}, arrivalOf(agents.Origin{Kind: agents.OriginDiscord})); err != nil {
 		t.Errorf("a reply in a chat thread: %v", err)
 	}
 	p.ask(HandleProjectLift)
@@ -91,7 +92,7 @@ func TestAPausedSessionTakesTheMembersInputOnly(t *testing.T) {
 			t.Errorf("after the pause, %s: %d %s", c.name, status, out)
 		}
 	}
-	if err := injectRefusal("own", agents.Origin{Kind: agents.OriginNotice}); err != nil {
+	if err := injectRefusal("own", agents.Origin{Kind: agents.OriginNotice}, arrivalOf(agents.Origin{Kind: agents.OriginNotice})); err != nil {
 		t.Errorf("a notice after the pause: %v", err)
 	}
 }
@@ -313,4 +314,262 @@ func TestAutomaticNoticesAreDroppedByAPause(t *testing.T) {
 			t.Errorf("%v", got)
 		}
 	})
+}
+
+// pausable puts a session of a test that has its own fixture into a project.
+func pausable(t *testing.T, name string) (pause, lift func()) {
+	t.Helper()
+	ctx := context.Background()
+	project, err := projectx.Create(ctx, projectx.Draft{Name: "Checkout"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	UpdateSessionMeta(name, func(cur *session.Meta) bool { cur.ProjectID = project.ID; return true })
+	set := func(f func(context.Context, string) (projectx.Project, error)) func() {
+		return func() {
+			if _, err := changePause(ctx, project.ID, f); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	return set(projectx.SetPaused), set(projectx.LiftPause)
+}
+
+// A session that waits for its stop still shows its question. Nobody answers it, the member neither.
+func TestNoAnswerBeforeTheMemberResumes(t *testing.T) {
+	p := newArrivalProbe(t)
+	p.has(session.Meta{Name: "waits", ProjectID: p.project.ID})
+	for name, c := range map[string]struct {
+		h    http.HandlerFunc
+		body string
+	}{
+		"question": {HandleSessionAnswerQuestion, `{"choices":[1]}`},
+		"plan":     {HandleSessionPlanRespond, `{"decision":"approve"}`},
+	} {
+		if status, out := post(c.h, "waits", "", c.body); status != http.StatusConflict || !strings.Contains(out, `"project_paused"`) {
+			t.Errorf("%s: %d %s", name, status, out)
+		}
+	}
+	c := &inputRun{w: httptest.NewRecorder(), r: httptest.NewRequest(http.MethodPost, "/", nil), name: "waits"}
+	if !c.refusedAnswer() {
+		t.Error("keys that answer a dialog were let through")
+	}
+}
+
+// The decision that waited for the lock looks at the pause again as it types.
+func TestAPlanDecisionStopsAtItsKey(t *testing.T) {
+	for _, c := range []struct {
+		name, query   string
+		pauses, lifts bool
+		wantTyped     int
+	}{
+		{"the member's", "", false, false, 1},
+		{"the member's, paused", "", true, false, 0},
+		{"the member's, after a pause", "", true, true, 1},
+		{"an assistant's, after a pause", "?by=assistant", true, true, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m, sid := planFileEnv(t, "")
+			keys, _ := dialogPane(t)
+			raisePlan(t, sid, "# Plan", "toolu_1")
+			pause, lift := pausable(t, m.Name)
+			guard := func() bool {
+				if c.pauses {
+					pause()
+				}
+				if c.lifts {
+					lift()
+				}
+				return true
+			}
+			h := func(w http.ResponseWriter, r *http.Request) {
+				HandleSessionPlanRespond(w, r.WithContext(context.WithValue(r.Context(), planGuardKey{}, guard)))
+			}
+			status, out := post(h, m.Name, c.query, `{"decision":"approve"}`)
+			if n := len(keys()); n != c.wantTyped || (status == http.StatusOK) != (c.wantTyped == 1) {
+				t.Errorf("%d %s, keys %q", status, out, keys())
+			}
+		})
+	}
+}
+
+// What passed the look at the pause and is sent after one came and went still waits for the member.
+func TestADeliveryLooksAtWhenItBeganToWait(t *testing.T) {
+	p := newArrivalProbe(t)
+	waited := time.Now()
+	p.ask(HandleProjectLift)
+	status, out := post(func(w http.ResponseWriter, r *http.Request) {
+		HandleSessionInput(w, r.WithContext(context.WithValue(r.Context(), pendingDeliveryKey{}, pendingDelivery{queuedAt: waited})))
+	}, "own", "", `{"prompt":"x","peer_from":"other","peer_intent":"notice"}`)
+	if status != http.StatusConflict || !strings.Contains(out, `"project_paused"`) {
+		t.Errorf("a queued message: %d %s", status, out)
+	}
+	notice := agents.Origin{Kind: agents.OriginNotice}
+	if err := injectWaiting("own", "x", notice, waited); !errors.Is(err, errInjectPaused) {
+		t.Errorf("an event: %v", err)
+	}
+	pressed := 0
+	press := func() error { pressed++; return nil }
+	if err := pressUnlessPausedFor("own", true, waited, press); err == nil || pressed != 0 {
+		t.Errorf("at the Enter: %v, %d presses", err, pressed)
+	}
+	if err := errors.Join(pressUnlessPausedFor("own", true, time.Now(), press), pressUnlessPausedFor("own", true, time.Time{}, press)); err != nil || pressed != 2 {
+		t.Errorf("a newer one and the member's: %v, %d presses", err, pressed)
+	}
+	var since time.Time
+	prev := watchInject
+	watchInject = func(_, _ string, _ agents.Origin, at time.Time) error { since = at; return nil }
+	t.Cleanup(func() { watchInject = prev })
+	evs := []watch.Event{{Type: "a.b", Since: time.Now()}, {Type: "a.c", Since: waited}}
+	if err := newWatchSink().Inject(watch.Subscription{Owner: "own"}, evs); err != nil || !since.Equal(waited) {
+		t.Errorf("the notice says it waits since %v, want %v: %v", since, waited, err)
+	}
+}
+
+// A message whose delivery a pause cuts off goes back, also when its text stays in the box.
+func TestAMessageCutOffByAPauseIsKept(t *testing.T) {
+	for _, at := range []string{"stopping", "stopping before the Enter", "before the Enter", "over before the Enter"} {
+		t.Run(at, func(t *testing.T) {
+			m, _, keys, _ := rejectedPlanReply(t, false)
+			enterBlocker = storedDialog
+			freshPeerRate(t)
+			session.WriteMeta(session.Meta{Name: "sender", Dir: t.TempDir(), Kind: session.KindClaude})
+			pause, lift := pausable(t, m.Name)
+			msg := agents.PendingPeer{ID: "m1", From: "sender", Intent: "notice", Message: "hello", QueuedAt: time.Now()}
+			if err := agents.PutPendingPeer(m.Name, msg); err != nil {
+				t.Fatal(err)
+			}
+			prev := submitPause
+			t.Cleanup(func() {
+				submitPause = prev
+				pauseStops.Lock()
+				defer pauseStops.Unlock()
+				delete(pauseStops.n, m.Name)
+			})
+			stopping := func() {
+				pauseStops.Lock()
+				defer pauseStops.Unlock()
+				pauseStops.n[m.Name]++
+			}
+			submitPause = func(time.Duration) {
+				switch at {
+				case "before the Enter":
+					pause()
+				case "over before the Enter":
+					pause()
+					lift()
+				default:
+					stopping()
+				}
+			}
+			if at == "stopping" {
+				stopping()
+			}
+			before := enterCount(keys())
+			if deliverPendingPeer(m.Name, msg) || enterCount(keys()) != before {
+				t.Error("it was submitted")
+			}
+			if got := agents.PendingPeers(m.Name); len(got) != 1 {
+				t.Errorf("%d messages are left", len(got))
+			}
+		})
+	}
+}
+
+// A take-up that could not start the session leaves everything as it was.
+func TestAFailedTakeUpCanBeRepeated(t *testing.T) {
+	p := newArrivalProbe(t)
+	p.has(session.Meta{Name: "managed", ProjectID: p.project.ID, Kind: session.KindCodex, Driver: session.DriverManaged, Dir: p.repo})
+	p.ask(HandleProjectLift)
+	p.events["managed"] = p.at(t)
+	managedDrivers["codex"] = failingResume{}
+	for range 2 {
+		if status, out := p.signed(HandleProjectTakeUp, map[string]any{"session": "managed"}); status == http.StatusOK || errCode(out) == "nothing_held" {
+			t.Errorf("%d %v", status, out)
+		}
+	}
+	if !p.stored().HoldsBack("managed", p.at(t)) {
+		t.Error("what waited was let go")
+	}
+}
+
+type failingResume struct{ agents.Driver }
+
+func (failingResume) Resume(session.Meta) (agents.ThreadHandle, error) {
+	return nil, errors.New("probe: no runtime")
+}
+
+// A message for a stopped session whose older ones wait does not start it. The member's start does.
+func TestAMessageStartsNothingBehindOlderOnes(t *testing.T) {
+	p := newArrivalProbe(t)
+	if err := agents.PutPendingPeer("own", agents.PendingPeer{ID: "m1", From: "other", Intent: "notice", Message: "old", QueuedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	p.ask(HandleProjectLift)
+	if status, out := post(HandleStartSession, "own", "?peer_from=other", ""); status != http.StatusConflict || !strings.Contains(out, `"held_back"`) {
+		t.Errorf("for a message: %d %s", status, out)
+	}
+	if _, out := post(HandleStartSession, "own", "", ""); strings.Contains(out, `"held_back"`) {
+		t.Errorf("by hand: %s", out)
+	}
+}
+
+// The resume of a turn that was cut off before or during a pause is dropped also when the session was
+// stopped throughout, so that nothing could be tried.
+func TestAPauseEndsAnAutomaticResume(t *testing.T) {
+	f := newAbortFixture(t)
+	m := abMeta()
+	session.WriteMeta(m)
+	pause, lift := pausable(t, m.Name)
+	m, _ = session.ReadMeta(m.Name)
+	cut := time.Now().Add(-time.Minute)
+	pause()
+	lift()
+	later := time.Now().Add(abortResumeFirstDelay + time.Second)
+	abortResumeAttempt(m, abState(t, m.Name), retryableAbort(cut), later)
+	if st := abState(t, m.Name); st.GaveUp != abortGaveUpPaused || len(f.sent) != 0 {
+		t.Errorf("cut off: %+v, sent %q", st, f.sent)
+	}
+	authResumeAttempt(m, authResumeState{}, retryableAbort(cut), later)
+	if st, _ := authResumeStates.Read(m.Name); st.GaveUp != abortGaveUpPaused {
+		t.Errorf("a login failure: %+v", st)
+	}
+	abortResumeStates.Remove(m.Name)
+	cut = time.Now().Add(2 * time.Second)
+	abortResumeAttempt(m, abState(t, m.Name), retryableAbort(cut), cut.Add(abortResumeFirstDelay+time.Second))
+	if len(f.sent) != 1 {
+		t.Errorf("one after the pause: %+v", abState(t, m.Name))
+	}
+}
+
+// A live runtime that a stop is about to end takes no message, and the message goes back.
+func TestAMessageForAStoppingRuntimeIsKept(t *testing.T) {
+	p := newArrivalProbe(t)
+	freshPeerRate(t)
+	m := session.Meta{Name: "managed", ProjectID: p.project.ID, Kind: session.KindCodex, Driver: session.DriverManaged, Dir: p.repo}
+	p.has(m)
+	managedDrivers["codex"] = failingResume{}
+	_, done := admitStop(p.project.ID, p.stored().ID, m.Name)
+	p.ask(HandleProjectLift)
+	t.Cleanup(done)
+	msg := agents.PendingPeer{ID: "m1", From: "other", Intent: "notice", Message: "hello", QueuedAt: time.Now().Add(time.Second)}
+	if err := agents.PutPendingPeer(m.Name, msg); err != nil {
+		t.Fatal(err)
+	}
+	if deliverPendingPeer(m.Name, msg) || len(agents.PendingPeers(m.Name)) != 1 {
+		t.Error("the message is gone")
+	}
+}
+
+// An automatic notice whose Enter a pause cut off is refused, not sent with an unknown end.
+func TestANoticeCutOffByAPauseIsRefused(t *testing.T) {
+	m, _, _, _ := rejectedPlanReply(t, false)
+	enterBlocker = storedDialog
+	pause, lift := pausable(t, m.Name)
+	prev := submitPause
+	t.Cleanup(func() { submitPause = prev })
+	submitPause = func(time.Duration) { pause(); lift() }
+	if err := injectSessionPrompt(m.Name, "use tabs instead", agents.Origin{Kind: agents.OriginNotice}); !errors.Is(err, errInjectPaused) {
+		t.Errorf("answered %v", err)
+	}
 }

@@ -316,7 +316,7 @@ func handleManagedTurn(lease *lifegate.Lease, w http.ResponseWriter, meta sessio
 	}
 	if req.Op == "start" && req.FirstInstruction {
 		handleManagedInputPrompt(lease, w, meta, req.Prompt, req.Attachments, req.ClientMessageID, "", "", "",
-			agents.ScheduleRef{}, nil, true)
+			agents.ScheduleRef{}, nil, true, time.Time{})
 		return
 	}
 	// An interrupt delivers nothing, so the credential policy does not stand in its way.
@@ -505,6 +505,10 @@ func HandleSessionRespond(w http.ResponseWriter, r *http.Request) {
 			}
 			respond = h.Respond
 		}
+	}
+	if err := answerAllowed(name, time.Time{}); err != nil {
+		writeAnswerRefusal(w, err)
+		return
 	}
 	if err := respond(reply); err != nil {
 		if errors.Is(err, agents.ErrTerminalRespond) {

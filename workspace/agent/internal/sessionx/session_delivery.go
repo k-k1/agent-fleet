@@ -228,7 +228,13 @@ func awaitDeliveryEvidence(m session.Meta, base deliverySnapshot, prompt string,
 // ("" for none): the retry looks again before its Enter (dialogBeforeEnter), and the state a
 // decided plan left behind must not read as a dialog opened since.
 func confirmPromptDelivery(m session.Meta, pane, prompt string, base deliverySnapshot, plan string) (held bool, err error) {
+	return confirmArrival(m, pane, prompt, base, plan, time.Time{})
+}
+
+// confirmArrival is confirmPromptDelivery for an input that is not the member's (promptMarks.arrived).
+func confirmArrival(m session.Meta, pane, prompt string, base deliverySnapshot, plan string, arrived time.Time) (held bool, err error) {
 	box := newBoxMark(m.Name, pane)
+	box.arrived = arrived
 	defer func() {
 		if box.on {
 			box.release(promptReceived(m, base, prompt), false)
@@ -272,7 +278,7 @@ func confirmDelivery(m session.Meta, box *boxMark, prompt string, base deliveryS
 	if !resent {
 		log.Printf("delivery: %s prompt vanished without a turn — retyping", m.Name)
 		box.again = true
-		if err := typeLineAndSubmitGuarded(&promptMarks{name: m.Name, prompt: prompt, unattended: true, box: box}, box.pane, func() error { return pausedSend(m.Name) }, func() error { return dialogBeforeEnter(m.Name, box.pane, plan) }); err != nil {
+		if err := typeLineAndSubmitGuarded(&promptMarks{name: m.Name, prompt: prompt, unattended: true, arrived: box.arrived, box: box}, box.pane, func() error { return pausedSend(m.Name) }, func() error { return dialogBeforeEnter(m.Name, box.pane, plan) }); err != nil {
 			return false, fmt.Errorf("delivery retry: %w", err)
 		}
 	}
@@ -300,7 +306,7 @@ func resendEnter(m session.Meta, box *boxMark, prompt, plan string) (held bool, 
 	if err := box.set(false); err != nil {
 		return false, fmt.Errorf("delivery retry: %w", err)
 	}
-	if err := pressUnlessPaused(m.Name, func() error {
+	if err := pressUnlessPausedFor(m.Name, true, box.arrived, func() error {
 		_ = pressEnter(box.pane)
 		return nil
 	}); err != nil {

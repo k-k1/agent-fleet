@@ -511,3 +511,43 @@ func TestHeldBackInputWaits(t *testing.T) {
 	DeliverHeld("tq", h)
 	sameIDs(t, "taken up", h.q.Items(), "m1", "p1")
 }
+
+// A pause that comes while a message is queued behind a turn, or taken and not handed over yet, holds
+// it. The member's own input goes on.
+func TestHeldBackInputLeavesTheQueue(t *testing.T) {
+	for _, at := range []LedgerPoint{LedgerAtAccept, LedgerAtTake} {
+		q := newQ(t, at)
+		q.Accept(member("m0"))
+		running(t, q)
+		q.Accept(peer("p1"))
+		q.Accept(member("m1"))
+		notice := peer("n1")
+		notice.Origin = Origin{Kind: OriginNotice}
+		q.Accept(notice)
+		q.Accept(peer("p2"))
+		q.Settle(q.Head())
+		back := true
+		prev := HeldBack
+		HeldBack = func(string, time.Time) bool { return back }
+		t.Cleanup(func() { HeldBack = prev })
+		if tk := q.Take(); tk == nil || tk.ID() != "m1" || !q.Commit(tk) {
+			t.Fatalf("took %+v", tk)
+		}
+		q.Settle(q.Head())
+		if tk := q.Take(); tk != nil {
+			t.Fatalf("took %s", tk.ID())
+		}
+		back = false
+		h := &queueHandle{q: q}
+		DeliverHeld("tq", h)
+		sameIDs(t, "taken up", q.Items(), "p1", "p2")
+		tk := q.Take()
+		back = true
+		if q.Commit(tk) || q.Head() != nil {
+			t.Fatal("handed over")
+		}
+		back = false
+		DeliverHeld("tq", h)
+		sameIDs(t, "taken up again", q.Items(), "p2", "p1")
+	}
+}

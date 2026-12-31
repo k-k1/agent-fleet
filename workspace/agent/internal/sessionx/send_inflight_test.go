@@ -51,7 +51,7 @@ func TestStatusSaysATypedSendIsUnderWay(t *testing.T) {
 		},
 		"initial": func(t *testing.T, name string) { typeInitialPromptInPlace(name, "a follow-up", 0) },
 		"armed notice": func(t *testing.T, name string) {
-			if err := injectArmedNotice(name, "a follow-up", func() {}); err != nil {
+			if err := injectArmedNotice(name, "a follow-up", func() {}, time.Now()); err != nil {
 				t.Fatal(err)
 			}
 		},

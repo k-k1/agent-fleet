@@ -73,6 +73,7 @@ const (
 const (
 	abortGaveUpCapped        = "capped"        // re-sent, cut-off persists (maxAutoResumeAttempts in a row)
 	abortGaveUpUndeliverable = "undeliverable" // the resume prompt cannot be delivered to the session
+	abortGaveUpPaused        = "paused"        // the project was paused since
 	abortGaveUpStale         = "stale"         // the episode passed its TTL (no progress)
 )
 
@@ -221,8 +222,11 @@ func abortResumeAttempt(m session.Meta, st abortResumeState, a claude.Abort, now
 	if st.GaveUp != "" {
 		return // an episode already stepped back from; the report path has taken it over
 	}
-	if abortEpisodeStale(st, now) {
+	if stale := abortEpisodeStale(st, now); stale || pausedSince(m, st.At) {
 		st.GaveUp = abortGaveUpStale
+		if !stale {
+			st.GaveUp = abortGaveUpPaused // also when nothing could be sent meanwhile: its end starts no turn
+		}
 		log.Printf("abort-resume: giving up on the automatic resume of %s (%s)", m.Name, st.GaveUp)
 		_ = abortResumeStates.Write(m.Name, st)
 		escalateManagedAbort(m, st)

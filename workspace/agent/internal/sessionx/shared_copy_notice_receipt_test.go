@@ -203,3 +203,14 @@ func TestNoticeReceiptGenericKinds(t *testing.T) {
 		t.Fatalf("pi with the notice queued = %v, want found", got)
 	}
 }
+
+// A pause since the notice was queued drops it for that sibling, although it was never tried.
+func TestSharedCopyNoticeEndsWithAPause(t *testing.T) {
+	sends, _, _ := receiptEnv(t)
+	pause, lift := pausable(t, "impl")
+	pause()
+	lift()
+	if left := steps(2); left != 0 || len(*sends) != 0 {
+		t.Errorf("left=%d sends=%+v", left, *sends)
+	}
+}

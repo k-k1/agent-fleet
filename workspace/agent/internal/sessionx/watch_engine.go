@@ -81,7 +81,7 @@ var (
 	watchAlive  = SessionAlive
 	watchReady  = func(m session.Meta) bool { ready, _ := peerDeliveryReady(m); return ready }
 	watchBusy   = managedBusy
-	watchInject = injectSessionPrompt
+	watchInject = injectWaiting
 	watchArmed  = injectArmedNotice
 	watchStart  = startSessionInProcess
 )
@@ -423,10 +423,16 @@ func (s *watchSink) Inject(sub watch.Subscription, evs []watch.Event) error {
 		text = strings.Join(parts, "\n\n")
 	}
 	recordNotice(name, text, said)
-	inject := func() error { return watchInject(name, text, agents.Origin{Kind: agents.OriginNotice}) }
+	since := evs[0].WaitsSince() // the pause can have come and gone since Ready
+	for _, ev := range evs[1:] {
+		if at := ev.WaitsSince(); at.Before(since) {
+			since = at
+		}
+	}
+	inject := func() error { return watchInject(name, text, agents.Origin{Kind: agents.OriginNotice}, since) }
 	if m, ok := session.ReadMeta(name); ok && sub.Builtin == "" {
 		if arm := teamsx.NoticeOf(name, session.UUID(m.Dir, name), sub, evs); arm != nil {
-			inject = func() error { return watchArmed(name, text, arm) }
+			inject = func() error { return watchArmed(name, text, arm, since) }
 		}
 	}
 	if err := inject(); err != nil {

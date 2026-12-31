@@ -72,14 +72,26 @@ func TestWhatAPauseHoldsBack(t *testing.T) {
 	_, err := SetPaused(ctx, p.ID)
 	step(err)
 	step(NoteResumed(ctx, p.ID, "one"))
-	step(NoteTakenUp(ctx, p.ID, "one")) // too early
+	takeUp := func(want bool) {
+		t.Helper()
+		if noted, err := NoteTakenUp(ctx, p.ID, "one"); err != nil || noted != want {
+			t.Errorf("taken up: %v %v, want %v", noted, err, want)
+		}
+	}
+	if _, err := NoteTakenUp(ctx, p.ID, "one"); !errors.Is(err, ErrPaused) {
+		t.Errorf("taken up while paused: %v", err)
+	}
 	holds("in force", "one", at.Add(time.Hour), true)
 	_, err = LiftPause(ctx, p.ID)
 	step(err)
 	holds("waited at the end", "one", at, true)
 	holds("arrived after it", "one", at.Add(time.Nanosecond), false)
-	step(NoteTakenUp(ctx, p.ID, "one"))
+	takeUp(true)
+	takeUp(false)
 	holds("taken up", "one", at, false)
+	step(NoteNotTakenUp(ctx, p.ID, "one"))
+	holds("taken back", "one", at, true)
+	takeUp(true)
 	holds("of another session", "two", at, true)
 	_, err = SetPaused(ctx, p.ID)
 	step(err)
@@ -90,6 +102,6 @@ func TestWhatAPauseHoldsBack(t *testing.T) {
 	if pause, _ := PauseOf(p.ID); pause.InForce() {
 		t.Error("a deleted project is paused")
 	}
-	step(NoteTakenUp(ctx, p.ID, "one"))
+	takeUp(true)
 	holds("taken up after the deletion", "one", at, false)
 }

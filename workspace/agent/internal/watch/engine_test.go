@@ -458,7 +458,7 @@ func TestEngineDoesNotHoldItsLockWhileTheSinkWorks(t *testing.T) {
 
 func TestOnlyTheNewestUndeliveredStatePerTypeIsKept(t *testing.T) {
 	older := ev("pr.checks.completed", "v1")
-	older.At = time.Date(2026, 11, 8, 0, 0, 0, 0, time.UTC)
+	older.At = time.Date(2026, 11, 8, 0, 0, 0, 0, time.UTC) // long before it is seen
 	src := &fakeSource{events: []Event{older}, hint: Hint{After: time.Minute}}
 	sink := &fakeSink{answer: Wait}
 	e, _, c := newTestEngine(src, sink)
@@ -467,9 +467,9 @@ func TestOnlyTheNewestUndeliveredStatePerTypeIsKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.Tick(ctx)
-	first := older.At
+	first := c.now()
 	newer := ev("pr.checks.completed", "v2")
-	newer.At = first.Add(2 * time.Minute)
+	newer.At = older.At.Add(2 * time.Minute)
 	src.events = []Event{newer}
 	c.add(2 * time.Minute)
 	e.Tick(ctx)

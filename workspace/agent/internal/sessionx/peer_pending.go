@@ -472,7 +472,10 @@ func deliverPendingPeer(name string, p agents.PendingPeer) bool {
 	// (the Enter may be what failed, the text typed) may already have reached the session; a
 	// retry could deliver twice, so they drop.
 	// A prompt left in the composer is not typed again either: the copy would join it.
-	keep := rec.status == http.StatusConflict && e.Code != errSubmitLeft.code ||
+	// Unless a pause has left it there: its stop ends the pane with the text, and until then the mark on
+	// the pane keeps the copy out.
+	keep := rec.status == http.StatusConflict && (e.Code != errSubmitLeft.code || stopUnderWay(name) || heldBack(name, p.QueuedAt)) ||
+		rec.status == http.StatusServiceUnavailable && e.Code == "projects_busy" ||
 		rec.status == http.StatusTooManyRequests && e.Code == "peer_rate_limited" ||
 		rec.status == http.StatusInternalServerError && e.Code != "tmux_failed"
 	if keep {

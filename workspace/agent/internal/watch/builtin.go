@@ -380,8 +380,9 @@ func (e *Engine) matchBuiltinLocked(s *Subscription, events []Event, now time.Ti
 			s.confirm(ev)
 			continue
 		}
+		ev.Since = now.UTC()
 		if i := slices.IndexFunc(s.Pending, func(p Event) bool { return p.Type == ev.Type }); i >= 0 {
-			ev.Since = s.Pending[i].waitsSince()
+			ev.Since = s.Pending[i].WaitsSince()
 		}
 		pending = append(pending, ev)
 	}

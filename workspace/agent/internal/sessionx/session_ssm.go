@@ -9,6 +9,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
@@ -78,6 +79,10 @@ func startSession(w http.ResponseWriter, r *http.Request, name string, purpose r
 	}
 	if ref := pausedSenderRefusal(r.URL.Query().Get(StartPeerFromQuery)); ref != nil {
 		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
+		return false
+	}
+	if m, ok := session.ReadMeta(name); ok && r.URL.Query().Has(StartPeerFromQuery) && peersHeldBack(m) {
+		httpx.WriteErr(w, http.StatusConflict, mcpx.CodeHeldBack, "older messages wait there for the user, so a message does not start the session")
 		return false
 	}
 	if !awaitStop(r.Context(), name) {

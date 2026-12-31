@@ -1398,3 +1398,28 @@ func TestMCPNamesTheAssistant(t *testing.T) {
 		t.Errorf("asked %q", got)
 	}
 }
+
+// A message that the Agent wants queued behind older ones does not start the peer.
+func TestMCPQueuesBehindHeldMessages(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/status"):
+			_, _ = w.Write([]byte(`{"alive":false}`))
+		case strings.HasSuffix(r.URL.Path, "/start"):
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":{"code":"held_back","message":"x"}}`))
+		default:
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"queued":"slot01","blocked_on":"paused"}`))
+		}
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	t.Setenv("AGENT_ADDR", u.Host)
+	out, resumed, err := AgentSendToSession("slot01", []byte(`{"prompt":"x","peer_from":"slot02"}`))
+	if err != nil || resumed || !strings.Contains(out, "paused") || len(paths) != 3 {
+		t.Errorf("%q %v %v after %q", out, resumed, err, paths)
+	}
+}

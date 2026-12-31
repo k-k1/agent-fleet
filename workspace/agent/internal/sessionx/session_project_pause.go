@@ -117,15 +117,16 @@ func pausedSend(name string) error {
 // cannot be recorded between the look and the keys: recorded before, no turn starts, and recorded
 // after, its stop finds the turn.
 func pressUnlessPaused(name string, press func() error) error {
-	return pressUnlessPausedFor(name, true, press)
+	return pressUnlessPausedFor(name, true, time.Time{}, press)
 }
 
 // pressUnlessPausedFor is pressUnlessPaused for a sender that may be there. A record that cannot be
 // read holds back what nobody attends to, and lets the member's own input through as elsewhere, unless
-// a stop for a pause is known to be under way.
-func pressUnlessPausedFor(name string, unattended bool, press func() error) error {
+// a stop for a pause is known to be under way. arrived is as for arrivalRefusal, asked together with
+// the rest: a pause that came and went since then counts too.
+func pressUnlessPausedFor(name string, unattended bool, arrived time.Time, press func() error) error {
 	m, st := readMetaDecide(name)
-	if st == session.MetaUnreadable && !unattended && !stopUnderWay(name) {
+	if st == session.MetaUnreadable && !unattended && arrived.IsZero() && !stopUnderWay(name) {
 		return press()
 	}
 	if st == session.MetaUnreadable {
@@ -140,7 +141,11 @@ func pressUnlessPausedFor(name string, unattended bool, press func() error) erro
 		return &sendRefused{status: ref.Status, code: ref.Code, msg: ref.Message}
 	}
 	defer release()
-	if ref := pausedInputRefusal(m); ref != nil {
+	ref := pausedInputRefusal(m)
+	if ref == nil {
+		ref = heldBackRefusal(m, arrived)
+	}
+	if ref != nil {
 		return &sendRefused{status: ref.Status, code: ref.Code, msg: ref.Message}
 	}
 	return press()
@@ -171,10 +176,11 @@ const promptLeftOption = "@af_prompt_left"
 // Everything but release needs the box held (holdBox).
 type boxMark struct {
 	name, pane, token string
-	on                bool // set by this send
-	placed            bool // the same, by its latest try to type
-	stays             bool // the box may hold a text that is not this send's, or that this send leaves
-	again             bool // the prompt was typed twice, so a receipt may be the first copy's
+	arrived           time.Time // promptMarks.arrived
+	on                bool      // set by this send
+	placed            bool      // the same, by its latest try to type
+	stays             bool      // the box may hold a text that is not this send's, or that this send leaves
+	again             bool      // the prompt was typed twice, so a receipt may be the first copy's
 }
 
 var boxMarks atomic.Uint64
