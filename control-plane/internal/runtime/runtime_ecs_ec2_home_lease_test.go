@@ -493,9 +493,19 @@ func TestECSEC2MountSuccessAfterALostLeaseIsNoSuccess(t *testing.T) {
 				time.Sleep(10 * time.Millisecond)
 			}
 		}
+		var succeeded atomic.Bool
+		h.ssmc.status = func(cmd string) string {
+			if strings.HasPrefix(cmd, "af-mount ") {
+				succeeded.Store(true)
+			}
+			return "Success"
+		}
 		t0 := time.Now()
 		if err := a.mountHome(ctx, ec2Placement{volumeID: "vol-1", instanceID: "i-hot"}); !errors.Is(err, errHomeLockLost) {
 			t.Fatalf("mountHome = %v, want errHomeLockLost", err)
+		}
+		if !succeeded.Load() {
+			t.Error("mountHome ended without reading af-mount's Success")
 		}
 		// Past its deadline the lease is lost by the clock alone, whatever the renewal said.
 		if took := time.Since(t0); took >= homeLeaseTTL {
