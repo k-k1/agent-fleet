@@ -246,9 +246,24 @@ export function SettingsScreen() {
   const settingsSection = useSettingsUI((s) => s.settingsSection);
   // Initial section comes from the store (a requested deep-link, else the restored
   // last-opened one, else Display). Guard against a stale stored key from an older build.
-  const [section, setSection] = useState(
+  const [asked, setAsked] = useState(
     ALL_SECTIONS.includes(settingsSection) ? settingsSection : "display",
   );
+  // A page this deployment is known not to have has no rail item to stand on and could be an empty
+  // pane: the first page of its scope is shown for it. Only what is shown changes. `asked` is what is
+  // remembered, so a page missing now, or whose answer could not be read, is back once it is offered.
+  // While the answer is out the page counts as there. A link to one of its settings stays on it, to
+  // say why.
+  const settingsItem = useSettingsUI((s) => s.settingsItem);
+  const missing =
+    asked === "cost"
+      ? !!costProfile && !costProfile.available
+      : asked === "preview"
+        ? previewAvail === false
+        : asked === "ssh"
+          ? sshServed === false
+          : asked === "danger" && whoamiKnown && !homeWipe;
+  const section = missing && !settingsItem ? firstPage(scopeOf(asked)) : asked;
   // Mobile drill-down: `entered` = viewing a section's content. Settings always opens
   // to the rail on a phone; the selected/remembered section only marks the active item.
   // Ignored by the desktop two-pane layout (CSS).
@@ -285,19 +300,6 @@ export function SettingsScreen() {
   // first device/browser back returns to this list and the second closes the modal.
   useBackClose(() => setEntered(false), mobileMatches() && entered);
 
-  // A remembered or requested page this deployment turns out not to have has no rail item to stand
-  // on and would leave an empty pane: land on the first page of its scope. A link to it stays, to
-  // say why.
-  const settingsItem = useSettingsUI((s) => s.settingsItem);
-  const fellBackTo = useRef<string | null>(null);
-  useEffect(() => {
-    if (settingsItem) return;
-    if ((section === "ssh" && sshServed === false) || (section === "cost" && costProfile && !costProfile.available)) {
-      fellBackTo.current = firstPage(scopeOf(section));
-      setSection(fellBackTo.current);
-    }
-  }, [sshServed, costProfile, section, settingsItem]);
-
   // The page `go` below has shown already; the change of the store it makes asks for nothing more.
   const placed = useRef<string | null>(null);
   // Follow programmatic section requests (openSettings(section) called while the screen
@@ -313,7 +315,7 @@ export function SettingsScreen() {
     const own = placed.current === settingsSection;
     placed.current = null;
     if (!own && ALL_SECTIONS.includes(settingsSection)) {
-      setSection(settingsSection);
+      setAsked(settingsSection);
       setEntered(true);
     }
   }, [settingsSection]);
@@ -338,8 +340,8 @@ export function SettingsScreen() {
   if (settingsItem !== takenItem) {
     setTakenItem(settingsItem);
     if (settingsItem) {
-      const asked = useSettingsUI.getState().settingsSection;
-      if (ALL_SECTIONS.includes(asked)) setSection(asked);
+      const page = useSettingsUI.getState().settingsSection;
+      if (ALL_SECTIONS.includes(page)) setAsked(page);
       setEntered(true);
     }
   }
@@ -364,11 +366,9 @@ export function SettingsScreen() {
   // Remember the last-opened section (localStorage) so reopening lands here; the store's
   // openSettings() restores it on the next open (first-ever open defaults to Display).
   useEffect(() => {
-    rememberSettingsSection(section);
-    // A page landed on for want of the one asked for is no choice: an answer that could not be read
-    // this time would lose the scope's page for good.
-    if (fellBackTo.current !== section) rememberScopeSection(scopeOf(section), section);
-  }, [section]);
+    rememberSettingsSection(asked);
+    rememberScopeSection(scopeOf(asked), asked);
+  }, [asked]);
 
   const railRef = useRevealActiveRailItem();
 
@@ -383,23 +383,14 @@ export function SettingsScreen() {
           : key === "danger"
             ? homeWipe
             : true;
-  // Known not to be there. While the answer is out it is not: a page last left open is opened, and
-  // the fallback above moves on once the answer is no.
-  const missing = (key: string) =>
-    (key === "cost" && !!costProfile && !costProfile.available && !costProfile.unread) ||
-    (key === "preview" && previewAvail === false) ||
-    (key === "ssh" && sshServed === false) ||
-    (key === "danger" && whoamiKnown && !homeWipe);
-
   const go = (key: string, enter: boolean) =>
     leaveSettingsPage(key, () => {
       // Mirror the rail choice into the store: the follow-effect above only fires when the
       // requested section changes, so a stale store value would swallow a later
       // openSettings() back to the section the rail just left (cross-tab links).
       placed.current = key;
-      fellBackTo.current = null;
       useSettingsUI.setState({ settingsSection: key, settingsItem: null });
-      setSection(key);
+      setAsked(key);
       setEntered(enter);
     });
   const pick = (key: string) => go(key, true);
@@ -418,7 +409,7 @@ export function SettingsScreen() {
     if (k === scope) return;
     const last = lastScopeSection(k);
     // A phone stays on the list, which now has this scope's pages.
-    go(ALL_SECTIONS.includes(last) && scopeOf(last) === k && !missing(last) ? last : firstPage(k), false);
+    go(ALL_SECTIONS.includes(last) && scopeOf(last) === k ? last : firstPage(k), false);
   };
   const groups = GROUPS.filter((g) => g.scope === scope);
   // A phone's bar does not hold every scope: bring the one shown into it. Only the bar is scrolled,

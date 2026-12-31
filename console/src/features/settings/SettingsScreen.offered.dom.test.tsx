@@ -133,6 +133,29 @@ describe("a link to a setting that needs VOICEVOX", () => {
   });
 });
 
+describe("a scope left on a page the deployment turns out not to have", () => {
+  afterEach(() => localStorage.clear());
+
+  it("moves on from the preview once the answer is no, and still remembers it", async () => {
+    vi.resetModules();
+    localStorage.setItem("af-settings-scopes", JSON.stringify({ me: "preview" }));
+    let answer = (_body: unknown) => {};
+    const held = new Promise((resolve) => (answer = resolve));
+    answers = { [settings]: () => held };
+    const { SettingsScreen } = await import("./SettingsScreen.tsx");
+    const { useSettingsUI } = await import("./store.ts");
+    act(() => useSettingsUI.getState().openSettings("mcp"));
+    root = createRoot(host);
+    await act(async () => root!.render(<SettingsScreen />));
+    const active = () => document.querySelector(".settings-rail-item--active")?.getAttribute("data-section");
+    await act(async () => document.querySelector<HTMLElement>('[data-scope="me"]')!.click());
+    expect(active()).toBeUndefined();
+    await act(async () => answer({ previewDomain: "" }));
+    expect(active()).toBe("display");
+    expect(JSON.parse(localStorage.getItem("af-settings-scopes")!).me).toBe("preview");
+  });
+});
+
 describe("a link to a page the deployment may not have", () => {
   it("says that there is no preview", async () => {
     answers = { [settings]: async () => ({ previewDomain: "" }) };

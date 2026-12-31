@@ -137,12 +137,13 @@ describe("the scopes", () => {
     expect(pages()).not.toContain("cost");
   });
 
+  const kept = () => JSON.parse(localStorage.getItem("af-settings-scopes")!) as Record<string, string>;
   // undefined: an answer that cannot be read.
   it.each([
-    [true, "cost", "cost"],
-    [false, "usage", "cost"],
-    [undefined, "usage", "cost"],
-  ])("waits for the answer on whether the page last open is offered (%s)", async (available, shows, kept) => {
+    [true, "cost"],
+    [false, "usage"],
+    [undefined, "usage"],
+  ])("waits for the answer on whether the page last open is offered (%s)", async (available, shows) => {
     localStorage.setItem("af-settings-scopes", JSON.stringify({ reports: "cost" }));
     let answered = () => {};
     costHeld = new Promise((resolve) => (answered = resolve));
@@ -151,10 +152,38 @@ describe("the scopes", () => {
     await pickScope("reports");
     await act(async () => answered());
     expect([page(), scope()]).toEqual([shows, "reports"]);
-    expect(JSON.parse(localStorage.getItem("af-settings-scopes")!).reports).toBe(kept);
-    // A page chosen after it is the scope's again.
+    expect(kept().reports).toBe("cost");
     await pick("uptime");
-    expect(JSON.parse(localStorage.getItem("af-settings-scopes")!).reports).toBe("uptime");
+    expect(kept().reports).toBe("uptime");
+  });
+
+  const wipe = (home_wipe: boolean | null) =>
+    act(async () => useTenantStore.setState({ whoami: home_wipe === null ? null : ({ home_wipe } as never) }));
+  it.each([
+    ["before the scope is chosen", true],
+    ["after it", false],
+  ])("shows the first page for one that is missing, and keeps it as the last one (known %s)", async (_when, before) => {
+    localStorage.setItem("af-settings-scopes", JSON.stringify({ me: "danger" }));
+    await open("mcp");
+    await wipe(before ? false : null);
+    await pickScope("me");
+    await wipe(false);
+    expect([page(), scope(), kept().me]).toEqual(["display", "me", "danger"]);
+    // The page is back with its answer, and the one shown for it can be chosen as itself.
+    await wipe(true);
+    expect(page()).toBe("danger");
+    await wipe(false);
+    await pick("display");
+    expect(kept().me).toBe("display");
+  });
+
+  it("keeps the page a link asks for, also when it was being shown for a missing one", async () => {
+    costAvailable = false;
+    await open("cost");
+    expect([page(), kept().reports]).toEqual(["usage", "cost"]);
+    await act(async () => ui.getState().openSettings("credentials", { item: "credentials.anthropic" }));
+    await act(async () => ui.getState().openSettings("usage"));
+    expect([page(), kept().reports]).toEqual(["usage", "usage"]);
   });
 
   it("stays on the list of a phone, and a page enters", async () => {
