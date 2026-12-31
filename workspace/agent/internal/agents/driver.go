@@ -37,6 +37,9 @@ type TurnInput struct {
 	// that is dropped before it runs can be recorded against that run (heldpeers.go). Empty
 	// for every other origin, and for a Control Plane that does not send it.
 	Schedule ScheduleRef
+	// RunAt is when the scheduled run of this input began, by the Agent's clock. It can be well before
+	// the input is queued. Zero when the Control Plane does not name it.
+	RunAt time.Time
 	// Instr is the instruction-ledger row an operator or scheduled input fulfils (chatx), so a
 	// held input is found by its row whatever id the driver gives it, and a drop names the row.
 	// Empty for input that owes no report.

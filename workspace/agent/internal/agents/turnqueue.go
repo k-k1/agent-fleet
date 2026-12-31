@@ -259,6 +259,7 @@ func (q *TurnQueue) Accept(in TurnInput) (id string, dup bool) {
 		}
 	}
 	q.queue = append(q.queue, in)
+	NotePrompt(q.name, in.RunAt)
 	q.holdInput(&q.queue[len(q.queue)-1])
 	q.noteAccepted(in)
 	return in.ClientMessageID, false
@@ -275,6 +276,7 @@ func (q *TurnQueue) acceptRestored(in TurnInput) (string, bool) {
 		return id, true
 	}
 	q.queue = append(q.queue, in)
+	NotePrompt(q.name, in.RunAt)
 	if q.at == LedgerAtTake {
 		if q.recorded == nil {
 			q.recorded = map[string]bool{}
@@ -342,6 +344,7 @@ func (out *InterruptOutcome) noteCancellation(c inputCancellation) {
 
 // cancelInput separates a durable cancellation from a failure to clean it up.
 func (q *TurnQueue) cancelInput(in TurnInput, reason string) inputCancellation {
+	forgetRun(q.name, in.RunAt)
 	c := q.cancelStored(in, reason)
 	if c.removed || c.marked {
 		Withdrawn.Add(q.name, in.ClientMessageID)
@@ -387,6 +390,7 @@ func (q *TurnQueue) cancelStored(in TurnInput, reason string) inputCancellation 
 func (q *TurnQueue) AcceptRecorded(in TurnInput) string {
 	in.ClientMessageID = NormalizeMsgID(in.ClientMessageID)
 	q.queue = append(q.queue, in)
+	NotePrompt(q.name, in.RunAt)
 	q.holdInput(&q.queue[len(q.queue)-1])
 	return in.ClientMessageID
 }
@@ -406,6 +410,7 @@ func (q *TurnQueue) AcceptOutside(in TurnInput) (id string, dup bool) {
 	if q.ledger != nil && q.ledger.SeenOrRecord(q.name, in.ClientMessageID) {
 		return in.ClientMessageID, true
 	}
+	NotePrompt(q.name, in.RunAt)
 	q.noteAccepted(in)
 	return in.ClientMessageID, false
 }
@@ -454,14 +459,32 @@ func (q *TurnQueue) heldBack(in TurnInput) bool {
 	if !isHeld(in) || at.IsZero() {
 		at = q.now()
 	}
-	return HeldBack(q.name, at)
+	if HeldBack(q.name, at) {
+		return true
+	}
+	// Asked last: a pause that comes and is taken up in between is then still seen.
+	over, err := q.runOver(in)
+	return over || err != nil
 }
 
 // HeldBackNow is heldBack for a driver that has waited with an input it reserved. Under the lock.
 func (q *TurnQueue) HeldBackNow(in TurnInput) bool { return q.heldBack(in) }
 
-// letWait takes in out of the queue. Its file, if it has one, stays for DeliverHeld.
+func (q *TurnQueue) runOver(in TurnInput) (bool, error) {
+	began := runBegan(in.RunAt, in.queuedAt)
+	if !isRun(in.Origin.Kind) || began.IsZero() {
+		return false, nil
+	}
+	return RunOver(q.name, began)
+}
+
+// letWait takes in out of the queue. Its file, if it has one, stays for DeliverHeld, unless it is the
+// prompt of a run that is over.
 func (q *TurnQueue) letWait(in TurnInput) {
+	if over, _ := q.runOver(in); over && q.releaseInput(in) {
+		in.onDisk = false
+		dropQueued(q.name, in, DropPaused)
+	}
 	delete(q.recorded, in.ClientMessageID)
 	q.noteDropped(in)
 }
@@ -935,6 +958,7 @@ func (q *TurnQueue) DropAll() {
 // noteDropped records in as lost without running. An input with a file waits for the next start;
 // the file is looked for as well, since a write reported as failed can have left one.
 func (q *TurnQueue) noteDropped(in TurnInput) {
+	forgetRun(q.name, in.RunAt)
 	if !in.onDisk && !heldExists(q.name, in.ClientMessageID) {
 		Withdrawn.Add(q.name, in.ClientMessageID)
 		NoteInputNotTaken(q.name, in, true)

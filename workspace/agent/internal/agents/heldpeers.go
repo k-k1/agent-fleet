@@ -88,14 +88,77 @@ func (m HoldMark) Stands() bool { return holdChanges.Load() == 0 && holdEpoch.Lo
 // not asked about. It runs under a driver's handle lock, so it must not block. Set once at boot.
 var HeldBack = func(session string, queuedAt time.Time) bool { return false }
 
-func heldBack(name string, hp heldPeer) bool {
-	return isHeldOrigin(hp.origin()) && HeldBack(name, hp.QueuedAt)
+// RunOver, when set, says that a scheduled run that began then does not go on: its project was paused
+// since. No take-up brings it back. It is asked where HeldBack is; a prompt waits while this cannot
+// be found out.
+var RunOver = func(session string, began time.Time) (over bool, err error) { return false, nil }
+
+// runBegan is when the run of a prompt began, as far as is known.
+func runBegan(runAt, queuedAt time.Time) time.Time {
+	if runAt.IsZero() {
+		return queuedAt
+	}
+	return runAt
 }
 
-// HeldBackWaiting reports whether the session has an input that HeldBack holds.
+func isRun(kind string) bool { return kind == OriginSchedule || kind == OriginScheduleManual }
+
+// heldBack says that hp must not be sent now. A scheduled prompt whose run is over is dropped, and one
+// of which that cannot be found out waits.
+func heldBack(name string, hp heldPeer) bool {
+	held := isHeldOrigin(hp.origin()) && HeldBack(name, hp.QueuedAt)
+	over, err := dropOverRun(name, hp) // asked last, as in TurnQueue.heldBack
+	return held || over || err != nil
+}
+
+// dropOverRun says whether hp's run is over, and drops it then. An error means that it may still be there.
+func dropOverRun(name string, hp heldPeer) (over bool, err error) {
+	if hp.Unconfirmed != nil || hp.steering || !isRun(hp.origin()) {
+		return false, nil
+	}
+	if over, err := RunOver(name, runBegan(hp.RunAt, hp.QueuedAt)); err != nil || !over {
+		return false, err
+	}
+	claimed, err := claimQueued(name, hp.ID)
+	if claimed {
+		Withdrawn.Add(name, hp.ID)
+		reportDropped(heldDropOf(name, hp, DropPaused))
+	}
+	return true, err
+}
+
+// claimQueued claims an input that no driver has begun to hand over. From then on the driver settles
+// what became of it, which the caller may have read too early to know.
+func claimQueued(name, id string) (bool, error) {
+	heldClaimMu.Lock()
+	defer heldClaimMu.Unlock()
+	current, _, err := readHeldStart(name, id)
+	if os.IsNotExist(err) || err == nil && current.Unconfirmed != nil {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return claimHeldLocked(name, id)
+}
+
+// DropOverRuns drops the scheduled prompts held for the session whose runs are over. An error means
+// that some may be left.
+func DropOverRuns(name string) error {
+	held, err := readSpool(heldSubdir, name, "")
+	errs := []error{err}
+	for _, hp := range held {
+		_, err := dropOverRun(name, hp)
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// HeldBackWaiting reports whether the session has an input that HeldBack holds. A scheduled one does not
+// count: the pause that holds it has ended its run.
 func HeldBackWaiting(name string) bool {
 	for _, hp := range loadHeld(name) {
-		if hp.Unconfirmed == nil && !hp.steering && heldBack(name, hp) {
+		if hp.Unconfirmed == nil && !hp.steering && !isRun(hp.origin()) && heldBack(name, hp) {
 			return true
 		}
 	}
@@ -119,6 +182,7 @@ type heldPeer struct {
 	// Origin is the input's Origin.Kind; empty is a peer message.
 	Origin   string      `json:"origin,omitempty"`
 	Schedule ScheduleRef `json:"schedule,omitempty"`
+	RunAt    time.Time   `json:"runAt,omitzero"` // TurnInput.RunAt
 	Instr    string      `json:"instr,omitempty"`
 	// Auto: see PendingPeer.Auto.
 	Auto bool `json:"auto,omitempty"`
@@ -174,10 +238,11 @@ const (
 	DropRecreated = "recreated"
 	DropTerminal  = "switched-to-terminal"
 	DropGone      = "session-gone"
-	DropDiscarded = "discarded" // a second stop or the discard-queue stop
-	DropStopped   = "stopped"   // a first stop caught it before it started
-	DropRemoved   = "removed"   // the member removed it from the queue
-	DropWithdrawn = "withdrawn" // the operator's stop_session withdrew its instructions
+	DropDiscarded = "discarded"      // a second stop or the discard-queue stop
+	DropStopped   = "stopped"        // a first stop caught it before it started
+	DropRemoved   = "removed"        // the member removed it from the queue
+	DropPaused    = "project_paused" // the project was paused before a scheduled prompt started
+	DropWithdrawn = "withdrawn"      // the operator's stop_session withdrew its instructions
 	// DropDeliveryUnconfirmed abandons a retry whose original delivery is still unknown.
 	DropDeliveryUnconfirmed = "delivery_unconfirmed"
 )
@@ -189,6 +254,7 @@ type HeldDrop struct {
 	Instr    string // TurnInput.Instr
 	Origin   string
 	Schedule ScheduleRef
+	RunAt    time.Time // TurnInput.RunAt
 	QueuedAt time.Time
 	Reason   string
 }
@@ -200,6 +266,7 @@ type HeldDrop struct {
 var OnHeldDropped func(HeldDrop)
 
 func reportDropped(d HeldDrop) {
+	forgetRun(d.Session, d.RunAt)
 	if d.Origin == OriginPeer || d.Origin == "" {
 		return
 	}
@@ -216,7 +283,7 @@ func dropQueued(name string, in TurnInput, reason string) {
 		return
 	}
 	reportDropped(HeldDrop{Session: name, ID: in.ClientMessageID, Instr: in.Instr, Origin: in.Origin.Kind,
-		Schedule: in.Schedule, QueuedAt: in.queuedAt, Reason: reason})
+		Schedule: in.Schedule, RunAt: in.RunAt, QueuedAt: in.queuedAt, Reason: reason})
 }
 
 // putHeld writes in's file and reports whether it did. Caller holds the driver's handle lock.
@@ -302,7 +369,7 @@ func putHeldStart(name string, in TurnInput, start *UnconfirmedStart) bool {
 	hp := heldPeer{
 		ID: in.ClientMessageID, Prompt: in.Prompt, Attachments: in.Attachments,
 		From: in.Origin.From, QueuedAt: in.queuedAt, Seq: heldSeq.Add(1),
-		Origin: origin, Schedule: in.Schedule, Instr: in.Instr, Unconfirmed: start,
+		Origin: origin, Schedule: in.Schedule, RunAt: in.RunAt, Instr: in.Instr, Unconfirmed: start,
 	}
 	path := heldFile(name, in.ClientMessageID)
 	if start != nil {
@@ -460,15 +527,25 @@ func loadHeld(name string) []heldPeer { return loadSpool(heldSubdir, name) }
 func loadSpool(sub, name string) []heldPeer { return loadSpoolFiles(sub, name, "") }
 
 func loadSpoolFiles(sub, name, suffix string) []heldPeer {
+	held, _ := readSpool(sub, name, suffix)
+	return held
+}
+
+// readSpool returns what could be read, and an error when that may not be all.
+func readSpool(sub, name, suffix string) ([]heldPeer, error) {
 	if !heldName(name) {
-		return nil
+		return nil, nil
 	}
 	dir := spoolDir(sub, name)
 	ents, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var out []heldPeer
+	var unread error
 	for _, e := range ents {
 		n := e.Name()
 		unconfirmed := sub == heldSubdir && strings.HasSuffix(n, unconfirmedStartExt)
@@ -479,6 +556,9 @@ func loadSpoolFiles(sub, name, suffix string) []heldPeer {
 		}
 		b, err := os.ReadFile(filepath.Join(dir, n))
 		if err != nil {
+			if !os.IsNotExist(err) {
+				unread = err
+			}
 			continue
 		}
 		var hp heldPeer
@@ -500,7 +580,7 @@ func loadSpoolFiles(sub, name, suffix string) []heldPeer {
 		}
 		return out[i].ID < out[j].ID
 	})
-	return out
+	return out, unread
 }
 
 // HeldCount is the number of inputs held for session name.
@@ -694,7 +774,7 @@ func heldDropOf(name string, hp heldPeer, reason string) HeldDrop {
 	} else if hp.Unconfirmed != nil && hp.Unconfirmed.Refusal == "" {
 		reason = DropDeliveryUnconfirmed
 	}
-	return HeldDrop{Session: name, ID: hp.ID, Instr: hp.Instr, Origin: hp.origin(), Schedule: hp.Schedule,
+	return HeldDrop{Session: name, ID: hp.ID, Instr: hp.Instr, Origin: hp.origin(), Schedule: hp.Schedule, RunAt: hp.RunAt,
 		QueuedAt: hp.QueuedAt, Reason: reason}
 }
 
@@ -745,6 +825,7 @@ func restoredInput(hp heldPeer) TurnInput {
 		ClientMessageID: hp.ID,
 		Origin:          Origin{Kind: origin, From: hp.From},
 		Schedule:        hp.Schedule,
+		RunAt:           hp.RunAt,
 		Instr:           hp.Instr,
 		queuedAt:        hp.QueuedAt,
 		restored:        true,

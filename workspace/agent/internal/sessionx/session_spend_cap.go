@@ -128,18 +128,24 @@ func evaluateSpendCap(m session.Meta, sp session.Spend, now time.Time) {
 // armForCrossing arms the budget's stop at bound — the end of the last turn that stayed under
 // the cap — so the turn that crossed is the one whose end stops the session, even when it ended
 // before this tick saw the crossing. An arm already live at or before bound covers that turn
-// too and is left as it is (still the user's). A later one is displaced and kept in
+// too and is left as it is (still the user's), unless it is a scheduled run's, which can end
+// before the turn does (StopArmedAt). That one and a later one are displaced and kept in
 // SpendCapArmPrev, to be put back if the crossing is lifted.
 func armForCrossing(c *session.Meta, bound, now time.Time) {
-	if at, live := session.StopArmedAt(*c, now); live && !at.After(bound) {
+	at, live := session.StopArmedAt(*c, now)
+	if live && !at.After(bound) && c.StopRunArmAt != c.StopAfterTurnAt {
 		return
 	}
 	c.SpendCapArmPrev = ""
-	if _, live := session.StopArmedAt(*c, now); live {
+	if live {
 		c.SpendCapArmPrev = c.StopAfterTurnAt
 	}
 	c.StopAfterTurnAt = bound.Format(time.RFC3339)
 	c.SpendCapArmAt = c.StopAfterTurnAt
+	// Of the same second as a run's arm, which can then not be told from it and is not put back.
+	if c.StopRunArmAt == c.StopAfterTurnAt {
+		c.StopRunArmAt, c.StopRunAt, c.SpendCapArmPrev = "", "", ""
+	}
 }
 
 // overSpendCapArmed: the session has crossed its budget and the cap has not been raised since.

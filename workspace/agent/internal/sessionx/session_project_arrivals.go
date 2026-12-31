@@ -21,7 +21,22 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
-func init() { agents.HeldBack = heldBack }
+func init() { agents.HeldBack, agents.RunOver = heldBack, runOver }
+
+// arrival is when an input that is not the member's came, or began to wait. Zero is the member's own.
+type arrival struct {
+	time.Time
+	// run: a scheduled run that began then. No take-up lets it go on.
+	run bool
+}
+
+// runAt is TurnInput.RunAt of the input.
+func (a arrival) runAt() time.Time {
+	if a.run {
+		return a.Time
+	}
+	return time.Time{}
+}
 
 // peerBlockedPaused is the blocked_on of a message that waits behind those a pause holds back.
 const peerBlockedPaused = "paused"
@@ -33,7 +48,7 @@ var errInjectPaused = &sendRefused{status: http.StatusConflict, code: errCodePro
 
 // arrivalRefusal refuses what is not the member's own and came, or began to wait, at that time: a pause
 // holds since then, or has come and gone. Zero is the member's own.
-func arrivalRefusal(name string, arrived time.Time) *SpawnRefusal {
+func arrivalRefusal(name string, arrived arrival) *SpawnRefusal {
 	if arrived.IsZero() {
 		return nil
 	}
@@ -45,25 +60,27 @@ func arrivalRefusal(name string, arrived time.Time) *SpawnRefusal {
 	return heldBackRefusal(m, arrived)
 }
 
-func heldBackRefusal(m session.Meta, arrived time.Time) *SpawnRefusal {
+func heldBackRefusal(m session.Meta, arrived arrival) *SpawnRefusal {
 	if arrived.IsZero() {
 		return nil
 	}
-	return refusedByPause(projectsHolding(m, func(p *projectx.Pause) bool { return p.HoldsBack(m.Name, arrived) }))
+	return refusedByPause(projectsHolding(m, func(p *projectx.Pause) bool {
+		return p.HoldsBack(m.Name, arrived.Time) || arrived.run && p.Covers(arrived.Time)
+	}))
 }
 
-func arrivalOf(origin agents.Origin) time.Time {
+func arrivalOf(origin agents.Origin) arrival {
 	if origin.IsMember() {
-		return time.Time{}
+		return arrival{}
 	}
-	return time.Now()
+	return arrival{Time: time.Now()}
 }
 
 type arrivalKey struct{}
 
 // arrivedOf is the arrival of the request's input, zero for the member's own (refusePaused).
-func arrivedOf(ctx context.Context) time.Time {
-	at, _ := ctx.Value(arrivalKey{}).(time.Time)
+func arrivedOf(ctx context.Context) arrival {
+	at, _ := ctx.Value(arrivalKey{}).(arrival)
 	return at
 }
 
@@ -79,12 +96,12 @@ func pausedSince(m session.Meta, at string) bool {
 
 // giveAnswer gives an answer unless a pause holds it off, the member's own too unless the member has resumed
 // the session. The pause waits until give is through, and its stop then finds the turn.
-func giveAnswer(name string, arrived time.Time, give func() error) error {
+func giveAnswer(name string, arrived arrival, give func() error) error {
 	return pressUnlessPausedFor(name, false, arrived, give)
 }
 
 // answerAllowed is a first look, for a refusal that says why. The one that counts is giveAnswer's.
-func answerAllowed(name string, arrived time.Time) error {
+func answerAllowed(name string, arrived arrival) error {
 	return giveAnswer(name, arrived, func() error { return nil })
 }
 
@@ -124,7 +141,7 @@ func errOfArrival(ref *SpawnRefusal) error {
 }
 
 // refusedArrival answers the request when it is refused.
-func refusedArrival(w http.ResponseWriter, name string, arrived time.Time) bool {
+func refusedArrival(w http.ResponseWriter, name string, arrived arrival) bool {
 	ref := arrivalRefusal(name, arrived)
 	if ref != nil {
 		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
@@ -139,7 +156,7 @@ func pausedSenderRefusal(from string) *SpawnRefusal {
 	}
 	m, st := readMetaDecide(from)
 	if st == session.MetaUnreadable {
-		return arrivalRefusal(from, time.Now())
+		return arrivalRefusal(from, arrival{Time: time.Now()})
 	}
 	ref := pauseRefusal(m)
 	if ref != nil && ref.Code == errCodeProjectPaused {
@@ -164,9 +181,12 @@ func (c *inputRun) refusePaused() bool {
 	if c.byMember() && !c.isAuto() && !byAssistant(c.r) {
 		return true
 	}
-	arrived := time.Now()
+	arrived := scheduledRunAt(c.r)
+	if arrived.IsZero() {
+		arrived = arrival{Time: time.Now()}
+	}
 	if queued {
-		arrived = delivery.queuedAt
+		arrived = arrival{Time: delivery.queuedAt}
 	}
 	c.r = c.r.WithContext(context.WithValue(c.r.Context(), arrivalKey{}, arrived))
 	return !refusedArrival(c.w, c.name, arrived)
@@ -176,6 +196,19 @@ func (c *inputRun) refusePaused() bool {
 func heldBack(name string, since time.Time) bool {
 	m, st := session.ReadMetaState(name)
 	return st == session.MetaUnreadable || st == session.MetaOK && heldBackFor(m, since)
+}
+
+// runOver is agents.RunOver.
+func runOver(name string, since time.Time) (bool, error) {
+	m, st := session.ReadMetaState(name)
+	switch st {
+	case session.MetaAbsent:
+		return false, nil
+	case session.MetaUnreadable:
+		return false, errors.New("the session's record could not be read")
+	}
+	held, err := projectsHolding(m, func(p *projectx.Pause) bool { return p.Covers(since) })
+	return len(held) > 0, err
 }
 
 func heldBackFor(m session.Meta, since time.Time) bool {

@@ -80,6 +80,24 @@ func LiftPause(ctx context.Context, id string) (Project, error) {
 // lift notes the end to the nanosecond: what arrives next is not held back (HoldsBack).
 func (p *Pause) lift() { p.Lifted, p.Stopping = now().UTC().Format(time.RFC3339Nano), false }
 
+// Pauses has every project's last pause, those of deleted projects included.
+func Pauses() (map[string]*Pause, error) {
+	f, err := load()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]*Pause{}
+	for id, p := range f.Ended {
+		out[id] = p
+	}
+	for _, p := range f.Projects {
+		if p.Pause != nil {
+			out[p.ID] = p.Pause
+		}
+	}
+	return out, nil
+}
+
 // ErrPaused refuses what the end of the pause has to come before.
 var ErrPaused = errors.New("the project is paused")
 

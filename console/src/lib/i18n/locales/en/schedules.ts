@@ -42,6 +42,7 @@ export const schedules: Record<keyof typeof jaSchedules, string> = {
   "sched.status_gate_fail": "Gate check failed",
   "sched.status_silent": "Success (silent)",
   "sched.status_skip_archived": "Skipped (target archived)",
+  "sched.status_skip_paused": "Skipped (project paused)",
   "sched.status_pending": "Pending",
   "sched.detail": "Details / edit",
   "sched.detail_title": "Schedule: {name}",

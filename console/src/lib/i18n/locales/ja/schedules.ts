@@ -40,6 +40,7 @@ export const schedules = {
   "sched.status_gate_fail": "ゲートの確認に失敗",
   "sched.status_silent": "成功（報告なし）",
   "sched.status_skip_archived": "スキップ（ターゲットはアーカイブ済み）",
+  "sched.status_skip_paused": "スキップ（プロジェクトが一時停止中）",
   "sched.status_pending": "未実行",
   "sched.detail": "詳細・編集",
   "sched.detail_title": "スケジュール: {name}",

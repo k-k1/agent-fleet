@@ -117,14 +117,14 @@ func pausedSend(name string) error {
 // cannot be recorded between the look and the keys: recorded before, no turn starts, and recorded
 // after, its stop finds the turn.
 func pressUnlessPaused(name string, press func() error) error {
-	return pressUnlessPausedFor(name, true, time.Time{}, press)
+	return pressUnlessPausedFor(name, true, arrival{}, press)
 }
 
 // pressUnlessPausedFor is pressUnlessPaused for a sender that may be there. A record that cannot be
 // read holds back what nobody attends to, and lets the member's own input through as elsewhere, unless
 // a stop for a pause is known to be under way. arrived is as for arrivalRefusal, asked together with
 // the rest: a pause that came and went since then counts too.
-func pressUnlessPausedFor(name string, unattended bool, arrived time.Time, press func() error) error {
+func pressUnlessPausedFor(name string, unattended bool, arrived arrival, press func() error) error {
 	release, err := keepPauseOut(name, unattended, arrived)
 	if err != nil {
 		return err
@@ -134,7 +134,7 @@ func pressUnlessPausedFor(name string, unattended bool, arrived time.Time, press
 }
 
 // keepPauseOut is the look of pressUnlessPausedFor. No pause is recorded until release.
-func keepPauseOut(name string, unattended bool, arrived time.Time) (release func(), err error) {
+func keepPauseOut(name string, unattended bool, arrived arrival) (release func(), err error) {
 	m, st := readMetaDecide(name)
 	if st == session.MetaUnreadable && !unattended && arrived.IsZero() && !stopUnderWay(name) {
 		return func() {}, nil
@@ -186,11 +186,11 @@ const promptLeftOption = "@af_prompt_left"
 // Everything but release needs the box held (holdBox).
 type boxMark struct {
 	name, pane, token string
-	arrived           time.Time // promptMarks.arrived
-	on                bool      // set by this send
-	placed            bool      // the same, by its latest try to type
-	stays             bool      // the box may hold a text that is not this send's, or that this send leaves
-	again             bool      // the prompt was typed twice, so a receipt may be the first copy's
+	arrived           arrival // promptMarks.arrived
+	on                bool    // set by this send
+	placed            bool    // the same, by its latest try to type
+	stays             bool    // the box may hold a text that is not this send's, or that this send leaves
+	again             bool    // the prompt was typed twice, so a receipt may be the first copy's
 }
 
 var boxMarks atomic.Uint64
@@ -499,7 +499,15 @@ func stopPaused(project string) {
 	pass.Lock()
 	defer pass.Unlock()
 	p, err := projectx.PauseOf(project)
-	if err != nil || !p.InForce() {
+	if err != nil {
+		return
+	}
+	if !p.InForce() { // lifted before this pass: the runs that waited are over all the same
+		if metas, unreadable, err := session.ListMetasChecked(); p != nil && err == nil {
+			if dropPausedRuns(project, metas) && len(unreadable) == 0 {
+				runsDropped.Store(project, p.ID)
+			}
+		}
 		return
 	}
 	// Before the sessions are listed: a start that ends in between is in the list.
@@ -535,6 +543,7 @@ func stopPaused(project string) {
 		}()
 	}
 	wg.Wait()
+	dropPausedRuns(project, metas) // after the stops, whose sessions take none any more
 	lost := stopLostPanes(project, p.ID)
 	if (p.Stopping || len(run) > 0) && lost && !starting && len(unreadable) == 0 && !slices.Contains(failed, true) {
 		if err := notePause(func(ctx context.Context) error { return projectx.NoteStopped(ctx, project, p.ID) }); err != nil {
@@ -587,6 +596,11 @@ func admitStop(project, pause, name string) (over bool, done func()) {
 	if !p.Holds(name) || p.ID != pause {
 		return true, nil
 	}
+	return false, announceStop(name)
+}
+
+// announceStop announces a stop of the session, unless a start of it is under way: nil then. done ends it.
+func announceStop(name string) (done func()) {
 	starting := false
 	gitx.WithLaunchGate(func() {
 		for _, replaces := range launches {
@@ -599,9 +613,9 @@ func admitStop(project, pause, name string) (over bool, done func()) {
 		}
 	})
 	if starting {
-		return false, nil
+		return nil
 	}
-	return false, func() {
+	return func() {
 		pauseStops.Lock()
 		defer pauseStops.Unlock()
 		if pauseStops.n[name]--; pauseStops.n[name] == 0 {
@@ -641,6 +655,9 @@ func tryUntil(ctx context.Context, try func() bool) bool {
 	return true
 }
 
+// runsDropped has, by project, the ended pause whose runs this process has dropped.
+var runsDropped sync.Map
+
 func notePause(write func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), pauseWrite)
 	defer cancel()
@@ -648,16 +665,17 @@ func notePause(write func(context.Context) error) error {
 }
 
 // SweepProjectPauses stops what still runs in a paused project (the reconciler's tick): a session
-// that could not be stopped, or a stop that an Agent's end cut short.
+// that could not be stopped, or a stop that an Agent's end cut short. A pause that has ended gets one
+// complete pass per process, for the runs it ended.
 func SweepProjectPauses() {
-	ps, err := projectx.List()
+	ps, err := projectx.Pauses()
 	if err != nil {
 		return // the member is told by every request about a project
 	}
 	var wg sync.WaitGroup
-	for _, p := range ps {
-		if p.Pause.InForce() {
-			wg.Go(func() { stopPaused(p.ID) })
+	for id, p := range ps {
+		if done, _ := runsDropped.Load(id); p.InForce() || done != p.ID {
+			wg.Go(func() { stopPaused(id) })
 		}
 	}
 	wg.Wait()

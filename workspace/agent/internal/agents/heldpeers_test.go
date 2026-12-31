@@ -586,3 +586,224 @@ func TestHeldBackInputIsNoDurableStart(t *testing.T) {
 		t.Error("the held input is gone")
 	}
 }
+
+// The prompt of a run that a pause has ended is dropped wherever it would be sent. One that only waits,
+// or whose pause cannot be found out, stays.
+func TestAnOverRunIsDropped(t *testing.T) {
+	newQ(t, LedgerAtAccept) // the state root of this test
+	var reasons []string
+	prevDrop, prevBack, prevOver := OnHeldDropped, HeldBack, RunOver
+	t.Cleanup(func() { OnHeldDropped, HeldBack, RunOver = prevDrop, prevBack, prevOver })
+	OnHeldDropped = func(d HeldDrop) { reasons = append(reasons, d.Reason) }
+	for _, c := range []struct {
+		name       string
+		back, over bool
+		send       func(q *TurnQueue) bool
+		left       int
+	}{
+		{"taken", false, true, func(q *TurnQueue) bool { return q.Take() != nil }, 0},
+		{"taken in doubt", true, false, func(q *TurnQueue) bool { return q.Take() != nil }, 1},
+		{"adopted", false, true, func(q *TurnQueue) bool {
+			next := NewTurnQueue(q.name, nil, LedgerAtAccept)
+			next.Accept(TurnInput{Prompt: "member's", Origin: Origin{Kind: OriginMember}})
+			return next.Len() != 1
+		}, 0},
+	} {
+		reasons = nil
+		HeldBack, RunOver = func(string, time.Time) bool { return false }, func(string, time.Time) (bool, error) { return false, nil }
+		q := NewTurnQueue("over", nil, LedgerAtAccept)
+		q.Accept(TurnInput{Prompt: "x", Origin: Origin{Kind: OriginSchedule}, Schedule: ScheduleRef{ID: "s"}})
+		HeldBack, RunOver = func(string, time.Time) bool { return c.back }, func(string, time.Time) (bool, error) { return c.over, nil }
+		if HeldBackWaiting("over") {
+			t.Errorf("%s: offered to be taken up", c.name)
+		}
+		if c.send(q) {
+			t.Errorf("%s: sent", c.name)
+		}
+		if n := HeldCount("over"); n != c.left || len(reasons) != 1-c.left || c.left == 0 && reasons[0] != DropPaused {
+			t.Errorf("%s: %d left, dropped %v", c.name, n, reasons)
+		}
+		DropHeld("over", DropTrashed)
+	}
+}
+
+// A run can be over when its prompt is only then queued, also after a restart.
+func TestALateQueuedRunIsAsOldAsItsRun(t *testing.T) {
+	newQ(t, LedgerAtAccept)
+	prev := RunOver
+	t.Cleanup(func() { RunOver = prev })
+	lifted := time.Now()
+	RunOver = func(_ string, began time.Time) (bool, error) { return began.Before(lifted), nil }
+	for name, began := range map[string]time.Time{"late": lifted.Add(-time.Minute), "after": lifted.Add(time.Minute)} {
+		in := TurnInput{Prompt: "x", Origin: Origin{Kind: OriginSchedule}, RunAt: began}
+		q := NewTurnQueue(name, nil, LedgerAtAccept)
+		q.Accept(in)
+		if !LastPromptOfRun(name, began) {
+			t.Errorf("%s: not the last prompt", name)
+		}
+		if held := loadHeld(name); len(held) != 1 || !restoredInput(held[0]).RunAt.Equal(began) || heldBack(name, held[0]) != (name == "late") {
+			t.Errorf("%s: held as %+v", name, held)
+		}
+		q = NewTurnQueue(name+"2", nil, LedgerAtAccept)
+		q.Accept(in)
+		if taken := q.Take() != nil; taken != (name == "after") {
+			t.Errorf("%s: taken %v", name, taken)
+		}
+		q.Accept(TurnInput{Prompt: "m", Origin: Origin{Kind: OriginMember}})
+		if LastPromptOfRun(name+"2", began) {
+			t.Errorf("%s: still the last prompt", name)
+		}
+	}
+}
+
+// What a driver has begun to hand over is the driver's to settle.
+func TestAnOverRunBeingHandedOverStays(t *testing.T) {
+	q := newQ(t, LedgerAtTake)
+	q.PersistAllInputs()
+	prev := RunOver
+	t.Cleanup(func() { RunOver = prev })
+	q.Accept(TurnInput{Prompt: "x", Origin: Origin{Kind: OriginSchedule}})
+	tk := q.Take()
+	asked := false
+	RunOver = func(string, time.Time) (bool, error) {
+		if asked {
+			return false, nil
+		}
+		asked = true // the driver goes on after DropOverRuns has read the file
+		if !q.CommitDurableStart(tk, &UnconfirmedStart{}) {
+			t.Error("not handed over")
+		}
+		return true, nil
+	}
+	DropOverRuns("tq")
+	if held := loadHeld("tq"); len(held) != 1 || held[0].Unconfirmed == nil {
+		t.Errorf("left %+v", held)
+	}
+}
+
+// The run's prompt is the last one until another is accepted by any way, or it goes without a turn.
+func TestLastPromptOfARun(t *testing.T) {
+	newQ(t, LedgerAtAccept)
+	began := time.Now()
+	member := TurnInput{Prompt: "m", ClientMessageID: "m", Origin: Origin{Kind: OriginMember}}
+	for name, c := range map[string]struct {
+		do   func(q *TurnQueue)
+		last bool
+	}{
+		"waits":           {func(*TurnQueue) {}, true},
+		"becomes a turn":  {func(q *TurnQueue) { q.Commit(q.Take()) }, true},
+		"steered over":    {func(q *TurnQueue) { q.AcceptOutside(member) }, false},
+		"recorded over":   {func(q *TurnQueue) { q.AcceptRecorded(member) }, false},
+		"removed":         {func(q *TurnQueue) { _, _ = q.Remove("run") }, false},
+		"lost":            {func(q *TurnQueue) { q.Drop(q.Take()) }, false},
+		"dropped on disk": {func(q *TurnQueue) { DropHeldOrigin(q.name, OriginSchedule, DropWithdrawn) }, false},
+		"another's drop":  {func(q *TurnQueue) { forgetRun(q.name, began.Add(-time.Minute)) }, true},
+	} {
+		q := NewTurnQueue("last", nil, LedgerAtAccept)
+		q.Accept(TurnInput{Prompt: "x", ClientMessageID: "run", Origin: Origin{Kind: OriginSchedule}, RunAt: began})
+		c.do(q)
+		if got := LastPromptOfRun("last", began); got != c.last {
+			t.Errorf("%s: %v", name, got)
+		}
+		DropHeld("last", DropTrashed)
+		NotePrompt("last", time.Time{})
+	}
+}
+
+func TestDropOverRunsSaysWhatMayBeLeft(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	newQ(t, LedgerAtAccept)
+	prev := RunOver
+	t.Cleanup(func() { RunOver = prev })
+	RunOver = func(string, time.Time) (bool, error) { return true, nil }
+	if err := DropOverRuns("none"); err != nil {
+		t.Errorf("nothing held: %v", err)
+	}
+	NewTurnQueue("left", nil, LedgerAtAccept).Accept(TurnInput{Prompt: "x", ClientMessageID: "a", Origin: Origin{Kind: OriginSchedule}})
+	for _, c := range []struct {
+		what, path string
+		mode, then os.FileMode
+	}{
+		{"the directory", heldDir("left"), 0, 0o700},
+		{"the file", heldFile("left", "a"), 0, 0o600},
+		{"the removal", heldDir("left"), 0o500, 0o700},
+	} {
+		if err := os.Chmod(c.path, c.mode); err != nil {
+			t.Fatal(err)
+		}
+		err := DropOverRuns("left")
+		if e := os.Chmod(c.path, c.then); e != nil {
+			t.Fatal(e)
+		}
+		if err == nil || HeldCount("left") != 1 {
+			t.Errorf("%s: %v, %d left", c.what, err, HeldCount("left"))
+		}
+	}
+	over := RunOver
+	RunOver = func(string, time.Time) (bool, error) { return false, os.ErrPermission }
+	if err := DropOverRuns("left"); err == nil {
+		t.Error("nobody knows whether the run is over, and nothing is said to be left")
+	}
+	RunOver = over
+	if err := DropOverRuns("left"); err != nil || HeldCount("left") != 0 {
+		t.Errorf("%v, %d left", err, HeldCount("left"))
+	}
+}
+
+// A cancelled prompt whose file cannot be removed yet does not run either.
+func TestACancelledRunIsNotTheLastPrompt(t *testing.T) {
+	q := newQ(t, LedgerAtTake)
+	q.PersistAllInputs()
+	prev := removeCancelledHeldFile
+	t.Cleanup(func() { removeCancelledHeldFile = prev })
+	removeCancelledHeldFile = func(string) error { return os.ErrPermission }
+	began := time.Now()
+	q.Accept(TurnInput{Prompt: "x", ClientMessageID: "run", Origin: Origin{Kind: OriginSchedule}, RunAt: began})
+	if _, err := q.Remove("run"); err == nil {
+		t.Error("removed")
+	}
+	if LastPromptOfRun("tq", began) {
+		t.Error("still the last prompt")
+	}
+}
+
+// A prompt of which nobody can tell whether its run is over is not sent, and is not reported either.
+func TestARunInDoubtWaits(t *testing.T) {
+	q := newQ(t, LedgerAtAccept)
+	prevOver, prevDrop := RunOver, OnHeldDropped
+	t.Cleanup(func() { RunOver, OnHeldDropped = prevOver, prevDrop })
+	OnHeldDropped = func(d HeldDrop) { t.Errorf("reported %+v", d) }
+	q.Accept(TurnInput{Prompt: "x", Origin: Origin{Kind: OriginSchedule}})
+	tk := q.Take()
+	RunOver = func(string, time.Time) (bool, error) { return false, os.ErrPermission }
+	if q.Commit(tk) {
+		t.Error("committed")
+	}
+	if held := loadHeld("tq"); len(held) != 1 || !heldBack("tq", held[0]) {
+		t.Errorf("held %+v", held)
+	}
+}
+
+// A pause that is lifted and taken up between the two looks is still seen.
+func TestAPauseBetweenTheLooksEndsTheRun(t *testing.T) {
+	q := newQ(t, LedgerAtAccept)
+	prevOver, prevBack := RunOver, HeldBack
+	t.Cleanup(func() { RunOver, HeldBack = prevOver, prevBack })
+	q.Accept(TurnInput{Prompt: "x", Origin: Origin{Kind: OriginSchedule}})
+	for _, look := range []func() bool{
+		func() bool { return heldBack("tq", loadHeld("tq")[0]) },
+		func() bool { return q.Take() == nil },
+	} {
+		if n := HeldCount("tq"); n != 1 {
+			q.Accept(TurnInput{Prompt: "y", Origin: Origin{Kind: OriginSchedule}})
+		}
+		over := false
+		RunOver = func(string, time.Time) (bool, error) { now := over; over = true; return now, nil }
+		HeldBack = func(string, time.Time) bool { over = true; return false }
+		if !look() {
+			t.Error("sent")
+		}
+	}
+}

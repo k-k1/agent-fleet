@@ -213,6 +213,7 @@ export function runStatusLabelKey(status?: string): MsgKey {
   if ((status || "").trim().startsWith("error:gate:")) return "sched.status_gate_fail";
   // Skipped because the pinned target is on the archive shelf, not deleted: the history says so.
   if ((status || "").trim() === "skipped_target_archived") return "sched.status_skip_archived";
+  if ((status || "").trim() === "skipped_project_paused") return "sched.status_skip_paused";
   switch (statusTone(status)) {
     case "ok":
       return "sched.status_ok";

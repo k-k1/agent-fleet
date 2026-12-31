@@ -5,7 +5,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -91,7 +90,7 @@ func TestApplyManagedAnswerAll(t *testing.T) {
 	session.WriteMeta(m)
 
 	h := &fakeHandle{snap: agents.ThreadSnapshot{Interaction: questionInteraction("int-1")}}
-	labels, err := applyManagedAnswerAll(h, m.Name, []int{2, 3}, time.Time{})
+	labels, err := applyManagedAnswerAll(h, m.Name, []int{2, 3}, arrival{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,12 +108,12 @@ func TestApplyManagedAnswerAll(t *testing.T) {
 
 	// No pending interaction → a distinct sentinel (the handler maps it to 409).
 	empty := &fakeHandle{snap: agents.ThreadSnapshot{}}
-	if _, err := applyManagedAnswerAll(empty, m.Name, []int{1}, time.Time{}); err != errNoPendingQuestion {
+	if _, err := applyManagedAnswerAll(empty, m.Name, []int{1}, arrival{}); err != errNoPendingQuestion {
 		t.Fatalf("err = %v, want errNoPendingQuestion", err)
 	}
 	// Bad choices never Respond.
 	bad := &fakeHandle{snap: agents.ThreadSnapshot{Interaction: questionInteraction("int-2")}}
-	if _, err := applyManagedAnswerAll(bad, m.Name, []int{9, 9}, time.Time{}); err == nil || bad.responded != nil {
+	if _, err := applyManagedAnswerAll(bad, m.Name, []int{9, 9}, arrival{}); err == nil || bad.responded != nil {
 		t.Fatalf("out-of-range must fail without Respond (err=%v responded=%+v)", err, bad.responded)
 	}
 }
@@ -132,7 +131,7 @@ func TestApplyManagedAnswerAllNamesAPendingApproval(t *testing.T) {
 		Kind:     agents.InteractionApproval,
 		Approval: &agents.ApprovalRequest{Summary: "rm -rf build"},
 	}}}
-	_, err := applyManagedAnswerAll(h, m.Name, []int{1}, time.Time{})
+	_, err := applyManagedAnswerAll(h, m.Name, []int{1}, arrival{})
 	if err != errPendingApproval {
 		t.Fatalf("err = %v, want errPendingApproval", err)
 	}

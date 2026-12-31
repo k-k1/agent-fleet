@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/cursor"
@@ -85,7 +86,21 @@ func testTypedPrompt(t *testing.T, name string, emptyFirst bool) {
 		t.Fatalf("control: %d turns, start %q after an Enter that submitted nothing", before, start)
 	}
 	// The answer can be there as soon as the Enter is in.
-	typed("something else\r", func() { add("something else", "Done: the person's") })
+	run := time.Now()
+	window := agents.PersonEnterWindow
+	agents.PersonEnterWindow = 0 // only the notes themselves count here
+	defer func() { agents.PersonEnterWindow = window }()
+	agents.NotePrompt(name, run)
+	typed("something else\r", func() {
+		if agents.LastPromptOfRun(name, run) {
+			t.Error("the run's prompt is still the last one while the keys go out")
+		}
+		add("something else", "Done: the person's")
+		agents.NotePrompt(name, run) // a run whose Enter went in just before
+	})
+	if agents.LastPromptOfRun(name, run) {
+		t.Error("the run's prompt counts as later than what the person typed")
+	}
 	after, start := read()
 	if after <= before || start == "" {
 		t.Fatalf("%d then %d turns, start %q: the typed prompt is shown without its start", before, after, start)

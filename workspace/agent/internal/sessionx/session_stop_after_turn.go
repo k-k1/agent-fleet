@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/notice"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -55,7 +56,17 @@ func HandleSessionStopAfterTurn(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeJSON(w, r, &req) {
 		return
 	}
-	m, ok := setStopArm(name, req.On)
+	var m session.Meta
+	ok := false
+	if run := scheduledRunAt(r); run.IsZero() || !req.On {
+		m, ok = setStopArm(name, req.On)
+	} else if err := pressUnlessPausedFor(name, true, run, func() (err error) {
+		m, ok, err = setRunStopArm(name, run)
+		return err
+	}); err != nil {
+		writeAnswerRefusal(w, err)
+		return
+	}
 	if !ok {
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session: "+name)
 		return
@@ -68,21 +79,59 @@ func HandleSessionStopAfterTurn(w http.ResponseWriter, r *http.Request) {
 // serializing, a list that started before this call would put the old meta back and the arm
 // would vanish with no error anywhere.
 func setStopArm(name string, on bool) (session.Meta, bool) {
-	m, ok := UpdateSessionMeta(name, func(m *session.Meta) bool {
-		if on {
-			m.StopAfterTurnAt = time.Now().Format(time.RFC3339)
-		} else {
-			m.StopAfterTurnAt = ""
-		}
-		// Whatever the user does to the arm now is theirs: the budget no longer owns it, and an
-		// arm it had displaced is superseded.
-		m.SpendCapArmAt, m.SpendCapArmPrev = "", ""
-		return true
-	})
+	m, ok := UpdateSessionMeta(name, func(m *session.Meta) bool { applyStopArm(m, on); return true })
 	if !ok {
 		return session.Meta{}, false
 	}
 	return m, true
+}
+
+func applyStopArm(m *session.Meta, on bool) {
+	if on {
+		m.StopAfterTurnAt = time.Now().Format(time.RFC3339)
+	} else {
+		m.StopAfterTurnAt = ""
+	}
+	// Whatever the user does to the arm now is theirs: the budget no longer owns it, and an
+	// arm it had displaced is superseded.
+	m.SpendCapArmAt, m.SpendCapArmPrev = "", ""
+	m.StopRunArmAt, m.StopRunAt = "", ""
+}
+
+func init() {
+	session.RunStopStands = func(name, run string) bool {
+		at, err := time.Parse(time.RFC3339Nano, run)
+		return err == nil && agents.LastPromptOfRun(name, at)
+	}
+}
+
+// setRunStopArm is setStopArm for the stop that belongs to the turn of a scheduled run. The look here
+// spares the arm of a newer prompt; what comes later is seen by whoever reads the arm (RunStopStands).
+func setRunStopArm(name string, run arrival) (session.Meta, bool, error) {
+	superseded := false
+	m, ok := UpdateSessionMeta(name, func(m *session.Meta) bool {
+		if superseded = m.Archived || !agents.LastPromptOfRun(name, run.Time); superseded {
+			return false
+		}
+		now := time.Now()
+		_, live := session.StopArmedAt(*m, now)
+		if held := m.StopAfterTurnAt; live && m.StopRunArmAt != held {
+			// The budget's stop or the member's is kept, as it outlasts the run; the member's can stand for
+			// the budget's too (armForCrossing). Behind the budget's, this one comes back if the cap is raised.
+			if at := now.Format(time.RFC3339); session.SpendCapOwnsArm(*m) && at != held {
+				m.SpendCapArmPrev, m.StopRunArmAt, m.StopRunAt = at, at, run.Format(time.RFC3339Nano)
+			}
+			return true
+		}
+		applyStopArm(m, true)
+		m.StopRunArmAt, m.StopRunAt = m.StopAfterTurnAt, run.Format(time.RFC3339Nano)
+		return true
+	})
+	if superseded {
+		return session.Meta{}, false, &sendRefused{status: http.StatusConflict, code: "run_superseded",
+			msg: "that run's prompt is not the last one the session was given, or the session was stopped since, so its stop was not armed"}
+	}
+	return m, ok, nil
 }
 
 // clearStopArm drops the arm from the meta on disk and returns the meta as written. Used by
@@ -150,6 +199,7 @@ func rearmOverSpendCap(m session.Meta, keepLive bool) bool {
 		}
 		c.StopAfterTurnAt = time.Now().Format(time.RFC3339)
 		c.SpendCapArmAt, c.SpendCapArmPrev = c.StopAfterTurnAt, ""
+		c.StopRunArmAt, c.StopRunAt = "", ""
 		return true
 	})
 	return true

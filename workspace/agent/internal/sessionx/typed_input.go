@@ -41,6 +41,19 @@ func typedTraits(m session.Meta) (agents.LiveStateTraits, bool) {
 	return t, m.DriverKind() != session.DriverManaged && t.PolledTurnEnd && t.State != nil && t.TurnMark != nil && t.InputSeen != nil
 }
 
+// NotePersonKeys is called with the bytes a person typed into name's terminal, before they are written
+// and after: the pane can have a part of them while the rest is still being written, and can get the
+// last ones later still (agents.PersonEnterWindow).
+//
+// A line break is taken as a prompt also when it answers a dialog or is part of a paste, which submits
+// in a program without bracketed paste: with somebody at the terminal, the stop of a scheduled run
+// (setRunStopArm) is better left out than put on their turn.
+func NotePersonKeys(name string, b []byte) {
+	if bytes.ContainsAny(b, "\r\n") {
+		agents.NotePersonEnter(name)
+	}
+}
+
 // NoteTerminalInput is called with the bytes a person typed into name's terminal, before they are
 // written to it.
 func NoteTerminalInput(name string, b []byte) {

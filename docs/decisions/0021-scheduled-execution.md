@@ -315,3 +315,20 @@ goes on. The row then goes only while it is not paused and is still that session
 statement. A row a person has made into another schedule is kept with 409 `not_limit_resume`, paused or not. This is a
 parameter and not a third route: a CP that has the route but not the parameter ignores it and checks the pause alone, which
 is what the Agent would fall back to anyway. Without the parameter the route answers as before, for older Agents.
+
+**Note (2027-01-01, #7059):** a session of a project ([0158](0158-projects.md) decision 15) gets no replacement, whatever `missing_target_policy`
+says, and is not rotated. Before a reuse fire the scheduler asks the Agent, `GET /sessions/{name}/scheduled-run`, which
+answers for an archived or deleted session too: `{at, paused, of_project}`. While the project is paused nothing is sent and
+the run is recorded as `skipped_project_paused`. A session of a project that is gone is recorded as `skipped_target_archived`
+or `skipped_target_missing`. Both notify like the other skips. The halt, start, input and stop after the run carry
+`scheduled_run=<at>`, and the Agent refuses each of them with 409 `project_paused` when a pause has come since, also one that
+is lifted again. An Agent from before the route answers 404, and the fire goes on as before; one that cannot tell answers an
+error, and the run fails. No take-up of what a pause left waiting brings a run back: its prompt that still waits in a Managed
+session's queue is dropped, and the Agent reports it as not executed with the reason `project_paused`, which the history
+shows as `skipped_project_paused` as well. It repeats the report for some minutes while the history has no such run yet. A prompt that a CLI in a
+Terminal session holds in its own queue is lost with any stop, as before, and its run stays recorded as fired. A
+restart (overlap) whose halt is refused sends nothing. When the session does not become ready, the scheduler asks the Agent about the
+run again, with `scheduled_run`. The stop after the run is armed only while the run's prompt is the session's last one and the session has not been stopped since. An Enter that a person types in the
+terminal, or a line break in what they paste there, counts as a prompt here,
+also one of the last 10 seconds before the run's own Enter, as it may reach the pane later. The arm names the run, and an Agent that restarts meanwhile no longer honours it: the session then stays up until it is idle. A
+session of a project is deleted only once the Agent has noted its project.

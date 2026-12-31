@@ -226,3 +226,35 @@ func TestManagedOperatorInputDroppedDuringTheSend(t *testing.T) {
 		t.Fatalf("rows = %+v, want the row dropped and no longer sending", rows)
 	}
 }
+
+// A prompt can be dropped before the scheduler has written the history of its run.
+func TestADroppedRunIsReportedUntilItsHistoryIsThere(t *testing.T) {
+	prev := scheduleNotRunWaits
+	scheduleNotRunWaits = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { scheduleNotRunWaits = prev })
+	for _, c := range []struct {
+		name    string
+		answers []int
+		body    string
+		tries   int
+	}{
+		{"not there yet", []int{404, 502, 200}, `{"error":{"code":"run_not_found"}}`, 3},
+		{"never there", []int{404, 404, 404, 404, 404}, `{"error":{"code":"run_not_found"}}`, 4},
+		{"the schedule is gone", []int{404, 200}, `{"error":{"code":"not_found"}}`, 1},
+	} {
+		tries := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(c.answers[tries])
+			tries++
+			_, _ = w.Write([]byte(c.body))
+		}))
+		t.Setenv("PUBLIC_BASE_URL", srv.URL)
+		t.Setenv("AF_CP_BASE_URL", srv.URL)
+		t.Setenv("AF_SCHEDULE_TOKEN", "t")
+		recordScheduleNotRun(agents.HeldDrop{Session: "s", Schedule: agents.ScheduleRef{ID: "sch"}, Reason: agents.DropPaused})
+		srv.Close()
+		if tries != c.tries {
+			t.Errorf("%s: %d tries, want %d", c.name, tries, c.tries)
+		}
+	}
+}

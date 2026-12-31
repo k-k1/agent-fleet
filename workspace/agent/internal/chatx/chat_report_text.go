@@ -142,6 +142,7 @@ func notRunLabelFor(reason, lang string) string {
 		"discarded":            "a stop discarded the queue",
 		"stopped":              "a stop caught it before it started",
 		"removed":              "it was removed from the queue",
+		"project_paused":       "the project was paused before it started",
 	}
 	ja := map[string]string{
 		"archived":             "セッションがアーカイブされた",
@@ -152,6 +153,7 @@ func notRunLabelFor(reason, lang string) string {
 		"discarded":            "停止でキューが破棄された",
 		"stopped":              "開始前に停止された",
 		"removed":              "キューから削除された",
+		"project_paused":       "開始前にプロジェクトが一時停止された",
 	}
 	labels := ja
 	if lang == "en" {

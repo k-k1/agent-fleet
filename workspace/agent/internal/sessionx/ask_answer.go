@@ -124,7 +124,7 @@ func AnswerAsk(ctx context.Context, o AskOffer, choice int) error {
 		return refused(o, ctx.Err())
 	}
 	// The runtime compares the id once more, and takes one reply for it.
-	err = giveAnswer(m.Name, time.Time{}, func() error {
+	err = giveAnswer(m.Name, arrival{}, func() error {
 		return h.Respond(agents.InteractionReply{ID: o.AskID, Decision: agents.DecisionAnswer, Strict: true,
 			Answers: []agents.InteractionAnswer{{Options: []int{choice}}}})
 	})

@@ -946,6 +946,11 @@ type Meta struct {
 	// (stopArmMaxAge) instead of folding a session away hours later, in the middle of
 	// unrelated work.
 	StopAfterTurnAt string `json:"stopAfterTurnAt,omitempty"`
+	// StopRunArmAt is the StopAfterTurnAt value that a scheduled run's stop wrote, and StopRunAt
+	// (RFC3339Nano) when that run began. The arm is the run's exactly while the first equals
+	// StopAfterTurnAt, and is live only while RunStopStands says so.
+	StopRunArmAt string `json:"stopRunArmAt,omitempty"`
+	StopRunAt    string `json:"stopRunAt,omitempty"`
 	// BackgroundNudge is the last background-done nudge (sessionx/background_wake.go, #4581).
 	// On the meta rather than in memory so an Agent restart cannot nudge the same finished
 	// turn twice, and so the hourly cap that stops a nudge loop survives one.

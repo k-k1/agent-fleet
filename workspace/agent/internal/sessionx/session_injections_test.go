@@ -314,8 +314,12 @@ func TestAManagedInputRecordsItsFiles(t *testing.T) {
 	}
 	defer lease.Release()
 	rec := httptest.NewRecorder()
+	run := arrival{Time: time.Now(), run: true}
 	handleManagedInputPrompt(lease, rec, m, "check this", []string{"/p/a.png"}, "", "", TurnSourceSchedule, "",
-		agents.ScheduleRef{}, nil, true, time.Time{})
+		agents.ScheduleRef{}, nil, true, run)
+	if sent := p.sent[len(p.sent)-1]; !sent.RunAt.Equal(run.Time) {
+		t.Errorf("sent as of a run of %v", sent.RunAt)
+	}
 	turns := []transcript.Turn{{Role: "user", Text: `check this<image name=[Image #1] path="/p/a.png"></image>`}}
 	tagInjectedTurns(m.Name, turns)
 	if turns[0].Source != TurnSourceSchedule {

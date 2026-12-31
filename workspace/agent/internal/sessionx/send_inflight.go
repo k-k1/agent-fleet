@@ -184,10 +184,11 @@ type promptMarks struct {
 	behindDraft  bool // the box held a draft when it was last looked at (lookAtBox)
 	send         *keySend
 	submit       func()
-	unattended   bool      // typed by a delivery nobody waits for
-	arrived      time.Time // when an input that is not the member's came, zero for the member's (arrivalRefusal)
-	box          *boxMark  // the caller's, which releases it after its further Enters; nil for one of its own
-	forStop      bool      // typed as a part of stopping the session, which a pause of its project does
+	unattended   bool     // typed by a delivery nobody waits for
+	arrived      arrival  // when an input that is not the member's came, zero for the member's (arrivalRefusal)
+	box          *boxMark // the caller's, which releases it after its further Enters; nil for one of its own
+	within       bool     // belongs to the turn that runs: the session's last prompt stays the one it was
+	forStop      bool     // typed as a part of stopping the session, which a pause of its project does
 }
 
 // startsTurn reports that the send is a prompt. A slash command starts no turn, unless it goes in

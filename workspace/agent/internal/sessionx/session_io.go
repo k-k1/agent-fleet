@@ -187,7 +187,7 @@ func writePeerErr(w http.ResponseWriter, err error) {
 // start op (session_turn.go) — same ThreadHandle.Send delivery, but keeps /input's
 // report_to contract (addInstruction / recordOperatorInjection) that /turn doesn't
 // carry, so send_to_session's docs/log/30 auto-report keeps working for managed sessions.
-func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta session.Meta, prompt string, attachments []string, clientMessageID, reportTo, source, peerFrom string, sched agents.ScheduleRef, delivery *chatx.ScheduleDelivery, deliberate bool, arrived time.Time) {
+func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta session.Meta, prompt string, attachments []string, clientMessageID, reportTo, source, peerFrom string, sched agents.ScheduleRef, delivery *chatx.ScheduleDelivery, deliberate bool, arrived arrival) {
 	if err := lease.Check(meta.Name); err != nil {
 		writeGateErr(w, err)
 		return
@@ -234,6 +234,9 @@ func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta
 	// long after, and the drop names the row. The send's outcome settles the sending mark.
 	if peerFrom == "" && (reportTo != "" || delivery != nil) {
 		in.Instr = chatx.AddScheduledInstruction(meta.Name, reportTo, injectionSource(source), delivery, true)
+	}
+	if arrived.run {
+		in.RunAt = arrived.Time
 	}
 	queued := false
 	if qs, ok := h.(agents.QueueingSender); ok {
@@ -650,7 +653,13 @@ func typeAndEnter(marks *promptMarks, pane string, guard, beforeEnter func() err
 			mine = &sp
 		}
 	}
-	enter := func() error { return pressEnter(pane) }
+	enter := func() error {
+		// Before the Enter: one that a person presses right after it is then noted later (NotePersonKeys).
+		if marks.startsTurn() && !marks.within {
+			agents.NotePrompt(name, marks.arrived.runAt())
+		}
+		return pressEnter(pane)
+	}
 	press := func(keys func() error) error {
 		return pressUnlessPausedFor(name, marks.unattended, marks.arrived, keys)
 	}

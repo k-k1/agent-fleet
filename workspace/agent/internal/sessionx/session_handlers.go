@@ -1615,6 +1615,12 @@ func HandleHaltSession(w http.ResponseWriter, r *http.Request) {
 		DisarmReport bool `json:"disarm_report"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body) // body is optional (Console sends none)
+	done, ref := admitRunHalt(m, scheduledRunAt(r))
+	if ref != nil {
+		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
+		return
+	}
+	defer done()
 	if body.DisarmReport {
 		// Disarm even when the session turns out to be already stopped below: the
 		// operator's intent (cancel the instruction) does not depend on liveness.
@@ -1707,6 +1713,7 @@ func haltSession(m session.Meta, promote bool) (session.Meta, error) {
 // what comes back when the meta is gone (deleted meanwhile — nothing to write).
 func stampHalted(m session.Meta) session.Meta {
 	defer invalidateOverviewFacts(m.Name)
+	agents.NotePrompt(m.Name, time.Time{}) // before the arm is cleared (setRunStopArm)
 	stoppedAt := time.Now().Format(time.RFC3339)
 	halt := func(cur *session.Meta) bool {
 		cur.StoppedAt = stoppedAt
@@ -1730,7 +1737,8 @@ func markArchived(m *session.Meta) {
 		m.ArchivedAt = time.Now().UTC().Format(time.RFC3339)
 	}
 	m.Archived = true
-	m.CoordinatorKey = "" // a restore does not reinstate a coordinator
+	agents.NotePrompt(m.Name, time.Time{}) // a restore begins anew
+	m.CoordinatorKey = ""                  // a restore does not reinstate a coordinator
 }
 
 // clearArchived takes m off the shelf; the date goes with it so a later archive starts a new

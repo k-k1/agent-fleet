@@ -71,7 +71,7 @@ func submitObservedClaudePrompt(ctx context.Context, w http.ResponseWriter, m se
 		return false
 	}
 	teamsx.CloseRun(m.Name)
-	if err := typeLineAndSubmitGuarded(&promptMarks{name: m.Name, prompt: prompt}, pane, nil, func() error { return dialogBeforeEnter(m.Name, pane, plan) }); err != nil {
+	if err := typeLineAndSubmitGuarded(&promptMarks{name: m.Name, prompt: prompt, arrived: arrivedOf(ctx)}, pane, nil, func() error { return dialogBeforeEnter(m.Name, pane, plan) }); err != nil {
 		var refused *sendRefused
 		if errors.As(err, &refused) {
 			writeSendRefusal(w, refused, m.Kind)
@@ -228,11 +228,11 @@ func awaitDeliveryEvidence(m session.Meta, base deliverySnapshot, prompt string,
 // ("" for none): the retry looks again before its Enter (dialogBeforeEnter), and the state a
 // decided plan left behind must not read as a dialog opened since.
 func confirmPromptDelivery(m session.Meta, pane, prompt string, base deliverySnapshot, plan string) (held bool, err error) {
-	return confirmArrival(m, pane, prompt, base, plan, time.Time{})
+	return confirmArrival(m, pane, prompt, base, plan, arrival{})
 }
 
 // confirmArrival is confirmPromptDelivery for an input that is not the member's (promptMarks.arrived).
-func confirmArrival(m session.Meta, pane, prompt string, base deliverySnapshot, plan string, arrived time.Time) (held bool, err error) {
+func confirmArrival(m session.Meta, pane, prompt string, base deliverySnapshot, plan string, arrived arrival) (held bool, err error) {
 	box := newBoxMark(m.Name, pane)
 	box.arrived = arrived
 	defer func() {
