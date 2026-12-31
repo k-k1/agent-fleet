@@ -329,5 +329,6 @@ shows as `skipped_project_paused` as well. It repeats the report for some minute
 Terminal session holds in its own queue is lost with any stop, as before, and its run stays recorded as fired. A
 restart (overlap) whose halt is refused sends nothing. When the session does not become ready, the scheduler asks the Agent about the
 run again, with `scheduled_run`. The stop after the run is armed only while the run's prompt is the session's last one and the session has not been stopped since. An Enter that a person types in the
-terminal, or a line break in what they paste there, counts as a prompt here. The arm names the run, and an Agent that restarts meanwhile no longer honours it: the session then stays up until it is idle. A
+terminal, or a line break in what they paste there, counts as a prompt here,
+also one of the last 10 seconds before the run's own Enter, as it may reach the pane later. The arm names the run, and an Agent that restarts meanwhile no longer honours it: the session then stays up until it is idle. A
 session of a project is deleted only once the Agent has noted its project.

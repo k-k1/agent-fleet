@@ -41,15 +41,15 @@ func typedTraits(m session.Meta) (agents.LiveStateTraits, bool) {
 	return t, m.DriverKind() != session.DriverManaged && t.PolledTurnEnd && t.State != nil && t.TurnMark != nil && t.InputSeen != nil
 }
 
-// NoteTerminalSent is called with the same bytes as NoteTerminalInput, once they are written: noted
-// before, they could be followed by the note of a run whose Enter still comes first.
+// NoteTerminalSent is called with the same bytes as NoteTerminalInput, once they are written. They can
+// reach the pane later still (agents.PersonEnterWindow).
 //
 // A line break is taken as a prompt also when it answers a dialog or is part of a paste, which submits
 // in a program without bracketed paste: with somebody at the terminal, the stop of a scheduled run
 // (setRunStopArm) is better left out than put on their turn.
 func NoteTerminalSent(name string, b []byte) {
 	if bytes.ContainsAny(b, "\r\n") {
-		agents.NotePrompt(name, time.Time{})
+		agents.NotePersonEnter(name)
 	}
 }
 

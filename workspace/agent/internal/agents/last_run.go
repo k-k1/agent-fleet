@@ -9,8 +9,22 @@ import (
 // run. An Agent that restarts forgets it. Nothing else is locked under its lock.
 var lastRuns = struct {
 	sync.Mutex
-	at map[string]time.Time
-}{at: map[string]time.Time{}}
+	at     map[string]time.Time
+	person map[string]time.Time // the last Enter of a person in the terminal
+}{at: map[string]time.Time{}, person: map[string]time.Time{}}
+
+// PersonEnterWindow is how long an Enter that a person pressed in the terminal may still be on its way:
+// tmux takes it from a pipe and says nothing back. A run whose prompt goes in meanwhile is not taken
+// for the last one. Longer than a send waits for its own Enter; a variable for tests.
+var PersonEnterWindow = 10 * time.Second
+
+// NotePersonEnter is NotePrompt for an Enter that a person has just pressed in the terminal.
+func NotePersonEnter(session string) {
+	lastRuns.Lock()
+	defer lastRuns.Unlock()
+	delete(lastRuns.at, session)
+	lastRuns.person[session] = time.Now()
+}
 
 // NotePrompt records that the session was given a prompt, with TurnInput.RunAt. A queue calls it as it
 // accepts one, so the order is that of the turns, not of the requests. Zero also forgets the run,
@@ -18,7 +32,12 @@ var lastRuns = struct {
 func NotePrompt(session string, runAt time.Time) {
 	lastRuns.Lock()
 	defer lastRuns.Unlock()
-	if runAt.IsZero() {
+	pressed, ok := lastRuns.person[session]
+	recent := ok && time.Since(pressed) < PersonEnterWindow
+	if !recent {
+		delete(lastRuns.person, session)
+	}
+	if runAt.IsZero() || recent {
 		delete(lastRuns.at, session)
 	} else {
 		lastRuns.at[session] = runAt

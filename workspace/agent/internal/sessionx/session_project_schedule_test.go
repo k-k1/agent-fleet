@@ -127,6 +127,9 @@ func TestAPauseEndsAScheduledRun(t *testing.T) {
 // The stop after a run ends the turn of that run only.
 func TestALaterTurnIsNotTheRunsToStop(t *testing.T) {
 	newArrivalProbe(t)
+	window := agents.PersonEnterWindow
+	agents.PersonEnterWindow = 0 // the cases follow each other at once
+	t.Cleanup(func() { agents.PersonEnterWindow = window })
 	arm := func(run arrival) (status int, armed bool) {
 		status, _ = post(HandleSessionStopAfterTurn, "other", "?"+scheduledRunQuery+"="+url.QueryEscape(run.Format(time.RFC3339Nano)), `{"on":true}`)
 		return status, readBack(t, "other").StopAfterTurnAt != ""
@@ -467,6 +470,8 @@ func TestAnEnterAfterTheRunsIsLater(t *testing.T) {
 	if err := os.WriteFile(path, append(script, hold...), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	window := agents.PersonEnterWindow
+	t.Cleanup(func() { agents.PersonEnterWindow = window })
 	run := arrival{Time: time.Now(), run: true}
 	query := "?" + scheduledRunQuery + "=" + url.QueryEscape(run.Format(time.RFC3339Nano))
 	sent := make(chan int, 1)
@@ -491,6 +496,11 @@ func TestAnEnterAfterTheRunsIsLater(t *testing.T) {
 		t.Errorf("%d: the run took the place of what came after it", status)
 	}
 
+	// The person's Enter may still be on its way when the next one of a run goes in.
+	if status, out := post(HandleSessionInput, name, query, scheduledInput); status != http.StatusOK || agents.LastPromptOfRun(name, run.Time) {
+		t.Errorf("%d %s: the run counts as later than an Enter that may still come", status, out)
+	}
+	agents.PersonEnterWindow = 0
 	if status, out := post(HandleSessionInput, name, query, scheduledInput); status != http.StatusOK {
 		t.Fatal(status, out)
 	}
