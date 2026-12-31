@@ -80,13 +80,12 @@ export function markPressed(n: FleetNotification): void {
 async function deliver(n: FleetNotification): Promise<void> {
   if (n.seen) return;
   // Narrower on purpose than the read marking below (which covers every visible pane):
-  // suppression here costs the user an OS notification, and the layout says nothing about
-  // whether the browser tab is even on screen — while it is hidden this is the only channel
-  // left. Swallowing one per open pane would turn a background window into a silent one.
+  // suppression here costs the user an OS notification. A browser tab in the background shows
+  // nothing, so it suppresses nothing: this is the only channel left there.
   // Suppressed only where its destination is: a report is not on screen just because its
   // session is (that pane does not acknowledge it either), and is when its conversation is.
   const { layout } = useLayoutStore.getState();
-  if (destinationShown(n, visibleActivePane(layout, mobileMatches()), currentSessions(), layout)) {
+  if (!document.hidden && destinationShown(n, visibleActivePane(layout, mobileMatches()), currentSessions(), layout)) {
     return;
   }
   // Each effect is its own cell of the notification table (prefs.ts). A row whose unread dot is

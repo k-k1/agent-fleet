@@ -4,7 +4,7 @@
 // unread report must open the conversation — opening the session showed nothing new and its
 // on-screen acknowledgement cleared the report unseen. And the walk continues only while the
 // layout is the one the previous jump left: a navigation of the user's own starts afresh.
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const apiJSON = vi.fn(async (..._args: unknown[]) => ({}));
 vi.mock("../../core/api/client.ts", async (orig) => ({
@@ -65,19 +65,53 @@ const seenPosts = () =>
   apiJSON.mock.calls.filter((c) => c[0] === "api/notifications/seen").map((c) => (c[2] as { eventIds?: string[] }).eventIds);
 
 describe("jumpToNextAttention", () => {
-  it("brings the stop into the column that a phone shows", async () => {
-    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} }));
+  describe("on a phone, with the active pane in a hidden column", () => {
     const beside = (l: Layout): Layout => ({ ...l, colRatios: [0.5, 0.5], cols: [{ id: "c9", rowRatio: 0.5, cells: [{ id: "g9", selectedViewId: null, views: [] }] }, ...l.cols] });
-    setLayout = (l) => useLayoutStore.setState({ layout: beside(l) });
-    useLayoutStore.setState({ layout: beside(show("asks")) });
-    useSessionsStore.setState({ sessions: [{ name: "asks", kind: "claude", alive: true, state: "question" }] });
-    useNotificationStore.setState({ items: [] });
-    await jumpToNextAttention();
-    expect(opened).toEqual(["session:asks"]); // it was not on screen
-    const { layout } = useLayoutStore.getState();
-    expect(layout.cols[0].cells[0].id).toBe("g0");
-    expect(layout.activeCellId).toBe("g0");
-    vi.unstubAllGlobals();
+    const cells = () => useLayoutStore.getState().layout.cols.map((c) => c.cells[0].id);
+    beforeEach(() => {
+      vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} }));
+      useSessionsStore.setState({ sessions: [{ name: "asks", kind: "claude", alive: true, state: "question" }] });
+      useNotificationStore.setState({ items: [] });
+    });
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("brings over the pane that the stop has there", async () => {
+      setLayout = (l) => useLayoutStore.setState({ layout: beside(l) });
+      useLayoutStore.setState({ layout: beside(show("asks")) });
+      await jumpToNextAttention();
+      expect(opened).toEqual(["session:asks"]); // it was not on screen
+      expect(cells()).toEqual(["g0", "g9"]);
+      expect(useLayoutStore.getState().layout.activeCellId).toBe("g0");
+    });
+
+    it("opens in the visible column and changes nothing after the open", async () => {
+      let atOpen: Layout | undefined;
+      setLayout = () => (atOpen = useLayoutStore.getState().layout); // waits for an answer about unsaved changes
+      useLayoutStore.setState({ layout: beside(show("other")) });
+      await jumpToNextAttention();
+      expect(atOpen!.activeCellId).toBe("g9");
+      expect(useLayoutStore.getState().layout).toBe(atOpen);
+      expect(cells()).toEqual(["g9", "g0"]);
+    });
+
+    it("moves no pane that is not the stop's", async () => {
+      setLayout = () => useLayoutStore.setState({ layout: beside(show("other")) }); // the member went there meanwhile
+      useLayoutStore.setState({ layout: beside(show("other")) });
+      await jumpToNextAttention();
+      expect(cells()).toEqual(["g9", "g0"]);
+    });
+
+    it("moves nothing once the press is too old", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      setLayout = (l) => {
+        useLayoutStore.setState({ layout: beside(l) });
+        vi.setSystemTime(Date.now() + 6000);
+      };
+      useLayoutStore.setState({ layout: beside(show("other")) });
+      await jumpToNextAttention();
+      vi.useRealTimers();
+      expect(cells()).toEqual(["g9", "g0"]);
+    });
   });
 
   it("opens an unread report's conversation, and a waiting session itself", async () => {

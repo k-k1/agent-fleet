@@ -112,13 +112,22 @@ export async function jumpToNextAttention(): Promise<void> {
       return;
     }
     toast(t("noti.jump_to", { name: displayName(target), total: queue.length }), { kind: "info", duration: 1600 });
+    // A phone shows the first column only: open there and not in the hidden pane that is active.
+    // Before the open, which may leave a question about unsaved changes behind that any later
+    // change of the layout would void.
+    const front = layout.cols[0].cells;
+    const { setActive } = useLayoutStore.getState();
+    if (mobileMatches() && !front.some((c) => c.id === layout.activeCellId)) setActive(front[0].id);
     await openStop(target, items);
-    // A phone shows the first column only, and the stop may have its pane in another one.
-    const { layout: opened, swapPanes } = useLayoutStore.getState();
-    if (activePane(opened) && !visibleActivePane(opened, mobileMatches())) swapPanes(opened.activeCellId, opened.cols[0].cells[0].id);
     // A press that outlived its guard (a hung fetch) must not claim the walk for a place the
     // user has since moved on from.
     if (busySince !== started || Date.now() - started >= BUSY_MS) return;
+    // The stop had its own pane in a column that a phone hides.
+    const { layout: opened, swapPanes } = useLayoutStore.getState();
+    const at = activePane(opened);
+    const note = isWaiting(target) ? undefined : newestUnseen(items, target.name);
+    const there = note ? destinationShown(note, at, sessions, opened) : shownSession(at, sessions, opened) === target.name;
+    if (there && !visibleActivePane(opened, mobileMatches())) swapPanes(opened.activeCellId, opened.cols[0].cells[0].id);
     landedAt = placeKey(useLayoutStore.getState().layout);
     walk = next;
   } finally {

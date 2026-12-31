@@ -56,6 +56,14 @@ describe("OS notification suppression", () => {
     expect(raised).toEqual([]);
   });
 
+  it("raises one for the active pane of a background browser tab", () => {
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    useLayoutStore.setState({ layout: layoutShowing({ id: "p1", session: "worker", content: { kind: "terminal", chat: true }, wrap: null }) });
+    arrive({ ...report, id: "a1", kind: "answer-ready", payload: {} });
+    expect(raised).toEqual(["a1"]);
+    hidden.mockRestore();
+  });
+
   it("raises one for the active pane in a column that a phone hides", () => {
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} }));
     const own = layoutShowing({ id: "p1", session: null, content: { kind: "chat", conversationId: "conv-1", draftAssistantId: null }, wrap: null });
