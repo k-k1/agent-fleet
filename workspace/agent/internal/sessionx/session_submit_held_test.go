@@ -378,6 +378,20 @@ func roomForASlowHost() {
 	heldEnterEvery = time.Hour
 }
 
+// endWatchOnAFurtherEnter lets a watch run until it has entered the held prompt again, however long
+// its reads take, and ends it on a later screen: behind a window of a few hundred milliseconds one
+// slow read left no time for that Enter. An empty composer, which the pane shows until it has read
+// the first Enter, is never taken for a submit. Call it after newHeldPane or retried.
+func endWatchOnAFurtherEnter() {
+	submitCheckWindow, submitSettle, heldEnterEvery = time.Minute, time.Minute, 100*time.Millisecond
+	eraseBudget, keyTimeout = 10*time.Second, 10*time.Second
+	press := pressKeys
+	pressKeys = func(pane string, d time.Duration, keys ...string) error {
+		submitCheckWindow = 0
+		return press(pane, d, keys...)
+	}
+}
+
 // entersSinceErase counts the Enters after the last erase. With no erase there was no second attempt
 // of this one-line prompt to judge, which fails the test here.
 func entersSinceErase(t *testing.T, keys string) int {
@@ -995,12 +1009,24 @@ func atDefaultTiming(t *testing.T, name string, screen func(keys string) string)
 
 // A further Enter that is slow to go out leaves no room to erase within the time the next send
 // waits for the pane, with a stop asked for meanwhile as without: no erase starts, and the text
-// is reported as left.
+// is reported as left. The default timings are part of what is checked, so the send runs on
+// synctest's clock: waiting for tmux does not move it, so a slow host does not use up the window
+// before the further Enter can go. The screen turns on the send's own pause before its Enter, not
+// on what the pane has read, which that clock does not wait for.
 func TestHeldSubmitWithASlowEnterDoesNotHoldThePaneToErase(t *testing.T) {
+	before, held := startupFrame(t, "erased-after-refusal"), startupFrame(t, "held")
 	for name, stopped := range map[string]bool{"window": false, "stop": true} {
 		t.Run(name, func(t *testing.T) {
-			p := atDefaultTiming(t, "held-slow-enter-"+name, heldUntil(t, 0))
-			press := pressKeys
+			p := atDefaultTiming(t, "held-slow-enter-"+name, nil)
+			entered, pause, press := false, submitPause, pressKeys
+			t.Cleanup(func() { submitPause = pause })
+			submitPause = func(d time.Duration) { pause(d); entered = true }
+			captureBootPane = func(context.Context, string) (string, error) {
+				if entered {
+					return held, nil
+				}
+				return before, nil
+			}
 			pressKeys = func(pane string, d time.Duration, keys ...string) error {
 				time.Sleep(950 * time.Millisecond)
 				if stopped {
@@ -1008,15 +1034,17 @@ func TestHeldSubmitWithASlowEnterDoesNotHoldThePaneToErase(t *testing.T) {
 				}
 				return press(pane, d, keys...)
 			}
-			start := time.Now()
-			if err := typeLineAndSubmit(p.name, p.pane, heldPrompt); !errors.Is(err, errSubmitLeft) {
-				t.Errorf("err = %v, want the text reported as left", err)
-			}
-			if took := time.Since(start); took >= sendLockWait {
-				t.Errorf("held the pane for %v, want under %v", took, sendLockWait)
-			}
-			if got := p.keys(); strings.Contains(got, keyErase) {
-				t.Errorf("keys = %q: an erase started with no room for it", got)
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				if err := typeLineAndSubmit(p.name, p.pane, heldPrompt); !errors.Is(err, errSubmitLeft) {
+					t.Errorf("err = %v, want the text reported as left", err)
+				}
+				if took := time.Since(start); took >= sendLockWait {
+					t.Errorf("held the pane for %v, want under %v", took, sendLockWait)
+				}
+			})
+			if got, want := p.keys(), heldPrompt+keyEnter+keyEnter; got != want {
+				t.Errorf("keys = %q, want %q: the further Enter and no erase started with no room for it", got, want)
 			}
 		})
 	}
@@ -1072,7 +1100,7 @@ func TestHeldSubmitDoesNotEraseSeveralLines(t *testing.T) {
 				}
 				return before
 			})
-			submitCheckWindow = 300 * time.Millisecond
+			endWatchOnAFurtherEnter()
 			if err := typeLineAndSubmit(p.name, p.pane, c.prompt); !errors.Is(err, errSubmitLeft) {
 				t.Errorf("err = %v, want the text reported as left", err)
 			}
