@@ -28,23 +28,23 @@ export const useScopeSwitches = create<{ n: number }>(() => ({ n: 0 }));
 /** The signed-in member as this store names them, "" while unknown. */
 const memberOf = (s: { whoami: Whoami | null }): string => s.whoami?.email || s.whoami?.user || "";
 
-/** How many times one known member gave way to another in this page. */
-let memberChanges = 0;
+/** The member named last after nobody was: a new object each time, so work begun before can tell. */
+let named = { member: "" };
 
 /** Holds the scope some work begins in: the returned check says whether requests and the screen
  *  still belong to it. The API client stamps a request with the tenant selected when it is SENT, so
  *  whatever writes after a late answer asks this first. Unlike useScopeSwitches, a switch away and
  *  back counts as the same scope, since a write then goes where it belongs. A member not known at the
- *  start may become known, and only a change from one member to another ends the scope then. */
+ *  start may become known: the first one named afterwards is the one the scope then belongs to. */
 export function holdScope(): () => boolean {
   const { tenant, whoami } = useTenantStore.getState();
   const sent = getTenant();
   const member = memberOf({ whoami });
-  const changes = memberChanges;
+  const before = named;
   return () => {
     const now = useTenantStore.getState();
     if (now.tenant !== tenant || getTenant() !== sent) return false;
-    return member ? memberOf(now) === member : memberChanges === changes;
+    return memberOf(now) === (member || (named === before ? "" : named.member));
   };
 }
 
@@ -344,9 +344,8 @@ function storeHas(named: (s: TenantStore) => boolean, withinMs?: number): Promis
 useTenantStore.subscribe((s, prev) => {
   const was = memberOf(prev);
   const now = memberOf(s);
-  const changed = !!was && was !== now;
-  if (changed) memberChanges++;
-  if ((s.tenant !== prev.tenant && (prev.tenant || prev.resolved)) || changed) {
+  if (!was && now) named = { member: now };
+  if ((s.tenant !== prev.tenant && (prev.tenant || prev.resolved)) || (was && was !== now)) {
     useScopeSwitches.setState((c) => ({ n: c.n + 1 }));
   }
 });

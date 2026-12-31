@@ -220,16 +220,19 @@ describe("a launch without attachments, a project or an offer", () => {
     expect(readRepoLast("site").kind).toBe("claude");
   });
 
-  it("does all of it when only the member became known meanwhile, and nothing when they then changed", async () => {
-    useTenantStore.setState({ whoami: null });
-    await late(home, () => toMember("member@example.com"));
-    expect(members()).toEqual(["late-1"]);
+  const FIRST = "member@example.com";
+  const SECOND = "second@example.com";
+  it.each([
+    ["became known", [FIRST], true],
+    ["became known and then changed", [FIRST, SECOND], false],
+    ["became known, changed and came back", [FIRST, SECOND, FIRST], true],
+  ])("follows a member not known at the start who %s", async (_, named, acts) => {
     useTenantStore.setState({ whoami: null });
     await late(home, async () => {
-      await toMember("member@example.com");
-      await toMember("second@example.com");
-    }, "late-2");
-    expect(members()).toEqual(["late-1"]);
+      for (const email of named) await toMember(email);
+    });
+    expect(members()).toEqual(acts ? ["late-1"] : []);
+    expect(opened).toHaveBeenCalledTimes(acts ? 1 : 0);
   });
 
   it.each([
@@ -275,6 +278,29 @@ describe("a quick launch", () => {
       expect(opened).toHaveBeenCalledWith("late-1");
       expect(readRepoLast("site").kind).toBe("space" in target ? undefined : "claude");
       expect(members()).toEqual("space" in target ? ["late-1"] : []);
+    });
+
+    // An old Agent refuses the managed driver, and the launch is sent again without it.
+    const refused = async (move: () => Promise<unknown>) => {
+      let done!: Promise<unknown>;
+      await act(async () => void (done = quickLaunch(target, "opencode", false)));
+      await settle();
+      expect(JSON.parse(String(fetchMock.mock.calls.find(([, init]) => init?.method === "POST")![1].body)).driver).toBe("managed");
+      await move();
+      await answer({ error: { code: "driver_unsupported", message: "no managed" } }, 400);
+      return done;
+    };
+    it.each(away)("sends no second create for an old Agent's managed refusal after %s", async (_name, move) => {
+      await refused(move);
+      expect(writes()).toEqual(["POST sessions"]);
+      expect(opened).not.toHaveBeenCalled();
+    });
+    it.each(stays)("sends the second create after %s", async (_name, move) => {
+      const done = refused(move);
+      await vi.waitFor(() => expect(writes()).toEqual(["POST sessions", "POST sessions"]));
+      await answer({ name: "late-1" });
+      await done;
+      expect(opened).toHaveBeenCalledWith("late-1");
     });
   });
 });
