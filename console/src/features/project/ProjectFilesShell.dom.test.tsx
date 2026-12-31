@@ -32,11 +32,14 @@ vi.mock("../../core/api/client.ts", () => ({
 
 const started: { target: { dir: string; repo: string }; opts: { kind: string; title: string; worktree: boolean; subdir: string } }[] = [];
 let startResult: "ok" | "reject" | "switch" = "ok";
+/** Holds the create's answer until it settles. */
+let answering: Promise<unknown> | null = null;
 vi.mock("../repos/useStartWork.ts", () => ({
   useStartWork: () => async (target: { dir: string; repo: string }, opts: never) => {
     started.push({ target, opts });
     if (startResult === "reject") throw new Error("network");
     if (startResult === "switch") tenantNow = "other";
+    await answering;
     return { ok: true, name: "s-new" };
   },
 }));
@@ -51,6 +54,7 @@ const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { useReposStore } = await import("../repos/store.ts");
+const { useTenantStore } = await import("../../core/store/tenant.ts");
 const { useFilesStore } = await import("../files/store.ts");
 
 let root: Root | null = null;
@@ -85,7 +89,9 @@ beforeEach(() => {
   started.length = 0;
   addedToSet.length = 0;
   startResult = "ok";
+  answering = null;
   tenantNow = "";
+  useTenantStore.setState({ whoami: { email: "member@example.com" } as never });
   useWorkspaceStore.setState({ state: "running" });
   useFilesStore.setState({ reveal: { path: null, n: 0, focus: false } });
   useReposStore.setState({ repos: [], loadState: "ok" });
@@ -189,6 +195,50 @@ describe("左ペインの右クリック「ここでシェルを開く」", () =
     await clickShell("repos/docs");
     expect(started).toHaveLength(2);
     expect(addedToSet).toEqual([]);
+  });
+
+  describe.each([
+    ["切り替えなし", "member@example.com", true],
+    ["別アカウントへ切り替え", "second@example.com", false],
+  ])("待っている間のアカウント: %s", (_, email, same) => {
+    const settle = async (release: () => void) => {
+      await act(async () => useTenantStore.setState({ whoami: { email } as never }));
+      await act(async () => release());
+      await act(async () => await new Promise((r) => setTimeout(r, 0)));
+    };
+
+    it("一覧の取得待ちの後は、同じアカウントのときだけ起動する", async () => {
+      let release!: () => void;
+      const read = new Promise<void>((r) => (release = r));
+      const real = useReposStore.getState().refresh;
+      useReposStore.setState({
+        repos: [],
+        loadState: "unreachable",
+        refresh: async () => {
+          await read;
+          useReposStore.setState({ loadState: "ok" });
+          return true;
+        },
+      });
+      try {
+        await clickShell("repos/docs");
+        expect(started).toHaveLength(0);
+        await settle(release);
+      } finally {
+        useReposStore.setState({ refresh: real });
+      }
+      expect(started).toHaveLength(same ? 1 : 0);
+    });
+
+    it("作成の応答待ちの後は、同じアカウントのときだけグループへ足す", async () => {
+      let release!: () => void;
+      answering = new Promise<void>((r) => (release = r));
+      await clickShell("repos/docs");
+      expect(started).toHaveLength(1);
+      expect(addedToSet).toEqual([]);
+      await settle(release);
+      expect(addedToSet).toEqual(same ? [["sessions", "s-new"]] : []);
+    });
   });
 
   it("ファイルには出ない", async () => {

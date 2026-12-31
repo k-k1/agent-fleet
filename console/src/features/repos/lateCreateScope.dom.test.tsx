@@ -232,6 +232,20 @@ describe("a launch without attachments, a project or an offer", () => {
     expect(members()).toEqual(["late-1"]);
   });
 
+  it.each([
+    ["a member who then became known", () => toMember("member@example.com")],
+    ["no member ever named, as in the dev auth mode", async () => {}],
+  ])("does all of it after a tenant switch away and back with %s", async (_, known) => {
+    useTenantStore.setState({ whoami: null });
+    await late(home, async () => {
+      await known();
+      await toTenant("other");
+      await toTenant("acme");
+    });
+    expect(opened).toHaveBeenCalledWith("late-1");
+    expect(members()).toEqual(["late-1"]);
+  });
+
   it.each(away)("sends no second create for an old Agent's managed refusal after %s", async (_, move) => {
     let r!: Promise<LaunchResult>;
     await act(async () => void (r = startWork({ dir: "", repo: "" }, { ...opts, driver: "managed" })));
