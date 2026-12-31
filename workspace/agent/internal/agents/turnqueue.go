@@ -459,25 +459,25 @@ func (q *TurnQueue) heldBack(in TurnInput) bool {
 	if !isHeld(in) || at.IsZero() {
 		at = q.now()
 	}
-	return HeldBack(q.name, at) || q.runOver(in)
+	over, err := q.runOver(in)
+	return over || err != nil || HeldBack(q.name, at)
 }
 
 // HeldBackNow is heldBack for a driver that has waited with an input it reserved. Under the lock.
 func (q *TurnQueue) HeldBackNow(in TurnInput) bool { return q.heldBack(in) }
 
-func (q *TurnQueue) runOver(in TurnInput) bool {
+func (q *TurnQueue) runOver(in TurnInput) (bool, error) {
 	began := runBegan(in.RunAt, in.queuedAt)
 	if !isRun(in.Origin.Kind) || began.IsZero() {
-		return false
+		return false, nil
 	}
-	over, _ := RunOver(q.name, began)
-	return over
+	return RunOver(q.name, began)
 }
 
 // letWait takes in out of the queue. Its file, if it has one, stays for DeliverHeld, unless it is the
 // prompt of a run that is over.
 func (q *TurnQueue) letWait(in TurnInput) {
-	if q.runOver(in) && q.releaseInput(in) {
+	if over, _ := q.runOver(in); over && q.releaseInput(in) {
 		in.onDisk = false
 		dropQueued(q.name, in, DropPaused)
 	}

@@ -89,8 +89,8 @@ func (m HoldMark) Stands() bool { return holdChanges.Load() == 0 && holdEpoch.Lo
 var HeldBack = func(session string, queuedAt time.Time) bool { return false }
 
 // RunOver, when set, says that a scheduled run that began then does not go on: its project was paused
-// since. No take-up brings it back. It is asked where HeldBack is, which holds the prompt when this
-// cannot be found out.
+// since. No take-up brings it back. It is asked where HeldBack is; a prompt waits while this cannot
+// be found out.
 var RunOver = func(session string, began time.Time) (over bool, err error) { return false, nil }
 
 // runBegan is when the run of a prompt began, as far as is known.
@@ -103,10 +103,11 @@ func runBegan(runAt, queuedAt time.Time) time.Time {
 
 func isRun(kind string) bool { return kind == OriginSchedule || kind == OriginScheduleManual }
 
-// heldBack says that hp must not be sent now. A scheduled prompt whose run is over is dropped.
+// heldBack says that hp must not be sent now. A scheduled prompt whose run is over is dropped, and one
+// of which that cannot be found out waits.
 func heldBack(name string, hp heldPeer) bool {
-	over, _ := dropOverRun(name, hp)
-	return over || isHeldOrigin(hp.origin()) && HeldBack(name, hp.QueuedAt)
+	over, err := dropOverRun(name, hp)
+	return over || err != nil || isHeldOrigin(hp.origin()) && HeldBack(name, hp.QueuedAt)
 }
 
 // dropOverRun says whether hp's run is over, and drops it then. An error means that it may still be there.

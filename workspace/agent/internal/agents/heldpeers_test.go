@@ -768,3 +768,20 @@ func TestACancelledRunIsNotTheLastPrompt(t *testing.T) {
 		t.Error("still the last prompt")
 	}
 }
+
+// A prompt of which nobody can tell whether its run is over is not sent, and is not reported either.
+func TestARunInDoubtWaits(t *testing.T) {
+	q := newQ(t, LedgerAtAccept)
+	prevOver, prevDrop := RunOver, OnHeldDropped
+	t.Cleanup(func() { RunOver, OnHeldDropped = prevOver, prevDrop })
+	OnHeldDropped = func(d HeldDrop) { t.Errorf("reported %+v", d) }
+	q.Accept(TurnInput{Prompt: "x", Origin: Origin{Kind: OriginSchedule}})
+	tk := q.Take()
+	RunOver = func(string, time.Time) (bool, error) { return false, os.ErrPermission }
+	if q.Commit(tk) {
+		t.Error("committed")
+	}
+	if held := loadHeld("tq"); len(held) != 1 || !heldBack("tq", held[0]) {
+		t.Errorf("held %+v", held)
+	}
+}

@@ -138,11 +138,19 @@ func TestALaterTurnIsNotTheRunsToStop(t *testing.T) {
 	if status, armed := arm(run); status != http.StatusOK || !armed {
 		t.Errorf("after its prompt: %d, armed %v", status, armed)
 	}
+	NoteTerminalInput("other", []byte("a draft"))
+	if !agents.LastPromptOfRun("other", run.Time) {
+		t.Error("superseded by keys that submit nothing")
+	}
 	if status, _ := arm(arrival{Time: run.Add(-time.Minute), run: true}); status != http.StatusConflict {
 		t.Errorf("an earlier run: %d", status)
 	}
 	for what, ends := range map[string]func(){
 		"the member's prompt": func() { agents.NotePrompt("other", time.Time{}); cancelStopArmOnNewPrompt("other") },
+		"an Enter in the terminal": func() {
+			NoteTerminalInput("other", []byte("x\r"))
+			setStopArm("other", false)
+		},
 		"an archive": func() {
 			markArchived(&session.Meta{Name: "other"})
 			setStopArm("other", false)
@@ -358,5 +366,27 @@ func TestTheWrittenStopOfARunGoesWithIt(t *testing.T) {
 	UpdateSessionMeta("other", func(m *session.Meta) bool { m.Archived = true; return true })
 	if _, _, err := setRunStopArm("other", run); err == nil {
 		t.Error("armed on the shelf")
+	}
+}
+
+// The budget's arm can be of the same second as one that a run has left behind.
+func TestTheBudgetsArmIsNotARuns(t *testing.T) {
+	now := time.Now()
+	at := now.Format(time.RFC3339)
+	m := session.Meta{Name: "nobody", StopAfterTurnAt: at, StopRunArmAt: at, StopRunAt: now.Format(time.RFC3339Nano)}
+	if _, live := session.StopArmedAt(m, now); live {
+		t.Fatal("the run's arm is live without its prompt")
+	}
+	armForCrossing(&m, now, now)
+	if _, live := session.StopArmedAt(m, now); !live || m.SpendCapArmAt != at {
+		t.Errorf("the budget's arm: live %v, %+v", live, m)
+	}
+	// One that is displaced keeps its run.
+	agents.NotePrompt("nobody", now)
+	defer agents.NotePrompt("nobody", time.Time{})
+	m = session.Meta{Name: "nobody", StopAfterTurnAt: at, StopRunArmAt: at, StopRunAt: now.Format(time.RFC3339Nano)}
+	armForCrossing(&m, now.Add(-time.Minute), now)
+	if m.SpendCapArmPrev != at || m.StopRunArmAt != at {
+		t.Errorf("displaced: %+v", m)
 	}
 }

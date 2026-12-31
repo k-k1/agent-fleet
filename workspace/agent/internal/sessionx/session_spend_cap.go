@@ -140,6 +140,10 @@ func armForCrossing(c *session.Meta, bound, now time.Time) {
 	}
 	c.StopAfterTurnAt = bound.Format(time.RFC3339)
 	c.SpendCapArmAt = c.StopAfterTurnAt
+	// Of the same second as the dead arm of a run. One that is put back later has another instant.
+	if c.StopRunArmAt == c.StopAfterTurnAt {
+		c.StopRunArmAt, c.StopRunAt = "", ""
+	}
 }
 
 // overSpendCapArmed: the session has crossed its budget and the cap has not been raised since.

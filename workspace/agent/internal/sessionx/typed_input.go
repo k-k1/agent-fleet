@@ -47,6 +47,9 @@ func NoteTerminalInput(name string, b []byte) {
 	if !bytes.ContainsAny(b, "\r\n") {
 		return
 	}
+	// Taken as a prompt also when it answers a dialog: with somebody at the terminal, the stop of a
+	// scheduled run (setRunStopArm) is better left out than put on their turn.
+	agents.NotePrompt(name, time.Time{})
 	m, ok := session.ReadMeta(name)
 	if !ok {
 		return
