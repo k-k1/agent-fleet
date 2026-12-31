@@ -29,7 +29,7 @@ const VIEWS: readonly string[] = MEMORY_VIEWS;
 
 export function MemoryTab() {
   const tr = useT();
-  const closeSettings = useSettingsUI((st) => st.closeSettings);
+  const closeSettingsThen = useSettingsUI((st) => st.closeSettingsThen);
   const wsState = useWorkspaceStore((s) => s.state);
   const startWs = useWorkspaceStore((s) => s.start);
   const running = wsState === "running";
@@ -53,8 +53,7 @@ export function MemoryTab() {
           onClick={() => {
             // The memories are a view of the left pane (ADR 0141 decision 8): the modal closes so
             // the view it shows is not hidden behind it.
-            closeSettings();
-            useLeftRail.getState().showView("memory");
+            closeSettingsThen(() => useLeftRail.getState().showView("memory"));
           }}
         >
           {tr("mem.open_view")}

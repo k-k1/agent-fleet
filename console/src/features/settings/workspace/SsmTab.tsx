@@ -303,7 +303,8 @@ function ProfileSection({
   // The sign-in whose name and portal are being edited on its header.
   const [editingSignIn, setEditingSignIn] = useState<SsmSignIn | null>(null);
   const [sf, setSf] = useState({ name: "", startUrl: "", ssoRegion: "" });
-  useReportEdited(f, editing ? profileForm(editing) : emptyProfile);
+  // `f` keeps what it held when the sign-in form takes the place of the profile's.
+  useReportEdited(f, editing ? profileForm(editing) : open ? emptyProfile : f);
   useReportEdited(sf, editingSignIn ? pick(editingSignIn, emptySignIn) : sf);
   const logout = useProfileLogout();
   const loggingOut = useAwsLoginStore((st) => st.loggingOut);

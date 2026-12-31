@@ -199,6 +199,9 @@ interface SettingsUIStore {
   clearSettingsView(): void;
   clearPreviewAddPort(): void;
   closeSettings(): void;
+  /** Closes the screen, then runs `go`, which shows what the screen would hide. Neither happens
+   *  when the member stays with input that is not saved, so never put `go` after closeSettings(). */
+  closeSettingsThen(go: () => void): void;
   openAdmin(): void;
   closeAdmin(): void;
   openTenantSettings(section?: string, opts?: { slug?: string; userKey?: string; app?: string }): void;
@@ -285,10 +288,14 @@ export const useSettingsUI = create<SettingsUIStore>((set, get) => ({
     set({ previewAddPort: null });
   },
   closeSettings() {
+    get().closeSettingsThen(() => {});
+  },
+  closeSettingsThen(go) {
     // Close-on-back is handled by ui/Modal (useBackClose); just drop the flag.
-    leaveSettingsPage(null, () =>
-      set({ settingsOpen: false, previewAddPort: null, settingsTarget: null, settingsView: null, settingsItem: null }),
-    );
+    leaveSettingsPage(null, () => {
+      set({ settingsOpen: false, previewAddPort: null, settingsTarget: null, settingsView: null, settingsItem: null });
+      go();
+    });
   },
 
   // The admin modal rides on the same ui/Modal as the personal settings, so close-on-back is

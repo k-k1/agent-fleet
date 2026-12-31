@@ -96,8 +96,8 @@ function PagerDutyCard({ st, reload }: { st: PagerDutyConn | undefined; reload: 
   const tr = useT();
   const toast = useToast();
   const [key, setKey] = useState("");
-  useReportDirty(key !== "");
   const [eu, setEu] = useState(false);
+  useReportDirty(key !== "" || eu);
   const [busy, setBusy] = useState(false);
 
   const save = async () => {
@@ -113,6 +113,7 @@ function PagerDutyCard({ st, reload }: { st: PagerDutyConn | undefined; reload: 
         return;
       }
       setKey("");
+      setEu(false);
       reload();
     } finally {
       setBusy(false);
@@ -477,6 +478,7 @@ function AWSCard({ st, reload }: { st: AwsMcpConn | undefined; reload: () => voi
     setWrite(false);
   });
   const p = useAWSProfile(ops.formOpen);
+  useReportDirty(ops.formOpen && (endpoint !== AWS_MCP_ENDPOINTS[0] || write));
 
   const save = async () => {
     if (p.ok) await ops.save({ ...p.body(), endpoint, write }, putAwsMcp);

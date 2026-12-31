@@ -138,6 +138,9 @@ function ForgeCard({ f, reload }: { f: ForgeConn; reload: () => void }) {
 
 type Stage = { at: "idle" } | { at: "form" } | { at: "trust"; probe: ForgeCertProbe } | { at: "refused"; probe: ForgeCertProbe; msg: string };
 
+/** The URL the form opens with. */
+const blankBase = (kind: ForgeKind): string => (kind === "gitlab" ? GITLAB_COM : "");
+
 function ForgeAddCard({ reload }: { reload: () => void }) {
   const tr = useT();
   const toast = useToast();
@@ -146,12 +149,12 @@ function ForgeAddCard({ reload }: { reload: () => void }) {
   const [kind, setKind] = useState<ForgeKind>("gitlab");
   const [base, setBase] = useState(GITLAB_COM);
   const [token, setToken] = useState("");
-  useReportDirty(stage.at !== "idle" && token !== "");
+  useReportDirty(stage.at !== "idle" && (token !== "" || base !== blankBase(kind)));
   const [busy, setBusy] = useState(false);
 
   const open = (k: ForgeKind) => {
     setKind(k);
-    setBase(k === "gitlab" ? GITLAB_COM : "");
+    setBase(blankBase(k));
     setToken("");
     setStage({ at: "form" });
   };

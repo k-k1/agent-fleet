@@ -275,7 +275,9 @@ shape a change has to fit.
     and Back, Esc and the return of the focus are the ones of every dialog.
   - A form that keeps its input until a save reports it with `useReportDirty` or
     `useReportEdited` (`parts/dirtyScope.tsx`), so that leaving the page asks first. Everything
-    that leaves goes through `leaveSettingsPage` in `features/settings/store.ts`.
+    that leaves goes through `leaveSettingsPage` in `features/settings/store.ts`. What a page shows
+    behind the screen it hands to `closeSettingsThen`: a statement after `closeSettings()` would run
+    even when the member stays.
   - Every setting has an entry in `features/settings/items` and its element carries
     `data-settings-item`. `?settings=<id>` on the Console's URL opens it (`items/link.ts`).
     What can hide an item has to open for it: a disclosure says what it `holds`, a page with

@@ -237,7 +237,8 @@ CSS を持つ。一覧は `ls console/src/features`。製品が画面ごとに�
     戻る・Esc・フォーカスの戻り先は、ほかのダイアログと同じ仕組みで動く。
   - 保存するまで入力を持つフォームは、`useReportDirty` か `useReportEdited`（`parts/dirtyScope.tsx`）で
     それを知らせる。ページを離れるときに確認を出すためである。離れる操作はすべて
-    `features/settings/store.ts` の `leaveSettingsPage` を通す。
+    `features/settings/store.ts` の `leaveSettingsPage` を通す。画面の後ろに何かを出す処理は
+    `closeSettingsThen` に渡す。`closeSettings()` の次の行に書くと、利用者が残ったときにも動いてしまう。
   - 設定はどれも `features/settings/items` に項目を持ち、要素に `data-settings-item` を付ける。
     Console の URL の `?settings=<id>` でその項目が開く（`items/link.ts`）。項目を隠すものは、
     その項目のために開くこと: 折りたたみは `holds` で中身を示し、ビューのあるページの項目は

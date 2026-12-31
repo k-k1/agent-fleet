@@ -141,8 +141,8 @@ function SvnCard({ servers, reload }: { servers: SvnServer[]; reload: () => void
   const [prefix, setPrefix] = useState("");
   const [user, setUser] = useState("");
   const [pass, setPass] = useState("");
-  useReportDirty(prefix !== "" || user !== "" || pass !== "");
   const [trust, setTrust] = useState(false);
+  useReportDirty(prefix !== "" || user !== "" || pass !== "" || trust);
   const [busy, setBusy] = useState(false);
 
   const save = async () => {

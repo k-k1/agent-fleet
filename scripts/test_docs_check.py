@@ -867,7 +867,7 @@ def rail_tab_keys(path):
 class RealSettingTabsTests(unittest.TestCase):
     """The real catalogue against the items the two settings rails define."""
 
-    RAILS = ("console/src/features/settings/SettingsDialog.tsx", "console/src/features/settings/tenant/tenantScope.tsx")
+    RAILS = ("console/src/features/settings/SettingsScreen.tsx", "console/src/features/settings/tenant/tenantScope.tsx")
 
     def test_rail_reader_accepts_either_quote_and_skips_comments(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -50,7 +50,9 @@ export function ProviderKeyCard({
   const [presetId, setPresetId] = useState(presets[0]?.id ?? "");
   const [customEnv, setCustomEnv] = useState("");
   const [key, setKey] = useState("");
-  useReportDirty(key !== "");
+  // A save clears the fields and leaves the provider chosen.
+  const [savedPreset, setSavedPreset] = useState(presetId);
+  useReportDirty(key !== "" || customEnv !== "" || presetId !== savedPreset);
   const [busy, setBusy] = useState(false);
   const active = presets.find((p) => p.id === presetId) ?? presets[0];
   const envName = active ? (active.env || customEnv.trim().toUpperCase()) : "";
@@ -67,6 +69,7 @@ export function ProviderKeyCard({
       }
       setKey("");
       setCustomEnv("");
+      setSavedPreset(presetId);
       reload();
     } finally {
       setBusy(false);

@@ -13,8 +13,9 @@ export const LICENSES_TXT = "third-party-licenses.txt";
 
 export function openThirdPartyLicenses(): void {
   // Settings is a modal over the layout: left open it would hide the pane this call opens.
-  useSettingsUI.getState().closeSettings();
-  useLayoutStore.getState().openTarget({
-    content: { kind: "doc", docTitle: t("about.licenses_title"), docContent: "", docUrl: LICENSES_MD },
-  });
+  useSettingsUI.getState().closeSettingsThen(() =>
+    useLayoutStore.getState().openTarget({
+      content: { kind: "doc", docTitle: t("about.licenses_title"), docContent: "", docUrl: LICENSES_MD },
+    }),
+  );
 }

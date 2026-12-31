@@ -24,13 +24,14 @@ export function openMemoryView(view: MemoryViewKey = "proposals", opts: OpenMemo
       ? { kind: "memory", memoryView: view, proposalId: opts.proposalId }
       : { kind: "memory", memoryView: view };
   // Settings is a modal over the layout: left open it would hide the pane this call opens.
-  useSettingsUI.getState().closeSettings();
-  const st = useLayoutStore.getState();
-  const existing = allViews(st.layout).find((p) => p.content.kind === "memory");
-  if (existing) {
-    st.setPaneTarget(existing.id, { content });
-    st.selectTab(existing.id);
-    return;
-  }
-  st.openTarget({ content });
+  useSettingsUI.getState().closeSettingsThen(() => {
+    const st = useLayoutStore.getState();
+    const existing = allViews(st.layout).find((p) => p.content.kind === "memory");
+    if (existing) {
+      st.setPaneTarget(existing.id, { content });
+      st.selectTab(existing.id);
+      return;
+    }
+    st.openTarget({ content });
+  });
 }

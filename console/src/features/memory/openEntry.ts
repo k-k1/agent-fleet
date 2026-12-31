@@ -30,22 +30,23 @@ export function memoryEntryContent(m: MemoryEntryTarget, gone = false): Extract<
  *  memory beside it; the active-pane route would swap this very pane's content under the buffer. */
 export function openMemoryEntry(m: MemoryEntryTarget, opts: { gone?: boolean; inNew?: boolean } = {}): void {
   // Settings is a modal over the layout: left open it would hide the pane this call opens.
-  useSettingsUI.getState().closeSettings();
-  const content = memoryEntryContent(m, !!opts.gone);
-  const st = useLayoutStore.getState();
-  // A memory forgotten or brought back since its pane was opened is the same memory (sameTarget
-  // ignores `gone`): openTarget alone would focus that pane and keep its stale state, so the pane
-  // is retargeted in place.
-  const existing = content.name
-    ? allViews(st.layout).find(
-        (p) => p.content.kind === "memoryEntry" && p.content.scope === content.scope && p.content.project === content.project && p.content.name === content.name,
-      )
-    : undefined;
-  if (existing) {
-    st.setPaneTarget(existing.id, { content });
-    st.selectTab(existing.id);
-    return;
-  }
-  if (opts.inNew) st.openTargetInNew({ content });
-  else st.openTarget({ content });
+  useSettingsUI.getState().closeSettingsThen(() => {
+    const content = memoryEntryContent(m, !!opts.gone);
+    const st = useLayoutStore.getState();
+    // A memory forgotten or brought back since its pane was opened is the same memory (sameTarget
+    // ignores `gone`): openTarget alone would focus that pane and keep its stale state, so the pane
+    // is retargeted in place.
+    const existing = content.name
+      ? allViews(st.layout).find(
+          (p) => p.content.kind === "memoryEntry" && p.content.scope === content.scope && p.content.project === content.project && p.content.name === content.name,
+        )
+      : undefined;
+    if (existing) {
+      st.setPaneTarget(existing.id, { content });
+      st.selectTab(existing.id);
+      return;
+    }
+    if (opts.inNew) st.openTargetInNew({ content });
+    else st.openTarget({ content });
+  });
 }

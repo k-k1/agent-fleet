@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 // store.ts (and its import chain: layout store, api client) reads localStorage at
@@ -135,5 +138,37 @@ describe("settings modal — scroll target", () => {
     ui.getState().openSettings("agents", { target: "codex" });
     ui.getState().closeSettings();
     expect(ui.getState().settingsTarget).toBeNull();
+  });
+});
+
+describe("settings screen — closing it to show something else", () => {
+  const ui = () => store.useSettingsUI.getState();
+
+  it("does what follows only once the screen may close", async () => {
+    const go = vi.fn(() => expect(ui().settingsOpen).toBe(false));
+    ui().openSettings("display");
+    let answer = (_leave: boolean) => {};
+    const off = store.guardSettingsLeave(() => new Promise<boolean>((resolve) => (answer = resolve)));
+    ui().closeSettingsThen(go);
+    expect(go).not.toHaveBeenCalled();
+    answer(false);
+    await Promise.resolve();
+    expect([go.mock.calls.length, ui().settingsOpen]).toEqual([0, true]);
+    ui().closeSettingsThen(go);
+    answer(true);
+    await Promise.resolve();
+    expect([go.mock.calls.length, ui().settingsOpen]).toEqual([1, false]);
+    off();
+    // Closed already, or nothing to lose: in the same tick.
+    ui().closeSettingsThen(go);
+    expect(go).toHaveBeenCalledTimes(2);
+  });
+
+  // A statement after closeSettings() runs even when the member stays on the page.
+  it("closeSettings() is called by the screen alone; everything else gives what follows to closeSettingsThen", () => {
+    const src = fileURLToPath(new URL("../..", import.meta.url));
+    const files = (readdirSync(src, { recursive: true }) as string[]).filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f));
+    const callers = files.filter((f) => /\bcloseSettings\(\)(?! \{|:)/.test(readFileSync(join(src, f), "utf8").replace(/\/\/.*|\/\*[\s\S]*?\*\//g, "")));
+    expect(callers).toEqual([join("features", "settings", "SettingsScreen.tsx")]);
   });
 });

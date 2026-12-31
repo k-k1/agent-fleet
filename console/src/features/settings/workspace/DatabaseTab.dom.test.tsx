@@ -51,9 +51,9 @@ const openSessionTerminal = vi.fn();
 vi.mock("../../sessions/open.ts", () => ({
   openSessionTerminal: (...a: unknown[]) => openSessionTerminal(...a),
 }));
-const closeSettings = vi.fn();
+const closeSettingsThen = vi.fn();
 vi.mock("../store.ts", () => ({
-  useSettingsUI: { getState: () => ({ closeSettings }) },
+  useSettingsUI: { getState: () => ({ closeSettingsThen }) },
 }));
 
 import { DatabaseTab } from "./DatabaseTab.tsx";
@@ -136,7 +136,7 @@ beforeEach(() => {
   api.mockReset();
   apiJSON.mockReset();
   openSessionTerminal.mockReset();
-  closeSettings.mockReset();
+  closeSettingsThen.mockReset().mockImplementation((go: () => void) => go());
   vi.useFakeTimers();
 });
 
@@ -304,7 +304,7 @@ describe("DatabaseTab", () => {
     expect(body.dir).toBeUndefined();
     expect(body.initial_prompt).toBe("af-db connect postgres --db=af_agent_fleet_9af42b");
     // The modal covers the pane the session opens in, so it has to get out of the way.
-    expect(closeSettings).toHaveBeenCalled();
+    expect(closeSettingsThen).toHaveBeenCalled();
     expect(openSessionTerminal).toHaveBeenCalledWith("sh-abc123");
   });
 

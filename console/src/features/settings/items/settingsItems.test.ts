@@ -67,7 +67,7 @@ const NOT_ITEMS: NotItem[] = [
   { at: S + "connect/TokenCapabilities.tsx#TokenCapabilities", source: 'openSettings("memory:settings")', why: "goes to another page" },
   { at: S + "connect/TokensTab.tsx#TokensTab", source: "<DirectionNote", why: "goes to another page" },
   { at: S + "mcp/McpTab.tsx#McpTab/direction", source: "<DirectionNote", why: "goes to another page" },
-  { at: S + "memory/MemoryTab.tsx#MemoryTab", source: "closeSettings()", why: "goes to the memory view" },
+  { at: S + "memory/MemoryTab.tsx#MemoryTab", source: "closeSettingsThen(", why: "goes to the memory view" },
   { at: S + "memory/MemoryTab.tsx#MemoryTab", source: "<ViewNav", why: "switches the view of the page" },
   { at: S + "memory/MemorySnapshotsTab.tsx#MemorySnapshotsTab", source: "<ViewNav", why: "switches the view of the page" },
   { at: S + "memory/views/AgentMemoryStatus.tsx#AgentMemoryStatus", source: "onOpenSettings", why: "switches the view of the page" },

@@ -152,10 +152,9 @@ function EngineRow({ eng, onRefresh }: { eng: DBEngine; onRefresh: () => void })
       return;
     }
     void useSessionsStore.getState().refresh();
-    // The settings modal covers the pane the session just opened in.
-    useSettingsUI.getState().closeSettings();
     assertBody(res);
-    openSessionTerminal(res.name);
+    // The settings screen covers the pane the session opens in.
+    useSettingsUI.getState().closeSettingsThen(() => openSessionTerminal(res.name));
   };
 
   const handleDrop = async (db: DBDatabase) => {
