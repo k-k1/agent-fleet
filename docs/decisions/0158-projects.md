@@ -2,7 +2,7 @@
 
 English | [日本語](0158-projects.ja.md)
 
-- Status: **accepted** (2026-12-26). Decided with the owner; the two open questions were measured and settled on 2026-12-31 ("Measured before the coordinator"). Step 1 is implemented (`internal/projectx`, `internal/sessionx/session_project*.go`, `console/src/features/projects`). Step 2 is not built yet
+- Status: **accepted** (2026-12-26). Decided with the owner; the two open questions were measured and settled on 2026-12-31 ("Measured before the coordinator"). Step 1 is implemented (`internal/projectx`, `internal/sessionx/session_project*.go`, `console/src/features/projects`). Of step 2 the coordinator and the project's view are implemented (`internal/sessionx/session_coordinator.go`, `console/src/features/projects`); pausing is not built yet
 - Follow-ups: #7059 (step 2)
 - Tracking: #7059
 - Related: [0036](0036-working-sets.md) (working sets) / [0073](0073-session-spawned-sessions.md) (child sessions) /

@@ -120,6 +120,11 @@ func TestHandleAgentKinds(t *testing.T) {
 	if l := by["lcpp"]; !l.ManagedOnly || !l.ManagedDefault || l.InstructionDelivery != deliveryPrompt {
 		t.Errorf("lcpp = %+v", l)
 	}
+	for kind, want := range map[string][]string{"claude": {"tui"}, "codex": {"managed"}, "cursor": nil, "shell": nil} {
+		if got := by[kind].CoordinatorDrivers; !slices.Equal(got, want) {
+			t.Errorf("%s: coordinatorDrivers = %v, want %v", kind, got, want)
+		}
+	}
 	if c := by["cursor"]; c.Instructions != "no" || c.InstructionsReason != "no_user_scope" || !c.ManagedDefault {
 		t.Errorf("cursor = %+v", c)
 	}

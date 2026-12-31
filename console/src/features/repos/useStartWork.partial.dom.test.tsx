@@ -21,6 +21,7 @@ vi.mock("../memo/launchStash.ts", () => ({ stashLaunchDraft: (...a: unknown[]) =
 const openSessionChat = vi.fn();
 vi.mock("../sessions/open.ts", () => ({ openSessionChat: (...args: unknown[]) => openSessionChat(...args), openSessionTerminal: vi.fn() }));
 
+const { useLayoutStore } = await import("../../layout/store.ts");
 const { useStartWork } = await import("./useStartWork.ts");
 const { setTenant, apiJSONStatus: statusCall } = await import("../../core/api/client.ts");
 const { useFirstPrompts } = await import("../projects/firstPrompt.ts");
@@ -991,6 +992,39 @@ describe("a launch from a project", () => {
     expect(body).not.toHaveProperty("dir");
     expect(body).not.toHaveProperty("project_files");
     expect(apiJSONStatus).not.toHaveBeenCalled();
+  });
+
+  describe("of its coordinator", () => {
+    const lead = (replaces: string, driver = "") =>
+      start!(
+        { dir: "", repo: "", seedless: true, project: { id: "prj_1", folder: "", coordinator: { replaces } } },
+        { kind: "claude", driver, model: "", effort: "", startMode: "normal", prompt: "look", title: "Shop", images: [], subdir: "", base: "", newBranch: "", worktree: false },
+      );
+    const panes = () => useLayoutStore.getState().layout.cols.flatMap((c) => c.cells.flatMap((x) => x.views.map((v) => v.content)));
+
+    it("names the one to replace and no repository, and opens the project's pane", async () => {
+      openSessionChat.mockClear();
+      await act(async () => void (await lead("old")));
+      const body = apiJSON.mock.calls[0][2];
+      expect(body).toMatchObject({ project_id: "prj_1", coordinator: true, coordinator_replaces: "old", initial_prompt: "look", title: "Shop" });
+      expect(body).not.toHaveProperty("project_repo");
+      expect(body).not.toHaveProperty("dir");
+      expect(openSessionChat).not.toHaveBeenCalled();
+      expect(panes()).toContainEqual({ kind: "project", projectId: "prj_1" });
+      await act(async () => void (await lead("")));
+      expect(apiJSON.mock.calls.at(-1)![2]).not.toHaveProperty("coordinator_replaces");
+    });
+
+    it("says a refusal in the Console's words, and never tries another execution method", async () => {
+      apiJSON.mockResolvedValue({ error: { code: "coordinator_changed", message: "raw" } });
+      let r: unknown;
+      await act(async () => void (r = await lead("old")));
+      expect(r).toEqual({ ok: false });
+      expect(toasts()).toContain(t("err.coordinator_changed"));
+      apiJSON.mockClear().mockResolvedValue({ error: { code: "driver_unsupported", message: "raw" } });
+      await act(async () => void (await lead("old", "managed")));
+      expect(apiJSON.mock.calls.filter((c) => c[0] === "api/projects/launch")).toHaveLength(1);
+    });
   });
 
   it("opens nothing in a workspace the member moved to meanwhile", async () => {

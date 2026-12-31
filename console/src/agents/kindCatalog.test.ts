@@ -8,7 +8,7 @@ vi.mock("../core/auth/authExpired.ts", () => ({ isAuthExpired: () => expired }))
 vi.mock("../core/api/client.ts", () => ({ apiJSON: async () => ({}), api: (...a: unknown[]) => apiMock(...a), getTenant: () => tenant }));
 
 const { AGENTS, agentOf, availableKinds, repoLaunchKinds } = await import("./registry.ts");
-const { FALLBACK_KIND_FACTS, catalogKinds, kindFacts, kindRoutes, parseKindCatalog, setKindCatalog } = await import("./kindCatalog.ts");
+const { FALLBACK_KIND_FACTS, catalogKinds, kindFacts, kindRoutes, coordinatorDriver, parseKindCatalog, setKindCatalog } = await import("./kindCatalog.ts");
 const { loadKindCatalog, loadKindCatalogAfter, resetKindCatalog, syncKindCatalogTenant } = await import("./kindCatalogLoad.ts");
 const { MCP_KINDS, mcpKinds } = await import("../features/settings/mcp/mcpWire.ts");
 const { SESSION_KINDS } = await import("../types/session.ts");
@@ -356,6 +356,16 @@ describe("loadKindCatalog", () => {
     resetKindCatalog();
     await vi.advanceTimersByTimeAsync(120_000);
     expect(apiMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("coordinator kinds (ADR 0158)", () => {
+  afterEach(() => setKindCatalog(null));
+  it("follows the live answer, and names none without one", () => {
+    expect(coordinatorDriver("claude")).toBeNull();
+    const row = (kind: string, coordinatorDrivers?: unknown) => ({ kind, managedOnly: false, managedDefault: false, mcpClient: "yes", coordinatorDrivers });
+    setKindCatalog(parseKindCatalog({ kinds: [row("claude", ["tui"]), row("codex", ["managed"]), row("cursor"), row("kiro", "tui")] }));
+    expect(["claude", "codex", "cursor", "kiro", "nope"].map(coordinatorDriver)).toEqual(["", "managed", null, null, null]);
   });
 });
 

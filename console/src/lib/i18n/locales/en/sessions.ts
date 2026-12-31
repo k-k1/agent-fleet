@@ -605,6 +605,8 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "launch.subdir_hint": "The agent starts in this folder. Empty = the repository root.",
   "launch.subdir_wt_hint": "Starts at the same relative path inside the new worktree. Empty = its root.",
   "launch.first_prompt": "First prompt (optional)",
+  "launch.first_task": "First task",
+  "launch.first_task_ph": "What the coordinator should get done",
   "launch.first_prompt_ph": "Optional",
   "launch.first_prompt_empty": "Sends this prompt after launch. If empty, it just opens without sending.",
   "launch.launching": "Launching…",

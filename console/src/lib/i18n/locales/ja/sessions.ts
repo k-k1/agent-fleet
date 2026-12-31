@@ -612,6 +612,8 @@ export const sessions = {
   "launch.subdir_hint": "エージェントをこのフォルダで起動します。空ならリポジトリ直下になります。",
   "launch.subdir_wt_hint": "新しいワークツリー内の同じ相対パスで起動します。空ならワークツリー直下になります。",
   "launch.first_prompt": "最初のプロンプト（任意）",
+  "launch.first_task": "最初の依頼",
+  "launch.first_task_ph": "何を進めてほしいかを書きます",
   "launch.first_prompt_ph": "任意",
   "launch.first_prompt_empty": "起動後にこのプロンプトを送信します。空なら送信せず開くだけ。",
   "launch.launching": "起動中…",

@@ -90,6 +90,10 @@ type kindEntryWire struct {
 	// (agents.CredentialResolver), sorted. Live only. Absent when the kind has no resolver or did
 	// not answer within usableRoutesBudget (unknown, not "none"); an empty list is "none".
 	UsableRoutes *[]string `json:"usableRoutes,omitempty"`
+	// CoordinatorDrivers are the execution methods ("tui", "managed") under which a session of the
+	// kind can be a project's coordinator (agents.Coordinating). Live only: the Console offers none
+	// where the Agent could not start one.
+	CoordinatorDrivers []string `json:"coordinatorDrivers,omitempty"`
 	// Chat says whether the kind's assistant chat backend is offered: true when it has one and the
 	// policy allows one of the backend's routes. Absent for a kind with no chat backend. Live only.
 	Chat *bool `json:"chat,omitempty"`
@@ -216,6 +220,7 @@ func buildKindCatalog(live bool) kindCatalogWire {
 		e.InstructionsReason = instrUnsupportedOf(k)
 		if live {
 			e.InstructionDelivery = instrDeliveryOf(k)
+			e.CoordinatorDrivers = sessionx.CoordinatorDrivers(k)
 			if ro, ok := sessionx.AgentOf(k).(agents.RouteOfferer); ok {
 				e.Routes = slices.Sorted(slices.Values(ro.OfferedRoutes()))
 			} else if ra, ok := sessionx.AgentOf(k).(agents.RouteAdapter); ok {
