@@ -1324,6 +1324,22 @@ func TestNoInputBesideAStopThatIsUnderWay(t *testing.T) {
 			if _, ref := reserveInput(own); ref == nil || ref.Code != "projects_busy" {
 				t.Errorf("a live runtime: %+v", ref)
 			}
+			// The stop is known by name, also when the record cannot be read.
+			record, err := os.ReadFile(session.MetaPath(own.Name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(session.MetaPath(own.Name), []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for _, unattended := range []bool{true, false} {
+				if err := pressUnlessPausedFor(own.Name, unattended, press); err == nil {
+					t.Errorf("unattended %v: pressed without a record", unattended)
+				}
+			}
+			if err := os.WriteFile(session.MetaPath(own.Name), record, 0o600); err != nil {
+				t.Fatal(err)
+			}
 			if pressed != 0 {
 				t.Errorf("%d Enters beside the stop", pressed)
 			}

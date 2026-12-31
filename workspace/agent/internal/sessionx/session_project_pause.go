@@ -121,10 +121,11 @@ func pressUnlessPaused(name string, press func() error) error {
 }
 
 // pressUnlessPausedFor is pressUnlessPaused for a sender that may be there. A record that cannot be
-// read holds back what nobody attends to, and lets the member's own input through as elsewhere.
+// read holds back what nobody attends to, and lets the member's own input through as elsewhere, unless
+// a stop for a pause is known to be under way.
 func pressUnlessPausedFor(name string, unattended bool, press func() error) error {
 	m, st := readMetaDecide(name)
-	if st == session.MetaUnreadable && !unattended {
+	if st == session.MetaUnreadable && !unattended && !stopUnderWay(name) {
 		return press()
 	}
 	if st == session.MetaUnreadable {
