@@ -11,13 +11,13 @@ import type { MutableRefObject } from "react";
 // one. `onClose` is read through a ref so a parent re-render with a fresh inline
 // callback doesn't re-register the layer; only `active` toggling joins/leaves.
 //
-// The cleanup's own history.back() also fires a popstate — asynchronously, after
-// the stack has already been updated. Untracked, that echo was indistinguishable
-// from a user back-press and hit whatever layer was on top by then: UI-closing
-// the top of a STACKED pair cascaded into the one below, and SWAPPING modals in
-// one commit closed the incoming modal right after it opened (launch flow Ph2 hub →
-// Start working). `suppress` counts those self-inflicted pops so the shared
-// listener swallows exactly that many popstates before treating one as the user's.
+// Going back in the history is asynchronous, and three rules follow from that:
+//   - The popstate it causes is not the user's. Untracked, it hit whatever layer was on top by then:
+//     closing the top of a stacked pair closed the one below too. `suppress` counts those pops.
+//   - A layer that comes in the commit another goes in takes over its entry. Measured in Chromium: a
+//     pushState right after history.back() is lost, since the step back still lands on the entry
+//     chosen before it, and a later press then leaves the Console.
+//   - For the same reason a layer that comes while a step back is under way gets its entry after it.
 //
 // The guard entry carries { afModal: true }; App's drawer popstate logic keys off
 // { drawer: true }, so the two histories don't collide.
@@ -32,14 +32,39 @@ interface Layer {
 
 const stack: Layer[] = [];
 let suppress = 0;
+/** Entries whose layer is gone and that are still in the history. */
+let spare = 0;
+/** Layers that wait for their entry until a step back has landed. */
+let waiting = 0;
 let wired = false;
+
+function pushEntry(): void {
+  try {
+    history.pushState({ __af: true, afModal: true }, "");
+  } catch {}
+}
+
+function dropSpare(): void {
+  if (!spare || suppress) return;
+  const n = spare;
+  spare = 0;
+  if (!history.state?.afModal) return;
+  suppress++;
+  try {
+    history.go(-n);
+  } catch {
+    suppress--;
+  }
+}
 
 function wire(): void {
   if (wired || typeof window === "undefined") return;
   wired = true;
   window.addEventListener("popstate", () => {
     if (suppress > 0) {
-      suppress--; // echo of a cleanup's history.back(), not a user back-press
+      suppress--; // our own step back, not a user back-press
+      for (; waiting > 0; waiting--) pushEntry();
+      dropSpare();
       return;
     }
     const top = stack[stack.length - 1];
@@ -49,9 +74,7 @@ function wire(): void {
       // The press is refused: restore the entry it consumed, or the next one would fall through to
       // the layer below, and then to the page behind the Console.
       top.closedByBack = false;
-      try {
-        history.pushState({ __af: true, afModal: true }, "");
-      } catch {}
+      pushEntry();
     }
   });
 }
@@ -65,22 +88,20 @@ export function useBackClose(onClose: (() => BackAnswer) | undefined, active = t
     wire();
     const layer: Layer = { cb, closedByBack: false };
     stack.push(layer);
-    try {
-      history.pushState({ __af: true, afModal: true }, "");
-    } catch {}
+    if (spare > 0) spare--;
+    else if (suppress > 0) waiting++;
+    else pushEntry();
     return () => {
       const i = stack.lastIndexOf(layer);
       if (i >= 0) stack.splice(i, 1);
-      // Closed by UI (Esc / backdrop / button), not by back: consume the guard
-      // entry we pushed so we don't leave a dead step in the history — and mark
-      // the resulting popstate as ours (see `suppress` above).
-      if (!layer.closedByBack && history.state && history.state.afModal) {
-        suppress++;
-        try {
-          history.back();
-        } catch {
-          suppress--;
-        }
+      if (layer.closedByBack) return;
+      // Closed by UI (Esc / backdrop / button), not by back: its entry must not stay as a dead step
+      // in the history. The microtask runs after the effects of this commit, so after a layer that
+      // takes the entry over.
+      if (waiting > 0) waiting--;
+      else if (history.state?.afModal) {
+        spare++;
+        queueMicrotask(dropSpare);
       }
     };
   }, [on]);
