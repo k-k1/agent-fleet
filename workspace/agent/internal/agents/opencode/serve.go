@@ -113,6 +113,9 @@ type Supervisor struct {
 	// A seam for tests: it lets one Supervisor observe that reading without swapping the shared
 	// refreshOAuthAsync, which any other reader of the account cache would also reach.
 	firstReading func()
+	// resubscribeAfter replaces the timer of the event monitor's resubscribe wait. A seam for
+	// tests: it tells one that the monitor is in that wait, and holds it there.
+	resubscribeAfter func() <-chan time.Time
 	// accountDropped is closed once the daemon this supervisor started last has dropped the
 	// account view (readAccountAfterPublish); nil before any (waitAccountDropped).
 	accountDropped chan struct{}
@@ -1134,9 +1137,16 @@ func (s *Supervisor) monitorEvents(ctx context.Context, addr string, gen int) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(time.Second):
+		case <-s.resubscribeTimer():
 		}
 	}
+}
+
+func (s *Supervisor) resubscribeTimer() <-chan time.Time {
+	if s.resubscribeAfter != nil {
+		return s.resubscribeAfter()
+	}
+	return time.After(time.Second)
 }
 
 // sseClient has no timeout, and carries the same auth as every other call.

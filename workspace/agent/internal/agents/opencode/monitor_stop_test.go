@@ -54,11 +54,20 @@ func TestStopServeLoopsForTestEndsTheEventMonitor(t *testing.T) {
 			t.Cleanup(srv.Close)
 			t.Setenv(serveAddrEnv, srv.URL)
 
-			s := &Supervisor{}
+			waiting := make(chan struct{}, 1)
+			resume := make(chan time.Time)
+			s := &Supervisor{resubscribeAfter: func() <-chan time.Time {
+				select {
+				case waiting <- struct{}{}:
+				default:
+				}
+				return resume // only the stop, or a failed test, ends the wait
+			}}
 			defer StopServeLoopsForTest()
 			// Runs before the stop above: a monitor that ignores it must not hang the package.
 			defer func() {
 				free()
+				defer close(resume) // after the generation moves on, so a released monitor returns
 				s.mu.Lock()
 				defer s.mu.Unlock()
 				s.gen++
@@ -76,9 +85,11 @@ func TestStopServeLoopsForTestEndsTheEventMonitor(t *testing.T) {
 				// Nothing probes while the stream is held, so only the stop can reach this.
 				gone.Store(true)
 			} else {
-				// Lets the monitor reach its resubscribe wait. The result does not depend on it:
-				// a stop that lands earlier ends the monitor too.
-				time.Sleep(200 * time.Millisecond)
+				select {
+				case <-waiting:
+				case <-time.After(10 * time.Second):
+					t.Fatal("the monitor never reached its resubscribe wait")
+				}
 			}
 			stopped := make(chan struct{})
 			go func() { StopServeLoopsForTest(); close(stopped) }()
