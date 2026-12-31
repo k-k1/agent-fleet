@@ -131,6 +131,9 @@ export function StartModal(props: StartModalProps) {
       }
       onClose={onClose}
       lockClose={busy}
+      // Locked, it keeps its place in the Escape and back stacks: joining again when the lock lifts
+      // would put it above an SSM login that showed meanwhile.
+      holdKeys
     >
       {/* Also started over when a seeded space is dropped: the form reads it only on mount. */}
       <StartContents {...props} key={`${form}:${props.seedSpace ?? ""}`} busy={busy} setBusy={setBusy} inScope={inScope} onSsmStarted={onSsmStarted} />

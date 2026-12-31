@@ -132,6 +132,10 @@ export function StartHost() {
   const refreshSessions = useSessionsStore((s) => s.refresh);
   const [ssmLogin, setSsmLogin] = useState<{ run: number; name: string; close: () => void } | null>(null);
   const login = ssmLogin?.run === switches ? ssmLogin : null;
+  // Dialogs stack in mount order, so a hub opened while a login shows alone would cover it: the
+  // hub waits for that login to end. Not mounted again above it, which would restart its poll.
+  const [hubWaitsFor, setHubWaitsFor] = useState<object | null>(null);
+  const hubWaits = !!login && hubWaitsFor === login;
   // A login already shown stays: a second create still out must not replace it mid sign-in.
   const onSsmStarted = (name: string, close: () => void) => {
     const run = useScopeSwitches.getState().n;
@@ -188,6 +192,7 @@ export function StartHost() {
       setProjects(false);
       setCarry(false);
       draft.reset({ prompt: seed.prompt, attachments: seed.attachments });
+      if (!show) setHubWaitsFor(login);
       setShow(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- draft.reset is a fresh closure each render
@@ -215,7 +220,7 @@ export function StartHost() {
   // to, so the back-to-hub action is offered only while the hub is open.
   return (
     <>
-      {show && (
+      {show && !hubWaits && (
         <StartModal
           // A space-seeded opening starts the contents over, also in a hub already open: the form
           // reads its space and title only when it mounts. Never a key on the dialog itself: mounted
