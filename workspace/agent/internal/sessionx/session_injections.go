@@ -218,11 +218,19 @@ func ClearStagedInjections() error {
 	sessionLockMu.Lock() // held by every write of a record
 	defer sessionLockMu.Unlock()
 	var errs []error
-	for _, pattern := range []string{filepath.Join(fstore.StagingSubdir, "*"), ".restore-*"} {
-		staged, err := filepath.Glob(filepath.Join(injectionStore.Dir(), pattern))
-		errs = append(errs, err)
-		for _, p := range staged {
-			if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	for dir, prefix := range map[string]string{
+		filepath.Join(injectionStore.Dir(), fstore.StagingSubdir): "",
+		injectionStore.Dir(): ".restore-",
+	} {
+		staged, err := os.ReadDir(dir)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
+		for _, e := range staged {
+			if e.IsDir() || !strings.HasPrefix(e.Name(), prefix) {
+				continue
+			}
+			if err := os.Remove(filepath.Join(dir, e.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				errs = append(errs, err)
 			}
 		}

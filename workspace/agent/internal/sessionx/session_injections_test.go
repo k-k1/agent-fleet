@@ -367,7 +367,16 @@ func TestOrphanInjections(t *testing.T) {
 
 // What a killed Agent left unfinished holds the prompt's text too. A finished record stays.
 func TestClearStagedInjections(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	// A home is a name, not a pattern: as one, this would match its neighbour home1.
+	root := t.TempDir()
+	t.Setenv("HOME", filepath.Join(root, "home1"))
+	publishSession(t, "sother1")
+	recordOperatorInjection("sother1", "kept")
+	other := filepath.Join(injectionStore.Dir(), fstore.StagingSubdir, "sother1.123")
+	if err := os.WriteFile(other, []byte("prompt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", filepath.Join(root, "home[1]"))
 	if err := ClearStagedInjections(); err != nil {
 		t.Fatalf("no store yet: %v", err)
 	}
@@ -390,5 +399,19 @@ func TestClearStagedInjections(t *testing.T) {
 	}
 	if got := operatorInjections("sstage1"); !slices.Equal(got, []string{"kept"}) {
 		t.Errorf("record = %q", got)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Errorf("a file of another home: %v", err)
+	}
+
+	// A directory that cannot be listed may hold such a copy, so it is reported.
+	if err := os.RemoveAll(filepath.Join(dir, fstore.StagingSubdir)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, fstore.StagingSubdir), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ClearStagedInjections(); err == nil {
+		t.Error("a staging directory that cannot be listed was not reported")
 	}
 }
