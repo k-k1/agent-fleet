@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,7 +20,7 @@ import (
 )
 
 // gatePaneFake is a copilot session whose real pane records the first line it is sent, while the
-// screens the Agent reads are captured copilot frames: before until a line arrives, then after.
+// screens the Agent reads are captured copilot frames: before until the Enter, then after.
 type gatePaneFake struct {
 	t             *testing.T
 	name, got     string
@@ -51,7 +52,9 @@ func newGatePane(t *testing.T, name, before, after string) *gatePaneFake {
 		InitialPromptState: session.InitialPromptPending})
 	tn := session.TmuxName(name)
 	out, err := tmuxx.CombinedOutput("new-session", "-d", "-s", tn, "-x", "200", "-y", "50", "-e", "GOT="+p.got,
-		"bash --norc -c "+session.ShellQuote(`echo up; read -r line; echo "$line" >"$GOT"; sleep 60`)+" # "+session.ExitRecorder(name))
+		// The sleep is longer than submitSettle below: a shell that records the line late, as on a
+		// busy host, on every run.
+		"bash --norc -c "+session.ShellQuote(`echo up; read -r line; sleep 0.2; echo "$line" >"$GOT"; sleep 60`)+" # "+session.ExitRecorder(name))
 	if err != nil {
 		t.Fatalf("tmux new-session: %v %s", err, out)
 	}
@@ -64,11 +67,23 @@ func newGatePane(t *testing.T, name, before, after string) *gatePaneFake {
 	p.pane = tmuxx.SessionPaneID(tn)
 
 	restoreSubmitSeams(t)
+	// A read that follows the Enter waits for the pane to record the line. Without the wait the
+	// short submitSettle races the shell: the watch reads before's empty composer and calls the
+	// prompt taken.
+	var entering atomic.Bool
+	submitPause = func(d time.Duration) {
+		time.Sleep(d)
+		entering.Store(true)
+	}
 	captureBootPane = func(context.Context, string) (string, error) {
-		if b, _ := os.ReadFile(p.got); len(b) > 0 {
-			return p.after, nil
+		for deadline := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
+			if b, _ := os.ReadFile(p.got); len(b) > 0 {
+				return p.after, nil
+			}
+			if !entering.Load() || time.Now().After(deadline) {
+				return p.before, nil
+			}
 		}
-		return p.before, nil
 	}
 	submitCheckWindow, submitCheckEvery = 2*time.Second, 10*time.Millisecond
 	submitSettle = 50 * time.Millisecond
@@ -80,11 +95,11 @@ func restoreSubmitSeams(t *testing.T) {
 	capture, window, every := captureBootPane, submitCheckWindow, submitCheckEvery
 	settle, enter, pause, budget := submitSettle, heldEnterEvery, initialHeldPause, initialHeldBudget
 	observe, key, erase, round, press := enterObserve, keyTimeout, eraseBudget, eraseEvery, pressKeys
-	short, launch := lockedRead, paneLaunch
+	short, launch, submit := lockedRead, paneLaunch, submitPause
 	t.Cleanup(func() {
 		enterObserve, keyTimeout, eraseBudget, eraseEvery = observe, key, erase, round
 		pressKeys = press
-		lockedRead, paneLaunch = short, launch
+		lockedRead, paneLaunch, submitPause = short, launch, submit
 		captureBootPane, submitCheckWindow, submitCheckEvery = capture, window, every
 		submitSettle, heldEnterEvery, initialHeldPause, initialHeldBudget = settle, enter, pause, budget
 	})
