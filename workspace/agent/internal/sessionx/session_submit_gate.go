@@ -350,6 +350,7 @@ func nudgeDraft(g agents.SubmitGate, name, pane, text, launch string, mark uint6
 		return nil
 	}
 	defer unlock()
+	defer holdBox(name)()
 	ctx, cancel := context.WithTimeout(context.Background(), lockedRead)
 	defer cancel()
 	if id, _, ok := paneLaunch(ctx, session.TmuxName(name)); !ok || id != launch {

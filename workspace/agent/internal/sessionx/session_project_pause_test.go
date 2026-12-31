@@ -1015,8 +1015,7 @@ func TestAStopTypesNothingBehindAPrompt(t *testing.T) {
 		t.Errorf("%d keys behind a draft", n)
 	}
 	show(composerFrame)
-	box := &boxMark{name: m.Name, pane: pane}
-	(&boxMark{name: m.Name, pane: pane, on: true}).remove()
+	box := newBoxMark(m.Name, pane)
 	if err := box.set(true); err != nil {
 		t.Fatal(err)
 	}
@@ -1099,23 +1098,107 @@ func TestALaunchKeepsTheMarkWithItsPrompt(t *testing.T) {
 	}
 }
 
-// The repair of a delivery that shows no turn leaves the mark too.
-func TestAnUnconfirmedResendKeepsTheMark(t *testing.T) {
+// panesMark is the mark on dialogPane's pane, "" for none.
+func panesMark(t *testing.T) string {
+	t.Helper()
+	token, err := newBoxMark("", "%3").read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
+const leftPrompt = "use tabs instead"
+
+func shortDelivery(t *testing.T) {
+	prevConfirm, prevRetry, prevBusy := deliveryConfirmWindow, deliveryRetryWindow, deliveryPaneBusy
+	t.Cleanup(func() {
+		deliveryConfirmWindow, deliveryRetryWindow, deliveryPaneBusy = prevConfirm, prevRetry, prevBusy
+	})
+	deliveryConfirmWindow, deliveryRetryWindow = 50*time.Millisecond, 50*time.Millisecond
+}
+
+// The repair of a delivery leaves the mark while the box shows the prompt, also when a spinner, which
+// can be that of other work, has it judged as started.
+func TestAResendKeepsTheMarkWithItsPrompt(t *testing.T) {
 	m, _, keys, show := rejectedPlanReply(t, false)
 	enterBlocker = storedDialog
-	prevConfirm, prevRetry := deliveryConfirmWindow, deliveryRetryWindow
-	t.Cleanup(func() { deliveryConfirmWindow, deliveryRetryWindow = prevConfirm, prevRetry })
-	deliveryConfirmWindow, deliveryRetryWindow = 50*time.Millisecond, 50*time.Millisecond
-	bin, _, _ := strings.Cut(os.Getenv("PATH"), ":")
-	for _, frame := range []string{strings.Replace(composerFrame, "❯", "❯ use tabs instead", 1), composerFrame} {
-		show(frame)
+	shortDelivery(t)
+	shown := strings.Replace(composerFrame, "❯", "❯ "+leftPrompt, 1)
+	for name, c := range map[string]struct{ spinner, taken bool }{
+		"no sign": {false, false}, "a spinner": {true, false}, "gone from the box": {true, true},
+	} {
+		show(shown)
+		_, _ = newBoxMark("", "%3").option("set-option", "-p", "-u", "-t", "%3", promptLeftOption)
 		before := enterCount(keys())
-		if _, err := confirmPromptDelivery(m, "%3", "use tabs instead", deliveryBaseline(m), pendingPlanOf(m.Name)); err == nil || enterCount(keys()) != before+1 {
-			t.Fatalf("%v; keys %q", err, keys())
+		base := deliveryBaseline(m)
+		base.paneBusy = false
+		deliveryPaneBusy = func(string) bool {
+			if enterCount(keys()) == before {
+				return false
+			}
+			if c.taken {
+				show(composerFrame)
+			}
+			return c.spinner
 		}
-		if _, err := os.Stat(filepath.Join(bin, "left")); err != nil {
-			t.Errorf("the mark is gone: %v", err)
+		_, err := confirmPromptDelivery(m, "%3", leftPrompt, base, pendingPlanOf(m.Name))
+		if (err == nil) != c.spinner || enterCount(keys()) != before+1 {
+			t.Fatalf("%s: %v; keys %q", name, err, keys())
 		}
-		_ = os.Remove(filepath.Join(bin, "left"))
+		if left := panesMark(t); (left == "") != c.taken {
+			t.Errorf("%s: mark %q", name, left)
+		}
+	}
+}
+
+// A send that ends late takes away its own mark only.
+func TestAMarkIsItsSendsOwn(t *testing.T) {
+	m, _, _, show := rejectedPlanReply(t, false)
+	show(composerFrame)
+	older, newer := newBoxMark(m.Name, "%3"), newBoxMark(m.Name, "%3")
+	for _, b := range []*boxMark{older, newer} {
+		if err := b.set(true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	older.release(true, false)
+	if got := panesMark(t); got != newer.token {
+		t.Errorf("the mark is %q, want the newer send's", got)
+	}
+	newer.release(true, false)
+	if got := panesMark(t); got != "" {
+		t.Errorf("the mark %q stays", got)
+	}
+}
+
+// A further Enter waits for a send that is at the box, and does not submit what that one left.
+func TestAFurtherEnterIsNotForAnotherSendsText(t *testing.T) {
+	m, _, keys, show := rejectedPlanReply(t, false)
+	enterBlocker = storedDialog
+	for name, press := range map[string]func(*boxMark){
+		"resend": func(b *boxMark) { _, _ = resendEnter(m, b, leftPrompt, pendingPlanOf(m.Name)) },
+		"nudge":  func(b *boxMark) { nudgeEnter(b) },
+	} {
+		show(strings.Replace(composerFrame, "❯", "❯ "+leftPrompt, 1))
+		before := enterCount(keys())
+		release := holdBox(m.Name)
+		done := make(chan struct{})
+		go func() { defer close(done); press(newBoxMark(m.Name, "%3")) }()
+		time.Sleep(100 * time.Millisecond)
+		if n := enterCount(keys()) - before; n != 0 {
+			t.Errorf("%s: %d Enters beside another send", name, n)
+		}
+		other := newBoxMark(m.Name, "%3")
+		if err := other.set(false); err != nil {
+			t.Fatal(err)
+		}
+		show(strings.Replace(composerFrame, "❯", "❯ [Pasted text #1 +5 lines]", 1))
+		release()
+		<-done
+		if n := enterCount(keys()) - before; n != 0 {
+			t.Errorf("%s: %d Enters for the text of another send", name, n)
+		}
+		other.remove()
 	}
 }

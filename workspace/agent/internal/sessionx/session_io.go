@@ -553,13 +553,14 @@ var submitPause = time.Sleep
 // is returned as it is, without errPromptNotTyped: the text may be in the composer.
 func typeLineAndSubmitGuarded(marks *promptMarks, pane string, guard, beforeEnter func() error) error {
 	if !marks.forStop {
-		l := boxWriter(marks.name)
-		l.Lock()
-		defer l.Unlock()
+		defer holdBox(marks.name)()
 	}
-	box := &boxMark{name: marks.name, pane: pane}
+	box := marks.box
+	if box == nil {
+		box = newBoxMark(marks.name, pane)
+	}
 	err := typeAndEnter(marks, pane, guard, beforeEnter, box)
-	if err == nil && !marks.keepsMark || errors.Is(err, errPromptNotTyped) && !box.stays {
+	if err == nil && marks.box == nil || errors.Is(err, errPromptNotTyped) && !box.stays {
 		box.remove()
 	}
 	return err
@@ -1064,7 +1065,7 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 	var plan string // the plan pending when the keys last went in, for the delivery retry's look
 	// The marks go on with the keys and off with the working mark (beginSubmit). Not from the boot
 	// waits above, and not after a try that typed nothing.
-	marks := &promptMarks{name: name, prompt: prompt, unattended: true, keepsMark: true}
+	marks := &promptMarks{name: name, prompt: prompt, unattended: true, box: newBoxMark(name, pane)}
 	defer marks.release()
 	submit := func(again bool, until time.Time) error {
 		if gated {
@@ -1130,6 +1131,7 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 			return &heldInBox{draft: draft}
 		}
 		defer unlock()
+		defer holdBox(name)()
 		ctx, cancel := context.WithTimeout(context.Background(), min(lockedRead, time.Until(until)))
 		defer cancel()
 		if id, _, ok := paneLaunch(ctx, tn); !ok || id != boot.launch {
@@ -1240,13 +1242,8 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 	}
 	// Every Enter can have been swallowed. Without word of the turn the mark goes only when the box is
 	// seen empty, or cannot be read and took the Enters.
-	arrived, enterFailed := false, false
-	defer func() {
-		empty, reads := boxEmpty(name, pane)
-		if arrived || empty || !reads && !enterFailed {
-			(&boxMark{name: name, pane: pane, on: true}).remove()
-		}
-	}()
+	enterFailed := false
+	defer func() { marks.box.release(metaOK && promptReceived(meta, base, prompt), enterFailed) }()
 	// A freshly booted CLI can coalesce the paste and swallow the Enter that arrives
 	// inside the paste window (the Console's seedSubmit nudges for the same reason).
 	// A second Enter after the window closes is a no-op if the first already submitted.
@@ -1260,7 +1257,7 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 	} else if st, ok := status.Read(sid); !ok || st.Rev == before.Rev || !status.ModalState(st.State) {
 		// A dialog recorded since proves the first Enter submitted, and a second one would answer it.
 		if !connectorSignInOnPane(kind, pane) {
-			enterFailed = pressUnlessPaused(name, func() error { return pressEnter(pane) }) != nil
+			enterFailed = !nudgeEnter(marks.box)
 		}
 	}
 	// A real task starts a turn — mark working so the chip reacts before the agent's hook,
@@ -1275,7 +1272,7 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 	// best-effort.
 	if metaOK && base.logs != nil {
 		// A queued initial prompt (held) still counts: the CLI has it and runs it next.
-		if _, err := confirmPromptDelivery(meta, pane, prompt, base, plan); err != nil {
+		if _, err := confirmDelivery(meta, marks.box, prompt, base, plan); err != nil {
 			log.Printf("initial prompt delivery UNCONFIRMED for %s: %v", name, err)
 			if errors.Is(err, errSubmitLeft) { // seen in the box, so it has not arrived
 				noteInitialPromptReason(name, raised, errSubmitLeft.code, "")
@@ -1283,7 +1280,6 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 			}
 			return session.InitialPromptUnknown
 		}
-		arrived = true
 		return session.InitialPromptDelivered
 	}
 	// No conversation log to diff: the kind's own source may still say whether a turn started.
@@ -1302,6 +1298,16 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 	}
 	// Typed, and nothing to say whether it landed.
 	return session.InitialPromptUnknown
+}
+
+// nudgeEnter presses the second Enter of a launch prompt, for a kind without a submit gate, and says
+// whether tmux sent it. A box that somebody else has written to since gets none.
+func nudgeEnter(box *boxMark) bool {
+	defer holdBox(box.name)()
+	if box.foreign() {
+		return false
+	}
+	return pressUnlessPaused(box.name, func() error { return pressEnter(box.pane) }) == nil
 }
 
 // disconnectRemoteControl best-effort disconnects an active claude.ai Remote
@@ -1342,11 +1348,9 @@ func typeRemoteControl(name, pane string) {
 		return
 	}
 	defer l.Unlock()
-	box := &boxMark{name: name, pane: pane}
-	if box.set(false) != nil || box.stays {
+	if left, err := newBoxMark(name, pane).read(); err != nil || left != "" {
 		return
 	}
-	defer box.remove()
 	if empty, _ := boxEmpty(name, pane); !empty {
 		return
 	}

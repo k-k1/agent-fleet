@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -152,31 +153,61 @@ func leftByPause() error { return fmt.Errorf("%w: %w", errLeftByPause, errSubmit
 // the pane, and outlives the Agent as the text does.
 const promptLeftOption = "@af_prompt_left"
 
-// boxMark is that mark for one send. It is set before the text goes in and removed once the text is
-// gone, so a text that stays has it whatever fails in between: with no mark, nothing is typed.
+// boxMark is that mark for one send, whose token is the option's value. It is set before the text goes
+// in and removed once the text is gone, so a text that stays has it whatever fails in between: with no
+// mark, nothing is typed. A send that finds the mark of an earlier one puts its own in the place, and
+// the earlier one then has nothing left to remove.
+//
+// Everything but release needs the box held (holdBox).
 type boxMark struct {
-	name, pane string
-	on         bool // set by this send, or found
-	stays      bool // the box may hold a text that is not this send's, or that this send leaves
+	name, pane, token string
+	on                bool // set by this send
+	stays             bool // the box may hold a text that is not this send's, or that this send leaves
+}
+
+var boxMarks atomic.Uint64
+
+func newBoxMark(name, pane string) *boxMark {
+	return &boxMark{name: name, pane: pane, token: fmt.Sprintf("%x-%x", time.Now().UnixNano(), boxMarks.Add(1))}
+}
+
+func (b *boxMark) option(args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), enterTimeout)
+	defer cancel()
+	return tmuxx.CombinedOutputContext(ctx, args...)
+}
+
+// read answers the token on the pane, "" for none.
+func (b *boxMark) read() (string, error) {
+	out, err := b.option("show-options", "-p", "-q", "-v", "-t", b.pane, promptLeftOption)
+	return strings.TrimSpace(string(out)), err
+}
+
+// foreign says whether the pane has the mark of another send.
+func (b *boxMark) foreign() bool {
+	token, err := b.read()
+	return err == nil && token != "" && token != b.token
 }
 
 // set marks the pane. alone asks for an input box with nothing else in it: text typed behind a prompt
 // that was left there would be submitted with it. When in doubt that is refused, and a restart of the
 // session clears the way.
 func (b *boxMark) set(alone bool) error {
-	ctx, cancel := context.WithTimeout(context.Background(), enterTimeout)
-	defer cancel()
-	out, err := tmuxx.CombinedOutputContext(ctx, "set-option", "-p", "-o", "-t", b.pane, promptLeftOption, "1")
-	if err != nil && !strings.Contains(string(out), "already set") {
+	out, err := b.option("set-option", "-p", "-o", "-t", b.pane, promptLeftOption, b.token)
+	b.stays = err != nil && strings.Contains(string(out), "already set")
+	if b.stays {
+		if alone {
+			if empty, _ := boxEmpty(b.name, b.pane); !empty {
+				return errSubmitLeft
+			}
+			b.stays = false
+		}
+		out, err = b.option("set-option", "-p", "-t", b.pane, promptLeftOption, b.token)
+	}
+	if err != nil {
 		return textErr(err, out)
 	}
-	b.on, b.stays = true, err != nil
-	if b.stays && alone {
-		if empty, _ := boxEmpty(b.name, b.pane); !empty {
-			return errSubmitLeft
-		}
-		b.stays = false
-	}
+	b.on = true
 	return nil
 }
 
@@ -184,21 +215,46 @@ func (b *boxMark) remove() {
 	if !b.on {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), enterTimeout)
-	defer cancel()
-	if out, err := tmuxx.CombinedOutputContext(ctx, "set-option", "-p", "-u", "-t", b.pane, promptLeftOption); err != nil && !tmuxPaneGone(err, out) {
-		log.Printf("session %s: its input box stays marked as holding a prompt: %v", b.name, err)
+	token, err := b.read()
+	if err == nil && token != "" && token != b.token {
+		return
+	}
+	if err == nil {
+		_, err = b.option("set-option", "-p", "-u", "-t", b.pane, promptLeftOption)
+	}
+	if err != nil {
+		log.Printf("session %s: its input box may stay marked as holding a prompt: %v", b.name, err)
 	}
 }
 
-// boxWriters has a lock for each session, held from before a text goes into its input box until its
-// Enter is settled, by a send and by the command a stop types. The mark cannot serve for that: it says
-// that a text may be left, not that somebody is at work.
+// release ends a send whose Enters are through. Each of them can have been swallowed, so the mark goes
+// only when the prompt was received or the box is seen empty, or when the box cannot be read and took
+// the Enters.
+func (b *boxMark) release(received, enterFailed bool) {
+	defer holdBox(b.name)()
+	if !received {
+		if empty, reads := boxEmpty(b.name, b.pane); !empty && (reads || enterFailed) {
+			return
+		}
+	}
+	b.remove()
+}
+
+// boxWriters has a lock for each session. It is held from the look at the input box until the Enter
+// that follows from it is settled, by a send, by its later Enters and by the command a stop types. The
+// mark cannot serve for that: it says that a text may be left, not that somebody is at work. It comes
+// after the terminal lock and before the locks of the pause.
 var boxWriters sync.Map
 
 func boxWriter(name string) *sync.Mutex {
 	l, _ := boxWriters.LoadOrStore(name, &sync.Mutex{})
 	return l.(*sync.Mutex)
+}
+
+func holdBox(name string) (release func()) {
+	l := boxWriter(name)
+	l.Lock()
+	return l.Unlock
 }
 
 // boxEmpty says whether the input box is seen to hold nothing, and whether the kind's box can be read
