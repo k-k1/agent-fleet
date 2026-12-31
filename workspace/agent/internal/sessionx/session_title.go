@@ -370,6 +370,11 @@ func titleRealTurns(turns []transcript.Turn) (real []transcript.Turn, queueRun b
 // envelope, standing instruction, data label and ref note are boilerplate shared by every run of
 // the queue); the others lose their envelope line. A project's block is dropped. Any other text is returned unchanged.
 func envelopePayload(text string) (payload string, queue bool) {
+	if first, rest, ok := strings.Cut(text, "\n"); ok && strings.HasPrefix(first, "[agent-fleet:spawn ") && strings.HasSuffix(first, "]") {
+		if task := projectx.WithoutBlock(rest); task != rest {
+			return task, false
+		}
+	}
 	text = projectx.WithoutBlock(text)
 	if strings.HasPrefix(text, queueEnvelopeOpen) {
 		return queueItemsPayload(text), true

@@ -36,6 +36,13 @@ it("folds the project's text of a marked turn and leaves a quote of it whole", (
   expect(host.textContent!.split("[agent-fleet:project id=prj_1]")).toHaveLength(2);
 });
 
+it("shows who started a coordinator's child, and folds the project's text", () => {
+  render([{ role: "user", text: "[agent-fleet:spawn from=s1abc]\n" + text, idx: 1, anchorId: "u1", project: true, source: "spawn" }]);
+  expect(host.querySelector(".mt-project-text")!.textContent).toBe('Project: "Shop"');
+  expect(host.querySelector(".markdown")!.textContent).toBe("[agent-fleet:spawn from=s1abc]\nLook at it.");
+  expect(host.querySelector(".mt-peer")!.textContent).toContain("s1abc");
+});
+
 it("copies the task, and the whole message while the project's text is open", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });

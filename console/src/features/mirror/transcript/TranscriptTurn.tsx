@@ -195,7 +195,9 @@ function TranscriptTurnImpl({
   // session sent (peer, spawn): that one is written in whatever language the sending agent
   // drifted into, exactly like an answer. Only its body is sent; the envelope stays verbatim.
   const fromSession = fromPeer || fromSpawn || fromMcp;
-  const envelope = fromSession && !turn.bash && !turn.cmd ? splitSessionEnvelope(turn.text || "") : null;
+  // The project's text is shown apart, so it is not part of what is translated.
+  const project = isUser && turn.project ? splitProjectBlock(turn.text || "") : { block: "", task: turn.text || "" };
+  const envelope = fromSession && !turn.bash && !turn.cmd ? splitSessionEnvelope(project.task) : null;
   const tx = isUser ? (envelope?.body.trim() ? caps.translate : undefined) : caps.translate;
   // A reply that is over while background work keeps its trace unfolded is translated from its
   // final answer — the slice that will stay visible once it folds — rather than from the whole
@@ -238,9 +240,8 @@ function TranscriptTurnImpl({
   const copyParts = visibleParts;
   // A session message shown translated: the envelope as it was, then the translated body.
   const envelopeTx = envelope && txShown ? tx?.get(envelope.body) : undefined;
-  // The project's text is shown apart, and copying takes it along only while it is open.
+  // Copying takes the project's text along only while it is open.
   const [projectOpen, setProjectOpen] = useState(false);
-  const project = isUser && turn.project ? splitProjectBlock(turn.text || "") : { block: "", task: turn.text || "" };
   const userText = envelopeTx !== undefined ? (envelope!.head ? envelope!.head + "\n\n" : "") + envelopeTx : project.task;
   const copyText = isUser
     ? project.block && projectOpen ? turn.text || "" : userText

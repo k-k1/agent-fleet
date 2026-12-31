@@ -732,7 +732,15 @@ func SpawnEnvelope(parent, prompt string) string {
 	if prompt == "" || !session.ValidName(parent) {
 		return prompt
 	}
-	return "[agent-fleet:spawn from=" + parent + "] " + prompt
+	return spawnLine(parent) + " " + prompt
+}
+
+// spawnLine is the envelope alone, "" without a parent.
+func spawnLine(parent string) string {
+	if !session.ValidName(parent) {
+		return ""
+	}
+	return "[agent-fleet:spawn from=" + parent + "]"
 }
 
 // SpawnRenameRefusal keeps a parent's rename off a title the USER chose (ADR 0073 decision 4,

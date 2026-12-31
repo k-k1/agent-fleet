@@ -123,14 +123,18 @@ export function splitSessionEnvelope(text: string): { head: string; body: string
 // task (ADR 0158 decision 5). The Agent composes it and keeps the two marks out of everything the
 // member wrote, so the first closing mark on a line of its own ends the block
 // (workspace/agent/internal/projectx/block.go). Text without a whole block is all task.
+// The envelope of a child of the coordinator stays in front of the task: it is not the project's.
 // Only for a turn the Agent marked (Turn.project): the marks alone can be a quote.
 const PROJECT_OPEN = "[agent-fleet:project id=";
 const PROJECT_CLOSE = "\n[/agent-fleet:project]";
+const SPAWN_LINE_RE = /^\[agent-fleet:spawn from=[^\]\s]+\]\r?\n/;
 export function splitProjectBlock(text: string): { block: string; task: string } {
-  const s = text.trimStart();
+  const whole = text.trimStart();
+  const head = SPAWN_LINE_RE.exec(whole)?.[0] ?? "";
+  const s = whole.slice(head.length);
   const end = s.startsWith(PROJECT_OPEN) ? s.indexOf(PROJECT_CLOSE) : -1;
   if (end < 0) return { block: "", task: text };
-  return { block: s.slice(s.indexOf("\n") + 1, end).trim(), task: s.slice(end + PROJECT_CLOSE.length).trim() };
+  return { block: s.slice(s.indexOf("\n") + 1, end).trim(), task: head + s.slice(end + PROJECT_CLOSE.length).trim() };
 }
 
 // STUDIO_SIGNAL_PREFIX opens the one line the image studio appends to a message it sends

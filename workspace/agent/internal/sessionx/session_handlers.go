@@ -1019,7 +1019,7 @@ func createSession(w http.ResponseWriter, r *http.Request, req CreateReq) {
 	defer c.releaseQueueDir()
 	defer c.releaseCreated()
 	defer c.closeLaunchWatch()
-	if !c.validateOptions() || !c.resolveDriver() || !c.checkModel() || !c.checkRoute() || !c.resolveWorkingCopy() || !c.judgeDeferredDefault() || !c.identify() || !c.composeQueue() {
+	if !c.validateOptions() || !c.resolveDriver() || !c.checkModel() || !c.checkRoute() || !c.resolveWorkingCopy() || !c.judgeDeferredDefault() || !c.identify() || !c.composeQueue() || !c.joinProject() {
 		return
 	}
 	meta, ok := c.armMeta()

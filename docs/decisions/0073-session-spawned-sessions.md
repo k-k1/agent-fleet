@@ -724,6 +724,15 @@ job feels done.
   behaviour and is speculation. What is demonstrated is that the provenance is lost, and that is
   reason enough to close it.
 
+**Amendment (2026-12-31, #7059): a child of a project's coordinator can belong to the project.** When the
+parent is the current coordinator of a project ([0158](0158-projects.md) decision 4) and the child's
+working copy is, or hangs off, a repository of the project's list, the child records the project and the
+project's text stands between the envelope and the task. The Agent derives this from the parent and the
+directory; `create_session` has no argument for it, and naming a project is still refused. The envelope
+stays the first line. Everything else in this record applies to such a child as to any other: who may
+steer it, the budget and the depth. When the project cannot be read, the child is not started. The first
+prompt of a child that joins is stored, so the member can have it sent again when it did not arrive.
+
 ## Rejected alternatives
 
 - **Let `report_to` carry a session name.** ADR 0041 already rejected this. A report is addressed
