@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,6 +22,17 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/enginegw"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
+
+// testEngineGateway is newEngineGateway for a test: its cleanup waits for the gateway's
+// detached goroutines, which write to the store after the answer has gone out. Call it after
+// the store is opened, so that the wait runs before the store closes.
+func testEngineGateway(t *testing.T, mgr *manager, reg *engineRegistry) enginegw.Gateway {
+	t.Helper()
+	g := newEngineGateway(mgr, reg)
+	g.Detached = &sync.WaitGroup{}
+	t.Cleanup(g.Detached.Wait)
+	return g
+}
 
 // engineTenantGateFixture builds one tenant nobody has restricted (ADR 0084 decision 7: nil
 // resolves to allowed) and one explicitly denied both roles, each with one member, plus a
@@ -93,7 +105,7 @@ func engineTenantGateFixture(t *testing.T) (g enginegw.Gateway, membershipID map
 		ByKey:   map[string]*engineRuntimeState{"llm": e},
 		SignKey: engineSignKey([]byte(strings.Repeat("k", 32))),
 	}
-	g = newEngineGateway(&manager{store: st}, reg)
+	g = testEngineGateway(t, &manager{store: st}, reg)
 	return g, membershipID
 }
 

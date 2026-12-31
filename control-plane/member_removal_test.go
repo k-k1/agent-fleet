@@ -390,7 +390,17 @@ func TestRemoveMembershipDoesNotWaitForASlowStop(t *testing.T) {
 
 	start := time.Now()
 	w := callRemoveMembership(mgr, `{"tenant_slug":"sales","user_key":"leaver-acme-co-jp"}`)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"workspace_stop":"pending"`) {
+	pending := strings.Contains(w.Body.String(), `"workspace_stop":"pending"`)
+	release := sync.OnceFunc(func() { close(f.hold) })
+	// A failure below must not leave the held stop to write to a closed store. Its audit row
+	// is its last store write.
+	t.Cleanup(func() {
+		release()
+		if pending {
+			waitAudit(t, st, sales.ID, "membership.remove.stop_workspace", 1)
+		}
+	})
+	if w.Code != http.StatusOK || !pending {
 		t.Fatalf("remove: %d %s, want 200 with workspace_stop pending", w.Code, w.Body.String())
 	}
 	if d := time.Since(start); d > 5*time.Second {
@@ -403,7 +413,7 @@ func TestRemoveMembershipDoesNotWaitForASlowStop(t *testing.T) {
 	if n := len(auditWith(t, st, sales.ID, "membership.remove.stop_workspace")); n != 0 {
 		t.Fatalf("stop outcome audited before the stop finished (%d rows)", n)
 	}
-	close(f.hold)
+	release()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		rows := auditWith(t, st, sales.ID, "membership.remove.stop_workspace")

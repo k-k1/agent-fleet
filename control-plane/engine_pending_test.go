@@ -28,7 +28,7 @@ func TestEngineServeAnswersWakingWhileTheModelIsStillSyncing(t *testing.T) {
 		t.Fatalf("the test store is %T", st)
 	}
 	mgr := &manager{store: sql}
-	g := newEngineGateway(mgr, &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}})
+	g := testEngineGateway(t, mgr, &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}})
 	g.Reg.SignKey = []byte("0123456789abcdef0123456789abcdef")
 	// A real membership: the gateway resolves it from the store on every request rather than
 	// trusting the token, so a stub would not get past the door.

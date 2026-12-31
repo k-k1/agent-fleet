@@ -69,7 +69,7 @@ func TestEngineGateRefusesWhenTheGrantCannotBeRead(t *testing.T) {
 	if code, _ := serveLLM(g, mid["allowed"]); code != http.StatusOK {
 		t.Fatalf("positive control: relay = %d, want 200", code)
 	}
-	g = newEngineGateway(&manager{store: grantReadFails{g.Store}}, g.Reg)
+	g = testEngineGateway(t, &manager{store: grantReadFails{g.Store}}, g.Reg)
 	if code, body := serveLLM(g, mid["allowed"]); code != http.StatusInternalServerError {
 		t.Errorf("relay = %d %s, want 500", code, body)
 	}

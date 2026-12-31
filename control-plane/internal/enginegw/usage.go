@@ -213,7 +213,7 @@ func (g Gateway) RecordUsage(ctx context.Context, eng *enginerun.State,
 	// Detached from the request: the client's context is done the moment the answer is
 	// delivered, and a row dropped because the reader hung up is a row nobody is billed for.
 	bg := context.WithoutCancel(ctx)
-	go func() {
+	g.detach(func() {
 		// Who the work was for (ADR 0079 open question 7). OUTSIDE the `count` gate on purpose:
 		// the image role never produces a ledger row at all, so requests-by-membership is the
 		// only count it can have — and an operator asking "whose box was that" must not be made
@@ -222,7 +222,7 @@ func (g Gateway) RecordUsage(ctx context.Context, eng *enginerun.State,
 		if count {
 			g.PostUsage(bg, mv, row, eng.Def.Key)
 		}
-	}()
+	})
 }
 
 // noteEngineMembershipHour accumulates one relayed request into (engine, membership, hour).
@@ -270,7 +270,7 @@ func (g Gateway) noteEngineMembershipRequest(ctx context.Context, key string, mv
 	if g.Store == nil || strings.TrimSpace(mv.MembershipID) == "" {
 		return
 	}
-	go func() {
+	g.detach(func() {
 		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		hour := time.Now().UTC().Format(store.HourFmt)
@@ -278,7 +278,7 @@ func (g Gateway) noteEngineMembershipRequest(ctx context.Context, key string, mv
 			store.EngineMembershipHourCounters{Requests: 1}); err != nil {
 			log.Printf("engine usage: attributing a %s request to membership %s: %v", key, mv.MembershipID, err)
 		}
-	}()
+	})
 }
 
 // keepUndelivered stores a row the Agent never got, instead of dropping it (ADR 0079 open
