@@ -318,3 +318,173 @@ func TestRestoreDoesNotReinstateACoordinator(t *testing.T) {
 		t.Errorf("restored as %+v, %v", got, ok)
 	}
 }
+
+// orphanRecord writes a record of injected prompts for a session that may have no meta.
+func orphanRecord(t *testing.T, name string) (file string) {
+	t.Helper()
+	file = sessionx.SessionInjectionsPath(name)
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(`[{"text":"do it","source":"operator"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+// After a boot the store holds the records of the sessions that exist or can be restored. One in
+// the trash can be the only copy: an older archive has none.
+func TestBootRemovesTheInjectedPromptsOfGoneSessions(t *testing.T) {
+	cacheTestHome(t)
+	gone, live, trashed := orphanRecord(t, "sorph1"), orphanRecord(t, "sorph2"), orphanRecord(t, "sorph3")
+	session.WriteMeta(session.Meta{Name: "sorph2", Dir: t.TempDir(), Kind: session.KindClaude})
+	man := writeSessionArchive(t, session.Meta{Name: "sorph3", Kind: session.KindClaude}, 0)
+
+	sweepOrphanInjections()
+	if onDisk(t, gone) {
+		t.Error("the record of a session that is gone stayed")
+	}
+	if !onDisk(t, live) || !onDisk(t, trashed) {
+		t.Fatal("a record of a session that exists or can be restored was removed")
+	}
+
+	if _, err := purgeCleanupArchive(man.ID); err != nil {
+		t.Fatal(err)
+	}
+	sweepOrphanInjections()
+	if onDisk(t, trashed) {
+		t.Error("the record stayed after its session was purged from the trash")
+	}
+	if !onDisk(t, live) {
+		t.Error("the record of a session that exists was removed")
+	}
+}
+
+func TestBootKeepsTheInjectedPromptsWhenTheTrashIsUnreadable(t *testing.T) {
+	cacheTestHome(t)
+	file := orphanRecord(t, "sorph4")
+	if err := os.MkdirAll(filepath.Dir(cleanupStoreDir()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cleanupStoreDir(), nil, 0o600); err != nil { // not a directory
+		t.Fatal(err)
+	}
+	sweepOrphanInjections()
+	if !onDisk(t, file) {
+		t.Fatal("a record was removed although the trash could not be read")
+	}
+}
+
+// A delete that fails puts the meta back and drops its archive while it holds the session's name.
+// The sweep, which found the session without a meta, waits for it and looks again.
+func TestBootSweepWaitsForADeleteUnderWay(t *testing.T) {
+	cacheTestHome(t)
+	const name = "sorph5"
+	file := orphanRecord(t, name)
+	waiting := make(chan string, 1)
+	trashNameBusy = func(name string) { waiting <- name }
+	t.Cleanup(func() { trashNameBusy = nil })
+	unlock := lockTrashName(name)
+	done := make(chan struct{})
+	go func() { defer close(done); sweepOrphanInjections() }()
+	select {
+	case <-waiting:
+	case <-done:
+		t.Error("the sweep did not wait for the holder of the name")
+	}
+	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindShell})
+	unlock()
+	<-done
+	if !onDisk(t, file) {
+		t.Fatal("the record of a session whose delete failed was removed")
+	}
+}
+
+// A restore goes by the manifest in the tarball. A sidecar that names another session must not
+// cost the archived one its record, and neither may a tarball that cannot be read right now.
+func TestBootKeepsTheInjectedPromptsTheTarballNames(t *testing.T) {
+	cacheTestHome(t)
+	file := orphanRecord(t, "sorph6")
+	man := writeSessionArchive(t, session.Meta{Name: "sorph6", Dir: t.TempDir(), Kind: session.KindClaude}, 0)
+	sidecar := filepath.Join(cleanupStoreDir(), man.ID+".json")
+	b, err := os.ReadFile(sidecar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := bytes.ReplaceAll(b, []byte(`"name":"sorph6"`), []byte(`"name":"sother"`))
+	other = bytes.ReplaceAll(other, []byte(`"name": "sorph6"`), []byte(`"name": "sother"`))
+	other = bytes.ReplaceAll(other, []byte(`\"name\":\"sorph6\"`), []byte(`\"name\":\"sother\"`))
+	if bytes.Contains(bytes.ReplaceAll(other, []byte(man.ID), nil), []byte("sorph6")) {
+		t.Fatalf("the sidecar still names the session: %s", other)
+	}
+	if err := os.WriteFile(sidecar, other, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sweepOrphanInjections()
+	if !onDisk(t, file) {
+		t.Fatal("the record of a session the tarball can restore was removed")
+	}
+
+	if os.Geteuid() != 0 { // root reads it anyway
+		tarball := filepath.Join(cleanupStoreDir(), man.ID+".tar.gz")
+		if err := os.Chmod(tarball, 0); err != nil {
+			t.Fatal(err)
+		}
+		sweepOrphanInjections()
+		if err := os.Chmod(tarball, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !onDisk(t, file) {
+			t.Fatal("a record was removed although a tarball could not be read")
+		}
+	}
+	if _, err := restoreCleanupArchive(man.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := session.ReadMeta("sorph6"); !ok || !onDisk(t, file) {
+		t.Fatal("the session did not come back with its record")
+	}
+}
+
+// An archive without a sidecar that is replaced while it is opened was not read: it can still be
+// restored, so its session keeps the record.
+func TestBootKeepsTheInjectedPromptsOfAnArchiveBeingReplaced(t *testing.T) {
+	cacheTestHome(t)
+	file := orphanRecord(t, "sorph7")
+	man := writeSessionArchive(t, session.Meta{Name: "sorph7", Dir: t.TempDir(), Kind: session.KindClaude}, 0)
+	if err := os.Remove(filepath.Join(cleanupStoreDir(), man.ID+".json")); err != nil {
+		t.Fatal(err)
+	}
+	tarball := filepath.Join(cleanupStoreDir(), man.ID+".tar.gz")
+	replaced := false
+	archiveBeforeOpen = func(name string) {
+		if name != filepath.Base(tarball) || replaced {
+			return
+		}
+		replaced = true
+		b, err := os.ReadFile(tarball)
+		if err == nil {
+			err = os.WriteFile(tarball+".new", b, 0o600)
+		}
+		if err == nil {
+			err = os.Rename(tarball+".new", tarball)
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { archiveBeforeOpen = nil })
+	sweepOrphanInjections()
+	if !replaced {
+		t.Fatal("the tarball was not opened")
+	}
+	if !onDisk(t, file) {
+		t.Fatal("the record of a session that can be restored was removed")
+	}
+	if _, err := restoreCleanupArchive(man.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := session.ReadMeta("sorph7"); !ok || !onDisk(t, file) {
+		t.Fatal("the session did not come back with its record")
+	}
+}

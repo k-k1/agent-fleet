@@ -348,6 +348,12 @@ func decodeArchiveManifest(data []byte, id string) (cleanupManifest, error) {
 	return m, nil
 }
 
+var errArchiveChanged = errors.New("trash file changed while opening")
+
+// archiveBeforeOpen is a test seam between openArchiveFile's check of a file and its opening, where
+// another file can take its place. Nil in production.
+var archiveBeforeOpen func(name string)
+
 // openArchiveFile verifies the identity after OpenFile because os.Root can resolve a symlink
 // within the root even with O_NOFOLLOW. NONBLOCK keeps a raced-in FIFO from blocking.
 func openArchiveFile(root *os.Root, name string) (*os.File, os.FileInfo, error) {
@@ -357,6 +363,9 @@ func openArchiveFile(root *os.Root, name string) (*os.File, os.FileInfo, error) 
 	}
 	if !want.Mode().IsRegular() {
 		return nil, nil, fmt.Errorf("trash file %s is not a regular file", name)
+	}
+	if archiveBeforeOpen != nil {
+		archiveBeforeOpen(name)
 	}
 	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -369,7 +378,8 @@ func openArchiveFile(root *os.Root, name string) (*os.File, os.FileInfo, error) 
 	}
 	if !os.SameFile(want, got) {
 		_ = f.Close()
-		return nil, nil, fmt.Errorf("trash file %s changed while opening", name)
+		// A PathError for archivedSessions: what is there now was not read, so it is unknown.
+		return nil, nil, &fs.PathError{Op: "open", Path: name, Err: errArchiveChanged}
 	}
 	return f, got, nil
 }
@@ -680,7 +690,7 @@ func dropPurgedLedgers(purged []cleanupManifest) {
 		return
 	}
 	defer lockTrashNames(names)()
-	held, trashed, err := archivedSessions()
+	held, trashed, err := archivedSessions(false)
 	if err != nil {
 		log.Printf("purge: the remaining archives could not be read, keeping the session ledgers: %v", err)
 		return
@@ -700,12 +710,56 @@ func dropPurgedLedgers(purged []cleanupManifest) {
 // deleted again used to slip past both. Nil in production.
 var ledgerDropAfterList func()
 
+// sweepOrphanInjections removes the records of injected prompts of sessions that are gone for
+// good: deleted by an Agent that left the record behind, purged from the trash since, or with a
+// record the delete could not remove. Run once per Agent start.
+//
+// A session in the trash keeps its record: an archive written before archives carried it has no
+// copy. When the trash cannot be read every record stays. The tarballs are read too, because the
+// record can be the only copy and a restore goes by the tarball, not by the sidecar.
+//
+// The names are locked as in dropPurgedLedgers, because a delete or restore under way moves a
+// session between its meta and the trash and could be missed in both.
+func sweepOrphanInjections() {
+	names, err := sessionx.OrphanInjections()
+	if err != nil {
+		log.Printf("injected prompts: the sessions could not be listed, keeping every record: %v", err)
+		return
+	}
+	if len(names) == 0 {
+		return
+	}
+	defer lockTrashNames(names)()
+	held, _, err := archivedSessions(true)
+	if err != nil {
+		log.Printf("injected prompts: the trash could not be read, keeping every record: %v", err)
+		return
+	}
+	n := 0
+	for _, name := range names {
+		if held[name] {
+			continue
+		}
+		removed, err := sessionx.RemoveOrphanInjections(name)
+		if err != nil {
+			log.Printf("injected prompts: could not remove the record of deleted session %s: %v", name, err)
+		}
+		if removed {
+			n++
+		}
+	}
+	if n > 0 {
+		log.Printf("injected prompts: removed %d record(s) of deleted sessions", n)
+	}
+}
+
 // archivedSessions returns the sessions the trash still holds, by name and as metas. Unlike
 // listCleanupArchives it counts every archive a restore could use: the tarball alone is enough
 // for one, so a missing or broken sidecar falls back to the manifest inside it. An archive with
 // no readable manifest in either cannot be restored and holds nothing, but one that failed to
-// read for another reason (I/O, permissions) is an error: what it holds is unknown.
-func archivedSessions() (names map[string]bool, metas []session.Meta, err error) {
+// read for another reason (I/O, permissions) is an error: what it holds is unknown. tarballs
+// reads the manifest in the tarball beside a readable sidecar too and counts the sessions of both.
+func archivedSessions(tarballs bool) (names map[string]bool, metas []session.Meta, err error) {
 	names = map[string]bool{}
 	root, err := os.OpenRoot(cleanupStoreDir())
 	if errors.Is(err, fs.ErrNotExist) {
@@ -729,21 +783,27 @@ func archivedSessions() (names map[string]bool, metas []session.Meta, err error)
 			continue
 		}
 		seen[id] = true
+		var archived []cleanupArchivedSession
 		man, err := readArchiveSidecar(root, id)
-		if err != nil {
-			man, err = manifestAtHead(root, id)
+		if err == nil {
+			archived = man.Sessions
+		}
+		if err != nil || tarballs {
+			if man, err = manifestAtHead(root, id); err == nil {
+				archived = append(archived, man.Sessions...)
+			}
 		}
 		if err != nil {
 			var fault *fs.PathError
 			if errors.As(err, &fault) && !errors.Is(err, fs.ErrNotExist) {
 				return nil, nil, fmt.Errorf("archive %s: %w", id, err)
 			}
-			continue
 		}
-		for _, s := range man.Sessions {
+		for _, s := range archived {
 			names[s.Name] = true
 			var meta session.Meta
 			if json.Unmarshal([]byte(s.Meta), &meta) == nil && meta.Name != "" {
+				names[meta.Name] = true // what a restore brings back
 				metas = append(metas, meta)
 			}
 		}

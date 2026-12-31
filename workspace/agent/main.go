@@ -316,6 +316,12 @@ func serve() {
 	if n := sessionx.SweepFirstTurnOrphans(); n > 0 {
 		log.Printf("first-turn: removed %d ledger(s) of creates that left no session", n)
 	}
+	// The text of prompts sent into sessions that are gone for good (#7469). The second part reads
+	// the trash, which can be large, so it does not hold up the start.
+	if err := sessionx.ClearStagedInjections(); err != nil {
+		log.Printf("injected prompts: could not remove an unfinished copy: %v", err)
+	}
+	go sweepOrphanInjections()
 	teamsx.CloseRuns()
 	go teamsx.WatchRuns(context.Background())
 	if n := sessionx.RecoverPendingInitialPrompts(); n > 0 {
