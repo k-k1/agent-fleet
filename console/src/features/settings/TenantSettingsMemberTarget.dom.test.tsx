@@ -4,8 +4,9 @@ import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
-const api = vi.fn();
-vi.mock("../../core/api/client.ts", () => ({
+const api = vi.hoisted(() => vi.fn().mockResolvedValue({}));
+vi.mock("../../core/api/client.ts", async (importActual) => ({
+  ...(await importActual<typeof import("../../core/api/client.ts")>()),
   api: (...args: unknown[]) => api(...args),
   apiJSON: () => Promise.resolve({}),
   rawJSON: () => Promise.resolve(new Response("")),
@@ -18,10 +19,10 @@ vi.mock("../../core/api/client.ts", () => ({
   isTransientErr: () => false,
 }));
 vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
-const mobile = vi.fn(() => false);
+const mobile = vi.hoisted(() => vi.fn(() => false));
 vi.mock("../../lib/device.ts", async (orig) => ({ ...(await orig<object>()), mobileMatches: () => mobile() }));
 
-import { TenantDialog } from "./TenantDialog.tsx";
+import { SettingsScreen } from "./SettingsScreen.tsx";
 import { ConfirmProvider } from "../../ui/ConfirmProvider.tsx";
 import { useSettingsUI } from "./store.ts";
 
@@ -47,7 +48,7 @@ async function mount(section = "members") {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
-  await act(async () => { root!.render(<ConfirmProvider><TenantDialog /></ConfirmProvider>); });
+  await act(async () => { root!.render(<ConfirmProvider><SettingsScreen /></ConfirmProvider>); });
   await flush();
 }
 
@@ -70,10 +71,10 @@ afterEach(() => {
   host?.remove();
   root = null;
   host = null;
-  useSettingsUI.getState().closeTenantSettings();
+  useSettingsUI.getState().closeSettings();
 });
 
-describe("TenantDialog opened from a member notification", () => {
+describe("tenant settings opened from a member notification", () => {
   it("opens the member's detail and consumes the target", async () => {
     await mount("signin");
     await act(async () => { useSettingsUI.getState().openTenantSettings("members", { slug: "acme", userKey: "tanaka" }); });
@@ -113,7 +114,7 @@ describe("TenantDialog opened from a member notification", () => {
   });
 });
 
-describe("TenantDialog opened from a notice about a tenant's section", () => {
+describe("tenant settings opened from a notice about a tenant's section", () => {
   it("switches to that tenant's section from another tenant's, with no member", async () => {
     await mount("mcp");
     await act(async () => { useSettingsUI.getState().openTenantSettings("members", { slug: "acme", userKey: "tanaka" }); });

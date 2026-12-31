@@ -262,20 +262,23 @@ shape a change has to fit.
     transcript wraps (`overflow-wrap: anywhere`), and a vertically read surface declares
     `[data-swipe-y]`, so horizontal overflow there is by definition an accident. **Do not
     loosen the test itself**: code and diff views genuinely pan both ways.
-- **One full-screen settings screen, and two dialogs still to move into it** (ADR 0162):
-  the screen holds personal settings; tenant settings (a tenant administrator's) and admin
-  (the deployment administrator's) open as dialogs on top of it. Which tabs exist and where
+- **One full-screen settings screen, and one dialog still to move into it** (ADR 0162):
+  the screen holds personal settings and tenant settings (a tenant administrator's); admin
+  (the deployment administrator's) opens as a dialog on top of it. Which tabs exist and where
   they sit is [guide/ref/settings.md](../../guide/ref/settings.md). The rules for a change:
   - The screen has a bar of scopes and, in each, a grouped rail (`GROUPS` in
     `features/settings/SettingsScreen.tsx`); a phone drills rail → content. Section keys
     are deep-link ids (`openSettings(section)`), so keep them when the rail is
     reorganised; `settingsRail.dom.test.tsx` pins the scope and the group a section sits in.
     The scope follows from the section and is not asked for or stored.
+  - The tenant's pages come from `features/settings/tenant/useTenantPages.tsx`. Their keys overlap
+    the personal ones (`mcp`, `usage`), so the store says whose pages are shown (`settingsArea`).
+    The head of the screen always names the tenant being edited, on a phone inside a page too.
   - The screen is a `ui/Modal` the size of the window: the work screen stays mounted behind it,
     and Back, Esc and the return of the focus are the ones of every dialog.
   - A form that keeps its input until a save reports it with `useReportDirty` or
     `useReportEdited` (`parts/dirtyScope.tsx`), so that leaving the page asks first. Everything
-    that leaves goes through `leaveSettingsPage` in `features/settings/store.ts`. What a page shows
+    that leaves, for another page, tenant or member too, goes through `leaveSettingsPage` in `features/settings/store.ts`. What a page shows
     behind the screen it hands to `closeSettingsThen`: a statement after `closeSettings()` would run
     even when the member stays.
   - Every setting has an entry in `features/settings/items` and its element carries
@@ -287,7 +290,7 @@ shape a change has to fit.
     `items/deployment.ts`), each with the role that sees it. They hold no value: whatever
     proposes, backs up or restores settings reads the personal list only. The same
     `?settings=<id>` opens them; `&tenant=<slug>` names the tenant of a `tenant.*` item, and
-    without it the tenant last used in that dialog opens. A link gives no access: a tenant the member does
+    without it the tenant last used there opens. A link gives no access: a tenant the member does
     not administer is refused, and Admin shows nothing to anyone but a deployment administrator.
     `<scope>.<section>` (`tenant.network`) is the address of a page as a whole.
   - The settings search (`features/settings/search`) covers all three lists. `orgGates.ts` decides
@@ -302,11 +305,11 @@ shape a change has to fit.
   - A tab whose capability the deployment lacks is not shown at all — for example cloud
     cost without an AWS bill, and preview subdomains where none are issued.
   - Admin functions are never mixed into personal settings: they have a scope of their own.
-  - **The tenant settings and admin dialogs share one shell, and one tenant's surface is
+  - **Tenant settings and the admin dialog share one shell, and one tenant's surface is
     one component** (`features/settings/tenant/tenantScope.tsx`). The admin rail has two
     levels; opening a tenant swaps the whole rail into that tenant. It is the same tenant
     seen from two entrances, so the IA is not duplicated.
-  - What a dialog shows or hides is guidance only. **The server decides permissions.**
+  - What a screen shows or hides is guidance only. **The server decides permissions.**
 
 ## 2.6 The display system
 

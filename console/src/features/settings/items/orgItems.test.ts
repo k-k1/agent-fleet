@@ -18,7 +18,7 @@ const read = (file: string) => {
 };
 
 const S = "features/settings/";
-const TENANT_DIALOG = S + "TenantDialog.tsx";
+const TENANT_FRAME = S + "tenant/useTenantPages.tsx";
 const ADMIN_DIALOG = S + "AdminDialog.tsx";
 const TENANT_PAGES = S + "tenant/tenantScope.tsx";
 const DEPLOYMENT_PAGES = S + "admin/AdminTab.tsx";
@@ -113,11 +113,9 @@ const NOT_ITEMS: NotItem[] = [
   ...not("the acknowledgement in a confirmation of deployment.pool.slots", ["tenant/ec2Pool.tsx#PoolView", "setStopAck("]),
 ];
 
-/** What the two dialogs draw around the pages. */
+/** What the settings screen draws of the tenant around the pages. */
 const FRAME: NotItem[] = [
-  ...not("picks the tenant shown", ["TenantDialog.tsx#TenantDialog", "tenant-picker"]),
-  ...not("goes to another page", ["TenantDialog.tsx#TenantDialog", "settings-rail-item", "backToRail"]),
-  ...not("draws a retry when a page fails", ["TenantDialog.tsx#TenantDialog", "<SectionBoundary"]),
+  ...not("picks the tenant shown", ["tenant/useTenantPages.tsx#useTenantPages/name", "tenant-picker"]),
 ];
 
 const reports = (items: readonly OrgItem[]) => new Set(items.filter((i) => i.page).map((i) => i.section));
@@ -132,7 +130,7 @@ function check(scan: SettingsScan): { missing: string[]; used: Set<NotItem> } {
   const deployment = unexplained(scan, DEPLOYMENT_PAGES, reports(DEPLOYMENT_ITEMS), [...known.keys()]);
   const used = new Set([...tenant.used, ...deployment.used].map((x) => known.get(x)!));
   const missing = new Set([...tenant.missing, ...deployment.missing]);
-  for (const root of [`${TENANT_DIALOG}#TenantDialog`, `${ADMIN_DIALOG}#AdminDialog`]) {
+  for (const root of [`${TENANT_FRAME}#useTenantPages`, `${ADMIN_DIALOG}#AdminDialog`]) {
     for (const f of scan.uncovered(root)) {
       const why = [...FRAME, ...NOT_ITEMS].filter((x) => explains(x, f));
       why.forEach((x) => used.add(x));
@@ -224,7 +222,7 @@ describe("a control left out on purpose", { timeout: 30_000 }, () => {
   it("is reported when it is added to a page or beside the pages", () => {
     for (const [file, at] of [
       [S + "admin/adminBrand.tsx", '<p className="muted">{tr("admin.brand_note")}</p>'],
-      [TENANT_DIALOG, "<TenantScopeBody"],
+      [TENANT_FRAME, "<TenantScopeBody"],
       [ADMIN_DIALOG, "<AdminTab"],
     ]) {
       const { missing } = check(scanOf(changed(file, at, `${bare}${at}`)));

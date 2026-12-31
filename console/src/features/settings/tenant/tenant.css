@@ -1,4 +1,4 @@
-/* The tenant settings modal (tenant/).
+/* Tenant settings (tenant/).
  *
  * One slice of `settings.css` (ADR 0067 / FE-SETTINGS). A class name must appear in exactly
  * one file: every stylesheet in this Console is global, so the same class split across two

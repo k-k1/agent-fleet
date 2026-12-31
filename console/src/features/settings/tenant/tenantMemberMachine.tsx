@@ -15,6 +15,7 @@ import { MachineRows, type MachineRow } from "./MachineRows.tsx";
 import { DiskField, SessionLimitFields, type MemberLimits } from "./memberSizeFields.tsx";
 import { getTenantMachine } from "./tenantApi.ts";
 import { MemberSizeChips } from "./tenantMembers.tsx";
+import { useReportDirty, useReportEdited } from "../parts/dirtyScope.tsx";
 
 /** Writes the given fields over the stored ones; true once the server confirmed it. */
 type Save = (patch: Partial<MemberLimits>) => Promise<boolean>;
@@ -182,6 +183,7 @@ function MachineForm({ cur, boost, sizing, busy, save, close, offered }: Machine
     [choices.stored, choices.follow, ...choices.groups.flatMap((g) => g.rows.map((r) => r.pick))].map((p) => [pickKey(p), p]),
   );
   const same = pickKey(pick) === pickKey(choices.stored);
+  useReportDirty(!same);
   const now = boxOf(sizing, cur, choices.stored);
   const next = boxOf(sizing, cur, pick);
 
@@ -276,6 +278,7 @@ function MachineForm({ cur, boost, sizing, busy, save, close, offered }: Machine
 function DiskEditor({ cur, sizing, busy, save, close }: { cur: Member; sizing: WsSizing; busy: boolean; save: Save; close: () => void }) {
   const [gb, setGb] = useState<number | string>(cur.disk_gb ?? 0);
   const want = Math.max(0, Math.round(+gb || 0));
+  useReportEdited(String(gb));
   return (
     // noValidate: the field steps by 10, and any whole number is a valid size.
     <form
@@ -298,6 +301,7 @@ function DiskEditor({ cur, sizing, busy, save, close }: { cur: Member; sizing: W
 function SessionsEditor({ cur, busy, save, close }: { cur: Member; busy: boolean; save: Save; close: () => void }) {
   const [limit, setLimit] = useState<number | string>(cur.max_sessions ?? 0);
   const [runs, setRuns] = useState<number | string>(cur.memo_run_limit ?? 0);
+  useReportEdited([String(limit), String(runs)]);
   return (
     <form
       className="limit-edit"

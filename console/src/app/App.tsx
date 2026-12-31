@@ -85,7 +85,6 @@ import { TeamsOAuthReturn } from "../features/settings/chat/TeamsOAuthReturn.tsx
 import { SettingsLink } from "../features/settings/SettingsLink.tsx";
 import { SettingsScreen } from "../features/settings/SettingsScreen.tsx";
 import { AdminDialog } from "../features/settings/AdminDialog.tsx";
-import { TenantDialog } from "../features/settings/TenantDialog.tsx";
 import { useUIStateStore } from "../core/store/uiState.ts";
 import { GuideModal } from "../features/terminal/OnboardingCard.tsx";
 import { StartHost } from "../features/repos/StartHost.tsx";
@@ -144,7 +143,7 @@ export function App() {
   const paneLayout = useSettings().paneLayout;
   const settingsOpen = useSettingsUI((s) => s.settingsOpen);
   const adminOpen = useSettingsUI((s) => s.adminOpen);
-  const tenantOpen = useSettingsUI((s) => s.tenantOpen);
+  const settingsRun = useSettingsUI((s) => s.settingsRun);
   const guideOpen = useSettingsUI((s) => s.guideOpen);
   const [booted, setBooted] = useState(false);
   const notificationSource = useNotificationStore((s) => s.sourceState);
@@ -509,9 +508,8 @@ export function App() {
         <main className="app-main">
           <PaneHost />
         </main>
-        {settingsOpen && <SettingsScreen />}
+        {settingsOpen && <SettingsScreen key={settingsRun} />}
         {adminOpen && <AdminDialog />}
-        {tenantOpen && <TenantDialog />}
         {guideOpen && <GuideModal />}
         <SessionModals />
         {/* The launch stack (StartModal / LaunchModal). It renders nothing while there is
@@ -680,9 +678,8 @@ export function App() {
       <TeamsOAuthReturn booted={booted} />
       {/* The tenant decides what its member is offered, so the link waits for it. */}
       <SettingsLink ready={booted && tenantResolved} />
-      {settingsOpen && <SettingsScreen />}
+      {settingsOpen && <SettingsScreen key={settingsRun} />}
       {adminOpen && <AdminDialog />}
-      {tenantOpen && <TenantDialog />}
       {guideOpen && <GuideModal />}
       <StartHost />
       <WorkItemModalHost />

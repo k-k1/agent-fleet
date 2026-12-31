@@ -89,10 +89,10 @@ const openTenant = (rail) => `
   document.querySelector(".acct-btn")?.click();
   await new Promise((r) => setTimeout(r, 500));
   [...document.querySelectorAll(".acct-item")].find((el) => /テナント設定|Tenant settings/.test(el.textContent || ""))?.click();
-  for (let i = 0; i < 50 && !document.querySelector(".tenant-modal .settings-rail-item"); i++) await new Promise((r) => setTimeout(r, 200));
-  [...document.querySelectorAll(".tenant-modal .settings-rail-item")].find((b) => ${rail}.test(b.textContent || ""))?.click();
+  for (let i = 0; i < 50 && !document.querySelector(".settings-screen--tenant .settings-rail-item"); i++) await new Promise((r) => setTimeout(r, 200));
+  [...document.querySelectorAll(".settings-screen--tenant .settings-rail-item")].find((b) => ${rail}.test(b.textContent || ""))?.click();
   await new Promise((r) => setTimeout(r, 1500));
-  const modal = document.querySelector(".tenant-modal");
+  const modal = document.querySelector(".settings-screen--tenant");
   if (modal) { modal.style.height = "auto"; modal.style.maxHeight = "none"; }
 `;
 // The member detail of aoi-tanaka with only the sections `keep` picks left visible, each tagged
@@ -129,7 +129,7 @@ const openModelAccess = (admin, view) => `(async () => {
       document.querySelector(".acct-btn")?.click();
       await wait(500);
       [...document.querySelectorAll(".acct-item")].find((el) => ${admin ? "/^\\s*(管理|Admin)\\s*$/" : "/テナント設定|Tenant settings/"}.test(el.textContent || ""))?.click();
-      const modal = ${JSON.stringify(admin ? ".admin-modal" : ".tenant-modal")};
+      const modal = ${JSON.stringify(admin ? ".admin-modal" : ".settings-screen--tenant")};
       for (let i = 0; i < 50 && !document.querySelector(modal + " .settings-rail-item"); i++) await wait(200);
       [...document.querySelectorAll(modal + " .settings-rail-item")].find((b) => /^(モデルの利用|Model access)$/.test((b.textContent || "").trim()))?.click();
       ${view ? `for (let i = 0; i < 50 && !document.querySelector(modal + ' [role="tab"][id$="-tab-${view}"]'); i++) await wait(200);
@@ -139,7 +139,7 @@ const openModelAccess = (admin, view) => `(async () => {
 const visible = (sel) => `[...document.querySelectorAll(${JSON.stringify(sel)})].some((el) => !el.closest("[hidden]"))`;
 // asSuper opens the tenant page as the deployment administrator, who sees the cap and grant cards.
 const modelAccessScene = (name, { admin = false, asSuper = false, rules, provided = "off", view = "", verify, ...rest }) => {
-  const modal = admin ? ".admin-modal" : ".tenant-modal";
+  const modal = admin ? ".admin-modal" : ".settings-screen--tenant";
   return {
     name,
     guide: true,
@@ -167,20 +167,20 @@ const modelAccessGuideScene = (name, opts) =>
     provided: "granted",
     width: 1500,
     first: false,
-    clip: `${opts.admin ? ".admin-modal" : ".tenant-modal"} [data-view="${opts.view || "overview"}"]`,
+    clip: `${opts.admin ? ".admin-modal" : ".settings-screen--tenant"} [data-view="${opts.view || "overview"}"]`,
     pad: 8,
     ...opts,
   });
 
 const MODEL_ACCESS_SCENES = [
-  modelAccessGuideScene("mpol-guide-tenant-overview", { verify: visible('.tenant-modal [data-owner="claude"]') }),
+  modelAccessGuideScene("mpol-guide-tenant-overview", { verify: visible('.settings-screen--tenant [data-owner="claude"]') }),
   modelAccessGuideScene("mpol-guide-tenant-restrictions", {
     view: "restrictions",
-    verify: visible('.tenant-modal .model-access-rule [data-field="presets"]'),
+    verify: visible('.settings-screen--tenant .model-access-rule [data-field="presets"]'),
   }),
   modelAccessGuideScene("mpol-guide-tenant-provided", {
     view: "provided",
-    verify: visible(".tenant-modal .prov-members tbody tr"),
+    verify: visible(".settings-screen--tenant .prov-members tbody tr"),
   }),
   modelAccessGuideScene("mpol-guide-admin-overview", {
     admin: true,
@@ -195,24 +195,24 @@ const MODEL_ACCESS_SCENES = [
   // (Before #4380 P-4 the page said "nothing is hidden"; from it, every agent's row is usable.)
   modelAccessScene("mpol-tenant-open", {
     rules: "open",
-    verify: `(${visible('.tenant-modal [data-testid="hidden-none"]')} || ${visible('.tenant-modal [data-owner="claude"][data-usable="true"]')})`,
+    verify: `(${visible('.settings-screen--tenant [data-testid="hidden-none"]')} || ${visible('.settings-screen--tenant [data-owner="claude"][data-usable="true"]')})`,
   }),
   // Tenant: a ceiling, a cap and the tenant's own rule hide harnesses; no provided routes.
-  modelAccessScene("mpol-tenant-hidden", { rules: "restricted", verify: visible('.tenant-modal [data-hidden="cursor"]') }),
+  modelAccessScene("mpol-tenant-hidden", { rules: "restricted", verify: visible('.settings-screen--tenant [data-hidden="cursor"]') }),
   // Tenant: the operator allows Bedrock only; the deployment's provided route exists but this
   // tenant is not granted it.
   modelAccessScene("mpol-tenant-notgranted", {
     rules: "bedrockonly",
     provided: "notgranted",
     view: "provided",
-    verify: visible('.tenant-modal [data-testid="prov-grant"]'),
+    verify: visible('.settings-screen--tenant [data-testid="prov-grant"]'),
   }),
   // Tenant: restricted as above, and granted the provided route: six members, budgets and spend.
   modelAccessScene("mpol-tenant-provided", {
     rules: "restricted",
     provided: "granted",
     view: "provided",
-    verify: visible(".tenant-modal .prov-members tbody tr"),
+    verify: visible(".settings-screen--tenant .prov-members tbody tr"),
   }),
   // The same at phone width, with the phone's coarse pointer: the desktop flags would hide the
   // hover-only controls a real phone shows.
@@ -224,13 +224,13 @@ const MODEL_ACCESS_SCENES = [
     height: 844,
     mobile: true,
     desktop: false,
-    verify: visible(".tenant-modal .prov-members tbody tr"),
+    verify: visible(".settings-screen--tenant .prov-members tbody tr"),
   }),
   // Tenant: the Restrictions tab under the restricted layers (the rule editor).
   modelAccessScene("mpol-tenant-restrictions", {
     rules: "restricted",
     view: "restrictions",
-    verify: visible('.tenant-modal .model-access-rule [data-field="classes"]'),
+    verify: visible('.settings-screen--tenant .model-access-rule [data-field="classes"]'),
   }),
   // Tenant, opened by the deployment administrator: the cap above the tenant's own restriction.
   modelAccessScene("mpol-tenant-super", {
@@ -238,7 +238,7 @@ const MODEL_ACCESS_SCENES = [
     rules: "restricted",
     provided: "granted",
     view: "restrictions",
-    verify: `(${visible(".tenant-modal [data-cap-editor]")} || ${visible(".tenant-modal .model-access-rule")})`,
+    verify: `(${visible(".settings-screen--tenant [data-cap-editor]")} || ${visible(".settings-screen--tenant .model-access-rule")})`,
   }),
   // Admin: the overview under a ceiling, with a registered source.
   modelAccessScene("mpol-admin-overview", {

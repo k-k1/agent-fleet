@@ -10,6 +10,7 @@ import { Icon } from "../../../ui/Icon.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { MEMBER_DEFAULT_AGENTS, agentOf } from "../../../agents/registry.ts";
 import type { LaunchDefaults, OpsSettings, TenantMemberDefaults } from "../../../core/store/uiState.ts";
+import { useReportEdited } from "../parts/dirtyScope.tsx";
 
 /** GET/PUT /api/admin/tenants/{slug}/member-defaults. */
 export interface TenantMemberDefaultsView {
@@ -45,6 +46,15 @@ export function defaultsBody(agent: string, launch: LaunchDefaults, repos: strin
   };
 }
 
+/** The fields of the panel as the CP has them. */
+const fieldsOf = (d: TenantMemberDefaults) => ({
+  agent: d.agent || "",
+  launch: { ...EMPTY_LAUNCH, ...d.launch },
+  budgetText: d.launch?.budget_usd == null ? "" : String(d.launch.budget_usd),
+  repos: (d.repos || []).join("\n"),
+  ops: { ...EMPTY_OPS, ...d.ops },
+});
+
 export function TenantMemberDefaultsPanel({ slug }: { slug: string }) {
   const tr = useT();
   const [view, setView] = useState<TenantMemberDefaultsView | null>(null);
@@ -54,12 +64,15 @@ export function TenantMemberDefaultsPanel({ slug }: { slug: string }) {
   const [repos, setRepos] = useState("");
   const [ops, setOps] = useState<OpsSettings>(EMPTY_OPS);
   const fill = (d: TenantMemberDefaults) => {
-    setAgent(d.agent || "");
-    setLaunch({ ...EMPTY_LAUNCH, ...d.launch });
-    setBudgetText(d.launch?.budget_usd == null ? "" : String(d.launch.budget_usd));
-    setRepos((d.repos || []).join("\n"));
-    setOps({ ...EMPTY_OPS, ...d.ops });
+    const f = fieldsOf(d);
+    setAgent(f.agent);
+    setLaunch(f.launch);
+    setBudgetText(f.budgetText);
+    setRepos(f.repos);
+    setOps(f.ops);
   };
+  const typed = { agent, launch, budgetText, repos, ops };
+  useReportEdited(typed, view?.defaults ? fieldsOf(view.defaults) : typed);
   const [error, setError] = useState("");
   const [loadFailed, setLoadFailed] = useState(false);
   const [busy, setBusy] = useState(false);

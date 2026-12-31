@@ -140,6 +140,37 @@
   font-weight: 600;
 }
 
+/* The tenant whose pages are shown. In the head, so that a phone names it inside a page too. */
+.settings-tenant {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: auto;
+  font-size: var(--fs-13);
+}
+
+.settings-tenant-cap {
+  flex: 0 0 auto;
+  color: var(--dialog-muted);
+}
+
+.settings-tenant-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.settings-tenant .tenant-picker {
+  min-width: 0;
+  max-width: 260px;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+
 /* A page keeps a readable width however wide the window is. */
 .settings-screen .settings-content > * {
   max-width: 1080px;
@@ -334,53 +365,44 @@
   color: var(--dialog-muted);
 }
 
-/* Tenant settings modal (TenantDialog). Its skeleton reuses the same settings-* as the
-   personal settings; only the adjustments for content that comes from the admin modal
-   (.admin-*) are added here. Muted text inherited from .admin-* is too faint at the plain
-   --muted, so it is lifted to the dialog value for these two modals only (the admin modal
-   shows the same surfaces, hence the same rule). */
-:is(.tenant-modal, .admin-modal) .tc-slug,
-:is(.tenant-modal, .admin-modal) .admin-panel h4 .af-note,
-:is(.tenant-modal, .admin-modal) .af-suffix,
-:is(.tenant-modal, .admin-modal) .af-unit,
-:is(.tenant-modal, .admin-modal) .af-val.unset,
-:is(.tenant-modal, .admin-modal) .mrow-sub,
-:is(.tenant-modal, .admin-modal) .mnext dt,
-:is(.tenant-modal, .admin-modal) .admin-hint,
-:is(.tenant-modal, .admin-modal) .admin-hint code {
+/* The tenant's pages of the settings screen (useTenantPages). They come from the admin modal
+   (.admin-*), so its content gets the same adjustments in both. Muted text inherited from .admin-*
+   is too faint at the plain --muted, so it is lifted to the dialog value here. */
+:is(.settings-screen--tenant, .admin-modal) .tc-slug,
+:is(.settings-screen--tenant, .admin-modal) .admin-panel h4 .af-note,
+:is(.settings-screen--tenant, .admin-modal) .af-suffix,
+:is(.settings-screen--tenant, .admin-modal) .af-unit,
+:is(.settings-screen--tenant, .admin-modal) .af-val.unset,
+:is(.settings-screen--tenant, .admin-modal) .mrow-sub,
+:is(.settings-screen--tenant, .admin-modal) .mnext dt,
+:is(.settings-screen--tenant, .admin-modal) .admin-hint,
+:is(.settings-screen--tenant, .admin-modal) .admin-hint code {
   color: var(--dialog-muted);
 }
 
-:is(.tenant-modal, .admin-modal) .settings-content .admin-panel + .admin-panel {
+:is(.settings-screen--tenant, .admin-modal) .settings-content .admin-panel + .admin-panel {
   margin-top: 12px;
 }
 
 /* The two member levels (list → detail). They render the same implementation (tenantScope)
    as the admin modal, so the rules apply to both. Without this the settings-modal button
    reset (a bordered pill) turns the back control into a pill, so undo just that much.
-   .settings-crumb (mobile rail ↔ content) is a level of the modal itself while this is a
+   .settings-crumb (mobile rail ↔ content) is a level of the screen itself while this is a
    level inside the content; showing both is not a duplication. */
-:is(.tenant-modal, .admin-modal) .tenant-drill {
+:is(.settings-screen--tenant, .admin-modal) .tenant-drill {
   margin: 0 0 12px;
 }
 
-:is(.tenant-modal, .admin-modal) .admin-back {
+:is(.settings-screen--tenant, .admin-modal) .admin-back {
   border: none;
   background: transparent;
   color: var(--dialog-muted);
   padding: 4px 6px;
 }
 
-:is(.tenant-modal, .admin-modal) .admin-back:hover:not(:disabled) {
+:is(.settings-screen--tenant, .admin-modal) .admin-back:hover:not(:disabled) {
   background: var(--btn);
   color: var(--fg);
-}
-
-/* Switcher for people who administer more than one tenant. It sits directly under the rail
-   heading, so it takes the same width and padding as a rail item. */
-.tenant-modal .tenant-picker {
-  width: 100%;
-  margin: 2px 0 0;
 }
 
 .font-chip {

@@ -1,4 +1,4 @@
-// Pin down the tenant settings modal (the screens from docs/log/61, moved out of the admin
+// Pin down the tenant settings (the screens from docs/log/61, moved out of the admin
 // modal) by driving the real build (console/dist) headless. A mock test that needs neither CP
 // nor Docker (same skeleton as plan-comments-mock.spec.ts).
 //
@@ -9,7 +9,7 @@
 //     deployment-admin only per decision 30; CP's setStatus is what enforces it, this is only
 //     the signpost)
 //   - login rules are read-only (the PUT is fixed to withSuperAdmin, decision 19)
-// The jsdom side (console/src/features/settings/TenantDialog.dom.test.tsx) checks the same
+// The jsdom side (console/src/features/settings/TenantSettings.dom.test.tsx) checks the same
 // conditions on the component alone; the route in from the account menu can only be checked by
 // running the bundle.
 import fs from "node:fs";
@@ -124,7 +124,7 @@ test("tenant admin: sign-in methods are editable but approval is not offered, an
   await page.locator(".acct-btn").click();
   await page.locator(".acct-menu .acct-item", { hasText: "テナント設定" }).click();
 
-  const modal = page.locator(".tenant-modal");
+  const modal = page.locator(".settings-screen--tenant");
   await expect(modal).toBeVisible();
   // Sign-in methods (the default section). Deployment-wide methods and the tenant's own rows
   // share a single list (docs/log/61 §61.17.5).
@@ -186,7 +186,7 @@ test("tenant admin: Admin disappears, and members and operations are reachable f
   await expect(menu.locator(".acct-item", { hasText: "管理" })).toHaveCount(0);
   await menu.locator(".acct-item", { hasText: "テナント設定" }).click();
 
-  const modal = page.locator(".tenant-modal");
+  const modal = page.locator(".settings-screen--tenant");
   // Members: list -> detail -> back. The levels stack inside the body; the rail stays on
   // members.
   await modal.locator(".settings-rail-item", { hasText: "メンバー" }).first().click();
@@ -271,7 +271,7 @@ test("tenant admin: a GitHub row asks for the org and shows no issuer / tid / tr
   await page.locator(".acct-btn").click();
   await page.locator(".acct-menu .acct-item", { hasText: "テナント設定" }).click();
 
-  const modal = page.locator(".tenant-modal");
+  const modal = page.locator(".settings-screen--tenant");
   const rows = modal.locator(".adm-mcp-row");
   await expect(rows).toHaveCount(2);
   // Identity source: the issuer for OIDC, the org for GitHub.

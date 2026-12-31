@@ -1,6 +1,7 @@
 // Which views of a tabbed page hold edits not saved yet. Each editor reports its own state with
 // useReportDirty; the nearest DirtyScope (one per view) folds them into one flag for the tab's
-// mark. An editor outside any scope reports to nothing, so the editors work the same anywhere.
+// mark. A scope inside another reports on to it, so the settings screen knows of every view's edits.
+// An editor outside any scope reports to nothing, so the editors work the same anywhere.
 import { createContext, useCallback, useContext, useEffect, useId, useState, type ReactNode } from "react";
 
 type Report = (id: string, dirty: boolean) => void;
@@ -40,6 +41,7 @@ export function DirtyScope({ onChange, children }: { onChange: (dirty: boolean) 
     });
   }, []);
   const any = dirty.size > 0;
+  useReportDirty(any);
   useEffect(() => {
     onChange(any);
   }, [any, onChange]);

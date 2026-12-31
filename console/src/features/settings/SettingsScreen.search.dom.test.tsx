@@ -111,7 +111,6 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root?.unmount());
   act(() => useSettingsUI.getState().closeSettings());
-  act(() => useSettingsUI.getState().closeTenantSettings());
   act(() => useSettingsUI.getState().closeAdmin());
   act(() => setSettings({ agentEnabled: {} }));
   root = null;
@@ -416,7 +415,7 @@ describe("tenant settings and Admin in the search", () => {
     expect(place("tenant.network.addresses")).toBe(`${t("tenant.title")} › ${t("tenant.tab_network")}`);
   });
 
-  it("open in their own dialog, over the personal settings, and nothing is written", async () => {
+  it("open in the Tenant scope or in Admin, and nothing is written", async () => {
     administers(true);
     await open();
     const choose = async (text: string, id: string) => {
@@ -426,17 +425,16 @@ describe("tenant settings and Admin in the search", () => {
     };
     const ui = () => useSettingsUI.getState();
     await choose("allowed source addresses", "tenant.network.addresses");
-    expect(ui()).toMatchObject({ settingsOpen: true, tenantOpen: true, adminOpen: false, orgItem: { id: "tenant.network.addresses", section: "network", slug: "" } });
-    act(() => ui().closeTenantSettings());
+    expect(ui()).toMatchObject({ settingsOpen: true, settingsArea: "tenant", adminOpen: false, orgItem: { id: "tenant.network.addresses", section: "network", slug: "" } });
     await choose("audit", "page:tenant.audit");
-    expect(ui()).toMatchObject({ settingsOpen: true, tenantOpen: true, orgItem: { id: "tenant.audit", section: "audit" } });
-    act(() => ui().closeTenantSettings());
+    expect(ui()).toMatchObject({ settingsOpen: true, settingsArea: "tenant", tenantSection: "audit" });
+    expect(q(".settings-current")!.textContent).toBe(t("tenant.tab_audit"));
     await choose("audit", "page:deployment.audit");
-    expect(ui()).toMatchObject({ settingsOpen: true, tenantOpen: false, adminOpen: true, orgItem: { id: "deployment.audit", section: "audit" } });
+    expect(ui()).toMatchObject({ settingsOpen: true, adminOpen: true, orgItem: { id: "deployment.audit", section: "audit" } });
     act(() => ui().closeAdmin());
     // A tenant's item that only Admin draws.
     await choose(t("admin.hibernate_after"), "tenant.limits.home-hibernate");
-    expect(ui()).toMatchObject({ tenantOpen: false, adminOpen: true, orgItem: { id: "tenant.limits.home-hibernate" } });
+    expect(ui()).toMatchObject({ adminOpen: true, orgItem: { id: "tenant.limits.home-hibernate" } });
     expect(ui().settingsSection).toBe("display");
     expect(requests.filter((r) => r.method !== "GET")).toEqual([]);
   });
@@ -481,12 +479,13 @@ describe("tenant settings and Admin in the search", () => {
     answers = (p) => (p === "api/admin/tenants" ? { tenants: [{ slug: "first" }, { slug: "has", allow_engine_ingest: true }] } : deployment(p));
     const opened = async (last: string) => {
       rememberTenantSlug(last);
+      const slugs: (string | undefined)[] = [];
+      const stop = useSettingsUI.subscribe((s) => void slugs.push(s.orgItem?.slug));
       await type(t("tenant.tab_engines"));
       act(() => q('[data-hit="page:tenant.engines"]')!.click());
       await settle();
-      const slug = useSettingsUI.getState().orgItem?.slug;
-      act(() => useSettingsUI.getState().closeTenantSettings());
-      return slug;
+      stop();
+      return slugs[0];
     };
     await open();
     expect(await opened("first")).toBe("has");

@@ -41,8 +41,9 @@ import {
 import type { AttentionReason, RosterFilter, RosterSort, RosterState } from "./memberRoster.ts";
 import { useLiveStats } from "./memberLiveStats.ts";
 import type { LiveReading } from "./memberLiveStats.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
-// MembersPanel — the roster and "add member", as one component so the tenant settings modal
+// MembersPanel — the roster and "add member", as one component so the settings screen
 // and the admin modal use the same implementation.
 export function MembersPanel({
   slug,
@@ -734,6 +735,8 @@ function AddMember({ slug, isSuper, onAdded }: { slug: string; isSuper: boolean;
   const [email, setEmail] = useState("");
   const [key, setKey] = useState("");
   const [role, setRole] = useState("member");
+  // Not the role alone: it stays as chosen after someone was added.
+  useReportDirty(email !== "" || key !== "");
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const r = await rawJSON("api/admin/memberships", "POST", {

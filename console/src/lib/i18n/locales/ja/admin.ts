@@ -795,9 +795,9 @@ export const admin = {
   "admin.remove_keeps": "ワークスペース・home・保存済みの認証情報は残ります（消すには先に「ホームのクリーンアップ」を使ってください）。",
   "admin.remove_undo": "戻すには、同じメールアドレスでもう一度「メンバー追加」してください。",
 
-  // --- テナント設定モーダル（テナント管理者の面）。管理モーダル＝デプロイ全体、
-  // 個人設定＝自分、に対してここは「自分が管理しているテナント」。移設してきた
-  // パネル本体の文言は admin.* のまま（キー改名は移設と別に行う）。---
+  // --- tenant settings (the tenant administrator's surface). The admin modal is the whole
+  // deployment and personal settings are oneself; this is the tenant one administers. The text
+  // of the panels themselves keeps its admin.* keys. ---
   "tenant.title": "テナント設定",
   "tenant.back": "テナント設定一覧",
   "tenant.group_tenant": "テナント",

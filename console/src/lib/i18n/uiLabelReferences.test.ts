@@ -31,7 +31,7 @@ const langs = [
 describe.each(langs)(
   "UI label references ($lang)",
   ({ admin, common, sessions, tools }) => {
-    // Tenant settings dialog title › rail group › tab (tenantScope.tsx, TenantDialog.tsx).
+    // Tenant settings › rail group › tab (tenantScope.tsx).
     const oauthPath = `${admin["tenant.title"]} › ${admin["tenant.group_integrations"]} › ${admin["tenant.tab_git_oauth"]}`;
 
     it.each([

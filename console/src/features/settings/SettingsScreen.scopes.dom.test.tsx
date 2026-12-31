@@ -87,7 +87,6 @@ afterEach(async () => {
   act(() => root?.unmount());
   act(() => {
     ui.getState().closeSettings();
-    ui.getState().closeTenantSettings();
     ui.getState().closeAdmin();
   });
   await traversed();
@@ -195,10 +194,8 @@ describe("the scopes", () => {
     expect(entered()).toBe(true);
   });
 
-  it("opens tenant settings and Admin on top, and stays where it is", async () => {
+  it("opens Admin on top, and stays where it is", async () => {
     await open("keys", "super_admin");
-    await pickScope("tenant");
-    expect(ui.getState().tenantOpen).toBe(true);
     await pickScope("deployment");
     expect(ui.getState().adminOpen).toBe(true);
     expect([ui.getState().settingsOpen, page(), scope()]).toEqual([true, "keys", "me"]);

@@ -22,6 +22,7 @@ import { Field } from "../parts/mcpForm.tsx";
 import type { TenantLoginFields, TenantIdP } from "./tenantLoginTypes.ts";
 import type { DeployProvider } from "./tenantLoginRules.tsx";
 import { ruleStateFor, ruleLocks, toggleRule, useDeploymentProviders } from "./tenantLoginRules.tsx";
+import { useReportEdited } from "../parts/dirtyScope.tsx";
 
 // Map the row's status onto what the reader actually wants to know — not the state name, but
 // whether anyone can sign in with this method right now.
@@ -553,6 +554,10 @@ function IdPForm({
   const set = (patch: Partial<IdPDraft>) => setForm({ ...form, ...patch });
   const expiresRef = useRef<HTMLInputElement>(null);
   const expires = shownExpires(form);
+  useReportEdited([
+    form.name, form.kind || "oidc", form.issuer, form.trust, form.client_id, form.client_secret || "", expires, form.allowed_domains || "",
+    form.allowed_orgs || "", form.allowed_tids || "", form.link_claim || "", form.label_ja || "", form.label_en || "",
+  ]);
   const save = () => {
     // A date with a part missing reads as empty, which would clear the stored one.
     if (expiresRef.current?.validity.badInput) {

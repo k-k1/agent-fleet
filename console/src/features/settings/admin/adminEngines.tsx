@@ -34,7 +34,7 @@ import { useInterval } from "../../../lib/useInterval.ts";
 // button on each row rather than a sibling item in the admin rail: this whole screen is the
 // operator's — it buys and stops a GPU for the whole deployment — so there was never a second
 // audience to give the catalogue its own door here. A granted tenant_admin reaches the same
-// catalogue component through the tenant settings modal's own "engines" item instead
+// catalogue component through tenant settings' own "engines" item instead
 // (tenantScope.tsx) and never sees this screen at all.
 //
 // Until this existed the only way to switch one off was a CloudFormation parameter
@@ -70,16 +70,16 @@ export function EnginesAdminView() {
     } | null
   >(null);
   const closeAdmin = useSettingsUI((s) => s.closeAdmin);
-  const closeTenant = useSettingsUI((s) => s.closeTenantSettings);
+  const closeSettingsThen = useSettingsUI((s) => s.closeSettingsThen);
   /** Opens the model catalogue for one row as its own PANE, the same act
-   *  `EngineCatalogLauncher` used to open from a sibling rail item. Closing the admin dialog is
-   *  part of the act, not a courtesy: a dialog renders ABOVE the layout, so a pane opened from
+   *  `EngineCatalogLauncher` used to open from a sibling rail item. Closing Admin and the settings
+   *  screen is part of the act, not a courtesy: both render ABOVE the layout, so a pane opened from
    *  inside one would be a screen nobody can see. */
-  const openCatalog = (key: string) => {
-    openEngineAdd(key, false, "registered");
-    closeAdmin();
-    closeTenant();
-  };
+  const openCatalog = (key: string) =>
+    closeSettingsThen(() => {
+      openEngineAdd(key, false, "registered");
+      closeAdmin();
+    });
 
   // Poll only while something is actually moving. An engine parked at "off", or stopped under
   // on-demand with nobody asking, is a settled state, and a GPU panel that polls forever is a

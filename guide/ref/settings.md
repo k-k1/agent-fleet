@@ -30,11 +30,11 @@ Open **Settings** from the account menu in the top bar. It fills the window, and
 | Connections | Outside access | MCP tokens & apps, Workspace SSH (where the deployment serves it) |
 | Reports | | Agent usage, Subscription usage, Cloud cost, Running time, MCP call counts |
 
-The scopes **Tenant** and **Deployment** appear for the administrators of a tenant and of the deployment. They open [Tenant settings](#tenant-settings) and [Admin](#admin-modal). **Reports** is also an item of the account menu.
+The scopes **Tenant** and **Deployment** appear for the administrators of a tenant and of the deployment. **Tenant** holds the [Tenant settings](#tenant-settings), and **Deployment** opens [Admin](#admin-modal). **Reports** is also an item of the account menu.
 
 - It remembers the tab you opened last and reopens there. Each scope also remembers its own.
-- Going to another tab, or back to work, with input that is not saved asks first.
-- The search field above the tabs finds a tab or a single setting by its label, tab name or a related word, including former names, in English or Japanese whatever the display language. Every word has to match; full and half width, upper and lower case, and hiragana and katakana count as the same. Arrow keys choose a result, Enter opens it and Esc clears the search. Tenant and deployment administrators also find the tabs and settings of Tenant settings and Admin there, as far as their role shows them; such a result opens in that dialog.
+- Going to another tab, tenant or member, or back to work, with input that is not saved asks first.
+- The search field above the tabs finds a tab or a single setting by its label, tab name or a related word, including former names, in English or Japanese whatever the display language. Every word has to match; full and half width, upper and lower case, and hiragana and katakana count as the same. Arrow keys choose a result, Enter opens it and Esc clears the search. Tenant and deployment administrators also find the tabs and settings of Tenant settings and Admin there, as far as their role shows them; such a result opens there.
 - On a phone it opens as a list below the scopes, then the tab. Back returns to the list; back again closes it.
 - Some tabs need the workspace running, because the setting itself lives inside the workspace. While it is stopped the tab says so and offers a "Start workspace" button.
 - See [Where settings are saved](../user/settings/display.md#where-it-is-saved) for browser-local settings and settings that apply on another computer.
@@ -134,6 +134,8 @@ The scopes **Tenant** and **Deployment** appear for the administrators of a tena
 | The environment is broken | Danger zone |
 
 ## Tenant settings
+
+They are the scope **Tenant** of **Settings**; **Tenant settings** in the account menu opens it directly. The top bar always names the tenant whose settings are shown. If you administer more than one, choose another there.
 
 | Tab | Settings |
 |---|---|

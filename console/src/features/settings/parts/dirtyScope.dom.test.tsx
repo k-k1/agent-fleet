@@ -75,6 +75,20 @@ describe("useReportEdited", () => {
   });
 });
 
+describe("a scope inside another", () => {
+  it("reports on to it, and takes it back", async () => {
+    const inner = vi.fn();
+    const Editor = ({ draft }: { draft: string }) => (useReportEdited(draft, ""), null);
+    const at = (draft: string) => show(<DirtyScope onChange={inner}><Editor draft={draft} /></DirtyScope>);
+    await at("");
+    expect(dirty).toBe(false);
+    await at("x");
+    expect([dirty, inner.mock.lastCall]).toEqual([true, [true]]);
+    await at("");
+    expect([dirty, inner.mock.lastCall]).toEqual([false, [false]]);
+  });
+});
+
 describe("the forms", () => {
   it("a form that stays after its save is clean again", async () => {
     await show(<IdentityFields host="github.com" name0="Aoi" email0="aoi@example.test" />);

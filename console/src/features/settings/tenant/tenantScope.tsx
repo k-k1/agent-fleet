@@ -1,7 +1,7 @@
 // tenantScope — the view of a single tenant (rail order plus body).
 //
 // The same tenant is reached from two entry points: a tenant admin sees their own tenant in
-// the tenant settings modal, a deployment admin sees any tenant in the admin modal. If the
+// the settings screen, a deployment admin sees any tenant in the admin modal. If the
 // information architecture differed per entry point, both the documentation and the operation
 // would have to exist twice, so the rail order and the body switch live here once and are
 // used from both (the only switch is the isSuper prop; server gates are untouched).
@@ -20,6 +20,7 @@ import { Icon } from "../../../ui/Icon.tsx";
 import { ConfirmDialog } from "../../../ui/ConfirmDialog.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { fmtGbHint } from "../parts/adminShared.ts";
+import { useReportEdited } from "../parts/dirtyScope.tsx";
 import type { Member, Tenant } from "../parts/adminShared.ts";
 import { TenantLoginRules, TenantLoginRulesView } from "./tenantLoginRules.tsx";
 import { TenantSignInMethods } from "./tenantSignInMethods.tsx";
@@ -165,6 +166,30 @@ function TenantSummary({ tenant }: { tenant: Tenant | null }) {
   );
 }
 
+/** The fields of TenantLimits as the Control Plane has them. */
+const storedLimits = (tenant: Tenant | null | undefined) => ({
+  maxWs: (tenant?.max_workspaces || 0) as number | string,
+  maxSs: (tenant?.max_sessions || 0) as number | string,
+  memoRunLimit: (tenant?.memo_run_limit ?? "") as number | string,
+  maxRepos: (tenant?.max_git_repos || 0) as number | string,
+  maxLfsMb: (Math.round((tenant?.max_lfs_bytes || 0) / 1048576)) as number | string,
+  maxWsMemMb: (Math.round((tenant?.max_workspace_mem || 0) / 1048576)) as number | string,
+  sessIdle: tenant?.session_idle_timeout || "",
+  wsIdle: tenant?.ws_idle_timeout || "",
+  refreshQuiet: tenant?.image_refresh_quiet || "",
+  interIdle: tenant?.interaction_idle_timeout || "",
+  bgHold: tenant?.background_hold_max || "",
+  homeHib: tenant?.home_hibernate_after || "",
+  homeBackup: tenant?.home_backup_every || "",
+  allowUpd: !!tenant?.allow_agent_self_update,
+  signinStart: !!tenant?.autostart_on_signin,
+  allowIngest: !!tenant?.allow_engine_ingest,
+  allowLlm: tenant?.allow_engine_llm !== false,
+  allowImage: tenant?.allow_engine_image !== false,
+  termRetention: tenant?.terminal_history_retention_days || 0,
+  patMaxDays: (tenant?.pat_max_days || 0) as number | string,
+});
+
 // TenantLimits — the tenant-wide limits and idle auto-stop (super_admin only).
 export function TenantLimits({
   slug,
@@ -181,61 +206,66 @@ export function TenantLimits({
 }) {
   const tr = useT();
   const toast = useToast();
-  const [maxWs, setMaxWs] = useState<number | string>(tenant?.max_workspaces || 0);
-  const [maxSs, setMaxSs] = useState<number | string>(tenant?.max_sessions || 0);
-  const [memoRunLimit, setMemoRunLimit] = useState<number | string>(tenant?.memo_run_limit ?? "");
+  const stored = storedLimits(tenant);
+  const [maxWs, setMaxWs] = useState<number | string>(stored.maxWs);
+  const [maxSs, setMaxSs] = useState<number | string>(stored.maxSs);
+  const [memoRunLimit, setMemoRunLimit] = useState<number | string>(stored.memoRunLimit);
   const runLimitRef = useRef<HTMLInputElement>(null);
-  const [maxRepos, setMaxRepos] = useState<number | string>(tenant?.max_git_repos || 0);
+  const [maxRepos, setMaxRepos] = useState<number | string>(stored.maxRepos);
   // LFS cap is stored in bytes but edited in MB for usability.
-  const [maxLfsMb, setMaxLfsMb] = useState<number | string>(Math.round((tenant?.max_lfs_bytes || 0) / 1048576));
+  const [maxLfsMb, setMaxLfsMb] = useState<number | string>(stored.maxLfsMb);
   // Per-workspace RAM cap: stored in bytes, edited in MB.
-  const [maxWsMemMb, setMaxWsMemMb] = useState<number | string>(Math.round((tenant?.max_workspace_mem || 0) / 1048576));
-  const [sessIdle, setSessIdle] = useState(tenant?.session_idle_timeout || "");
-  const [wsIdle, setWsIdle] = useState(tenant?.ws_idle_timeout || "");
-  const [refreshQuiet, setRefreshQuiet] = useState(tenant?.image_refresh_quiet || "");
+  const [maxWsMemMb, setMaxWsMemMb] = useState<number | string>(stored.maxWsMemMb);
+  const [sessIdle, setSessIdle] = useState(stored.sessIdle);
+  const [wsIdle, setWsIdle] = useState(stored.wsIdle);
+  const [refreshQuiet, setRefreshQuiet] = useState(stored.refreshQuiet);
   // A clock used only while waiting on a human decision (question, plan approval, permission).
   // Empty means: follow the session-halt timeout above.
-  const [interIdle, setInterIdle] = useState(tenant?.interaction_idle_timeout || "");
+  const [interIdle, setInterIdle] = useState(stored.interIdle);
   // How long background work (a dev server, run_in_background) may hold the Workspace awake.
-  const [bgHold, setBgHold] = useState(tenant?.background_hold_max || "");
-  const [homeHib, setHomeHib] = useState(tenant?.home_hibernate_after || "");
-  const [homeBackup, setHomeBackup] = useState(tenant?.home_backup_every || "");
-  const [allowUpd, setAllowUpd] = useState(!!tenant?.allow_agent_self_update);
-  const [signinStart, setSigninStart] = useState(!!tenant?.autostart_on_signin);
-  const [allowIngest, setAllowIngest] = useState(!!tenant?.allow_engine_ingest);
+  const [bgHold, setBgHold] = useState(stored.bgHold);
+  const [homeHib, setHomeHib] = useState(stored.homeHib);
+  const [homeBackup, setHomeBackup] = useState(stored.homeBackup);
+  const [allowUpd, setAllowUpd] = useState(stored.allowUpd);
+  const [signinStart, setSigninStart] = useState(stored.signinStart);
+  const [allowIngest, setAllowIngest] = useState(stored.allowIngest);
   // ADR 0084 decision 7: the server always resolves its stored nil to true before sending, so
   // `!== false` treats "not loaded yet" the same way — allowed, never a flash of "denied".
-  const [allowLlm, setAllowLlm] = useState(tenant?.allow_engine_llm !== false);
-  const [allowImage, setAllowImage] = useState(tenant?.allow_engine_image !== false);
-  const [termRetention, setTermRetention] = useState(tenant?.terminal_history_retention_days || 0);
+  const [allowLlm, setAllowLlm] = useState(stored.allowLlm);
+  const [allowImage, setAllowImage] = useState(stored.allowImage);
+  const [termRetention, setTermRetention] = useState(stored.termRetention);
   // Longest a personal access token issued in this tenant may live; 0 = only the deployment cap.
-  const [patMaxDays, setPatMaxDays] = useState<number | string>(tenant?.pat_max_days || 0);
+  const [patMaxDays, setPatMaxDays] = useState<number | string>(stored.patMaxDays);
   const [saved, setSaved] = useState(false);
   // Set only when the save response reports that the tenant limits no longer fit in the pool.
   const [budget, setBudget] = useState<PoolBudget | null>(null);
 
   useEffect(() => {
-    setMaxWs(tenant?.max_workspaces || 0);
-    setMaxSs(tenant?.max_sessions || 0);
-    setMemoRunLimit(tenant?.memo_run_limit ?? "");
-    setMaxRepos(tenant?.max_git_repos || 0);
-    setMaxLfsMb(Math.round((tenant?.max_lfs_bytes || 0) / 1048576));
-    setMaxWsMemMb(Math.round((tenant?.max_workspace_mem || 0) / 1048576));
-    setSessIdle(tenant?.session_idle_timeout || "");
-    setWsIdle(tenant?.ws_idle_timeout || "");
-    setRefreshQuiet(tenant?.image_refresh_quiet || "");
-    setInterIdle(tenant?.interaction_idle_timeout || "");
-    setBgHold(tenant?.background_hold_max || "");
-    setHomeHib(tenant?.home_hibernate_after || "");
-    setHomeBackup(tenant?.home_backup_every || "");
-    setAllowUpd(!!tenant?.allow_agent_self_update);
-    setSigninStart(!!tenant?.autostart_on_signin);
-    setAllowIngest(!!tenant?.allow_engine_ingest);
-    setAllowLlm(tenant?.allow_engine_llm !== false);
-    setAllowImage(tenant?.allow_engine_image !== false);
-    setTermRetention(tenant?.terminal_history_retention_days || 0);
-    setPatMaxDays(tenant?.pat_max_days || 0);
+    setMaxWs(stored.maxWs);
+    setMaxSs(stored.maxSs);
+    setMemoRunLimit(stored.memoRunLimit);
+    setMaxRepos(stored.maxRepos);
+    setMaxLfsMb(stored.maxLfsMb);
+    setMaxWsMemMb(stored.maxWsMemMb);
+    setSessIdle(stored.sessIdle);
+    setWsIdle(stored.wsIdle);
+    setRefreshQuiet(stored.refreshQuiet);
+    setInterIdle(stored.interIdle);
+    setBgHold(stored.bgHold);
+    setHomeHib(stored.homeHib);
+    setHomeBackup(stored.homeBackup);
+    setAllowUpd(stored.allowUpd);
+    setSigninStart(stored.signinStart);
+    setAllowIngest(stored.allowIngest);
+    setAllowLlm(stored.allowLlm);
+    setAllowImage(stored.allowImage);
+    setTermRetention(stored.termRetention);
+    setPatMaxDays(stored.patMaxDays);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `stored` is what `tenant` holds
   }, [slug, tenant]);
+  const typed: typeof stored = { maxWs, maxSs, memoRunLimit, maxRepos, maxLfsMb, maxWsMemMb, sessIdle, wsIdle, refreshQuiet, interIdle, bgHold, homeHib, homeBackup, allowUpd, signinStart, allowIngest, allowLlm, allowImage, termRetention, patMaxDays };
+  // A number field holds text once it is typed in.
+  useReportEdited(Object.values(typed).map(String), Object.values(stored).map(String));
 
   const saveLimits = async () => {
     // The server always reports the effective default, so a blank field is an error (as 0 is).
@@ -481,7 +511,7 @@ export function TenantLimits({
 // TenantDeletePanel — delete a tenant (docs/log/61 §61.18, super_admin only).
 //
 // Placed at the end of the limits section, which is the "tenant itself" section rather than
-// members, login or manage. Only reachable from the admin modal (the tenant settings modal
+// members, login or manage. Only reachable from the admin modal (the settings screen
 // passes no onDelete): a tenant's own settings screen has no business offering to delete it.
 //
 // The refusal reason is shown verbatim from the server. Each one is a variation of "what is
@@ -545,6 +575,7 @@ export function TenantScopeBody({
   member,
   onOpenMember,
   onCloseMember,
+  onMemberGone = onCloseMember,
   onChanged,
   onDeleted,
 }: {
@@ -558,6 +589,8 @@ export function TenantScopeBody({
   member: Member | null;
   onOpenMember: (m: Member) => void;
   onCloseMember: () => void;
+  /** Closes the member after a removal, with nothing left to ask about. */
+  onMemberGone?: () => void;
   onChanged: () => void;
   /** Delete tenant is shown only when this is passed (admin modal only, docs/log/61 §61.18). */
   onDeleted?: () => void;
@@ -638,7 +671,7 @@ export function TenantScopeBody({
             onChanged={onChanged}
             // Never leave a removed member's detail open: go back to the list and reload.
             onRemoved={() => {
-              onCloseMember();
+              onMemberGone();
               onChanged();
             }}
           />

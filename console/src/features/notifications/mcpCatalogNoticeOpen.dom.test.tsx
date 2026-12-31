@@ -11,22 +11,22 @@ const notice = (payload: Record<string, unknown>): FleetNotification => ({
 
 describe("clicking a deleted catalog version notice", () => {
   it("opens that tenant's MCP section, with no member", async () => {
-    useSettingsUI.getState().closeTenantSettings();
+    useSettingsUI.getState().closeSettings();
     const r = await openNotificationTarget(notice({ tenantSlug: "sales", name: "com.example/mcp", version: "1.0.0" }), false);
     expect(r.opened).toBe(true);
     const st = useSettingsUI.getState();
-    expect(st.tenantOpen).toBe(true);
+    expect([st.settingsOpen, st.settingsArea]).toEqual([true, "tenant"]);
     expect(st.tenantSection).toBe("mcp");
     expect(st.tenantSlugTarget).toEqual({ slug: "sales" });
     expect(st.tenantMemberTarget).toBeNull();
-    st.closeTenantSettings();
+    st.closeSettings();
     expect(useSettingsUI.getState().tenantSlugTarget).toBeNull();
   });
 
   it("without a tenant has nowhere to go", async () => {
-    useSettingsUI.getState().closeTenantSettings();
+    useSettingsUI.getState().closeSettings();
     const r = await openNotificationTarget(notice({ name: "com.example/mcp" }), false);
     expect(r.opened).toBe(false);
-    expect(useSettingsUI.getState().tenantOpen).toBe(false);
+    expect(useSettingsUI.getState().settingsOpen).toBe(false);
   });
 });

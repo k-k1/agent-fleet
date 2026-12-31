@@ -554,10 +554,8 @@ interface ViewProps {
 }
 
 export function TenantProvidedRoutesView(props: ViewProps) {
-  // The editors report to the nearest DirtyScope. This one folds them for the live read and passes
-  // the same flag on to the page's scope, so the tab's mark still shows.
+  // The editors report to the nearest DirtyScope. This one folds them for the live read.
   const [held, setHeld] = useState(false);
-  useReportDirty(held);
   return (
     <DirtyScope onChange={setHeld}>
       <TenantProvidedRoutesBody {...props} held={held} />

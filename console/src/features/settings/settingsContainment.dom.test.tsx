@@ -1,6 +1,6 @@
-// The three settings dialogs keep a section's render error inside the content pane, and keep the
+// The settings screen and the Admin dialog keep a section's render error inside the content pane, and keep the
 // chosen rail item in sight. There is no other error boundary in the app: without this one a throw
-// blanks the whole Console, and reopening the dialog on the same section blanks it again.
+// blanks the whole Console, and reopening it on the same section blanks it again.
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -94,7 +94,6 @@ vi.mock("./tenant/tenantScope.tsx", async (importActual) => {
 });
 
 const { SettingsScreen } = await import("./SettingsScreen.tsx");
-const { TenantDialog } = await import("./TenantDialog.tsx");
 const { AdminTab } = await import("./admin/AdminTab.tsx");
 const { useSettingsUI, rememberAdminPlace } = await import("./store.ts");
 const { chosenInSight, fakeRailLayout } = await import("../../test/fakeRailLayout.ts");
@@ -140,7 +139,6 @@ afterEach(() => {
   act(() => root?.unmount());
   act(() => {
     useSettingsUI.getState().closeSettings();
-    useSettingsUI.getState().closeTenantSettings();
   });
   host?.remove();
   root = host = null;
@@ -186,7 +184,7 @@ describe("a section that throws in tenant settings", () => {
   it("leaves the rail usable and resets on another section or tenant", async () => {
     broken.add("acme/limits");
     act(() => useSettingsUI.getState().openTenantSettings("limits"));
-    await render(<TenantDialog />);
+    await render(<SettingsScreen />);
     expect(failed()).not.toBeNull();
 
     await click(rail(t("limits.tenant_tab")));
@@ -205,7 +203,7 @@ describe("a section that throws in tenant settings", () => {
   it("resets when only the member changes", async () => {
     broken.add("acme/members/ann");
     act(() => useSettingsUI.getState().openTenantSettings("members"));
-    await render(<TenantDialog />);
+    await render(<SettingsScreen />);
     await click($("[data-member=ann]")!);
     expect(failed()).not.toBeNull();
     await click(rail(t("tenant.tab_members")));
@@ -216,7 +214,7 @@ describe("a section that throws in tenant settings", () => {
 
   it("does not remount a working section when the tenant changes", async () => {
     act(() => useSettingsUI.getState().openTenantSettings("limits"));
-    await render(<TenantDialog />);
+    await render(<SettingsScreen />);
     const before = hoisted.scopeMounts;
     const picker = $(".tenant-picker") as HTMLSelectElement;
     await act(async () => {
@@ -276,7 +274,7 @@ describe("the chosen rail item", () => {
 
   it("is in sight when tenant settings open on it, and after another choice", async () => {
     act(() => useSettingsUI.getState().openTenantSettings("memo-queues"));
-    await render(<TenantDialog />);
+    await render(<SettingsScreen />);
     expect(chosenInSight()).toBe(true);
     expect($(".settings-rail")!.scrollTop).toBeGreaterThan(0);
     await click(rail(t("tenant.tab_limits")));

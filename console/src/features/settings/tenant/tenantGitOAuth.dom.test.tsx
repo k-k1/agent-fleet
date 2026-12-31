@@ -620,7 +620,7 @@ describe("client secret expiry", () => {
     await act(async () => buttonIn(card, "保存").click());
     await act(async () => late(before));
     expect(dateIn(card)!.value).toBe("2029-01-01");
-    useSettingsUI.getState().closeTenantSettings();
+    useSettingsUI.getState().closeSettings();
   });
 
   it("shows what the save stored although the list cannot be read afterwards", async () => {
