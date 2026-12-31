@@ -553,7 +553,7 @@ Agent が止める。あるセッションの終了が、兄弟セッション�
 | データディレクトリ | `<root>/postgres-<major>/data`。`<root>` = `$AF_WS_SCRATCH/af-db` か `~/.local/state/af-db`。 |
 | ソケット | `~/.local/state/af-db/run/postgres-<major>/`（短いパス。ファイルは `.s.PGSQL.<port>`）。 |
 | ポート | Agent が `127.0.0.1:0` を bind して離し、`-p` で渡し、記録する。 |
-| サーバのフラグ | `-k <sockdir> -h 127.0.0.1 -p <port> -c shared_buffers=32MB -c max_connections=50 -c fsync=off`（`--persist` では `fsync=on`）。 |
+| サーバのフラグ | `-k <sockdir> -h 127.0.0.1 -p <port> -c shared_buffers=32MB -c max_connections=50 -c fsync=off`（`--persist` では `fsync=on`。2026-12-31 からは既定で有効。末尾の節を参照）。 |
 | URL（既定） | `postgres://postgres:<pw>@/<db>?host=<sockdir>&sslmode=disable` |
 | URL（`--tcp`） | `postgres://postgres:<pw>@127.0.0.1:<port>/<db>?sslmode=disable` |
 | 動詞 | `af-db up [postgres] [--major N] [--persist]` · `af-db url [--db=NAME] [--tcp]`（未導入なら導入、停止中なら起動、無ければデータベースを作る） · `af-db env [--db=NAME] [--tcp]`（`export AF_DB_URL_POSTGRES=…` と `export DATABASE_URL=…` を出力） · `af-db reset [--db=NAME]`（DROP + CREATE） · `af-db down [--purge]`（停止。`--purge` は pid が消えた後にデータディレクトリも消す） · `af-db status [--json]` |
@@ -1125,11 +1125,12 @@ bash は捨てない——exec した瞬間から行編集付きの tty を持�
 - **Postgres は `fsync=on` で起動し、`af-db up --no-durable` で外せる。** 外した設定は次の起動にも残り、`--durable` と
   `--no-durable` は互いを取り消す。タスクローカルのディスクに置いたデータディレクトリは、`--durable` を求められない
   かぎり `fsync=off` のままにする。停止すれば消えるからである。
-- **既存のクラスタは次の起動で切り替わる。** その前に 1 度だけ `initdb --sync-only` を実行する。`fsync=on` が守るのは
+- **外す設定のない既存のクラスタは、次の起動で切り替わる。** 前回が `fsync` なしだったか、分からないときは、先に
+  `initdb --sync-only` を 1 度実行する。`fsync=on` が守るのは
   それ以降の書き込みだけなので、前の起動がページキャッシュに残した分を先に書き切る必要がある。要るかどうかは
   `postmaster.opts` に残る前回のコマンドラインで決める。
-- **MySQL は変えない。** `innodb-flush-log-at-trx-commit=0` は直前の約 1 秒のコミットを失うことがあるが、
-  データディレクトリは起動できる。
+- **MySQL は変えない。** `innodb-flush-log-at-trx-commit=0` は最後のフラッシュ以降（ふつうは約 1 秒ぶん）の
+  コミットを失うことがあるが、InnoDB のクラッシュリカバリーは働く。
 - **コスト**（ローカルディスクの docker ワークスペース 1 つで 2 回計測）：1 行ずつのコミット 2,000 回が 0.18 秒 → 1.3〜1.5 秒、
   `CREATE`/`DROP DATABASE` 5 組が 0.2〜0.3 秒 → 2.2〜3.5 秒、50 万行の投入が 0.9 秒 → 2.2〜2.6 秒。EBS と EFS は
   計測していない。EFS については未解決の問い 2″ に加わる。

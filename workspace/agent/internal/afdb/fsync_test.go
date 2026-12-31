@@ -34,9 +34,7 @@ func TestStickyOpts(t *testing.T) {
 
 func TestUpRefusesContradictingDurability(t *testing.T) {
 	// Without the refusal cmdUp would go on to install and start a real server.
-	root, calls := fakePostgres(t)
-	t.Setenv("AF_DB_POSTGRES_ROOT", root)
-	stubPgClientInstall(t)
+	_, calls := fakePostgres(t)
 	err := cmdUp([]string{"--durable", "--no-durable"})
 	if err == nil || exitCode(err) != 2 {
 		t.Errorf("got %v, want a usage error", err)
@@ -46,13 +44,16 @@ func TestUpRefusesContradictingDurability(t *testing.T) {
 	}
 }
 
-// fakePostgres is a postgres root whose tools only record how they were called.
-func fakePostgres(t *testing.T) (root string, calls func() string) {
+// fakePostgres is a postgres root whose tools only record how they were called, with
+// AF_DB_POSTGRES_ROOT, HOME and the client install pointed away from the real ones.
+func fakePostgres(t *testing.T) (home string, calls func() string) {
 	t.Helper()
-	home := t.TempDir()
+	home = t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("AF_WS_SCRATCH", "")
-	root = filepath.Join(home, "pg")
+	stubPgClientInstall(t)
+	root := filepath.Join(home, "pg")
+	t.Setenv("AF_DB_POSTGRES_ROOT", root)
 	log := filepath.Join(home, "calls")
 	t.Setenv("FAKE_LOG", log)
 	if err := os.MkdirAll(filepath.Join(root, "bin"), 0o700); err != nil {
@@ -60,85 +61,130 @@ func fakePostgres(t *testing.T) (root string, calls func() string) {
 	}
 	for name, body := range map[string]string{
 		"postgres": "",
-		"initdb":   `case "$*" in *--sync-only*) echo sync >> "$FAKE_LOG"; exit ${FAKE_SYNC_RC:-0} ;; *) echo init >> "$FAKE_LOG" ;; esac`,
-		// As the real server does: the command line goes to postmaster.opts.
+		"initdb": `for a; do d=$a; done
+case "$*" in
+*--sync-only*) echo "sync $d" >> "$FAKE_LOG"; [ -z "$FAKE_SYNC_ERR" ] || echo "initdb: error: $FAKE_SYNC_ERR" >&2; exit ${FAKE_SYNC_RC:-0} ;;
+*) echo init >> "$FAKE_LOG" ;;
+esac`,
+		// As the real server does: the command line goes to postmaster.opts, quoted.
 		"pg_ctl": `while [ $# -gt 0 ]; do case $1 in -D) d=$2; shift ;; -o) o=$2; shift ;; esac; shift; done
-echo "postgres $o" > "$d/postmaster.opts"
-echo "start ${o##* }" >> "$FAKE_LOG"`,
+printf '/pg/bin/postgres "-D" "%s"' "$d" > "$d/postmaster.opts"
+for a in $o; do printf ' "%s"' "$a" >> "$d/postmaster.opts"; done
+echo "start ${o##* }" >> "$FAKE_LOG"
+exit ${FAKE_START_RC:-0}`,
 	} {
 		if err := os.WriteFile(filepath.Join(root, "bin", name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return root, func() string {
+	return home, func() string {
 		b, _ := os.ReadFile(log)
 		os.Remove(log)
 		return strings.Join(strings.Split(strings.TrimSpace(string(b)), "\n"), ",")
 	}
 }
 
+// Every start goes through ensureUp, and the fake server is never found running, so
+// each step is a cold start that knows only what the registry kept.
 func TestPostgresFsyncAcrossStarts(t *testing.T) {
-	root, calls := fakePostgres(t)
-	inst := &Instance{Engine: "postgres", Major: "17", Root: root}
-	start := func(ask startOpts) error { return startServer(inst, stickyOpts(inst, ask)) }
-
-	for _, step := range []struct {
-		name string
-		ask  startOpts
-		want string
-	}{
-		{"a new cluster", startOpts{}, "init,start fsync=on"},
-		{"again, already synced", startOpts{}, "start fsync=on"},
-		{"opted out", startOpts{NoDurable: true}, "start fsync=off"},
-		{"the opt-out is remembered", startOpts{}, "start fsync=off"},
-		{"back on flushes what the off run left", startOpts{Durable: true}, "sync,start fsync=on"},
-		{"and only once", startOpts{}, "start fsync=on"},
-	} {
-		if err := start(step.ask); err != nil {
-			t.Fatalf("%s: %v", step.name, err)
+	home, calls := fakePostgres(t)
+	datadir := filepath.Join(home, ".local", "state", "af-db", "postgres-17", "data")
+	sync := "sync " + datadir
+	start := func(ask startOpts) error {
+		_, err := ensureUp("postgres", "17", ask)
+		return err
+	}
+	step := func(name string, ask startOpts, want string) {
+		t.Helper()
+		if err := start(ask); err != nil {
+			t.Fatalf("%s: %v", name, err)
 		}
-		if got := calls(); got != step.want {
-			t.Errorf("%s: got %q, want %q", step.name, got, step.want)
+		if got := calls(); got != want {
+			t.Errorf("%s: got %q, want %q", name, got, want)
 		}
 	}
+	step("a new cluster", startOpts{}, "init,start fsync=on")
+	step("again, already synced", startOpts{}, "start fsync=on")
+	step("opted out", startOpts{NoDurable: true}, "start fsync=off")
+	step("the opt-out is remembered", startOpts{}, "start fsync=off")
+	step("back on flushes what the off run left", startOpts{Durable: true}, sync+",start fsync=on")
+	step("and only once", startOpts{}, "start fsync=on")
 
-	// A cluster from the time fsync was off by default: the registry has neither key.
-	opts := filepath.Join(inst.Datadir, "postmaster.opts")
-	if err := os.WriteFile(opts, []byte("postgres -c fsync=off\n"), 0o600); err != nil {
-		t.Fatal(err)
+	// pg_ctl gave up waiting: the server may still come up, and the choice stays.
+	t.Setenv("FAKE_START_RC", "1")
+	if err := start(startOpts{NoDurable: true}); err == nil {
+		t.Error("a failed pg_ctl was reported as a success")
 	}
-	inst.Durable, inst.NoDurable = false, false
+	calls()
+	t.Setenv("FAKE_START_RC", "0")
+	step("the choice survives a start that timed out", startOpts{}, "start fsync=off")
+
+	// A flush that did not cover everything must not be followed by a start that
+	// claims fsync=on, whichever way initdb reports it.
 	t.Setenv("FAKE_SYNC_RC", "1")
-	if err := start(startOpts{}); err == nil {
-		t.Error("a failed sync must not be followed by a start that claims fsync=on")
-	}
-	if got := calls(); got != "sync" {
-		t.Errorf("failed sync: got %q, want no start", got)
+	if err := start(startOpts{Durable: true}); err == nil {
+		t.Error("exit 1 from the sync was ignored")
 	}
 	t.Setenv("FAKE_SYNC_RC", "0")
-	if err := start(startOpts{}); err != nil {
-		t.Fatal(err)
+	t.Setenv("FAKE_SYNC_ERR", `could not open directory "base/5": Input/output error`)
+	if err := start(startOpts{}); err == nil || !strings.Contains(err.Error(), "Input/output error") {
+		t.Errorf("an error reported with exit 0 was ignored: %v", err)
 	}
-	if got := calls(); got != "sync,start fsync=on" {
-		t.Errorf("cluster from an older version: got %q", got)
+	if got := calls(); got != sync+","+sync {
+		t.Errorf("failed syncs: got %q, want no start", got)
+	}
+	t.Setenv("FAKE_SYNC_ERR", "")
+	step("the next start tries again", startOpts{}, sync+",start fsync=on")
+}
+
+func TestRanWithoutFsync(t *testing.T) {
+	for name, c := range map[string]struct {
+		opts string
+		want bool
+	}{
+		"on":                       {`/pg/bin/postgres "-D" "/d" "-c" "fsync=on"`, false},
+		"off":                      {`/pg/bin/postgres "-D" "/d" "-c" "fsync=off"`, true},
+		"off, in a misleading dir": {`/pg/bin/postgres "-D" "/tmp/fsync=on/d" "-c" "fsync=off"`, true},
+		"both":                     {`/pg/bin/postgres "-c" "fsync=on" "-c" "fsync=off"`, true},
+		"not stated":               {`/pg/bin/postgres "-D" "/d"`, true},
+		"only in the path":         {`/pg/bin/postgres "-D" "/tmp/fsync=on/d"`, true},
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "postmaster.opts"), []byte(c.opts+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := ranWithoutFsync(dir); got != c.want {
+			t.Errorf("%s: got %v, want %v", name, got, c.want)
+		}
+	}
+	if !ranWithoutFsync(t.TempDir()) {
+		t.Error("no record must count as unsynced")
 	}
 }
 
 func TestPostgresFsyncOnScratch(t *testing.T) {
-	root, calls := fakePostgres(t)
-	t.Setenv("AF_WS_SCRATCH", t.TempDir())
-	inst := &Instance{Engine: "postgres", Major: "17", Root: root}
+	_, calls := fakePostgres(t)
+	if _, err := ensureUp("postgres", "17", startOpts{}); err != nil { // a datadir in the home too
+		t.Fatal(err)
+	}
+	calls()
+	scratch := t.TempDir()
+	t.Setenv("AF_WS_SCRATCH", scratch)
 	for _, step := range []struct {
 		ask  startOpts
 		want string
 	}{
 		{startOpts{Ephemeral: true}, "init,start fsync=off"},
-		{startOpts{Durable: true}, "sync,start fsync=on"},
+		{startOpts{Durable: true}, "sync SCRATCH,start fsync=on"},
 	} {
-		if err := startServer(inst, stickyOpts(inst, step.ask)); err != nil {
+		inst, err := ensureUp("postgres", "17", step.ask)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if got := calls(); got != step.want {
+		if !strings.HasPrefix(inst.Datadir, scratch) {
+			t.Fatalf("datadir %q is not on the scratch disk", inst.Datadir)
+		}
+		if got := strings.ReplaceAll(calls(), inst.Datadir, "SCRATCH"); got != step.want {
 			t.Errorf("%+v: got %q, want %q", step.ask, got, step.want)
 		}
 	}
@@ -159,6 +205,7 @@ func TestPostgresFsyncRealServer(t *testing.T) {
 	}{
 		{startOpts{}, "on"},
 		{startOpts{NoDurable: true}, "off"},
+		{startOpts{}, "off"},
 		{startOpts{Durable: true}, "on"},
 	} {
 		if _, err := ensureUp("postgres", "17", step.ask); err != nil {

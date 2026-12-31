@@ -186,8 +186,9 @@ func startMySQLServer(inst *Instance, opts startOpts) error {
 		"--innodb-buffer-pool-size=64M",
 		"--performance-schema=0",
 	}
-	// Unlike Postgres with fsync off, this loses at most about the last second of
-	// commits on a crash and the datadir still starts, so it stays the default.
+	// Unlike Postgres with fsync off, this keeps InnoDB's crash recovery working: a
+	// crash loses the commits since the last flush, normally about a second's worth.
+	// So it stays the default.
 	if !opts.Durable {
 		args = append(args, "--innodb-flush-log-at-trx-commit=0")
 	}

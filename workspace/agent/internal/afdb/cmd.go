@@ -1,6 +1,7 @@
 package afdb
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -82,11 +83,12 @@ Verbs:
   --major defaults to 17 for postgres, 8.4 for mysql
 
   The datadir lives in ~/.local/state/af-db and survives a workspace stop.
-  PostgreSQL runs with fsync on. --no-durable turns it off: faster, but a crash
-  can leave the whole cluster unable to start. Use it for data you can recreate.
-  --durable flushes every commit on MySQL too, and undoes --no-durable.
+  PostgreSQL runs with fsync on by default. --no-durable turns it off: faster, but
+  a crash can leave the whole cluster unable to start. Use it for data you can
+  recreate. --durable flushes every commit on MySQL too, and undoes --no-durable.
   --ephemeral moves the datadir to the task-local disk, which is faster and is
-  WIPED when the workspace stops.
+  WIPED when the workspace stops; fsync is off there unless --durable is set.
+  These choices are remembered for later starts.
 
 Exit codes: 0=ok  2=usage  3=install failed  4=server failed  5=not running  6=memory gate`)
 }
@@ -552,11 +554,33 @@ func pgFsync(opts startOpts, onScratch bool) bool {
 
 // ranWithoutFsync reports whether the last server on this datadir may have left
 // unflushed files. Postgres writes its command line to postmaster.opts at every
-// start, so this holds whatever the registry says. When in doubt, answer true: the
-// cost is one extra sync.
+// start, each argument in double quotes, so this holds whatever the registry says.
+// The quotes are part of the match: a path may contain "fsync=on" too. When in
+// doubt, answer true: the cost is one extra sync. The file itself is not fsynced, but
+// a host crash that loses it also loses the page cache this is about.
 func ranWithoutFsync(datadir string) bool {
 	b, err := os.ReadFile(filepath.Join(datadir, "postmaster.opts"))
-	return err != nil || !strings.Contains(string(b), "fsync=on")
+	opts := string(b)
+	return err != nil || !strings.Contains(opts, `"fsync=on"`) || strings.Contains(opts, `"fsync=off"`)
+}
+
+// syncDatadir flushes a whole datadir to disk. The exit status is not enough: initdb
+// prints an error and still exits 0 when it cannot open or list something (measured
+// on 17 with a dangling tablespace link), so a reported error counts as a failure.
+func syncDatadir(binDir, datadir string) error {
+	cmd := exec.Command(filepath.Join(binDir, "initdb"), "--sync-only", "-D", datadir)
+	// The messages are matched below, so they must not be translated.
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	var stderr bytes.Buffer
+	cmd.Stdout = os.Stderr
+	cmd.Stderr = io.MultiWriter(os.Stderr, &stderr)
+	err := cmd.Run()
+	for _, line := range strings.Split(stderr.String(), "\n") {
+		if strings.Contains(line, "error: ") {
+			return errors.New(strings.TrimSpace(line))
+		}
+	}
+	return err
 }
 
 // ensureUp installs the engine if needed and starts it if stopped.
@@ -618,6 +642,22 @@ func ensureUp(engine, major string, opts startOpts) (*Instance, error) {
 			return nil
 		}
 		eff := stickyOpts(current, opts)
+		// Record the durability choice before the start: pg_ctl can give up waiting on a
+		// server that then comes up anyway, and the next start must not go back to the
+		// setting the member has just changed.
+		if err := withLock(func() error {
+			r, err := readRegistry()
+			if err != nil {
+				return err
+			}
+			if i, ok := r.Instances[key]; ok && (i.Durable != eff.Durable || i.NoDurable != eff.NoDurable) {
+				i.Durable, i.NoDurable = eff.Durable, eff.NoDurable
+				return writeRegistry(r)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
 		if engine == "mysql" {
 			return startMySQLServer(current, eff)
 		}
@@ -1207,11 +1247,8 @@ func startServer(inst *Instance, opts startOpts) error {
 	// fsync=off run left in the page cache have to be flushed first, or a crash can
 	// still break the cluster. initdb has already synced a new one.
 	if fsync == "on" && !newInit && ranWithoutFsync(datadir) {
-		sync := exec.Command(filepath.Join(binDir, "initdb"), "--sync-only", "-D", datadir)
-		sync.Stdout = os.Stderr
-		sync.Stderr = os.Stderr
-		if err := sync.Run(); err != nil {
-			return errStart(fmt.Sprintf("initdb --sync-only: %v", err))
+		if err := syncDatadir(binDir, datadir); err != nil {
+			return errStart(fmt.Sprintf("flush the datadir before turning fsync on: %v (--no-durable starts without it)", err))
 		}
 	}
 

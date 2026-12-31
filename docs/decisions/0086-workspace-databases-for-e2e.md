@@ -589,7 +589,7 @@ runtime, documentation) can be built by different sessions against the same word
 | Datadir | `<root>/postgres-<major>/data`, `<root>` = `$AF_WS_SCRATCH/af-db` or `~/.local/state/af-db`. |
 | Socket | `~/.local/state/af-db/run/postgres-<major>/` (short path; the file is `.s.PGSQL.<port>`). |
 | Port | The Agent binds `127.0.0.1:0`, releases it, passes it as `-p`, records it. |
-| Server flags | `-k <sockdir> -h 127.0.0.1 -p <port> -c shared_buffers=32MB -c max_connections=50 -c fsync=off` (`fsync=on` under `--persist`). |
+| Server flags | `-k <sockdir> -h 127.0.0.1 -p <port> -c shared_buffers=32MB -c max_connections=50 -c fsync=off` (`fsync=on` under `--persist`; on by default since 2026-12-31, see the last section). |
 | URL (default) | `postgres://postgres:<pw>@/<db>?host=<sockdir>&sslmode=disable` |
 | URL (`--tcp`) | `postgres://postgres:<pw>@127.0.0.1:<port>/<db>?sslmode=disable` |
 | Verbs | `af-db up [postgres] [--major N] [--persist]` · `af-db url [--db=NAME] [--tcp]` (installs if missing, starts if stopped, creates the database if absent) · `af-db env [--db=NAME] [--tcp]` (prints `export AF_DB_URL_POSTGRES=…` and `export DATABASE_URL=…`) · `af-db reset [--db=NAME]` (DROP + CREATE) · `af-db down [--purge]` (stop; `--purge` removes the datadir after the pid is gone) · `af-db status [--json]` |
@@ -1197,11 +1197,12 @@ commits. That happened on ecs-ec2 ([#7499](https://github.com/k-k1/agent-fleet/i
 - **Postgres starts with `fsync=on`; `af-db up --no-durable` opts out.** The opt-out is sticky, and
   `--durable` and `--no-durable` undo each other. A datadir on the task-local disk keeps
   `fsync=off` unless `--durable` asks: a stop wipes it anyway.
-- **Existing clusters switch at their next start**, after one `initdb --sync-only`. `fsync=on`
+- **An existing cluster without the opt-out switches at its next start.** If its last run had
+  `fsync` off, or that is not known, one `initdb --sync-only` comes first. `fsync=on`
   protects only what is written from then on, so what the earlier run left in the page cache has
   to be flushed first. The last command line in `postmaster.opts` says whether that is needed.
-- **MySQL is unchanged.** `innodb-flush-log-at-trx-commit=0` can lose about the last second of
-  commits, but the datadir still starts.
+- **MySQL is unchanged.** `innodb-flush-log-at-trx-commit=0` can lose the commits since the
+  last flush, normally about a second's worth, but InnoDB's crash recovery still works.
 - **Cost**, measured on one docker workspace with a local disk, two rounds: 2,000 single-row
   commits 0.18 s → 1.3–1.5 s; five `CREATE`/`DROP DATABASE` pairs 0.2–0.3 s → 2.2–3.5 s; a
   500,000-row load 0.9 s → 2.2–2.6 s. EBS and EFS were not measured; on EFS this adds to open
