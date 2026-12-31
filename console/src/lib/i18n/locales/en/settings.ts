@@ -818,7 +818,7 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "display.pane_layout_note": "Applies only to this device; each layout keeps its own saved arrangement.",
   "keys.cmd.memoAdd": "Add memo",
 
-  // === P5 設定ダイアログ枠（SettingsDialog タブ/タイトル） ===
+  // === The settings screen: pages and title (SettingsScreen) ===
   "set.title": "Settings",
   "set.tab_display": "Display",
   "set.tab_keys": "Keyboard",
@@ -857,6 +857,17 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "set.search_results": "Search results",
   "set.search_page": "Page",
   "set.back": "All settings",
+  "set.back_to_work": "Back to work",
+  "set.scopes": "Kinds of settings",
+  "set.scope_me": "Me",
+  "set.scope_agents": "Agents",
+  "set.scope_connections": "Connections",
+  "set.scope_tenant": "Tenant",
+  "set.scope_deployment": "Deployment",
+  "set.scope_reports": "Reports",
+  "set.leave_title": "Leave without saving?",
+  "set.leave_body": "What you entered on this page is not saved yet.",
+  "set.leave_discard": "Discard and leave",
   "set.link_missing": "“{name}” is not on this page.",
   "set.link_unknown": "This link points to a setting this Console does not know. It may have been removed, or belong to another version.",
   "set.link_page": "This deployment does not offer this page.",

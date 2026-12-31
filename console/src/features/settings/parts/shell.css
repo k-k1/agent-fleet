@@ -8,7 +8,7 @@
  *
  * Load order is decided by the @import list in settings.css; rename this file there too.
  */
-/* Settings dialog + tabs — extracted from the old console's styles.css
+/* The settings + tabs — extracted from the old console's styles.css
    (regions 6903–7352, 2138–2150) for pixel parity (docs/log/22 P7). Trimmed at P8.
    The old .modal-head/.modal-body hooks are mapped to the ui/Modal classes. */
 
@@ -90,6 +90,63 @@
 
 .settings-modal > header {
   background: var(--topbar-bg);
+}
+
+/* The settings screen: the same surface over the whole window. --app-h / --app-top (app/viewport.ts)
+   keep it above a phone's on-screen keyboard. */
+.settings-screen.ui-modal {
+  position: fixed;
+  top: var(--app-top, 0px);
+  left: 0;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  height: var(--app-h, 100%);
+  max-height: none;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  border: 0;
+  border-radius: 0;
+}
+
+.settings-head {
+  justify-content: flex-start;
+  gap: 8px 16px;
+}
+
+.settings-scopes {
+  display: flex;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.settings-modal .settings-scope {
+  flex: 0 0 auto;
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  white-space: nowrap;
+}
+
+.settings-modal .settings-scope:hover:not(.settings-scope--active) {
+  background: var(--btn);
+}
+
+.settings-scope.settings-scope--active {
+  background: var(--active-bg);
+  font-weight: 600;
+}
+
+/* A page keeps a readable width however wide the window is. */
+.settings-screen .settings-content > * {
+  max-width: 1080px;
+}
+
+.settings-screen .settings-rail {
+  width: 220px;
 }
 
 .settings-modal .settings-modal-body {
@@ -226,6 +283,23 @@
 
   .settings-layout:not(.entered) .settings-content {
     display: none;
+  }
+
+  .settings-head {
+    flex-wrap: wrap;
+  }
+
+  /* The scopes belong to the list: a page has the whole height. */
+  .settings-head--entered .settings-scopes {
+    display: none;
+  }
+
+  .settings-modal .settings-scope {
+    min-height: 40px;
+  }
+
+  .settings-screen .settings-rail {
+    width: 100%;
   }
 
   .settings-modal .settings-layout.entered .settings-crumb {

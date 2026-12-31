@@ -328,7 +328,7 @@ function DiskSection() {
   const tr = useT();
   const [u, setU] = useState<CleanupUsage | null>(null);
   const [err, setErr] = useState(false);
-  const closeSettings = useSettingsUI((s) => s.closeSettings);
+  const closeSettingsThen = useSettingsUI((s) => s.closeSettingsThen);
   const openCleanup = useSessionUI((s) => s.openCleanup);
 
   useEffect(() => {
@@ -347,10 +347,7 @@ function DiskSection() {
   }, []);
 
   // The cleanup modal is another modal: close this one first rather than stack two.
-  const open = () => {
-    closeSettings();
-    openCleanup();
-  };
+  const open = () => closeSettingsThen(() => openCleanup());
 
   const partLabel = (name: string) =>
     name ? (tMaybe("machine.disk_part_" + name.replace(/-/g, "_")) ?? name) : tr("machine.disk_part_other");

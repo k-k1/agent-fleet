@@ -40,6 +40,7 @@ import {
   type WsSettingsPatch,
 } from "../api.ts";
 import { previewInfoFrom, previewScopeUnchanged, previewToken, usePreviewStore } from "../../preview/previewState.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 // Whether this deployment has preview subdomains at all. null = not known yet; the rail
 // stays empty until it resolves, so the entry never flashes in and disappears again.
@@ -370,6 +371,7 @@ function PersonaEditor() {
   const [handle, setHandle] = useState("");
   const [name, setName] = useState("");
   const [domain, setDomain] = useState("example.test");
+  useReportDirty(handle !== "" || name !== "");
   const [busy, setBusy] = useState(false);
   // Every request takes a number when it starts and only the newest may write the list: a slow
   // first load answering after an add must not wipe what the add just showed.

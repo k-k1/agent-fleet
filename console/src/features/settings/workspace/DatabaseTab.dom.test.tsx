@@ -32,7 +32,7 @@ vi.mock("../../../core/api/client.ts", () => ({
   raw: () => Promise.resolve(new Response("")),
 }));
 // The tab reads the workspace state itself (it is mounted straight by
-// SettingsDialog), so the mock has to be steerable per test.
+// SettingsScreen), so the mock has to be steerable per test.
 let wsState = "running";
 vi.mock("../../../core/store/workspace.ts", () => ({
   useWorkspaceStore: (sel: (s: unknown) => unknown) => sel({ state: wsState, start: () => {} }),
@@ -51,12 +51,9 @@ const openSessionTerminal = vi.fn();
 vi.mock("../../sessions/open.ts", () => ({
   openSessionTerminal: (...a: unknown[]) => openSessionTerminal(...a),
 }));
-const closeSettings = vi.fn();
-vi.mock("../store.ts", () => ({
-  useSettingsUI: { getState: () => ({ closeSettings }) },
-}));
 
 import { DatabaseTab } from "./DatabaseTab.tsx";
+import { guardSettingsLeave, useSettingsUI } from "../store.ts";
 
 const pgRunning = {
   engine: "postgres",
@@ -136,7 +133,8 @@ beforeEach(() => {
   api.mockReset();
   apiJSON.mockReset();
   openSessionTerminal.mockReset();
-  closeSettings.mockReset();
+  openSessionTerminal.mockReset();
+  useSettingsUI.setState({ settingsOpen: true });
   vi.useFakeTimers();
 });
 
@@ -304,8 +302,51 @@ describe("DatabaseTab", () => {
     expect(body.dir).toBeUndefined();
     expect(body.initial_prompt).toBe("af-db connect postgres --db=af_agent_fleet_9af42b");
     // The modal covers the pane the session opens in, so it has to get out of the way.
-    expect(closeSettings).toHaveBeenCalled();
+    expect(useSettingsUI.getState().settingsOpen).toBe(false);
     expect(openSessionTerminal).toHaveBeenCalledWith("sh-abc123");
+  });
+
+  it("Connect makes no session when the member stays with input that is not saved, and asks once", async () => {
+    api.mockResolvedValue({ engines: [pgRunning] });
+    apiJSON.mockResolvedValue({ name: "sh-abc123" });
+    let leave = false;
+    const ask = vi.fn(() => Promise.resolve(leave));
+    const off = guardSettingsLeave(ask);
+    await mount();
+    const connect = document.querySelector<HTMLButtonElement>(".db-database .db-btn-connect")!;
+    const sessions = () => apiJSON.mock.calls.filter((c) => c[0] === "api/sessions").length;
+
+    await act(async () => connect.click());
+    expect([ask.mock.calls.length, sessions(), useSettingsUI.getState().settingsOpen]).toEqual([1, 0, true]);
+    expect(openSessionTerminal).not.toHaveBeenCalled();
+
+    leave = true;
+    await act(async () => connect.click());
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect([ask.mock.calls.length, sessions(), useSettingsUI.getState().settingsOpen]).toEqual([2, 1, false]);
+    expect(openSessionTerminal).toHaveBeenCalledWith("sh-abc123");
+    off();
+  });
+
+  it("no engine takes a name while Connect makes its session, which closes the page without asking", async () => {
+    api.mockResolvedValue({ engines: [pgRunning, { ...pgRunning, engine: "mysql", major: "8.4" }] });
+    let answer = (_res: unknown) => {};
+    apiJSON.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    await mount();
+    const names = () => [...document.querySelectorAll<HTMLInputElement>(".db-create-name")].map((i) => i.disabled);
+    expect(names()).toEqual([false, false]);
+    await act(async () => document.querySelector<HTMLButtonElement>(".db-btn-connect")!.click());
+    expect(names()).toEqual([true, true]);
+    // One at a time: the first of two to end would open the fields under the other.
+    const connects = [...document.querySelectorAll<HTMLButtonElement>(".db-btn-connect")];
+    expect(connects.length).toBeGreaterThan(1);
+    expect(connects.every((b) => b.disabled)).toBe(true);
+    // A refusal keeps the page, and its fields work again.
+    await act(async () => answer({ error: { message: "no" } }));
+    expect(names()).toEqual([false, false]);
+    expect(useSettingsUI.getState().settingsOpen).toBe(true);
   });
 
   it("autostart POSTs on=1/on=0 and is hidden until the engine has run", async () => {

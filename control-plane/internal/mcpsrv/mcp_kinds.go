@@ -465,7 +465,7 @@ func createRouteConnectionDesc(hidden hiddenKinds, routes allowedRoutes) string 
 	}
 	var takes []string
 	if shown("anthropic-api", "claude") {
-		takes = append(takes, "anthropic-api takes empty or ANTHROPIC_API_KEY, the Anthropic API key you saved under Settings > Connections > Model credentials > Anthropic API key")
+		takes = append(takes, "anthropic-api takes empty or ANTHROPIC_API_KEY, the Anthropic API key you saved under Settings > Agents > Model credentials > Anthropic API key")
 	}
 	if shown("bedrock", "claude", "opencode") {
 		takes = append(takes, "bedrock takes <profile id>@<region> for one of your Settings AWS profiles marked as a model route (the region may be empty for the profile's own)")

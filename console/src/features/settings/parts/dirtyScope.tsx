@@ -18,6 +18,15 @@ export function useReportDirty(dirty: boolean) {
   useEffect(() => () => report?.(id, false), [report, id]);
 }
 
+/** useReportEdited reports a form as edited while its input differs from what it opened with. `draft`
+ *  is that input, as anything JSON can hold; `saved` is what to compare with where the form stays on
+ *  the page after a save, or fills in what it has read only later. */
+export function useReportEdited(draft: unknown, saved?: unknown) {
+  const now = JSON.stringify(draft);
+  const [opened] = useState(now);
+  useReportDirty(now !== (saved === undefined ? opened : JSON.stringify(saved)));
+}
+
 /** DirtyScope calls onChange with whether any editor inside it is dirty, each time that changes. */
 export function DirtyScope({ onChange, children }: { onChange: (dirty: boolean) => void; children: ReactNode }) {
   const [dirty, setDirty] = useState<ReadonlySet<string>>(() => new Set());

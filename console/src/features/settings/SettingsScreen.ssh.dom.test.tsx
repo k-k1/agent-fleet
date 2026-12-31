@@ -36,13 +36,13 @@ let host: HTMLDivElement | null = null;
 // The probe's answer is kept for the life of the page, so every test starts from a fresh module set.
 async function open(section: string) {
   vi.resetModules();
-  const { SettingsDialog } = await import("./SettingsDialog.tsx");
+  const { SettingsScreen } = await import("./SettingsScreen.tsx");
   const { useSettingsUI } = await import("./store.ts");
   act(() => useSettingsUI.getState().openSettings(section));
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
-  await act(async () => root!.render(<SettingsDialog />));
+  await act(async () => root!.render(<SettingsScreen />));
   return useSettingsUI;
 }
 const railLabels = () => [...document.querySelectorAll(".settings-rail-item")].map((e) => e.textContent);
@@ -62,19 +62,19 @@ afterEach(() => {
 describe("Workspace SSH tab", () => {
   it("is absent from the rail where the deployment does not serve SSH", async () => {
     serve(NOT_SERVED);
-    await open("display");
+    await open("tokens");
     expect(railItem("ssh")).toBeNull();
     expect(railLabels()).not.toContain("Workspace SSH");
     // The MCP tab beside it is unaffected.
     expect(railItem("tokens")).not.toBeNull();
   });
 
-  it("sends a request for it to Display rather than leaving an empty pane", async () => {
+  it("sends a request for it to the first page of its scope rather than leaving an empty pane", async () => {
     serve(NOT_SERVED);
     const ui = await open("ssh");
-    expect(active()).toBe("display");
+    expect(active()).toBe("git");
     expect(document.querySelector(".settings-content")!.textContent).not.toContain("SSH devices");
-    expect(ui.getState().settingsSection).toBe("ssh"); // only the dialog's own section moved
+    expect(ui.getState().settingsSection).toBe("ssh"); // only the screen's own section moved
   });
 
   it("stays there for a link to one of its settings, and says why it is empty", async () => {
@@ -86,13 +86,13 @@ describe("Workspace SSH tab", () => {
     expect(document.querySelector('[data-settings-item^="ssh."]')).toBeNull();
     // Without the link it is the empty pane again.
     await act(async () => ui.getState().openSettings("ssh"));
-    expect(active()).toBe("display");
+    expect(active()).toBe("git");
     expect(document.querySelector(".settings-link-miss")).toBeNull();
   });
 
   it("is present where SSH is served, after MCP tokens & apps, in Outside access", async () => {
     serve({ devices: [] });
-    await open("display");
+    await open("tokens");
     const labels = railLabels();
     expect(labels).toContain("Workspace SSH");
     expect(labels.indexOf("Workspace SSH")).toBe(labels.indexOf("MCP tokens & apps") + 1);
@@ -102,30 +102,32 @@ describe("Workspace SSH tab", () => {
 
   it("keeps the tab when the probe fails for another reason, so the tab can say why", async () => {
     serve({ error: { code: "internal", message: "database down", status: 500 } });
-    await open("display");
+    await open("tokens");
     expect(railItem("ssh")).not.toBeNull();
   });
 
   // The probe failed, so the tab was kept; its own load then learns the deployment serves no SSH.
   // The rail follows that answer instead of keeping an item that leads to an empty pane.
-  it("drops the tab and lands on Display when the tab's own load gets the plain-text 404 after a failed probe", async () => {
+  it("drops the tab and lands on the scope's first page when the tab's own load gets the plain-text 404 after a failed probe", async () => {
     let n = 0;
     api.mockImplementation((path: string) => {
       if (path !== "api/ssh/devices") return Promise.resolve({});
       return Promise.resolve(++n === 1 ? { error: { code: "internal", message: "database down", status: 500 } } : NOT_SERVED);
     });
-    await open("display");
+    await open("tokens");
     expect(railItem("ssh")).not.toBeNull();
     await act(async () => railItem("ssh")!.click());
     expect(deviceCalls()).toBe(2);
-    expect(railItem("ssh")).toBeNull();
-    expect(active()).toBe("display");
+    expect(active()).toBe("git");
     expect(document.querySelector(".settings-content")!.textContent).not.toContain("SSH devices");
+    await act(async () => document.querySelector<HTMLElement>('[data-scope="connections"]')!.click());
+    expect(railItem("tokens")).not.toBeNull();
+    expect(railItem("ssh")).toBeNull();
   });
 
   it("holds the devices and the install block, and the MCP tokens tab holds neither", async () => {
     serve({ devices: [laptop] });
-    await open("display");
+    await open("tokens");
     await act(async () => railItem("ssh")!.click());
     const pane = document.querySelector(".settings-content")!.textContent ?? "";
     expect(pane).toContain("SSH devices");
@@ -149,16 +151,16 @@ describe("Workspace SSH tab", () => {
 
   it("asks once per page: opening the dialog again does not probe again", async () => {
     serve({ devices: [] });
-    await open("display");
+    await open("tokens");
     expect(deviceCalls()).toBe(1);
     act(() => root!.unmount());
     host!.remove();
     // Same module set, so the answer kept from the first open is used.
-    const { SettingsDialog } = await import("./SettingsDialog.tsx");
+    const { SettingsScreen } = await import("./SettingsScreen.tsx");
     host = document.createElement("div");
     document.body.appendChild(host);
     root = createRoot(host);
-    await act(async () => root!.render(<SettingsDialog />));
+    await act(async () => root!.render(<SettingsScreen />));
     expect(railItem("ssh")).not.toBeNull();
     expect(deviceCalls()).toBe(1);
   });

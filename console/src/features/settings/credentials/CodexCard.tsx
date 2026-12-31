@@ -17,6 +17,7 @@ import { usePolling } from "../parts/usePolling.ts";
 import { ConnPaused, type DeviceFlow } from "../agents/AgentCardParts.tsx";
 import type { ProviderConn } from "../../../types/session.ts";
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 // Codex: ChatGPT subscription (device code) or API key. Its RTK toggle and nudge are on the
 // Agents page (AgentBehaviors).
@@ -45,6 +46,7 @@ export function CodexCard({
   const [mode, setMode] = useState("idle"); // idle | device | key
   const [dev, setDev] = useState<DeviceFlow | null>(null);
   const [key, setKey] = useState("");
+  useReportDirty(mode === "key" && key !== "");
   const [busy, setBusy] = useState(false);
   // The device flow the card is showing. A poll whose flow is no longer this one stops: after
   // Back, a code approved later must not replace the login the user chose to keep.

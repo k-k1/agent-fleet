@@ -328,7 +328,7 @@ func (p apiModelRoute) keyFromStore(stored *secrets.Data, sel agents.RouteSelect
 	if key == "" {
 		return memberAPIKey{}, &agents.RouteRefusal{
 			Status: http.StatusConflict, Code: routes.CodeRouteUnavailable,
-			Message: "Add the selected provider's API key in Settings → Connections",
+			Message: "Add the selected provider's API key in Settings → Agents → Model credentials",
 		}
 	}
 	return memberAPIKey{Route: p.route, Key: key, BoundConnection: sel.Connection}, nil

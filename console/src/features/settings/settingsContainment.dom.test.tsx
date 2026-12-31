@@ -93,7 +93,7 @@ vi.mock("./tenant/tenantScope.tsx", async (importActual) => {
   };
 });
 
-const { SettingsDialog } = await import("./SettingsDialog.tsx");
+const { SettingsScreen } = await import("./SettingsScreen.tsx");
 const { TenantDialog } = await import("./TenantDialog.tsx");
 const { AdminTab } = await import("./admin/AdminTab.tsx");
 const { useSettingsUI, rememberAdminPlace } = await import("./store.ts");
@@ -152,7 +152,7 @@ describe("a section that throws in personal settings", () => {
   it("stays in the content pane, with the rail and the other sections usable", async () => {
     broken.add("about");
     act(() => useSettingsUI.getState().openSettings("about"));
-    await render(<SettingsDialog />);
+    await render(<SettingsScreen />);
     expect(failed()).not.toBeNull();
     expect($(".settings-rail")).not.toBeNull();
 
@@ -172,7 +172,7 @@ describe("a section that throws in personal settings", () => {
   it("is reported again when the next section throws too", async () => {
     broken.add("about").add("keys");
     act(() => useSettingsUI.getState().openSettings("about"));
-    await render(<SettingsDialog />);
+    await render(<SettingsScreen />);
     await click($('[data-section="keys"]')!);
     expect(hoisted.threw).toContain("keys");
     expect(failed()).not.toBeNull();
@@ -269,7 +269,7 @@ describe("a section that throws in Admin", () => {
 describe("the chosen rail item", () => {
   it("is in sight when personal settings open on it", async () => {
     act(() => useSettingsUI.getState().openSettings("about"));
-    await render(<SettingsDialog />);
+    await render(<SettingsScreen />);
     expect(chosenInSight()).toBe(true);
     expect($(".settings-rail")!.scrollTop).toBeGreaterThan(0);
   });

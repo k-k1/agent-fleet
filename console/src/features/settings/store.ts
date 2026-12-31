@@ -1,5 +1,4 @@
-// Settings/Admin dialog UI store (zustand) — replaces the old God-context slice
-// (settingsOpen/settingsSection/adminOpen + connKey).
+// UI store of the settings screen and of the tenant settings and Admin dialogs (zustand).
 //
 // No modal here owns a history entry: close-on-back is handled by the shared ui/Modal
 // (useBackClose). Stacking one more guard on top of Modal's own doubles it, and then ✕/Esc
@@ -16,6 +15,7 @@ const SETTINGS_SECTION_KEY = "af-settings-section";
 const TENANT_SECTION_KEY = "af-tenant-section";
 const TENANT_SLUG_KEY = "af-tenant-slug";
 const ADMIN_PLACE_KEY = "af-admin-place";
+const SCOPE_SECTIONS_KEY = "af-settings-scopes";
 const SECTION_VIEWS_KEY = "af-settings-views";
 const SNAPSHOTS_SHOW_AF_KEY = "af-snapshots-show-af";
 
@@ -39,24 +39,32 @@ export function rememberSettingsSection(section: string): void {
   writeKey(SETTINGS_SECTION_KEY, section);
 }
 
-/** The view last left open inside a section that has a view-nav (memory, memorysnapshots),
- *  per section; "" = none stored. Readers validate it against the views the section has. */
-export function lastSectionView(section: string): string {
+/** One entry of a map of strings in localStorage; "" = none stored. */
+function readEntry(key: string, name: string): string {
   try {
-    const v = JSON.parse(readKey(SECTION_VIEWS_KEY) || "null");
-    return v && typeof v === "object" && typeof v[section] === "string" ? v[section] : "";
+    const v = JSON.parse(readKey(key) || "null");
+    return v && typeof v === "object" && typeof v[name] === "string" ? v[name] : "";
   } catch {
     return "";
   }
 }
-export function rememberSectionView(section: string, view: string): void {
+function writeEntry(key: string, name: string, value: string): void {
   try {
-    const v = JSON.parse(readKey(SECTION_VIEWS_KEY) || "null");
-    writeKey(SECTION_VIEWS_KEY, JSON.stringify({ ...(v && typeof v === "object" ? v : {}), [section]: view }));
+    const v = JSON.parse(readKey(key) || "null");
+    writeKey(key, JSON.stringify({ ...(v && typeof v === "object" ? v : {}), [name]: value }));
   } catch {
-    writeKey(SECTION_VIEWS_KEY, JSON.stringify({ [section]: view }));
+    writeKey(key, JSON.stringify({ [name]: value }));
   }
 }
+
+/** The page last open in each scope of the settings screen; "" = none stored. */
+export const lastScopeSection = (scope: string): string => readEntry(SCOPE_SECTIONS_KEY, scope);
+export const rememberScopeSection = (scope: string, section: string): void => writeEntry(SCOPE_SECTIONS_KEY, scope, section);
+
+/** The view last left open inside a section that has a view-nav (memory, memorysnapshots),
+ *  per section; "" = none stored. Readers validate it against the views the section has. */
+export const lastSectionView = (section: string): string => readEntry(SECTION_VIEWS_KEY, section);
+export const rememberSectionView = (section: string, view: string): void => writeEntry(SECTION_VIEWS_KEY, section, view);
 
 /** Whether Memory snapshots > History lists the rows Agent Fleet's own memory writes leave
  *  (trigger "agent-memory"). Hidden unless the member turned it on. */
@@ -113,6 +121,27 @@ export interface OrgItemAsk {
   slug: string;
 }
 
+/** Asked before the settings screen leaves the page it shows, for `to` or, with null, to close.
+ *  Answers null when there is nothing to lose, so that the caller goes on in the same tick. */
+type LeaveAsk = (to: string | null) => Promise<boolean> | null;
+let askLeave: LeaveAsk | null = null;
+
+/** Set by the settings screen while it is mounted; returns what takes it off again. */
+export function guardSettingsLeave(ask: LeaveAsk): () => void {
+  askLeave = ask;
+  return () => {
+    if (askLeave === ask) askLeave = null;
+  };
+}
+
+/** Runs `go` once the page the settings screen shows may be left. Every way to another page or out
+ *  of the screen comes through here: the rail, a link on a page, a toast, Back and Esc. */
+export function leaveSettingsPage(to: string | null, go: () => void): void {
+  const answer = askLeave?.(to);
+  if (answer) void answer.then((ok) => ok && go());
+  else go();
+}
+
 interface SettingsUIStore {
   settingsOpen: boolean;
   /** Section to open: the caller's requested section, else the last-opened one
@@ -163,11 +192,18 @@ interface SettingsUIStore {
   openOrgItem(ask: OrgItemAsk): void;
   clearOrgItem(): void;
   openSettings(section?: string, opts?: { addPort?: number; target?: string; item?: string }): void;
+  /** Opens the reports at the one last open. */
+  openReports(): void;
   clearSettingsTarget(): void;
   clearSettingsItem(): void;
   clearSettingsView(): void;
   clearPreviewAddPort(): void;
   closeSettings(): void;
+  /** Closes the screen, then runs `go`, which shows what the screen would hide. Neither happens
+   *  when the member stays with input that is not saved, so never put `go` after closeSettings().
+   *  `asked`: the caller has had its answer from leaveSettingsPage, because it had work to do
+   *  before the close that must not happen when the member stays. */
+  closeSettingsThen(go: () => void, opts?: { asked?: boolean }): void;
   openAdmin(): void;
   closeAdmin(): void;
   openTenantSettings(section?: string, opts?: { slug?: string; userKey?: string; app?: string }): void;
@@ -182,7 +218,7 @@ interface SettingsUIStore {
 
 const without = (ask: OrgItemAsk | null, dialog: OrgItemAsk["dialog"]) => (ask?.dialog === dialog ? null : ask);
 
-export const useSettingsUI = create<SettingsUIStore>((set) => ({
+export const useSettingsUI = create<SettingsUIStore>((set, get) => ({
   settingsOpen: false,
   settingsSection: lastSection() || "display",
   adminOpen: false,
@@ -206,14 +242,20 @@ export const useSettingsUI = create<SettingsUIStore>((set) => ({
     // "connections" is a legacy alias for the merged agents tab (the old connections
     // tab was folded into it), so any caller asking for connections lands there.
     // No explicit section → restore the last-opened one (localStorage), else display.
-    set({
-      settingsSection: section === "connections" ? "agents" : section || lastSection() || "display",
-      settingsOpen: true,
-      previewAddPort: opts?.addPort ?? null,
-      settingsTarget: opts?.target ?? null,
-      settingsView: view || null,
-      settingsItem: opts?.item ? { id: opts.item } : null,
-    });
+    const to = section === "connections" ? "agents" : section || lastSection() || "display";
+    leaveSettingsPage(to, () =>
+      set({
+        settingsSection: to,
+        settingsOpen: true,
+        previewAddPort: opts?.addPort ?? null,
+        settingsTarget: opts?.target ?? null,
+        settingsView: view || null,
+        settingsItem: opts?.item ? { id: opts.item } : null,
+      }),
+    );
+  },
+  openReports() {
+    get().openSettings(lastScopeSection("reports") || "usage");
   },
   clearTenantAppTarget() {
     set({ tenantAppTarget: null });
@@ -248,8 +290,16 @@ export const useSettingsUI = create<SettingsUIStore>((set) => ({
     set({ previewAddPort: null });
   },
   closeSettings() {
+    get().closeSettingsThen(() => {});
+  },
+  closeSettingsThen(go, opts) {
     // Close-on-back is handled by ui/Modal (useBackClose); just drop the flag.
-    set({ settingsOpen: false, previewAddPort: null, settingsTarget: null, settingsView: null, settingsItem: null });
+    const close = () => {
+      set({ settingsOpen: false, previewAddPort: null, settingsTarget: null, settingsView: null, settingsItem: null });
+      go();
+    };
+    if (opts?.asked) close();
+    else leaveSettingsPage(null, close);
   },
 
   // The admin modal rides on the same ui/Modal as the personal settings, so close-on-back is

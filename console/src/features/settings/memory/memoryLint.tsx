@@ -18,6 +18,7 @@ import { Button } from "../../../ui/Button.tsx";
 import { useT, type MsgKey } from "../../../lib/i18n/index.ts";
 import type { LintReport, ProjectRow } from "./memoryTypes.ts";
 import { DocTargets } from "./memoryLintDocs.tsx";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 const CHECK_LABEL: Record<string, MsgKey> = {
   "broken-link": "mem.lint_check_broken-link",
@@ -53,6 +54,7 @@ export function LintPanel({
   // The list as stored, and the proposals the member turned down. An accept or a reject posts
   // these, never the textarea, so an unsaved edit there is not saved by accident.
   const [stored, setStored] = useState<string[]>([]);
+  useReportDirty(terms !== null && terms !== stored.join("\n"));
   const [rejected, setRejected] = useState<string[]>([]);
 
   // The projects settle first and the terms are read after them, as one retried unit: a

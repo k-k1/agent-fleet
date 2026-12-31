@@ -119,7 +119,7 @@ export const CARD_ROUTES: Record<string, string[]> = {
 };
 
 /**
- * CredentialsTab is Settings > Connections > Model credentials (ADR 0138 D16): every sign-in, key
+ * CredentialsTab is Settings > Agents > Model credentials (ADR 0138 D16): every sign-in, key
  * and endpoint a model runs on, grouped by destination. The harnesses' behaviour is on the Agents
  * page.
  *

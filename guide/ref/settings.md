@@ -19,18 +19,23 @@ Tenant limits constrain personal settings. Deployment limits constrain tenant se
 
 ## Personal settings
 
-Open **Settings** from the account menu in the top bar. The navigation contains four groups.
+Open **Settings** from the account menu in the top bar. It fills the window, and "**Back to work**" returns to what you left: terminals and running answers go on behind it, and text you had not sent is still there. The bar at the top holds the scopes, and each scope has its own list of tabs.
 
-| Group | Tabs |
-|---|---|
-| Personal | Display, Account, Keyboard, Read aloud, Notifications, Limit board, Sessions, Assistant, AI assistance, Image generation, Agent instructions, Skills, Agent memory, Memory snapshots, About |
-| Connections | Model credentials, Agents, Git hosting, Ops & monitoring, Issue tracker, Chat, MCP servers (used by sessions), AWS profiles/SSM, Google Cloud |
-| Outside access | MCP tokens & apps, Workspace SSH (where the deployment serves it) |
-| Workspace | Agent usage, Subscription usage, Cloud cost, Running time, MCP call counts, Machine, Toolchains, Databases, Preview subdomains, Internal repos, Export / import, Danger zone |
+| Scope | Group | Tabs |
+|---|---|---|
+| Me | Personal | Display, Account, Keyboard, Read aloud, Notifications, Limit board, Sessions, Assistant, AI assistance, Image generation, Agent instructions, Skills, Agent memory, Memory snapshots, About |
+| Me | Workspace | Machine, Toolchains, Databases, Preview subdomains, Internal repos, Export / import, Danger zone |
+| Agents | | Model credentials, Agents |
+| Connections | Connections | Git hosting, Ops & monitoring, Issue tracker, Chat, MCP servers (used by sessions), AWS profiles/SSM, Google Cloud |
+| Connections | Outside access | MCP tokens & apps, Workspace SSH (where the deployment serves it) |
+| Reports | | Agent usage, Subscription usage, Cloud cost, Running time, MCP call counts |
 
-- It remembers the tab you opened last and reopens there.
+The scopes **Tenant** and **Deployment** appear for the administrators of a tenant and of the deployment. They open [Tenant settings](#tenant-settings) and [Admin](#admin-modal). **Reports** is also an item of the account menu.
+
+- It remembers the tab you opened last and reopens there. Each scope also remembers its own.
+- Going to another tab, or back to work, with input that is not saved asks first.
 - The search field above the tabs finds a tab or a single setting by its label, tab name or a related word, including former names, in English or Japanese whatever the display language. Every word has to match; full and half width, upper and lower case, and hiragana and katakana count as the same. Arrow keys choose a result, Enter opens it and Esc clears the search. Tenant and deployment administrators also find the tabs and settings of Tenant settings and Admin there, as far as their role shows them; such a result opens in that dialog.
-- On a phone it opens as a list, then the tab. Back returns to the list; back again closes it.
+- On a phone it opens as a list below the scopes, then the tab. Back returns to the list; back again closes it.
 - Some tabs need the workspace running, because the setting itself lives inside the workspace. While it is stopped the tab says so and offers a "Start workspace" button.
 - See [Where settings are saved](../user/settings/display.md#where-it-is-saved) for browser-local settings and settings that apply on another computer.
 
@@ -113,8 +118,8 @@ Open **Settings** from the account menu in the top bar. The navigation contains 
 | Start work from a ticket or an issue | Issue tracker |
 | Follow progress while away from the desk | Chat |
 | Let the AI use an in-house tool | MCP servers (used by sessions) |
-| Drive it from the Claude on my laptop | Outside access → MCP tokens & apps |
-| Connect to my workspace over SSH, or sign a lost computer out | Outside access → Workspace SSH |
+| Drive it from the Claude on my laptop | Connections → MCP tokens & apps |
+| Connect to my workspace over SSH, or sign a lost computer out | Connections → Workspace SSH |
 | Find out what the tokens went on | Agent usage |
 | Find out what my workspace costs to run | Cloud cost |
 | I want to know when my workspace was actually running | Running time |

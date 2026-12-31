@@ -83,7 +83,7 @@ import { useSettingsUI } from "../features/settings/store.ts";
 import { McpOAuthReturn } from "../features/settings/mcp/McpOAuthReturn.tsx";
 import { TeamsOAuthReturn } from "../features/settings/chat/TeamsOAuthReturn.tsx";
 import { SettingsLink } from "../features/settings/SettingsLink.tsx";
-import { SettingsDialog } from "../features/settings/SettingsDialog.tsx";
+import { SettingsScreen } from "../features/settings/SettingsScreen.tsx";
 import { AdminDialog } from "../features/settings/AdminDialog.tsx";
 import { TenantDialog } from "../features/settings/TenantDialog.tsx";
 import { useUIStateStore } from "../core/store/uiState.ts";
@@ -509,7 +509,7 @@ export function App() {
         <main className="app-main">
           <PaneHost />
         </main>
-        {settingsOpen && <SettingsDialog />}
+        {settingsOpen && <SettingsScreen />}
         {adminOpen && <AdminDialog />}
         {tenantOpen && <TenantDialog />}
         {guideOpen && <GuideModal />}
@@ -680,7 +680,7 @@ export function App() {
       <TeamsOAuthReturn booted={booted} />
       {/* The tenant decides what its member is offered, so the link waits for it. */}
       <SettingsLink ready={booted && tenantResolved} />
-      {settingsOpen && <SettingsDialog />}
+      {settingsOpen && <SettingsScreen />}
       {adminOpen && <AdminDialog />}
       {tenantOpen && <TenantDialog />}
       {guideOpen && <GuideModal />}

@@ -19,6 +19,7 @@ import {
   type OpsConnReply,
   type OpsTool,
 } from "./connectApi.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 // Grafana, CloudWatch and the Agent Toolkit for AWS can each hold several connections (#5778):
 // a card lists them, disconnects each on its own and adds another through the Agent's
@@ -101,6 +102,7 @@ export function useOpsEntries<F>(
   const isAdd = entries.length > 0;
   // The form shows while nothing is connected, and on "Add another".
   const formOpen = !isAdd || (adding && multi);
+  useReportDirty(adding && (label !== "" || firstLabel !== ""));
   // Every connection needs a label once there are two: the only one may still have none.
   const needsFirstLabel = isAdd && entries.length === 1 && !entries[0].label;
   const labelError = isAdd

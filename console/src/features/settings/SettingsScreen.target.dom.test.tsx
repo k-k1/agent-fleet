@@ -13,7 +13,7 @@ vi.mock("../../core/api/client.ts", async (importActual) => ({
 vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 vi.mock("./agents/AgentsTab.tsx", () => ({ AgentsTab: () => <div data-testid="agents-tab" /> }));
 
-const { SettingsDialog } = await import("./SettingsDialog.tsx");
+const { SettingsScreen } = await import("./SettingsScreen.tsx");
 const { useSettingsUI } = await import("./store.ts");
 
 let root: Root | null = null;
@@ -24,7 +24,7 @@ async function open(target?: string) {
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
-  await act(async () => root!.render(<SettingsDialog />));
+  await act(async () => root!.render(<SettingsScreen />));
 }
 const layout = () => document.querySelector(".settings-layout");
 
@@ -35,7 +35,7 @@ afterEach(() => {
   root = host = null;
 });
 
-describe("SettingsDialog target open", () => {
+describe("SettingsScreen target open", () => {
   it("enters the agents detail view directly when a target is requested", async () => {
     await open("claude");
     expect(layout()!.classList.contains("entered")).toBe(true);

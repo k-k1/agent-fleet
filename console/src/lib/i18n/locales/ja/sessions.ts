@@ -419,7 +419,7 @@ export const sessions = {
   "move.reason.cannot_read_file": "作業フォルダの外にある引き継ぎファイルを読めません",
   "move.reason.not_measured": "マネージドドライバー経由で引き継ぎファイルを読めるか未検証のため、まだ選べません",
   "move.reason.not_an_agent": "会話を読めるエージェントではありません",
-  "move.reason.not_connected": "未接続です（設定 › 接続でログインしてください）",
+  "move.reason.not_connected": "未接続です（設定 › エージェント › モデルの認証情報でログインしてください）",
   "move.reason.saved_default_bedrock": "保存したデフォルトの経路が Amazon Bedrock のため、移す先にできません。設定 > エージェントでデフォルトを選び直してください。",
   "move.reason.saved_default_connection": "保存したデフォルトの経路の接続がなくなっています。設定 > エージェントでデフォルトを選び直してください。",
   "move.warn.managed_cursor_mirror_empty": "マネージドの Cursor は停止すると会話の表示が空になります。移したあとは、引き継ぎファイルが唯一の記録です。",
@@ -627,7 +627,7 @@ export const sessions = {
   // エージェント一覧が空のときの説明。接続確認は各CLIの認証チェックを実際に叩くため
   // 1〜2秒かかる。その間と、確認が失敗/未認証だった場合とを区別して出す。
   "launch.agents_checking": "エージェントの接続を確認中…",
-  "launch.agents_none": "使用できるエージェントがありません。設定 > 接続 から認証してください。",
+  "launch.agents_none": "使用できるエージェントがありません。設定 > エージェント > モデルの認証情報 から認証してください。",
   "launch.plan_hint": "Plan では、最初のターンを調査・計画に専念します。",
   // 選択肢の語は「何が起きるか」で書く（フラグ名を出さない）。
   "launch.perm_skip": "スキップする（デフォルト）",

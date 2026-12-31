@@ -1541,7 +1541,7 @@ func blockedErrMessage(state string) string {
 	case "model_switch":
 		return "codex is offering to switch to a smaller model near the usage limit; answer it in the terminal (typed text would be taken by the menu and the Enter would switch the model)"
 	case agents.StateAuth:
-		return "the claude login for this workspace has expired; re-authenticate in the Console (account menu > Settings > Connections > Agents, Claude card) (a prompt sent now would be accepted by the TUI but never start a turn)"
+		return "the claude login for this workspace has expired; re-authenticate in the Console (account menu > Settings > Agents > Agents, Claude card) (a prompt sent now would be accepted by the TUI but never start a turn)"
 	}
 	return "the session is showing an interactive prompt (" + state + "); answer it from the Console, not free text"
 }
@@ -1552,7 +1552,7 @@ func blockedErrMessageFor(kind, state string) string {
 	if state == agents.StateAuth {
 		if _, rec := authRecovererOf(kind); rec {
 			k := NormalizeKind(kind)
-			return "the " + k + " login has expired or was revoked; re-authenticate in the Console (account menu > Settings > Connections > Agents, " + k + " card) (a prompt sent now would not start a turn)"
+			return "the " + k + " login has expired or was revoked; re-authenticate in the Console (account menu > Settings > Agents > Agents, " + k + " card) (a prompt sent now would not start a turn)"
 		}
 	}
 	return blockedErrMessage(state)

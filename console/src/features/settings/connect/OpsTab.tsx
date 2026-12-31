@@ -33,6 +33,7 @@ import {
   type ZabbixConn,
   type SsmProfilePick,
 } from "./connectApi.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 // OpsTab is the home for service-operations connections (docs/log/25 Phase 1): external
 // monitoring / incident tools the SRE assistant talks to over MCP, plus the AWS MCP
@@ -96,6 +97,7 @@ function PagerDutyCard({ st, reload }: { st: PagerDutyConn | undefined; reload: 
   const toast = useToast();
   const [key, setKey] = useState("");
   const [eu, setEu] = useState(false);
+  useReportDirty(key !== "" || eu);
   const [busy, setBusy] = useState(false);
 
   const save = async () => {
@@ -111,6 +113,7 @@ function PagerDutyCard({ st, reload }: { st: PagerDutyConn | undefined; reload: 
         return;
       }
       setKey("");
+      setEu(false);
       reload();
     } finally {
       setBusy(false);
@@ -176,6 +179,7 @@ function GrafanaCard({ st, reload }: { st: GrafanaConn | undefined; reload: () =
     setToken("");
   });
   const ok = url.trim() !== "" && token.trim() !== "";
+  useReportDirty(ops.formOpen && (url !== "" || token !== ""));
 
   const save = async () => {
     if (ok) await ops.save({ url: url.trim(), token: token.trim() }, putGrafana);
@@ -232,6 +236,7 @@ function ZabbixCard({ st, reload }: { st: ZabbixConn | undefined; reload: () => 
     setPassword("");
   });
   const ok = url.trim() !== "" && user.trim() !== "" && password !== "";
+  useReportDirty(ops.formOpen && (url !== "" || user !== "" || password !== ""));
 
   const save = async () => {
     if (ok) await ops.save({ url: url.trim(), user: user.trim(), password }, putZabbix);
@@ -301,6 +306,7 @@ function useAWSProfile(formOpen: boolean) {
   const [sel, setSel] = useState(""); // profile id, or "manual"
   const [manualProfile, setManualProfile] = useState("");
   const [region, setRegion] = useState("");
+  useReportDirty(formOpen && (sel !== "" || manualProfile !== "" || region !== ""));
 
   // Fetched afresh each time the form opens, with nothing to pick until it answers: a profile
   // edited under AWS profiles/SSM since the last open must not be saved with its old meta. The
@@ -472,6 +478,7 @@ function AWSCard({ st, reload }: { st: AwsMcpConn | undefined; reload: () => voi
     setWrite(false);
   });
   const p = useAWSProfile(ops.formOpen);
+  useReportDirty(ops.formOpen && (endpoint !== AWS_MCP_ENDPOINTS[0] || write));
 
   const save = async () => {
     if (p.ok) await ops.save({ ...p.body(), endpoint, write }, putAwsMcp);

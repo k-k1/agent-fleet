@@ -19,6 +19,7 @@ import { issuerHostOf, verdictIsFor } from "./mcpCatalogWire.ts";
 import { isOk } from "../api.ts";
 import { openSignInTab } from "../parts/signInTab.ts";
 import type { ErrorReply } from "../api.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 // The marker belongs to the previous attempt, and a new tab would copy it.
 function openTab(): Window | null {
@@ -769,6 +770,7 @@ function ClientIdForm({
   const tr = useT();
   const [id, setId] = useState("");
   const [secret, setSecret] = useState("");
+  useReportDirty(id !== "" || secret !== "");
   return (
     <div className="mcp-oauth-client" data-testid="mcp-oauth-client">
       <div className="mcp-oauth-state">{tr("mcp.oauth_client_title")}</div>

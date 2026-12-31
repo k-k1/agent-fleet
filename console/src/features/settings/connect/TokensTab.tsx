@@ -14,6 +14,7 @@ import { ConnectedApps } from "./ConnectedApps.tsx";
 import { createPat, deletePat, listPats, type PatIssued, type PatToken } from "./connectApi.ts";
 import { RecentCalls } from "./RecentCalls.tsx";
 import { TokenCapabilities } from "./TokenCapabilities.tsx";
+import { useReportEdited } from "../parts/dirtyScope.tsx";
 
 // TokensTab issues and revokes Personal Access Tokens for the MCP endpoint
 // (docs/decisions/0006, P3-6). A token carries the issuer's identity+membership;
@@ -33,6 +34,8 @@ export function TokensTab() {
   const [scope, setScope] = useState("write");
   const [ttl, setTtl] = useState("90");
   const [endpoint, setEndpoint] = useState("mcp");
+  // Issuing a token clears the name and leaves the choices as they are for the next one.
+  const [issuedWith, setIssuedWith] = useState({ scope, ttl, endpoint });
   const [issued, setIssued] = useState<PatIssued | null>(null); // the once-shown secret
   const [busy, setBusy] = useState(false);
 
@@ -40,7 +43,9 @@ export function TokensTab() {
   // it is none of them. The selection falls back to 90 days, or to the cap when 90 is not offered.
   const ttlOptions = [90, 30, 365].filter((d) => d <= maxTtl);
   if (!ttlOptions.includes(maxTtl)) ttlOptions.push(maxTtl);
-  const ttlValue = ttlOptions.includes(parseInt(ttl, 10)) ? ttl : String(ttlOptions.includes(90) ? 90 : maxTtl);
+  const offeredTtl = (v: string) => (ttlOptions.includes(parseInt(v, 10)) ? v : String(ttlOptions.includes(90) ? 90 : maxTtl));
+  const ttlValue = offeredTtl(ttl);
+  useReportEdited([name, scope, ttlValue, endpoint], ["", issuedWith.scope, offeredTtl(issuedWith.ttl), issuedWith.endpoint]);
   const ttlLabel = (d: number) =>
     d === 90 ? tr("tokens.ttl_90") : d === 30 ? tr("tokens.ttl_30") : d === 365 ? tr("tokens.ttl_365") : tr("tokens.ttl_n", { n: d });
 
@@ -76,6 +81,7 @@ export function TokensTab() {
     }
     setIssued(res);
     setName("");
+    setIssuedWith({ scope, ttl, endpoint });
     load();
   };
 

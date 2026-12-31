@@ -11,6 +11,7 @@ import { isOk } from "../api.ts";
 import { inspectDiscord, listDiscordGuilds, putDiscordConn, type ChatConn } from "./chatApi.ts";
 import { SettingsPanel, PsRow, CHAT_EVENTS, ALL_EVENTS } from "./chatCardParts.tsx";
 import { useGuardedPoll } from "../../../lib/readGuard.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 // DiscordCard — connect = token → verify → invite → pick channel → connect (adjacent). The
 // detail settings appear only AFTER connect, in the collapsible SettingsPanel that
@@ -40,6 +41,7 @@ export function DiscordCard({ st, reload }: { st: ChatConn | undefined; reload: 
   // An unconfirmed connect may turn out saved on the re-read: the verified token must not
   // outlive that, or a later disconnect would offer to reconnect with it.
   const connected = !!view;
+  useReportDirty(!connected && (insp !== null || token !== ""));
   const viewRef = useRef(view);
   viewRef.current = view;
   const saveSeq = useRef(0);

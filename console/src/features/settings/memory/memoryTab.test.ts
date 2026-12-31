@@ -21,7 +21,7 @@ const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.met
 const tab = ["./MemoryTab.tsx", "./MemorySnapshotsTab.tsx", "./views/AgentMemoryStatus.tsx", "./memoryTypes.ts", "./memoryRestore.tsx", "./memoryTransfer.tsx", "./memoryChanges.tsx", "./memoryProposals.tsx", "./memoryApi.ts", "./memoryClaudeImport.tsx", "./memoryMuseImport.tsx", "./memoryClaudeExport.tsx", "./memoryProjectMove.tsx"]
   .map(read)
   .join("\n");
-const dialog = read("../SettingsDialog.tsx");
+const dialog = read("../SettingsScreen.tsx");
 // The CP relays every agent memory route as a row of its relay table.
 const cpRoutes = read("../../../../../control-plane/relays_memory.go");
 const agentRoutes = read("../../../../../workspace/agent/routes.go");

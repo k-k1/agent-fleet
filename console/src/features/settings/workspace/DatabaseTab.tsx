@@ -4,12 +4,13 @@ import { useConfirm } from "../../../ui/ConfirmProvider.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { assertBody, createShellSession, getDatabases, postDatabaseAction } from "./workspaceApi.ts";
 import { useWorkspaceStore } from "../../../core/store/workspace.ts";
-import { useSettingsUI } from "../store.ts";
+import { leaveSettingsPage, useSettingsUI } from "../store.ts";
 import { openSessionTerminal } from "../../sessions/open.ts";
 import { useSessionsStore } from "../../sessions/store.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 import { useReadGuard } from "../../../lib/readGuard.ts";
 import { useInterval } from "../../../lib/useInterval.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 // The name a member may type for a new database. Same shape the Agent enforces
 // (validateExplicitDB): checking it here turns a 400 into a disabled button with
@@ -70,7 +71,16 @@ function stateLabel(tr: ReturnType<typeof useT>, state: DBState): string {
   }
 }
 
-function EngineRow({ eng, onRefresh }: { eng: DBEngine; onRefresh: () => void }) {
+interface EngineRowProps {
+  eng: DBEngine;
+  onRefresh: () => void;
+  /** A Connect on this page is making its session. The screen closes after it without asking again,
+   *  so no row takes input until then. */
+  connecting: boolean;
+  setConnecting: (on: boolean) => void;
+}
+
+function EngineRow({ eng, onRefresh, connecting, setConnecting }: EngineRowProps) {
   const tr = useT();
   const toast = useToast();
   const askConfirm = useConfirm();
@@ -79,6 +89,7 @@ function EngineRow({ eng, onRefresh }: { eng: DBEngine; onRefresh: () => void })
   const [busy, setBusy] = useState(false);
   const [stopMenu, setStopMenu] = useState(false);
   const [newName, setNewName] = useState("");
+  useReportDirty(eng.state === "running" && newName !== "");
   const alive = useRef(true);
   // Every action disables every other one, including the ones the Agent runs in
   // the background — a create sent while the engine is still starting has nothing
@@ -135,25 +146,30 @@ function EngineRow({ eng, onRefresh }: { eng: DBEngine; onRefresh: () => void })
   // client leaves a usable shell instead of killing the session. `af-db connect`
   // resolves the socket, password and user itself, so it works even though this
   // brand-new session's environment predates nothing.
-  const handleConnect = async (db: DBDatabase) => {
+  //
+  // The page is left for it, so whether it may be is asked before there is a session.
+  const handleConnect = (db: DBDatabase) => leaveSettingsPage(null, () => void connect(db));
+  const connect = async (db: DBDatabase) => {
     setBusy(true);
+    setConnecting(true);
     // No dir: a home session. The database is not tied to the working copy the
     // member happens to have open, and the Connect button names it explicitly.
     const res = await createShellSession(
       `af-db connect ${eng.engine} --db=${db.name}`,
       `${eng.engine === "postgres" ? "psql" : "mysql"} ${db.name}`,
-    );
-    setBusy(false);
+    ).finally(() => {
+      setBusy(false);
+      setConnecting(false);
+    });
     if (!alive.current) return;
     if (res && res.error) {
       toast(tr("env.db_action_failed", { msg: res.error.message || "" }));
       return;
     }
     void useSessionsStore.getState().refresh();
-    // The settings modal covers the pane the session just opened in.
-    useSettingsUI.getState().closeSettings();
     assertBody(res);
-    openSessionTerminal(res.name);
+    // The settings screen covers the pane the session opens in.
+    useSettingsUI.getState().closeSettingsThen(() => openSessionTerminal(res.name), { asked: true });
   };
 
   const handleDrop = async (db: DBDatabase) => {
@@ -259,7 +275,7 @@ function EngineRow({ eng, onRefresh }: { eng: DBEngine; onRefresh: () => void })
                 </button>
                 <button
                   className="db-btn db-btn-connect"
-                  disabled={busy2}
+                  disabled={busy2 || connecting}
                   onClick={() => handleConnect(db)}
                   title={tr("env.db_connect_hint")}
                 >
@@ -295,6 +311,7 @@ function EngineRow({ eng, onRefresh }: { eng: DBEngine; onRefresh: () => void })
           <input {...NO_AUTOFILL}
             className="db-create-name"
             value={newName}
+            disabled={connecting}
             placeholder={tr("env.db_create_placeholder")}
             aria-label={tr("env.db_create_label")}
             onChange={(e) => setNewName(e.target.value)}
@@ -368,8 +385,9 @@ function EngineRow({ eng, onRefresh }: { eng: DBEngine; onRefresh: () => void })
 // them too.
 //
 // `running` is read here rather than taken as a prop, because the tab is now
-// mounted directly by SettingsDialog.
+// mounted directly by SettingsScreen.
 export function DatabaseTab() {
+  const [connecting, setConnecting] = useState(false);
   const tr = useT();
   const running = useWorkspaceStore((s) => s.state) === "running";
   const [data, setData] = useState<DBPayload | null>(null);
@@ -415,7 +433,7 @@ export function DatabaseTab() {
       ) : (
         <div className="db-engine-list">
           {(data.engines || []).map((eng) => (
-            <EngineRow key={eng.engine + "-" + eng.major} eng={eng} onRefresh={load} />
+            <EngineRow key={eng.engine + "-" + eng.major} eng={eng} onRefresh={load} connecting={connecting} setConnecting={setConnecting} />
           ))}
         </div>
       )}

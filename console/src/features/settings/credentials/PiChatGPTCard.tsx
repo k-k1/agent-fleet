@@ -10,6 +10,7 @@ import {
   disconnectPi,
   startPiLogin,
 } from "./credentialsApi.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 function isPiRedirect(text: string, signInURL: string): boolean {
   const prefix = "http://127.0.0.1:1455/auth/callback?";
@@ -29,6 +30,7 @@ export function PiChatGPTCard({ connected, reload }: { connected: boolean; reloa
   const toast = useToast();
   const [flow, setFlow] = useState<{ id: string; url: string } | null>(null);
   const [callback, setCallback] = useState("");
+  useReportDirty(flow !== null && callback !== "");
   const [busy, setBusy] = useState(false);
   const callbackField = useRef<HTMLInputElement>(null);
   const canReadClipboard = !!navigator.clipboard?.readText;

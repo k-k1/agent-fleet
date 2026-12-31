@@ -29,7 +29,7 @@ vi.mock("../../core/store/workspace.ts", async (importActual) => {
   return { ...actual, useWorkspaceStore: store };
 });
 
-const { SettingsDialog } = await import("./SettingsDialog.tsx");
+const { SettingsScreen } = await import("./SettingsScreen.tsx");
 const { useSettingsUI } = await import("./store.ts");
 const { openSettingsItem } = await import("./items/link.ts");
 const { SETTINGS_ITEMS, SETTINGS_SECTIONS } = await import("./items/index.ts");
@@ -67,7 +67,7 @@ async function open(id: string) {
   act(() => openSettingsItem(id));
   if (!root) {
     root = createRoot(host);
-    await act(async () => root!.render(<SettingsDialog />));
+    await act(async () => root!.render(<SettingsScreen />));
   }
   await settle();
 }
@@ -278,7 +278,7 @@ describe("an item that is not on the page", () => {
 
   it("drops the reason when the member goes to another page", async () => {
     await open("agents.codex.gone");
-    act(() => q('.settings-rail-item[data-section="keys"]')!.click());
+    act(() => q('.settings-rail-item[data-section="credentials"]')!.click());
     await settle();
     expect(miss()).toBe("");
   });

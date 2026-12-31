@@ -7,7 +7,8 @@ import { openMemoryView } from "./open.ts";
 import { openMemoryEntry } from "./openEntry.ts";
 import { useLayoutStore } from "../../layout/store.ts";
 import { allViews, freshLayout } from "../../layout/ops.ts";
-import { useSettingsUI } from "../settings/store.ts";
+import { guardSettingsLeave, useSettingsUI } from "../settings/store.ts";
+import { openThirdPartyLicenses } from "../settings/personal/licenses.ts";
 import { paneTitle } from "../panes/paneTitle.ts";
 import { setLocale } from "../../lib/i18n/index.ts";
 import { validateStoredContent } from "../../layout/migrate.ts";
@@ -18,6 +19,31 @@ beforeEach(() => {
   useSettingsUI.getState().closeSettings();
   useLayoutStore.setState({ layout: freshLayout() });
   setLocale("en");
+});
+
+describe("over a settings page with input that is not saved", () => {
+  const opens: [string, () => void][] = [
+    ["a memory", () => openMemoryEntry({ scope: "user", name: "rules" })],
+    ["the Memory pane", () => openMemoryView("changes")],
+    ["the licences", openThirdPartyLicenses],
+  ];
+
+  it.each(opens)("%s opens only once the page is left", async (_name, open) => {
+    const before = useLayoutStore.getState().layout;
+    useSettingsUI.getState().openSettings("memory");
+    let leave = false;
+    const off = guardSettingsLeave(() => Promise.resolve(leave));
+    open();
+    await Promise.resolve();
+    expect(useSettingsUI.getState().settingsOpen).toBe(true);
+    expect(useLayoutStore.getState().layout).toBe(before);
+    leave = true;
+    open();
+    await Promise.resolve();
+    expect(useSettingsUI.getState().settingsOpen).toBe(false);
+    expect(useLayoutStore.getState().layout).not.toBe(before);
+    off();
+  });
 });
 
 describe("openMemoryEntry", () => {

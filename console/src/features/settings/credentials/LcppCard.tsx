@@ -8,6 +8,7 @@ import { kindDisplayName } from "../../../lib/sessionkind.ts";
 import { ProviderCard, StatusPill, Hint, DisconnectButton } from "../parts/providerCard.tsx";
 import { ConnPaused } from "../agents/AgentCardParts.tsx";
 import type { ProviderConn } from "../../../types/session.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 // LcppCard (docs/log/105 §106.2 / docs/log/107): the member's OWN connection to a LAN
 // llama-server, on Model credentials under Self-hosted. Whether llama.cpp may be launched at all
@@ -46,6 +47,7 @@ export function LcppCard({
     null | { state: "checking" } | { state: "ok"; build: string; nctx: number; models: string[] } | { state: "error"; msg: string }
   >(null);
   const connected = !!st?.connected && endpointAllowed;
+  useReportDirty(!connected && (url !== "" || apiKey !== ""));
   const reachable = connected ? st?.reachable : undefined;
   const autoChecked = useRef(false);
 

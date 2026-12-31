@@ -8,8 +8,8 @@
 //     mounts one tab at a time would notice.
 import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
-import source from "./SettingsDialog.tsx?raw";
-import { GROUPS } from "./SettingsDialog.tsx";
+import source from "./SettingsScreen.tsx?raw";
+import { GROUPS } from "./SettingsScreen.tsx";
 import { t } from "../../lib/i18n/index.ts";
 
 /** Every .ts/.tsx under a directory, recursively. */
@@ -51,7 +51,6 @@ describe("settings rail", () => {
     // Workspace SSH is inbound too but is not MCP (#6624): its own entry right after the tokens.
     expect(outside.items).toEqual([["tokens", "set.tab_tokens"], ["ssh", "set.tab_ssh"]]);
     expect(t("set.tab_ssh")).toBe("Workspace SSH");
-    expect(GROUPS.map((g) => g.key)).toEqual(["personal", "connections", "outside", "workspace"]);
     expect(t("set.group_outside")).toBe("Outside access");
     expect(t("set.tab_mcp")).toContain("used by sessions");
   });
@@ -61,7 +60,7 @@ describe("settings rail", () => {
   it("gives Sessions and Image generation their own personal pages", () => {
     expect(groupOf("sessions")).toBe("personal");
     expect(groupOf("imagegen")).toBe("personal");
-    expect(groupOf("agents")).toBe("connections");
+    expect(groupOf("agents")).toBe("agents");
     const personal = GROUPS.find((g) => g.key === "personal")!.items.map(([k]) => k);
     expect(personal.indexOf("sessions")).toBe(personal.indexOf("assistant") - 1);
     expect(personal.indexOf("imagegen")).toBe(personal.indexOf("aiassist") + 1);
@@ -69,11 +68,23 @@ describe("settings rail", () => {
     expect(t("set.tab_imagegen")).toBe("Image generation");
   });
 
-  // ADR 0138 D16: Model credentials sits in Connections right before the harnesses that use them.
-  it("puts Model credentials in Connections, right before Agents", () => {
-    expect(groupOf("credentials")).toBe("connections");
-    const conns = GROUPS.find((g) => g.key === "connections")!.items.map(([k]) => k);
-    expect(conns.indexOf("credentials")).toBe(conns.indexOf("agents") - 1);
+  // ADR 0162: a scope is what the settings are about, and holds its groups in this order.
+  it("puts every group in its scope", () => {
+    expect(GROUPS.map((g) => [g.scope, g.key])).toEqual([
+      ["me", "personal"],
+      ["agents", "agents"],
+      ["connections", "connections"],
+      ["connections", "outside"],
+      ["me", "workspace"],
+      ["reports", "reports"],
+    ]);
+    const reports = GROUPS.find((g) => g.key === "reports")!.items.map(([k]) => k);
+    expect(reports).toEqual(["usage", "subscription", "cost", "uptime", "mcpcalls"]);
+  });
+
+  // ADR 0138 D16: Model credentials sits right before the harnesses that use them.
+  it("holds Model credentials and Agents in the Agents scope, in that order", () => {
+    expect(GROUPS.find((g) => g.key === "agents")!.items.map(([k]) => k)).toEqual(["credentials", "agents"]);
     expect(t("set.tab_credentials")).toBe("Model credentials");
   });
 

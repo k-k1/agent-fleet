@@ -2,7 +2,7 @@
 
 English | [日本語](0162-settings-screen.ja.md)
 
-- Status: **accepted** (2026-12-30). The owner decided the two questions that shape it: a full-screen screen instead of dialogs (decision 1), and sign-ins on the agent's page (decision 4). The rest follows the prototype the owner tried and is the recommended option. Nothing is built yet
+- Status: **accepted** (2026-12-30). The owner decided the two questions that shape it: a full-screen screen instead of dialogs (decision 1), and sign-ins on the agent's page (decision 4). The rest follows the prototype the owner tried and is the recommended option. It is built in the issues below
 - Tracking: #7483
 - Follow-ups: #7484, #7485, #7486, #7487, #7488, #4170
 - Changes: [0138](0138-model-credentials.md) D16 (the two personal pages, "Model credentials" and "Agents") / [0160](0160-settings-links-backup-assistant.md) decisions 1, 2 and 6 (tenant and deployment items join the list)

@@ -23,12 +23,12 @@ let host: HTMLDivElement;
 // The preview answer is kept for the life of the page, so every test starts from fresh modules.
 async function open(id: string) {
   vi.resetModules();
-  const { SettingsDialog } = await import("./SettingsDialog.tsx");
+  const { SettingsScreen } = await import("./SettingsScreen.tsx");
   const { openSettingsItem } = await import("./items/link.ts");
   act(() => openSettingsItem(id));
   root = createRoot(host);
   vi.useFakeTimers();
-  await act(async () => root!.render(<SettingsDialog />));
+  await act(async () => root!.render(<SettingsScreen />));
   await act(async () => void (await vi.advanceTimersByTimeAsync(3100)));
   return document.querySelector(".settings-link-miss")?.textContent ?? "";
 }
@@ -130,6 +130,29 @@ describe("a link to a setting that needs VOICEVOX", () => {
     const text = await open("tts.voicevox-voice");
     expect(text).toMatch(/depends on “.+”/);
     expect(text).not.toMatch(NO_ENGINE);
+  });
+});
+
+describe("a scope left on a page the deployment turns out not to have", () => {
+  afterEach(() => localStorage.clear());
+
+  it("moves on from the preview once the answer is no, and still remembers it", async () => {
+    vi.resetModules();
+    localStorage.setItem("af-settings-scopes", JSON.stringify({ me: "preview" }));
+    let answer = (_body: unknown) => {};
+    const held = new Promise((resolve) => (answer = resolve));
+    answers = { [settings]: () => held };
+    const { SettingsScreen } = await import("./SettingsScreen.tsx");
+    const { useSettingsUI } = await import("./store.ts");
+    act(() => useSettingsUI.getState().openSettings("mcp"));
+    root = createRoot(host);
+    await act(async () => root!.render(<SettingsScreen />));
+    const active = () => document.querySelector(".settings-rail-item--active")?.getAttribute("data-section");
+    await act(async () => document.querySelector<HTMLElement>('[data-scope="me"]')!.click());
+    expect(active()).toBeUndefined();
+    await act(async () => answer({ previewDomain: "" }));
+    expect(active()).toBe("display");
+    expect(JSON.parse(localStorage.getItem("af-settings-scopes")!).me).toBe("preview");
   });
 });
 

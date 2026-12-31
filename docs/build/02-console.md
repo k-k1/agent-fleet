@@ -262,13 +262,22 @@ shape a change has to fit.
     transcript wraps (`overflow-wrap: anywhere`), and a vertically read surface declares
     `[data-swipe-y]`, so horizontal overflow there is by definition an accident. **Do not
     loosen the test itself**: code and diff views genuinely pan both ways.
-- **Three settings dialogs**: personal settings, tenant settings (a tenant
-  administrator's) and admin (the deployment administrator's). Which tabs exist and where
+- **One full-screen settings screen, and two dialogs still to move into it** (ADR 0162):
+  the screen holds personal settings; tenant settings (a tenant administrator's) and admin
+  (the deployment administrator's) open as dialogs on top of it. Which tabs exist and where
   they sit is [guide/ref/settings.md](../../guide/ref/settings.md). The rules for a change:
-  - Personal settings is a grouped rail (`GROUPS` in
-    `features/settings/SettingsDialog.tsx`); a phone drills rail → content. Section keys
+  - The screen has a bar of scopes and, in each, a grouped rail (`GROUPS` in
+    `features/settings/SettingsScreen.tsx`); a phone drills rail → content. Section keys
     are deep-link ids (`openSettings(section)`), so keep them when the rail is
-    reorganised; `settingsRail.dom.test.tsx` pins which group a section sits in.
+    reorganised; `settingsRail.dom.test.tsx` pins the scope and the group a section sits in.
+    The scope follows from the section and is not asked for or stored.
+  - The screen is a `ui/Modal` the size of the window: the work screen stays mounted behind it,
+    and Back, Esc and the return of the focus are the ones of every dialog.
+  - A form that keeps its input until a save reports it with `useReportDirty` or
+    `useReportEdited` (`parts/dirtyScope.tsx`), so that leaving the page asks first. Everything
+    that leaves goes through `leaveSettingsPage` in `features/settings/store.ts`. What a page shows
+    behind the screen it hands to `closeSettingsThen`: a statement after `closeSettings()` would run
+    even when the member stays.
   - Every setting has an entry in `features/settings/items` and its element carries
     `data-settings-item`. `?settings=<id>` on the Console's URL opens it (`items/link.ts`).
     What can hide an item has to open for it: a disclosure says what it `holds`, a page with
@@ -289,10 +298,10 @@ shape a change has to fit.
     `workspace/agent/knowledge/settings-links.md`, which `items/linksDoc.test.ts` generates from
     the lists and checks; after changing a list or a label, run that test with `AF_UPDATE_SETTINGS_LINKS=1`.
   - **Showing a setting never saves one.** Opening a link only opens
-    (`SettingsDialog.item.dom.test.tsx` and `orgItemLink.dom.test.tsx` open every page and expect no write).
+    (`SettingsScreen.item.dom.test.tsx` and `orgItemLink.dom.test.tsx` open every page and expect no write).
   - A tab whose capability the deployment lacks is not shown at all — for example cloud
     cost without an AWS bill, and preview subdomains where none are issued.
-  - Admin functions are a separate dialog, never mixed into personal settings.
+  - Admin functions are never mixed into personal settings: they have a scope of their own.
   - **The tenant settings and admin dialogs share one shell, and one tenant's surface is
     one component** (`features/settings/tenant/tenantScope.tsx`). The admin rail has two
     levels; opening a tenant swaps the whole rail into that tenant. It is the same tenant

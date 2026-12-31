@@ -22,19 +22,20 @@ const besideClick = (e: RMouseEvent) => e.ctrlKey || e.metaKey || e.button === 1
 // settings modal first — what they open is behind it.
 export function PlaceLine({ place, gallery }: { place?: Place; gallery?: boolean }) {
   const tr = useT();
-  const closeSettings = useSettingsUI((s) => s.closeSettings);
+  const closeSettingsThen = useSettingsUI((s) => s.closeSettingsThen);
   if (!place?.path) return null;
   const browse = place.browse;
   const reveal = () => {
     if (!browse) return;
-    closeSettings();
-    useLeftRail.getState().ensureOpen();
-    useFilesStore.getState().revealInFiles(browse, { focus: true });
+    closeSettingsThen(() => {
+      useLeftRail.getState().ensureOpen();
+      useFilesStore.getState().revealInFiles(browse, { focus: true });
+    });
   };
   const toGallery = (e: RMouseEvent) => {
     if (!browse) return;
-    closeSettings();
-    openGallery(browse, { newPane: besideClick(e) });
+    const newPane = besideClick(e);
+    closeSettingsThen(() => openGallery(browse, { newPane }));
   };
   return (
     <span className="mv-place">

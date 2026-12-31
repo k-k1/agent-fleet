@@ -472,27 +472,6 @@ A setting is changed by the reader, on its page. Never offer to change one, and 
 - `ssh.workspace` SSH とワークスペース / SSH and your Workspace
 - `ssh.install` ヘルパーのインストール / Install the helper
 
-### エージェント使用量 / Agent usage
-
-- `usage.page` エージェント使用量 / Agent usage
-
-### サブスク使用量 / Subscription usage
-
-- `subscription.history` サブスクリプションの利用枠 / Subscription limits
-- `subscription.nickname` このアカウントの呼び名 / Nickname for this account
-
-### クラウド費用 / Cloud cost
-
-- `cost.page` クラウド費用 / Cloud cost
-
-### 稼働時間 / Running time
-
-- `uptime.page` 稼働時間 / Running time
-
-### MCP 呼び出し数 / MCP call counts
-
-- `mcpcalls.page` MCP 呼び出し数 / MCP call counts
-
 ### マシン / Machine
 
 - `machine.boost` 次回起動のマシンサイズ / Machine size for the next start
@@ -546,6 +525,27 @@ A setting is changed by the reader, on its page. Never offer to change one, and 
 
 - `danger.recreate` ワークスペースを作り直す / Recreate the workspace
 - `danger.clean-home` ホームをクリーンアップする / Clean home
+
+### エージェント使用量 / Agent usage
+
+- `usage.page` エージェント使用量 / Agent usage
+
+### サブスク使用量 / Subscription usage
+
+- `subscription.history` サブスクリプションの利用枠 / Subscription limits
+- `subscription.nickname` このアカウントの呼び名 / Nickname for this account
+
+### クラウド費用 / Cloud cost
+
+- `cost.page` クラウド費用 / Cloud cost
+
+### 稼働時間 / Running time
+
+- `uptime.page` 稼働時間 / Running time
+
+### MCP 呼び出し数 / MCP call counts
+
+- `mcpcalls.page` MCP 呼び出し数 / MCP call counts
 
 ## Tenant settings (tenant and deployment administrators)
 

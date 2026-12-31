@@ -29,7 +29,7 @@ vi.mock("../../core/store/workspace.ts", async (importActual) => {
   return { ...actual, useWorkspaceStore: store };
 });
 
-const { SettingsDialog } = await import("./SettingsDialog.tsx");
+const { SettingsScreen } = await import("./SettingsScreen.tsx");
 const { rememberTenantSlug, useSettingsUI } = await import("./store.ts");
 const { setSettings } = await import("../../lib/settings.ts");
 const { useTenantStore } = await import("../../core/store/tenant.ts");
@@ -67,7 +67,7 @@ const settle = (ms = 50) => act(async () => void (await vi.advanceTimersByTimeAs
 async function open() {
   act(() => useSettingsUI.getState().openSettings("display"));
   root = createRoot(host);
-  await act(async () => root!.render(<SettingsDialog />));
+  await act(async () => root!.render(<SettingsScreen />));
   await settle();
 }
 const q = <T extends Element = HTMLElement>(sel: string) => document.querySelector<T & HTMLElement>(sel);

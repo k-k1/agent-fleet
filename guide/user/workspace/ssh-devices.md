@@ -19,7 +19,7 @@ Each computer you sign in with `af-ssh-helper login` is a device. It has its own
 
 ## Revoke a device in the Console
 
-Open Settings → Outside access → Workspace SSH. The "**SSH devices**" list shows only the devices of the tenant on screen, so switch tenants to see the others. It shows the computers you signed in with `af-ssh-helper login`. The tab is absent when this deployment does not offer Workspace SSH. It says "Computers you signed in with af-ssh-helper so they can connect to your Workspace over SSH. If you lose one, revoke it here." and, with none, "No computers have signed in."
+Open Settings → Connections → Outside access → Workspace SSH. The "**SSH devices**" list shows only the devices of the tenant on screen, so switch tenants to see the others. It shows the computers you signed in with `af-ssh-helper login`. The tab is absent when this deployment does not offer Workspace SSH. It says "Computers you signed in with af-ssh-helper so they can connect to your Workspace over SSH. If you lose one, revoke it here." and, with none, "No computers have signed in."
 
 Each row shows the device's name and key fingerprint, "**OS**", "**Helper**" (the helper's version), "**Last used**" (or "Never used"), "**Last address**" and "**Status**": "**Active**", "**Expired**" or "**Revoked**". Expired and revoked rows are shown dimmed. An expired device has passed its idle or absolute deadline and cannot connect. Expired and revoked devices stay in the list for 7 days after they end, and then disappear.
 
@@ -43,7 +43,7 @@ A device that was revoked already, because the tenant turned Workspace SSH off o
 
 ## See and change how long SSH keeps the workspace awake
 
-An open SSH connection keeps your workspace from idle auto-stop for up to 8 hours, counted from the first connection after the workspace started. Settings → Outside access → Workspace SSH shows this under "**SSH and your Workspace**": whether an open connection is keeping the workspace awake now, and until when. A running session or other work can keep it awake too, and is not shown there.
+An open SSH connection keeps your workspace from idle auto-stop for up to 8 hours, counted from the first connection after the workspace started. Settings → Connections → Outside access → Workspace SSH shows this under "**SSH and your Workspace**": whether an open connection is keeping the workspace awake now, and until when. A running session or other work can keep it awake too, and is not shown there.
 
 - **To get the full time again,** press "Renew for 8 hours from now". Connections that are already open count again. The button appears once a connection has been opened since the workspace started.
 - **To let the workspace stop as usual,** press "**Stop keeping awake**" and confirm. Your connections stay open but stop counting as use within about 20 seconds, and so do new ones, until you renew or the workspace starts again. If nothing else keeps it awake, the workspace stops after its usual idle time. That closes the connections and ends the processes in it.
@@ -56,7 +56,7 @@ Your workspace has an SSH host key, and the helper pins it on your computer. `ss
 
 When the key legitimately changes, Agent Fleet holds the new key until it is approved. While it is held, new connections are refused with `the Workspace's host key changed and is held; an administrator has to approve it in the Console`, and `trust` answers that it cannot pin. The message says "an administrator", but you approve the key of your own workspace yourself, and an administrator cannot do it for you. The key survives **Recreate** and **Clean home**, so this is rare.
 
-1. Open Settings → Outside access → Workspace SSH. "**SSH and your Workspace**" says that the host key changed and shows the recorded and the new fingerprint.
+1. Open Settings → Connections → Outside access → Workspace SSH. "**SSH and your Workspace**" says that the host key changed and shows the recorded and the new fingerprint.
 2. Think about why it changed. Files in your home directory that were deleted or restored are a good reason. If you know of none, do not approve it, and tell your administrator.
 3. Press "**Approve the new key**" and confirm. New connections are accepted again. If the key changed once more in the meantime, nothing is approved and the Console shows the current state. Just after a start the button is disabled until the workspace's current key has been checked, normally for a few seconds.
 4. On each of your computers, replace the pinned key with the command below. The Console shows it with the fingerprint filled in.
