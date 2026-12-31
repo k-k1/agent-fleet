@@ -110,7 +110,8 @@ func noteProjectPromptTaken(name, id string) {
 	})
 }
 
-// HandleProjectLaunch is POST /projects/launch: a create in a repository of a project.
+// HandleProjectLaunch is POST /projects/launch: a create in a repository of a project, or of its
+// coordinator.
 func HandleProjectLaunch(w http.ResponseWriter, r *http.Request) {
 	if _, ok := memberorigin.FromContext(r.Context()); !ok {
 		httpx.WriteErr(w, http.StatusForbidden, memberorigin.CodeRequired, "this route accepts only a member's request relayed by the Control Plane")
@@ -121,7 +122,7 @@ func HandleProjectLaunch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The project names the place, and the member is the origin: nothing else may.
-	if req.ProjectID == "" || req.ProjectRepo == "" || req.Dir != "" || req.RemoteURL != "" || req.Space != nil ||
+	if req.ProjectID == "" || req.ProjectRepo == "" && !req.Coordinator || req.CoordinatorReplaces != "" && !req.Coordinator || req.Dir != "" || req.RemoteURL != "" || req.Space != nil ||
 		req.Source != "" || req.ReportTo != "" || req.ScheduleID != "" || req.QueueDelivery != nil || req.Studio != "" ||
 		req.Origin != "" && req.Origin != session.OriginUser {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "a launch from a project takes project_id and project_repo, and no other place or origin")
@@ -132,17 +133,31 @@ func HandleProjectLaunch(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "project_kind_refused", "a shell cannot be started from a project")
 		return
 	}
-	launch, err := projectx.ForLaunch(r.Context(), req.ProjectID, req.ProjectRepo)
-	if err != nil {
-		writeProjectLaunchErr(w, err)
-		return
+	var block string
+	if req.Coordinator {
+		if ref := checkCoordinatorLaunch(&req); ref != nil {
+			httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
+			return
+		}
+		dir, b, err := projectx.ForCoordinator(r.Context(), req.ProjectID)
+		if err != nil {
+			writeProjectLaunchErr(w, err)
+			return
+		}
+		req.Dir, block, req.coordinator = dir, b, true
+	} else {
+		launch, err := projectx.ForLaunch(r.Context(), req.ProjectID, req.ProjectRepo)
+		if err != nil {
+			writeProjectLaunchErr(w, err)
+			return
+		}
+		req.Dir, block, req.projectStill = launch.Dir, launch.Block, launch.Still
 	}
-	req.Dir = launch.Dir
-	req.projectID, req.projectStill = req.ProjectID, launch.Still
+	req.projectID = req.ProjectID
 	task := strings.TrimSpace(req.InitialPrompt)
 	req.InitialPrompt = ""
 	if task != "" || req.ProjectFiles {
-		p := projectPrompt{ID: newProjectPromptID(), Project: req.ProjectID, Block: launch.Block, Task: task}
+		p := projectPrompt{ID: newProjectPromptID(), Project: req.ProjectID, Block: block, Task: task}
 		if slashCommand.MatchString(task) {
 			p.Block = ""
 		}

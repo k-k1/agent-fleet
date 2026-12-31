@@ -3,11 +3,14 @@ package projectx
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 )
 
 var (
@@ -70,22 +73,11 @@ func ForLaunch(ctx context.Context, id, folder string) (Launch, error) {
 		return Launch{}, err
 	}
 	l := Launch{Copy: copyIn(folder)}
-	vs := views(ctx, []Project{p})
-	if len(vs) == 0 {
-		return Launch{}, ctx.Err()
+	repos, err := blockRepos(ctx, p)
+	if err != nil {
+		return Launch{}, err
 	}
-	at := -1
-	repos := make([]BlockRepo, len(p.Repos))
-	for i, r := range vs[0].Repos {
-		dir, ok := gitx.ResolveRepoDir(r.Folder)
-		if !ok {
-			dir = filepath.Join(gitx.ReposRoot(), r.Folder)
-		}
-		repos[i] = BlockRepo{Path: dir, State: r.State}
-		if r.Folder == folder {
-			at = i
-		}
-	}
+	at := slices.IndexFunc(p.Repos, func(r Repo) bool { return r.Folder == folder })
 	switch {
 	case at < 0:
 		return Launch{}, ErrNotListed
@@ -94,6 +86,46 @@ func ForLaunch(ctx context.Context, id, folder string) (Launch, error) {
 	}
 	l.Block = Block(p, repos)
 	return l, nil
+}
+
+// blockRepos is the project's list as a block tells it, in the same order.
+func blockRepos(ctx context.Context, p Project) ([]BlockRepo, error) {
+	vs := views(ctx, []Project{p})
+	if len(vs) == 0 {
+		return nil, ctx.Err()
+	}
+	repos := make([]BlockRepo, len(p.Repos))
+	for i, r := range vs[0].Repos {
+		dir, ok := gitx.ResolveRepoDir(r.Folder)
+		if !ok {
+			dir = filepath.Join(gitx.ReposRoot(), r.Folder)
+		}
+		repos[i] = BlockRepo{Path: dir, State: r.State}
+	}
+	return repos, nil
+}
+
+// coordinatorsFolder holds the folders coordinators run in, one for each project. It is outside
+// ~/repos, which Recreate deletes, and ~/spaces, whose folders are the member's. A folder is named
+// by the project's id and never moves: a session's id derives from its directory.
+const coordinatorsFolder = ".af-projects"
+
+// ForCoordinator makes sure the project's own folder is there and composes the block. A repository
+// that is missing does not stand in the way: the coordinator does not run in one.
+func ForCoordinator(ctx context.Context, id string) (dir, block string, err error) {
+	p, err := Get(id)
+	if err != nil {
+		return "", "", err
+	}
+	repos, err := blockRepos(ctx, p)
+	if err != nil {
+		return "", "", err
+	}
+	dir = filepath.Join(paths.HomeDir(), coordinatorsFolder, p.ID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", "", fmt.Errorf("make the project's folder: %w", err)
+	}
+	return dir, Block(p, repos), nil
 }
 
 // WithoutBlock is a first prompt without the block it starts with, for what is derived from the

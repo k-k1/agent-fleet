@@ -99,6 +99,9 @@ type createRun struct {
 	copyLaunchRefusal func() *SpawnRefusal
 	launches          *gitx.LaunchWatch
 
+	// coordinatorHeld: this create holds its project in coordinatorLaunches.
+	coordinatorHeld bool
+
 	// Stage 7's answers: who the session is.
 	name                              string
 	kind                              string
@@ -122,7 +125,7 @@ func (c *createRun) validateKind() bool {
 // validateProject refuses a project named on any other route than the signed launch: a session
 // could otherwise put itself, or a child, into one.
 func (c *createRun) validateProject() bool {
-	if c.req.ProjectID != "" && c.req.projectID == "" {
+	if (c.req.ProjectID != "" || c.req.Coordinator) && c.req.projectID == "" {
 		httpx.WriteErr(c.w, http.StatusForbidden, "project_launch_only", "a session joins a project only through a launch by the member")
 		return false
 	}
@@ -837,6 +840,9 @@ func (c *createRun) armMeta() (session.Meta, bool) {
 		// and turning contributor mode on is the member's decision (ui_prefs.go's mark gate).
 		MuseContributorMode: contributorModeOn(c.kind),
 	}
+	if req.coordinator {
+		meta.CoordinatorKey = newCoordinatorKey()
+	}
 	if c.queueRepo {
 		// The same directory can have left ~/repos (a ~/repos that is a link, pointed elsewhere).
 		if k := PlaceOf(req.Dir).Kind; k != session.PlaceRepo && k != session.PlaceWorktree {
@@ -911,6 +917,10 @@ func (c *createRun) publish(m session.Meta) bool {
 	if err := persistLaunchedMeta(m, write); err != nil {
 		projectPrompts.Remove(m.Name)
 		httpx.WriteErr(c.w, http.StatusInternalServerError, errCodeMetaWriteFailed, err.Error())
+		return false
+	}
+	if err := c.appoint(m); err != nil {
+		httpx.WriteErr(c.w, http.StatusInternalServerError, "coordinator_not_recorded", err.Error())
 		return false
 	}
 	return true

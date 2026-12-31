@@ -188,7 +188,7 @@ func wireSession(m session.Meta, alive bool) session.Session {
 		// server's steering gate and per-parent budget, and the Console's mirror attribution
 		// for a spawned session's first turn.
 		Origin: session.OriginOf(m), OriginSession: m.OriginSession, ScheduleID: m.ScheduleID, QueueCategoryID: m.QueueCategoryID,
-		ProjectID: m.ProjectID, ProjectPrompt: projectPromptWire(m),
+		ProjectID: m.ProjectID, ProjectPrompt: projectPromptWire(m), Coordinator: isCoordinator(m),
 		Studio: m.Studio, InitialPromptState: m.InitialPromptState, InitialPromptReason: m.InitialPromptReason,
 		InitialPromptDetail: m.InitialPromptDetail, Moving: m.Moving, MovedTo: m.MovedTo, Retired: m.RetiredAt != "", QueueDelivery: m.QueueDelivery,
 		// An outstanding handoff proposal is work this session has already described and

@@ -297,6 +297,8 @@ type Session struct {
 	// to carry them too.
 	ProjectID     string         `json:"projectId,omitempty"`
 	ProjectPrompt *ProjectPrompt `json:"projectPrompt,omitempty"`
+	// Coordinator: this session is the current coordinator of its project.
+	Coordinator bool `json:"coordinator,omitempty"`
 	// Studio / InitialPromptState mirror Meta's (ADR 0100 decision 2): which image studio this
 	// session is bound to, and how far its initial prompt got. The studio pane reads both off
 	// the list; the Control Plane's sessionWire has to carry them too or they vanish there.
@@ -1024,6 +1026,10 @@ type Meta struct {
 	// member starts it from the project, never derived from the repository. Deleting the project
 	// leaves the id here: ids are not used again, so one that names no project means none.
 	ProjectID string `json:"projectId,omitempty"`
+	// CoordinatorKey is set on a session started as its project's coordinator, and dropped when it is
+	// archived. It is the coordinator only while the project's reference holds the same key (sessionx
+	// session_coordinator.go). Never inherited by fork, recreate or move.
+	CoordinatorKey string `json:"coordinatorKey,omitempty"`
 	// Studio is the image studio this session is bound to (ADR 0100 decision 2), "" for none.
 	// It is a COPY kept for advertising the studio tools: the truth of the binding is the
 	// studio's own `session`, and the two cannot be written atomically, so every studio tool

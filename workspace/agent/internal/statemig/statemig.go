@@ -98,6 +98,9 @@ var Entries = []string{
 	// The first prompt of a session started from a project (sessionx session_project.go).
 	// Introduced directly under AgentStateDir.
 	"session-project-prompt",
+	// Which session coordinates each project (sessionx session_coordinator.go). Introduced directly
+	// under AgentStateDir.
+	"project-coordinator",
 	// Siblings still to be told that a session was started in their working copy (sessionx
 	// shared_copy_notice.go). Introduced directly under AgentStateDir.
 	"shared-copy-notice",

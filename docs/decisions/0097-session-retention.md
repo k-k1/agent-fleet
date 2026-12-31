@@ -305,3 +305,10 @@ about to resume: the fire was recorded against a missing or archived target and 
   bounds this wait only, not the booking: the sweep applies its own, shorter limit to a booking still
   pending past its instant (docs/log/47 §4-16).
 - Decision 4 (a locked row is exempt) is unchanged.
+
+## Addendum (2026-12-31) — a project's coordinator is not archived for its age (#7059)
+
+A stopped session that is the current coordinator of a project ([0158](0158-projects.md) decision 9)
+is left out of the sweep of decision 1, however long it has been stopped. Archiving it would end its
+role, and a restore does not give the role back, so only a person archives it. Once another
+coordinator has replaced it, or its project is deleted, it ages like any other session.

@@ -121,6 +121,10 @@ func HandleStartSession(w http.ResponseWriter, r *http.Request) {
 	}
 	force := r.URL.Query().Get("force") == "1"
 	if r.URL.Query().Get("fresh") == "1" {
+		if ref := refuseForCoordinator(cur); ref != nil {
+			httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
+			return
+		}
 		// Reserved before the fresh start moves the transcript aside, so a delete in flight
 		// refuses the start before anything is changed (reserveLaunch); the launch reserves again.
 		release, ref := reserveLaunch(cur, &cur)

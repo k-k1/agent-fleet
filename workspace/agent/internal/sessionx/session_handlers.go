@@ -686,11 +686,16 @@ type CreateReq struct {
 	ProjectID    string `json:"project_id,omitempty"`
 	ProjectRepo  string `json:"project_repo,omitempty"`
 	ProjectFiles bool   `json:"project_files,omitempty"`
+	// Coordinator starts the project's coordinator instead, in the project's own folder.
+	// CoordinatorReplaces names the current one that the member saw and wants replaced, "" for none.
+	Coordinator         bool   `json:"coordinator,omitempty"`
+	CoordinatorReplaces string `json:"coordinator_replaces,omitempty"`
 	// projectID, projectStill and projectPrompt are what that route checked and composed. Unexported
 	// like mcp.
 	projectID     string
 	projectStill  func() bool // projectx.Launch.Still
 	projectPrompt *projectPrompt
+	coordinator   bool
 }
 
 // resolveLiveModel turns a picker label or a short, unambiguous family name into
@@ -1002,7 +1007,8 @@ func createSession(w http.ResponseWriter, r *http.Request, req CreateReq) {
 		return
 	}
 	defer c.settleClaim()
-	if !c.refuseStart() {
+	defer c.releaseCoordinator()
+	if !c.refuseStart() || !c.claimCoordinator() {
 		return
 	}
 	// The failure net for a reserved slot: every path that ends without a meta. A no-op for a
@@ -1723,6 +1729,7 @@ func markArchived(m *session.Meta) {
 		m.ArchivedAt = time.Now().UTC().Format(time.RFC3339)
 	}
 	m.Archived = true
+	m.CoordinatorKey = "" // a restore does not reinstate a coordinator
 }
 
 // clearArchived takes m off the shelf; the date goes with it so a later archive starts a new
@@ -2007,6 +2014,10 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 	m, ok := session.ReadMeta(name)
 	if !ok {
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session: "+name)
+		return
+	}
+	if ref := refuseForCoordinator(m); ref != nil {
+		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
 		return
 	}
 	// Before the old identity is archived and killed: a recreate whose CLI is missing would only
