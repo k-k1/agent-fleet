@@ -5,7 +5,7 @@
 // `dir: ""` launches in the home directory (repo-less session) — worktree options
 // and repo-scoped bookkeeping (repoLast / prompt history) are skipped there.
 import { watchWorktreePointers } from "./worktreePointers.ts";
-import { apiJSON, errDetail, getTenant } from "../../core/api/client.ts";
+import { apiJSON, errDetail, errText, getTenant } from "../../core/api/client.ts";
 import { routeSelectionBody } from "./bedrockProfiles.ts";
 import { policyRefusalKey, policyRefusalOf } from "./launchPolicy.ts";
 import { t } from "../../lib/i18n/index.ts";
@@ -24,6 +24,7 @@ import { useInboxStore } from "../inbox/store.ts";
 import { useSessionsStore } from "../sessions/store.ts";
 import { openSessionChat, openSessionTerminal } from "../sessions/open.ts";
 import type { LaunchOpts, LaunchResult } from "./LaunchModal.tsx";
+import { openProjectTalk } from "../projects/open.ts";
 import { sendFirstPrompt } from "../projects/firstPrompt.ts";
 import { stashLaunchDraft } from "../memo/launchStash.ts";
 import { useSpacesStore } from "../spaces/store.ts";
@@ -43,8 +44,9 @@ export interface StartTarget {
    *  requests at once) must not take whichever request set it last. */
   inboxItem?: string;
   /** Start the session from a project (ADR 0158), in this listed repository of it. The Agent finds
-   *  the directory, and stores the first prompt until its files are there. */
-  project?: { id: string; folder: string };
+   *  the directory, and stores the first prompt until its files are there. `coordinator` starts its
+   *  coordinator instead, with no folder: `replaces` is the current one the member saw, "" for none. */
+  project?: { id: string; folder: string; coordinator?: { replaces: string } };
 }
 
 // What a seedless launch reads in place of the launch seed.
@@ -144,7 +146,10 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
     if (project) {
       delete body.dir;
       body.project_id = project.id;
-      body.project_repo = project.folder;
+      if (project.coordinator) {
+        body.coordinator = true;
+        if (project.coordinator.replaces) body.coordinator_replaces = project.coordinator.replaces;
+      } else body.project_repo = project.folder;
       if (withImages) body.project_files = true;
     }
     // Let the Agent deliver the first prompt (deliverInitialPrompt; driver.Send when
@@ -211,7 +216,7 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
     // Fleet rebuild lag: a P1.5-generation Agent rejects an explicit driver:"managed"
     // (driver_unsupported). If managed cannot be started, starting on tui is kinder than
     // failing — drop it once, resend, and say so in a toast.
-    if (res?.error && driver === "managed" && (res.error as { code?: string }).code === "driver_unsupported") {
+    if (res?.error && driver === "managed" && !project?.coordinator && (res.error as { code?: string }).code === "driver_unsupported") {
       // The refusal came from a tenant the launch has left: neither its notice nor a second create
       // belongs to the screen the member is on now.
       if (take?.sameScope && !take.sameScope()) return { ok: false };
@@ -265,6 +270,11 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
       if (policy) {
         if (!policyInline) toast(t(policyRefusalKey(policy)), { kind: "error" });
         return { ok: false, policy };
+      }
+      if (project?.coordinator && String(code).startsWith("coordinator_")) {
+        void refreshSessions(); // another one may have been appointed: the form names the current one
+        toast(errText(res.error), { kind: "error" });
+        return { ok: false };
       }
       // errDetail, not errText: launch failure codes are generic ones like runtime_failed,
       // and WHY it failed lives only in the server's message. errText drops that message
@@ -336,7 +346,9 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
       void refreshSessions();
       // The request card shows the session the CP just recorded on it.
       if (inboxItemId) void useInboxStore.getState().refresh();
-      (chat ? openSessionChat : openSessionTerminal)(res.name);
+      // The project's pane holds its coordinator's conversation.
+      if (project?.coordinator) openProjectTalk(project.id);
+      else (chat ? openSessionChat : openSessionTerminal)(res.name);
     }
     // The created session's name is returned so that accepting a handoff (docs/log/77) can
     // tell the owner WHICH session took it. Callers may look at ok alone.

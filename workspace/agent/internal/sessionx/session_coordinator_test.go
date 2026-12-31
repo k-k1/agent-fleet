@@ -287,6 +287,27 @@ func TestACoordinatorWaitsForItsFiles(t *testing.T) {
 		t.Error("its prompt was sent")
 	}
 	p.wantCoordinator(next.Name)
+
+	// The member is asked about the one that is there now. Only naming it helps.
+	if w := projectPromptWire(mustMeta(t, late.Name)); w == nil || w.Replaces == nil || *w.Replaces != m.Name {
+		t.Errorf("the row does not say whom it replaces: %+v", w)
+	}
+	again := map[string]any{"session": late.Name, "prompt": stored.ID, "again": true}
+	if status, out := p.signed(HandleProjectDeliver, again); status != http.StatusConflict || errCode(out) != "coordinator_changed" {
+		t.Errorf("deliver again without a choice: %d %v", status, out)
+	}
+	again["replaces"] = "no/name"
+	if status, _ := p.signed(HandleProjectDeliver, again); status != http.StatusBadRequest {
+		t.Errorf("deliver with a bad name: %d", status)
+	}
+	again["replaces"] = next.Name
+	if status, out := p.signed(HandleProjectDeliver, again); status != http.StatusAccepted {
+		t.Fatalf("deliver in place of the new one: %d %v", status, out)
+	}
+	p.wantCoordinator(late.Name)
+	if len(p.typed) != typed+1 || !strings.Contains(p.typed[typed], filepath.Base(deliver["files"].([]string)[0])) {
+		t.Errorf("sent without its file: %q", p.typed[typed:])
+	}
 }
 
 // The session is listed before the project names it. What would strip it of its block is refused
@@ -768,5 +789,73 @@ func TestADeletedProjectHasNoCoordinator(t *testing.T) {
 	}
 	if _, err := os.Stat(m.Dir); err != nil {
 		t.Errorf("the session's folder went with the project: %v", err)
+	}
+}
+
+// A delivery refused before it sent anything says nothing about the one before it.
+func TestARefusedRepeatKeepsTheDoubtAboutTheFirst(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	m := p.coordinator(nil)
+	UpdateSessionMeta(m.Name, func(m *session.Meta) bool {
+		m.InitialPromptState = session.InitialPromptUnknown
+		return true
+	})
+	second := p.coordinator(map[string]any{"coordinator_replaces": m.Name})
+	third := p.coordinator(map[string]any{"coordinator_replaces": second.Name})
+	stored, _ := projectPrompts.Read(m.Name)
+	typed := len(p.typed)
+	deliver := func(replaces string, duplicate bool) (int, map[string]any) {
+		return p.signed(HandleProjectDeliver, map[string]any{"session": m.Name, "prompt": stored.ID, "again": true, "mayDuplicate": duplicate, "replaces": replaces})
+	}
+	if status, out := deliver(second.Name, true); status != http.StatusConflict || errCode(out) != "coordinator_changed" {
+		t.Fatalf("in place of one that was replaced: %d %v", status, out)
+	}
+	if w := projectPromptWire(mustMeta(t, m.Name)); w == nil || !w.MayHaveArrived {
+		t.Errorf("the row forgot the first delivery: %+v", w)
+	}
+	if status, out := deliver(third.Name, false); status != http.StatusConflict || errCode(out) != "project_prompt_sent" {
+		t.Errorf("without a word about a second copy: %d %v", status, out)
+	}
+	if len(p.typed) != typed {
+		t.Fatal("sent all the same")
+	}
+	if status, out := deliver(third.Name, true); status != http.StatusAccepted || out["mayDuplicate"] != true {
+		t.Errorf("with it: %d %v", status, out)
+	}
+	p.wantCoordinator(m.Name)
+}
+
+// The state of a prompt that was repeated tells of the last attempt only.
+func TestARepeatStoredWithoutItsDoubtIsDoubted(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	m := p.coordinator(nil)
+	UpdateSessionMeta(m.Name, func(m *session.Meta) bool {
+		m.InitialPromptState = session.InitialPromptFailed
+		return true
+	})
+	deliver := func() (int, map[string]any) {
+		stored, _ := projectPrompts.Read(m.Name)
+		return p.signed(HandleProjectDeliver, map[string]any{"session": m.Name, "prompt": stored.ID, "again": true})
+	}
+	// Every attempt so far certainly sent nothing: no question, however many there are.
+	for range 2 {
+		if status, out := deliver(); status != http.StatusAccepted || out["mayDuplicate"] == true {
+			t.Fatalf("after a failure: %d %v", status, out)
+		}
+		settleInitialPrompt(m.Name, p.raises[len(p.raises)-1], session.InitialPromptFailed)
+		if w := projectPromptWire(mustMeta(t, m.Name)); w == nil || w.MayHaveArrived {
+			t.Fatalf("doubted without a reason: %+v", w)
+		}
+	}
+	stored, _ := projectPrompts.Read(m.Name)
+	stored.Doubt = nil // as an earlier build stored it
+	if err := projectPrompts.Write(m.Name, stored); err != nil {
+		t.Fatal(err)
+	}
+	if w := projectPromptWire(mustMeta(t, m.Name)); w == nil || !w.MayHaveArrived {
+		t.Errorf("the row says nothing: %+v", w)
+	}
+	if status, out := deliver(); status != http.StatusConflict || errCode(out) != "project_prompt_sent" {
+		t.Errorf("without a word about a second copy: %d %v", status, out)
 	}
 }

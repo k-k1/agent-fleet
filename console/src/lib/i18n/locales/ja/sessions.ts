@@ -612,6 +612,8 @@ export const sessions = {
   "launch.subdir_hint": "エージェントをこのフォルダで起動します。空ならリポジトリ直下になります。",
   "launch.subdir_wt_hint": "新しいワークツリー内の同じ相対パスで起動します。空ならワークツリー直下になります。",
   "launch.first_prompt": "最初のプロンプト（任意）",
+  "launch.first_task": "最初の依頼",
+  "launch.first_task_ph": "何を進めてほしいかを書きます",
   "launch.first_prompt_ph": "任意",
   "launch.first_prompt_empty": "起動後にこのプロンプトを送信します。空なら送信せず開くだけ。",
   "launch.launching": "起動中…",
@@ -823,6 +825,7 @@ export const sessions = {
     "{name} への最初の指示は送信されておらず、端末の入力欄に残っている可能性があります。端末で確認して、送信するか消してください。",
   "start.initial_prompt_left_model_load_failed":
     "{name} への最初の指示は送信されておらず、Copilot がモデル一覧を取得できないため、端末の入力欄に残っている可能性があります。まず入力欄の文面をコピーして控えてください。そのうえで GitHub 接続と Copilot のプランを確認し、セッションを停止して再開してください。二重に実行されないように、指示を送り直す前に会話を確認してください。",
+  "start.initial_prompt_maybe": "ただし、その前に送った分は届いているかもしれません。送り直す前に、会話を確かめてください。",
   "start.initial_prompt_failed": "{name} への最初の指示は送られませんでした。もう一度指示を送ってください。",
   "start.claude_expired": "このワークスペースの Claude のログインが期限切れのため、今送った指示ではターンが始まりません。起動してペインで /login を実行することもできます。または ",
   "start.ssm_search_ph": "ホスト名・インスタンス ID で検索…",

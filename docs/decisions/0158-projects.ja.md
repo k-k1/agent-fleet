@@ -2,7 +2,7 @@
 
 [English](0158-projects.md) | 日本語
 
-- Status: **承認**（2026-12-26）。オーナーと決めた。未決だった 2 点は、2026-12-31 に実測して決めた（「まとめ役を作る前の実測」）。第 1 段階は実装済み（`internal/projectx`、`internal/sessionx/session_project*.go`、`console/src/features/projects`）。第 2 段階はまだ作っていない
+- Status: **承認**（2026-12-26）。オーナーと決めた。未決だった 2 点は、2026-12-31 に実測して決めた（「まとめ役を作る前の実測」）。第 1 段階は実装済み（`internal/projectx`、`internal/sessionx/session_project*.go`、`console/src/features/projects`）。第 2 段階は、まとめ役とプロジェクトの画面を実装済み（`internal/sessionx/session_coordinator.go`、`console/src/features/projects`）。一時停止はまだ作っていない
 - Follow-ups: #7059（第 2 段階）
 - Tracking: #7059
 - 関連: [0036](0036-working-sets.ja.md)（作業グループ）／[0073](0073-session-spawned-sessions.ja.md)（子セッション）／
@@ -195,6 +195,8 @@ role を `developer` にした差し込みでも戻ったが、使わない。�
 
 まとめ役に選べるのは、これを実際のセッションで確かめた種類だけである。候補は Claude と、マネージドの Codex とする。上の実測は CLI を直接動かしたものである。それぞれを選べるようにする前に、Agent Fleet の中で次を
 確かめる（#7059）。Agent を通した配信を、Claude では自動の圧縮と 2 回目の圧縮で、Codex ではターンの途中の自動圧縮で確かめる。ターミナルの Codex とほかの種類は、測るまで候補にしない。
+
+*追記（2026-12-31）:* 上に挙げた場合について、どちらの候補も Agent Fleet の中で確かめた（結果は #7059）。Console で選べるのはこの 2 つである。
 
 採らなかった案: ツールだけに頼る（上の結果のため）。Console のボタン（まとめ役は、メンバーがいない間も働くため）。
 

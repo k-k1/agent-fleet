@@ -27,6 +27,7 @@ const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
 const { Modal } = await import("../../ui/Modal.tsx");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { t } = await import("../../lib/i18n/index.ts");
+import { openAccess } from "../../test/launchAccess.ts";
 import type { LaunchAccess, LaunchOpts, LaunchResult } from "./LaunchModal.tsx";
 
 type Launch = (o: LaunchOpts) => Promise<LaunchResult>;
@@ -73,6 +74,51 @@ afterEach(() => {
   root = null;
   host.remove();
   setSettings({});
+});
+
+describe("the coordinator dialog (ADR 0158)", () => {
+  let method: string;
+  const coordinator = { title: "Lead of Shop", place: "In its own folder", driverOf: () => method, blocked: false };
+  const show = (initialPrompt: string) =>
+    act(async () =>
+      root!.render(
+        <ToastProvider>
+          <ConfirmProvider>
+            <LaunchModal home coordinator={coordinator} repo="" kinds={["codex"]} access={openAccess()} initialPrompt={initialPrompt} initialTitle="Shop" onClose={() => {}} onLaunch={onLaunch} />
+          </ConfirmProvider>
+        </ToastProvider>,
+      ),
+    );
+
+  it.each(["managed", ""])("takes the execution method from the opener and offers no choice of it (%j)", async (want) => {
+    method = want;
+    await show("divide the work");
+    await settle();
+    expect(document.body.textContent).toContain("Lead of Shop");
+    expect(document.body.textContent).not.toContain(t("launch.first_prompt")); // it is not optional here
+    const details = [...document.querySelectorAll<HTMLButtonElement>(".launch-sec-head")].find((b) => b.textContent!.includes(t("start.details")));
+    if (details?.getAttribute("aria-expanded") === "false") await act(async () => details.click());
+    expect(document.body.textContent).not.toContain(t("launch.driver_terminal"));
+    expect(document.body.textContent).not.toContain(t("launch.own_default_save"));
+    await act(async () => goButton().click());
+    await settle();
+    expect(onLaunch.mock.calls[0][0]).toMatchObject({ kind: "codex", driver: want, title: "Shop", worktree: false });
+  });
+
+  it("waits for a first task", async () => {
+    await show("");
+    await settle();
+    expect(goButton().disabled).toBe(true);
+  });
+
+  it("waits for what the opener needs first", async () => {
+    await show("divide the work");
+    await settle();
+    expect(goButton().disabled).toBe(false);
+    coordinator.blocked = true;
+    await show("divide the work");
+    expect(goButton().disabled).toBe(true);
+  });
 });
 
 describe("the new-space dialog", () => {

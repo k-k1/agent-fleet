@@ -56,6 +56,17 @@ func canCoordinate(kind, driver string) bool {
 	return ok && c.CanCoordinate(driver)
 }
 
+// CoordinatorDrivers is the execution methods under which a kind can be a coordinator, nil for none.
+func CoordinatorDrivers(kind string) []string {
+	var out []string
+	for _, d := range []string{session.DriverTUI, session.DriverManaged} {
+		if canCoordinate(kind, d) {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
 // readCoordinatorRef is the reference of a project, the zero value for none. A damaged one is none:
 // it names nobody, and treating it as an error would keep the project from ever having another.
 //

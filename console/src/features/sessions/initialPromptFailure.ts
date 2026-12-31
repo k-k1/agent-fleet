@@ -36,8 +36,12 @@ const scopeNow = () => `${getUser()}\u0000${getTenant()}`;
 
 let scope = "";
 let baselined = false;
-let seen = new Map<string, string>(); // session name -> initialPromptState in the last list
+let seen = new Map<string, string>(); // session name -> what the last list said (observed)
 let shown = new Set<string>(); // sticky toast keys raised for the current scope
+
+// A failure whose earlier attempt may have arrived is another piece of news: a tab that missed the
+// attempts in between still shows the toast that says to send the task again.
+const observed = (s: Session): string => (s.initialPromptState ?? "") + (s.projectPrompt?.mayHaveArrived ? "?" : "");
 
 function reset(next: string): void {
   for (const k of shown) dismissToast(k);
@@ -63,12 +67,14 @@ export function noteInitialPromptFailures(list: Session[]): void {
   }
   const next = new Map<string, string>();
   for (const s of list) {
-    const st = s.initialPromptState ?? "";
-    next.set(s.name, st);
-    if (baselined && st === "failed" && seen.get(s.name) !== "failed") {
+    const said = observed(s);
+    next.set(s.name, said);
+    if (baselined && s.initialPromptState === "failed" && seen.get(s.name) !== said) {
       shown.add(initialPromptToastKey(now, s.name));
+      // The reason tells of the last attempt; one before it may have arrived.
+      const text = (line: string) => (s.projectPrompt?.mayHaveArrived ? `${line} ${tr("start.initial_prompt_maybe")}` : line);
       if (s.initialPromptReason === REASON_AUTH_EXPIRED) {
-        toastInitialPromptAuthExpired(toast, now, s.name, initialPromptAuthExpiredText(tr, s.name, s.kind), s.kind);
+        toastInitialPromptAuthExpired(toast, now, s.name, text(initialPromptAuthExpiredText(tr, s.name, s.kind)), s.kind);
       } else {
         // A reason this Console does not know (an older or newer Agent) reads as the generic text.
         const reason = s.initialPromptReason ?? "";
@@ -80,7 +86,7 @@ export function noteInitialPromptFailures(list: Session[]): void {
             ? "start.initial_prompt_left_model_load_failed"
             : (Object.hasOwn(REASON_TEXT, reason) ? REASON_TEXT[reason as keyof typeof REASON_TEXT] : undefined) ??
               "start.initial_prompt_failed";
-        toastInitialPromptFailed(toast, now, s.name, tr(key, { name: s.name }));
+        toastInitialPromptFailed(toast, now, s.name, text(tr(key, { name: s.name })));
       }
     }
   }

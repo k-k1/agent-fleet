@@ -40,13 +40,29 @@ The session gets the project's name, instructions and list of repositories in fr
 | With a first task, attached files, or both | Yes |
 | With neither, or with a slash command (attached files or not) | No. You can insert the instructions later (below) |
 
-When you launch from a [handoff proposal](handoff.md), the dialog offers a **Project** if one lists that repository. None is chosen for you. It is not offered for a launch into an existing worktree. A shell, a schedule and a child session that an agent starts do not belong to a project.
+When you launch from a [handoff proposal](handoff.md), the dialog offers a **Project** if one lists that repository. None is chosen for you. It is not offered for a launch into an existing worktree. A shell and a schedule do not belong to a project. A child session that an agent starts belongs to one only when [the project's coordinator](#let-a-coordinator-divide-the-work) starts it.
 
 ## See a project's sessions
 
 In **Projects**, press **"Open"** on a project's row. A pane opens with the sessions of that project, whichever repository they work in, under the states the Console shows everywhere: **Needs you**, **Working**, **Waiting for limit reset**, **Idle** and **Stopped**. None of them means that the work is finished: Agent Fleet does not know that. Archived sessions are not listed.
 
 Click a session to open it. The pane stays in your layout like any other, so you can keep it beside a conversation. It also stays when you delete the project, as long as you want to look at its sessions.
+
+## Let a coordinator divide the work
+
+A **coordinator** is a session that gets the project's instructions and its list of repositories, divides the work, and starts [child sessions](../fleet/child-sessions.md) in the listed repositories. It runs in a folder of the project's own, not in a repository.
+
+1. Open the project's pane and press **"Start a coordinator"**.
+2. Pick the agent. Claude Code can be a coordinator in Terminal (CLI), and Codex when Managed. Only the agents that can be one are listed, and the execution method is set for you.
+3. Write a first task, attach files, or both, and launch. A coordinator cannot start with neither, or with a slash command.
+
+A coordinator needs **"Starting sessions from sessions"**, which is off by default. The dialog says so and can turn it on. That also applies to the other sessions you start from then on.
+
+Its conversation appears in the project's pane, beside the other sessions; in a narrow pane, switch between **Conversation** and **Sessions**. A child belongs to the project when the session that starts it is the coordinator at that moment, and the child works in a listed repository whose folder is confirmed to hold that repository. They use your account's quota, and their number is limited in Settings.
+
+When the conversation is compacted, the agent gets the project's instructions again by itself, as they were when you started the coordinator.
+
+A project has one coordinator at a time. **"Replace the coordinator"** starts a new one with its own first task; the old one stays as an ordinary session of the project. The new one cannot steer the children that the old one started. If another session became the coordinator while the files of your first task were still being uploaded, nothing is sent: the new session names the present coordinator, and **"Replace and send"** puts yours in its place. Replace it when you changed the instructions: text you [insert](#change-the-instructions) in the conversation is not given again after a compaction.
 
 ## Change the instructions
 

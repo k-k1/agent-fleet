@@ -2,7 +2,7 @@
 
 English | [日本語](0158-projects.ja.md)
 
-- Status: **accepted** (2026-12-26). Decided with the owner; the two open questions were measured and settled on 2026-12-31 ("Measured before the coordinator"). Step 1 is implemented (`internal/projectx`, `internal/sessionx/session_project*.go`, `console/src/features/projects`). Step 2 is not built yet
+- Status: **accepted** (2026-12-26). Decided with the owner; the two open questions were measured and settled on 2026-12-31 ("Measured before the coordinator"). Step 1 is implemented (`internal/projectx`, `internal/sessionx/session_project*.go`, `console/src/features/projects`). Of step 2 the coordinator and the project's view are implemented (`internal/sessionx/session_coordinator.go`, `console/src/features/projects`); pausing is not built yet
 - Follow-ups: #7059 (step 2)
 - Tracking: #7059
 - Related: [0036](0036-working-sets.md) (working sets) / [0073](0073-session-spawned-sessions.md) (child sessions) /
@@ -197,6 +197,8 @@ An injection with the role `developer` worked as well and is not used: it would 
 
 A kind can be chosen as the coordinator only when this has been shown for it in a real session. The candidates are Claude and Codex as a Managed session. The tests above drove the CLIs directly. Still to be shown in Agent Fleet
 itself, before each is offered (#7059): the delivery through the Agent, for Claude at an automatic compaction and at a second one, and for Codex at an automatic compaction in the middle of a turn. Codex in a terminal and every other kind are not candidates until they are measured.
+
+*Note, 2026-12-31:* shown for both candidates in Agent Fleet itself, in the cases named above (the result is on #7059). The Console offers these two.
 
 Set aside: the tool alone, for the result above; and a button in the Console, because the coordinator works while the member is away.
 

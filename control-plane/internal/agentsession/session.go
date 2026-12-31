@@ -43,10 +43,13 @@ type Place struct {
 	Parent string `json:"parent,omitempty"`
 }
 
-// ProjectPrompt is the Agent's session.ProjectPrompt.
+// ProjectPrompt mirrors the Agent's session.ProjectPrompt field for field. Replaces is a pointer
+// because "" says something: the prompt makes its session the coordinator, in place of none.
 type ProjectPrompt struct {
-	ID      string `json:"id"`
-	Waiting bool   `json:"waiting,omitempty"`
+	ID             string  `json:"id"`
+	Waiting        bool    `json:"waiting,omitempty"`
+	Replaces       *string `json:"replaces,omitempty"`
+	MayHaveArrived bool    `json:"mayHaveArrived,omitempty"`
 }
 
 // Session is the session shape exchanged with the Agent and the Console. The

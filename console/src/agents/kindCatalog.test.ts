@@ -3,13 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const apiMock = vi.fn();
 let tenant = "";
+let user = "";
 let expired = false; // the real latch cannot be reset, so stand it in
 vi.mock("../core/auth/authExpired.ts", () => ({ isAuthExpired: () => expired }));
-vi.mock("../core/api/client.ts", () => ({ apiJSON: async () => ({}), api: (...a: unknown[]) => apiMock(...a), getTenant: () => tenant }));
+vi.mock("../core/api/client.ts", () => ({ apiJSON: async () => ({}), api: (...a: unknown[]) => apiMock(...a), getTenant: () => tenant, getUser: () => user }));
 
 const { AGENTS, agentOf, availableKinds, repoLaunchKinds } = await import("./registry.ts");
-const { FALLBACK_KIND_FACTS, catalogKinds, kindFacts, kindRoutes, parseKindCatalog, setKindCatalog } = await import("./kindCatalog.ts");
-const { loadKindCatalog, loadKindCatalogAfter, resetKindCatalog, syncKindCatalogTenant } = await import("./kindCatalogLoad.ts");
+const { FALLBACK_KIND_FACTS, catalogKinds, kindFacts, kindRoutes, coordinatorDriver, parseKindCatalog, setKindCatalog } = await import("./kindCatalog.ts");
+const { loadKindCatalog, loadKindCatalogAfter, refreshKindCatalog, resetKindCatalog, syncKindCatalogScope } = await import("./kindCatalogLoad.ts");
 const { MCP_KINDS, mcpKinds } = await import("../features/settings/mcp/mcpWire.ts");
 const { SESSION_KINDS } = await import("../types/session.ts");
 
@@ -49,6 +50,7 @@ describe.skipIf(!haveSnapshot)("static kind lists against the catalog snapshot",
 
 beforeEach(() => {
   tenant = "";
+  user = "";
   expired = false;
   apiMock.mockReset();
   resetKindCatalog();
@@ -194,6 +196,21 @@ describe("loadKindCatalog", () => {
     expect(AGENTS.claude.managedDriver).toBe(true);
   });
 
+  it("asks again for a workspace that came back, keeping its answer until the new one", async () => {
+    vi.useFakeTimers();
+    refreshKindCatalog();
+    expect(apiMock).not.toHaveBeenCalled(); // nothing was loaded yet
+    apiMock.mockResolvedValueOnce(body([row("claude", { managedDefault: true })]));
+    await loadKindCatalog();
+    apiMock.mockRejectedValueOnce(new Error("502")).mockResolvedValue(body([row("claude")]));
+    refreshKindCatalog();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(AGENTS.claude.managedDriver).toBe(true);
+    await vi.advanceTimersByTimeAsync(3_100); // the Agent was still starting
+    expect(apiMock).toHaveBeenCalledTimes(3);
+    expect(AGENTS.claude.managedDriver).toBe(false);
+  });
+
   it("keeps the fallback on a failure and retries later with a growing delay", async () => {
     vi.useFakeTimers();
     apiMock.mockRejectedValueOnce(new Error("502")).mockResolvedValueOnce({ nope: 1 }).mockResolvedValue(
@@ -301,9 +318,20 @@ describe("loadKindCatalog", () => {
     expect(AGENTS.claude.managedDriver).toBe(true);
     tenant = "b";
     apiMock.mockResolvedValueOnce(body([row("claude", { managedDefault: false })]));
-    syncKindCatalogTenant();
+    syncKindCatalogScope();
     await vi.waitFor(() => expect(apiMock).toHaveBeenCalledTimes(2));
     await vi.waitFor(() => expect(AGENTS.claude.managedDriver).toBe(false));
+  });
+
+  it("replaces another member's catalog in the same tenant", async () => {
+    user = "one";
+    apiMock.mockResolvedValueOnce(body([row("claude", { managedDefault: true })]));
+    await loadKindCatalog();
+    user = "two";
+    apiMock.mockReturnValue(new Promise(() => {}));
+    syncKindCatalogScope();
+    await vi.waitFor(() => expect(apiMock).toHaveBeenCalledTimes(2));
+    expect(AGENTS.claude.managedDriver).toBe(false);
   });
 
   it("drops the retry backoff of tenant A when the tenant becomes B, and B starts again at 3 s", async () => {
@@ -313,7 +341,7 @@ describe("loadKindCatalog", () => {
     await loadKindCatalog(); // A fails: a 3 s retry is pending
     expect(apiMock).toHaveBeenCalledTimes(1);
     tenant = "b";
-    syncKindCatalogTenant();
+    syncKindCatalogScope();
     await vi.advanceTimersByTimeAsync(0);
     expect(apiMock).toHaveBeenCalledTimes(2); // B asked at once; A's timer was cancelled
     await vi.advanceTimersByTimeAsync(2_900);
@@ -329,7 +357,7 @@ describe("loadKindCatalog", () => {
     vi.useFakeTimers();
     apiMock.mockResolvedValue({ error: { code: "http_502", status: 502 } });
     await loadKindCatalog(); // fails: 3 s backoff pending
-    syncKindCatalogTenant(); // e.g. booted flips while waiting
+    syncKindCatalogScope(); // e.g. booted flips while waiting
     await loadKindCatalog();
     await vi.advanceTimersByTimeAsync(2_900);
     expect(apiMock).toHaveBeenCalledTimes(1);
@@ -340,11 +368,29 @@ describe("loadKindCatalog", () => {
     expect(apiMock).toHaveBeenCalledTimes(2); // one chain, so one reset ends it
   });
 
+  it.each([
+    ["a refresh", async () => refreshKindCatalog()],
+    ["a retry", async () => void (await vi.advanceTimersByTimeAsync(3_100))],
+  ])("does not show tenant A's catalog as B's when %s comes before the switch is noticed", async (_n, cross) => {
+    vi.useFakeTimers();
+    tenant = "a";
+    apiMock.mockResolvedValueOnce(body([row("claude", { managedDefault: true })])).mockRejectedValueOnce(new Error("502"));
+    await loadKindCatalog();
+    refreshKindCatalog(); // fails: a retry is pending
+    await vi.advanceTimersByTimeAsync(0);
+    tenant = "b";
+    apiMock.mockResolvedValue({ error: { code: "forbidden", status: 403 } });
+    await cross();
+    syncKindCatalogScope();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(AGENTS.claude.managedDriver).toBe(false);
+  });
+
   it("keeps the catalog when the tenant has not changed", async () => {
     tenant = "a";
     apiMock.mockResolvedValue(body([row("claude", { managedDefault: true })]));
     await loadKindCatalog();
-    syncKindCatalogTenant();
+    syncKindCatalogScope();
     expect(apiMock).toHaveBeenCalledTimes(1);
     expect(AGENTS.claude.managedDriver).toBe(true);
   });
@@ -356,6 +402,16 @@ describe("loadKindCatalog", () => {
     resetKindCatalog();
     await vi.advanceTimersByTimeAsync(120_000);
     expect(apiMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("coordinator kinds (ADR 0158)", () => {
+  afterEach(() => setKindCatalog(null));
+  it("follows the live answer, and names none without one", () => {
+    expect(coordinatorDriver("claude")).toBeNull();
+    const row = (kind: string, coordinatorDrivers?: unknown) => ({ kind, managedOnly: false, managedDefault: false, mcpClient: "yes", coordinatorDrivers });
+    setKindCatalog(parseKindCatalog({ kinds: [row("claude", ["tui"]), row("codex", ["managed"]), row("cursor"), row("kiro", "tui")] }));
+    expect(["claude", "codex", "cursor", "kiro", "nope"].map(coordinatorDriver)).toEqual(["", "managed", null, null, null]);
   });
 });
 

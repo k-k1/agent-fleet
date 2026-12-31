@@ -165,7 +165,14 @@ export interface Session {
   /** The project the member started it from (ADR 0158). */
   projectId?: string;
   /** Its first prompt while that has not arrived. `waiting`: never sent, its files were to follow. */
-  projectPrompt?: { id: string; waiting?: boolean };
+  projectPrompt?: {
+    id: string;
+    waiting?: boolean;
+    /** Its arrival makes the session the project's coordinator, in place of this one ("" for none). */
+    replaces?: string;
+    /** An earlier delivery may have arrived, whatever the last one's state says. */
+    mayHaveArrived?: boolean;
+  };
   /** It is the project's current coordinator. */
   coordinator?: boolean;
   // The image studio this session is bound to (ADR 0100 decision 2); such a session opens in

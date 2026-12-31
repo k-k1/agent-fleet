@@ -66,6 +66,31 @@ describe("noteInitialPromptFailures", () => {
     expect(host.textContent).toContain("Claude");
   });
 
+  it("says that an earlier attempt may have arrived, with or without a known reason", async () => {
+    const { t } = await import("../../lib/i18n/index.ts");
+    const repeated = (name: string, reason?: string) => ({ ...s("failed", reason, name), projectPrompt: { id: "pp_1", mayHaveArrived: true } }) as Session;
+    noteInitialPromptFailures([]);
+    noteInitialPromptFailures([repeated("one"), repeated("two", "auth_expired"), s("failed", undefined, "three")]);
+    const said = [];
+    for (const c of toastMock.mock.calls) {
+      await act(async () => root!.render(<>{c[0] as ReactNode}</>));
+      said.push(host.textContent!.includes(t("start.initial_prompt_maybe")));
+    }
+    expect(said).toEqual([true, true, false]);
+  });
+
+  it("revises the toast when a list says only that an earlier attempt may have arrived", () => {
+    const row = (mayHaveArrived?: boolean) => ({ ...s("failed"), projectPrompt: { id: "pp_1", mayHaveArrived } }) as Session;
+    noteInitialPromptFailures([s("pending")]);
+    noteInitialPromptFailures([row()]);
+    noteInitialPromptFailures([row(true)]);
+    noteInitialPromptFailures([row(true)]);
+    expect(toastMock).toHaveBeenCalledTimes(2);
+    const keys = toastMock.mock.calls.map((c) => (c[1] as { key?: string }).key);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]); // in place of the first
+  });
+
   it("toasts the reason, sticky, when a pending prompt settles failed with auth_expired", async () => {
     noteInitialPromptFailures([s("pending")]);
     expect(toastMock).not.toHaveBeenCalled();

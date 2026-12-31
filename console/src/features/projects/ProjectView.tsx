@@ -25,6 +25,7 @@ import { ownCell } from "../sessions/shown.ts";
 import { useSessionListIsCurrent, useSessionsStore } from "../sessions/store.ts";
 import { useSessionActions } from "../sessions/useSessionActions.tsx";
 import { observedWaitingAt } from "../sessions/waiting.ts";
+import { CoordinatorStart } from "./CoordinatorStart.tsx";
 import { projectMembers } from "./members.ts";
 import type { ProjectGroup } from "./members.ts";
 import { useProjects, useProjectsStore } from "./store.ts";
@@ -96,6 +97,7 @@ export function ProjectView({ paneId, projectId, showList = false, active, heade
     <div ref={root} className={cx("pjv", showTalk && !narrow && "pjv--both")}>
       <ViewHead actions={headerActions}>
         <strong className="pjv-name">{project?.name ?? tr("pane.kind.project")}</strong>
+        {running && loaded && project && <CoordinatorStart key={scope} project={project} current={coordinator ?? undefined} />}
         {coordinator && narrow && (
           <span className="pjv-switch" role="group" aria-label={tr("pjx.view_switch")}>
             <Button small variant="ghost" aria-pressed={!showList} onClick={() => show(false)}>{tr("pjx.view_talk")}</Button>
