@@ -17,6 +17,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
 
 // pauseProbe is a project whose sessions run and stop on paper.
@@ -46,7 +47,12 @@ func newPauseProbe(t *testing.T) *pauseProbe {
 		defer p.mu.Unlock()
 		return p.alive[m.Name]
 	}
+	var background sync.WaitGroup
+	prevBackground := stopInBackground
+	stopInBackground = background.Go
 	t.Cleanup(func() {
+		background.Wait()
+		stopInBackground = prevBackground
 		pass := &lockOf(p.project.ID).pass
 		pass.Lock() // a stop still going reads the seam
 		defer pass.Unlock()
@@ -630,8 +636,8 @@ func TestPauseLeavesAPaneThatIsStarting(t *testing.T) {
 		t.Errorf("stopped %d, answered %v", ended, out)
 	}
 	pause := p.stored().ID
-	release()
 	p.ask(HandleProjectLift)
+	release()
 	if stopLostPanes(p.project.ID, pause); ended != 0 {
 		t.Error("a pane was stopped for a pause that is over")
 	}
@@ -673,5 +679,190 @@ func TestPauseLocksStayWithTheirProject(t *testing.T) {
 	at := time.Now()
 	if rec := p.post(map[string]any{"kind": "claude", "dir": p.repo}, ""); rec.Code/100 != 2 || time.Since(at) > pauseWrite/2 {
 		t.Errorf("a create outside: %d after %s", rec.Code, time.Since(at))
+	}
+}
+
+// A stop ends whatever runs under the session's name, so it leaves a start alone, also when a lift
+// comes in between, and comes back once the start is over.
+func TestPauseStopsNothingBesideAStart(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		reserve func(m session.Meta) (func(), *SpawnRefusal)
+	}{
+		{"relaunch", func(m session.Meta) (func(), *SpawnRefusal) { return reserveLaunch(m, &m) }},
+		{"recreate", func(m session.Meta) (func(), *SpawnRefusal) {
+			next := m
+			next.Name = ""
+			return reserveLaunch(next, &m)
+		}},
+		{"reopen", func(m session.Meta) (func(), *SpawnRefusal) { return reserveFolder(m, &m, nil, toReopen) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := newPauseProbe(t)
+			own := session.Meta{Name: "own", ProjectID: p.project.ID, Kind: session.KindClaude, Dir: p.repo}
+			p.has(own)
+			release, ref := c.reserve(own)
+			if ref != nil {
+				t.Fatal(ref)
+			}
+			if out := p.ask(HandleProjectPause); out["stopping"] != true {
+				t.Errorf("answered %v", out)
+			}
+			p.ask(HandleProjectLift)
+			release()
+			p.wantHalted()
+			if release, ref = c.reserve(own); ref != nil {
+				t.Fatal(ref)
+			}
+			p.ask(HandleProjectPause)
+			p.wantHalted()
+			release()
+			p.wantHalted("own")
+		})
+	}
+}
+
+// The runtime a message goes to can end just before, and its driver then opens it again.
+func TestPauseStopsNothingBesideAReopenedRuntime(t *testing.T) {
+	p := newPauseProbe(t)
+	own := p.launch(map[string]any{"kind": "codex", "driver": "managed"})
+	p.set(own.Name, true)
+	prev := managedAlive
+	managedAlive = func(session.Meta) bool { return true }
+	t.Cleanup(func() { managedAlive = prev })
+	d := resumeDriver{promptProbeDriver{h: promptProbeHandle{sent: &p.sent}}, func() {
+		p.ask(HandleProjectPause)
+		p.wantHalted()
+	}}
+	if _, err := resumeManagedAs(d, own, true, true); err != nil {
+		t.Fatal(err)
+	}
+	p.wantHalted(own.Name)
+}
+
+// A tmux that does not answer keeps no pause from being recorded.
+func TestPauseIsRecordedBesideAStalledEnter(t *testing.T) {
+	p := newPauseProbe(t)
+	p.has(session.Meta{Name: "own", ProjectID: p.project.ID})
+	dir := t.TempDir()
+	begun := filepath.Join(dir, "begun")
+	script := "#!/bin/sh\n: > " + begun + "\nexec /bin/sleep 60\n"
+	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	prev := enterTimeout
+	enterTimeout = 2 * time.Second
+	t.Cleanup(func() { enterTimeout = prev })
+	pressed := make(chan error, 1)
+	go func() { pressed <- pressUnlessPaused("own", func() error { return pressEnter("%3") }) }()
+	for _, err := os.Stat(begun); err != nil; _, err = os.Stat(begun) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, err := changePause(context.Background(), p.project.ID, projectx.SetPaused); err != nil {
+		t.Errorf("the pause: %v", err)
+	}
+	if err := <-pressed; err == nil {
+		t.Error("a key that never arrived is reported as pressed")
+	}
+}
+
+// What a pause left in the input box is told, and never typed a second time behind itself.
+func TestPauseLeavesNoSecondCopy(t *testing.T) {
+	const prompt = "use tabs instead"
+	m, _, keys, show := rejectedPlanReply(t, false)
+	enterBlocker = storedDialog
+	ctx := context.Background()
+	project, err := projectx.Create(ctx, projectx.Draft{Name: "Checkout"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raised initialRaise
+	send := func() (string, string) {
+		UpdateSessionMeta(m.Name, func(cur *session.Meta) bool {
+			cur.ProjectID, cur.InitialPromptState, cur.InitialPromptReason = project.ID, session.InitialPromptPending, ""
+			return true
+		})
+		got := typeInitialPromptInPlace(m.Name, prompt, raised)
+		cur, _ := session.ReadMeta(m.Name)
+		return got, cur.InitialPromptReason
+	}
+	sessionLockMu.Lock()
+	raised = 1
+	initialRaises[m.Name] = raised
+	sessionLockMu.Unlock()
+	t.Cleanup(func() { sessionLockMu.Lock(); delete(initialRaises, m.Name); sessionLockMu.Unlock() })
+	prevPause, prevNudge, prevConfirm, prevRetry := submitPause, initialNudgePause, deliveryConfirmWindow, deliveryRetryWindow
+	t.Cleanup(func() {
+		submitPause, initialNudgePause, deliveryConfirmWindow, deliveryRetryWindow = prevPause, prevNudge, prevConfirm, prevRetry
+	})
+	deliveryConfirmWindow, deliveryRetryWindow = 50*time.Millisecond, 50*time.Millisecond
+	initialNudgePause = func() {}
+	typings := 0
+	submitPause = func(time.Duration) {
+		typings++
+		show(strings.Replace(composerFrame, "❯", "❯ "+prompt, 1))
+		if _, err := changePause(ctx, project.ID, projectx.SetPaused); err != nil {
+			t.Error(err)
+		}
+	}
+	want := func(when string, n int) {
+		t.Helper()
+		if got, reason := send(); got != session.InitialPromptFailed || reason != errSubmitLeft.code || typings != n || enterCount(keys()) != 0 {
+			t.Errorf("%s: %s %q after %d typings, want %d; keys %q", when, got, reason, typings, n, keys())
+		}
+	}
+	want("paused before the Enter", 1)
+	if _, err := changePause(ctx, project.ID, projectx.LiftPause); err != nil {
+		t.Fatal(err)
+	}
+	want("sent again after the lift", 1)
+	show(composerFrame)
+	want("sent again after the member cleared it, and paused again", 2)
+}
+
+// A resume that failed gives no leave to a process from before the pause that will not stop.
+func TestAFailedResumeLeavesNoLeaveToALiveProcess(t *testing.T) {
+	p := newPauseProbe(t)
+	own := p.launch(map[string]any{"kind": "codex", "driver": "managed"})
+	p.set(own.Name, true)
+	p.stuck[own.Name] = true
+	p.ask(HandleProjectPause)
+	noted, err := noteResumed(context.Background(), own)
+	if err != nil || len(noted) != 1 {
+		t.Fatalf("%v %v", noted, err)
+	}
+	p.mu.Lock()
+	p.stuck[own.Name] = false
+	p.mu.Unlock()
+	noteNotResumed(own, noted)
+	if got := p.stored(); len(got.Resumed) != 0 {
+		t.Errorf("resumed: %v", got.Resumed)
+	}
+	p.wantHalted(own.Name)
+}
+
+// The watch presses for the sender it watches for: nobody attends to a first prompt.
+func TestTheWatchKeepsItsSender(t *testing.T) {
+	for _, unattended := range []bool{false, true} {
+		p := newHeldPane(t, "held-sender", heldUntil(t, 0))
+		gate, _ := submitGate(session.KindCopilot)
+		if err := os.WriteFile(session.MetaPath(p.name), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := tmuxx.Run("send-keys", "-t", p.pane, "-l", heldPrompt); err != nil {
+			t.Fatal(err)
+		}
+		pressed := 0
+		prev := pressKeys
+		pressKeys = func(string, time.Duration, ...string) error { pressed++; return nil }
+		held := startupFrame(t, "held")
+		captureBootPane = func(context.Context, string) (string, error) { return held, nil }
+		draft, _ := gate.ComposerDraft(held)
+		watchSubmitFrom(gate, p.name, p.pane, heldPrompt, submitLook{emptyBox: true, unattended: unattended}, stopMark(p.name), draft)
+		pressKeys = prev
+		if (pressed == 0) != unattended {
+			t.Errorf("unattended %v: %d further Enters", unattended, pressed)
+		}
 	}
 }

@@ -260,10 +260,10 @@ func confirmPromptDelivery(m session.Meta, pane, prompt string, base deliverySna
 		}
 		log.Printf("delivery: %s composer still holds the prompt — resending Enter", m.Name)
 		if err := pressUnlessPaused(m.Name, func() error {
-			_ = tmuxx.Cmd("send-keys", "-t", pane, "Enter").Run()
+			_ = pressEnter(pane)
 			return nil
 		}); err != nil {
-			return false, err
+			return false, leftByPause(m.Name, pane)
 		}
 	} else {
 		log.Printf("delivery: %s prompt vanished without a turn — retyping", m.Name)

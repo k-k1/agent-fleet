@@ -66,6 +66,7 @@ const (
 	toStart         reserveFor = iota // nothing while the project is paused
 	toStartByMember                   // a session the member has resumed, for that very request (HandleProjectResume)
 	toSend                            // input to a running session the member has resumed
+	toReopen                          // the same, by a call that starts the runtime again if it has ended
 )
 
 func reserveFolder(m session.Meta, src *session.Meta, refuse func() *SpawnRefusal, purpose reserveFor) (release func(), ref *SpawnRefusal) {
@@ -132,7 +133,7 @@ func reserveFolder(m session.Meta, src *session.Meta, refuse func() *SpawnRefusa
 		}
 		release = rel
 		if purpose != toSend {
-			started = noteLaunch(m)
+			started = noteLaunch(m, src)
 		}
 	})
 	if release == nil {
@@ -144,7 +145,14 @@ func reserveFolder(m session.Meta, src *session.Meta, refuse func() *SpawnRefusa
 		started()
 	}
 	var once sync.Once
-	return func() { once.Do(func() { gitx.WithLaunchGate(held) }) }, nil
+	return func() {
+		once.Do(func() {
+			gitx.WithLaunchGate(held)
+			if purpose != toSend {
+				stopIfPaused(m) // a stop leaves a session alone while it is being started
+			}
+		})
+	}, nil
 }
 
 // A Managed kind's reconcile after a boot or a runtime death calls the kind's Resume itself, not

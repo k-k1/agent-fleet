@@ -29,9 +29,12 @@ func dialogPane(t *testing.T) (log func() []string, show func(frame string)) {
 	dir := t.TempDir()
 	screen := filepath.Join(dir, "screen")
 	keys := filepath.Join(dir, "keys.log")
+	left := filepath.Join(dir, "left")
 	script := "#!/bin/sh\ncase \"$1\" in\n" +
 		"  has-session) exit 0 ;;\n" +
 		"  list-panes) printf '1 %%3\\n' ;;\n" +
+		"  set-option) case \"$2\" in -pu) : > " + left + " ;; *) echo 1 > " + left + " ;; esac ;;\n" +
+		"  show-options) /bin/cat " + left + " 2>/dev/null ;;\n" +
 		"  capture-pane) /bin/cat " + screen + " 2>/dev/null ;;\n" +
 		"  load-buffer) /bin/cat >> " + keys + " ; echo >> " + keys + " ;;\n" +
 		"  paste-buffer|send-keys) echo \"$@\" >> " + keys + " ;;\n" +

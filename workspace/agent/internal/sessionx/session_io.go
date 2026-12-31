@@ -568,6 +568,10 @@ func typeLineAndSubmitGuarded(marks *promptMarks, pane string, guard, beforeEnte
 			if look, err = lookBeforeSubmit(gate, pane, marks.startsTurn()); err != nil {
 				return err
 			}
+			look.unattended = marks.unattended
+		}
+		if marks.unattended && promptStillLeft(name, pane, text) {
+			return errSubmitLeft
 		}
 		if guard == nil {
 			return nil
@@ -610,12 +614,7 @@ func typeLineAndSubmitGuarded(marks *promptMarks, pane string, guard, beforeEnte
 			mine = &sp
 		}
 	}
-	enter := func() error {
-		if out, err := tmuxx.CombinedOutput("send-keys", "-t", pane, "Enter"); err != nil {
-			return enterErr(err, out)
-		}
-		return nil
-	}
+	enter := func() error { return pressEnter(pane) }
 	press := func(keys func() error) error { return pressUnlessPausedFor(name, marks.unattended, keys) }
 	if marks.forStop {
 		press = func(keys func() error) error { return keys() }
@@ -624,7 +623,14 @@ func typeLineAndSubmitGuarded(marks *promptMarks, pane string, guard, beforeEnte
 		if mine != nil {
 			forgetSubmitted(name, *mine)
 		}
-		return err
+		var paused *sendRefused
+		if !errors.As(err, &paused) {
+			return err
+		}
+		if gated && look.emptyBox && eraseUnsent(gate, pane, shapedPrompt(name, text), time.Now().Add(eraseBudget)) {
+			return fmt.Errorf("%w: %w", errPromptNotTyped, paused)
+		}
+		return leftByPause(name, pane)
 	}
 	// A slash command is copilot's own and starts no turn: nothing to watch.
 	if !gated || !marks.startsTurn() {
@@ -756,6 +762,19 @@ func textErr(err error, out []byte) error {
 	}
 	return fmt.Errorf("%w: %s", err, out)
 }
+
+// pressEnter presses the Enter that submits a prompt. A change of the project's pause waits for it
+// (pressUnlessPaused), so it has to end well within pauseChange.
+func pressEnter(pane string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), enterTimeout)
+	defer cancel()
+	if out, err := tmuxx.CombinedOutputContext(ctx, "send-keys", "-t", pane, "Enter"); err != nil {
+		return enterErr(err, out)
+	}
+	return nil
+}
+
+var enterTimeout = 5 * time.Second
 
 // enterErr wraps a failed Enter. Only a pane that is gone took the typed text with it; an Enter
 // that never started leaves the text in a live box, and a retry would type a second copy after it.
@@ -1126,11 +1145,15 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 			return &heldInBox{draft: draft}
 		}
 		// The Enter goes now, on the draft just read, and the watch starts from that sight.
-		if pressUnlessPaused(name, func() error { return pressKeys(pane, keyTimeout, "Enter") }) != nil {
+		if err := pressUnlessPaused(name, func() error { return pressKeys(pane, keyTimeout, "Enter") }); err != nil {
+			var paused *sendRefused
+			if errors.As(err, &paused) {
+				return leftByPause(name, pane)
+			}
 			return errSubmitLeft
 		}
 		entered := time.Now()
-		result, now := watchSubmitFrom(gate, name, pane, typed, submitLook{emptyBox: true, refused: true}, mark, draft)
+		result, now := watchSubmitFrom(gate, name, pane, typed, submitLook{emptyBox: true, refused: true, unattended: true}, mark, draft)
 		if result == submitWent {
 			return nil
 		}
@@ -1202,7 +1225,7 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 	} else if st, ok := status.Read(sid); !ok || st.Rev == before.Rev || !status.ModalState(st.State) {
 		// A dialog recorded since proves the first Enter submitted, and a second one would answer it.
 		if !connectorSignInOnPane(kind, pane) {
-			_ = pressUnlessPaused(name, func() error { return tmuxx.Run("send-keys", "-t", pane, "Enter") })
+			_ = pressUnlessPaused(name, func() error { return pressEnter(pane) })
 		}
 	}
 	// A real task starts a turn — mark working so the chip reacts before the agent's hook,
@@ -1219,6 +1242,10 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 		// A queued initial prompt (held) still counts: the CLI has it and runs it next.
 		if _, err := confirmPromptDelivery(meta, pane, prompt, base, plan); err != nil {
 			log.Printf("initial prompt delivery UNCONFIRMED for %s: %v", name, err)
+			if errors.Is(err, errSubmitLeft) { // seen in the box, so it has not arrived
+				noteInitialPromptReason(name, raised, errSubmitLeft.code, "")
+				return session.InitialPromptFailed
+			}
 			return session.InitialPromptUnknown
 		}
 		return session.InitialPromptDelivered

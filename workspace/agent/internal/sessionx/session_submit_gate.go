@@ -143,6 +143,8 @@ type submitLook struct {
 	doubtful bool // the sign-in may fail this submit
 	emptyBox bool // the composer held nothing, so what is in it afterwards is this send's
 	refused  bool // a startup refusal already stood on screen, so one seen later proves nothing
+	// unattended is promptMarks.unattended, for the Enters the watch presses.
+	unattended bool
 }
 
 // lookBeforeSubmit judges the pane right before a send types: err refuses it. startsTurn is
@@ -229,7 +231,7 @@ func watchSubmitFrom(g agents.SubmitGate, name, pane, text string, look submitLo
 				case last:
 					return submitHeld, held
 				case asked.Sub(entered) >= heldEnterEvery && submitCheckWindow-time.Since(start) >= enterObserve:
-					if pressUnlessPausedFor(name, false, func() error { return pressKeys(pane, keyTimeout, "Enter") }) != nil {
+					if pressUnlessPausedFor(name, look.unattended, func() error { return pressKeys(pane, keyTimeout, "Enter") }) != nil {
 						return submitLeft, ""
 					}
 					entered = time.Now()

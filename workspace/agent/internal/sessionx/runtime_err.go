@@ -178,7 +178,7 @@ func resumeManagedAs(d agents.Driver, m session.Meta, input, deliberate bool) (a
 	}
 	// Reserved even for a runtime that looked alive above: it can die before Resume, which then
 	// starts it again (reserveLaunch).
-	reserve := reserveInput
+	reserve := func(m session.Meta) (func(), *SpawnRefusal) { return reserveFolder(m, &m, nil, toReopen) }
 	if !alive {
 		reserve = func(m session.Meta) (func(), *SpawnRefusal) { return reserveLaunch(m, &m) }
 	}

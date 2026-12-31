@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
@@ -134,6 +135,59 @@ func pressUnlessPausedFor(name string, unattended bool, press func() error) erro
 	return press()
 }
 
+// errLeftByPause is errSubmitLeft for a pause that came between the text and its Enter. It keeps the
+// code, by which every sender knows not to send the text again.
+var errLeftByPause = &sendRefused{status: http.StatusConflict, code: errSubmitLeft.code, gate: true,
+	msg: "プロジェクトが一時停止されたため送信していません。文面が端末の入力欄に残っています。端末で確認して、送信するか消してください / " +
+		"the project was paused, so this was not submitted; it is still in the terminal's input box, " +
+		"submit or clear it there"}
+
+// promptLeftOption marks a pane whose composer holds a prompt that a pause kept from being submitted.
+// It ends with the pane, and outlives the Agent as the text does.
+const promptLeftOption = "@af_prompt_left"
+
+func leftByPause(name, pane string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), enterTimeout)
+	defer cancel()
+	if err := tmuxx.RunContext(ctx, "set-option", "-p", "-t", pane, promptLeftOption, "1"); err != nil {
+		log.Printf("session %s: that a prompt was left in its input box is not recorded: %v", name, err)
+	}
+	return fmt.Errorf("%w: %w", errLeftByPause, errSubmitLeft)
+}
+
+// promptStillLeft says whether the composer may still hold a prompt left there by a pause. Text
+// typed now would be submitted together with it. When in doubt, true: a restart of the session still
+// clears the way.
+func promptStillLeft(name, pane, prompt string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), enterTimeout)
+	defer cancel()
+	if out, err := tmuxx.CombinedOutputContext(ctx, "show-options", "-pqv", "-t", pane, promptLeftOption); err != nil || strings.TrimSpace(string(out)) == "" {
+		return false
+	}
+	frame, err := captureStyledPane(ctx, pane)
+	if err != nil {
+		return true
+	}
+	a, _ := RegisteredAgent(promptKind(name))
+	composer, reads := a.(agents.EmptyComposerReader)
+	_, confirms := a.(agents.DeliveryBaseliner) // confirmPromptDelivery reads the same composer
+	switch {
+	case reads:
+		if !composer.ComposerEmpty(frame) {
+			return true
+		}
+	case confirms:
+		plain := tmuxx.AnsiRe.ReplaceAllString(frame, "")
+		if _, _, shown := claudeComposer(plain); !shown || promptDraftVisible(plain, shapedPrompt(name, prompt)) {
+			return true
+		}
+	default:
+		return true
+	}
+	_ = tmuxx.RunContext(ctx, "set-option", "-pu", "-t", pane, promptLeftOption)
+	return false
+}
+
 func refusedByPause(held []string, err error) *SpawnRefusal {
 	switch {
 	case errors.Is(err, projectx.ErrBusy):
@@ -148,14 +202,19 @@ func refusedByPause(held []string, err error) *SpawnRefusal {
 }
 
 // launches are the sessions being started that count under a project, from the check of the pause to
-// the end of the reservation (reserveFolder). Both ends run inside the launch gate.
-var launches = map[*session.Meta]bool{}
+// the end of the reservation (reserveFolder). Both ends run inside the launch gate. The value is the
+// name whose process the start replaces: a recreate reserves without a name of its own.
+var launches = map[*session.Meta]string{}
 
-func noteLaunch(m session.Meta) (done func()) {
+func noteLaunch(m session.Meta, src *session.Meta) (done func()) {
 	if len(projectsOver(m)) == 0 {
 		return func() {}
 	}
-	launches[&m] = true
+	replaces := m.Name
+	if replaces == "" && src != nil {
+		replaces = src.Name
+	}
+	launches[&m] = replaces
 	return func() { delete(launches, &m) }
 }
 
@@ -248,7 +307,7 @@ func stopIfPaused(m session.Meta) {
 		log.Printf("session %s: whether its project is paused is not known: %v", m.Name, err)
 	}
 	for _, id := range held {
-		go stopPaused(id)
+		stopInBackground(func() { stopPaused(id) })
 	}
 }
 
@@ -257,6 +316,8 @@ var (
 	pauseLocks sync.Map
 	// haltPaused is a test seam.
 	haltPaused = haltSessionMeta
+	// stopInBackground is a test seam: a test waits for what it has started.
+	stopInBackground = func(f func()) { go f() }
 )
 
 type projectLock struct {
@@ -387,6 +448,10 @@ func underPause(project, pause, name string, stop func() error) bool {
 
 // admitStop decides on a stop and announces it as one step. done is nil when there is none to run,
 // and over then says whether that is because the pause does not hold the session.
+//
+// A stop goes by the session's name, so it must not run beside a start, whose new process it would
+// end even after a lift. Either is refused while the other is under way, and both are decided inside
+// the launch gate (reserveFolder). The end of the start asks for the stop again.
 func admitStop(project, pause, name string) (over bool, done func()) {
 	ctx, cancel := context.WithTimeout(context.Background(), pauseWrite)
 	defer cancel()
@@ -402,9 +467,20 @@ func admitStop(project, pause, name string) (over bool, done func()) {
 	if !p.Holds(name) || p.ID != pause {
 		return true, nil
 	}
-	pauseStops.Lock()
-	defer pauseStops.Unlock()
-	pauseStops.n[name]++
+	starting := false
+	gitx.WithLaunchGate(func() {
+		for _, replaces := range launches {
+			starting = starting || replaces == name
+		}
+		if !starting {
+			pauseStops.Lock()
+			defer pauseStops.Unlock()
+			pauseStops.n[name]++
+		}
+	})
+	if starting {
+		return false, nil
+	}
 	return false, func() {
 		pauseStops.Lock()
 		defer pauseStops.Unlock()
@@ -558,19 +634,19 @@ type projectResumeWire struct {
 	Session string `json:"session"`
 }
 
-// noteNotResumed takes the notes of a resume back when the session does not run, so that a start
-// from before the pause is not left alone for it.
+// noteNotResumed takes the notes of a resume that failed back, so that what runs from before the
+// pause is not left alone for it.
 func noteNotResumed(m session.Meta, noted []resumeNote) {
 	for _, n := range noted {
 		_, err := changePause(context.Background(), n.project, func(ctx context.Context, id string) (projectx.Project, error) {
-			if sessionAliveFn(m) {
-				return projectx.Project{}, nil
-			}
 			return projectx.Project{}, projectx.NoteNotResumed(ctx, id, n.pause, m.Name)
 		})
 		if err != nil && !errors.Is(err, projectx.ErrNotFound) {
 			log.Printf("project %s: that session %s was not resumed is not recorded: %v", n.project, m.Name, err)
 		}
+	}
+	if len(noted) > 0 {
+		stopIfPaused(m)
 	}
 }
 
