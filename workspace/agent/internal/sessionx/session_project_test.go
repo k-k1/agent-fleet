@@ -564,6 +564,27 @@ func TestAnotherInputDoesNotSettleTheProjectPrompt(t *testing.T) {
 	}
 }
 
+// A first prompt of files alone is the block and the files. The block alone is a quote.
+func TestAQuotedBlockIsNotAPromptOfFiles(t *testing.T) {
+	isolateAgentState(t)
+	publishSession(t, "sfiles1")
+	m, _ := session.ReadMeta("sfiles1")
+	m.Kind, m.InitialPromptState = session.KindCodex, session.InitialPromptDelivered
+	session.WriteMeta(m)
+	stored := projectPrompt{Block: "# Project", Files: []string{"/x/a.txt"}, Attempts: 1}
+	if err := projectPrompts.Write(m.Name, stored); err != nil {
+		t.Fatal(err)
+	}
+	turns := []transcript.Turn{
+		{Role: "user", Text: stored.prompt(m.Kind, false)},
+		{Role: "user", Text: stored.prompt(m.Kind, true) + "\n\n添付ファイル:\n/x/a.txt"},
+		{Role: "user", Text: stored.prompt(m.Kind, true)},
+	}
+	if tagInjectedTurns(m.Name, turns); !turns[0].Project || !turns[1].Project || turns[2].Project {
+		t.Errorf("marked %v, %v, %v", turns[0].Project, turns[1].Project, turns[2].Project)
+	}
+}
+
 // Only the turn the Agent put the project's text into is marked. The same text in the member's
 // own message is a quote.
 func TestTheProjectTurnIsMarked(t *testing.T) {

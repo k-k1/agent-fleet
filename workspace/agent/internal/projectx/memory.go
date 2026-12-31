@@ -49,7 +49,7 @@ func ListedCopies(ctx context.Context, id string) []Listed {
 	}
 	all := make([]Listed, len(p.Repos))
 	for i, r := range p.Repos {
-		all[i] = Listed{Copy: copyIn(r.Folder), project: id, entry: r}
+		all[i] = Listed{Copy: CopyIn(r.Folder), project: id, entry: r}
 	}
 	vs := views(ctx, []Project{p})
 	if len(vs) == 0 {
@@ -122,9 +122,14 @@ func lookLonger(cut []Listed) {
 	}()
 }
 
-// same says whether both are the same working copy. Without an id an inode number used again
+// Same says whether both are the same working copy under the same path. Without an id an inode number used again
 // could make a new copy look like the old one, so the time of its data counts too.
 func (l Copy) Same(o Copy) bool {
-	return l.Dir == o.Dir && l.id == o.id && os.SameFile(l.was, o.was) && os.SameFile(l.meta, o.meta) &&
+	return l.Dir == o.Dir && l.Holds(o)
+}
+
+// Holds is Same whatever way the path is spelled.
+func (l Copy) Holds(o Copy) bool {
+	return l.Dir != "" && o.Dir != "" && l.id == o.id && os.SameFile(l.was, o.was) && os.SameFile(l.meta, o.meta) &&
 		(l.id != "" || l.meta.ModTime().Equal(o.meta.ModTime()))
 }

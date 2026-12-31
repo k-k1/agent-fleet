@@ -36,10 +36,11 @@ func (c *createRun) joinProject() bool {
 			return true
 		}
 	}
-	return refuse(errors.New("the project kept changing while the session was being started; try again"))
+	return refuse(errors.New("the project or its repository kept changing while the session was being started; try again"))
 }
 
-// tryJoin decides the membership once. settled is false when the project changed meanwhile.
+// tryJoin decides the membership once. settled is false when the project or the folder changed
+// meanwhile.
 func (c *createRun) tryJoin() (settled bool, err error) {
 	project, err := coordinatedProject(c.spawnParent)
 	if project == "" || err != nil {
@@ -50,9 +51,17 @@ func (c *createRun) tryJoin() (settled bool, err error) {
 		return projectx.CopyAt(workingCopyAbove(session.Meta{Dir: c.req.Dir, Subdir: c.subdir, SubdirOwned: c.req.subdirOwned}.CWD()))
 	}
 	own := copyNow()
-	folder := baseFolder(PlaceOf(own.Dir))
+	place := PlaceOf(own.Dir)
+	folder := baseFolder(place)
 	if folder == "" {
 		return true, nil
+	}
+	base := own
+	if place.Kind == session.PlaceWorktree {
+		base = projectx.CopyIn(folder)
+	}
+	if childNoted != nil {
+		childNoted()
 	}
 	launch, err := projectx.ForLaunch(c.r.Context(), project, folder)
 	switch {
@@ -68,6 +77,9 @@ func (c *createRun) tryJoin() (settled bool, err error) {
 	}
 	if childJudged != nil {
 		childJudged()
+	}
+	if !base.Holds(launch.Copy) {
+		return false, nil // the folder held something else when the project was read
 	}
 	// The role is asked again between two looks at the same revision of the project: so there was a
 	// moment at which the parent had the role and the repository was listed.
@@ -101,6 +113,10 @@ func coordinatedProject(name string) (string, error) {
 	}
 	return m.ProjectID, nil
 }
+
+// childNoted is a test seam between noting the child's working copy and reading the project. Nil in
+// production.
+var childNoted func()
 
 // childJudged is a test seam between reading the project and asking for the role again. Nil in
 // production.

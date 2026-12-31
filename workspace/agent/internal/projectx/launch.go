@@ -37,9 +37,9 @@ type Copy struct {
 	id        string
 }
 
-// copyIn notes what the folder holds. It has to be asked before the repositories are judged, so
+// CopyIn notes what the folder holds. It has to be asked before the repositories are judged, so
 // that one replaced meanwhile is not the one noted.
-func copyIn(folder string) (c Copy) {
+func CopyIn(folder string) (c Copy) {
 	dir, ok := gitx.ResolveRepoDir(folder)
 	if !ok {
 		return c
@@ -82,7 +82,7 @@ func ForLaunch(ctx context.Context, id, folder string) (Launch, error) {
 	if err != nil {
 		return Launch{}, err
 	}
-	l := Launch{Copy: copyIn(folder), Revision: p.Revision}
+	l := Launch{Copy: CopyIn(folder), Revision: p.Revision}
 	repos, err := blockRepos(ctx, p)
 	if err != nil {
 		return Launch{}, err

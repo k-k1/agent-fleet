@@ -296,17 +296,22 @@ func tagInjectedTurns(name string, turns []transcript.Turn) {
 	if list = withFirstPrompt(name, list); len(list) == 0 {
 		return
 	}
+	var echo agents.AttachmentEcho
+	if m, ok := session.ReadMeta(name); ok {
+		echo, _ = registeredCap[agents.AttachmentEcho](m.Kind)
+	}
 	byText := make(map[string]injectedPrompt, len(list))
 	for _, e := range list {
+		// Such a turn also names the files (findWithFiles). Without them the text can be the
+		// project's block alone, which is what a member who quotes it writes.
+		if echo != nil && e.Block != "" && len(e.Files) > 0 {
+			continue
+		}
 		byText[e.Text] = e
 		// claude is typed the shaped form (claude.ShapePrompt), so that is what its turn records.
 		if q := claude.ShapePrompt(e.Text); q != e.Text {
 			byText[q] = e
 		}
-	}
-	var echo agents.AttachmentEcho
-	if m, ok := session.ReadMeta(name); ok {
-		echo, _ = registeredCap[agents.AttachmentEcho](m.Kind)
 	}
 	find := func(text string) (injectedPrompt, bool) {
 		rec, hit := byText[text]

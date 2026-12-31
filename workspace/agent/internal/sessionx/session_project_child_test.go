@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -385,4 +386,52 @@ func TestAManagedChildsPromptCanBeSentAgain(t *testing.T) {
 		t.Errorf("the second one is %+v, the first was %+v", p.sent[1], p.sent[0])
 	}
 	p.wantCoordinator(boss.Name)
+}
+
+// The folder can hold the listed repository only while the project is read.
+func TestTheFolderIsSwappedWhileTheProjectIsRead(t *testing.T) {
+	for _, worktree := range []bool{false, true} {
+		t.Run(strconv.FormatBool(worktree), func(t *testing.T) {
+			p := newCoordinatorProbe(t)
+			boss := p.coordinator(nil)
+			t.Cleanup(func() { childNoted, childJudged = nil, nil })
+			aside, other := p.repo+".aside", filepath.Join(p.home, "repos", "other")
+			gitInit(t, other)
+			dir := p.repo
+			if worktree {
+				dir = p.repo + "@elsewhere"
+			}
+			move := func(from, to string) {
+				if err := os.Rename(from, to); err != nil {
+					t.Error(err)
+				}
+			}
+			move(p.repo, aside)
+			move(other, p.repo)
+			if worktree {
+				if out, err := exec.Command("git", "-C", p.repo, "worktree", "add", "-b", "elsewhere", dir).CombinedOutput(); err != nil {
+					t.Fatalf("%v: %s", err, out)
+				}
+			}
+			swapped := false
+			childNoted = func() {
+				childNoted = nil
+				move(p.repo, other)
+				move(aside, p.repo)
+			}
+			childJudged = func() {
+				childJudged, swapped = nil, true
+				move(p.repo, aside)
+				move(other, p.repo)
+			}
+			c := &createRun{w: httptest.NewRecorder(), r: httptest.NewRequest(http.MethodPost, "/sessions", nil),
+				req: &CreateReq{Dir: dir}, spawnParent: boss.Name}
+			if !c.joinProject() || c.req.projectID != "" {
+				t.Errorf("the child joined %q", c.req.projectID)
+			}
+			if !swapped {
+				t.Error("the project was not read with the listed repository in place")
+			}
+		})
+	}
 }
