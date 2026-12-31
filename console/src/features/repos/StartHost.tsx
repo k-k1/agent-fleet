@@ -10,6 +10,8 @@ import { useSessionsStore } from "../sessions/store.ts";
 import { useRepoRailContext } from "./useRepoRail.ts";
 import { useStartWork, type HandoffTake } from "./useStartWork.ts";
 import { StartModal } from "./StartModal.tsx";
+import { SsmLoginModal } from "../sessions/SsmLoginModal.tsx";
+import { openSessionTerminal } from "../sessions/open.ts";
 import { ProjectsModal } from "../projects/ProjectsModal.tsx";
 import { ProjectChoice } from "../projects/ProjectChoice.tsx";
 import { branchItemOf } from "./branchRule.ts";
@@ -103,7 +105,7 @@ export function StartHost() {
   // The space, title and agent the opening was seeded with, and its stage, are taken in the
   // same update as its tick. Read live from the seed, they changed a render before the tick did,
   // and the form mounted once for the new seed under the old opening and again under the new one.
-  const [opening, setOpening] = useState({ tick: startTick, key: "hub", space: "", kind: "", title: "", stage: null as "ssm" | "space" | null, scope });
+  const [opening, setOpening] = useState({ tick: startTick, formId: 0, space: "", kind: "", title: "", stage: null as "ssm" | "space" | null, scope });
   // The seed this opening took belongs to the scope it was taken in: a tenant or account switch
   // clears the seed without a start request, and the hub must not stay locked to a space of the
   // previous tenant.
@@ -122,6 +124,29 @@ export function StartHost() {
   // new scope, and a late answer from the previous one must not close or empty it.
   const switches = useScopeSwitches((s) => s.n);
   const isCurrent = () => openedRef.current === opened && useScopeSwitches.getState().n === switches;
+  // The SSO handshake of an SSM session created in the hub. Held here and not in the hub: a
+  // space-seeded opening unlocks the hub, which can then be closed with the older create still
+  // out. `close` is the onClose of the opening the session was created in, which does nothing once
+  // a newer one has the hub. Shown only in the scope it was created in: in another one it would
+  // poll, and delete on cancel, a session name that means something else there.
+  const refreshSessions = useSessionsStore((s) => s.refresh);
+  const [ssmLogin, setSsmLogin] = useState<{ run: number; name: string; close: () => void } | null>(null);
+  const login = ssmLogin?.run === switches ? ssmLogin : null;
+  // Dialogs stack in mount order, so a hub opened while a login shows alone would cover it: the
+  // hub waits for that login to end. Not mounted again above it, which would restart its poll.
+  const [hubWaitsFor, setHubWaitsFor] = useState<object | null>(null);
+  const hubWaits = !!login && hubWaitsFor === login;
+  // A login already shown stays: a second create still out must not replace it mid sign-in.
+  const onSsmStarted = (name: string, close: () => void) => {
+    const run = useScopeSwitches.getState().n;
+    setSsmLogin((cur) => (cur?.run === run ? cur : { run, name, close }));
+  };
+  // Only this one: a cancel answers after its session's delete, when a login of the next scope can
+  // be showing.
+  const endLogin = () => {
+    setSsmLogin((cur) => (cur === login ? null : cur));
+    login?.close();
+  };
   // The draft as this opening of the hub hands it to its forms. A form keeps the object it was
   // rendered with, so a launch that answers after a newer opening restarted the draft finds the
   // opening it belonged to gone, and leaves what the newer one holds alone.
@@ -158,12 +183,16 @@ export function StartHost() {
       if (useSpaceHandoff.getState().offerId) return;
       openedRef.current = startTick;
       const seed = useLaunchSeed.getState();
-      setOpening({ tick: startTick, key: seed.space ? `space:${startTick}` : "hub", space: seed.space, kind: seed.spaceKind, title: seed.title, stage: useSessionsStore.getState().startStage, scope });
+      const stage = useSessionsStore.getState().startStage;
+      // The form starts over for a space-seeded opening and for the one after it. A tick is never
+      // reused, so work still out from an earlier form cannot pass for this one's.
+      setOpening((o) => ({ tick: startTick, formId: seed.space || o.space ? startTick : o.formId, space: seed.space, kind: seed.spaceKind, title: seed.title, stage, scope }));
       clearLaunch();
       setHome(false);
       setProjects(false);
       setCarry(false);
       draft.reset({ prompt: seed.prompt, attachments: seed.attachments });
+      if (!show) setHubWaitsFor(login);
       setShow(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- draft.reset is a fresh closure each render
@@ -191,14 +220,14 @@ export function StartHost() {
   // to, so the back-to-hub action is offered only while the hub is open.
   return (
     <>
-      {show && (
+      {show && !hubWaits && (
         <StartModal
-          // A space-seeded opening starts the hub over, also when one is already open: the form
-          // reads its space and title only when it mounts. A stage does not: a clone or an SSM
-          // connection still running in the open hub needs it mounted to finish. Nor does a tenant
-          // or account switch, though it drops the space: the hub mounted again would come up over
-          // a dialog stacked on it.
-          key={opening.key}
+          // A space-seeded opening starts the contents over, also in a hub already open: the form
+          // reads its space and title only when it mounts. Never a key on the dialog itself: mounted
+          // again it would come up over an SSM login or a dialog stacked on it. A stage starts
+          // nothing over: a clone or an SSM connection still running needs its form to finish.
+          formId={opening.formId}
+          onSsmStarted={onSsmStarted}
           startStage={startStage}
           opening={opened}
           isCurrent={isCurrent}
@@ -266,6 +295,19 @@ export function StartHost() {
             if (!emptied) toastDraftStash(s, toast);
             if (s.ok) openLaunch(r);
           }}
+        />
+      )}
+      {/* The SSO handshake, stacked on the hub rather than swapped in: a hub mounted again when the
+          login goes would come up over a dialog opened on top of the login meanwhile. */}
+      {login && (
+        <SsmLoginModal
+          name={login.name}
+          onReady={(n) => {
+            void refreshSessions();
+            openSessionTerminal(n);
+            endLogin();
+          }}
+          onCancel={endLogin}
         />
       )}
       {show && projects && (

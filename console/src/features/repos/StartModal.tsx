@@ -27,12 +27,9 @@ import { NewFolderForm, newFolderNameOk } from "./NewFolderForm.tsx";
 import { cloneRepo, initRepo } from "./clone.ts";
 import type { ConnectionsStatus } from "../../types/session.ts";
 import { useStartWork } from "./useStartWork.ts";
-import { useSessionsStore } from "../sessions/store.ts";
 import { holdScope, useScopeSwitches } from "../../core/store/tenant.ts";
-import { openSessionTerminal } from "../sessions/open.ts";
 import { SsmStage } from "./SsmStage.tsx";
 import type { SsmProfile } from "./SsmStage.tsx";
-import { SsmLoginModal } from "../sessions/SsmLoginModal.tsx";
 import { deriveRepoName } from "./reponame.ts";
 import { useFoldValue } from "../../lib/useFold.ts";
 import { HubComposer } from "./HubComposer.tsx";
@@ -76,6 +73,12 @@ interface StartModalProps {
   /** Whether the opening these props were rendered for is still the one on screen. Work that
    *  answers late asks the one it started with. */
   isCurrent?: () => boolean;
+  /** A kind=ssm session was created: the host shows its SSO handshake, so that it outlives the
+   *  hub's restarts and closes. `close` is the onClose of the opening it was created in. */
+  onSsmStarted: (name: string, close: () => void) => void;
+  /** Changes when the contents must start over while the dialog stays (a space-seeded opening,
+   *  or the one after it). */
+  formId?: number;
 }
 
 type Stage = "place" | "clone" | "newdir" | "ssm";
@@ -100,67 +103,45 @@ function HubSection({ open, icon, label, disabled, onOpen, children }: { open: b
 export function StartModal(props: StartModalProps) {
   const { onClose } = props;
   const tr = useT();
-  const refreshSessions = useSessionsStore((s) => s.refresh);
   // A tenant or account switch starts the hub's contents over: what they were doing belongs to the
-  // previous scope. The Modal around them stays mounted, or it would come back on top of a dialog
-  // stacked on the hub, on screen and for Escape and back alike.
+  // previous scope. So does a new formId. The Modal around them stays mounted, or it would come back
+  // on top of a dialog stacked on the hub, on screen and for Escape and back alike.
   const run = useScopeSwitches((s) => s.n);
   const inScope = () => useScopeSwitches.getState().n === run;
-  // Held here because the Modal's close lock needs it. It belongs to the scope that set it: work
-  // still out from the previous one neither locks nor unlocks the new one's hub.
-  const [busyOf, setBusyOf] = useState({ run, on: false });
-  const busy = busyOf.on && busyOf.run === run;
+  // Held here because the Modal's close lock needs it. It belongs to the contents that set it: work
+  // still out from earlier ones neither locks nor unlocks the hub.
+  const form = `${run}:${props.formId ?? 0}`;
+  const formRef = useRef(form);
+  formRef.current = form;
+  const [busyOf, setBusyOf] = useState({ form, on: false });
+  const busy = busyOf.on && busyOf.form === form;
   const setBusy = (on: boolean) => {
-    if (inScope()) setBusyOf({ run, on });
+    if (inScope() && formRef.current === form) setBusyOf({ form, on });
   };
-  // After creating a kind=ssm session: the created name while the SSO handshake runs, and the
-  // onClose of the opening it was created in, which does nothing once a newer one has the hub.
-  // Shown only in the scope it was created in: in another one it would poll, and delete on
-  // cancel, a session name that means something else there.
-  const [ssmLogin, setSsmLogin] = useState<{ run: number; name: string; close: () => void } | null>(null);
   const onSsmStarted = (name: string) => {
-    if (inScope()) setSsmLogin({ run, name, close: onClose });
-  };
-  const login = ssmLogin?.run === run ? ssmLogin : null;
-  // The login goes either way: a newer opening that kept the hub is in front again. Only this one:
-  // a cancel answers after its session's delete, when a login of the next scope can be showing.
-  const endLogin = () => {
-    setSsmLogin((cur) => (cur === login ? null : cur));
-    login?.close();
+    if (inScope()) props.onSsmStarted(name, onClose);
   };
 
   return (
-    <>
-      <Modal
-        title={
-          <>
-            <Icon name="rocket" /> {tr("start.begin")}
-          </>
-        }
-        onClose={onClose}
-        lockClose={busy}
-      >
-        {/* Also started over when a seeded space is dropped: the form reads it only on mount. */}
-        <StartContents key={`${run}:${props.seedSpace ?? ""}`} {...props} busy={busy} setBusy={setBusy} inScope={inScope} onSsmStarted={onSsmStarted} />
-      </Modal>
-      {/* The SSO handshake, stacked on the hub rather than swapped in: a hub mounted again when the
-          login goes would come up over a dialog opened on top of the login meanwhile. */}
-      {login && (
-        <SsmLoginModal
-          name={login.name}
-          onReady={(n) => {
-            void refreshSessions();
-            openSessionTerminal(n);
-            endLogin();
-          }}
-          onCancel={endLogin}
-        />
-      )}
-    </>
+    <Modal
+      title={
+        <>
+          <Icon name="rocket" /> {tr("start.begin")}
+        </>
+      }
+      onClose={onClose}
+      lockClose={busy}
+      // Locked, it keeps its place in the Escape and back stacks: joining again when the lock lifts
+      // would put it above an SSM login that showed meanwhile.
+      holdKeys
+    >
+      {/* Also started over when a seeded space is dropped: the form reads it only on mount. */}
+      <StartContents {...props} key={`${form}:${props.seedSpace ?? ""}`} busy={busy} setBusy={setBusy} inScope={inScope} onSsmStarted={onSsmStarted} />
+    </Modal>
   );
 }
 
-interface StartContentsProps extends StartModalProps {
+interface StartContentsProps extends Omit<StartModalProps, "onSsmStarted"> {
   busy: boolean;
   setBusy: (on: boolean) => void;
   /** Whether the scope these contents were mounted for is still the active one. */

@@ -38,20 +38,24 @@ vi.mock("../memo/launchStash.ts", () => ({
   stashLaunchDraft: async () => ({ ok: true }),
 }));
 
-// The login dialog as two buttons that answer with the handlers of its FIRST render, as the real
-// one's poll does for onReady. A cancel waits for `cancelling`, as the real one does for the delete
-// of its session.
+// The login dialog as a real Modal with two buttons that answer with the handlers of its FIRST
+// render, as the real one's poll does for onReady. A cancel (the button, Escape, back) waits for
+// `cancelling`, as the real one does for the delete of its session.
 let cancelling: Promise<unknown> | null = null;
 vi.mock("../sessions/SsmLoginModal.tsx", async () => {
   const { useRef } = await import("react");
+  const { Modal } = await import("../../ui/Modal.tsx");
   return {
     SsmLoginModal: ({ name, onReady, onCancel }: { name: string; onReady: (n: string) => void; onCancel: () => void }) => {
       const ready = useRef(onReady);
+      const cancel = () => (cancelling ? void cancelling.then(onCancel) : onCancel());
       return (
-        <div data-testid="ssm-login">
-          <button type="button" data-testid="ssm-ready" onClick={() => ready.current(name)} />
-          <button type="button" data-testid="ssm-cancel" onClick={() => (cancelling ? void cancelling.then(onCancel) : onCancel())} />
-        </div>
+        <Modal onClose={cancel}>
+          <div className="ui-modal-body" data-testid="ssm-login">
+            <button type="button" data-testid="ssm-ready" onClick={() => ready.current(name)} />
+            <button type="button" data-testid="ssm-cancel" onClick={cancel} />
+          </div>
+        </Modal>
       );
     },
   };
@@ -93,6 +97,17 @@ const hubBox = () => document.querySelector<HTMLTextAreaElement>("#start-draft-t
 const spaceGo = () => document.querySelector<HTMLButtonElement>(".start-space-actions button")!;
 const openSec = () => document.querySelector(".start-sec--open .start-sec-label")?.textContent ?? null;
 const createCalls = () => apiPost.mock.calls.filter((c) => c[0] === "api/sessions");
+const peel: Record<"Escape" | "back", () => boolean> = {
+  Escape: () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+  back: () => window.dispatchEvent(new PopStateEvent("popstate", { state: null })),
+};
+// useBackClose swallows one popstate per history.back() of its own (module scope), and jsdom
+// delivers fewer than were asked for when a whole stack unmounts. Spent with nothing open, the ones
+// earlier tests left cannot eat the press under test.
+const spendEchoes = async () => {
+  await act(async () => await new Promise((r) => setTimeout(r, 30)));
+  for (let i = 0; i < 50; i++) peel.back();
+};
 
 async function typeInto(box: HTMLInputElement | HTMLTextAreaElement, text: string): Promise<void> {
   const proto = box instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -292,17 +307,7 @@ it("opens nothing over a newer opening when a pick's draft save finishes late", 
 });
 
 describe.each(switches)("a dialog stacked on the hub when %s comes", (_, move) => {
-  const peel: Record<"Escape" | "back", () => boolean> = {
-    Escape: () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
-    back: () => window.dispatchEvent(new PopStateEvent("popstate", { state: null })),
-  };
-  // useBackClose swallows one popstate per history.back() of its own (module scope), and jsdom
-  // delivers fewer than were asked for when a whole stack unmounts. Spent here, with nothing open,
-  // the ones earlier tests left cannot eat the press under test.
-  beforeEach(async () => {
-    await act(async () => await new Promise((r) => setTimeout(r, 30)));
-    for (let i = 0; i < 50; i++) peel.back();
-  });
+  beforeEach(spendEchoes);
   describe.each([["home", "other", (): string => t("start.home_title")], ["repository", "repo", (): string => "app"]] as const)("%s", (_name, section, row) => {
     it.each(["Escape", "back"] as const)("stays above it, keeps the focus, and is what %s closes", async (key) => {
       writeFoldValue("af-start-section", section);
@@ -464,6 +469,21 @@ describe("a launch that finishes late", () => {
     });
   });
 
+  it("starts the space form over for a space-seeded opening, and does not lock it", async () => {
+    await openAt("space");
+    await click(spaceGo());
+    await act(async () => {
+      useLaunchSeed.getState().set("newer text");
+      useLaunchSeed.getState().setSpace("old-aaa");
+    });
+    await openAt();
+    expect(document.querySelector<HTMLButtonElement>(".start-place-chip--btn")!.disabled).toBe(true); // the seeded space
+    expect(spaceGo().disabled).toBe(false);
+    await finish();
+    expect(hubBox()?.value).toBe("newer text");
+    expect(useLaunchSeed.getState()).toMatchObject({ prompt: "newer text", space: "old-aaa" });
+  });
+
   it("leaves a newer ordinary opening with its draft, and not locked", async () => {
     await openAt("space");
     await click(spaceGo());
@@ -480,6 +500,7 @@ describe("a launch that finishes late", () => {
 describe("an SSM login", () => {
   let answer!: (v: unknown) => void;
   beforeEach(async () => {
+    await spendEchoes();
     apiPost.mockImplementation((...a: unknown[]) => (a[0] === "api/sessions" ? new Promise((r) => (answer = r)) : Promise.resolve({})));
     await openAt("ssm");
     await click(button("web"));
@@ -545,5 +566,136 @@ describe("an SSM login", () => {
     await switchTo({ tenant: "other" });
     expect(byTest("ssm-login")).toBeNull();
     expect(hubBox()).not.toBeNull();
+  });
+
+  // A space-seeded opening starts the hub's contents over (#7474); the login is not one of them.
+  const seededOpening = async () => {
+    await act(async () => {
+      useLaunchSeed.getState().set("newer text", "newer title", "src", "p-1");
+      useLaunchSeed.getState().setSpace("old-aaa");
+    });
+    await openAt();
+  };
+  const otherSection = () => [...document.querySelectorAll<HTMLButtonElement>(".start-sec-head")].find((b) => b.textContent?.includes(t("start.sec_other")))!;
+
+  describe.each([["before its session was created", true], ["while the login was shown", false]])("with a space-seeded opening that arrived %s", (_name, before) => {
+    it.each(ends)("leaves the space's hub with its draft and seed when %s", async (_, id) => {
+      if (before) await seededOpening();
+      await created();
+      if (!before) await seededOpening();
+      expect(byTest("ssm-login")).not.toBeNull();
+      expect(hubBox()).not.toBeNull(); // a hub already under the login stays there
+      await click(byTest(id));
+      expect(byTest("ssm-login")).toBeNull();
+      expect(openSec()).toBe(t("start.sec_space"));
+      expect(otherSection().disabled).toBe(true); // the form is the seeded one
+      expect(hubBox()?.value).toBe("newer text");
+      expect(useLaunchSeed.getState()).toMatchObject({ prompt: "newer text", handoffId: "p-1", space: "old-aaa" });
+      expect(openSessionTerminal).toHaveBeenCalledTimes(id === "ssm-ready" ? 1 : 0);
+      expect(spaceGo().disabled).toBe(false);
+    });
+  });
+
+  it("does not lock the space-seeded hub while the older create is out", async () => {
+    const dialog = document.querySelector(".ui-modal");
+    await seededOpening();
+    expect(spaceGo().disabled).toBe(false);
+    // Mounted again it would come up over the login once that shows.
+    expect(document.querySelector(".ui-modal")).toBe(dialog);
+  });
+
+  it("neither locks nor unlocks an ordinary opening that came after the seeded one", async () => {
+    await seededOpening();
+    await act(async () => useLaunchSeed.getState().clear());
+    await openAt();
+    expect(spaceGo().disabled).toBe(false);
+  });
+
+  it("leaves the space-seeded hub's own launch locked when the older create answers", async () => {
+    const older = answer;
+    await seededOpening();
+    await click(spaceGo());
+    expect(createCalls()).toHaveLength(2);
+    const locked = () => document.querySelector(".ui-modal-lock")!.hasAttribute("inert");
+    expect(locked()).toBe(true);
+    await act(async () => older({ name: "ssm-1" }));
+    await settle();
+    expect(byTest("ssm-login")).not.toBeNull();
+    expect(locked()).toBe(true);
+  });
+
+  it("is still shown when the space-seeded hub was closed while its create was out", async () => {
+    await seededOpening();
+    await click(document.querySelector(`button[aria-label="${t("ui.close")}"]`));
+    expect(hubBox()).toBeNull();
+    await created();
+    await click(byTest("ssm-ready"));
+    expect(openSessionTerminal).toHaveBeenCalledWith("ssm-1");
+    expect(byTest("ssm-login")).toBeNull();
+  });
+
+  const topPanel = () => [...document.querySelectorAll(".ui-modal")].pop()!;
+
+  it.each(["Escape", "back"] as const)("keeps %s when a launch out in the space-seeded hub under it fails", async (key) => {
+    const older = answer;
+    await seededOpening();
+    await click(spaceGo());
+    // Not at once: the lock's own history traversals have to land first (see spendEchoes).
+    await act(async () => await new Promise((r) => setTimeout(r, 30)));
+    await act(async () => older({ name: "ssm-1" }));
+    await settle();
+    await act(async () => answer({ error: { message: "no" } }));
+    await settle();
+    expect(spaceGo().disabled).toBe(false);
+    await act(async () => void peel[key]());
+    await settle();
+    expect(byTest("ssm-login")).toBeNull();
+    expect(hubBox()?.value).toBe("newer text");
+  });
+
+  it.each(["Escape", "back"] as const)("stays in front of a hub asked for while it shows alone, which comes once %s closes it", async (key) => {
+    await seededOpening();
+    await click(document.querySelector(`button[aria-label="${t("ui.close")}"]`));
+    await created();
+    expect(hubBox()).toBeNull();
+    await act(async () => await new Promise((r) => setTimeout(r, 30)));
+    await seededOpening(); // closing the hub dropped the seed
+    expect(hubBox()).toBeNull();
+    expect(topPanel().querySelector("[data-testid=ssm-login]")).not.toBeNull();
+    await act(async () => void peel[key]());
+    await settle();
+    expect(byTest("ssm-login")).toBeNull();
+    expect(hubBox()?.value).toBe("newer text");
+    expect(otherSection().disabled).toBe(true); // the form is the seeded one
+    expect(spaceGo().disabled).toBe(false);
+  });
+
+  // The hub waits only for the login it would have covered, never for one that shows over it.
+  it("does not take the hub away when a later login shows over it", async () => {
+    await seededOpening();
+    await click(document.querySelector(`button[aria-label="${t("ui.close")}"]`));
+    await created();
+    await openAt("ssm");
+    await click(byTest("ssm-ready"));
+    await click(button("web"));
+    await act(async () => answer({ name: "ssm-2" }));
+    await settle();
+    expect(byTest("ssm-login")).not.toBeNull();
+    expect(document.querySelectorAll(".ui-modal")).toHaveLength(2);
+  });
+
+  it("is not replaced by that of a second create while it is shown", async () => {
+    const first = answer;
+    await seededOpening();
+    await act(async () => useLaunchSeed.getState().clear());
+    await openAt("ssm");
+    await click(button("web"));
+    expect(createCalls()).toHaveLength(2);
+    await act(async () => first({ name: "ssm-1" }));
+    await settle();
+    await act(async () => answer({ name: "ssm-2" }));
+    await settle();
+    await click(byTest("ssm-ready"));
+    expect(openSessionTerminal).toHaveBeenCalledWith("ssm-1");
   });
 });
