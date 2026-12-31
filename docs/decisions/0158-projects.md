@@ -178,11 +178,11 @@ Ways to present the block again:
 
 | Way | Result |
 |---|---|
-| A tool that returns the block, with a description that says to call it after a compaction | Codex, 20 reports: did not call it, and wrote the next task with none of the 11 values that applied. Claude, 12 reports: called it once; its control had the 11 values without the tool, so this run shows the call and no recovery |
+| A tool that returns the block, with a description that says to call it after a compaction | Codex, 20 reports: did not call it, and wrote the next task with none of the 11 values that applied. Claude, 12 reports: called it once; its control had the 11 values without the tool, so this run confirmed the call but did not establish whether it restored lost values |
 | Claude's `SessionStart` hook with source `compact`, the block in one piece (two runs) | 17 of 139 in both. The [hooks reference](https://code.claude.com/docs/en/hooks) gives 10,000 characters as the limit, past which Claude gets a preview and a file path |
 | The same hook, the block split into parts of at most 9,000 characters, 12 reports | 139 of 139 |
 | Codex, `thread/inject_items` once after the compaction, 20 reports, with the role `user` | 139 of 139. The next task used 9 of the 11 values, against none in the controls |
-| Codex, the same with the role `user` at each of two automatic compactions, one before a turn and one in the middle of it | 139 of 139. The task written in that turn used 11 of the 11 values, against none without the injection |
+| Codex, the same with the role `user` at each of two automatic compactions in one turn: at its start, before the user message item, and again during its tool calls | 139 of 139. The task written in that turn used 11 of the 11 values, against none without the injection |
 | A `SessionStart` hook given to Codex's app-server with `-c` | Did not run |
 
 An injection with the role `developer` worked as well and is not used: it would rank the block above the member's own messages, against decision 5.
@@ -196,7 +196,7 @@ An injection with the role `developer` worked as well and is not used: it would 
 - The agent is not relied on to notice the loss.
 
 A kind can be chosen as the coordinator only when this has been shown for it in a real session. The candidates are Claude and Codex as a Managed session. The tests above drove the CLIs directly. Still to be shown in Agent Fleet
-itself, before each is offered (#7059): the delivery through the Agent, and for Claude an automatic compaction and a second one. Codex in a terminal and every other kind are not candidates until they are measured.
+itself, before each is offered (#7059): the delivery through the Agent, for Claude at an automatic compaction and at a second one, and for Codex at an automatic compaction in the middle of a turn. Codex in a terminal and every other kind are not candidates until they are measured.
 
 Set aside: the tool alone, for the result above; and a button in the Console, because the coordinator works while the member is away.
 
