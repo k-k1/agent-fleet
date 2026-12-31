@@ -150,7 +150,8 @@ func oneLook(ctx context.Context) bool {
 }
 
 // withinOneLook runs fn within oneLookBudget when the release is a one-look one. Running out
-// of it is errSlotNotReady: a stop that may have been taken is found by the next pass.
+// of it is errSlotNotReady: a stop that may have been taken is found by the next pass. So is
+// a home that left the slot meanwhile, which is no reason not to try the next slot.
 func withinOneLook(ctx context.Context, fn func(context.Context) error) error {
 	if !oneLook(ctx) {
 		return fn(ctx)
@@ -158,7 +159,8 @@ func withinOneLook(ctx context.Context, fn func(context.Context) error) error {
 	bctx, cancel := context.WithTimeout(ctx, oneLookBudget)
 	defer cancel()
 	err := fn(bctx)
-	if err != nil && bctx.Err() != nil && ctx.Err() == nil && !errors.Is(err, errSlotNotReady) {
+	timedOut := bctx.Err() != nil && ctx.Err() == nil
+	if err != nil && (timedOut || errors.Is(err, errHomeLeftSlot)) && !errors.Is(err, errSlotNotReady) {
 		return fmt.Errorf("%w: %w", errSlotNotReady, err)
 	}
 	return err
@@ -255,8 +257,12 @@ func (e *ecsEC2Runtime) stopQuarantinedSlot(ctx context.Context, volumeID, insta
 func (e *ecsEC2Runtime) waitSlotSettled(ctx context.Context, volumeID, instanceID string, gen int64) (stopped bool, err error) {
 	stopSent := false
 	for i := 1; ; i++ {
-		state, role, err := e.slotStateAndRole(ctx, instanceID)
-		if err != nil {
+		var state ec2types.InstanceStateName
+		var role string
+		if err := withinOneLook(ctx, func(c context.Context) (err error) {
+			state, role, err = e.slotStateAndRole(c, instanceID)
+			return err
+		}); err != nil {
 			return false, err
 		}
 		quarantined := role == ec2RoleQuarantined

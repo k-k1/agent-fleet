@@ -177,6 +177,12 @@ func (f *fakeEC2) addHomeVolume(id, membership, workspace, az string) *ec2types.
 	return v
 }
 
+func homeDeviceMapping(volID string) []ec2types.InstanceBlockDeviceMapping {
+	return []ec2types.InstanceBlockDeviceMapping{{
+		DeviceName: aws.String(ec2HomeDevice), Ebs: &ec2types.EbsInstanceBlockDevice{VolumeId: aws.String(volID)},
+	}}
+}
+
 func (f *fakeEC2) attach(volID, instID string, at time.Time) {
 	v := f.volumes[volID]
 	v.State = ec2types.VolumeStateInUse
@@ -185,7 +191,7 @@ func (f *fakeEC2) attach(volID, instID string, at time.Time) {
 		State: ec2types.VolumeAttachmentStateAttached, AttachTime: aws.Time(at),
 	}}
 	if inst := f.instances[instID]; inst != nil {
-		inst.BlockDeviceMappings = []ec2types.InstanceBlockDeviceMapping{{DeviceName: aws.String(ec2HomeDevice)}}
+		inst.BlockDeviceMappings = homeDeviceMapping(volID)
 	}
 }
 

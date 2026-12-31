@@ -464,7 +464,7 @@ func (w hangUntag) StopInstances(ctx context.Context, in *ec2.StopInstancesInput
 // A quarantined slot whose stop is refused, or whose lock is held, is no reason to give up:
 // the eviction goes on to the next dormant slot.
 func TestECSEC2EvictionPassesOverASlotThatCannotBeReleased(t *testing.T) {
-	for _, tc := range []string{"the stop is refused", "the lock is held"} {
+	for _, tc := range []string{"the stop is refused", "the lock is held", "its home has left it"} {
 		t.Run(tc, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				h := inBubble(t, drainingHarness(t, "STOPPED"))
@@ -480,12 +480,17 @@ func TestECSEC2EvictionPassesOverASlotThatCannotBeReleased(t *testing.T) {
 					}
 					defer unlock()
 				} else {
-					h.ec2.stopErr = errors.New("throttled")
+					if tc == "the stop is refused" {
+						h.ec2.stopErr = errors.New("throttled")
+					}
 					first := true
 					h.rt.ec2 = describeWrap{ec2API: h.ec2, describe: func(_ context.Context, in *ec2.DescribeInstancesInput) (*ec2.DescribeInstancesOutput, error, bool) {
 						if len(in.InstanceIds) == 1 && first {
 							first = false
 							h.ec2.setInstanceTag("i-slot", EC2TagRole, ec2RoleQuarantined)
+							if tc == "its home has left it" {
+								h.ec2.instances["i-slot"].BlockDeviceMappings = homeDeviceMapping("vol-9")
+							}
 						}
 						return nil, nil, false
 					}}
@@ -497,6 +502,9 @@ func TestECSEC2EvictionPassesOverASlotThatCannotBeReleased(t *testing.T) {
 				}
 				if took := time.Since(start); took > 10*time.Second {
 					t.Errorf("took %s on the request's thread", took)
+				}
+				if callIndex(h, "StopInstances") >= 0 {
+					t.Errorf("stopped a slot: %q", h.ec2.calls)
 				}
 				if h.ec2.volumes["vol-1"].Attachments == nil {
 					t.Error("the first home was detached")
@@ -674,5 +682,55 @@ func TestECSEC2OneLookReleaseWaitsForAnOrdinaryStoppingSlot(t *testing.T) {
 			t.Fatal(err)
 		}
 		wantReleased(t, h)
+	})
+}
+
+// The volume's view is stale: it still names a slot whose instance already lists another
+// home, or lists none. Neither shows that the slot is this home's to stop.
+func TestECSEC2ReleaseDoesNotStopOnAStaleVolumeView(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		maps []ec2types.InstanceBlockDeviceMapping
+		left bool
+	}{
+		{"another home is listed", homeDeviceMapping("vol-2"), true},
+		{"no home is listed", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := quarantineHarness(t)
+			h.ec2.setInstanceTag("i-bad", EC2TagRole, ec2RoleQuarantined)
+			h.ec2.instances["i-bad"].BlockDeviceMappings = tc.maps
+			if err := h.rt.releaseSlot(context.Background()); err == nil || errors.Is(err, errHomeLeftSlot) != tc.left {
+				t.Errorf("err = %v, want errHomeLeftSlot: %v", err, tc.left)
+			}
+			if callIndex(h, "StopInstances") >= 0 {
+				t.Errorf("stopped: %q", h.ec2.calls)
+			}
+		})
+	}
+}
+
+// A read of the slot that never answers costs a one-look release its budget, not the Start's.
+func TestECSEC2OneLookReleaseGivesUpOnAReadNobodyAnswers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := inBubble(t, quarantineHarness(t))
+		looks := 0
+		h.rt.ec2 = describeWrap{ec2API: h.ec2, describe: func(c context.Context, in *ec2.DescribeInstancesInput) (*ec2.DescribeInstancesOutput, error, bool) {
+			if len(in.InstanceIds) != 1 {
+				return nil, nil, false
+			}
+			if looks++; looks == 1 {
+				return nil, nil, false
+			}
+			<-c.Done()
+			return nil, c.Err(), true
+		}}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+		defer cancel()
+		start := time.Now()
+		err := h.rt.releaseSlot(withTasksGonePolls(ctx, tasksGoneOneLook))
+		if took := time.Since(start); !errors.Is(err, errSlotNotReady) || took > 2*oneLookBudget {
+			t.Errorf("err = %v after %s, want errSlotNotReady at once", err, took)
+		}
 	})
 }

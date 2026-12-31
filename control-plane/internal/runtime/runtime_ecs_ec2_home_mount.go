@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -45,19 +46,14 @@ func (e *ecsEC2Runtime) homeStillOn(ctx context.Context, p ec2Placement) bool {
 // homeShownOn is homeStillOn for a step that stops or re-tags the box: nil only when the
 // home was read to be on it. errHomeLeftSlot says it is not; any other error says nothing
 // about it, and the box may be another member's.
+//
+// The volume and the instance both have to say so. Each view is eventually consistent, and a
+// volume can still read as attached to a box that another home is on by now.
 func (e *ecsEC2Runtime) homeShownOn(ctx context.Context, volumeID, instanceID string) error {
 	for try := 1; ; try++ {
-		out, err := e.ec2.DescribeVolumes(ctx, &ec2.DescribeVolumesInput{VolumeIds: []string{volumeID}})
-		if err == nil {
-			for i := range out.Volumes {
-				if attachedInstance(&out.Volumes[i]) == instanceID {
-					return nil
-				}
-			}
-			return fmt.Errorf("%s on %s: %w", volumeID, instanceID, errHomeLeftSlot)
-		}
-		if isAWSNotFound(err) {
-			return fmt.Errorf("%s on %s: %w", volumeID, instanceID, errHomeLeftSlot)
+		err := e.homeOnBothViews(ctx, volumeID, instanceID)
+		if err == nil || errors.Is(err, errHomeLeftSlot) {
+			return err
 		}
 		if try >= homeShownTries {
 			return fmt.Errorf("read where %s is attached: %w", volumeID, err)
@@ -68,8 +64,37 @@ func (e *ecsEC2Runtime) homeShownOn(ctx context.Context, volumeID, instanceID st
 	}
 }
 
-// homeShownTries is how often homeShownOn reads before it gives up on a throttled API.
+// homeShownTries is how often homeShownOn reads before it gives up on a throttled API, or on
+// an instance that does not list a fresh attachment yet.
 const homeShownTries = 3
+
+func (e *ecsEC2Runtime) homeOnBothViews(ctx context.Context, volumeID, instanceID string) error {
+	left := fmt.Errorf("%s on %s: %w", volumeID, instanceID, errHomeLeftSlot)
+	vols, err := e.ec2.DescribeVolumes(ctx, &ec2.DescribeVolumesInput{VolumeIds: []string{volumeID}})
+	if isAWSNotFound(err) {
+		return left
+	}
+	if err != nil {
+		return err
+	}
+	if len(vols.Volumes) != 1 || attachedInstance(&vols.Volumes[0]) != instanceID {
+		return left
+	}
+	inst, err := e.readSlot(ctx, instanceID)
+	if err != nil {
+		return err
+	}
+	for _, m := range inst.BlockDeviceMappings {
+		if aws.ToString(m.DeviceName) != ec2HomeDevice || m.Ebs == nil {
+			continue
+		}
+		if aws.ToString(m.Ebs.VolumeId) == volumeID {
+			return nil
+		}
+		return left
+	}
+	return fmt.Errorf("slot %s does not list %s", instanceID, volumeID)
+}
 
 // quarantineUmountBudget bounds quarantineSlot's unmount: up to slotCommandDeliveryBound for
 // the command to start, and some 20 s for the check that no container holds the home.
