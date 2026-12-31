@@ -1,6 +1,7 @@
 package opencode
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -288,6 +289,7 @@ func TestAServeStartedOnAnExpiredReadingReadsTheAccountFirst(t *testing.T) {
 
 			s := &Supervisor{firstReading: func() {}}
 			t.Cleanup(s.Shutdown)
+			defer StopServeLoopsForTest()
 			recorded := accountEvents()
 			start := time.Now()
 			if _, _, err := s.Ensure(); err != nil {
@@ -445,7 +447,7 @@ func TestABrokenEventStreamEndsTheHeldReadingForLiveInput(t *testing.T) {
 	oauthProbe = func() (string, bool) { return srv.URL, true } // newFakeDaemon restores it
 	s := &Supervisor{}
 	ended := make(chan struct{})
-	go func() { defer close(ended); _ = s.streamEvents(srv.URL, s.Generation()) }()
+	go func() { defer close(ended); _ = s.streamEvents(context.Background(), srv.URL, s.Generation()) }()
 	<-asked // the new stream is up, and its account read hangs
 	if live() != freeLaunch {
 		t.Error("a reading still within its lifetime was refused")
@@ -708,6 +710,7 @@ func TestAReadingFromBeforeTheExpiryIsNoLaunchEvidence(t *testing.T) {
 // probe answered late included. Restoring the environments is a warm-up, so it is cut short.
 func TestTheSecondProcessOfAStartSharesItsDeadline(t *testing.T) {
 	heldFixture(t, "oc-key")
+	defer StopServeLoopsForTest()
 	if err := secrets.Update(func(s *secrets.Data) error {
 		s.Opencode = map[string]string{opencodeKeyEnv: "oc-key"}
 		return nil

@@ -52,6 +52,7 @@ func (d *fakeDaemon) servedAttemptPath() string {
 
 func newFakeDaemon(t *testing.T) *fakeDaemon {
 	t.Helper()
+	assertMonitorsEnded(t)
 	d := &fakeDaemon{status: "pending"}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d.mu.Lock()

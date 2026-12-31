@@ -392,7 +392,7 @@ func (s *Supervisor) ensureOnce(allowUnauthed bool, start *serveStart) (string, 
 		s.up = true
 		s.stopping = false
 		s.armIdleWatchLocked()
-		go s.monitorEvents(addr, s.gen)
+		s.startEventMonitor(addr, s.gen)
 		log.Printf("opencode serve: adopted running daemon at %s (gen %d)", addr, s.gen)
 		recordLifecycle("adopted", s.gen, addr)
 		noteDaemonUnknown(s.gen) // its environment was set by an earlier Agent process
@@ -575,7 +575,7 @@ func (s *Supervisor) ensureOnce(allowUnauthed bool, start *serveStart) (string, 
 			exited := make(chan struct{})
 			s.exited = exited
 			go s.waitDaemon(cmd, tail, gen, exited)
-			go s.monitorEvents(addr, gen)
+			s.startEventMonitor(addr, gen)
 			// The first account reading of this daemon's life: calls bind only after it
 			// (bind_intervals.go), so do not wait for the next Console poll.
 			dropped := make(chan struct{})
@@ -611,51 +611,62 @@ func (s *Supervisor) armIdleWatchLocked() {
 		return
 	}
 	s.watching = true
-	idleWatch.start(func(quit <-chan struct{}) {
-		agents.WatchIdleUntil(quit, "opencode serve", dependents, s.stopIfIdle,
+	idleWatch.start(func(ctx context.Context) {
+		agents.WatchIdleUntil(ctx.Done(), "opencode serve", dependents, s.stopIfIdle,
 			agents.IdleGrace(idleGraceEnv, defaultIdleGrace))
 	})
 }
 
-// idleWatch tracks the zero-demand watchers so a test can end them (stop) before it swaps a
-// global they read, such as terminalSlots; production never calls stop.
-var idleWatch idleWatchers
+// idleWatch and eventMonitors track the shared serve's background loops, so that a test can end
+// them before it swaps or waits on a global they use (terminalSlots, reconcileInflight).
+// Production never calls stop.
+var idleWatch, eventMonitors serveLoops
 
-type idleWatchers struct {
-	mu   sync.Mutex
-	quit chan struct{}
-	wg   sync.WaitGroup
+type serveLoops struct {
+	mu     sync.Mutex
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+	live   atomic.Int32 // loops that have not returned
 }
 
-func (w *idleWatchers) start(run func(quit <-chan struct{})) {
-	w.mu.Lock()
-	if w.quit == nil {
-		w.quit = make(chan struct{})
+func (l *serveLoops) start(run func(ctx context.Context)) {
+	l.mu.Lock()
+	if l.cancel == nil {
+		l.ctx, l.cancel = context.WithCancel(context.Background())
 	}
-	quit := w.quit
-	w.wg.Add(1)
-	w.mu.Unlock()
+	ctx := l.ctx
+	l.wg.Add(1)
+	l.live.Add(1)
+	l.mu.Unlock()
 	go func() {
-		defer w.wg.Done()
-		run(quit)
+		defer l.wg.Done()
+		defer l.live.Add(-1)
+		run(ctx)
 	}()
 }
 
-// stop ends every watcher started so far and waits for them to return.
-func (w *idleWatchers) stop() {
-	w.mu.Lock()
-	if w.quit != nil {
-		close(w.quit)
-		w.quit = nil
+// stop ends every loop started so far and waits for them to return.
+func (l *serveLoops) stop() {
+	l.mu.Lock()
+	if l.cancel != nil {
+		l.cancel()
+		l.ctx, l.cancel = nil, nil
 	}
-	w.mu.Unlock()
-	w.wg.Wait()
+	l.mu.Unlock()
+	l.wg.Wait()
 }
 
-// StopIdleWatchersForTest ends the zero-demand watchers and waits for them. A test of another package
-// that started a serve calls it last: a watcher left behind reads globals, such as
-// tmuxx.OneShotTimeout, that a later test replaces.
-func StopIdleWatchersForTest() { idleWatch.stop() }
+// StopServeLoopsForTest ends the event monitors and zero-demand watchers and waits for them and for
+// the reconciles they started. A test that starts or adopts a serve calls it before it returns: a
+// loop left behind reads globals that a later test replaces, and a monitor that then sees its fake
+// daemon gone starts a reconcile while that test is waiting on reconcileInflight.
+func StopServeLoopsForTest() {
+	eventMonitors.stop()
+	reconcileInflight.Wait()
+	eventMonitors.stop() // a reconcile may have adopted a daemon
+	idleWatch.stop()
+}
 
 // stopIfIdle re-checks zero demand INSIDE THE LOCK before folding the daemon up. A Resume
 // or an OAuth start landing between the watch loop's decision and the stop would pull the
@@ -1051,16 +1062,21 @@ func awaitStop(term, kill func(), exited <-chan struct{}, termWait, killWait tim
 
 // --- SSE event monitor ------------------------------------------------------
 
+// startEventMonitor runs monitorEvents for one generation, tracked by eventMonitors.
+func (s *Supervisor) startEventMonitor(addr string, gen int) {
+	eventMonitors.start(func(ctx context.Context) { s.monitorEvents(ctx, addr, gen) })
+}
+
 // monitorEvents subscribes to the serve's SSE stream (GET /api/event, every project) and
 // dispatches to the thread handles. Unlike codex, no attach is needed. A disconnect while the
 // generation is still current means the daemon is gone or wedged: verify via health and reconcile.
-func (s *Supervisor) monitorEvents(addr string, gen int) {
+func (s *Supervisor) monitorEvents(ctx context.Context, addr string, gen int) {
 	for {
 		if s.Generation() != gen {
 			return // superseded generation — its monitor exits quietly
 		}
-		err := s.streamEvents(addr, gen)
-		if s.Generation() != gen {
+		err := s.streamEvents(ctx, addr, gen)
+		if ctx.Err() != nil || s.Generation() != gen {
 			return
 		}
 		if !healthy(addr) {
@@ -1083,7 +1099,11 @@ func (s *Supervisor) monitorEvents(addr string, gen int) {
 			return
 		}
 		// Daemon alive, socket dropped (transient): resubscribe.
-		time.Sleep(time.Second)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
 	}
 }
 
@@ -1091,7 +1111,7 @@ func (s *Supervisor) monitorEvents(addr string, gen int) {
 var sseClient = &http.Client{Transport: authTransport{}}
 
 // streamEvents reads one SSE connection until it breaks. Returns the read error.
-func (s *Supervisor) streamEvents(addr string, gen int) error {
+func (s *Supervisor) streamEvents(ctx context.Context, addr string, gen int) error {
 	// Whatever ends this stream (EOF, a failed or refused reconnect, a hang) leaves a window
 	// in which the daemon can start a tool nobody hears about, so the in-flight sets stop being
 	// trusted the moment the stream is gone, not when the next one connects. A superseded
@@ -1103,7 +1123,7 @@ func (s *Supervisor) streamEvents(addr string, gen int) error {
 			}
 		}
 	}()
-	req, err := http.NewRequest("GET", eventURL(addr), nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", eventURL(addr), nil)
 	if err != nil {
 		return err
 	}

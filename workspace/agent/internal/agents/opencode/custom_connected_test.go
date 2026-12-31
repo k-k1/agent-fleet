@@ -258,6 +258,7 @@ func TestCustomOnlyServeStartedBeforeOffIsNotPublished(t *testing.T) {
 
 			s := &Supervisor{firstReading: func() { refreshed <- struct{}{} }}
 			t.Cleanup(s.Shutdown)
+			defer StopServeLoopsForTest()
 			addr, _, err := s.Ensure()
 			// Whenever Ensure published, the reading goroutine was started before it returned. The
 			// signal is sent by the hook itself and the hook touches no shared state, so receiving it
