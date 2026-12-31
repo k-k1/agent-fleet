@@ -55,6 +55,7 @@ func TestCreateRefusesApprovalsOnlyForKindsThatCannotShowThem(t *testing.T) {
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			isolateAgentState(t)
+			launches := stubLaunch(t)
 			mux := http.NewServeMux()
 			mux.HandleFunc("POST /sessions", HandleCreateSession)
 			srv := httptest.NewServer(mux)
@@ -69,10 +70,9 @@ func TestCreateRefusesApprovalsOnlyForKindsThatCannotShowThem(t *testing.T) {
 				}
 				return
 			}
-			// The control only has to get PAST this gate; what it fails on afterwards (a missing
-			// CLI, tmux, a clone) is not this test's business.
-			if rec.errCode == "permission_choice_unsupported" {
-				t.Fatalf("%s was refused by the permission-choice gate: %s", tc.kind, rec.body)
+			// The control gets past this gate and as far as the launch.
+			if rec.errCode == "permission_choice_unsupported" || *launches != 1 {
+				t.Fatalf("%s did not get past the permission-choice gate: launches=%d body=%s", tc.kind, *launches, rec.body)
 			}
 		})
 	}

@@ -87,9 +87,78 @@ func newMockCodexServer(t *testing.T) (*mockCodexServer, *appClient) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(cl.close)
-	go cl.readLoop()
+	done := make(chan struct{})
+	mockReadLoops.Store(cl, done)
+	go func() {
+		defer close(done)
+		cl.readLoop()
+	}()
+	// For a client made after the HOME, this wait is what comes before the directory's removal.
+	t.Cleanup(func() { closeMockClient(t, cl) })
 	return m, cl
+}
+
+// mockReadLoops maps each mock server's client to the channel closed when its read loop returns.
+var mockReadLoops sync.Map // *appClient -> chan struct{}
+
+func closeMockClient(t *testing.T, cl *appClient) {
+	t.Helper()
+	done, ok := mockReadLoops.Load(cl)
+	if !ok {
+		return
+	}
+	cl.close()
+	select {
+	case <-done.(chan struct{}):
+	case <-time.After(waitBackstop):
+		t.Error("the mock client's read loop did not return")
+	}
+}
+
+// settleCodexTestHandle ends what still runs for h and waits for it: the client's read loop and
+// the pump record a turn's end under the test's HOME, and a write that lands while that directory
+// is removed fails the test. Register it after the HOME is taken, so that it runs before the
+// removal (Cleanup is last in, first out).
+func settleCodexTestHandle(t *testing.T, h *threadHandle, cl *appClient) {
+	t.Helper()
+	h.mu.Lock()
+	current := h.client // a test may have moved the handle to another connection
+	h.mu.Unlock()
+	// The read loop first: nothing is dispatched to the handle after it returns.
+	closeMockClient(t, cl)
+	closeMockClient(t, current)
+
+	// As DropHandle leaves it: no further turn, and the pump's wait for this one is over.
+	h.mu.Lock()
+	h.alive, h.dropped = false, true
+	if h.turnEnd != nil {
+		select {
+		case h.turnEnd <- agents.TurnCancelled:
+		default:
+		}
+	}
+	h.mu.Unlock()
+	recorded := make(chan struct{})
+	go func() { h.beside.Wait(); close(recorded) }()
+	select {
+	case <-recorded:
+	case <-time.After(waitBackstop):
+		t.Error("a turn's record outlived the test")
+	}
+	deadline := time.Now().Add(waitBackstop)
+	for {
+		h.mu.Lock()
+		pumping := h.pumping
+		h.mu.Unlock()
+		if !pumping {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Error("the pump outlived the test (a test that sets pumping itself must clear it)")
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func (m *mockCodexServer) serve(conn *websocket.Conn) {
@@ -296,7 +365,34 @@ func newCodexTestHandle(t *testing.T, cl *appClient, name string) *threadHandle 
 		events: make(chan agents.Event, 64),
 	}
 	t.Cleanup(func() { ledger.Remove(name) })
+	t.Cleanup(func() { settleCodexTestHandle(t, h, cl) })
 	return h
+}
+
+// A test that ends mid-turn must leave nothing behind that writes. The client belongs to the parent
+// test here, so only the handle's own cleanup can have closed it.
+func TestCodexTestHandleCleanupEndsWhatATurnLeftRunning(t *testing.T) {
+	_, cl := newMockCodexServer(t)
+	var h *threadHandle
+	t.Run("ends mid-turn", func(t *testing.T) {
+		h = newCodexTestHandle(t, cl, "codex-left-running")
+		registerCodexTestHandle(t, h)
+		if err := h.Send(agents.TurnInput{Prompt: "long", ClientMessageID: "af_long"}); err != nil {
+			t.Fatal(err)
+		}
+		waitCodexState(t, h, agents.TurnRunning)
+	})
+	done, _ := mockReadLoops.Load(cl)
+	select {
+	case <-done.(chan struct{}):
+	default:
+		t.Error("the client's read loop still runs")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.pumping || h.running {
+		t.Errorf("pumping=%v running=%v after the test ended", h.pumping, h.running)
+	}
 }
 
 func registerCodexTestHandle(t *testing.T, h *threadHandle) {
@@ -477,11 +573,13 @@ func TestPersistentLedgerDedupesResend(t *testing.T) {
 }
 
 func newCodexTestHandleWithoutLedgerReset(t *testing.T, cl *appClient, name string) *threadHandle {
-	return &threadHandle{
+	h := &threadHandle{
 		name: name, dir: t.TempDir(), slotSid: "sid-" + name,
 		client: cl, gen: 1, tid: "thr_test", alive: true,
 		events: make(chan agents.Event, 64),
 	}
+	t.Cleanup(func() { settleCodexTestHandle(t, h, cl) })
+	return h
 }
 
 func TestSteerUsesNativeInjectionAndQueuesOnRace(t *testing.T) {

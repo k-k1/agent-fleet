@@ -335,6 +335,11 @@ func TestTheFirstWorkGoesOnThroughAnAsyncQuestion(t *testing.T) {
 			}
 			time.Sleep(time.Millisecond)
 		}
+		t.Cleanup(func() { // no pump holds it: the helper's cleanup would wait for one
+			h.mu.Lock()
+			h.pumping = false
+			h.mu.Unlock()
+		})
 		if err := h.Send(memberInput("never mind", "af_nm")); err != nil {
 			t.Fatal(err)
 		}

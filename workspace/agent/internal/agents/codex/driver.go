@@ -622,6 +622,9 @@ type threadHandle struct {
 	state   agents.TurnState
 	running bool // the runtime has an active turn (pump-driven, or taken over by resume)
 	pumping bool
+	// beside counts the turn records written outside the pump (a completion no pump waits for), so
+	// pumping does not show them. Production never waits; a test must, since they write under HOME.
+	beside  sync.WaitGroup
 	turnID  string // the active turn (the target of turn/steer and turn/interrupt)
 	turnEnd chan agents.TurnState
 	// dropped is set by DropHandle. A pump that committed an input just before it installs
@@ -1706,8 +1709,10 @@ func dispatchNotification(cl *appClient, msg rpcMsg) {
 			}
 			switch {
 			case !pumpDriven && turnChangesOn():
+				h.beside.Add(1)
 				go func() {
 					h.finishTurnChanges(p.ThreadID, p.Turn.ID, st)
+					h.beside.Done()
 					if startQueued {
 						h.pump()
 					}

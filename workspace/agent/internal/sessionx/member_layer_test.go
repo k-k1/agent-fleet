@@ -309,6 +309,7 @@ func TestDefaultRouteForbiddenMidCreate(t *testing.T) {
 // anything is made or archived; with the switch on they get past it.
 func TestForkAndRecreateHonourTheSwitch(t *testing.T) {
 	isolateAgentState(t)
+	stubLaunch(t)
 	home := writebackEnv(t)
 	session.WriteMeta(session.Meta{Name: "swfork1", Dir: home, Kind: session.KindClaude})
 	session.WriteMeta(session.Meta{Name: "swrecr1", Dir: home, Kind: session.KindClaude})
