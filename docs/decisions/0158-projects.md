@@ -2,8 +2,8 @@
 
 English | [日本語](0158-projects.ja.md)
 
-- Status: **accepted** (2026-12-26). Decided with the owner; the two open questions are answered by measurements in step 2. Step 1 is implemented (`internal/projectx`, `internal/sessionx/session_project*.go`, `console/src/features/projects`). Step 2 is not started
-- Follow-ups: #7059 (step 2), #7449, #7452
+- Status: **accepted** (2026-12-26). Decided with the owner; the two questions left open were measured and settled on 2026-12-31. Step 1 is implemented (`internal/projectx`, `internal/sessionx/session_project*.go`, `console/src/features/projects`). Step 2 is not built yet
+- Follow-ups: #7059 (step 2)
 - Tracking: #7059
 - Related: [0036](0036-working-sets.md) (working sets) / [0073](0073-session-spawned-sessions.md) (child sessions) /
   [0108](0108-af-owned-agent-memory.md) (memory per repository) / [0113](0113-member-origin-mark.md) (telling a member's write from a session's) /
@@ -43,7 +43,7 @@ Work across repositories needs the first. The second is [0159](0159-assistant-re
      folder counts as the same one when it is a base working copy with the same remote address and a first commit in common. When that cannot be
      told (a shallow clone, no remote or one written differently, no commit), the entry stays unusable until it is linked again. The row "Workspace Recreate" of decision 9 is read this way too.
    - The list tells agents where things are and offers launch targets. It is not an access limit. Removing an entry changes no session.
-2. **The coordinator is an ordinary session**, not a chat thread. The member picks its agent and model among the kinds that can start child sessions,
+2. **The coordinator is an ordinary session**, not a chat thread. The member picks its agent and model among the kinds that can start child sessions and get the block back after a compaction ([measured](#long-conversations)),
    and it needs session steering (`sessionFleetSpawn`, off by default) to be on. It gains no new power: it steers its own children as in 0073, sees the status of
    any session, and peeks at or messages sessions it did not start only while messages between sessions are on. It approves nothing for the member.
 3. **Work happens in sessions in the repositories**, by default each in its own worktree. SVN has none, so there the existing rules for a
@@ -141,19 +141,63 @@ On 2026-12-26 the owner took the recommended answer to three questions this reco
 3. **A working session started with no first task gets no block** (decision 6). Set aside: adding the block to the first message that arrives. The Agent would have to decide which input counts as first (the
    Console, the terminal, another session, a chat), and forks, slash commands and uncertain deliveries would each need a rule.
 
-## Open questions
+## Measured before the coordinator
 
-**Long conversations.** The block can be lost when a conversation is compacted, which matters most for the coordinator. It is measured before
-the coordinator is built, and how to present the instructions again is decided then.
+Measured on 2026-12-31 with Claude Code 2.1.358 (Sonnet and Opus) and codex-cli 0.180.0 (gpt-6.1-terra). The owner settled both points the same day. Each condition ran one to three times, so the numbers show
+what can happen, not how often.
 
-**What waking the coordinator costs.** Each child's answer wakes it, and it reads its whole conversation again. This is the cost 0159 decision 9 ends for the operator, whose reports were at least delivered together. It is measured in the same step, and whether answers that arrive close together become one
-turn is decided before the coordinator is offered.
+### Long conversations
+
+A block with 139 short instructions, each with a value of its own (14 KB, near the 16 KiB limit), was followed by reports of up to 15 KB, as children send them, and a compaction. The agent then wrote down the
+instructions it still had.
+
+| Condition | Instructions left |
+|---|---|
+| Claude Opus, 3 reports, and 3 more with a second compaction | 139 and 139 |
+| Claude Sonnet, 2 or 3 reports | 139 in two runs, 2 in one |
+| Claude Sonnet, 12 reports | 0 in one run. Another, asked only for a task, still had the 11 values that task needed |
+| Managed Codex, up to 12 reports | 139 |
+| Managed Codex, 20 reports | 0, and the repositories' paths were gone too. The controls agree |
+
+Claude's summary decides what is kept, so the result varies. Codex kept the messages it had received word for word until they were too many, and then the first one, which holds the block, was gone. Eight short
+instructions all stayed with Claude; Codex left one out.
+
+Ways to present the block again, each after the loss had been possible:
+
+| Way | Result |
+|---|---|
+| A tool that returns the block, with a description that says to call it after a compaction | Claude called it. Codex did not: it wrote the next task with none of the 11 values that applied |
+| Claude's `SessionStart` hook with source `compact`, the block in one piece | 17 of 139: over 10,000 characters Claude Code passes on only a preview |
+| The same hook, the block split into parts of at most 9,000 characters | 139 of 139 |
+| Managed Codex, `thread/inject_items` when the compaction has ended | 139 of 139. The next task used 6 of the 11 values, against 0 without it |
+| A `SessionStart` hook given to Codex's app-server with `-c` | Did not run |
+
+**Decided: the Agent presents the block again by itself, right after each compaction of the coordinator.** It is the block the coordinator was started with, so decision 7 holds: changed instructions still reach
+only new sessions. The agent is not relied on to notice the loss.
+
+A kind can coordinate only when presenting the block again has been measured for it: at first Claude, and Codex as a Managed session. Not measured: Codex in a terminal, every other kind, and an injection into Codex
+when it compacts in the middle of a turn, which has to be tried before Codex is offered.
+
+Set aside: the tool alone, for the result above; and a button in the Console, because the coordinator works while the member is away.
+
+### What waking the coordinator costs
+
+Three short answers reached a conversation of 139,000 tokens (Claude Sonnet, at list price):
+
+| | Cost |
+|---|---|
+| Three answers, three turns | $0.057 |
+| The same answers in one turn | $0.021 |
+| One wake after the prompt cache has expired (calculated from the unit prices) | about $0.56 |
+
+**Decided: answers are not put together.** They arrive as messages between sessions do today. Joining them saves about $0.02 for each answer. The expensive wake is the one after a long gap, which joining does not
+avoid, and holding answers back could cause it.
 
 ## Order of work
 
 1. The object with its instructions and repositories, a list of projects in the Console with an entry to edit one and start sessions from it, delivery of the block, attachments included, and memory across the listed repositories. It is useful
    without a coordinator.
-2. The measurements of the open questions, then the coordinator, the project's view and pausing.
+2. The measurements above, then the coordinator, the project's view and pausing.
 3. Then, from use: a memory scope of the project's own (for what belongs to no single repository), schedules, export.
 
 ## Alternatives set aside
