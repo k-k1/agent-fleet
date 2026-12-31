@@ -54,10 +54,9 @@ type projectDebt struct {
 
 type blockRequest struct {
 	cl   *appClient
+	seq  int // what was noted when the block was looked up
 	done chan struct{}
-	// Once done is closed.
-	seq int
-	err error
+	err  error // once done is closed
 }
 
 // compacted notes a compaction that was seen to complete.
@@ -67,9 +66,10 @@ func (d *projectDebt) compacted() { d.note(blockGone) }
 // The log decides whatever was known, and a request still waiting to be written elsewhere is void.
 func (d *projectDebt) reconnected(cl *appClient) {
 	d.mu.Lock()
+	defer d.mu.Unlock()
 	d.cl = cl
-	d.mu.Unlock()
-	d.note(blockUnsure)
+	d.seq++
+	d.state = blockUnsure
 }
 
 // current reports whether cl is still the thread's connection, and up to where the debt is known.
@@ -195,19 +195,16 @@ func (h *threadHandle) stepProject(ctx context.Context, cl *appClient) error {
 			d.settle(seq, blockThere)
 			return nil
 		}
-		r := &blockRequest{cl: cl, done: make(chan struct{})}
+		r := &blockRequest{cl: cl, seq: seq, done: make(chan struct{})}
 		d.inflight = r
 		go func() {
-			// It ends with the connection at the latest. What was noted up to the write is behind the
-			// block, so the block settles that too.
-			// The role can have ended while the block waited to be written.
+			// It ends with the connection at the latest.
+			// The lookup answers for the compactions noted before it: the session had the role after
+			// them. After a later one it is asked again. Nothing slow may run here, the writer is
+			// every session's.
 			_, r.err = cl.callIf("thread/inject_items", h.injection(block), 0, func() bool {
-				if now, err := agents.ProjectBlock(h.name); now != block || err != nil {
-					return false
-				}
-				var ok bool
-				r.seq, ok = d.current(cl)
-				return ok
+				now, ok := d.current(cl)
+				return ok && now == seq
 			})
 			close(r.done)
 		}()

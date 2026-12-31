@@ -400,6 +400,42 @@ func TestABlockAtTheWriterCanBecomeVoid(t *testing.T) {
 	}
 }
 
+// The role can end, and the thread be compacted again, while the block is being looked up.
+func TestALookupDoesNotAnswerForALaterCompaction(t *testing.T) {
+	mock, cl := newMockCodexServer(t)
+	h := newCodexTestHandle(t, cl, "sblock14")
+	asked := 0
+	withProjectBlock(t, func(string) (string, error) {
+		if asked++; asked == 1 {
+			h.project.compacted() // after the session was found to have the role, which it then lost
+			return "[block]", nil
+		}
+		return "", nil
+	})
+	h.project.compacted()
+	if err := h.settleProject(cl); err != nil || mock.sent() != "" || !h.project.paid() {
+		t.Errorf("%v, sent %q", err, mock.sent())
+	}
+}
+
+// The writer is shared by every Managed session, so it is not held while the storage is asked.
+func TestTheWriterIsFreeDuringTheLookup(t *testing.T) {
+	_, cl := newMockCodexServer(t)
+	h := newCodexTestHandle(t, cl, "sblock15")
+	withProjectBlock(t, func(string) (string, error) {
+		if !cl.wmu.TryLock() {
+			t.Error("the lookup runs with the writer held")
+			return "", nil
+		}
+		cl.wmu.Unlock()
+		return "[block]", nil
+	})
+	h.project.compacted()
+	if err := h.settleProject(cl); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A compaction before the block is written needs no second block.
 func TestABlockSettlesWhatWasNotedBeforeIt(t *testing.T) {
 	mock, cl := newMockCodexServer(t)
