@@ -38,7 +38,7 @@ export function FirstPromptBand({ session }: { session?: Session | null }) {
   }, [load, id]);
   if (!session || !first || (!first.waiting && session.initialPromptState === "pending")) return null;
   const waiting = !!first.waiting;
-  const unknown = !waiting && session.initialPromptState !== "failed";
+  const unknown = !waiting && (session.initialPromptState !== "failed" || !!first.mayHaveArrived);
   // Until its turn ends the prompt is most likely in it, or queued behind it: some runtimes confirm
   // an input only with the turn's result.
   if (unknown && session.alive && session.state !== "idle" && !sending) return null;

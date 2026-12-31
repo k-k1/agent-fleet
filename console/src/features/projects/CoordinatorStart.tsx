@@ -53,7 +53,8 @@ function CoordinatorLaunch({ project, current, onClose }: Props & { onClose: () 
         title: tr(current ? "pjx.coord_replace_title" : "pjx.coord_start_title", { name: project.name }),
         place: tr("pjx.coord_place"),
         driverOf: (k) => coordinatorDriver(k) ?? "",
-        blocked: !steering,
+        // The warning has to be there before the first child can start.
+        blocked: !steering || (project.repos.length > 0 && sharing === "checking"),
       }}
       allowWorktree={false}
       kinds={ctx.launchKinds.filter((k) => coordinatorDriver(k) !== null)}

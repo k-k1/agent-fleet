@@ -15,7 +15,8 @@ let inflight: Promise<void> | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let attempt = 0;
 let epoch = 0;
-let owner: string | null = null; // the tenant the catalog, the request or the pending retry belongs to
+let owner: string | null = null; // the tenant the request or the pending retry belongs to
+let answeredFor: string | null = null; // the tenant the catalog belongs to
 
 // A failure that asking again cannot fix: the login has expired, or the request itself was
 // refused (4xx other than the "slow down / try later" pair). Network errors, 5xx, an
@@ -45,6 +46,12 @@ function ask(): Promise<void> {
   const mine = epoch;
   const tenant = getTenant();
   owner = tenant;
+  // A request can cross a switch of tenant before syncKindCatalogTenant sees it. The other tenant's
+  // catalog must not pass for this one's meanwhile.
+  if (answeredFor !== null && answeredFor !== tenant) {
+    answeredFor = null;
+    setKindCatalog(null);
+  }
   const p: Promise<void> = Promise.resolve()
     .then(() => api("api/agents/kinds")) // relative: the Console may be served under a sub-path
     .catch(() => null)
@@ -59,6 +66,7 @@ function ask(): Promise<void> {
       const cat = parseKindCatalog(raw);
       if (cat) {
         attempt = 0;
+        answeredFor = tenant;
         setKindCatalog(cat);
         return;
       }
@@ -94,6 +102,7 @@ export async function loadKindCatalogAfter(ready: Promise<unknown>, alive: () =>
 export function resetKindCatalog(): void {
   dropRequest();
   owner = null;
+  answeredFor = null;
   setKindCatalog(null);
 }
 

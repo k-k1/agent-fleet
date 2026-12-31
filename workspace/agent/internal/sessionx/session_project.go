@@ -46,6 +46,9 @@ type projectPrompt struct {
 	Spawn string `json:"spawn,omitempty"`
 	// Replaces is the coordinator the member saw and wants replaced by this session, "" for none.
 	Replaces string `json:"replaces,omitempty"`
+	// Doubt: an attempt before the last one ended with no known outcome. The session's state tells
+	// of the last one only, which can have been refused before anything was sent.
+	Doubt bool `json:"doubt,omitempty"`
 }
 
 var projectPrompts = fstore.JSON[projectPrompt](paths.AgentStateDir, "session-project-prompt", ".json")
@@ -316,7 +319,7 @@ func projectPromptWire(m session.Meta) *session.ProjectPrompt {
 	if !ok || p.arrived(m) {
 		return nil
 	}
-	w := &session.ProjectPrompt{ID: p.ID, Waiting: p.Attempts == 0}
+	w := &session.ProjectPrompt{ID: p.ID, Waiting: p.Attempts == 0, MayHaveArrived: p.Doubt}
 	if m.CoordinatorKey != "" {
 		w.Replaces = &p.Replaces
 	}
@@ -434,7 +437,9 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 	if q.Replaces != nil {
 		p.Replaces = *q.Replaces
 	}
-	mayDuplicate := p.Attempts > 0
+	if p.Attempts > 0 && m.InitialPromptState != session.InitialPromptFailed {
+		p.Doubt = true
+	}
 	p.Attempts++
 	prev, raised, err := raiseProjectPrompt(name, p, m.InitialPromptState, q.Again, q.MayDuplicate)
 	if err != nil {
@@ -457,7 +462,6 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	mayDuplicate = mayDuplicate && prev == session.InitialPromptUnknown
 	managed := m.DriverKind() == session.DriverManaged
 	err = appoint(r.Context(), name, p)
 	if errors.Is(err, projectx.ErrNotFound) {
@@ -475,7 +479,7 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 	noteProjectPrompt(name, p, text, managed)
 	if !managed {
 		deliverProjectPromptFn(name, text, raised)
-		httpx.WriteJSON(w, http.StatusAccepted, projectDeliverWire{Session: name, State: session.InitialPromptPending, MayDuplicate: mayDuplicate})
+		httpx.WriteJSON(w, http.StatusAccepted, projectDeliverWire{Session: name, State: session.InitialPromptPending, MayDuplicate: p.Doubt})
 		return
 	}
 	lease, err := lifegate.Enter(r.Context(), name)
@@ -504,7 +508,7 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 	if m, ok := session.ReadMeta(name); ok && m.InitialPromptState != "" {
 		state = m.InitialPromptState
 	}
-	httpx.WriteJSON(w, http.StatusOK, projectDeliverWire{Session: name, State: state, MayDuplicate: mayDuplicate, Held: held})
+	httpx.WriteJSON(w, http.StatusOK, projectDeliverWire{Session: name, State: state, MayDuplicate: p.Doubt, Held: held})
 }
 
 // sendProjectPrompt gives a Managed session its first prompt as a create does: a stop-after-turn
@@ -577,7 +581,7 @@ func raiseProjectPrompt(name string, p projectPrompt, seen string, again, duplic
 	// without a word about a duplicate.
 	_, wrote, werr := updateSessionMetaChecked(name, func(m *session.Meta) bool {
 		prev = promptStateLocked(*m)
-		if prev == session.InitialPromptPending || p.Attempts > 1 && (prev != seen || prev == session.InitialPromptDelivered || !again || prev != session.InitialPromptFailed && !duplicate) {
+		if prev == session.InitialPromptPending || p.Attempts > 1 && (prev != seen || prev == session.InitialPromptDelivered || !again || p.Doubt && !duplicate) {
 			return false
 		}
 		if err = projectPrompts.Write(name, p); err != nil {

@@ -170,6 +170,8 @@ export interface Session {
     waiting?: boolean;
     /** Its arrival makes the session the project's coordinator, in place of this one ("" for none). */
     replaces?: string;
+    /** An earlier delivery may have arrived, whatever the last one's state says. */
+    mayHaveArrived?: boolean;
   };
   /** It is the project's current coordinator. */
   coordinator?: boolean;

@@ -109,6 +109,15 @@ describe("the first task of a session started from a project", () => {
     expect(sent()).toEqual([{ session: "s1", prompt: "pp_1", again: true, mayDuplicate: true }]);
   });
 
+  it("asks also when a later delivery was refused", async () => {
+    await show({ projectPrompt: { id: "pp_1", mayHaveArrived: true }, initialPromptState: "failed" });
+    expect(band()!.textContent).toContain(t("pjx.first_unknown"));
+    await press(t("pjx.first_again"));
+    expect(sent()).toEqual([]);
+    await press(t("pjx.first_again"));
+    expect(sent()).toEqual([{ session: "s1", prompt: "pp_1", again: true, mayDuplicate: true }]);
+  });
+
   it("does not claim consent to a second copy when the first is shown as failed", async () => {
     await show({ projectPrompt: { id: "pp_1" }, initialPromptState: "failed" });
     await press(t("pjx.first_again"));

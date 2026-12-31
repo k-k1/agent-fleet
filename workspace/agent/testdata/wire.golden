@@ -1,7 +1,7 @@
 # JSON key sets of the DTOs the Console and CP read. Generated - do not edit by hand.
 # Update: cd workspace/agent && go test -run TestWireShapeGolden -update-wire-golden .
 # Format: <type>.<key path> <JSON type>[,omitempty] ([]=array / raw=passed-through JSON)
-# count: 297
+# count: 298
 Repo.ahead number
 Repo.behind number
 Repo.branch string
@@ -230,6 +230,7 @@ session.Session.progressAgeSec number,omitempty
 session.Session.progressAt string,omitempty
 session.Session.projectId string,omitempty
 session.Session.projectPrompt.id string
+session.Session.projectPrompt.mayHaveArrived bool,omitempty
 session.Session.projectPrompt.replaces string,omitempty
 session.Session.projectPrompt.waiting bool,omitempty
 session.Session.queueCategoryId string,omitempty

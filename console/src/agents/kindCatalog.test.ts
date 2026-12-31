@@ -355,6 +355,24 @@ describe("loadKindCatalog", () => {
     expect(apiMock).toHaveBeenCalledTimes(2); // one chain, so one reset ends it
   });
 
+  it.each([
+    ["a refresh", async () => refreshKindCatalog()],
+    ["a retry", async () => void (await vi.advanceTimersByTimeAsync(3_100))],
+  ])("does not show tenant A's catalog as B's when %s comes before the switch is noticed", async (_n, cross) => {
+    vi.useFakeTimers();
+    tenant = "a";
+    apiMock.mockResolvedValueOnce(body([row("claude", { managedDefault: true })])).mockRejectedValueOnce(new Error("502"));
+    await loadKindCatalog();
+    refreshKindCatalog(); // fails: a retry is pending
+    await vi.advanceTimersByTimeAsync(0);
+    tenant = "b";
+    apiMock.mockResolvedValue({ error: { code: "forbidden", status: 403 } });
+    await cross();
+    syncKindCatalogTenant();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(AGENTS.claude.managedDriver).toBe(false);
+  });
+
   it("keeps the catalog when the tenant has not changed", async () => {
     tenant = "a";
     apiMock.mockResolvedValue(body([row("claude", { managedDefault: true })]));

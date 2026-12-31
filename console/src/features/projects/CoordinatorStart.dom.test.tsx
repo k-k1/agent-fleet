@@ -134,9 +134,11 @@ it("says which repositories of the project are shared, or that it is not known",
   sharing = { ...sharing, shared: new Set(), sharing: "checking" };
   await show();
   expect(host.textContent).toContain(t("pjx.sharing_checking"));
+  expect(launch!.coordinator.blocked).toBe(true);
   sharing = { ...sharing, sharing: "failed" };
   await show();
   expect(host.textContent).toContain(t("pjx.sharing_failed"));
+  expect(launch!.coordinator.blocked).toBe(false);
   await click(t("pjx.retry"));
   expect(sharing.checkSharing).toHaveBeenCalled();
 });

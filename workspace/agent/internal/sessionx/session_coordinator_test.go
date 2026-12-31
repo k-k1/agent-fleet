@@ -791,3 +791,36 @@ func TestADeletedProjectHasNoCoordinator(t *testing.T) {
 		t.Errorf("the session's folder went with the project: %v", err)
 	}
 }
+
+// A delivery refused before it sent anything says nothing about the one before it.
+func TestARefusedRepeatKeepsTheDoubtAboutTheFirst(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	m := p.coordinator(nil)
+	UpdateSessionMeta(m.Name, func(m *session.Meta) bool {
+		m.InitialPromptState = session.InitialPromptUnknown
+		return true
+	})
+	second := p.coordinator(map[string]any{"coordinator_replaces": m.Name})
+	third := p.coordinator(map[string]any{"coordinator_replaces": second.Name})
+	stored, _ := projectPrompts.Read(m.Name)
+	typed := len(p.typed)
+	deliver := func(replaces string, duplicate bool) (int, map[string]any) {
+		return p.signed(HandleProjectDeliver, map[string]any{"session": m.Name, "prompt": stored.ID, "again": true, "mayDuplicate": duplicate, "replaces": replaces})
+	}
+	if status, out := deliver(second.Name, true); status != http.StatusConflict || errCode(out) != "coordinator_changed" {
+		t.Fatalf("in place of one that was replaced: %d %v", status, out)
+	}
+	if w := projectPromptWire(mustMeta(t, m.Name)); w == nil || !w.MayHaveArrived {
+		t.Errorf("the row forgot the first delivery: %+v", w)
+	}
+	if status, out := deliver(third.Name, false); status != http.StatusConflict || errCode(out) != "project_prompt_sent" {
+		t.Errorf("without a word about a second copy: %d %v", status, out)
+	}
+	if len(p.typed) != typed {
+		t.Fatal("sent all the same")
+	}
+	if status, out := deliver(third.Name, true); status != http.StatusAccepted || out["mayDuplicate"] != true {
+		t.Errorf("with it: %d %v", status, out)
+	}
+	p.wantCoordinator(m.Name)
+}

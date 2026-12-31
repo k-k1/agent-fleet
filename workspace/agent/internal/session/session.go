@@ -803,6 +803,9 @@ type ProjectPrompt struct {
 	// member agreed to replace, "" for none. With another one there now, a delivery is refused until
 	// the member names that one.
 	Replaces *string `json:"replaces,omitempty"`
+	// MayHaveArrived: an earlier delivery ended with no known outcome, also when the last one
+	// certainly sent nothing.
+	MayHaveArrived bool `json:"mayHaveArrived,omitempty"`
 }
 
 type Meta struct {
