@@ -72,6 +72,17 @@ func (d *projectDebt) reconnected(cl *appClient) {
 	d.state = blockUnsure
 }
 
+// subscribed notes that compactions are heard from now on. One can have come since the log was read,
+// if it was; one that was heard already stays known.
+func (d *projectDebt) subscribed() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.state == blockThere {
+		d.seq++
+		d.state = blockUnsure
+	}
+}
+
 // current reports whether cl is still the thread's connection, and up to where the debt is known.
 func (d *projectDebt) current(cl *appClient) (seq int, ok bool) {
 	d.mu.Lock()

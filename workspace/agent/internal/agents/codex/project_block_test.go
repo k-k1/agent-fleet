@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
 // presenting counts the attempts the reader started. One left behind by a test would read what the
@@ -260,6 +261,52 @@ func TestTheBlockIsNotSentBesideOneThatIsOut(t *testing.T) {
 	}
 	if err := h.settleProject(cl2); err != nil || mock2.sent() != "" {
 		t.Errorf("on the new connection: %v, %s", err, mock2.sent())
+	}
+}
+
+// The new connection hears of the thread as soon as it is resumed, which is before the handle is
+// ready. What it hears counts, also when the log cannot be read.
+func TestACompactionDuringTheReconnectIsKept(t *testing.T) {
+	mock, cl := stageManagedLaunch(t)
+	h := newCodexTestHandle(t, cl, "sblock16")
+	h.client, h.gen, h.alive = nil, 0, false
+	h.project.reconnected(new(appClient)) // the connection it had
+	registerCodexTestHandle(t, h)
+	withProjectBlock(t, func(string) (string, error) { return "[block]", nil })
+	path, write := logOf(t, h.tid)
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mock.mu.Lock()
+	mock.threadRPC = func(string) (map[string]any, string) {
+		mock.compacted("thr_test")
+		return map[string]any{"thread": map[string]string{"id": "thr_test"}}, ""
+	}
+	mock.mu.Unlock()
+	m := session.Meta{Name: h.name, Dir: t.TempDir(), Kind: session.KindCodex}
+	if _, err := (managedDriver{}).resumeThread(m, cl, 1); err != nil {
+		t.Fatal(err)
+	}
+	presenting.Wait()
+	if n := mock.callCount("thread/inject_items"); n != 1 {
+		t.Errorf("sent %d times", n)
+	}
+	// The log, once it can be read, brings no second one.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	write(compactedLine, injectedLine)
+	if err := h.settleProject(cl); err != nil || mock.callCount("thread/inject_items") != 1 || !h.project.paid() {
+		t.Errorf("after the log came back: %v, %s", err, mock.sent())
+	}
+}
+
+func TestSubscribingKeepsWhatIsKnown(t *testing.T) {
+	for before, want := range map[blockState]blockState{blockThere: blockUnsure, blockUnsure: blockUnsure, blockGone: blockGone} {
+		d := projectDebt{state: before}
+		if d.subscribed(); d.state != want {
+			t.Errorf("%v became %v", before, d.state)
+		}
 	}
 }
 

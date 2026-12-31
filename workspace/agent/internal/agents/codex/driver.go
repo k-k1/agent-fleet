@@ -217,6 +217,7 @@ func (managedDriver) resumeThread(m session.Meta, cl *appClient, gen int) (agent
 	if tid == "" {
 		tid = sids.Read(slotSid)
 	}
+	h.project.reconnected(cl) // before its reader can hear of the thread
 	var st threadSnapshotWire
 	if tid != "" {
 		st, err = threadResume(cl, tid, cwd, m.Name)
@@ -259,7 +260,7 @@ func (managedDriver) resumeThread(m session.Meta, cl *appClient, gen int) (agent
 		log.Printf("codex managed: policy re-assert %s: %v", m.Name, err)
 	}
 
-	h.project.reconnected(cl) // before the handle takes input again
+	h.project.subscribed() // before the handle takes input again
 	h.mu.Lock()
 	h.client, h.gen, h.tid, h.alive = cl, gen, tid, true
 	if st.model != "" {
