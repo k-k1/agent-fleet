@@ -39,6 +39,10 @@ func TestSignedRoutesMatchRelayRows(t *testing.T) {
 		if len(f) < 3 {
 			t.Fatalf("malformed line %q", line)
 		}
+		// Refused by this Agent, but still used by older ones, which want the mark.
+		if f[len(f)-1] == "refused" && (len(f) != 4 || f[2] != "relay") {
+			t.Fatalf("%q: only a relayed route can be refused, and it must be signed", line)
+		}
 		switch f[2] {
 		case "relay":
 			listedRelay[f[0]+" /api"+f[1]] = true

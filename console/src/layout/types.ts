@@ -125,6 +125,9 @@ export type PaneContent =
   | { kind: "home" }
   // The Assistant's main conversation (ADR 0159). One per workspace; the Agent keeps it.
   | { kind: "assistant" }
+  // A project (ADR 0158 decision 12): its coordinator's conversation and its sessions. `showList`:
+  // in a narrow pane, which has room for one of the two, the sessions are showing.
+  | { kind: "project"; projectId: string; showList?: boolean }
   // The Memory view (#3720): the memory viewer, the change list and the consolidator's proposals at
   // pane size. `memoryView` is which of the three is showing; it lives here, not in React state,
   // because switching tabs unmounts the view. One per workspace (sameTarget is the kind alone).

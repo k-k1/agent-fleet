@@ -412,13 +412,14 @@ L2（エージェントを誰として動かすか）はユーザー本人のサ
 - CP のハンドラが直接署名するもの（リレー経路以外の `memberOriginSign`：作業項目のコメントとマージ、
   セッション引き継ぎの push）。
 - Agent 側では、`workspace/agent/routes.go` で `memberorigin.Require` の内側に登録されたルートと、
-  `PUT /env/ui-prefs` と `POST /env/ui-prefs/edit` の条件付き検査（`ui_prefs.go`。メンバーの判断であるスイッチを入れる書き込みのときだけ印を求める）。
+  `POST /env/ui-prefs/edit` の条件付き検査（`ui_prefs.go`。メンバーの判断であるスイッチを入れる書き込みのときだけ印を求める）。`PUT /env/ui-prefs` は Agent が断る。
 
 両方のモジュールが突き合わせる、チェックイン済みの一覧は
 `workspace/agent/internal/memberorigin/signed_routes.txt` ひとつ
 （`control-plane` の `TestSignedRoutesMatchRelayRows`、`workspace/agent` の
 `TestSignedRoutesMatchRequireRegistrations`。2 つのモジュールは互いを import できないので、同じファイルをそれぞれが
-検査する）。片側だけ署名するルートがあれば、どちらかのテストが落ちる。
+検査する）。片側だけ署名するルートがあれば、どちらかのテストが落ちる。例外は一覧の `refused` で、まだそのルートを受け付けて
+印を求める古い Agent のために CP が署名し、いまの Agent はどの呼び出しにも 410 を返す。
 
 **新しいルートに印が要るとき**：その操作がメンバー自身の判断で、セッションにやらせてはいけないとき。どのセッションも
 リレーと同じ `AGENT_TOKEN` を持つため。典型は、メンバーのメモリへの書き込み、メンバーの名前で成果を公開する操作、

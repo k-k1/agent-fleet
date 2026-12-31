@@ -2,9 +2,10 @@
 // about one of them during the day (ADR 0159 decision 5). It keeps no workspace running.
 import { apiJSON } from "../../core/api/client.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
-import { allPanes } from "../../layout/ops.ts";
+import { mobileMatches } from "../../lib/device.ts";
+import { visiblePanes } from "../../layout/ops.ts";
 import { useLayoutStore } from "../../layout/store.ts";
-import { useSessionsStore } from "../sessions/store.ts";
+import { currentSessions, useSessionsStore } from "../sessions/store.ts";
 import { shownSession } from "../sessions/shown.ts";
 
 /** Well within the 90 seconds for which the Agent takes a report as true. */
@@ -14,8 +15,9 @@ const PRESENT_MS = 5 * 60_000;
 const GESTURES = ["pointerdown", "keydown", "wheel", "touchstart"] as const;
 
 export function sessionsOnScreen(): string[] {
-  const sessions = useSessionsStore.getState().sessions;
-  return [...new Set(allPanes(useLayoutStore.getState().layout).map((p) => shownSession(p, sessions)))].filter(Boolean);
+  const sessions = currentSessions();
+  const { layout } = useLayoutStore.getState();
+  return [...new Set(visiblePanes(layout, mobileMatches()).map((p) => shownSession(p, sessions, layout)))].filter(Boolean);
 }
 
 export function wireAssistantScreen(): () => void {

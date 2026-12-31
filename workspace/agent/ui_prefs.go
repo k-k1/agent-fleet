@@ -298,57 +298,17 @@ func museContributorNeedsMark(before, after map[string]any) bool {
 // retiredPrefKeys are ui-prefs keys of removed features.
 var retiredPrefKeys = []string{"memoryReview", "memoryReviewAuto"}
 
-// dropRetiredPrefs returns body without the retired keys; body itself when it holds none.
-func dropRetiredPrefs(body []byte, obj map[string]any) []byte {
-	found := false
-	for _, k := range retiredPrefKeys {
-		if _, ok := obj[k]; ok {
-			delete(obj, k)
-			found = true
-		}
-	}
-	if !found {
-		return body
-	}
-	out, err := json.Marshal(obj)
-	if err != nil {
-		return body
-	}
-	return out
-}
-
 func handleGetUIPrefs(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, uiprefs.Read())
 }
 
+// handlePutUIPrefs refuses the save of the whole preferences: it compares nothing, so a page opened
+// before the Console saved by edit would undo what was changed elsewhere since (ADR 0160 decision 3).
+// Such a page shows a failed save as "could not be saved". The route stays registered, and the Control
+// Plane goes on relaying it: a Console reads a missing edit route as an older Agent, which it saves to
+// this way.
 func handlePutUIPrefs(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, uiprefs.MaxBytes+1))
-	if err != nil {
-		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "read failed")
-		return
-	}
-	if len(body) > uiprefs.MaxBytes {
-		httpx.WriteErr(w, http.StatusRequestEntityTooLarge, "too_large", "prefs too large")
-		return
-	}
-	// Validate it's a JSON object before persisting (the Console owns the shape).
-	var obj map[string]any
-	if json.Unmarshal(body, &obj) != nil {
-		httpx.WriteErr(w, http.StatusBadRequest, "bad_json", "body must be a JSON object")
-		return
-	}
-	// The retired memory review keys (ADR 0130 decision 2) are dropped on save, whatever sent
-	// them: nothing reads them any more, and a stale Console would otherwise keep writing them.
-	stored := dropRetiredPrefs(body, obj)
-	unlock := uiprefs.Lock()
-	prev := uiprefs.Read()
-	if prefsNeedMark(prev, obj) && !memberorigin.RequireBody(w, r, body) {
-		unlock()
-		return
-	}
-	err = storePrefs(prev, obj, stored)
-	unlock() // before the answer: a client that does not read it must not hold up the next save
-	answerPrefs(w, obj, err)
+	httpx.WriteErr(w, http.StatusGone, "reload_required", "this page is older than the workspace: reload it to save settings")
 }
 
 func answerPrefs(w http.ResponseWriter, prefs map[string]any, err error) {
@@ -407,7 +367,9 @@ func editPrefsLocked(w http.ResponseWriter, r *http.Request, body []byte, change
 	}
 	var out []byte
 	if err == nil {
-		dropRetiredPrefs(nil, next)
+		for _, k := range retiredPrefKeys {
+			delete(next, k) // nothing reads them any more, and a stale Console may still send them
+		}
 		out, err = uiprefs.Encode(next)
 	}
 	if err != nil {

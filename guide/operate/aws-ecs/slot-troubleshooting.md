@@ -23,7 +23,7 @@ A slot that could not mount a home is quarantined by the Control Plane. This is 
 | Action | Behavior |
 |---|---|
 | Takes it out of the pool. | Its tag becomes `af-role=quarantined`, and other users cannot use the slot. |
-| Detaches its home. | The home is free to use another slot. |
+| Detaches its home. | The home is free to use another slot. If the slot may still be using it, the home stays attached until the instance has stopped. The member's next start then moves it to another slot. |
 | Stops the instance. | The root volume stays and keeps billing. |
 
 A quarantined slot is not removed automatically. It stays on the **Slots** page with its reason.
@@ -32,6 +32,8 @@ A quarantined slot is not removed automatically. It stays on the **Slots** page 
 2. If there is anything to examine, do it first. The instance and its root volume cannot be brought back once terminated.
 3. Press **Terminate** at the end of the row, check the reason in the confirmation and terminate it.
 
+- If a home is still attached, have the member start their workspace once. When the slot no longer shows a workspace, terminate it.
+- If that start fails because the slot has not stopped, stop the instance in the EC2 console, with a forced stop if it stays `stopping`. Once it reads `stopped`, have the member start again. Do not detach the volume by hand before that: the home can be damaged.
 - The quarantine reason goes into the audit log before the instance and its tags disappear.
 - This button is the only route in the product that deletes a machine on request (`DELETE /api/admin/ec2-pool/slots/{id}`, super_admin).
 - It accepts only an instance of this pool tagged `af-role=quarantined`, with no home attached and no live claim. A working slot is refused; it leaves through `Ec2SlotTerminateAfterSec` instead.

@@ -28,6 +28,7 @@ export const KIND_JA: Partial<Record<PaneKind, MsgKey>> = {
   fleetgraph: "pane.kind.fleetgraph",
   home: "pane.kind.home",
   assistant: "pane.kind.assistant",
+  project: "pane.kind.project",
   memory: "pane.kind.memory",
   memoryEntry: "pane.kind.memory_new",
 };
@@ -68,6 +69,8 @@ export interface PaneTitleMeta {
   /** An image studio's name (its title, else the dated fallback); absent until a list or a read
    *  of that studio has landed, when the tab reads "image generation". */
   studioName?: string;
+  /** A project's name, absent until the projects were read. */
+  projectName?: string;
 }
 
 /** Title for a pane: the bound session (name · agent) for terminal/mirror
@@ -109,6 +112,8 @@ export function paneTitle(pane: Pane, session: Session | null, meta: PaneTitleMe
       return jaKind("home");
     case "assistant":
       return jaKind("assistant");
+    case "project":
+      return meta.projectName || jaKind("project");
     case "memory":
       return jaKind("memory");
     case "memoryEntry":

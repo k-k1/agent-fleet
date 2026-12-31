@@ -518,13 +518,14 @@ hand-kept list drifts. The source of truth is the code, in three places:
 - the CP handlers that sign directly (`memberOriginSign` outside the relay path: work-item comment and merge,
   session handoff push);
 - on the Agent, the routes registered behind `memberorigin.Require` in `workspace/agent/routes.go`, plus the
-  conditional check on `PUT /env/ui-prefs` and `POST /env/ui-prefs/edit` (`ui_prefs.go`), which ask for the mark
-  only when a write turns a member-decision switch on.
+  conditional check on `POST /env/ui-prefs/edit` (`ui_prefs.go`), which asks for the mark only when a write turns
+  a member-decision switch on. The Agent refuses `PUT /env/ui-prefs`.
 
 `workspace/agent/internal/memberorigin/signed_routes.txt` is the one checked-in list both modules are tested
 against (`TestSignedRoutesMatchRelayRows` in `control-plane`, `TestSignedRoutesMatchRequireRegistrations` in
 `workspace/agent`; the modules cannot import each other, so each checks the same file). A route signed on one
-side only fails one of the two tests.
+side only fails one of the two tests. The exception is marked `refused` in the list: the CP signs the route for
+older Agents, which still take it and ask for the mark, and this Agent answers 410 to every call.
 
 **When a new route needs the mark**: when the action is the member's own decision and a session must not be
 able to take it, because every session holds the same `AGENT_TOKEN` the relay uses. Typical cases are writes

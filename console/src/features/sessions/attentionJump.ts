@@ -2,7 +2,7 @@
 // of attention.ts. A module of its own because it reaches both sessions/open.ts (which pulls
 // in the terminal service, i.e. xterm) and the notification store (which imports open.ts back);
 // the keyboard command table loads it lazily so the node test project never evaluates either.
-import { activePane } from "../../layout/ops.ts";
+import { activePane, visibleActivePane } from "../../layout/ops.ts";
 import { useLayoutStore } from "../../layout/store.ts";
 import type { Layout } from "../../layout/types.ts";
 import { useWorkspaceStore, wsRunning } from "../../core/store/workspace.ts";
@@ -18,6 +18,7 @@ import { openSessionFromList } from "./open.ts";
 import { waitingAtFromNotifications } from "./order.ts";
 import { shownSession } from "./shown.ts";
 import { useSessionsStore } from "./store.ts";
+import { mobileMatches } from "../../lib/device.ts";
 import { isWaiting, observedWaitingAt } from "./waiting.ts";
 import type { Session } from "../../types/session.ts";
 
@@ -64,14 +65,17 @@ function newestUnseen(items: FleetNotification[], name: string): FleetNotificati
  *  one opens what its newest notification points at: a report lives in the operator
  *  conversation, not the reporting session. Being on screen there is what acknowledges it
  *  (wireNotificationReadOnVisibleSessions). A session with both a report and a newer finished
- *  turn keeps its place in the queue after the first stop and is visited again for the other. */
-async function openStop(s: Session, items: FleetNotification[]): Promise<void> {
+ *  turn keeps its place in the queue after the first stop and is visited again for the other.
+ *  Answers the report whose conversation it opened, undefined when it went to the session. */
+async function openStop(s: Session, items: FleetNotification[]): Promise<FleetNotification | undefined> {
   const n = isWaiting(s) ? undefined : newestUnseen(items, s.name);
   if (n && opensConversation(n)) {
     const r = await openNotificationTarget(n, false);
     // The conversation is gone, so nothing can ever show this report again: acknowledge it
     // here, or it would hold the session in the queue and every press would come back to it.
-    if (r.missingConversation !== undefined) void useNotificationStore.getState().markSeen(undefined, [n.id]);
+    // What was opened then, if anything, is the session.
+    if (r.missingConversation === undefined) return n;
+    void useNotificationStore.getState().markSeen(undefined, [n.id]);
     return;
   }
   openSessionFromList(s, false, wsRunning(useWorkspaceStore.getState().state));
@@ -91,8 +95,8 @@ export async function jumpToNextAttention(): Promise<void> {
     const queue = attentionQueue(sessions, waitingAt, unreadAtFromNotifications(items));
     const layout = useLayoutStore.getState().layout;
     const prev = walk && placeKey(layout) === landedAt ? walk : null;
-    const place = activePane(layout);
-    const current = prev ? prev.at : shownSession(place, sessions);
+    const place = visibleActivePane(layout, mobileMatches());
+    const current = prev ? prev.at : shownSession(place, sessions, layout);
     // Being at a session is not being at every one of its stops, and on a continued walk
     // `current` is where the walk was, not what is on screen: the current session is done
     // only when the destination of its next stop is the place on screen — the session itself
@@ -101,8 +105,8 @@ export async function jumpToNextAttention(): Promise<void> {
     const here = sessions.find((s) => s.name === current);
     const stop = here && !isWaiting(here) ? newestUnseen(items, here.name) : undefined;
     const currentDone = !here ? true
-      : isWaiting(here) ? shownSession(place, sessions) === here.name
-      : !stop || destinationShown(stop, place, sessions);
+      : isWaiting(here) ? shownSession(place, sessions, layout) === here.name
+      : !stop || destinationShown(stop, place, sessions, layout);
     const next = nextAttention(queue.map((s) => s.name), current, prev, currentDone);
     const target = next && queue.find((s) => s.name === next.at);
     walk = null;
@@ -111,10 +115,21 @@ export async function jumpToNextAttention(): Promise<void> {
       return;
     }
     toast(t("noti.jump_to", { name: displayName(target), total: queue.length }), { kind: "info", duration: 1600 });
-    await openStop(target, items);
+    // A phone shows the first column only: open there and not in the hidden pane that is active.
+    // Before the open, which may leave a question about unsaved changes behind that any later
+    // change of the layout would void.
+    const front = layout.cols[0].cells;
+    const { setActive } = useLayoutStore.getState();
+    if (mobileMatches() && !front.some((c) => c.id === layout.activeCellId)) setActive(front[0].id);
+    const report = await openStop(target, items);
     // A press that outlived its guard (a hung fetch) must not claim the walk for a place the
     // user has since moved on from.
     if (busySince !== started || Date.now() - started >= BUSY_MS) return;
+    // The stop had its own pane in a column that a phone hides.
+    const { layout: opened, swapPanes } = useLayoutStore.getState();
+    const at = activePane(opened);
+    const there = report ? destinationShown(report, at, sessions, opened) : shownSession(at, sessions, opened) === target.name;
+    if (there && !visibleActivePane(opened, mobileMatches())) swapPanes(opened.activeCellId, opened.cols[0].cells[0].id);
     landedAt = placeKey(useLayoutStore.getState().layout);
     walk = next;
   } finally {

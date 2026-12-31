@@ -50,9 +50,17 @@ export const selectedView = (cell: Cell | undefined): View | undefined =>
 export const activeView = (l: Layout): View | undefined => selectedView(activeCell(l));
 
 /** Content-oriented compatibility selectors. They never expose Cell ids. */
+/** The panes on screen. A phone shows the first column only and keeps the others mounted (PaneHost). */
+export const visiblePanes = (l: Layout, phone: boolean): Pane[] =>
+  l.cols.slice(0, phone ? 1 : undefined).flatMap((c) => c.cells).flatMap((c) => selectedView(c) || []);
 export const allPanes = (l: Layout): Pane[] => allCells(l).flatMap((c) => selectedView(c) || []);
 export const paneById = (l: Layout, id: string): Pane | undefined => viewById(l, id);
 export const activePane = activeView;
+/** The active pane, or null while a phone hides its column. */
+export const visibleActivePane = (l: Layout, phone: boolean): Pane | null => {
+  const p = activePane(l);
+  return p && visiblePanes(l, phone).includes(p) ? p : null;
+};
 export const isBlankPane = (p: Pane | Cell): boolean =>
   "views" in p ? p.views.length === 0 : p.content.kind === "terminal" && !p.session;
 export const orderedTabViews = (cell: Cell): View[] => cell.views;
@@ -142,6 +150,7 @@ export function sameTarget(view: View, target: OpenTarget): boolean {
     // One Home per workspace, like the overview: a second open focuses it.
     case "home": return c.kind === "home";
     case "assistant": return c.kind === "assistant";
+    case "project": return c.kind === "project" && c.projectId === t.projectId;
     // The kind alone: a second open focuses the Memory view that exists. Which view shows is state
     // of the pane, so openMemoryView retargets it in place (features/memory/open.ts).
     case "memory": return c.kind === "memory";

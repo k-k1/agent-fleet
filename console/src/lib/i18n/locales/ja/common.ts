@@ -241,6 +241,7 @@ export const common = {
   "pane.kind.fleetgraph": "フリート俯瞰図",
   "pane.kind.home": "ホーム",
   "pane.kind.assistant": "アシスタント",
+  "pane.kind.project": "プロジェクト",
   "pane.kind.memory": "メモリ",
   "pane.kind.memory_new": "新しいメモリ",
   "pane.open_home": "ホームを開く",

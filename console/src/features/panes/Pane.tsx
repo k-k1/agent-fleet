@@ -7,7 +7,7 @@ import type { Cell, Pane as PaneT } from "../../layout/types.ts";
 import { ordClass } from "../../layout/badges.ts";
 import { usePaneHover, hoverMatches } from "../../lib/panehover.tsx";
 import { useLayoutStore } from "../../layout/store.ts";
-import { useSessionsStore } from "../sessions/store.ts";
+import { useSessionListIsCurrent, useSessionsStore } from "../sessions/store.ts";
 import { useSessionUI } from "../sessions/ui.ts";
 import { SessionMenu } from "../sessions/SessionMenu.tsx";
 import { useSessionActions } from "../sessions/useSessionActions.tsx";
@@ -54,6 +54,8 @@ import { ImagegenView } from "../imagegen/ImagegenView.tsx";
 import { cachedStudioSummary, ensureStudioList, useStudioCache } from "../imagegen/studioCache.ts";
 import { studioName as studioNameOf } from "../imagegen/studios.ts";
 import { StudioRedirect } from "../imagegen/parts/StudioRedirect.tsx";
+import { ProjectView } from "../projects/ProjectView.tsx";
+import { useProjects, useProjectsStore } from "../projects/store.ts";
 import { AssistantMain } from "../assistant/AssistantMain.tsx";
 import { FleetGraphView } from "../fleetgraph/FleetGraphView.tsx";
 import { MemoryView } from "../memory/MemoryView.tsx";
@@ -301,6 +303,13 @@ function PopulatedPane({
   useEffect(() => {
     if (hasStudioTab && wsRunning) ensureStudioList();
   }, [hasStudioTab, wsRunning]);
+  const { projects, scope: projectsScope } = useProjects();
+  const loadProjects = useProjectsStore((s) => s.load);
+  const hasProjectTab = cell.views.some((v) => v.content.kind === "project");
+  const projectsKnown = projects !== null;
+  useEffect(() => {
+    if (hasProjectTab && wsRunning && !projectsKnown) void loadProjects();
+  }, [hasProjectTab, wsRunning, projectsKnown, projectsScope, loadProjects]);
   const sessionActions = useSessionActions();
   const [tabMenu, setTabMenu] = useState<{ session: string; x: number; y: number; open: boolean } | null>(null);
   const tabMenuSession = tabMenu ? sessionByName.get(tabMenu.session) ?? null : null;
@@ -361,7 +370,9 @@ function PopulatedPane({
   // The session on screen is waiting on the user's answer (#1057). Being on screen already
   // clears its unread dot, but not this: only answering does. A studio pane shows its bound
   // session's mirror, so it counts too.
-  const shownMeta = sessionByName.get(shownSession(pane, sessions));
+  const listCurrent = useSessionListIsCurrent();
+  const shown = useLayoutStore((s) => shownSession(pane, sessions, s.layout));
+  const shownMeta = listCurrent ? sessionByName.get(shown) : undefined;
   const needsYou = !!shownMeta && isWaiting(shownMeta);
   // Sessions with an unseen notification, for the tab dots below. One set for the whole
   // strip: the per-tab hook form would be a hook count that changes with the tab count.
@@ -396,7 +407,9 @@ function PopulatedPane({
         : undefined;
     const studio = studioOf(view);
     const studioName = studio ? studioNameOf(studio, (stamp) => tr("imggen.studio_dated", { when: stamp })) : undefined;
-    return paneTitle(view, session, { shared, chatTitle, gallerySession, studioName });
+    const projectId = view.content.kind === "project" ? view.content.projectId : "";
+    const projectName = projects?.find((p) => p.id === projectId)?.name;
+    return paneTitle(view, session, { shared, chatTitle, gallerySession, studioName, projectName });
   };
   const tabState = (view: PaneView) => {
     if (view.content.kind === "imagegen") {
@@ -466,7 +479,7 @@ function PopulatedPane({
       unread: !!view.session && view.id !== cell.selectedViewId && unreadSessions.has(view.session),
     })),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [views, cell.selectedViewId, sessionByName, sharedById, chatTitles, tr, unreadSessions, studioCache],
+    [views, cell.selectedViewId, sessionByName, sharedById, chatTitles, tr, unreadSessions, studioCache, projects],
   );
   const onDragStart = (e: RDragEvent) => {
     e.dataTransfer.setData(DND, cell.id);
@@ -900,6 +913,16 @@ function PopulatedPane({
       )}
       {pane.content.kind === "home" && <HomeView headerActions={tabHeaderActions} />}
       {pane.content.kind === "assistant" && <AssistantMain headerActions={tabHeaderActions} />}
+      {pane.content.kind === "project" && (
+        <ProjectView
+          key={pane.content.projectId}
+          paneId={pane.id}
+          projectId={pane.content.projectId}
+          showList={pane.content.showList}
+          active={!!(single || active)}
+          headerActions={tabHeaderActions}
+        />
+      )}
       {pane.content.kind === "memoryEntry" && <MemoryEntryView paneId={pane.id} content={pane.content} headerActions={tabHeaderActions} />}
       {pane.content.kind === "memory" && (
         <MemoryView paneId={pane.id} view={pane.content.memoryView} proposalId={pane.content.proposalId} headerActions={tabHeaderActions} />

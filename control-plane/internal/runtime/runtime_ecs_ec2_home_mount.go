@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
 )
 
 // homeMountLocks serialises, per workspace, a mount of its home against the umount→detach
@@ -41,14 +43,71 @@ func (e *ecsEC2Runtime) homeStillOn(ctx context.Context, p ec2Placement) bool {
 	return vol != nil && aws.ToString(vol.VolumeId) == p.volumeID && attachedInstance(vol) == p.instanceID
 }
 
-// quarantineUmountBudget bounds quarantineSlot's unmount. af-umount itself takes seconds;
-// the budget is for an SSM agent that does not answer at all.
-const quarantineUmountBudget = 45 * time.Second
+// homeShownOn is homeStillOn for a step that stops or re-tags the box: nil only when the
+// home was read to be on it. errHomeLeftSlot says it is not; any other error says nothing
+// about it, and the box may be another member's.
+//
+// The volume and the instance both have to say so. Each view is eventually consistent, and a
+// volume can still read as attached to a box that another home is on by now.
+func (e *ecsEC2Runtime) homeShownOn(ctx context.Context, volumeID, instanceID string) error {
+	for try := 1; ; try++ {
+		err := e.homeOnBothViews(ctx, volumeID, instanceID)
+		if err == nil || errors.Is(err, errHomeLeftSlot) {
+			return err
+		}
+		if try >= homeShownTries {
+			return fmt.Errorf("read where %s is attached: %w", volumeID, err)
+		}
+		if serr := e.sleep(ctx, 2*time.Second); serr != nil {
+			return fmt.Errorf("read where %s is attached: %w", volumeID, err)
+		}
+	}
+}
+
+// homeShownTries is how often homeShownOn reads before it gives up on a throttled API, or on
+// an instance that does not list a fresh attachment yet.
+const homeShownTries = 3
+
+func (e *ecsEC2Runtime) homeOnBothViews(ctx context.Context, volumeID, instanceID string) error {
+	left := fmt.Errorf("%s on %s: %w", volumeID, instanceID, errHomeLeftSlot)
+	vols, err := e.ec2.DescribeVolumes(ctx, &ec2.DescribeVolumesInput{VolumeIds: []string{volumeID}})
+	if isAWSNotFound(err) {
+		return left
+	}
+	if err != nil {
+		return err
+	}
+	if len(vols.Volumes) != 1 || attachedInstance(&vols.Volumes[0]) != instanceID {
+		return left
+	}
+	inst, err := e.readSlot(ctx, instanceID)
+	if err != nil {
+		return err
+	}
+	for _, m := range inst.BlockDeviceMappings {
+		if aws.ToString(m.DeviceName) != ec2HomeDevice || m.Ebs == nil {
+			continue
+		}
+		if aws.ToString(m.Ebs.VolumeId) == volumeID {
+			return nil
+		}
+		return left
+	}
+	return fmt.Errorf("slot %s does not list %s", instanceID, volumeID)
+}
+
+// quarantineUmountBudget bounds quarantineSlot's unmount: up to slotCommandDeliveryBound for
+// the command to start, and some 20 s for the check that no container holds the home.
+const quarantineUmountBudget = 75 * time.Second
 
 // quarantineLockBudget bounds quarantine's wait for the home's mount lock, and
-// quarantineCleanupBudget the whole of it: the instance stop at its end has to be sent
-// even when another holder keeps the lock, or the store cannot be reached.
-const quarantineCleanupBudget = 3 * time.Minute
+// quarantineCleanupBudget everything up to the re-tag and the detach. The instance
+// stop and the claim have quarantineStopBudget each: the stop has to be sent even when
+// another holder keeps the lock, the store cannot be reached, or SSM never answers.
+const (
+	quarantineCleanupBudget = 4 * time.Minute
+	quarantineStopBudget    = time.Minute
+)
 
 var quarantineLockBudget = 30 * time.Second // a var only so a test can shorten it
 
