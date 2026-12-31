@@ -2,6 +2,7 @@ package uiprefs
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -694,52 +695,77 @@ func WriteAtomic(body []byte) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".ui-prefs-*.tmp")
+	tmp, err := writeTemp(filepath.Dir(path), body)
 	if err != nil {
 		return err
 	}
-	tmp := f.Name()
 	defer os.Remove(tmp)
-	if err := f.Chmod(0o600); err != nil {
-		f.Close()
-		return err
-	}
-	if _, err := f.Write(body); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
 	return os.Rename(tmp, path)
 }
 
-// resolveLink follows a chain of symlinks on the final path component and returns the file to
-// write (its parent directories resolved to physical paths), which may not exist yet (a dangling link is the first save after a restore). Relative
-// targets are taken from the link's directory. A loop fails rather than replacing the link.
+// writeTemp writes body to a new file in dir and returns its path. It leaves none when it fails.
+func writeTemp(dir string, body []byte) (string, error) {
+	f, err := os.CreateTemp(dir, ".ui-prefs-*.tmp")
+	if err != nil {
+		return "", err
+	}
+	err = f.Chmod(0o600)
+	if err == nil {
+		_, err = f.Write(body)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+// resolveLink returns the file to write for path: the end of its linkChain, which may not exist yet
+// (a dangling link is the first save after a restore).
 func resolveLink(path string) (string, error) {
+	chain, err := linkChain(path)
+	if err != nil {
+		return "", err
+	}
+	return chain[len(chain)-1], nil
+}
+
+// linkChain follows the symlinks on the final path component and returns every name on the way,
+// path first and the file itself last, their parent directories resolved to physical paths. Relative
+// targets are taken from the link's directory. A loop fails rather than replacing the link.
+func linkChain(path string) ([]string, error) {
+	var chain []string
 	for i := 0; i < 40; i++ {
 		// Physical parent first: a relative target with ".." is resolved by the kernel from the
 		// link's real directory, which a lexical Join over a symlinked parent gets wrong.
-		dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+		// Split, not Dir: Dir would clean "link/.." away before EvalSymlinks sees the link.
+		parent, name := filepath.Split(path)
+		dir, err := filepath.EvalSymlinks(parent)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
-		path = filepath.Join(dir, filepath.Base(path))
+		path = filepath.Join(dir, name)
+		chain = append(chain, path)
 		fi, err := os.Lstat(path)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
 		if err != nil || fi.Mode()&os.ModeSymlink == 0 {
-			return path, nil
+			return chain, nil
 		}
 		dest, err := os.Readlink(path)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		if !filepath.IsAbs(dest) {
-			dest = filepath.Join(filepath.Dir(path), dest)
+			dest = dir + string(filepath.Separator) + dest
 		}
 		path = dest
 	}
-	return "", fmt.Errorf("ui-prefs: too many symlinks at %s", Path())
+	return nil, fmt.Errorf("ui-prefs: too many symlinks at %s", Path())
 }
 
 // RegionFormat returns the BCP 47 tag the member picked (Settings > Display > Region format,

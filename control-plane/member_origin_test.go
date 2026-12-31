@@ -69,6 +69,7 @@ func TestMemberOriginRoutesAreTheMemberWrites(t *testing.T) {
 		"POST /api/assistant/voice",
 		"POST /api/connections/teams/confirm",
 		"POST /api/connections/unusable/remove",
+		"POST /api/env/ui-prefs/edit",
 		"POST /api/mcp-elicitations/answer",
 		"POST /api/mcp-servers/catalog-issuer",
 		"POST /api/projects/create",

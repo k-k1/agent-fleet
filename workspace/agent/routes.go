@@ -801,6 +801,7 @@ func buildMux() *http.ServeMux {
 	// Per-user UI preferences (Console display settings, synced across browsers).
 	mux.HandleFunc("GET /env/ui-prefs", handleGetUIPrefs)
 	mux.HandleFunc("PUT /env/ui-prefs", handlePutUIPrefs)
+	mux.HandleFunc("POST /env/ui-prefs/edit", handleEditUIPrefs)
 
 	// AI assist per-feature resolution (docs/log/103 §103.6/§103.7's "いま使うのは"row). Never
 	// starts a CLI — see ai_assist.go's header for why.

@@ -7,6 +7,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 	"io"
 	"log"
@@ -336,37 +337,144 @@ func handlePutUIPrefs(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_json", "body must be a JSON object")
 		return
 	}
-	// Muse Code's contributor mode is a decision about the member's own conversations (on, the
-	// vendor may use them to improve its product), so it is the member's and not a session's:
-	// AGENT_TOKEN, which every session's shell holds, can call this route, so a write that would
-	// switch it on needs the Control Plane's mark (ADR 0113), which the CP puts on every relayed
-	// prefs write. The same holds for the memory consolidator (memoryConsolidation, ADR 0130): on, it
-	// sends memory text to a model and spends tokens unattended; and for the scheduled lint
-	// (memoryLintSchedule): on, it publishes commits into the memory store unattended.
-	// The mark guards this route, not ui-prefs.json: a session that can write the file can set
-	// the same switches without it (07-security §7.5.1, Limits).
-	prev := uiprefs.Read()
-	if (museContributorNeedsMark(prev, obj) || memoryConsolidationNeedsMark(prev, obj) || memoryLintScheduleNeedsMark(prev, obj) || agentSkillCurationNeedsMark(prev, obj)) && !memberorigin.RequireBody(w, r, body) {
-		return
-	}
 	// The retired memory review keys (ADR 0130 decision 2) are dropped on save, whatever sent
 	// them: nothing reads them any more, and a stale Console would otherwise keep writing them.
-	body = dropRetiredPrefs(body, obj)
-	if err := os.MkdirAll(filepath.Dir(uiprefs.Path()), 0o700); err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, "mkdir_failed", err.Error())
+	stored := dropRetiredPrefs(body, obj)
+	unlock := uiprefs.Lock()
+	prev := uiprefs.Read()
+	if prefsNeedMark(prev, obj) && !memberorigin.RequireBody(w, r, body) {
+		unlock()
 		return
 	}
-	// Only a write that shrinks accumulated data keeps a copy of the previous version before
-	// replacing it. Copying on every write would flush the version worth restoring on the very
-	// next one — what matters is holding on to the state just before the accident.
-	if lost := uiprefs.ShrunkKeys(uiprefs.Read(), obj); len(lost) > 0 {
-		if old, err := os.ReadFile(uiprefs.Path()); err == nil && len(old) > 0 {
-			if err := os.WriteFile(uiprefs.BackupPath(), old, 0o600); err != nil {
-				log.Printf("ui-prefs: backup before shrinking write failed: %v", err)
-			}
+	err = storePrefs(prev, obj, stored)
+	unlock() // before the answer: a client that does not read it must not hold up the next save
+	answerPrefs(w, obj, err)
+}
+
+func answerPrefs(w http.ResponseWriter, prefs map[string]any, err error) {
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, "write_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, prefs)
+}
+
+// handleEditUIPrefs changes only the places the request names, and only while each still holds the
+// value the member saw (ADR 0160 decision 3). It answers the whole preferences as they are now, so
+// that the sender's next edit starts from them. Values are not checked against the settings list:
+// the Console comes with the Control Plane and can be newer than this Agent, and a refusal of a
+// value only it knows would leave that setting unsaved until the workspace restarts.
+func handleEditUIPrefs(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, uiprefs.MaxEditBytes+1))
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "read failed")
+		return
+	}
+	if len(body) > uiprefs.MaxEditBytes {
+		httpx.WriteErr(w, http.StatusRequestEntityTooLarge, "too_large", "prefs too large")
+		return
+	}
+	var req struct {
+		Changes []uiprefs.Change `json:"changes"`
+	}
+	if json.Unmarshal(body, &req) != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_json", "body must be a JSON object with changes")
+		return
+	}
+	next, err := editPrefsLocked(w, r, body, req.Changes)
+	if next == nil && err == nil {
+		return // refused, and answered
+	}
+	answerPrefs(w, next, err)
+}
+
+// editPrefsLocked carries out handleEditUIPrefs's edit under the write lock and returns the new
+// preferences, or nil and nil when it has answered a refusal (a short one: it fits the response
+// buffer, so it is sent after the lock is released).
+func editPrefsLocked(w http.ResponseWriter, r *http.Request, body []byte, changes []uiprefs.Change) (map[string]any, error) {
+	defer uiprefs.Lock()()
+	prev, broken, err := uiprefs.ReadForWrite()
+	if err != nil {
+		log.Printf("ui-prefs: cannot read the preferences for an edit: %v", err)
+		httpx.WriteErr(w, http.StatusInternalServerError, "read_failed", "the preferences could not be read")
+		return nil, nil
+	}
+	next, err := uiprefs.Apply(prev, changes)
+	var conflict *uiprefs.ConflictError
+	if errors.As(err, &conflict) {
+		httpx.WriteErr(w, http.StatusConflict, "prefs_conflict", "the preferences were changed since they were read")
+		return nil, nil
+	}
+	var out []byte
+	if err == nil {
+		dropRetiredPrefs(nil, next)
+		out, err = uiprefs.Encode(next)
+	}
+	if err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "the changes are not valid")
+		return nil, nil
+	}
+	if len(out) > uiprefs.MaxBytes {
+		httpx.WriteErr(w, http.StatusRequestEntityTooLarge, "too_large", "prefs too large")
+		return nil, nil
+	}
+	if prefsNeedMark(prev, next) && !memberorigin.RequireBody(w, r, body) {
+		return nil, nil
+	}
+	var kept *uiprefs.Kept
+	if broken != nil {
+		// Nothing else holds these bytes: without a copy of them there is no save.
+		if kept, err = uiprefs.Keep(uiprefs.BrokenPath(), broken); err != nil {
+			return nil, err
 		}
-		log.Printf("ui-prefs: incoming prefs drop accumulated keys %v (previous copy kept at %s)",
-			lost, uiprefs.BackupPath())
+	}
+	if err := storePrefs(prev, next, out); err != nil {
+		if kept != nil {
+			kept.Drop()
+		}
+		return nil, err
+	}
+	if kept != nil {
+		log.Printf("ui-prefs: the preferences were not JSON (copy kept at %s)", kept.Commit())
+	}
+	return next, nil
+}
+
+// prefsNeedMark says whether replacing prev with next takes a decision that is the member's and not
+// a session's. AGENT_TOKEN, which every session's shell holds, can call the routes that write
+// preferences, so such a write needs the Control Plane's mark (ADR 0113), which the CP puts on every
+// one it relays: Muse Code's contributor mode (on, the vendor may use the member's conversations to
+// improve its product), the memory consolidator (memoryConsolidation, ADR 0130: on, it sends memory
+// text to a model and spends tokens unattended), the scheduled lint (memoryLintSchedule: on, it
+// publishes commits into the memory store unattended) and the skill curator.
+// The mark is not asked for on every write: an Agent refuses marks for the first seconds of its life
+// (memberorigin's restart fence), and no setting could be saved in that time.
+// It guards the routes, not ui-prefs.json: a session that can write the file can set the same
+// switches without it (07-security §7.5.1, Limits).
+func prefsNeedMark(prev, next map[string]any) bool {
+	return museContributorNeedsMark(prev, next) || memoryConsolidationNeedsMark(prev, next) ||
+		memoryLintScheduleNeedsMark(prev, next) || agentSkillCurationNeedsMark(prev, next)
+}
+
+// storePrefs replaces the preferences prev with obj, whose JSON is body, and carries out what the
+// change means for the rest of the Agent. The caller holds uiprefs.Lock.
+func storePrefs(prev, obj map[string]any, body []byte) error {
+	if err := os.MkdirAll(filepath.Dir(uiprefs.Path()), 0o700); err != nil {
+		return err
+	}
+	// Only a write that shrinks accumulated data keeps a copy of the previous version. Copying on
+	// every write would flush the version worth restoring on the very next one — what matters is
+	// holding on to the state just before the accident.
+	lost := uiprefs.ShrunkKeys(prev, obj)
+	var kept *uiprefs.Kept
+	if len(lost) > 0 {
+		old, err := os.ReadFile(uiprefs.Path())
+		if err == nil {
+			kept, err = uiprefs.Keep(uiprefs.BackupPath(), old)
+		}
+		if err != nil {
+			log.Printf("ui-prefs: no copy of the preferences before accumulated keys are dropped: %v", err)
+		}
 	}
 	before := uiprefs.OpencodeCatalog()
 	peerBefore := uiprefs.PeerMessaging()
@@ -375,8 +483,13 @@ func handlePutUIPrefs(w http.ResponseWriter, r *http.Request) {
 	sessionSearchBefore := uiprefs.SessionSearch()
 	agentMemoryBefore := uiprefs.AgentMemory()
 	if err := uiprefs.WriteAtomic(body); err != nil {
-		httpx.WriteErr(w, http.StatusInternalServerError, "write_failed", err.Error())
-		return
+		if kept != nil {
+			kept.Drop()
+		}
+		return err
+	}
+	if kept != nil {
+		log.Printf("ui-prefs: incoming prefs dropped accumulated keys %v (previous copy kept at %s)", lost, kept.Commit())
 	}
 	// Toggling peer messaging (docs/log/58) changes the launch argument of the session-side af
 	// server (--peer-messaging). Each CLI's native MCP config is written at materialize time, so
@@ -410,5 +523,5 @@ func handlePutUIPrefs(w http.ResponseWriter, r *http.Request) {
 	if after := uiprefs.OpencodeCatalog(); after != before {
 		opencode.ApplyUsageChange(before + " → " + after)
 	}
-	httpx.WriteJSON(w, http.StatusOK, obj)
+	return nil
 }
