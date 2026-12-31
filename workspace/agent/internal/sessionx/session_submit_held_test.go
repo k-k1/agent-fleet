@@ -1009,45 +1009,43 @@ func atDefaultTiming(t *testing.T, name string, screen func(keys string) string)
 
 // A further Enter that is slow to go out leaves no room to erase within the time the next send
 // waits for the pane, with a stop asked for meanwhile as without: no erase starts, and the text
-// is reported as left. The default timings are part of what is checked, so the watch runs on
-// synctest's clock over a pane held in memory: against a real pane and the wall clock, slow reads
-// used up the window before the further Enter could go.
+// is reported as left. The default timings are part of what is checked, so the send runs on
+// synctest's clock: waiting for tmux does not move it, so a slow host does not use up the window
+// before the further Enter can go. The screen turns on the send's own pause before its Enter, not
+// on what the pane has read, which that clock does not wait for.
 func TestHeldSubmitWithASlowEnterDoesNotHoldThePaneToErase(t *testing.T) {
-	held := startupFrame(t, "held")
-	gate, ok := submitGate(session.KindCopilot)
-	if !ok {
-		t.Fatal("no gate")
-	}
+	before, held := startupFrame(t, "erased-after-refusal"), startupFrame(t, "held")
 	for name, stopped := range map[string]bool{"window": false, "stop": true} {
 		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				restoreSubmitSeams(t)
-				sn := "held-slow-enter-" + name
-				captureBootPane = func(context.Context, string) (string, error) { return held, nil }
-				var pressed []string
-				pressKeys = func(_ string, _ time.Duration, keys ...string) error {
-					time.Sleep(950 * time.Millisecond)
-					if stopped {
-						noteStopAsked(sn)
-					}
-					pressed = append(pressed, keys...)
-					return nil
+			p := atDefaultTiming(t, "held-slow-enter-"+name, nil)
+			entered, pause, press := false, submitPause, pressKeys
+			t.Cleanup(func() { submitPause = pause })
+			submitPause = func(d time.Duration) { pause(d); entered = true }
+			captureBootPane = func(context.Context, string) (string, error) {
+				if entered {
+					return held, nil
 				}
-				entered := time.Now()
-				look := submitLook{emptyBox: true, refused: true}
-				result, draft := watchSubmit(gate, sn, "%1", heldPrompt, look, stopMark(sn))
-				err := unsubmitted(gate, sn, "%1", heldPrompt, entered, result, draft)
-				if !errors.Is(err, errSubmitLeft) {
+				return before, nil
+			}
+			pressKeys = func(pane string, d time.Duration, keys ...string) error {
+				time.Sleep(950 * time.Millisecond)
+				if stopped {
+					noteStopAsked(p.name)
+				}
+				return press(pane, d, keys...)
+			}
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				if err := typeLineAndSubmit(p.name, p.pane, heldPrompt); !errors.Is(err, errSubmitLeft) {
 					t.Errorf("err = %v, want the text reported as left", err)
 				}
-				// The send has the pane from before its Enter: the submit delay counts too.
-				if took := inputSubmitDelay(sn) + time.Since(entered); took >= sendLockWait {
+				if took := time.Since(start); took >= sendLockWait {
 					t.Errorf("held the pane for %v, want under %v", took, sendLockWait)
 				}
-				if got := strings.Join(pressed, ","); got != "Enter" {
-					t.Errorf("keys = %q, want the further Enter and no erase started with no room for it", got)
-				}
 			})
+			if got, want := p.keys(), heldPrompt+keyEnter+keyEnter; got != want {
+				t.Errorf("keys = %q, want %q: the further Enter and no erase started with no room for it", got, want)
+			}
 		})
 	}
 }
