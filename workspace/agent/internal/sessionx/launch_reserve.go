@@ -11,6 +11,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/managed"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
@@ -36,6 +37,8 @@ const errCodeDeleteUnfinished = "delete_unfinished"
 // when a delete has settled it since (trashed, or shelved after its folder was moved away), or took
 // its folder and could not settle it yet (gitx.LaunchHeldByDelete).
 //
+// A session of a paused project is refused too (pauseRefusal).
+//
 // It answers a refusal, with nothing held, or a release to call once the process and the meta are
 // published (more than once is safe, and only the first waits for the launch gate).
 func reserveLaunch(m session.Meta, src *session.Meta) (release func(), ref *SpawnRefusal) {
@@ -46,6 +49,37 @@ func reserveLaunch(m session.Meta, src *session.Meta) (release func(), ref *Spaw
 // launch gate before the folder is reserved, and its refusal is the answer. Nothing can start
 // between that answer and the reservation. It must not run git or tmux (gitx.WithLaunchGate).
 func reserveLaunchIf(m session.Meta, src *session.Meta, refuse func() *SpawnRefusal) (release func(), ref *SpawnRefusal) {
+	return reserveFolder(m, src, refuse, toStart)
+}
+
+// reserveInput is reserveLaunch for input to a session that runs. A paused project takes it only
+// for a session the member has resumed.
+func reserveInput(m session.Meta) (release func(), ref *SpawnRefusal) {
+	return reserveFolder(m, &m, nil, toSend)
+}
+
+// reserveFor is what a folder is reserved for, which decides what the pause of a project lets
+// through.
+type reserveFor int
+
+const (
+	toStart         reserveFor = iota // nothing while the project is paused
+	toStartByMember                   // a session the member has resumed, for that very request (HandleProjectResume)
+	toSend                            // input to a running session the member has resumed
+	toReopen                          // the same, by a call that starts the runtime again if it has ended
+)
+
+// replacedName is the session whose process a start takes the place of. A recreate reserves without a
+// name of its own.
+func replacedName(m session.Meta, src *session.Meta) string {
+	if m.Name == "" && src != nil {
+		return src.Name
+	}
+	return m.Name
+}
+
+func reserveFolder(m session.Meta, src *session.Meta, refuse func() *SpawnRefusal, purpose reserveFor) (release func(), ref *SpawnRefusal) {
+	started := func() {}
 	cwd := ""
 	if m.Subdir != "" {
 		cwd = filepath.Join(m.Dir, filepath.FromSlash(m.Subdir))
@@ -55,6 +89,17 @@ func reserveLaunchIf(m session.Meta, src *session.Meta, refuse func() *SpawnRefu
 			if ref = refuse(); ref != nil {
 				return
 			}
+		}
+		if purpose == toStart {
+			ref = pauseRefusal(m)
+		} else {
+			ref = pausedInputRefusal(m)
+		}
+		if ref == nil && purpose != toSend && stopUnderWay(replacedName(m, src)) {
+			ref = refusedByPause(nil, projectx.ErrBusy)
+		}
+		if ref != nil {
+			return
 		}
 		reserve := func() (func(), bool) { return gitx.ReserveLaunch(m.Name, m.Dir, cwd) }
 		if m.SubdirOwned && cwd != "" {
@@ -96,13 +141,27 @@ func reserveLaunchIf(m session.Meta, src *session.Meta, refuse func() *SpawnRefu
 			}
 		}
 		release = rel
+		if purpose != toSend {
+			started = noteLaunch(m, src)
+		}
 	})
 	if release == nil {
 		return nil, ref
 	}
-	held := release
+	unreserve := release
+	held := func() {
+		unreserve()
+		started()
+	}
 	var once sync.Once
-	return func() { once.Do(func() { gitx.WithLaunchGate(held) }) }, nil
+	return func() {
+		once.Do(func() {
+			gitx.WithLaunchGate(held)
+			if purpose != toSend {
+				stopIfPaused(m) // a stop leaves a session alone while it is being started
+			}
+		})
+	}, nil
 }
 
 // A Managed kind's reconcile after a boot or a runtime death calls the kind's Resume itself, not
@@ -144,6 +203,7 @@ func persistLaunchedMeta(m session.Meta, write func(session.Meta) error) error {
 		discardUnpublishedLaunchOf(m)
 		return writeErr
 	}
+	stopIfPaused(m)
 	return nil
 }
 

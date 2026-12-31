@@ -552,6 +552,22 @@ var submitPause = time.Sleep
 // whose guard refuses on a pending dialog passes dialogBeforeEnter). Its error skips the Enter and
 // is returned as it is, without errPromptNotTyped: the text may be in the composer.
 func typeLineAndSubmitGuarded(marks *promptMarks, pane string, guard, beforeEnter func() error) error {
+	if !marks.forStop {
+		defer holdBox(marks.name)()
+	}
+	box := marks.box
+	if box == nil {
+		box = newBoxMark(marks.name, pane)
+	}
+	box.placed = false
+	err := typeAndEnter(marks, pane, guard, beforeEnter, box)
+	if err == nil && marks.box == nil || errors.Is(err, errPromptNotTyped) && box.placed && !box.stays {
+		box.remove()
+	}
+	return err
+}
+
+func typeAndEnter(marks *promptMarks, pane string, guard, beforeEnter func() error, box *boxMark) error {
 	name, text := marks.name, marks.prompt
 	kind := promptKind(name)
 	gate, gated := submitGate(kind)
@@ -566,6 +582,12 @@ func typeLineAndSubmitGuarded(marks *promptMarks, pane string, guard, beforeEnte
 		if gated {
 			var err error
 			if look, err = lookBeforeSubmit(gate, pane, marks.startsTurn()); err != nil {
+				return err
+			}
+			look.unattended = marks.unattended
+		}
+		if marks.unattended || !marks.forStop && inProject(name) {
+			if err := box.set(marks.unattended); err != nil {
 				return err
 			}
 		}
@@ -610,11 +632,23 @@ func typeLineAndSubmitGuarded(marks *promptMarks, pane string, guard, beforeEnte
 			mine = &sp
 		}
 	}
-	if out, err := tmuxx.CombinedOutput("send-keys", "-t", pane, "Enter"); err != nil {
+	enter := func() error { return pressEnter(pane) }
+	press := func(keys func() error) error { return pressUnlessPausedFor(name, marks.unattended, keys) }
+	if marks.forStop {
+		press = func(keys func() error) error { return keys() }
+	}
+	if err := press(enter); err != nil {
 		if mine != nil {
 			forgetSubmitted(name, *mine)
 		}
-		return enterErr(err, out)
+		var paused *sendRefused
+		if !errors.As(err, &paused) {
+			return err
+		}
+		if gated && look.emptyBox && eraseUnsent(gate, pane, shapedPrompt(name, text), time.Now().Add(eraseBudget)) {
+			return fmt.Errorf("%w: %w", errPromptNotTyped, paused)
+		}
+		return leftByPause()
 	}
 	// A slash command is copilot's own and starts no turn: nothing to watch.
 	if !gated || !marks.startsTurn() {
@@ -626,6 +660,7 @@ func typeLineAndSubmitGuarded(marks *promptMarks, pane string, guard, beforeEnte
 	if result == submitWent {
 		return nil
 	}
+	box.stays = box.stays || result == submitStuck // refused, with the text in the box
 	err := unsubmitted(gate, name, pane, typed, entered, result, held)
 	if err != nil && mine != nil {
 		forgetSubmitted(name, *mine)
@@ -646,7 +681,7 @@ func (*heldInBox) Unwrap() error { return errSubmitLeft }
 // submitWent): nil when erasing it showed a turn running after all.
 func unsubmitted(gate agents.SubmitGate, name, pane, typed string, entered time.Time, result submitResult, held string) error {
 	erased := false
-	if result == submitHeld || result == submitAbandoned {
+	if result == submitHeld || result == submitAbandoned || result == submitPaused {
 		var taken bool
 		if erased, taken = eraseComposer(gate, pane, typed, held, eraseBy(entered)); taken {
 			return nil
@@ -658,6 +693,10 @@ func unsubmitted(gate agents.SubmitGate, name, pane, typed string, entered time.
 	case result == submitStuckHeld:
 		log.Printf("send to %s: the held prompt stays in the composer: the model load failed", name)
 		return fmt.Errorf("%w: %w", errSubmitLeftModelFailed, errSubmitLeft)
+	case result == submitPaused && !erased:
+		return leftByPause()
+	case result == submitPaused:
+		return fmt.Errorf("%w: %w", errPromptNotTyped, errErasedByPause)
 	case !erased:
 		log.Printf("send to %s: the unsubmitted prompt may still be in the composer", name)
 		if result == submitHeld && gate.EraseKeys(typed, held) == nil {
@@ -746,6 +785,19 @@ func textErr(err error, out []byte) error {
 	}
 	return fmt.Errorf("%w: %s", err, out)
 }
+
+// pressEnter presses the Enter that submits a prompt. A change of the project's pause waits for it
+// (pressUnlessPaused), so it has to end well within pauseChange.
+func pressEnter(pane string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), enterTimeout)
+	defer cancel()
+	if out, err := tmuxx.CombinedOutputContext(ctx, "send-keys", "-t", pane, "Enter"); err != nil {
+		return enterErr(err, out)
+	}
+	return nil
+}
+
+var enterTimeout = 5 * time.Second
 
 // enterErr wraps a failed Enter. Only a pane that is gone took the typed text with it; an Enter
 // that never started leaves the text in a live box, and a retry would type a second copy after it.
@@ -1014,7 +1066,7 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 	var plan string // the plan pending when the keys last went in, for the delivery retry's look
 	// The marks go on with the keys and off with the working mark (beginSubmit). Not from the boot
 	// waits above, and not after a try that typed nothing.
-	marks := &promptMarks{name: name, prompt: prompt}
+	marks := &promptMarks{name: name, prompt: prompt, unattended: true, box: newBoxMark(name, pane)}
 	defer marks.release()
 	submit := func(again bool, until time.Time) error {
 		if gated {
@@ -1046,14 +1098,16 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 		if metaOK {
 			before = status.ReadSendBaseline(sid)
 		}
-		last := guard
-		if again {
-			last = func() error {
-				if err := guard(); err != nil {
+		last := func() error {
+			if err := guard(); err != nil {
+				return err
+			}
+			if again {
+				if err := retype(until); err != nil {
 					return err
 				}
-				return retype(until)
 			}
+			return pausedSend(name)
 		}
 		// Skip the stored dialog check here: a freshly booted or resumed CLI can still have a plan
 		// in the store that was just rejected. The connector check reads the live pane.
@@ -1078,6 +1132,7 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 			return &heldInBox{draft: draft}
 		}
 		defer unlock()
+		defer holdBox(name)()
 		ctx, cancel := context.WithTimeout(context.Background(), min(lockedRead, time.Until(until)))
 		defer cancel()
 		if id, _, ok := paneLaunch(ctx, tn); !ok || id != boot.launch {
@@ -1114,11 +1169,15 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 			return &heldInBox{draft: draft}
 		}
 		// The Enter goes now, on the draft just read, and the watch starts from that sight.
-		if pressKeys(pane, keyTimeout, "Enter") != nil {
+		if err := pressUnlessPaused(name, func() error { return pressKeys(pane, keyTimeout, "Enter") }); err != nil {
+			var paused *sendRefused
+			if errors.As(err, &paused) {
+				return leftByPause()
+			}
 			return errSubmitLeft
 		}
 		entered := time.Now()
-		result, now := watchSubmitFrom(gate, name, pane, typed, submitLook{emptyBox: true, refused: true}, mark, draft)
+		result, now := watchSubmitFrom(gate, name, pane, typed, submitLook{emptyBox: true, refused: true, unattended: true}, mark, draft)
 		if result == submitWent {
 			return nil
 		}
@@ -1167,7 +1226,7 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 			err = submit(true, until)
 		}
 	}
-	if err != nil {
+	notDelivered := func(err error) string {
 		log.Printf("initial prompt NOT delivered for %s: %v", name, err)
 		var refused *sendRefused
 		if errors.As(err, &refused) && refused.gate {
@@ -1179,6 +1238,13 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 		}
 		return session.InitialPromptFailed
 	}
+	if err != nil {
+		return notDelivered(err)
+	}
+	// Every Enter can have been swallowed. Without word of the turn the mark goes only when the box is
+	// seen empty, or cannot be read and took the Enters.
+	enterFailed := false
+	defer func() { marks.box.release(metaOK && promptReceived(meta, base, prompt), enterFailed) }()
 	// A freshly booted CLI can coalesce the paste and swallow the Enter that arrives
 	// inside the paste window (the Console's seedSubmit nudges for the same reason).
 	// A second Enter after the window closes is a no-op if the first already submitted.
@@ -1186,11 +1252,13 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 	if gated {
 		// Such a CLI's dialogs reach no status record, so the composer itself is read.
 		shaped := shapedPrompt(name, prompt)
-		nudgeDraft(gate, name, pane, shaped, boot.launch, mark, initialPromptTaken(meta, metaOK, typedAt, sourceMark, shaped))
+		if err := nudgeDraft(gate, name, pane, shaped, boot.launch, mark, initialPromptTaken(meta, metaOK, typedAt, sourceMark, shaped)); err != nil {
+			return notDelivered(err)
+		}
 	} else if st, ok := status.Read(sid); !ok || st.Rev == before.Rev || !status.ModalState(st.State) {
 		// A dialog recorded since proves the first Enter submitted, and a second one would answer it.
 		if !connectorSignInOnPane(kind, pane) {
-			_ = tmuxx.Run("send-keys", "-t", pane, "Enter")
+			enterFailed = !nudgeEnter(marks.box)
 		}
 	}
 	// A real task starts a turn — mark working so the chip reacts before the agent's hook,
@@ -1205,8 +1273,12 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 	// best-effort.
 	if metaOK && base.logs != nil {
 		// A queued initial prompt (held) still counts: the CLI has it and runs it next.
-		if _, err := confirmPromptDelivery(meta, pane, prompt, base, plan); err != nil {
+		if _, err := confirmDelivery(meta, marks.box, prompt, base, plan); err != nil {
 			log.Printf("initial prompt delivery UNCONFIRMED for %s: %v", name, err)
+			if errors.Is(err, errSubmitLeft) { // seen in the box, so it has not arrived
+				noteInitialPromptReason(name, raised, errSubmitLeft.code, "")
+				return session.InitialPromptFailed
+			}
 			return session.InitialPromptUnknown
 		}
 		return session.InitialPromptDelivered
@@ -1227,6 +1299,16 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 	}
 	// Typed, and nothing to say whether it landed.
 	return session.InitialPromptUnknown
+}
+
+// nudgeEnter presses the second Enter of a launch prompt, for a kind without a submit gate, and says
+// whether tmux sent it. A box that somebody else has written to since gets none.
+func nudgeEnter(box *boxMark) bool {
+	defer holdBox(box.name)()
+	if box.foreign() {
+		return false
+	}
+	return pressUnlessPaused(box.name, func() error { return pressEnter(box.pane) }) == nil
 }
 
 // disconnectRemoteControl best-effort disconnects an active claude.ai Remote
@@ -1255,10 +1337,25 @@ func disconnectRemoteControl(name string, m session.Meta) {
 		return // not a claude session, or RC has never been used here
 	}
 	pane := tmuxx.SessionPaneID(session.TmuxName(name))
-	if pane == "" {
+	if pane != "" {
+		typeRemoteControl(name, pane)
+	}
+}
+
+func typeRemoteControl(name, pane string) {
+	// A prompt that waits in the input box, or is on its way there, would go in with the command.
+	l := boxWriter(name)
+	if !l.TryLock() {
 		return
 	}
-	if typeLineAndSubmit(name, pane, "/remote-control") != nil {
+	defer l.Unlock()
+	if left, err := newBoxMark(name, pane).read(); err != nil || left != "" {
+		return
+	}
+	if empty, _ := boxEmpty(name, pane); !empty {
+		return
+	}
+	if typeLineAndSubmitGuarded(&promptMarks{name: name, prompt: "/remote-control", forStop: true}, pane, nil, nil) != nil {
 		return
 	}
 	time.Sleep(300 * time.Millisecond) // let the menu render

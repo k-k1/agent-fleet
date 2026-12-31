@@ -520,6 +520,7 @@ func registerSessionRoutes(mux *http.ServeMux, cfg config) {
 	mux.HandleFunc("GET /api/sessions", ws.withResolved(ws.sessionsList))
 	mux.HandleFunc("POST /api/sessions", ws.withResolved(ws.sessionCreate))
 	mux.HandleFunc("POST /api/projects/launch", ws.withResolved(ws.sessionCreate))
+	mux.HandleFunc("POST /api/projects/resume", ws.withResolved(ws.sessionStart))
 	mux.HandleFunc("POST /api/sessions/{name}/fork", ws.withResolved(ws.sessionFork))
 	// Move to another agent kind (ADR 0115). The move and its retry create a session, so they
 	// take fork's route through the quota check; the rest are relayed as they are (sessionRelays).

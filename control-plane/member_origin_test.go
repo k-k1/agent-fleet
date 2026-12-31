@@ -76,6 +76,9 @@ func TestMemberOriginRoutesAreTheMemberWrites(t *testing.T) {
 		"POST /api/projects/delete",
 		"POST /api/projects/deliver",
 		"POST /api/projects/launch",
+		"POST /api/projects/lift",
+		"POST /api/projects/pause",
+		"POST /api/projects/resume",
 		"POST /api/projects/update",
 		"PUT /api/env/ui-prefs",
 	}

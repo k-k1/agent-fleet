@@ -1,7 +1,7 @@
 // Package projectx keeps the member's projects (ADR 0158): one piece of work across
 // repositories, with a name, instructions and a list of repositories.
 //
-// It owns the definition only, which is what the member wrote. Which session belongs to which
+// It owns the definition, which is what the member wrote, and the record of a pause. Which session belongs to which
 // project goes with the session's state (decision 8), and nothing here starts, stops or touches
 // a session. The list of repositories is not an access limit (decision 1).
 //
@@ -69,7 +69,7 @@ const (
 
 func (e *RepoError) Error() string { return fmt.Sprintf("repository %q: %s", e.Folder, e.Reason) }
 
-// Project is what the member wrote.
+// Project is what the member wrote, and whether it is paused.
 type Project struct {
 	ID           string `json:"id"`
 	Name         string `json:"name"`
@@ -79,6 +79,8 @@ type Project struct {
 	Revision  int64  `json:"revision"`
 	CreatedAt string `json:"createdAt"`
 	UpdatedAt string `json:"updatedAt"`
+	// Pause is the last pause of the project, nil when it never had one.
+	Pause *Pause `json:"pause,omitempty"`
 }
 
 // Repo is one entry of the list: a base working copy and what it was when the member linked it.
@@ -316,12 +318,14 @@ func Delete(ctx context.Context, id string, revision int64) error {
 	})
 }
 
-func newID() (string, error) {
+func newID() (string, error) { return randomID("prj_") }
+
+func randomID(prefix string) (string, error) {
 	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}
-	return "prj_" + hex.EncodeToString(b), nil
+	return prefix + hex.EncodeToString(b), nil
 }
 
 // now is the clock; tests replace it.

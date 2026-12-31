@@ -178,15 +178,31 @@ func resumeManagedAs(d agents.Driver, m session.Meta, input, deliberate bool) (a
 	}
 	// Reserved even for a runtime that looked alive above: it can die before Resume, which then
 	// starts it again (reserveLaunch).
-	release, ref := reserveLaunch(m, &m)
+	reserve := func(m session.Meta) (func(), *SpawnRefusal) { return reserveFolder(m, &m, nil, toReopen) }
+	if !alive {
+		reserve = func(m session.Meta) (func(), *SpawnRefusal) { return reserveLaunch(m, &m) }
+	}
+	release, ref := reserve(m)
 	if ref != nil {
 		return nil, &StartRefusalError{ref}
 	}
 	defer release()
+	if alive {
+		// Read as running above, but it can have stopped since, and Resume would start it again.
+		if ref := pauseRefusal(m); ref != nil {
+			if lh, ok := d.(agents.LiveHandles); ok {
+				if h, ok := lh.LiveHandle(m); ok && h != nil {
+					return h, nil
+				}
+			}
+			return nil, &StartRefusalError{ref}
+		}
+	}
 	h, err := d.Resume(m)
 	if err != nil {
 		return nil, err
 	}
+	stopIfPaused(m)
 	if !alive {
 		recordProcessStarted(m) // an input to a live runtime starts nothing, and records nothing
 	}
@@ -243,7 +259,7 @@ func liveManagedHandle(d agents.Driver, m session.Meta) (agents.ThreadHandle, er
 // mark records when m's link has been re-pointed since; held through the send, the reservation
 // keeps a delete from marking the folder in the middle of it.
 func reserveLiveInput(m session.Meta) (release func(), err error) {
-	release, ref := reserveLaunch(m, &m)
+	release, ref := reserveInput(m)
 	if ref != nil {
 		return nil, &StartRefusalError{ref}
 	}

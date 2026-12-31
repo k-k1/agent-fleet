@@ -98,6 +98,7 @@ func init() {
 		SweepSpendCaps: func(now time.Time) {
 			sessionx.SweepSpendCaps(now)
 			sessionx.SweepRouteGuards(now)
+			sessionx.SweepProjectPauses()
 		},
 		NormalizeKind:          sessionx.NormalizeKind,
 		SafeBrowsePath:         fsx.SafeBrowsePath,

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/afdb"
@@ -44,6 +45,9 @@ func startSessionTmux(m session.Meta, ssmForce bool) error {
 	// Session-side MCP tools need a provider-neutral owner identity. Native IDs differ
 	// across CLIs, while this slug is stable for every Agent Fleet session.
 	plan.Env = append(plan.Env, "AF_SESSION_NAME="+m.Name)
+	if ids := projectsOver(m); len(ids) > 0 {
+		plan.Env = append(plan.Env, paneProjectsEnv+"="+strings.Join(ids, ","))
+	}
 	// The session's throwaway directory (docs/log/116), created here so the path is real
 	// by the time the CLI reads it; removed when the session is deleted. A failure to create
 	// it does not block the launch — the variable is simply not set.
@@ -138,6 +142,11 @@ func ensureSessionTmux(lease *lifegate.Lease, name string, ssmForce bool) error 
 // request (snap): a delete that settled the session since is judged against that read, not
 // against the one made here, which may already be the delete's result (reserveLaunch).
 func ensureSessionTmuxFrom(lease *lifegate.Lease, name string, ssmForce bool, snap *session.Meta) error {
+	return ensureSessionTmuxUnder(lease, name, ssmForce, snap, toStart)
+}
+
+// ensureSessionTmuxUnder is ensureSessionTmuxFrom with what a pause lets through (reserveFor).
+func ensureSessionTmuxUnder(lease *lifegate.Lease, name string, ssmForce bool, snap *session.Meta, purpose reserveFor) error {
 	if err := lease.Check(name); err != nil {
 		return err
 	}
@@ -159,7 +168,7 @@ func ensureSessionTmuxFrom(lease *lifegate.Lease, name string, ssmForce bool, sn
 		if ref := startRefusalOf(m); ref != nil {
 			return &StartRefusalError{ref}
 		}
-		release, ref := reserveLaunch(m, src)
+		release, ref := reserveFolder(m, src, nil, purpose)
 		if ref != nil {
 			return &StartRefusalError{ref}
 		}
@@ -193,7 +202,7 @@ func ensureSessionTmuxFrom(lease *lifegate.Lease, name string, ssmForce bool, sn
 	if ref := recallAndRefuse(&m); ref != nil {
 		return &StartRefusalError{ref}
 	}
-	release, ref := reserveLaunch(m, src)
+	release, ref := reserveFolder(m, src, nil, purpose)
 	if ref != nil {
 		return &StartRefusalError{ref}
 	}

@@ -144,6 +144,11 @@ func CombinedOutput(args ...string) ([]byte, error) {
 	return combined(c, ctx, args)
 }
 
+// CombinedOutputContext is CombinedOutput under the caller's deadline.
+func CombinedOutputContext(ctx context.Context, args ...string) ([]byte, error) {
+	return combined(commandContext(ctx, args...), ctx, args)
+}
+
 // CombinedOutputStdin is CombinedOutput with stdin supplied (load-buffer -).
 func CombinedOutputStdin(stdin string, args ...string) ([]byte, error) {
 	c, ctx, cancel := oneShot(args)

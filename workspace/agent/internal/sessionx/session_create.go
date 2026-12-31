@@ -1,6 +1,7 @@
 package sessionx
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,6 +44,8 @@ type createRun struct {
 	spawnTask bool
 	// initialRaised is the raise of this create's pending initial prompt, 0 without one.
 	initialRaised initialRaise
+	// endAdmission lets a pause of the project be recorded again (publish), nil before that.
+	endAdmission func()
 	// createdWorktree is the worktree this create ran `git worktree add` for ("" when it reused
 	// one or made none); identify records the session's name on it once the name exists.
 	createdWorktree string
@@ -224,10 +227,28 @@ func (c *createRun) writeCreated(m session.Meta) {
 	httpx.WriteJSON(c.w, http.StatusCreated, body)
 }
 
+// under lists the projects of the sessions the new one comes from.
+func (c *createRun) under() []string {
+	if c.spawnParent == "" {
+		return c.req.underProjects
+	}
+	parent, ok := session.ReadMeta(c.spawnParent)
+	if !ok {
+		return nil
+	}
+	return projectsOver(parent)
+}
+
 // refuseStart is stage 3: the refusals that answer from state that changes, so they run after
 // the claim and before any side effect.
 func (c *createRun) refuseStart() bool {
 	c.slot = &spawnSlot{}
+	// Before a working copy is made. The launch asks again (reserveLaunch).
+	joins := session.Meta{ProjectID: c.req.ProjectID, UnderProjects: c.under()}
+	if ref := pauseRefusal(joins); ref != nil {
+		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
+		return false
+	}
 	// A kind whose CLI failed to install at start and is still absent cannot launch: say why
 	// (typically a full home) instead of the generic launch failure further down. After the
 	// idempotency claim, like the spawn refusals below and for the same reason: the answer
@@ -836,7 +857,7 @@ func (c *createRun) armMeta() (session.Meta, bool) {
 		Place:           place, Repo: repoName(place, req.Dir), Branch: gitx.GitCurrentBranch(req.Dir),
 		CreatedAt: time.Now().Format(time.RFC3339), SSM: c.ssm,
 		Origin: c.origin, OriginConv: c.originConv, OriginSession: c.originSession,
-		Studio: c.studio, WorkItem: cleanWorkItemRef(req.WorkItem), ProjectID: req.projectID,
+		Studio: c.studio, WorkItem: cleanWorkItemRef(req.WorkItem), ProjectID: req.projectID, UnderProjects: without(c.under(), req.projectID),
 
 		// From the member's setting only, never the request: a session can call create_session,
 		// and turning contributor mode on is the member's decision (ui_prefs.go's mark gate).
@@ -921,6 +942,21 @@ func (c *createRun) publish(m session.Meta) bool {
 		}
 		defer unlock()
 	}
+	// Held until the first prompt is on its way (launch): a pause recorded before this is seen here,
+	// and one recorded after it finds the session and stops what the prompt has started.
+	admission, cancel := context.WithTimeout(c.r.Context(), pauseWrite)
+	defer cancel()
+	release, err := holdPauses(admission, projectsOver(m), false)
+	c.endAdmission = release
+	ref := refusedByPause(nil, err)
+	if ref == nil {
+		ref = pauseRefusal(m)
+	}
+	if ref != nil {
+		abandonLaunch(m)
+		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
+		return false
+	}
 	if !c.storeProjectPrompt(m) {
 		return false
 	}
@@ -933,8 +969,14 @@ func (c *createRun) publish(m session.Meta) bool {
 		httpx.WriteErr(c.w, http.StatusInternalServerError, errCodeMetaWriteFailed, err.Error())
 		return false
 	}
+	if persistedFirst != nil {
+		persistedFirst(m)
+	}
 	return c.appointCreated(m)
 }
+
+// persistedFirst is a test seam between a create's record and its first prompt.
+var persistedFirst func(session.Meta)
 
 // recordCreator names this session as the creator of the worktree the create made. It runs once
 // the session is started and published: a launch refused after `git worktree add` keeps the "no
@@ -981,6 +1023,11 @@ func (c *createRun) handoffRefusal(meta session.Meta) *agents.RouteRefusal {
 // from, deliver that task, and answer the create.
 func (c *createRun) launch(meta session.Meta) {
 	req, name := c.req, c.name
+	defer func() {
+		if c.endAdmission != nil {
+			c.endAdmission()
+		}
+	}()
 	// The credential the session is about to start on must still be the one judged (checkRoute):
 	// the working copy took time, and a login replaced meanwhile is refused, not started. First,
 	// so a refused launch arms nothing.

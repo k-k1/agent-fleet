@@ -228,6 +228,17 @@ func awaitDeliveryEvidence(m session.Meta, base deliverySnapshot, prompt string,
 // ("" for none): the retry looks again before its Enter (dialogBeforeEnter), and the state a
 // decided plan left behind must not read as a dialog opened since.
 func confirmPromptDelivery(m session.Meta, pane, prompt string, base deliverySnapshot, plan string) (held bool, err error) {
+	box := newBoxMark(m.Name, pane)
+	defer func() {
+		if box.on {
+			box.release(promptReceived(m, base, prompt), false)
+		}
+	}()
+	return confirmDelivery(m, box, prompt, base, plan)
+}
+
+// confirmDelivery is confirmPromptDelivery with the mark of the send, which the caller releases.
+func confirmDelivery(m session.Meta, box *boxMark, prompt string, base deliverySnapshot, plan string) (held bool, err error) {
 	if base.logs == nil {
 		return false, nil
 	}
@@ -254,15 +265,14 @@ func confirmPromptDelivery(m session.Meta, pane, prompt string, base deliverySna
 	// it again. Retyping over a draft that is still there is what must never happen: the
 	// retyped copy is appended to it and one turn carries the prompt twice (measured on a
 	// work-item launch, where claude 2.1.282 held a multi-line draft for review).
-	if promptDraftVisible(tmuxx.CapturePane(session.TmuxName(m.Name)), prompt) {
-		if err := dialogBeforeEnter(m.Name, pane, plan); err != nil {
-			return false, err
-		}
-		log.Printf("delivery: %s composer still holds the prompt — resending Enter", m.Name)
-		_ = tmuxx.Cmd("send-keys", "-t", pane, "Enter").Run()
-	} else {
+	resent, err := resendEnter(m, box, prompt, plan)
+	if err != nil {
+		return false, err
+	}
+	if !resent {
 		log.Printf("delivery: %s prompt vanished without a turn — retyping", m.Name)
-		if err := typeLineAndSubmitGuarded(&promptMarks{name: m.Name, prompt: prompt}, pane, nil, func() error { return dialogBeforeEnter(m.Name, pane, plan) }); err != nil {
+		box.again = true
+		if err := typeLineAndSubmitGuarded(&promptMarks{name: m.Name, prompt: prompt, unattended: true, box: box}, box.pane, func() error { return pausedSend(m.Name) }, func() error { return dialogBeforeEnter(m.Name, box.pane, plan) }); err != nil {
 			return false, fmt.Errorf("delivery retry: %w", err)
 		}
 	}
@@ -270,6 +280,39 @@ func confirmPromptDelivery(m session.Meta, pane, prompt string, base deliverySna
 		return st == claude.PromptQueued, nil
 	}
 	return false, fmt.Errorf("prompt did not become a turn (no user turn appended, pane not working)")
+}
+
+// resendEnter presses Enter again when the composer still holds the prompt, and says whether it does.
+// The look and the Enter are one step for every other sender: the text they found must be the one that
+// goes.
+func resendEnter(m session.Meta, box *boxMark, prompt, plan string) (held bool, err error) {
+	defer holdBox(m.Name)()
+	if box.foreign() {
+		return false, fmt.Errorf("delivery retry: the input box may hold the prompt of another send: %w", errSubmitLeft)
+	}
+	if !promptDraftVisible(tmuxx.CapturePane(session.TmuxName(m.Name)), prompt) {
+		return false, nil
+	}
+	if err := dialogBeforeEnter(m.Name, box.pane, plan); err != nil {
+		return false, err
+	}
+	log.Printf("delivery: %s composer still holds the prompt — resending Enter", m.Name)
+	if err := box.set(false); err != nil {
+		return false, fmt.Errorf("delivery retry: %w", err)
+	}
+	if err := pressUnlessPaused(m.Name, func() error {
+		_ = pressEnter(box.pane)
+		return nil
+	}); err != nil {
+		return false, leftByPause()
+	}
+	return true, nil
+}
+
+// promptReceived says whether the log holds the prompt, as a turn or queued. Unlike
+// deliveryEvidenced it takes no spinner for it, which can be that of other work.
+func promptReceived(m session.Meta, base deliverySnapshot, prompt string) bool {
+	return base.logs != nil && claude.PromptStateSince(session.UUID(m.Dir, m.Name), base.logs, claude.ShapePrompt(prompt)) != claude.PromptAbsent
 }
 
 // withdrawOptimisticWorking takes back the "working" a send wrote on typing (submitPromptTUI)

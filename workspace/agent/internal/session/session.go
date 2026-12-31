@@ -1033,6 +1033,10 @@ type Meta struct {
 	// member starts it from the project, never derived from the repository. Deleting the project
 	// leaves the id here: ids are not used again, so one that names no project means none.
 	ProjectID string `json:"projectId,omitempty"`
+	// UnderProjects are the other projects this session is paused with: those of the sessions above
+	// it when it was made. It is kept for when they cannot be asked any more: a deleted parent, or a
+	// move, whose target has no parent.
+	UnderProjects []string `json:"underProjects,omitempty"`
 	// CoordinatorKey is set on a session started as its project's coordinator, and dropped when it is
 	// archived. It is the coordinator only while the project's reference holds the same key (sessionx
 	// session_coordinator.go). Never inherited by fork, recreate or move.

@@ -395,6 +395,9 @@ POST /projects/create
 POST /projects/delete
 POST /projects/deliver
 POST /projects/launch
+POST /projects/lift
+POST /projects/pause
+POST /projects/resume
 POST /projects/update
 ANY /proxy/{port}/{rest...}
 GET /repo-jobs

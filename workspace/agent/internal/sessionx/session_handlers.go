@@ -694,6 +694,7 @@ type CreateReq struct {
 	// projectID, projectStill and projectPrompt are what that route checked and composed. Unexported
 	// like mcp.
 	projectID     string
+	underProjects []string    // a move's, from its source (session.Meta.UnderProjects)
 	projectStill  func() bool // projectx.Launch.Still
 	projectPrompt *projectPrompt
 	coordinator   bool
@@ -2143,7 +2144,7 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 		Origin: session.OriginOf(m), OriginConv: m.OriginConv, OriginSession: m.OriginSession,
 		// The same slot keeps its studio (ADR 0100 decision 2); rebindStudioOnRecreate below moves
 		// the studio's own `session` over, or drops this copy when it cannot.
-		Studio: m.Studio, ProjectID: m.ProjectID,
+		Studio: m.Studio, ProjectID: m.ProjectID, UnderProjects: projectsAbove(m),
 	}
 	session.CarryWorkItems(&newMeta, m)
 	if AgentOf(newMeta.Kind).Caps().UsesLabel {
@@ -2263,7 +2264,7 @@ func forkMeta(src session.Meta, forkName, title, forkFrom, forkAt string) sessio
 		// launched from a handoff proposal inherits nothing — see forkLineage.
 		Origin: session.OriginHandoff, OriginConv: src.OriginConv, OriginSession: forkLineage(src),
 		// No second block: the copied conversation holds what the source had (ADR 0158 decision 9).
-		ProjectID: src.ProjectID,
+		ProjectID: src.ProjectID, UnderProjects: projectsAbove(src),
 	}
 	// The fork works in the same working copy, so it renames the same branch for the same item,
 	// and is on the same tickets and PRs.

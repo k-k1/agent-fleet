@@ -87,6 +87,9 @@ func TestAuditActionTarget(t *testing.T) {
 		{"POST", "/api/projects/delete", "", "project.delete", "", true},
 		{"POST", "/api/projects/launch", "", "session.create", "", true},
 		{"POST", "/api/projects/deliver", "", "session.project.deliver", "", true},
+		{"POST", "/api/projects/pause", "", "project.pause", "", true},
+		{"POST", "/api/projects/lift", "", "project.lift", "", true},
+		{"POST", "/api/projects/resume", "", "session.start", "", true},
 		{"GET", "/api/projects", "", "", "", false},
 		{"GET", "/api/aws-login", "", "", "", false},
 		// ADR 0107 decision 3: the presses, the cancel and the code; the code route names the
@@ -284,6 +287,16 @@ func TestWorkProjectWritten(t *testing.T) {
 		`{`:                                          "",
 	} {
 		if target, detail := workProjectWritten([]byte(body)); target != want || detail != "" {
+			t.Errorf("%s: %q %q", body, target, detail)
+		}
+	}
+}
+
+func TestAuditNamesTheResumedSession(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"ok":true,"session":"sabc12"}`: "sabc12", `{"ok":true}`: "", `{"session":"a b"}`: "", `[`: "",
+	} {
+		if target, detail := projectSessionResumed([]byte(body)); target != want || detail != "" {
 			t.Errorf("%s: %q %q", body, target, detail)
 		}
 	}
