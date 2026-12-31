@@ -823,7 +823,11 @@ func (h *threadHandle) accept(in agents.TurnInput) (queued bool, err error) {
 		h.mu.Unlock()
 		return false, nil // resend: the ledger makes it idempotent (§4)
 	}
-	h.replaceAsks(in)
+	// The running turn can be asleep until its question is answered, and an OwnTurn input waits for
+	// that turn to end: withdrawing the question here would block both.
+	if !in.OwnTurn || !h.running {
+		h.replaceAsks(in)
+	}
 	// An externally running turn taken over by Resume has no pump goroutine. In that case
 	// wait until the turn/completed dispatcher wakes the queue, so no second turn/start is
 	// issued.
