@@ -483,16 +483,57 @@ func (e *ecsEC2Runtime) ifCurrentStart(ctx context.Context, gen int64, f func())
 
 // clearProgressPhase drops the phase when this Start still owns it, unless it is a blocked
 // one, which a failed start leaves behind on purpose (State() or Stop clears it).
+//
+// It asks again while the owner cannot be told: the Console reads any phase as "preparing",
+// and nothing else clears this one, so a store that was down for a moment would leave a
+// stopped workspace showing it until the next Start or Stop.
 func (e *ecsEC2Runtime) clearProgressPhase(ctx context.Context, gen int64) {
-	e.ifCurrentStart(ctx, gen, func() {
-		v, ok := startPhase.Load(e.base.name)
-		if !ok {
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startCountPolls*startCountPoll+10*time.Second)
+	defer cancel()
+	for i := 0; ; i++ {
+		err := e.underStart(dctx, ec2Placement{gen: gen}, func(context.Context) error {
+			v, ok := startPhase.Load(e.base.name)
+			if !ok {
+				return nil
+			}
+			if s, _ := v.(string); !strings.HasPrefix(s, blockedPhasePrefix) {
+				startPhase.CompareAndDelete(e.base.name, v)
+			}
+			return nil
+		})
+		if err == nil || errors.Is(err, errStartSuperseded) {
 			return
 		}
-		if s, _ := v.(string); !strings.HasPrefix(s, blockedPhasePrefix) {
-			startPhase.CompareAndDelete(e.base.name, v)
+		if i == startCountPolls || e.sleep(dctx, startCountPoll) != nil {
+			log.Printf("ecs-ec2 start: the progress shown for %s could not be cleared: %v", e.base.name, err)
+			return
 		}
-	})
+	}
+}
+
+// startCountPolls x startCountPoll is how long the end of a background Start asks again for a
+// start count it cannot read.
+const (
+	startCountPolls = 10
+	startCountPoll  = 2 * time.Second
+)
+
+// supersededForSure is superseded for a Start that would be dropped on the answer: a count that
+// cannot be read is asked for again before it counts as "superseded".
+func (e *ecsEC2Runtime) supersededForSure(ctx context.Context, p ec2Placement) bool {
+	if p.gen == 0 {
+		return false
+	}
+	for i := 0; ; i++ {
+		moved, err := e.startedSince(ctx, p.gen)
+		if err == nil {
+			return moved
+		}
+		if i == startCountPolls || e.sleep(ctx, startCountPoll) != nil {
+			log.Printf("ecs-ec2 start: dropping the start of %s: %v", e.base.name, err)
+			return true
+		}
+	}
 }
 
 // superseded reports whether a later Start has begun since p's. A Stop that counts as a
@@ -642,7 +683,7 @@ func (e *ecsEC2Runtime) converge(ctx context.Context, p ec2Placement, prep ec2Pr
 		log.Printf("ecs-ec2 start: slot %s is not coming back; re-placing %s", p.instanceID, e.base.name)
 		// Not startSuperseded: a count that cannot be read may hide a Stop, and placing the
 		// home would write back the claim that Stop has dropped.
-		if e.superseded(ctx, p) || !e.ifCurrentStart(ctx, p.gen, func() { e.setPhase("slot: replacing") }) {
+		if e.supersededForSure(ctx, p) || !e.ifCurrentStart(ctx, p.gen, func() { e.setPhase("slot: replacing") }) {
 			return
 		}
 		next, perr := e.placeHome(ctx)
@@ -1216,7 +1257,7 @@ func (e *ecsEC2Runtime) waitHomeOff(ctx context.Context, volumeID, instanceID st
 					last = fmt.Errorf("it is still %s on %s", a.State, aws.ToString(a.InstanceId))
 				}
 			}
-			if last == nil && len(out.Volumes[0].Attachments) == 0 && out.Volumes[0].State != ec2types.VolumeStateAvailable {
+			if last == nil && attachedInstance(&out.Volumes[0]) == "" && out.Volumes[0].State != ec2types.VolumeStateAvailable {
 				last = fmt.Errorf("it is attached nowhere and still %s", out.Volumes[0].State)
 			}
 			if last == nil {

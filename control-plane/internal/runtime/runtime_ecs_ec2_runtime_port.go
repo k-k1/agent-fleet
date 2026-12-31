@@ -404,7 +404,7 @@ func (e *ecsEC2Runtime) startFrom(ctx context.Context, gen int64) error {
 				defer e.clearProgressPhase(c, place.gen)
 				// Not startSuperseded: a count that cannot be read may hide a Stop, and
 				// placing the home would write back the claim that Stop has dropped.
-				if e.superseded(c, place) {
+				if e.supersededForSure(c, place) {
 					return
 				}
 				next, perr := e.placeHome(c)

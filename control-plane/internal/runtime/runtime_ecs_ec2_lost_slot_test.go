@@ -96,6 +96,20 @@ func (s *countUnread) CPCounter(ctx context.Context, name string) (int64, error)
 	return s.fakeLeaseStore.CPCounter(ctx, name)
 }
 
+// countBlinks is a lease store that fails the next `left` reads of the start count.
+type countBlinks struct {
+	*fakeLeaseStore
+	left int
+}
+
+func (s *countBlinks) CPCounter(ctx context.Context, name string) (int64, error) {
+	if s.left > 0 {
+		s.left--
+		return 0, errors.New("store down")
+	}
+	return s.fakeLeaseStore.CPCounter(ctx, name)
+}
+
 // detachRefused fails every ordinary DetachVolume; gone says whether the home is off the box
 // all the same. A forced one goes through, so a fallback to it moves the home.
 type detachRefused struct {
@@ -655,6 +669,88 @@ func TestECSEC2LostSlotPlacesNothingOnAnUnreadCount(t *testing.T) {
 			}
 			if phase := h.rt.BootPhase(); phase == "slot: replacing" {
 				t.Errorf("phase = %q after a Stop", phase)
+			}
+		})
+	}
+}
+
+// A start count that cannot be read for a moment, with no Stop behind it, costs nothing. One
+// that stays unreadable ends the Start, and its progress is cleared once the count is back: the
+// Console shows a stopped workspace with a phase as preparing.
+func TestECSEC2LostSlotOutlastsAnUnreadCount(t *testing.T) {
+	for _, inline := range []bool{true, false} {
+		for _, tc := range []struct {
+			name   string
+			reads  int // failed reads of the count before it is back
+			placed bool
+		}{{"back at once", 3, true}, {"back after the Start was dropped", startCountPolls + 3, false}} {
+			t.Run(tc.name+map[bool]string{true: ", found by the request", false: ", found in the background"}[inline], func(t *testing.T) {
+				ctx := context.Background()
+				h := wedgedSlotHarness(t)
+				st := &countBlinks{fakeLeaseStore: newFakeLeaseStore()}
+				h.rt.leases = st
+				h.ec2.addSlot("i-good", "ap-northeast-1a", "m7i.large", true, false)
+				h.ci.registered["i-good"] = true
+				t.Cleanup(func() { h.rt.setPhase("") })
+				calls := 0
+				if inline {
+					h.ci.registered["i-dead"] = true
+					h.ci.onDescribeCI = func() {
+						if calls++; calls > 1 {
+							h.ci.registered["i-dead"] = false
+						}
+					}
+				}
+				h.rt.ec2 = &slowDetach{ec2API: h.ec2, h: h}
+				broke := false
+				h.rt.sleep = func(context.Context, time.Duration) error {
+					if !broke && callIndex(h, "StopInstances i-dead") >= 0 {
+						broke, st.left = true, tc.reads
+					}
+					return nil
+				}
+				if err := h.rt.Start(ctx); err != nil {
+					t.Fatal(err)
+				}
+				h.runDeferred(ctx)
+				if !broke || st.left > 0 {
+					t.Fatalf("positive control: broke = %v, %d failed reads left", broke, st.left)
+				}
+				if got := attachedInstance(h.ec2.volumes["vol-1"]) == "i-good"; got != tc.placed {
+					t.Errorf("placed = %v, want %v: %q", got, tc.placed, h.ec2.calls)
+				}
+				if phase := h.rt.BootPhase(); phase != "" {
+					t.Errorf("phase = %q after the Start ended", phase)
+				}
+			})
+		}
+	}
+}
+
+// Another slot's attachment ends the wait only while it holds the volume. placeHome does not
+// follow a record that has ended, so the volume still has to become available.
+func TestECSEC2WaitHomeOffReadsOnlyLiveAttachments(t *testing.T) {
+	for state, wait := range map[ec2types.VolumeAttachmentState]bool{
+		ec2types.VolumeAttachmentStateAttached:  false,
+		ec2types.VolumeAttachmentStateAttaching: false,
+		ec2types.VolumeAttachmentStateDetached:  true,
+	} {
+		t.Run(string(state), func(t *testing.T) {
+			h := wedgedSlotHarness(t)
+			vol := h.ec2.volumes["vol-1"]
+			vol.State = ec2types.VolumeStateInUse
+			vol.Attachments = []ec2types.VolumeAttachment{{InstanceId: aws.String("i-other"), State: state}}
+			slept := false
+			h.rt.sleep = func(context.Context, time.Duration) error {
+				slept = true
+				homeOff(h)
+				return nil
+			}
+			if err := h.rt.waitHomeOff(context.Background(), "vol-1", "i-dead"); err != nil {
+				t.Fatal(err)
+			}
+			if slept != wait {
+				t.Errorf("waited = %v, want %v", slept, wait)
 			}
 		})
 	}
