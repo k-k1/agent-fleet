@@ -47,8 +47,12 @@ function App() {
   return ui((s) => s.settingsOpen) ? <SettingsScreen /> : null;
 }
 
-/** A layer that closes steps back in the history, and the step arrives in a later task. */
-const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 20))));
+/** A layer that closes steps back in the history, and the step arrives in a later task. Several short waits, not one long:
+ *  the step is a chain of timers, and on a busy host they are all due at once. */
+const settle = () =>
+  act(async () => {
+    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 4));
+  });
 async function open(ask: () => void = () => ui.getState().openTenantSettings("members")) {
   act(ask);
   host = document.body.appendChild(document.createElement("div"));

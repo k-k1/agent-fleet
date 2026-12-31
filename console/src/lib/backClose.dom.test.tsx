@@ -15,8 +15,12 @@ const Layer = ({ name }: { name: string }) => {
   return null;
 };
 const draw = () => root.render(up.map((n) => <Layer key={n} name={n} />));
-/** jsdom answers a step in the history a task or two later. */
-const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 20))));
+/** jsdom answers a step in the history a task or two later. Several short waits, not one long:
+ *  the step is a chain of timers, and on a busy host they are all due at once. */
+const settle = () =>
+  act(async () => {
+    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 4));
+  });
 const show = async (...names: string[]) => {
   up = names;
   await act(async () => draw());

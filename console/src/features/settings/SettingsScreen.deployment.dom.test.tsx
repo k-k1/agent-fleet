@@ -18,14 +18,17 @@ let forbidden = false;
 let warnings: string[] | undefined;
 /** undefined: a Control Plane from before the engines panel, which answers 404. */
 let engines: unknown[] | undefined;
+let cost = false;
 /** While set, a read of the tenants waits here for the test to answer it. */
 let held: ((answer: unknown) => void)[] | null = null;
+/** Paths whose answer waits here until the test lets it go. */
+const late = new Map<string, (() => void)[]>();
 const reads: string[] = [];
 const answer = (path: string): unknown => {
   if (path === "api/admin/tenants") return forbidden ? { error: { code: "forbidden" } } : { tenants, super_admin: isSuper, deployment_warnings: warnings };
   if (path === "api/admin/ec2-pool") return { runtime: "other" };
   if (path === "api/admin/engines") return engines ? { engines } : Promise.reject(new Error("404"));
-  if (path === "api/cost/profile") return { runtime: "", available: false, verified: false };
+  if (path === "api/cost/profile") return { runtime: "ecs", available: cost, verified: false };
   const members = /^api\/admin\/tenants\/([^/]+)\/members$/.exec(path);
   if (members) return { members: ["ann", "bob"].map((k) => ({ user_key: `${k}-${members[1]}`, email: `${k}@example.com`, role: "member", status: "active" })) };
   if (path.endsWith("/idp")) return { providers: [] };
@@ -36,6 +39,7 @@ vi.mock("../../core/api/client.ts", async (importActual) => ({
   ...(await importActual<typeof import("../../core/api/client.ts")>()),
   api: (path: string) => {
     reads.push(path);
+    if (late.has(path)) return new Promise((r, no) => late.get(path)!.push(() => void Promise.resolve(answer(path)).then(r, no)));
     return held && path === "api/admin/tenants" ? new Promise((r) => held!.push(r)) : Promise.resolve(answer(path));
   },
   apiJSON: () => Promise.resolve({}),
@@ -59,8 +63,12 @@ function App() {
   return ui((s) => s.settingsOpen) ? <SettingsScreen /> : null;
 }
 
-/** A layer that closes steps back in the history, and the step arrives in a later task. */
-const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 20))));
+/** A layer that closes steps back in the history, and the step arrives in a later task. Several short waits, not one long:
+ *  the step is a chain of timers, and on a busy host they are all due at once. */
+const settle = () =>
+  act(async () => {
+    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 4));
+  });
 async function open(ask: () => void = () => ui.getState().openAdmin()) {
   act(ask);
   host = document.body.appendChild(document.createElement("div"));
@@ -117,6 +125,8 @@ beforeEach(() => {
   forbidden = false;
   warnings = engines = undefined;
   held = null;
+  cost = false;
+  late.clear();
   reads.length = 0;
   tenants = TENANTS;
   useTenantStore.setState({ whoami: { home_wipe: true } as never, superAdmin: true, tenants: [] as never });
@@ -268,6 +278,73 @@ describe("where it was left", () => {
     await open();
     expect([page(), cards()]).toEqual(["deployment.tenants", 2]);
     expect(lastAdminPlace().root).toBe("engines");
+  });
+});
+
+describe("a remembered page whose offer is answered late", () => {
+  const hold = (path: string) => void late.set(path, []);
+  const letGo = (path: string) =>
+    run(() => {
+      const waiting = late.get(path)!;
+      late.delete(path);
+      waiting.forEach((go) => go());
+    });
+  const loading = () => q(".settings-content .admin")!.textContent === t("common.loading");
+
+  // A page shown in the meantime could be typed into, and the answer would take it away unasked.
+  it.each([
+    ["engines", "api/admin/engines"],
+    ["engine-tokens", "api/admin/engines"],
+    ["pool", "api/admin/ec2-pool"],
+    ["cost", "api/cost/profile"],
+  ])("shows no other page until then: %s", async (key, path) => {
+    at({ root: key });
+    hold(path);
+    await open();
+    expect([loading(), cards()]).toEqual([true, 0]);
+    // Another page can be picked, and the answer leaves it alone.
+    await click('[data-section="deployment.tenants"]');
+    await run(() => all(".settings-content button").find((e) => e.textContent?.includes(t("admin.new_tenant")))!.click());
+    const slug = () => q<HTMLInputElement>(`input[placeholder="${t("admin.slug_ph")}"]`);
+    await type(slug()!, "gamma");
+    if (key !== "pool") [engines, cost] = [[], true];
+    await letGo(path);
+    expect([page(), slug()?.value]).toEqual(["deployment.tenants", "gamma"]);
+  });
+
+  it("shows the list once the page turns out not to be offered", async () => {
+    at({ root: "cost" });
+    hold("api/cost/profile");
+    await open();
+    await letGo("api/cost/profile");
+    expect([page(), cards()]).toEqual(["deployment.tenants", 2]);
+  });
+
+  it.each([true, false])("waits for the costs of a tenant too (offered: %s)", async (offered) => {
+    at({ scope: "acme", scopeSection: "cost" });
+    hold("api/cost/profile");
+    cost = offered;
+    await open();
+    expect(loading()).toBe(true);
+    await letGo("api/cost/profile");
+    expect([page(), loading()]).toEqual([offered ? "tenant.cost" : "tenant.limits", false]);
+  });
+
+  it.each([
+    ["not offered then", undefined, []],
+    ["offered then", [], undefined],
+  ])("waits again on the next visit: %s", async (_, before, after) => {
+    at({ root: "engines" });
+    engines = before;
+    await open();
+    expect(page()).toBe(before ? "deployment.engines" : "deployment.tenants");
+    await click('[data-scope="me"]');
+    hold("api/admin/engines");
+    engines = after;
+    await click('[data-scope="deployment"]');
+    expect(loading()).toBe(true);
+    await letGo("api/admin/engines");
+    expect(page()).toBe(after ? "deployment.engines" : "deployment.tenants");
   });
 });
 

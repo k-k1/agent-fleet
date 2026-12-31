@@ -86,10 +86,14 @@ export function useAdminPages(
       setScope((cur) => link.slug || cur || lastTenantSlug() || null);
     }
   }
-  if (!active && (tenants || member || failed)) {
+  // What is offered is asked again on the next visit. An answer left from this one would show a page
+  // there that the new answer can take away.
+  if (!active && (tenants || member || failed || pool !== null || enginesPanel !== null)) {
     setTenants(null);
     setMember(null);
     setFailed(false);
+    setPool(null);
+    setEnginesPanel(null);
   }
 
   // Only the newest read counts: one begun before the scope was left would put its older tenants under
@@ -156,10 +160,13 @@ export function useAdminPages(
   const offers = { pool: pool === true, cost: !!costProfile?.available, engines: enginesPanel === true };
   const groups = forbidden ? [] : scope ? tenantScopeGroups({ cost: offers.cost }) : adminRootGroups(offers);
   // A remembered item this rail does not offer (a conditional item whose probe says no, or a key
-  // from an older build) shows the level's entrance instead. The stored value is left alone, so
-  // an item whose probe is still in flight comes back once it answers.
-  const offered = (key: string) => groups.some((g) => g.items.some(([k]) => k === key));
-  const shown = scope ? (offered(scopeSection) ? scopeSection : "limits") : offered(rootSection) || held ? rootSection : "tenants";
+  // from an older build) shows the level's entrance instead; the stored value is left alone. While its
+  // probe is in flight neither page shows: the late answer would take the entrance away together with
+  // what was typed there, and nobody would be asked.
+  const wanted = scope ? scopeSection : rootSection;
+  const pending = !forbidden && (scope ? wanted === "cost" && costOffer === null : pageOffer === null);
+  const offered = groups.some((g) => g.items.some(([k]) => k === wanted));
+  const shown = offered || held || pending ? wanted : scope ? "limits" : "tenants";
   const at = (section: string, slug: string | null = scope, userKey?: string): SettingsPlace => ({ area: "deployment", section, slug, userKey });
 
   const dropLink = () => {
@@ -212,6 +219,7 @@ export function useAdminPages(
     if (forbidden) return <p className="muted pad">{tr("admin.forbidden")}</p>;
     if (tenants === null) return <p className="muted pad">{tr("common.loading")}</p>;
     if (held) return null;
+    if (pending) return <p className="muted pad">{tr("common.loading")}</p>;
     if (!scope) return <AdminRootBody section={shown} tenants={tenants} offers={offers} onReload={load} onOpenTenant={openTenant} />;
     return (
       <TenantScopeBody

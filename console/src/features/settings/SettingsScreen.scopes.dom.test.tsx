@@ -61,8 +61,12 @@ const click = (sel: string) => act(async () => q(sel)!.click());
 const pickScope = (k: string) => click(`[data-scope="${k}"]`);
 const pick = (k: string) => click(`.settings-rail-item[data-section="${k}"]`);
 const nameField = () => q('.settings-content [data-settings-item="tokens.issue"] input') as HTMLInputElement;
-/** A layer that closes steps back in the history, and the step arrives in a later task. */
-const traversed = () => act(async () => void (await new Promise((r) => setTimeout(r, 20))));
+/** A layer that closes steps back in the history, and the step arrives in a later task. Several short waits, not one long:
+ *  the step is a chain of timers, and on a busy host they are all due at once. */
+const traversed = () =>
+  act(async () => {
+    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 4));
+  });
 const pressBack = async () => {
   await act(async () => history.back());
   await traversed();

@@ -312,6 +312,7 @@ describe("work-item launch through the branch-name resolver", () => {
       branchName = async () => resolved();
       await render();
       act(() => root!.unmount());
+      await advance(10); // the modal's step back in the history, which is a timer in jsdom
       const baseline = vi.getTimerCount();
       vi.clearAllTimers();
       root = createRoot(host);
@@ -321,6 +322,7 @@ describe("work-item launch through the branch-name resolver", () => {
       expect(asks).toBe(1);
       act(() => root!.unmount());
       root = null;
+      await advance(10);
       expect(vi.getTimerCount()).toBe(baseline);
       await act(async () => void (await vi.advanceTimersByTimeAsync(300_000)));
       expect(asks).toBe(1);
