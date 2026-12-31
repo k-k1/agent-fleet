@@ -42,6 +42,8 @@ func httpHome(t *testing.T) (home, wt string) {
 
 func TestHandlers(t *testing.T) {
 	_, wt := httpHome(t)
+	handlerProcRoot = t.TempDir()
+	t.Cleanup(func() { handlerProcRoot = "" })
 	old := time.Now().Add(-90 * 24 * time.Hour)
 	gd := filepath.Join(filepath.Dir(wt), "app", ".git", "worktrees", "app@wip")
 	for _, p := range []string{filepath.Join(gd, "HEAD"), filepath.Join(gd, "index"), filepath.Join(wt, ".git")} {
