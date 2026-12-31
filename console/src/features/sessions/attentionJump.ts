@@ -65,14 +65,17 @@ function newestUnseen(items: FleetNotification[], name: string): FleetNotificati
  *  one opens what its newest notification points at: a report lives in the operator
  *  conversation, not the reporting session. Being on screen there is what acknowledges it
  *  (wireNotificationReadOnVisibleSessions). A session with both a report and a newer finished
- *  turn keeps its place in the queue after the first stop and is visited again for the other. */
-async function openStop(s: Session, items: FleetNotification[]): Promise<void> {
+ *  turn keeps its place in the queue after the first stop and is visited again for the other.
+ *  Answers the report whose conversation it opened, undefined when it went to the session. */
+async function openStop(s: Session, items: FleetNotification[]): Promise<FleetNotification | undefined> {
   const n = isWaiting(s) ? undefined : newestUnseen(items, s.name);
   if (n && opensConversation(n)) {
     const r = await openNotificationTarget(n, false);
     // The conversation is gone, so nothing can ever show this report again: acknowledge it
     // here, or it would hold the session in the queue and every press would come back to it.
-    if (r.missingConversation !== undefined) void useNotificationStore.getState().markSeen(undefined, [n.id]);
+    // What was opened then, if anything, is the session.
+    if (r.missingConversation === undefined) return n;
+    void useNotificationStore.getState().markSeen(undefined, [n.id]);
     return;
   }
   openSessionFromList(s, false, wsRunning(useWorkspaceStore.getState().state));
@@ -118,15 +121,14 @@ export async function jumpToNextAttention(): Promise<void> {
     const front = layout.cols[0].cells;
     const { setActive } = useLayoutStore.getState();
     if (mobileMatches() && !front.some((c) => c.id === layout.activeCellId)) setActive(front[0].id);
-    await openStop(target, items);
+    const report = await openStop(target, items);
     // A press that outlived its guard (a hung fetch) must not claim the walk for a place the
     // user has since moved on from.
     if (busySince !== started || Date.now() - started >= BUSY_MS) return;
     // The stop had its own pane in a column that a phone hides.
     const { layout: opened, swapPanes } = useLayoutStore.getState();
     const at = activePane(opened);
-    const note = isWaiting(target) ? undefined : newestUnseen(items, target.name);
-    const there = note ? destinationShown(note, at, sessions, opened) : shownSession(at, sessions, opened) === target.name;
+    const there = report ? destinationShown(report, at, sessions, opened) : shownSession(at, sessions, opened) === target.name;
     if (there && !visibleActivePane(opened, mobileMatches())) swapPanes(opened.activeCellId, opened.cols[0].cells[0].id);
     landedAt = placeKey(useLayoutStore.getState().layout);
     walk = next;

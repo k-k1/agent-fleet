@@ -26,12 +26,13 @@ vi.mock("./open.ts", () => ({
     return true;
   },
 }));
+let fallback = ""; // the session that a report opens once its conversation is gone
 let conversationResult: { opened: boolean; missingConversation?: string } = { opened: true };
 vi.mock("../notifications/store.ts", async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
   openNotificationTarget: async (n: { payload: { conversation_id: string } }) => {
     opened.push("conversation:" + n.payload.conversation_id);
-    setLayout(show("", { kind: "chat", conversationId: n.payload.conversation_id, draftAssistantId: null }));
+    setLayout(fallback ? show(fallback) : show("", { kind: "chat", conversationId: n.payload.conversation_id, draftAssistantId: null }));
     return conversationResult;
   },
 }));
@@ -92,6 +93,19 @@ describe("jumpToNextAttention", () => {
       expect(atOpen!.activeCellId).toBe("g9");
       expect(useLayoutStore.getState().layout).toBe(atOpen);
       expect(cells()).toEqual(["g9", "g0"]);
+    });
+
+    it("brings over the reporting session's pane when the conversation is gone", async () => {
+      useSessionsStore.setState({ sessions: [{ name: "reported", kind: "claude", alive: true, state: "" }] });
+      useNotificationStore.setState({ items: [note("e1", "reported", "session-report", "2026-09-27T10:00:00Z", { conversation_id: "gone" })] });
+      conversationResult = { opened: true, missingConversation: "Gone" };
+      fallback = "reported";
+      setLayout = (l) => useLayoutStore.setState({ layout: beside(l) });
+      useLayoutStore.setState({ layout: beside(show("other")) });
+      await jumpToNextAttention();
+      fallback = "";
+      expect(opened).toEqual(["conversation:gone"]);
+      expect(cells()).toEqual(["g0", "g9"]);
     });
 
     it("moves no pane that is not the stop's", async () => {
