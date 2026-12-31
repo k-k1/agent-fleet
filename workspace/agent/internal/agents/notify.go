@@ -152,6 +152,19 @@ func NoteInputTaken(name string, in TurnInput) {
 	}
 }
 
+// OnInputNotTaken is told that the input with the ClientMessageID id left the queue of the session
+// name and its runtime is not known to have it. unsent: it certainly has not, because it refused it
+// or the input was dropped before it went out. Set once at boot, under OnInputTaken's rules.
+var OnInputNotTaken func(name, id string, unsent bool)
+
+// NoteInputNotTaken is called by a driver or its queue. A call that timed out or lost its connection
+// is not unsent.
+func NoteInputNotTaken(name string, in TurnInput, unsent bool) {
+	if f := OnInputNotTaken; f != nil && in.ClientMessageID != "" {
+		f(name, in.ClientMessageID, unsent)
+	}
+}
+
 // MarkTurnStartRun is MarkTurnStart for a turn whose input the driver has in hand: the turn's
 // end is then attributed to that input's run by identity rather than by timing.
 func MarkTurnStartRun(sid string, in TurnInput) {

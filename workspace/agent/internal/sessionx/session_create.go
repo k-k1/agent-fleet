@@ -122,7 +122,7 @@ func (c *createRun) validateKind() bool {
 // validateProject refuses a project named on any other route than the signed launch: a session
 // could otherwise put itself, or a child, into one.
 func (c *createRun) validateProject() bool {
-	if c.req.ProjectID != "" && c.req.projectID == "" {
+	if (c.req.ProjectID != "" || c.req.Coordinator) && c.req.projectID == "" {
 		httpx.WriteErr(c.w, http.StatusForbidden, "project_launch_only", "a session joins a project only through a launch by the member")
 		return false
 	}
@@ -837,6 +837,9 @@ func (c *createRun) armMeta() (session.Meta, bool) {
 		// and turning contributor mode on is the member's decision (ui_prefs.go's mark gate).
 		MuseContributorMode: contributorModeOn(c.kind),
 	}
+	if req.coordinator {
+		meta.CoordinatorKey = newCoordinatorKey()
+	}
 	if c.queueRepo {
 		// The same directory can have left ~/repos (a ~/repos that is a link, pointed elsewhere).
 		if k := PlaceOf(req.Dir).Kind; k != session.PlaceRepo && k != session.PlaceWorktree {
@@ -901,6 +904,17 @@ func (c *createRun) armMeta() (session.Meta, bool) {
 
 // publish writes the meta before the first prompt or releasing the folder reservation.
 func (c *createRun) publish(m session.Meta) bool {
+	if m.CoordinatorKey != "" {
+		// From before the record until it has the role: see HandleArchiveSession. The list can show
+		// the session by its pane before that, so somebody can be at work on it already.
+		unlock, ok := moveOpLock(m.Name)
+		if !ok {
+			abandonLaunch(m)
+			httpx.WriteErr(c.w, http.StatusConflict, "project_prompt_busy", "something else was done to the session while it was being started")
+			return false
+		}
+		defer unlock()
+	}
 	if !c.storeProjectPrompt(m) {
 		return false
 	}
@@ -913,7 +927,7 @@ func (c *createRun) publish(m session.Meta) bool {
 		httpx.WriteErr(c.w, http.StatusInternalServerError, errCodeMetaWriteFailed, err.Error())
 		return false
 	}
-	return true
+	return c.appointCreated(m)
 }
 
 // recordCreator names this session as the creator of the worktree the create made. It runs once
@@ -1061,7 +1075,10 @@ func (c *createRun) launch(meta session.Meta) {
 				deliveryID = req.projectPrompt.messageID()
 			}
 			status.MarkFirstTurnDelivering(session.UUID(meta.Dir, name), deliveryID)
-			if err := h.Send(agents.TurnInput{Prompt: p, ClientMessageID: deliveryID, Origin: createTurnOrigin(req, c.spawnParent),
+			if req.projectPrompt != nil {
+				awaitOutcome(meta, *req.projectPrompt)
+			}
+			if err := h.Send(agents.TurnInput{Prompt: p, ClientMessageID: deliveryID, OwnTurn: req.projectPrompt != nil, Origin: createTurnOrigin(req, c.spawnParent),
 				Instr: req.instr, Schedule: scheduleRefOf(req.Source, req.ScheduleID, req.ScheduleSlot)}); err != nil {
 				log.Printf("managed initial prompt %s: %v", name, err)
 				meta.InitialPromptState = session.InitialPromptFailed

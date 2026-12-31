@@ -311,6 +311,9 @@ type Session struct {
 	// No DB-mirror columns: the prompt only means something while the Agent answers.
 	ProjectID     string         `json:"projectId,omitempty"`
 	ProjectPrompt *ProjectPrompt `json:"projectPrompt,omitempty"`
+	// Coordinator: the current coordinator of its project. Absent here the Console would offer a
+	// second one, and the acts the Agent refuses for it.
+	Coordinator bool `json:"coordinator,omitempty"`
 	// Origin: who raised the session (ADR 0073) — "session" marks a child another session
 	// spawned, the one thing originSession cannot say (a fork or a launched handoff proposal
 	// carries a lineage too). The Console's "don't notify when a child session is waiting for

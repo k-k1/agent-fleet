@@ -75,6 +75,12 @@ func HandleSessionDriver(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, wireSession(m, tmuxx.HasSession(session.TmuxName(name)) || ManagedAlive(m)))
 		return
 	}
+	if !canCoordinate(m.Kind, target) {
+		if ref := refuseForCoordinator(m); ref != nil {
+			httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
+			return
+		}
+	}
 	// A route that holds only under one execution method (agents.RouteDriverChecker) refuses the
 	// switch before anything is stopped.
 	if ref := checkRouteDriver(m.Kind, m.Route, target); ref != nil {

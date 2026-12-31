@@ -386,7 +386,7 @@ func driveTools() []toolSpec {
 				if a.Name == "" {
 					return mcpToolErr(req.ID, "name（セッション名）が必要です")
 				}
-				out, err := AgentPOST("/sessions/"+url.PathEscape(a.Name)+"/archive", nil)
+				out, err := AgentPOST("/sessions/"+url.PathEscape(a.Name)+"/archive?unless_coordinator=1", nil)
 				if err != nil {
 					return mcpToolErr(req.ID, "セッションのアーカイブに失敗しました: "+err.Error())
 				}

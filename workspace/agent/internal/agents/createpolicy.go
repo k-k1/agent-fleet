@@ -27,3 +27,10 @@ type CreateTraits struct {
 	// the kind has no such mode.
 	ContributorModePref string
 }
+
+// Coordinating is an optional capability: a session of the kind can be a project's coordinator
+// under some execution method. Claim one only when the project's block was seen to come back after
+// a compaction under it (ADR 0158, "Measured before the coordinator").
+type Coordinating interface {
+	CanCoordinate(driver string) bool
+}

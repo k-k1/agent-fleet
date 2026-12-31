@@ -96,9 +96,25 @@ func runChildrenListed(name string) ([]string, error) {
 // writeArchiveGuardErr answers a refused conditional archive: 409 for a listed run child, 503 when
 // the list could not be read whole (try again).
 func writeArchiveGuardErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, errCoordinatorKept) {
+		httpx.WriteErr(w, http.StatusConflict, "project_coordinator", err.Error())
+		return
+	}
 	if errors.Is(err, errRunChildListed) {
 		httpx.WriteErr(w, http.StatusConflict, errCodeRunChildListed, err.Error())
 		return
 	}
 	httpx.WriteErr(w, http.StatusServiceUnavailable, "session_list_unreadable", "not archived: "+err.Error())
+}
+
+// errCoordinatorKept refuses an assistant's archive of a project's coordinator, or of a session that
+// is being started as one, which could become it between the look and the stop. An archive ends the role, so
+// only the member does it (ADR 0158 decision 9).
+var errCoordinatorKept = errors.New("this session is, or was started to be, the coordinator of a project: only the member archives it, from the Console")
+
+func refuseIfCoordinator(name string) error {
+	if m, ok := session.ReadMeta(name); ok && refuseForCoordinator(m) != nil {
+		return errCoordinatorKept
+	}
+	return nil
 }

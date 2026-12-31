@@ -159,7 +159,7 @@ func archiveExpiredStopped(name, stoppedAt string, now time.Time) (session.Meta,
 	}
 	defer mu.Unlock()
 	return UpdateSessionMeta(name, func(cur *session.Meta) bool {
-		if cur.Locked || cur.Archived || cur.StoppedAt != stoppedAt || awaitsBookedResume(*cur, now) {
+		if cur.Locked || cur.Archived || cur.StoppedAt != stoppedAt || awaitsBookedResume(*cur, now) || mayBeCoordinator(*cur) {
 			return false
 		}
 		markArchived(cur)

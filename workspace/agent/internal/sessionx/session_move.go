@@ -308,6 +308,9 @@ func HandleSessionMove(w http.ResponseWriter, r *http.Request) {
 
 // checkMoveRequest refuses what no state of the source could make possible.
 func checkMoveRequest(ctx context.Context, src session.Meta, req moveRequest) error {
+	if ref := refuseForCoordinator(src); ref != nil {
+		return &moveError{Status: ref.Status, Code: ref.Code, Message: ref.Message}
+	}
 	if !AgentOf(src.Kind).Caps().CanTranscript {
 		return &moveError{Status: http.StatusBadRequest, Code: "move_unsupported_source",
 			Message: "only a session with a readable conversation can be moved"}

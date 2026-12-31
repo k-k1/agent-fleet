@@ -823,7 +823,11 @@ func (h *threadHandle) accept(in agents.TurnInput) (queued bool, err error) {
 		h.mu.Unlock()
 		return false, nil // resend: the ledger makes it idempotent (§4)
 	}
-	h.replaceAsks(in)
+	// The running turn can be asleep until its question is answered, and an OwnTurn input waits for
+	// that turn to end: withdrawing the question here would block both.
+	if !in.OwnTurn || !h.running {
+		h.replaceAsks(in)
+	}
 	// An externally running turn taken over by Resume has no pump goroutine. In that case
 	// wait until the turn/completed dispatcher wakes the queue, so no second turn/start is
 	// issued.
@@ -972,6 +976,8 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 	}, 30*time.Second)
 	lease.Release()
 	if err != nil {
+		_, refused := codexErrorFromRPC(err)
+		agents.NoteInputNotTaken(h.name, in, refused)
 		h.mu.Lock()
 		sameGen := h.gen == gen
 		if h.turnEnd == end {
@@ -1017,6 +1023,8 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 	if tr.Turn.ID != "" {
 		// Only the answer names the input: a turn/started of the thread can be another one's.
 		agents.NoteInputTaken(h.name, in)
+	} else {
+		agents.NoteInputNotTaken(h.name, in, false)
 	}
 	// Ahead of the generation check: a turn that started runs on after a reconnect, and its
 	// completion looks for the baseline.

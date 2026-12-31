@@ -692,4 +692,12 @@ export const errors = {
   "err.project_prompt_sent": "最初の依頼はすでに 1 回送られています。",
   "err.project_prompt_busy": "最初の依頼を送っている途中か、セッションを引っ越している途中です。",
   "err.project_prompt_bad_file": "添付ファイルが見つかりません。もう一度追加してください。",
+  "err.project_coordinator": "このセッションはプロジェクトのまとめ役か、まとめ役として起動したものです。代わりに、プロジェクトから新しいまとめ役を起動してください。",
+  "err.coordinator_kind_refused": "このエージェントは、この実行方式ではまとめ役にできません。",
+  "err.coordinator_task_required": "まとめ役の起動には最初の依頼が必要です。入力してください。",
+  "err.coordinator_task_command": "まとめ役は、スラッシュコマンドでは起動できません。最初の依頼を文章で書いてください。",
+  "err.coordinator_steering_off": "まとめ役は自分でセッションを起動しますが、その機能が設定でオフになっています。",
+  "err.coordinator_launching": "このプロジェクトのまとめ役は起動の途中です。最初の依頼が送られるまで待ってください。",
+  "err.coordinator_changed": "このプロジェクトのまとめ役は、別のセッションに替わっています。プロジェクトを確かめてから、もう一度試してください。",
+  "err.coordinator_not_recorded": "新しいまとめ役を記録できなかったため、依頼は送っていません。プロジェクトのまとめ役は変わっていません。",
 };

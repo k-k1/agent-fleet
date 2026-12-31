@@ -41,6 +41,8 @@ type projectPrompt struct {
 	// Attempts counts the deliveries begun. Until the first, the prompt waits for its
 	// attachments and the session's InitialPromptState says nothing about it.
 	Attempts int `json:"attempts"`
+	// Replaces is the coordinator the member saw and wants replaced by this session, "" for none.
+	Replaces string `json:"replaces,omitempty"`
 }
 
 var projectPrompts = fstore.JSON[projectPrompt](paths.AgentStateDir, "session-project-prompt", ".json")
@@ -92,11 +94,41 @@ func WireProjectPrompts() {
 			go noteProjectPromptTaken(name, id) // the caller can hold a driver's lock
 		}
 	}
+	agents.OnInputNotTaken = func(name, id string, unsent bool) {
+		if strings.HasPrefix(id, projectPromptIDPrefix) {
+			go noteProjectPromptNotTaken(name, id, unsent)
+		}
+	}
+}
+
+// noteProjectPromptNotTaken settles the session name as failed when id is the last attempt at its
+// first prompt and certainly did not arrive: a Managed queue accepts what the runtime can still
+// refuse, and what a stop can drop.
+func noteProjectPromptNotTaken(name, id string, unsent bool) {
+	defer appointing.CompareAndDelete(name, id) // last: until then nothing else moves the role
+	last := func() bool {
+		p, ok := projectPrompts.Read(name)
+		return ok && p.messageID() == id
+	}
+	if !unsent || !last() {
+		return
+	}
+	_ = unappoint(name)
+	UpdateSessionMeta(name, func(m *session.Meta) bool {
+		if m.ProjectID == "" || !last() || m.InitialPromptState != session.InitialPromptPending && m.InitialPromptState != session.InitialPromptUnknown {
+			return false
+		}
+		m.InitialPromptState = session.InitialPromptFailed
+		m.InitialPromptReason, m.InitialPromptDetail = "", ""
+		return true
+	})
 }
 
 // noteProjectPromptTaken settles the session name when id is an attempt at its own first prompt.
 // Any attempt counts: the task arrived, also when a later one is on its way.
 func noteProjectPromptTaken(name, id string) {
+	defer appointing.CompareAndDelete(name, id)
+	unsentAttempts.CompareAndDelete(name, id)
 	if p, ok := projectPrompts.Read(name); !ok || !p.sentAs(id) {
 		return
 	}
@@ -110,7 +142,8 @@ func noteProjectPromptTaken(name, id string) {
 	})
 }
 
-// HandleProjectLaunch is POST /projects/launch: a create in a repository of a project.
+// HandleProjectLaunch is POST /projects/launch: a create in a repository of a project, or of its
+// coordinator.
 func HandleProjectLaunch(w http.ResponseWriter, r *http.Request) {
 	if _, ok := memberorigin.FromContext(r.Context()); !ok {
 		httpx.WriteErr(w, http.StatusForbidden, memberorigin.CodeRequired, "this route accepts only a member's request relayed by the Control Plane")
@@ -121,7 +154,7 @@ func HandleProjectLaunch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The project names the place, and the member is the origin: nothing else may.
-	if req.ProjectID == "" || req.ProjectRepo == "" || req.Dir != "" || req.RemoteURL != "" || req.Space != nil ||
+	if req.ProjectID == "" || req.ProjectRepo == "" && !req.Coordinator || req.CoordinatorReplaces != "" && !req.Coordinator || req.Dir != "" || req.RemoteURL != "" || req.Space != nil ||
 		req.Source != "" || req.ReportTo != "" || req.ScheduleID != "" || req.QueueDelivery != nil || req.Studio != "" ||
 		req.Origin != "" && req.Origin != session.OriginUser {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "a launch from a project takes project_id and project_repo, and no other place or origin")
@@ -132,17 +165,31 @@ func HandleProjectLaunch(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "project_kind_refused", "a shell cannot be started from a project")
 		return
 	}
-	launch, err := projectx.ForLaunch(r.Context(), req.ProjectID, req.ProjectRepo)
-	if err != nil {
-		writeProjectLaunchErr(w, err)
-		return
+	var block string
+	if req.Coordinator {
+		if ref := checkCoordinatorLaunch(&req); ref != nil {
+			httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
+			return
+		}
+		dir, b, err := projectx.ForCoordinator(r.Context(), req.ProjectID)
+		if err != nil {
+			writeProjectLaunchErr(w, err)
+			return
+		}
+		req.Dir, block, req.coordinator = dir, b, true
+	} else {
+		launch, err := projectx.ForLaunch(r.Context(), req.ProjectID, req.ProjectRepo)
+		if err != nil {
+			writeProjectLaunchErr(w, err)
+			return
+		}
+		req.Dir, block, req.projectStill = launch.Dir, launch.Block, launch.Still
 	}
-	req.Dir = launch.Dir
-	req.projectID, req.projectStill = req.ProjectID, launch.Still
+	req.projectID = req.ProjectID
 	task := strings.TrimSpace(req.InitialPrompt)
 	req.InitialPrompt = ""
 	if task != "" || req.ProjectFiles {
-		p := projectPrompt{ID: newProjectPromptID(), Project: req.ProjectID, Block: launch.Block, Task: task}
+		p := projectPrompt{ID: newProjectPromptID(), Project: req.ProjectID, Replaces: req.CoordinatorReplaces, Block: block, Task: task}
 		if slashCommand.MatchString(task) {
 			p.Block = ""
 		}
@@ -227,6 +274,16 @@ func hasProjectPrompt(m session.Meta) bool {
 	return !errors.Is(err, os.ErrNotExist)
 }
 
+// readFirstPrompt is the stored first prompt of m. An attempt is counted before the session's state
+// says "pending", and begins after both: with no state yet, a first one was not begun.
+func readFirstPrompt(m session.Meta) (projectPrompt, bool) {
+	p, ok := projectPrompts.Read(m.Name)
+	if p.Attempts == 1 && m.InitialPromptState == "" {
+		p.Attempts = 0
+	}
+	return p, ok
+}
+
 // arrived reports whether m's runtime has the prompt. Nothing that was not attempted has arrived,
 // whatever the session's state says.
 func (p projectPrompt) arrived(m session.Meta) bool {
@@ -239,11 +296,20 @@ func projectPromptWire(m session.Meta) *session.ProjectPrompt {
 	if m.ProjectID == "" {
 		return nil
 	}
-	p, ok := projectPrompts.Read(m.Name)
+	p, ok := readFirstPrompt(m)
 	if !ok || p.arrived(m) {
 		return nil
 	}
 	return &session.ProjectPrompt{ID: p.ID, Waiting: p.Attempts == 0}
+}
+
+// promptStateWire is m's InitialPromptState as the list shows it. The Console offers a project's
+// first prompt again only when it is not "pending", so one that nobody will settle is not shown so.
+func promptStateWire(m session.Meta) string {
+	if m.ProjectID == "" {
+		return m.InitialPromptState
+	}
+	return promptState(m)
 }
 
 type projectDeliverReq struct {
@@ -270,6 +336,10 @@ type projectDeliverWire struct {
 	Held bool `json:"held,omitempty"`
 }
 
+// beforeProjectRaise runs between a delivery's look at the session and its raise. Tests settle an
+// earlier attempt there; nothing else sets it.
+var beforeProjectRaise func()
+
 // HandleProjectDeliver is POST /projects/deliver: it sends a stored first prompt, once its
 // attachments are uploaded, or again on the member's word.
 func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
@@ -292,8 +362,9 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer unlock()
-	p, ok := projectPrompts.Read(name)
 	m, found := session.ReadMeta(name)
+	m.InitialPromptState = promptState(m)
+	p, ok := readFirstPrompt(m)
 	if !ok || !found || p.ID != q.Prompt {
 		httpx.WriteErr(w, http.StatusNotFound, "project_prompt_not_found", "this session has no such first prompt")
 		return
@@ -316,14 +387,35 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if _, busy := appointing.Load(name); busy {
+		httpx.WriteErr(w, http.StatusConflict, "project_prompt_busy", "this session's first prompt is still on its way")
+		return
+	}
+	if p.Attempts > 0 && p.unsent(m) {
+		err := unappoint(name)
+		if err == nil {
+			m, err = saveUnsent(m, p)
+		}
+		if err != nil {
+			writeAppointErr(w, err)
+			return
+		}
+	}
+	if beforeProjectRaise != nil {
+		beforeProjectRaise()
+	}
 	mayDuplicate := p.Attempts > 0
 	p.Attempts++
-	prev, raised, err := raiseProjectPrompt(name, p, q.Again, q.MayDuplicate)
+	prev, raised, err := raiseProjectPrompt(name, p, m.InitialPromptState, q.Again, q.MayDuplicate)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "project_prompt_not_stored", err.Error())
 		return
 	}
 	if raised == 0 {
+		if prev == session.InitialPromptFailed && prev != m.InitialPromptState {
+			httpx.WriteErr(w, http.StatusConflict, "project_prompt_busy", "the attempt before has just failed; send it again")
+			return
+		}
 		switch prev {
 		case metaGone:
 			httpx.WriteErr(w, http.StatusNotFound, "project_prompt_not_found", "this session has no such first prompt")
@@ -337,6 +429,18 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 	}
 	mayDuplicate = mayDuplicate && prev == session.InitialPromptUnknown
 	managed := m.DriverKind() == session.DriverManaged
+	err = appoint(r.Context(), name, p)
+	if errors.Is(err, projectx.ErrNotFound) {
+		if err = nil; p.Attempts == 1 { // deleted since the look above, and nothing was sent yet
+			p.Block = ""
+			err = projectPrompts.Write(name, p)
+		}
+	}
+	if err != nil {
+		settleInitialPrompt(name, raised, session.InitialPromptFailed)
+		writeAppointErr(w, err)
+		return
+	}
 	text := p.prompt(m.Kind, managed)
 	noteProjectPrompt(name, p, text, managed)
 	if !managed {
@@ -352,8 +456,9 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 	}
 	defer lease.Release()
 	// The id names this attempt, so the driver drops a repeat of it and not one the member asks for.
+	awaitOutcome(m, p)
 	held, refuse := sendProjectPrompt(m, agents.TurnInput{Prompt: text, Attachments: p.Files,
-		ClientMessageID: p.messageID(), Origin: turnOrigin("", "")})
+		ClientMessageID: p.messageID(), OwnTurn: true, Origin: turnOrigin("", "")})
 	if refuse != nil {
 		settleInitialPrompt(name, raised, session.InitialPromptFailed)
 		refuse(w)
@@ -433,11 +538,16 @@ const metaGone = "gone"
 // stored after that would outlive its session. Only for a repeat does the state found (prev)
 // speak of this prompt: it is raised again only when again asks for it and it neither arrived nor
 // is on its way, and with duplicate alone when it is not known to have failed. raised is 0 when nothing was raised.
-func raiseProjectPrompt(name string, p projectPrompt, again, duplicate bool) (prev string, raised initialRaise, err error) {
+//
+// seen is the state the caller decided on. Once an attempt has failed since, its role has to be
+// given back first (unappoint), which the caller did not do.
+func raiseProjectPrompt(name string, p projectPrompt, seen string, again, duplicate bool) (prev string, raised initialRaise, err error) {
 	prev = metaGone
-	UpdateSessionMeta(name, func(m *session.Meta) bool {
-		prev = m.InitialPromptState
-		if prev == session.InitialPromptPending || p.Attempts > 1 && (prev == session.InitialPromptDelivered || !again || prev != session.InitialPromptFailed && !duplicate) {
+	// Checked: an attempt sent over a state that still says "failed" would be sent again later
+	// without a word about a duplicate.
+	_, wrote, werr := updateSessionMetaChecked(name, func(m *session.Meta) bool {
+		prev = promptStateLocked(*m)
+		if prev == session.InitialPromptPending || p.Attempts > 1 && (prev != seen || prev == session.InitialPromptDelivered || !again || prev != session.InitialPromptFailed && !duplicate) {
 			return false
 		}
 		if err = projectPrompts.Write(name, p); err != nil {
@@ -448,6 +558,13 @@ func raiseProjectPrompt(name string, p projectPrompt, again, duplicate bool) (pr
 		raised = raiseInitialPromptLocked(name)
 		return true
 	})
+	if werr != nil {
+		err = werr
+		dropInitialRaise(name, raised)
+	}
+	if !wrote {
+		raised = 0
+	}
 	return prev, raised, err
 }
 

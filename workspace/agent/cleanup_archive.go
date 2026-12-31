@@ -888,6 +888,7 @@ func restoreCleanupArchive(id string) (map[string]any, error) {
 		if json.Unmarshal([]byte(s.Meta), &meta) != nil || meta.Name == "" {
 			continue
 		}
+		meta.CoordinatorKey = "" // a restore does not reinstate a coordinator
 		entries = append(entries, archivedMeta{record: s, meta: meta})
 		names = append(names, meta.Name)
 		sessions = append(sessions, s.Name)

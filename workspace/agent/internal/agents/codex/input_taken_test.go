@@ -2,6 +2,7 @@ package codex
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -20,7 +21,13 @@ func TestOnlyAnAnsweredStartIsTaken(t *testing.T) {
 		defer mu.Unlock()
 		got = append(got, name+"/"+id)
 	}
-	t.Cleanup(func() { agents.OnInputTaken = prev })
+	prevNot := agents.OnInputNotTaken
+	agents.OnInputNotTaken = func(name, id string, unsent bool) {
+		if unsent {
+			agents.OnInputTaken(name, "refused:"+id)
+		}
+	}
+	t.Cleanup(func() { agents.OnInputTaken, agents.OnInputNotTaken = prev, prevNot })
 	had := func(id string) bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -66,7 +73,86 @@ func TestOnlyAnAnsweredStartIsTaken(t *testing.T) {
 			t.Fatalf("the answered input was not reported: %v", got)
 		}
 	}
+	if !had("refused:m1") || had("refused:m2") {
+		t.Errorf("refusals reported: %v", got)
+	}
 	if had("m1") {
 		t.Error("the refused input was reported as taken")
 	}
+}
+
+// An input that asks for a turn of its own is not steered past an async question, and a stop that
+// drops it from the queue says so.
+func TestAnInputForItsOwnTurnIsNotSteered(t *testing.T) {
+	var mu sync.Mutex
+	got := map[string]bool{}
+	prev := agents.OnInputNotTaken
+	agents.OnInputNotTaken = func(_, id string, unsent bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		got[id] = unsent
+	}
+	t.Cleanup(func() { agents.OnInputNotTaken = prev })
+	m, h := startAsking(t, "codex-own-turn")
+	held, err := h.SendQueued(agents.TurnInput{Prompt: "task", ClientMessageID: "p1", OwnTurn: true, Origin: agents.Origin{Kind: agents.OriginMember}})
+	if err != nil || !held || m.callCount("turn/steer") != 0 {
+		t.Errorf("held %v, %v, %d steers", held, err, m.callCount("turn/steer"))
+	}
+	DropHandle(h.name)
+	mu.Lock()
+	defer mu.Unlock()
+	if !got["p1"] {
+		t.Errorf("the dropped input was not reported unsent: %v", got)
+	}
+}
+
+// The running turn can sleep until its question is answered, so an input that waits for that turn to
+// end leaves the question up. With nothing running it is written instead of an answer.
+func TestAnInputForItsOwnTurnLeavesTheRunningTurnsQuestion(t *testing.T) {
+	own := agents.TurnInput{Prompt: "task", ClientMessageID: "p1", OwnTurn: true, Origin: agents.Origin{Kind: agents.OriginMember}}
+	for _, answered := range []bool{true, false} {
+		t.Run(fmt.Sprint("answered ", answered), func(t *testing.T) {
+			m, h := startAsking(t, fmt.Sprint("codex-own-turn-asked-", answered))
+			if err := h.Send(own); err != nil {
+				t.Fatal(err)
+			}
+			waitQuestion(t, h, "call_1")
+			if answered {
+				if err := h.Respond(pick("call_1", 1)); err != nil {
+					t.Fatalf("the question can no longer be answered: %v", err)
+				}
+				if n := m.callCount("turn/steer"); n != 1 {
+					t.Errorf("%d answers reached the running turn, want 1", n)
+				}
+			}
+			if n := m.callCount("turn/start"); n != 1 {
+				t.Errorf("%d turns started before the running one ended, want 1", n)
+			}
+			m.complete("completed")
+			waitCodexCalls(t, m, "turn/start", 2)
+			if raw, _ := m.lastCall("turn/start"); inputText(t, raw) != "task" {
+				t.Errorf("the next turn got %q", inputText(t, raw))
+			}
+		})
+	}
+
+	m, h := startAsking(t, "codex-own-turn-idle")
+	m.complete("completed")
+	for deadline := time.Now().Add(waitBackstop); ; time.Sleep(2 * time.Millisecond) {
+		h.mu.Lock()
+		running := h.running
+		h.mu.Unlock()
+		if !running {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the turn did not end")
+		}
+	}
+	waitQuestion(t, h, "call_1")
+	if err := h.Send(own); err != nil {
+		t.Fatal(err)
+	}
+	waitQuestion(t, h, "")
+	waitCodexCalls(t, m, "turn/start", 2)
 }

@@ -445,7 +445,7 @@ func TestMCPCleanupToolsRelay(t *testing.T) {
 	withWriteEnabled(t, true)
 
 	call("archive_session", "slot01")
-	if h := awaitHit(t, got, "archive_session"); h.method != "POST" || h.path != "/sessions/slot01/archive" {
+	if h := awaitHit(t, got, "archive_session"); h.method != "POST" || h.path != "/sessions/slot01/archive" || h.query != "unless_coordinator=1" {
 		t.Fatalf("archive_session hit %s %s", h.method, h.path)
 	}
 	call("delete_worktree", "app@wip-x")

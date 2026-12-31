@@ -150,6 +150,10 @@ func beginSessionMove(ctx context.Context, source, target string) (*sourceMove, 
 	if err := checkMoveSource(m); err != nil {
 		return nil, err
 	}
+	// Again under the lock: its first prompt can have made it one since checkMoveRequest.
+	if ref := refuseForCoordinator(m); ref != nil {
+		return nil, &moveError{Status: ref.Status, Code: ref.Code, Message: ref.Message}
+	}
 	g := retireGate(source)
 	g.RLock()
 	defer g.RUnlock()

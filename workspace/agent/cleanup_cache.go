@@ -393,6 +393,7 @@ func homeRoots(home string) map[string]homeusage.Root {
 		at(".android"):                 {Cat: homeusage.CatTools, Part: ".android"},
 		at(".af-work"):                 {Cat: homeusage.CatAfWork, Part: ".af-work"},
 		at("spaces"):                   {Cat: homeusage.CatSpaces, Part: "spaces"},
+		at(".af-projects"):             {Cat: homeusage.CatAgent, Part: ".af-projects"},
 		paths.AgentDataDir():           {Cat: homeusage.CatAgent, Part: ".local/share/agent-fleet"},
 		cleanupx.CacheRoot():           {Cat: homeusage.CatAgent, Part: ".cache/agent-fleet"},
 		cleanupStoreDir():              {Cat: homeusage.CatTrash, Part: "trash", Reclaimable: true},

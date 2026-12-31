@@ -300,3 +300,21 @@ func TestTrashArchivesTheRecordItCompares(t *testing.T) {
 		t.Fatalf("restored record = %q, %v", got, err)
 	}
 }
+
+// A session taken out of the trash is not its project's coordinator again (ADR 0158 decision 9).
+func TestRestoreDoesNotReinstateACoordinator(t *testing.T) {
+	cacheTestHome(t)
+	tmuxSays(t, tmuxNoServer)
+	m := session.Meta{Name: "scoord1", Dir: t.TempDir(), Kind: "codex", ProjectID: "prj_1", CoordinatorKey: "k"}
+	session.WriteMeta(m)
+	id, _, err := trashSession(m, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restoreCleanupArchive(id); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := session.ReadMeta(m.Name); !ok || got.CoordinatorKey != "" || got.ProjectID != "prj_1" {
+		t.Errorf("restored as %+v, %v", got, ok)
+	}
+}

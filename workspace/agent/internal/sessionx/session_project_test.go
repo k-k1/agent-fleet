@@ -512,7 +512,7 @@ func TestLaunchSeesReplacedMetadata(t *testing.T) {
 func TestNoPromptIsStoredForADeletedSession(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("AF_SESSIONS_DIR", t.TempDir())
-	prev, raised, err := raiseProjectPrompt("sgone01", projectPrompt{ID: "pp_1", Task: "x", Attempts: 1}, false, false)
+	prev, raised, err := raiseProjectPrompt("sgone01", projectPrompt{ID: "pp_1", Task: "x", Attempts: 1}, "", false, false)
 	if prev != metaGone || raised != 0 || err != nil {
 		t.Fatalf("raise = %q, %v, %v", prev, raised, err)
 	}
