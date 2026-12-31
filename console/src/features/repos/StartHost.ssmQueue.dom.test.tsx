@@ -191,14 +191,25 @@ describe("two SSM sign-ins", () => {
     expect(at()).toBe("work");
   });
 
+  it("give the dialog the focus its first Cancel button took away", async () => {
+    const cancel = [...loginPanel()!.querySelectorAll<HTMLButtonElement>("footer button")][0]!;
+    await act(async () => cancel.focus());
+    await click(cancel);
+    expect(shown()).toBe("ssm-2");
+    expect(document.activeElement).toBe(loginPanel());
+  });
+
   it("leave a dialog opened over the first in front when that one is ready", async () => {
     await act(async () => useLaunchTarget.getState().open({ name: "app", path: "/home/dev/repos/app", branch: "main" } as never));
     await settle();
-    const dialog = panels().pop();
+    const dialog = panels().pop()!;
+    const typing = dialog.querySelector("textarea")!;
+    await act(async () => typing.focus());
     ready.add("ssm-1");
     await wait(1600);
     expect(shown()).toBe("ssm-2");
     expect(panels().pop()).toBe(dialog);
+    expect(document.activeElement).toBe(typing);
     await back();
     expect(useLaunchTarget.getState().target).toBeNull();
     expect(shown()).toBe("ssm-2");

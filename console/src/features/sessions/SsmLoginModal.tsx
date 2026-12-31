@@ -7,7 +7,7 @@
 //   ready     → onReady(name) so the caller attaches
 //   error     → shows the failure
 // `start` (resume) first POSTs /start; `force` re-authenticates.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Modal } from "../../ui/Modal.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { useT } from "../../lib/i18n/index.ts";
@@ -24,6 +24,7 @@ interface SsmLoginModalProps {
 
 export function SsmLoginModal({ name, start = false, force = false, onReady, onCancel }: SsmLoginModalProps) {
   const tr = useT();
+  const opened = useRef(name);
 
   const cancel = async () => {
     // Fresh create (New Session): delete the just-created session (it goes to the trash like
@@ -54,17 +55,26 @@ export function SsmLoginModal({ name, start = false, force = false, onReady, onC
       }}
     >
       {/* Keyed: nothing read or polled for one session, and no focus on its Cancel, reaches the next. */}
-      <SsmLoginStep key={name} name={name} start={start} force={force} onReady={onReady} onCancel={cancel} />
+      <SsmLoginStep key={name} replaced={name !== opened.current} name={name} start={start} force={force} onReady={onReady} onCancel={cancel} />
     </Modal>
   );
 }
 
-function SsmLoginStep({ name, start, force, onReady, onCancel }: Required<SsmLoginModalProps>) {
+function SsmLoginStep({ replaced, name, start, force, onReady, onCancel }: Required<SsmLoginModalProps> & { replaced: boolean }) {
+  const body = useRef<HTMLDivElement>(null);
   const [phase, setPhase] = useState("pending");
   const [url, setUrl] = useState("");
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
   const tr = useT();
+
+  // A step that took another's place removed whatever of it had the focus. The dialog gets it, so
+  // the next sign-in is announced and keys start from it. Focus elsewhere (a dialog on top) stays. A
+  // panel summons no soft keyboard, so touch devices need no exception.
+  useEffect(() => {
+    if (replaced && document.activeElement === document.body) body.current?.closest<HTMLElement>(".ui-modal")?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -114,7 +124,7 @@ function SsmLoginStep({ name, start, force, onReady, onCancel }: Required<SsmLog
 
   return (
     <>
-      <div className="ui-modal-body">
+      <div className="ui-modal-body" ref={body}>
         {phase === "error" ? (
           <p className="ssm-error">{tr("sx.ssm_login_failed")}{error ? " " + error : ""}</p>
         ) : phase === "authorize" ? (

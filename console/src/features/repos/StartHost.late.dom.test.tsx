@@ -778,6 +778,22 @@ describe("an SSM login", () => {
     expect(hubBox()).not.toBeNull();
   });
 
+  // Session names are unique only within a workspace, and only among the sessions it still has.
+  it("does not take the hub away for a later sign-in with the name of one a hub waited for", async () => {
+    await seededOpening();
+    await click(document.querySelector(`button[aria-label="${t("ui.close")}"]`));
+    await created(); // ssm-1, alone
+    await act(async () => await new Promise((r) => setTimeout(r, 30)));
+    await seededOpening(); // waits for it
+    await switchTo({ tenant: "other" });
+    expect(hubBox()).not.toBeNull();
+    await openAt("ssm");
+    await click(button("web"));
+    await answerWith(answer, "ssm-1");
+    expect(shown()).toBe("ssm-1");
+    expect(document.querySelectorAll(".ui-modal")).toHaveLength(2);
+  });
+
   // Opened from outside the hub (a clone's toast) over the first sign-in: the next one takes the
   // first's place under it, or what is typed there and its Escape would go to the new sign-in.
   it.each([["finished", "ssm-ready"], ["cancelled", "ssm-cancel"]])("leaves a dialog opened over a sign-in in front when that one is %s", async (_, id) => {

@@ -130,20 +130,22 @@ export function StartHost() {
   // which does nothing once a newer one has the hub. Shown only in the scope it was created in: in
   // another one it would poll, and delete on cancel, a session name that means something else there.
   const refreshSessions = useSessionsStore((s) => s.refresh);
-  const [ssmLogins, setSsmLogins] = useState<{ run: number; chain: string; name: string; close: () => void }[]>([]);
+  const [ssmLogins, setSsmLogins] = useState<{ run: number; chain: number; name: string; close: () => void }[]>([]);
   // One at a time, in the order the creates answered: the one shown is never replaced mid sign-in,
-  // and the next shows when it ends. A chain (named after its first) is one dialog whose contents
-  // change, so the next does not jump above a dialog opened over the one before it.
+  // and the next shows when it ends. A chain is one dialog whose contents change, so the next does
+  // not jump above a dialog opened over the one before it.
+  const chains = useRef(0);
   const login = ssmLogins.find((l) => l.run === switches) ?? null;
   // Dialogs stack in mount order, so a hub opened while a login shows alone would cover it: the
   // hub waits for the chain to end. Not mounted again above it, which would restart its poll.
-  const [hubWaitsFor, setHubWaitsFor] = useState<string | null>(null);
+  const [hubWaitsFor, setHubWaitsFor] = useState<number | null>(null);
   const hubWaits = !!login && hubWaitsFor === login.chain;
   const onSsmStarted = (name: string, close: () => void) => {
     const run = useScopeSwitches.getState().n;
+    const fresh = ++chains.current; // used only when this one starts a chain
     setSsmLogins((cur) => {
       const live = cur.filter((l) => l.run === run);
-      return [...live, { run, chain: live[0]?.chain ?? name, name, close }];
+      return [...live, { run, chain: live[0]?.chain ?? fresh, name, close }];
     });
   };
   // Only this one: a cancel answers after its session's delete, when another login can be showing.
