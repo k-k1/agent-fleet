@@ -1,7 +1,7 @@
 import { useEffect, useState, type RefObject } from "react";
 import { useWorkspaceStore } from "../../../core/store/workspace.ts";
 import { getSettings, subscribe } from "../../../lib/settings.ts";
-import { isAgentPage } from "../agents/agentPages.ts";
+import { isAgentPage, isCatalogPage } from "../agents/agentPages.ts";
 import { AGENT_SECTIONS } from "../items/agents.ts";
 import { orgItemOf, settingsItemOf } from "../items/link.ts";
 import type { ItemText, OrgItem, SettingsItem } from "../items/types.ts";
@@ -46,7 +46,7 @@ function reasonFor(item: SettingsItem, root: HTMLElement): LinkMiss {
   const running = useWorkspaceStore.getState().state === "running";
   // What the Agent or a CLI holds, and what is chosen from a live catalogue, comes from the workspace.
   const fromWorkspace =
-    item.holder === "agent" || item.holder === "cli" || isAgentPage(item.section) || (item.holder === "prefs" && item.values.type === "live");
+    item.holder === "agent" || item.holder === "cli" || isCatalogPage(item.section) || (item.holder === "prefs" && item.values.type === "live");
   if (!running && fromWorkspace) return { item, why: "stopped" };
   // The page of an agent that is not offered, or is switched off, does not name itself (AgentPage).
   if (isAgentPage(item.section) && !root.querySelector(`[data-agent-page="${item.section}"]`)) {

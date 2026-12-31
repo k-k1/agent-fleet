@@ -1029,7 +1029,7 @@
             "type": "string"
           },
           "route_connection": {
-            "description": "経路が使う接続の安定した参照（任意・route と一緒に指定）。anthropic-api は空か ANTHROPIC_API_KEY（設定 > エージェント > モデルの認証情報 > Anthropic API キー に保存した自分のキー）だけ。bedrock は <プロファイル id>@<リージョン>（「モデル経路」のチェックを付けた自分の AWS プロファイル。リージョンは空ならプロファイル自身のもの）。",
+            "description": "経路が使う接続の安定した参照（任意・route と一緒に指定）。anthropic-api は空か ANTHROPIC_API_KEY（設定 > エージェント > Anthropic API キー に保存した自分のキー）だけ。bedrock は <プロファイル id>@<リージョン>（「モデル経路」のチェックを付けた自分の AWS プロファイル。リージョンは空ならプロファイル自身のもの）。",
             "type": "string"
           },
           "subdir": {
@@ -1095,7 +1095,7 @@
             "type": "string"
           },
           "route_connection": {
-            "description": "Stable reference to the connection the route runs on (optional; only with route). anthropic-api takes empty or ANTHROPIC_API_KEY, the Anthropic API key you saved under Settings > Agents > Model credentials > Anthropic API key; bedrock takes <profile id>@<region>, one of your Settings AWS profiles marked as a model route (the region may be empty for the profile's own)",
+            "description": "Stable reference to the connection the route runs on (optional; only with route). anthropic-api takes empty or ANTHROPIC_API_KEY, the Anthropic API key you saved under Settings > Agents > Anthropic API key; bedrock takes <profile id>@<region>, one of your Settings AWS profiles marked as a model route (the region may be empty for the profile's own)",
             "type": "string"
           },
           "space": {

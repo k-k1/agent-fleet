@@ -3,7 +3,7 @@
 // page of the settings needs an entry here and an element naming it with `data-settings-item`;
 // settingsItems.test.ts fails without them.
 import { AGENT_ITEMS, AGENT_SECTIONS } from "./agents.ts";
-import { CHAT, CREDENTIALS, GCP, GIT, MCP, OPS, SSH, SSM, TOKENS, TRACKER } from "./connections.ts";
+import { CHAT, CREDENTIALS, GCP, GIT, MCP, OPS, PROVIDER_SECTIONS, SSH, SSM, TOKENS, TRACKER } from "./connections.ts";
 import {
   ABOUT, ACCOUNT, AIASSIST, ASSISTANT, DISPLAY, IMAGEGEN, INSTRUCTIONS, KEYS, LIMITS, MEMORY, MEMORY_SNAPSHOTS, NOTIFICATIONS, SESSIONS, SKILLS, TTS,
 } from "./personal.ts";
@@ -31,7 +31,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { key: "about", label: "set.tab_about", words: "setw.page_about" },
   { key: "agents", label: "set.tab_agents", words: "setw.page_agents" },
   ...AGENT_SECTIONS,
-  { key: "credentials", label: "set.tab_credentials", words: "setw.page_credentials" },
+  ...PROVIDER_SECTIONS,
   { key: "git", label: "set.tab_git", words: "setw.page_git" },
   { key: "ops", label: "set.tab_ops", words: "setw.page_ops" },
   { key: "tracker", label: "set.tab_tracker", words: "setw.page_tracker" },

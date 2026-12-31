@@ -35,6 +35,7 @@ const { openSettingsItem } = await import("./items/link.ts");
 const { SETTINGS_ITEMS, SETTINGS_SECTIONS } = await import("./items/index.ts");
 const { getSettings, setSettings } = await import("../../lib/settings.ts");
 const { useTenantStore } = await import("../../core/store/tenant.ts");
+const { t } = await import("../../lib/i18n/index.ts");
 
 const kinds = CARD_KINDS.map((kind) => ({ kind, routes: ["anthropic-api"], usableRoutes: ["anthropic-api"] }));
 const catalog = { kinds, access: { policyConfirmed: true } };
@@ -110,6 +111,15 @@ describe("a link to an item", () => {
     expect(useSettingsUI.getState().settingsItem).toBeNull();
     expect(flashed()).toEqual([]);
     expect(miss()).toBe("");
+  });
+
+  it("says that the key of a provider the policy forbids is not offered", async () => {
+    answers = (path) => (path === "api/agents/kinds" ? { kinds: [{ kind: "claude", routes: ["anthropic-api"] }], access: { policyConfirmed: true } } : standard(path));
+    await open("credentials.google");
+    await settle(20_000);
+    expect(miss()).toContain(t("set.link_other"));
+    expect(q("[data-provider-page]")).toBeNull();
+    expect(q('.settings-rail-item[data-section="google"]')).toBeNull();
   });
 
   it("shows the page before it scrolls, when the list is over the page of the item", async () => {
@@ -277,7 +287,7 @@ describe("an item that is not on the page", () => {
 
   it("drops the reason when the member goes to another page", async () => {
     await open("agents.codex.gone");
-    act(() => q('.settings-rail-item[data-section="credentials"]')!.click());
+    act(() => q('.settings-rail-item[data-section="claude"]')!.click());
     await settle();
     expect(miss()).toBe("");
   });

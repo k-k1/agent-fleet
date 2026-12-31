@@ -28,7 +28,7 @@ vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 vi.mock("../limits/LimitBoardView.tsx", () => ({ LimitBoardView: () => null }));
 
 const { GROUPS, SettingsScreen } = await import("./SettingsScreen.tsx");
-const { isAgentPage } = await import("./agents/agentPages.ts");
+const { isCatalogPage } = await import("./agents/agentPages.ts");
 const { useSettingsUI: ui } = await import("./store.ts");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
 const { useTenantStore } = await import("../../core/store/tenant.ts");
@@ -109,8 +109,8 @@ describe("the scopes", () => {
     for (const g of GROUPS) {
       for (const [key] of g.items) {
         await act(async () => ui.getState().openSettings(key));
-        // No catalogue is served here, and without one the rail names no agent.
-        expect([page(), scope()]).toEqual([isAgentPage(key) ? undefined : key, g.scope]);
+        // No catalogue is served here, and without one the rail names no agent and no shared provider.
+        expect([page(), scope()]).toEqual([isCatalogPage(key) ? undefined : key, g.scope]);
       }
     }
   });
@@ -180,7 +180,7 @@ describe("the scopes", () => {
     costAvailable = false;
     await open("cost");
     expect([page(), kept().reports]).toEqual(["usage", "cost"]);
-    await act(async () => ui.getState().openSettings("credentials", { item: "credentials.anthropic" }));
+    await act(async () => ui.getState().openSettings("anthropic", { item: "credentials.anthropic" }));
     await act(async () => ui.getState().openSettings("usage"));
     expect([page(), kept().reports]).toEqual(["usage", "usage"]);
   });

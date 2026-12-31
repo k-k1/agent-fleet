@@ -4,9 +4,10 @@ import { useEnginesStore } from "../../engines/store.ts";
 import { useModelRouteProfiles } from "../../repos/bedrockProfiles.ts";
 import type { ProviderConn } from "../../../types/session.ts";
 import type { AgentAccess } from "../agents/agentAccess.ts";
+import { isProviderPage } from "../agents/agentPages.ts";
 import { CardNote } from "../parts/providerCard.tsx";
 import { AgyCard } from "./AgyCard.tsx";
-import { CARD_ROUTES, KEY_CARDS, KNOWN_ENVS, keyCardOf, keyRouteOf } from "./cardTables.ts";
+import { CARD_ROUTES, KEY_CARDS, KNOWN_ENVS, keyCardOf, keyRouteOf, storedKeysOf } from "./cardTables.ts";
 import { ClaudeCard } from "./ClaudeCard.tsx";
 import { CodexCard } from "./CodexCard.tsx";
 import { CopilotCard } from "./CopilotCard.tsx";
@@ -79,10 +80,7 @@ export function useCredentialCards(access: AgentAccess, ids: readonly string[]):
     return () => { active = false; };
   }, [piLoginAllowed, identity, answered]);
 
-  // The stored provider keys, by name only: their own entry, which a hidden opencode does not take
-  // away (an Agent older than it: opencode's entry, without the opencode.ai key).
-  const conn = conns as Record<string, { envs?: string[] } | undefined> | null;
-  const storedKeys = (conn?.provider_keys?.envs ?? conn?.opencode?.envs ?? []).filter((e) => e !== "OPENCODE_API_KEY");
+  const storedKeys = storedKeysOf(conns);
   // What makes opencode's "own" route usable, judged by the routes the policy allows opencode itself
   // (a key another harness may use but opencode may not does not count).
   const opencodeAllowed = allowedFor("opencode");
@@ -120,7 +118,7 @@ export function useCredentialCards(access: AgentAccess, ids: readonly string[]):
     );
   };
   const signInCard = (id: string): ReactNode => {
-    const st = conn?.[id] as ProviderConn | undefined;
+    const st = (conns as Record<string, unknown> | null)?.[id] as ProviderConn | undefined;
     if (!st || !CARDS[id]) return null;
     const allowed = allowedFor(id);
     // A per-connection route the policy allows only on an approved host (the member's llama.cpp
@@ -138,8 +136,10 @@ export function useCredentialCards(access: AgentAccess, ids: readonly string[]):
   return (id) => {
     if (!known) return null;
     const node = KEY_CARDS[id] ? keyCard(id) : others[id] ? others[id]() : signInCard(id);
+    // A shared provider's page lists its agents beside the card.
+    const note = isProviderPage(id) ? null : usableByLine(tr, CREDENTIAL_USE[id], usableBy(CREDENTIAL_USE[id], kinds));
     return node && (
-      <CardNote.Provider key={id} value={usableByLine(tr, CREDENTIAL_USE[id], usableBy(CREDENTIAL_USE[id], kinds))}>
+      <CardNote.Provider key={id} value={note}>
         {node}
       </CardNote.Provider>
     );

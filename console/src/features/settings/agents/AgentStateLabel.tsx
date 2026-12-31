@@ -3,6 +3,7 @@ import type { AgentState } from "./agentAccess.ts";
 
 const LABEL = {
   usable: "agentpage.state_usable",
+  connected: "conn.connected",
   attention: "agentpage.state_attention",
   "used-up": "agentpage.state_used_up",
   none: "agentpage.state_none",

@@ -92,7 +92,7 @@ describe("brand icons", () => {
     // The service icons are named after the settings card's provider id, so a card added
     // without an icon is only visible as "that one still shows two letters". The exceptions
     // are listed, which is what makes leaving one out a decision rather than an oversight.
-    // af-engine is the deployment's own engine on Model credentials: not a brand either.
+    // af-engine is the deployment's own engine: not a brand either.
     // teams: the terms for vendoring a Microsoft product icon have not been cleared.
     const MONOGRAM_ONLY = ["svn", "internal", "af-engine", "teams"];
     const cards = settingsCardIds();

@@ -146,12 +146,15 @@ describe("settings modal — scroll target", () => {
       const { settingsSection, settingsTarget } = store.useSettingsUI.getState();
       return [settingsSection, settingsTarget];
     };
-    // Its card on Agents held the behaviour; its card on Model credentials, the sign-in.
+    // Its card on Agents held the behaviour; its card on the page "credentials", the sign-in.
     expect(at("agents", "codex")).toEqual(["codex", "behavior"]);
     expect(at("credentials", "codex")).toEqual(["codex", "codex"]);
-    // What several agents can use stays, and so does a request for no agent.
-    expect(at("credentials", "anthropic")).toEqual(["credentials", "anthropic"]);
-    expect(at("credentials")).toEqual(["credentials", null]);
+    // What several agents can use has a page too, and only opencode reads the other keys.
+    for (const id of ["anthropic", "openai", "google", "amazon-bedrock", "af-engine"]) expect(at("credentials", id)).toEqual([id, id]);
+    expect(at("credentials", "provider-keys")).toEqual(["opencode", "provider-keys"]);
+    // The page "credentials" itself is gone; a request that names nothing known opens the list of agents.
+    expect(at("credentials")).toEqual(["agents", null]);
+    expect(at("credentials", "shell")).toEqual(["agents", null]);
     expect(at("agents")).toEqual(["agents", null]);
     expect(at("connections")).toEqual(["agents", null]);
   });

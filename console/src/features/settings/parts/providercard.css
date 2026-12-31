@@ -344,7 +344,7 @@
 .p-badge.pb-gitea { background: #609926; }
 .p-badge.pb-forge { background: #9aa3ad; }
 
-/* Model credentials: Bedrock takes the AWS orange, the deployment's own engine is not a brand. */
+/* Shared providers: Bedrock takes the AWS orange, the deployment's own engine is not a brand. */
 .p-badge.pb-amazon-bedrock { background: #ff9900; }
 .p-badge.pb-af-engine { background: #9aa3ad; }
 

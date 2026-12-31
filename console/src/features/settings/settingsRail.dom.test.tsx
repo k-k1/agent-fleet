@@ -10,7 +10,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
 import source from "./SettingsScreen.tsx?raw";
 import { GROUPS } from "./SettingsScreen.tsx";
-import { CARD_KINDS, isAgentPage } from "./agents/agentPages.ts";
+import { CARD_KINDS, isAgentPage, isProviderPage, PROVIDER_IDS } from "./agents/agentPages.ts";
 import { t } from "../../lib/i18n/index.ts";
 
 /** Every .ts/.tsx under a directory, recursively. */
@@ -84,17 +84,16 @@ describe("settings rail", () => {
     expect(reports).toEqual(["usage", "subscription", "cost", "uptime", "mcpcalls"]);
   });
 
-  // ADR 0162 decisions 4 to 6. "agents" and "credentials" keep their keys, so what links to them lands.
-  it("opens the Agents scope on the connection status, then a page per agent and what they share", () => {
+  // ADR 0162 decisions 4 to 6. "agents" keeps its key, so what links to it lands.
+  it("opens the Agents scope on the connection status, then a page per agent and per shared provider", () => {
     const pages = GROUPS.filter((g) => g.scope === "agents").map((g) => g.items.map(([k]) => k));
-    expect(pages).toEqual([["agents"], [...CARD_KINDS], ["credentials"]]);
+    expect(pages).toEqual([["agents"], [...CARD_KINDS], [...PROVIDER_IDS]]);
     expect(t("set.tab_agents")).toBe("Connection status");
-    expect(t("set.tab_credentials")).toBe("Model credentials");
   });
 
   it("has a renderer for every item in the rail", () => {
     const missing = GROUPS.flatMap((g) => g.items.map(([k]) => k)).filter(
-      (k) => !source.includes(isAgentPage(k) ? "isAgentPage(section) && <AgentPage" : `section === "${k}"`),
+      (k) => !source.includes(isAgentPage(k) ? "isAgentPage(section) && <AgentPage" : isProviderPage(k) ? "isProviderPage(section) && <ProviderPage" : `section === "${k}"`),
     );
     expect(missing).toEqual([]);
   });

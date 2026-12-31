@@ -1,17 +1,31 @@
 import type { MsgKey } from "../../../lib/i18n/index.ts";
 import { AGENT_ITEMS, agentName } from "./agents.ts";
+import { PROVIDER_IDS, type ProviderId } from "../agents/agentPages.ts";
 import { LIST, NONE, SWITCH, TEXT, held, oneOf, pref } from "./define.ts";
-import type { ItemText, SettingsItem } from "./types.ts";
+import type { ItemText, SettingsItem, SettingsSection } from "./types.ts";
 
 // A connection card is one item: its form is typed and sent as a whole, and nothing in it can be
 // proposed or written to a file. A switch the card saves by itself is an item of its own.
 const card = (id: string, label: ItemText, words: readonly MsgKey[], under?: ItemText, section?: string): SettingsItem =>
   held("agent", id, label, "member", NONE, words, { ...(under && { under }), ...(section && { section }) });
 
+/** The providers several agents can use, by name. */
+export const PROVIDER_NAME: Record<ProviderId, ItemText> = {
+  anthropic: "cred.card_anthropic_key",
+  openai: "cred.card_openai_key",
+  google: "cred.card_gemini_key",
+  "amazon-bedrock": { name: "Amazon Bedrock" },
+  "af-engine": "cred.engine_name",
+};
+/** Their pages, in the order of the rail. */
+export const PROVIDER_SECTIONS: SettingsSection[] = PROVIDER_IDS.map((key) => ({ key, label: PROVIDER_NAME[key], words: "setw.page_credentials" }));
+
 const LOGINS = ["claude", "codex", "opencode", "agy", "muse", "copilot", "cursor", "grok", "kiro", "lcpp"] as const;
 
+const KEY_WORDS = { anthropic: "setw.vendor_claude", openai: "setw.vendor_codex", google: "setw.vendor_agy" } as const;
+
 /** What the Agents scope signs in with. A credential only one agent uses is on that agent's page, one
- *  that several can use on Model credentials (ADR 0162 decisions 4 and 5). */
+ *  that several can use on the page of its provider (ADR 0162 decisions 4 and 5). */
 export const CREDENTIALS: SettingsItem[] = [
   card("credentials.remove-unusable", "cred.unusable_remove", ["setw.sign_in"], undefined, "agents"),
   pref("credentials.reset-own", "cred.own_settings_reset", "member", NONE, ["setw.agent_enabled", "setw.reset"], ["agentEnabled", "lcppEnabled"], {
@@ -24,11 +38,11 @@ export const CREDENTIALS: SettingsItem[] = [
   pref("credentials.opencode.usage", "agents.oc_usage", "member", oneOf(["own", "free", "go", "zen"]), ["setw.billing", "setw.vendor_opencode"], "opencodeCatalog", { section: "opencode", under: agentName("opencode"), needs: "credentials.opencode.enabled" }),
   card("credentials.provider-keys", "cred.card_other_keys", ["setw.api_key", "setw.other_providers"], agentName("opencode"), "opencode"),
   card("credentials.pi", "conn.pi_chatgpt", ["setw.sign_in", "setw.vendor_pi"], undefined, "pi"),
-  card("credentials.anthropic", "cred.card_anthropic_key", ["setw.api_key", "setw.vendor_claude"]),
-  card("credentials.openai", "cred.card_openai_key", ["setw.api_key", "setw.vendor_codex"]),
-  card("credentials.google", "cred.card_gemini_key", ["setw.api_key", "setw.vendor_agy"]),
-  held("control-plane", "credentials.amazon-bedrock", { name: "Amazon Bedrock" }, "member", NONE, ["setw.aws"]),
-  held("control-plane", "credentials.af-engine", "cred.engine_name", "member", NONE, ["setw.engine"]),
+  ...(["anthropic", "openai", "google"] as const).map((id) =>
+    card(`credentials.${id}`, PROVIDER_NAME[id], ["setw.api_key", KEY_WORDS[id]], undefined, id),
+  ),
+  held("control-plane", "credentials.amazon-bedrock", PROVIDER_NAME["amazon-bedrock"], "member", NONE, ["setw.aws"], { section: "amazon-bedrock" }),
+  held("control-plane", "credentials.af-engine", PROVIDER_NAME["af-engine"], "member", NONE, ["setw.engine"], { section: "af-engine" }),
 ];
 
 export const GIT: SettingsItem[] = [

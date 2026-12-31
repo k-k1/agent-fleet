@@ -15,7 +15,7 @@ export interface CredentialUse {
   locked?: "cli" | "copy";
 }
 
-/** Each Model credentials card's credential, by the card's id. */
+/** Each card's credential, by the card's id. */
 export const CREDENTIAL_USE: Record<string, CredentialUse> = {
   claude: { routes: ["anthropic-subscription"], kinds: ["claude"], locked: "cli" },
   codex: { routes: ["chatgpt-subscription", "openai-api"], kinds: ["codex"], locked: "copy" },

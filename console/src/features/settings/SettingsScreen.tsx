@@ -57,13 +57,15 @@ import { MachineTab } from "./workspace/MachineTab.tsx";
 import { PreviewTab, usePreviewAvailable } from "./workspace/PreviewTab.tsx";
 import { AgentPage } from "./agents/AgentPage.tsx";
 import { AgentsOverview } from "./agents/AgentsOverview.tsx";
-import { agentState, isIdle, isNamed, pageOffer, useAgentAccess, type AgentAccess } from "./agents/agentAccess.ts";
-import { isAgentPage } from "./agents/agentPages.ts";
+import { isIdle, isNamed, pageOffer, pageState, useAgentAccess, type AgentAccess } from "./agents/agentAccess.ts";
+import { isAgentPage, isCatalogPage, isProviderPage } from "./agents/agentPages.ts";
 import { AgentStateLabel } from "./agents/AgentStateLabel.tsx";
 import { AGENT_SECTIONS } from "./items/agents.ts";
+import { PROVIDER_SECTIONS } from "./items/connections.ts";
 import { itemText } from "./items/title.ts";
 import type { ItemText } from "./items/types.ts";
-import { CredentialsTab } from "./credentials/CredentialsTab.tsx";
+import { ProviderPage } from "./credentials/ProviderPage.tsx";
+import { useEnginesStore } from "../engines/store.ts";
 import { SessionsTab } from "./sessions/SessionsTab.tsx";
 import { ImagegenTab } from "./imagegen/ImagegenTab.tsx";
 import { AssistantTab } from "./personal/AssistantTab.tsx";
@@ -175,11 +177,11 @@ export const GROUPS: { key: string; scope: Scope; label: string; items: [string,
     items: AGENT_SECTIONS.map((s) => [s.key, s.label]),
   },
   {
-    // What several agents can use (ADR 0162 decision 5).
+    // A page per provider that several agents can use (ADR 0162 decision 5).
     key: "shared",
     scope: "agents",
     label: "set.group_shared",
-    items: [["credentials", "set.tab_credentials"]],
+    items: PROVIDER_SECTIONS.map((s) => [s.key, s.label]),
   },
   {
     key: "connections",
@@ -253,13 +255,15 @@ const ALL_SECTIONS = GROUPS.flatMap((g) => g.items.map(([k]) => k));
 const firstPage = (scope: Scope): string => GROUPS.find((g) => g.scope === scope)!.items[0][0];
 const scopeOf = (section: string): Scope => GROUPS.find((g) => g.items.some(([k]) => k === section))?.scope ?? "me";
 type RailGroup = (typeof GROUPS)[number];
-/** The agents known to have a page, those in use or in need of something before the others. */
+/** The agents known to have a page, those in use or in need of something before the others, and the shared
+ *  providers known to have one. */
 const railGroups = (groups: RailGroup[], access: AgentAccess): RailGroup[] =>
   groups.flatMap((g) => {
-    if (g.key !== "agentpages") return [g];
-    const has = ([key]: RailGroup["items"][number]) => isAgentPage(key) && isNamed(key, access.catalog);
+    if (g.key !== "agentpages" && g.key !== "shared") return [g];
+    const has = ([key]: RailGroup["items"][number]) => isCatalogPage(key) && isNamed(key, access.catalog);
     const idle = ([key]: RailGroup["items"][number]) => isAgentPage(key) && isIdle(key, access);
     const items = g.items.filter(has);
+    if (g.key === "shared") return items.length > 0 ? [{ ...g, items }] : [];
     return [
       { ...g, items: items.filter((i) => !idle(i)) },
       { ...g, key: "agentpages-other", label: "set.group_agents_other", items: items.filter(idle) },
@@ -301,8 +305,9 @@ export function SettingsScreen() {
   const settingsItem = useSettingsUI((s) => s.settingsItem);
   // Asked only while the scope is shown: it is a reason to wake no other page.
   const access = useAgentAccess(area === "personal" && scopeOf(asked) === "agents");
+  const engines = useEnginesStore((s) => s.rows);
   const missing =
-    isAgentPage(asked)
+    isCatalogPage(asked)
       ? pageOffer(asked, access.catalog) === "absent"
       : asked === "cost"
       ? !!costProfile && !costProfile.available
@@ -464,7 +469,7 @@ export function SettingsScreen() {
   // which tab they're viewing. Falls back to the modal title if a stale key slips in.
   const currentLabel = org
     ? org.label
-    : isAgentPage(section) && !isNamed(section, access.catalog)
+    : isCatalogPage(section) && !isNamed(section, access.catalog)
       ? tr("set.scope_agents")
       : itemText(tr, GROUPS.flatMap((g) => g.items).find(([k]) => k === section)?.[1] ?? "set.title");
 
@@ -518,13 +523,13 @@ export function SettingsScreen() {
                       <button
                         key={key}
                         type="button"
-                        className={"settings-rail-item" + (current === key ? " settings-rail-item--active" : "") + (!org && isAgentPage(key) ? " settings-rail-item--state" : "")}
+                        className={"settings-rail-item" + (current === key ? " settings-rail-item--active" : "") + (!org && isCatalogPage(key) ? " settings-rail-item--state" : "")}
                         data-section={org ? `${org.pagesOf}.${key}` : key}
                         aria-current={current === key ? "page" : undefined}
                         onClick={() => (org ? org.pick(key) : pick(key))}
                       >
                         {itemText(tr, label as ItemText)}
-                        {!org && isAgentPage(key) && <AgentStateLabel state={agentState(key, access)} />}
+                        {!org && isCatalogPage(key) && <AgentStateLabel state={pageState(key, access, engines)} />}
                       </button>
                     ))}
                 </div>
@@ -551,7 +556,7 @@ export function SettingsScreen() {
                   <>
                     {section === "agents" && <AgentsOverview access={access} />}
                     {isAgentPage(section) && <AgentPage key={section} kind={section} access={access} />}
-                    {section === "credentials" && <CredentialsTab access={access} />}
+                    {isProviderPage(section) && <ProviderPage key={`provider:${section}`} id={section} access={access} />}
                     {section === "sessions" && <SessionsTab />}
                     {section === "imagegen" && <ImagegenTab />}
                     {section === "assistant" && <AssistantTab />}

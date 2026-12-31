@@ -420,12 +420,24 @@ A setting is changed by the reader, on its page. Never offer to change one, and 
 - `agents.lcpp.permission-prompts` llama.cpp: 権限確認 / Tool permissions
 - `agents.lcpp.hidden-models` llama.cpp: 使わないモデル / Models to exclude
 
-### モデルの認証情報 / Model credentials
+### Anthropic API キー / Anthropic API key
 
 - `credentials.anthropic` Anthropic API キー / Anthropic API key
+
+### OpenAI API キー / OpenAI API key
+
 - `credentials.openai` OpenAI API キー / OpenAI API key
+
+### Gemini API キー / Gemini API key
+
 - `credentials.google` Gemini API キー / Gemini API key
+
+### Amazon Bedrock
+
 - `credentials.amazon-bedrock` Amazon Bedrock
+
+### このデプロイメントのエンジン / This deployment's engine
+
 - `credentials.af-engine` このデプロイメントのエンジン / This deployment's engine
 
 ### Git ホスティング / Git hosting

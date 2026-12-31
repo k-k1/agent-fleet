@@ -27,7 +27,7 @@ Open **Settings** from the account menu in the top bar. It fills the window, and
 | General | Workspace | Machine, Toolchains, Databases, Preview subdomains, Internal repos, Export / import, Danger zone |
 | Agents | | Connection status |
 | Agents | Agents in use, Other agents | one tab per agent |
-| Agents | Shared keys and providers | Model credentials |
+| Agents | Shared keys and providers | one tab per provider your organisation allows |
 | Connections | Connections | Git hosting, Ops & monitoring, Issue tracker, Chat, MCP servers (used by sessions), AWS profiles/SSM, Google Cloud |
 | Connections | Outside access | MCP tokens & apps, Workspace SSH (where the deployment serves it) |
 | Reports | | Agent usage, Subscription usage, Cloud cost, Running time, MCP call counts |
@@ -60,7 +60,7 @@ The scopes **Tenant** and **Deployment** appear for the administrators of a tena
 | About | the deployment version and image, the Console's build, and a link that opens the third-party licence notices in a Markdown pane | [Where the licences are](../user/security/licenses.md) |
 | Connection status | the agents you can use, whether each is ready, needs attention, is not connected or is off, and what it can run on now; removing stored credentials your organisation's policy does not allow, and resetting your own switches | [Choose an agent](../user/agents/choose.md#connect) |
 | Claude Code, Codex, OpenCode, Antigravity, GitHub Copilot, Pi, Cursor, Grok Build, Kiro, Muse Code, llama.cpp | one tab per agent your organisation allows, those in use first: on/off, install and update (Grok Build, Kiro, Muse Code), its own sign-in (for OpenCode also the billing choice and the keys only it uses, for llama.cpp your own server), the model providers it can use with who pays and whether each is ready, and its behaviour: default route, launch defaults (model, effort, start mode, tool permissions), models to exclude, thinking and streaming display, auto-resume, Remote Control, notifications, idle compaction, the 400K auto-compact window, RTK, Muse Code contributor mode | [Choose an agent](../user/agents/choose.md#choose-the-behavior), [Handle credentials safely](../user/security/credentials.md) |
-| Model credentials | the keys and connections several agents can use, each with who can use it ("Usable by"): the Anthropic, OpenAI and Gemini API keys, and read-only the AWS profiles marked as a model route and the deployment's engine | [Choose an agent](../user/agents/choose.md#connect), [Handle credentials safely](../user/security/credentials.md) |
+| Anthropic API key, OpenAI API key, Gemini API key, Amazon Bedrock, This deployment's engine | one tab per key or connection that several agents can use, with who pays and a read-only list of the agents that can use it. A key is saved and removed here; the AWS profiles marked as a model route and the deployment's engine are only shown | [Choose an agent](../user/agents/choose.md#connect), [Handle credentials safely](../user/security/credentials.md) |
 | Git hosting | GitHub, Bitbucket, GitLab, Gitea and Forgejo connections, Subversion credentials and commit identities | [Connect a Git service](../user/code/connect-git.md) |
 | Ops & monitoring | monitoring integrations | [Connect monitoring tools](../user/integrations/ops-monitoring.md) |
 | Issue tracker | Jira and the other work-item sources | [Connect an issue tracker](../user/integrations/issue-tracker.md) |

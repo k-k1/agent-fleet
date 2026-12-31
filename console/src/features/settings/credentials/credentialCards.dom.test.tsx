@@ -1,5 +1,5 @@
 // The credential cards of Settings > Agents: each agent's sign-in is on its page and what several can
-// use is on Model credentials (ADR 0162 decisions 4 and 5). A card is drawn only for an entry GET
+// use on the page of its provider (ADR 0162 decisions 4 and 5). A card is drawn only for an entry GET
 // /connections sent: a kind the policy forbids, or the member switched off, has none (ADR 0138 D10a).
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { act } from "react";
@@ -63,6 +63,8 @@ const allCards = () => Array.from(host!.querySelectorAll<HTMLElement>(".p-card")
 const cards = () => allCards().filter((id) => ALL_KINDS.includes(id ?? ""));
 const cardsOn = (page: string) =>
   Array.from(host!.querySelectorAll<HTMLElement>(`[data-page="${page}"] .p-card`)).map((c) => c.dataset.settingsTarget);
+/** The agents a shared provider's page lists. */
+const agentsOf = (id: string) => Array.from(host!.querySelectorAll(`[data-page="${id}"] .provider-agents li`)).map((li) => li.textContent);
 
 beforeEach(() => {
   resetConnectionsCache();
@@ -79,14 +81,15 @@ afterEach(() => {
   resetConnectionsCache();
 });
 
-describe("Model credentials page", () => {
-  it("draws each agent's sign-in on its page, and what several can use on the shared page", async () => {
+describe("the pages of the agents and the shared providers", () => {
+  it("draws each agent's sign-in on its page, and what several can use on its provider's", async () => {
     answer(Object.fromEntries(ALL_KINDS.map((k) => [k, { connected: false }])));
     await mount();
     for (const k of ALL_KINDS.filter((x) => x !== "opencode")) expect(cardsOn(k)).toEqual([k]);
     expect(cardsOn("opencode")).toEqual(["opencode", "provider-keys"]);
-    expect(cardsOn("credentials")).toEqual(["anthropic", "openai", "google"]);
-    expect(cardsOn("agents")).toEqual([]);
+    for (const id of ["anthropic", "openai", "google"]) expect(cardsOn(id)).toEqual([id]);
+    // No agent may run on Bedrock or the engine here.
+    for (const id of ["amazon-bedrock", "af-engine", "agents"]) expect(cardsOn(id)).toEqual([]);
   });
 
   it("draws no card for a kind the Agent sent no entry for", async () => {
@@ -95,7 +98,7 @@ describe("Model credentials page", () => {
     await mount();
     expect(cards()).toEqual(["codex", "opencode", "lcpp"]);
     // opencode takes every provider key, so their cards stay; Claude's sign-in does not.
-    expect(cardsOn("credentials")).toEqual(["anthropic", "openai", "google"]);
+    for (const id of ["anthropic", "openai", "google"]) expect(cardsOn(id)).toEqual([id]);
     expect(allCards()).not.toContain("claude");
   });
 
@@ -567,7 +570,7 @@ describe("provider-key cards", () => {
     expect(allCards()).toEqual(["claude", "anthropic"]);
     const card = host!.querySelector<HTMLElement>('[data-settings-target="anthropic"]')!;
     expect(card.textContent).toContain("ANTHROPIC_API_KEY");
-    expect(card.textContent).toContain(t("cred.usable_by", { names: "Claude Code" }));
+    expect(agentsOf("anthropic")).toEqual(["Claude Code"]);
     const input = card.querySelector<HTMLInputElement>('input[type="password"]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "sk-ant-new");
@@ -588,8 +591,9 @@ describe("provider-key cards", () => {
     const note = (id: string) => host!.querySelector(`[data-settings-target="${id}"] .cred-usable`)?.textContent;
     expect(note("claude")).toBe(t("cred.only_cli", { name: "Claude Code" }));
     expect(note("codex")).toBe(t("cred.only_copy", { name: "Codex" }));
-    expect(note("anthropic")).toBe(t("cred.usable_by", { names: "Claude Code, OpenCode" }));
-    expect(note("openai")).toBe(t("cred.usable_by", { names: "OpenCode" }));
+    // A shared provider's page lists them beside the card instead.
+    expect([note("anthropic"), agentsOf("anthropic")]).toEqual([undefined, ["Claude Code", "OpenCode"]]);
+    expect([note("openai"), agentsOf("openai")]).toEqual([undefined, ["OpenCode"]]);
     expect(note("opencode")).toBe(t("cred.usable_by", { names: "OpenCode" }));
     // No harness may run on Gemini, so its card is not drawn at all.
     expect(allCards()).not.toContain("google");
@@ -755,7 +759,7 @@ describe("read-only cards", () => {
     const card = host!.querySelector<HTMLElement>('[data-settings-target="amazon-bedrock"]')!;
     expect(card.textContent).toContain("Work");
     expect(card.textContent).not.toContain("Other");
-    expect(card.textContent).toContain(t("cred.usable_by", { names: "Claude Code" }));
+    expect(agentsOf("amazon-bedrock")).toEqual(["Claude Code"]);
     expect(card.querySelector("input")).toBeNull(); // read-only
   });
 
@@ -773,7 +777,7 @@ describe("read-only cards", () => {
     await mount();
     const card = host!.querySelector<HTMLElement>('[data-settings-target="af-engine"]')!;
     expect(card.textContent).toContain("llm");
-    expect(card.textContent).toContain(t("cred.usable_by", { names: "llama.cpp" }));
+    expect(agentsOf("af-engine")).toEqual(["llama.cpp"]);
     useEnginesStore.setState({ rows: null });
   });
 });

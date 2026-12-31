@@ -11,8 +11,8 @@ import type { ProviderConn } from "../../../types/session.ts";
 import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 // LcppCard (docs/log/105 §106.2 / docs/log/107): the member's OWN connection to a LAN
-// llama-server, on Model credentials under Self-hosted. Whether llama.cpp may be launched at all
-// is a harness switch and stays on the Agents page (LcppBehavior). Unlike every other
+// llama-server, on llama.cpp's page. Whether llama.cpp may be launched at all is a harness switch
+// (LcppBehavior). Unlike every other
 // connection card, saving it does NOT authenticate against anything (connections.go's
 // handlePutLcppConn validates only the URL's shape) — whether it actually answers is the
 // separate "check connection" action below, which is why this card has three states instead

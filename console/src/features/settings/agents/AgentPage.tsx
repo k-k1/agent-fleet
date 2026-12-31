@@ -50,8 +50,8 @@ const SIGN_IN_TITLE: Partial<Record<CardKind, MsgKey>> = { lcpp: "agentpage.own_
 
 /**
  * AgentPage is all that only this agent uses (ADR 0162 decision 4): on or off, its install, its own
- * sign-in, the providers it can run on and its behaviour. What several agents can use is on Model
- * credentials, and what applies to every session on Settings > Sessions.
+ * sign-in, the providers it can run on and its behaviour. What several agents can use is on the
+ * page of the provider, and what applies to every session on Settings > Sessions.
  */
 export function AgentPage({ kind, access }: { kind: CardKind; access: AgentAccess }) {
   const tr = useT();

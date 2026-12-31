@@ -1,6 +1,6 @@
 // The rail of the Agents scope (ADR 0162 decisions 4 and 6): a page for each agent the live catalogue
-// has, those in use first, each with its state in words. Nothing there names an agent the policy
-// forbids (ADR 0138 D10a), and with no catalogue none is named at all.
+// has, those in use first, and for each provider several can use (decision 5), each with its state in
+// words. Nothing there names an agent or a provider the policy forbids (ADR 0138 D10a), and with no catalogue none is named at all.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -29,6 +29,7 @@ vi.mock("../../core/store/workspace.ts", async (importActual) => {
 const { SettingsScreen } = await import("./SettingsScreen.tsx");
 const { useSettingsUI } = await import("./store.ts");
 const { openSettingsItem } = await import("./items/link.ts");
+const { useEnginesStore } = await import("../engines/store.ts");
 const { resetConnectionsCache } = await import("./parts/useConnections.ts");
 const { t } = await import("../../lib/i18n/index.ts");
 
@@ -81,8 +82,66 @@ describe("the rail of the Agents scope", () => {
       ["", "agents"],
       [t("set.group_agents_used"), `claude ${t("agentpage.state_usable")}`, `copilot ${t("agentpage.state_attention")}`],
       [t("set.group_agents_other"), `codex ${t("agentpage.state_none")}`, `kiro ${t("common.off")}`],
-      [t("set.group_shared"), "credentials"],
     ]);
+  });
+
+  // Codex and Copilot run on logins of their own, so nothing above is shared.
+  const SHARED = [
+    { kind: "claude", routes: ["anthropic-api", "bedrock"], usableRoutes: ["bedrock"] },
+    { kind: "opencode", routes: ["bedrock"], fixedRoutes: ["openai-api", "af-engine-llm"], usableRoutes: [] },
+  ];
+  const shared = () => rail().find(([head]) => head === t("set.group_shared"))?.slice(1);
+
+  it("lists the providers several agents can use that the policy allows, each with its state", async () => {
+    (answers["api/agents/kinds"] as { kinds: unknown }).kinds = SHARED;
+    answers["api/connections"] = { claude: {}, opencode: {}, provider_keys: { envs: ["OPENAI_API_KEY"] } };
+    act(() => useEnginesStore.setState({ rows: [{ key: "llm", api: "chat", state: "stopped" }] }));
+    await open("agents");
+    expect(shared()).toEqual([
+      `anthropic ${t("agentpage.state_none")}`,
+      `openai ${t("conn.connected")}`,
+      `amazon-bedrock ${t("agentpage.state_usable")}`,
+      `af-engine ${t("agentpage.state_usable")}`,
+    ]);
+    expect(document.body.textContent).not.toContain(t("cred.card_gemini_key"));
+    act(() => useEnginesStore.setState({ rows: [] }));
+    expect(shared()!.at(-1)).toBe(`af-engine ${t("agentpage.state_none")}`);
+  });
+
+  it("claims no state of a provider before it is known", async () => {
+    (answers["api/agents/kinds"] as { kinds: unknown }).kinds = [{ kind: "claude", routes: ["anthropic-api", "bedrock"] }, { kind: "lcpp", fixedRoutes: ["af-engine-llm"] }];
+    answers["api/connections"] = { error: { code: "http_502" } };
+    act(() => useEnginesStore.setState({ rows: null }));
+    await open("agents");
+    expect(shared()).toEqual(["anthropic", "amazon-bedrock", "af-engine"]);
+  });
+
+  it("opens the page of the provider an old link to the credentials names", async () => {
+    (answers["api/agents/kinds"] as { kinds: unknown }).kinds = SHARED;
+    act(() => useSettingsUI.getState().openSettings("credentials", { target: "openai" }));
+    await open(null);
+    expect([page(), crumb()]).toEqual(["openai", t("cred.card_openai_key")]);
+    expect([...document.querySelectorAll<HTMLElement>("[data-provider-page]")].map((e) => e.dataset.providerPage)).toEqual(["openai"]);
+  });
+
+  it("goes to the connection status from a provider the policy forbids, and does not name it", async () => {
+    await open("google");
+    expect(page()).toBe("agents");
+    expect(document.body.textContent).not.toContain(t("cred.card_gemini_key"));
+  });
+
+  it("opens where the page of every credential was left on the connection status", async () => {
+    localStorage.setItem("af-settings-section", "credentials");
+    act(() => useSettingsUI.getState().openSettings());
+    await open(null);
+    expect(page()).toBe("agents");
+  });
+
+  it("says that a former link to the credentials is unknown, on the connection status", async () => {
+    act(() => openSettingsItem("credentials.gone"));
+    await open(null);
+    expect(page()).toBe("agents");
+    expect(document.querySelector(".settings-link-miss")?.textContent).toBe(t("set.link_unknown"));
   });
 
   it("opens an agent's page, whose settings are in no other agent's", async () => {
@@ -102,7 +161,7 @@ describe("the rail of the Agents scope", () => {
   it("names no agent while the catalogue is not known, the one asked for included", async () => {
     wsState = "stopped";
     await open("codex");
-    expect(rail()).toEqual([["", "agents"], [t("set.group_shared"), "credentials"]]);
+    expect(rail()).toEqual([["", "agents"]]);
     expect(document.body.textContent).not.toContain("Codex");
     expect(crumb()).toBe(t("set.scope_agents"));
     expect(asked).not.toContain("api/agents/kinds");
@@ -118,6 +177,14 @@ describe("the rail of the Agents scope", () => {
     await settle();
     expect(page()).toBe("agents");
     expect(document.body.textContent).not.toContain("Claude");
+  });
+
+  it("names no shared provider while the catalogue is not known, the one asked for included", async () => {
+    wsState = "stopped";
+    await open("anthropic");
+    expect(document.querySelector(".settings-content")!.textContent).toContain(t("provpage.ws_required"));
+    expect(document.body.textContent).not.toContain("Anthropic");
+    expect(crumb()).toBe(t("set.scope_agents"));
   });
 
   it("names a forbidden agent in no heading or rail item for a link to one of its settings", async () => {

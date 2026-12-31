@@ -18,7 +18,7 @@ export interface KeyPreset {
 }
 
 /**
- * ProviderKeyCard is a provider's API keys on Model credentials (ADR 0138 D16): the Anthropic key
+ * ProviderKeyCard is a provider's API keys (ADR 0138 D16): the Anthropic key
  * under Anthropic, the OpenAI key under OpenAI, and so on. The keys live where they always have,
  * in the store opencode serves from (PUT/DELETE api/connections/opencode, decision 3a: "the store
  * slot unchanged first"), and claude's anthropic-api reads the same one. Only presets whose route

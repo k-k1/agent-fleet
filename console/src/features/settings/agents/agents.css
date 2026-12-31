@@ -96,7 +96,8 @@
   white-space: nowrap;
 }
 
-.agent-state--usable {
+.agent-state--usable,
+.agent-state--connected {
   color: var(--ok);
 }
 
@@ -162,6 +163,20 @@
   border: 1px solid var(--border2);
   border-radius: 6px;
   color: var(--dialog-muted, var(--muted));
+}
+
+/* The agents a shared provider's page lists, under its card. */
+.provider-users {
+  margin-top: 16px;
+}
+
+.provider-agents {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .agent-overview {
