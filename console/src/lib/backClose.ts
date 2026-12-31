@@ -24,12 +24,14 @@ import type { MutableRefObject } from "react";
 //
 // A step forward is no Back press: it closes nothing. It can reach the entry of a layer that has closed,
 // and the history steps back off that one when nothing lies beyond it: a step back with more ahead would
-// keep Forward from ever getting past. Which way a step went is asked of the Navigation API, since no
+// keep Forward from ever getting past. Both signs of that are needed: `canGoForward` sees no page of
+// another origin, and `history.length`, kept on the entry as it was made, stops growing in a full
+// history. Which way a step went is asked of the Navigation API, since no
 // entry can tell it: a Back press lands as deep on an entry buried when its layer closed. Where the
 // browser has no such API, every step that is not our own stays a Back press.
 //
-// The guard entry carries { afModal: true, depth: its place among the layers }; App's drawer popstate logic keys off
-// { drawer: true }, so the two histories don't collide.
+// The guard entry carries { afModal: true, depth: its place among the layers, length }; App's drawer popstate
+// logic keys off { drawer: true }, so the two histories don't collide.
 /** What a back handler may answer: "hold" swallows the press and puts the guard entry back, so the
  *  layer stays open and the next press finds it again (a locked dialog stacked on another one). */
 type BackAnswer = void | "hold";
@@ -54,7 +56,9 @@ let wired = false;
 function pushEntry(depth: number): void {
   onLayer[depth] = !!history.state?.afModal;
   try {
-    history.pushState({ __af: true, afModal: true, depth }, "");
+    const entry = { __af: true, afModal: true, depth };
+    history.pushState(entry, "");
+    history.replaceState({ ...entry, length: history.length }, "");
   } catch {}
 }
 
@@ -94,7 +98,9 @@ function wire(): void {
       return;
     }
     if (onward) {
-      if (!nav?.canGoForward && history.state?.afModal && history.state.depth > stack.length) stepBack(1);
+      const entry = history.state;
+      const last = !nav?.canGoForward && entry?.length === history.length;
+      if (last && entry.afModal && entry.depth > stack.length) stepBack(1);
       return;
     }
     const top = stack[stack.length - 1];

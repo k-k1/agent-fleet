@@ -85,6 +85,14 @@ const forward = async () => {
   window.removeEventListener("popstate", note);
   return stood;
 };
+async function withLength(length: number, run: () => Promise<void>) {
+  Object.defineProperty(history, "length", { configurable: true, get: () => length });
+  try {
+    await run();
+  } finally {
+    delete (history as { length?: number }).length;
+  }
+}
 const at = () => (history.state as { at?: string; afModal?: boolean } | null)?.at ?? "a layer";
 
 beforeEach(() => {
@@ -319,6 +327,28 @@ describe("forward", () => {
     expect(at()).toBe("work");
     expect(await forward()).toEqual([1]);
     expect(await forward()).toEqual(["a new layout"]);
+  });
+
+  it("does not step back with a page of another origin beyond", async () => {
+    await show("a", "b");
+    await back();
+    // Left for another site from here and came back: one entry more, which the API does not see.
+    await withLength(history.length + 1, async () => {
+      expect(await forward()).toEqual([2]);
+      expect(up).toEqual(["a"]);
+    });
+  });
+
+  it("does not step back in a history too full to grow", async () => {
+    await withLength(50, async () => {
+      await show("a");
+      layout();
+      await show();
+      await back();
+      await back();
+      expect(await forward()).toEqual([1]);
+      expect(await forward()).toEqual(["a new layout"]);
+    });
   });
 
   it("does not put a held entry back", async () => {
