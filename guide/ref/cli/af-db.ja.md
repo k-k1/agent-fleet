@@ -13,7 +13,7 @@ source_of_truth: "af-db の使用方法の表示（ワークスペースの work
 ## 書式
 
 ```sh
-af-db up       [engine] [--major N] [--durable] [--ephemeral]
+af-db up       [engine] [--major N] [--durable | --no-durable] [--ephemeral]
 af-db url      [engine] [--major N] [--db=NAME] [--tcp] [--format=go-dsn]
 af-db env      [engine] [--major N] [--db=NAME] [--tcp]
 af-db connect  [engine] [--major N] [--db=NAME]
@@ -55,14 +55,17 @@ PostgreSQL のサーバーが 2 つ並んで動きます。
 | `--db=NAME` | `url`、`env`、`connect`、`create`、`drop`、`reset` | 作業ディレクトリのデータベースの代わりに `NAME` を使います。`create` と `drop` では必須です。 |
 | `--tcp` | `url`、`env` | Unix ソケットの代わりに、`127.0.0.1` の TCP でつなぐ URL を出します。 |
 | `--format=go-dsn` | `url` | `go-sql-driver/mysql` の形で出します。PostgreSQL では同じ URL になります。 |
-| `--durable` | `up` | コミットのたびにディスクへ書き切ります（PostgreSQL は `fsync`、MySQL はコミットごとのフラッシュ）。 |
+| `--durable` | `up` | コミットのたびにディスクへ書き切ります（PostgreSQL は `fsync`、MySQL はコミットごとのフラッシュ）。PostgreSQL ではこれがデフォルトです。 |
+| `--no-durable` | `up` | PostgreSQL の `fsync` をオフにします。どちらのエンジンでも `--durable` を取り消します。書き込みは速くなりますが、ワークスペースやホストが落ちると、PostgreSQL の**サーバーが起動できなくなり、その中のデータベースをすべて失う**ことがあります。 |
 | `--ephemeral` | `up` | データディレクトリを作業ディスクに置きます。速い代わりに、**ワークスペースを停止すると消えます**。作業ディスクがなければ、そう表示して無視し、データはホームディレクトリに置きます。 |
 | `--purge` | `down` | データディレクトリを消します。**そのエンジンとメジャーバージョンのデータベースすべて**が消えます。 |
 | `--json` | `status` | テキストの代わりに JSON を出します。 |
 
-- `--durable` と `--ephemeral` が効くのは、サーバーを起動するときだけです。サーバーがすでに動いていると、何も表示せずに
+- `--durable`、`--no-durable`、`--ephemeral` が効くのは、サーバーを起動するときだけです。サーバーがすでに動いていると、何も表示せずに
   無視されます。先に `af-db down` で止めてください。
-- これらの設定はサーバーに保存され、以降はフラグを省略して起動しても有効です。設定を解除する `af-db` オプションはありません。
+- これらの設定はサーバーに保存され、以降はフラグを省略して起動しても有効です。`--durable` と `--no-durable` は
+  互いを取り消し、同時に指定するとエラーになります。`--ephemeral` を解除する `af-db` オプションはありません。
+- `--ephemeral` で作業ディスクに置いた PostgreSQL は、`--durable` を付けないかぎり `fsync` なしで動きます。
 - `--ephemeral` は、いまのデータを移しません。作業ディスクのデータディレクトリでサーバーを起動します。前の
   `--ephemeral` の起動で残っていればそれを、なければ新しい空のものを使います。ホームディレクトリのデータは元の場所に残り、
   使われなくなります。作業ディスクがなければ、ホームディレクトリのまま使います。

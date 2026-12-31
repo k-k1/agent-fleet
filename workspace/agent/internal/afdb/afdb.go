@@ -55,12 +55,17 @@ type Instance struct {
 	Autostart  bool      `json:"autostart,omitempty"`
 	StartedAt  time.Time `json:"startedAt,omitempty"`
 	LastUsedAt time.Time `json:"lastUsedAt,omitempty"`
-	// Durable turns fsync (Postgres) / innodb-flush-log-at-trx-commit (MySQL) back
-	// on. The JSON key stays `persist` because that is what `--persist` wrote into
-	// every registry built before decision 4″: back then the flag meant "home
-	// datadir AND fsync on", and the half that survives the new default is this
-	// one. Renaming the key would silently drop the setting on upgrade.
+	// Durable is the member's `--durable`: fsync (Postgres) /
+	// innodb-flush-log-at-trx-commit (MySQL) on. Postgres runs with fsync on without
+	// it; for MySQL it is what turns the flush on. The JSON key stays `persist` because
+	// that is what `--persist` wrote into every registry built before decision 4″: back
+	// then the flag meant "home datadir AND fsync on", and the half that survives is
+	// this one. Renaming the key would silently drop the setting on upgrade.
 	Durable bool `json:"persist,omitempty"`
+	// NoDurable is the member's opt-out of fsync on Postgres (`--no-durable`). It is
+	// separate from Durable because "never asked" must read as on: every registry
+	// written while off was the default has neither key.
+	NoDurable bool `json:"noDurable,omitempty"`
 	// Ephemeral puts the datadir on the task-local scratch disk, which is wiped
 	// when the workspace stops. Opt-in (decision 4″); sticky across restarts so a
 	// plain `af-db up` does not quietly move the datadir back to home.

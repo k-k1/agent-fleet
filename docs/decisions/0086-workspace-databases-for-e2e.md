@@ -1185,3 +1185,26 @@ engine row.
   one path that pushes a 2 GiB workspace over its limit.
 - **Failures are logged, never fatal.** This runs next to session recovery during boot; a database
   that cannot start must not take the workspace's boot with it.
+
+## Postgres runs with `fsync` on by default (2026-12-31)
+
+The contract's server flags said `fsync=off`, from the time a datadir was a fixture that a stop
+threw away. Decision 4″ made it the member's own data and left the flag. With `fsync=off`, a disk
+or host that goes away before the dirty pages are written can leave the cluster without a valid
+checkpoint. It then never starts again, and every database in it is lost, not just the last
+commits. That happened on ecs-ec2 ([#7499](https://github.com/k-k1/agent-fleet/issues/7499)).
+
+- **Postgres starts with `fsync=on`; `af-db up --no-durable` opts out.** The opt-out is sticky, and
+  `--durable` and `--no-durable` undo each other. A datadir on the task-local disk keeps
+  `fsync=off` unless `--durable` asks: a stop wipes it anyway.
+- **Existing clusters switch at their next start**, after one `initdb --sync-only`. `fsync=on`
+  protects only what is written from then on, so what the earlier run left in the page cache has
+  to be flushed first. The last command line in `postmaster.opts` says whether that is needed.
+- **MySQL is unchanged.** `innodb-flush-log-at-trx-commit=0` can lose about the last second of
+  commits, but the datadir still starts.
+- **Cost**, measured on one docker workspace with a local disk, two rounds: 2,000 single-row
+  commits 0.18 s → 1.3–1.5 s; five `CREATE`/`DROP DATABASE` pairs 0.2–0.3 s → 2.2–3.5 s; a
+  500,000-row load 0.9 s → 2.2–2.6 s. EBS and EFS were not measured; on EFS this adds to open
+  question 2″.
+
+Follow-ups: [#7501](https://github.com/k-k1/agent-fleet/issues/7501).
