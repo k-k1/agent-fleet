@@ -56,8 +56,14 @@ it("closes one layer a press", async () => {
 
 it("gives a layer that replaces another its entry", async () => {
   await show("a", "b");
+  const entries = history.length;
+  let steps = 0;
+  const count = () => void steps++;
+  window.addEventListener("popstate", count);
   await show("a", "c");
   await settle();
+  window.removeEventListener("popstate", count);
+  expect([history.length - entries, steps]).toEqual([0, 0]);
   expect(await pressAll()).toEqual([[["a"], []], "work"]);
 });
 
