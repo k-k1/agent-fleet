@@ -191,7 +191,7 @@ func (agentImpl) BuildLaunch(m session.Meta, _ agents.LaunchOpts) (agents.Launch
 			env = append(env, "AF_CLAUDE_LIMIT_RESUME_MODE="+limitMode[0])
 		}
 	}
-	program := buildProgramPinned(pin, sid, m.Model, m.Effort, m.Mode, m.Label, m.ForkFrom, agents.BypassPermissions(m), pointFork, limitMode...)
+	program := buildProgramPinned(pin, sid, m.Model, m.Effort, m.Mode, m.Label, m.ForkFrom, agents.BypassPermissions(m), pointFork, m.CoordinatorKey != "", limitMode...)
 	if m.Route != nil {
 		program = routeLaunchProgram(program, unset)
 	}

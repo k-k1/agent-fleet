@@ -217,6 +217,7 @@ func (managedDriver) resumeThread(m session.Meta, cl *appClient, gen int) (agent
 	if tid == "" {
 		tid = sids.Read(slotSid)
 	}
+	h.project.reconnected(cl) // before its reader can hear of the thread
 	var st threadSnapshotWire
 	if tid != "" {
 		st, err = threadResume(cl, tid, cwd, m.Name)
@@ -259,6 +260,7 @@ func (managedDriver) resumeThread(m session.Meta, cl *appClient, gen int) (agent
 		log.Printf("codex managed: policy re-assert %s: %v", m.Name, err)
 	}
 
+	h.project.subscribed() // before the handle takes input again
 	h.mu.Lock()
 	h.client, h.gen, h.tid, h.alive = cl, gen, tid, true
 	if st.model != "" {
@@ -301,6 +303,8 @@ func (managedDriver) resumeThread(m session.Meta, cl *appClient, gen int) (agent
 			return nil, fmt.Errorf("codex thread の実行設定を反映できませんでした: %w", err)
 		}
 	}
+
+	_ = h.settleProject(cl)
 
 	// After a daemon death ends the pump, already-sent input can still sit in the queue
 	// (§31). Unless Resume restarts it here, submitted prompts stay stranded.
@@ -655,6 +659,8 @@ type threadHandle struct {
 	// (ManagedProgress). items holds the items (tool calls, messages) started and not completed.
 	act   agents.Activity
 	items agents.InFlight
+
+	project projectDebt // the project's block that a compaction took (project_block.go)
 }
 
 // tq returns the handle's queue, creating it on first use. Caller holds h.mu.
@@ -781,7 +787,7 @@ func (h *threadHandle) Steer(in agents.TurnInput) error {
 	if dup {
 		return nil // resend: the ledger makes it idempotent (§4)
 	}
-	if err := steerTurn(cl, tid, turnID, in); err != nil {
+	if err := h.afterProject(cl, func(admit func() bool) error { return steerTurn(cl, tid, turnID, in, admit) }); err != nil {
 		// The turn just ended, or similar: keep the intent (the follow-up input) as the next turn.
 		h.mu.Lock()
 		h.tq().AcceptRecorded(in)
@@ -972,11 +978,15 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 	}
 	h.mu.Unlock()
 
-	res, err := cl.call("turn/start", map[string]any{
-		"threadId":            tid,
-		"input":               buildInput(in),
-		"clientUserMessageId": in.ClientMessageID,
-	}, 30*time.Second)
+	var res json.RawMessage
+	err := h.afterProject(cl, func(admit func() bool) (err error) {
+		res, err = cl.callIf("turn/start", map[string]any{
+			"threadId":            tid,
+			"input":               buildInput(in),
+			"clientUserMessageId": in.ClientMessageID,
+		}, 30*time.Second, admit)
+		return err
+	})
 	lease.Release()
 	if err != nil {
 		_, refused := codexErrorFromRPC(err)
@@ -1264,21 +1274,26 @@ func (h *threadHandle) Respond(reply agents.InteractionReply) error {
 		if cl == nil || !cl.alive() {
 			return agents.ReplyNotTaken(errors.New("質問の要求元接続が失われています（再開で再配送されます）"))
 		}
-		// Two callers can have read the same request above, and codex would get both replies. A stop
-		// lets go of the handle and leaves its question and the shared connection as they are.
-		h.mu.Lock()
-		if h.dropped || h.inter != inter || h.interSent == inter {
-			h.mu.Unlock()
-			return fmt.Errorf("interaction %s is not pending: %w", reply.ID, agents.ErrInteractionNotPending)
-		}
-		h.interSent = inter
-		h.mu.Unlock()
-		if err := cl.respond(reqID, map[string]any{"answers": answers}); err != nil {
+		if err := h.afterProject(cl, func(admit func() bool) error {
+			// Two callers can have read the same request above, and codex would get both replies. A stop
+			// lets go of the handle and leaves its question and the shared connection as they are.
 			h.mu.Lock()
-			if h.interSent == inter {
-				h.interSent = nil
+			if h.dropped || h.inter != inter || h.interSent == inter {
+				h.mu.Unlock()
+				return fmt.Errorf("interaction %s is not pending: %w", reply.ID, agents.ErrInteractionNotPending)
 			}
+			h.interSent = inter
 			h.mu.Unlock()
+			err := cl.writeIf(map[string]any{"id": reqID, "result": map[string]any{"answers": answers}}, admit)
+			if err != nil {
+				h.mu.Lock()
+				if h.interSent == inter {
+					h.interSent = nil
+				}
+				h.mu.Unlock()
+			}
+			return err
+		}); err != nil {
 			return err
 		}
 	default:
@@ -1790,6 +1805,12 @@ func dispatchNotification(cl *appClient, msg rpcMsg) {
 		switch p.Item.Type {
 		case "contextCompaction":
 			SetCompacting(p.ThreadID, msg.Method == "item/started")
+			if h := handleByTid(p.ThreadID); h != nil && msg.Method == "item/completed" {
+				// Noted here, before the turn's end can be read, and presented elsewhere: this loop
+				// reads the answer to the call.
+				h.project.compacted()
+				goPresent(func() { h.presentProject(cl) })
+			}
 		case "agentMessage", "userMessage":
 			if h := handleByTid(p.ThreadID); h != nil {
 				h.noteItem(cl, p.TurnID, p.Item)

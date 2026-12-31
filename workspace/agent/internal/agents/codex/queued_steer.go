@@ -61,7 +61,7 @@ func (h *threadHandle) SteerQueuedReport(id, turnID string) (bool, error) {
 		return false, err
 	}
 
-	err = steerTurn(cl, tid, turnID, in)
+	err = h.afterProject(cl, func(admit func() bool) error { return steerTurn(cl, tid, turnID, in, admit) })
 	var rejection *rpcError
 	refused := errors.As(err, &rejection) || errors.Is(err, errWriterClosed)
 	h.mu.Lock()
@@ -95,12 +95,12 @@ func (h *threadHandle) RequeueDeclinedReport(id string) error {
 	return err
 }
 
-func steerTurn(cl *appClient, threadID, turnID string, in agents.TurnInput) error {
-	_, err := cl.call("turn/steer", map[string]any{
+func steerTurn(cl *appClient, threadID, turnID string, in agents.TurnInput, admit func() bool) error {
+	_, err := cl.callIf("turn/steer", map[string]any{
 		"threadId":            threadID,
 		"expectedTurnId":      turnID,
 		"input":               buildInput(in),
 		"clientUserMessageId": in.ClientMessageID,
-	}, 15*time.Second)
+	}, 15*time.Second, admit)
 	return err
 }

@@ -28,7 +28,9 @@ type mockRPC struct {
 }
 
 type mockCodexServer struct {
-	t *testing.T
+	onSettings func()                   // runs before the answer to thread/settings/update
+	onInject   func(id json.RawMessage) // answers thread/inject_items in place of the default, or does not
+	t          *testing.T
 
 	server *httptest.Server
 	conn   *websocket.Conn
@@ -276,6 +278,25 @@ func (m *mockCodexServer) serve(conn *websocket.Conn) {
 				continue
 			}
 			m.result(msg.ID, map[string]any{"data": data, "nextCursor": nil})
+		case "thread/settings/update":
+			m.mu.Lock()
+			held := m.onSettings
+			m.mu.Unlock()
+			go func() { // the other calls are read meanwhile
+				if held != nil {
+					held()
+				}
+				m.result(msg.ID, map[string]any{})
+			}()
+		case "thread/inject_items":
+			m.mu.Lock()
+			reply := m.onInject
+			m.mu.Unlock()
+			if reply == nil {
+				m.result(msg.ID, map[string]any{})
+				continue
+			}
+			go reply(msg.ID)
 		case "turn/interrupt":
 			m.result(msg.ID, map[string]any{})
 			m.mu.Lock()

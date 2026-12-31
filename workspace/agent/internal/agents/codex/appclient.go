@@ -173,9 +173,19 @@ func (c *appClient) close() {
 }
 
 // writeJSON serializes concurrent writers (turn goroutines, respond, interrupt).
-func (c *appClient) writeJSON(v any) error {
+func (c *appClient) writeJSON(v any) error { return c.writeIf(v, nil) }
+
+// errNotAdmitted means nothing was written.
+var errNotAdmitted = errors.New("the message was held back")
+
+// writeIf is writeJSON for a message whose condition can end while it waits for the other writers:
+// admit is asked right before the write, nil for always. It must not write.
+func (c *appClient) writeIf(v any, admit func() bool) error {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
+	if admit != nil && !admit() {
+		return errNotAdmitted
+	}
 	return c.conn.WriteJSON(v)
 }
 
@@ -185,6 +195,11 @@ var errWriterClosed = errors.New("writer connection is closed")
 // answers immediately, since a turn's completion arrives as a notification, so it is normally
 // short).
 func (c *appClient) call(method string, params any, timeout time.Duration) (json.RawMessage, error) {
+	return c.callIf(method, params, timeout, nil)
+}
+
+// callIf is call with writeIf's condition.
+func (c *appClient) callIf(method string, params any, timeout time.Duration, admit func() bool) (json.RawMessage, error) {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -195,7 +210,7 @@ func (c *appClient) call(method string, params any, timeout time.Duration) (json
 	ch := make(chan rpcMsg, 1)
 	c.pending[id] = ch
 	c.mu.Unlock()
-	if err := c.writeJSON(map[string]any{"id": id, "method": method, "params": params}); err != nil {
+	if err := c.writeIf(map[string]any{"id": id, "method": method, "params": params}, admit); err != nil {
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()

@@ -351,6 +351,7 @@ func serve() {
 	// (#1255): a crash can leave them behind a deleted or archived session. The drop hook goes
 	// in first, so an operator or scheduled prompt swept here is reported (#1257).
 	sessionx.InstallHeldDropHook()
+	sessionx.InstallProjectBlock()
 	sessionx.WireProjectPrompts()
 	memoryx.ProjectExists = projectx.Exists
 	memoryx.ListedRepos = func(ctx context.Context, project string) (out []memoryx.ListedRepo) {
