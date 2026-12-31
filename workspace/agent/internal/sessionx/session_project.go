@@ -409,7 +409,10 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusNotFound, "project_prompt_not_found", "this session has no such first prompt")
 		return
 	}
-	if ref := pauseRefusal(m); ref != nil {
+	// Held to the end, as in a create (createRun.publish).
+	pauseMu.RLock()
+	defer pauseMu.RUnlock()
+	if ref := pausedInputRefusal(m); ref != nil {
 		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
 		return
 	}

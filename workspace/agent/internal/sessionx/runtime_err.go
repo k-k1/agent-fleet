@@ -178,7 +178,11 @@ func resumeManagedAs(d agents.Driver, m session.Meta, input, deliberate bool) (a
 	}
 	// Reserved even for a runtime that looked alive above: it can die before Resume, which then
 	// starts it again (reserveLaunch).
-	release, ref := reserveLaunch(m, &m)
+	reserve := reserveInput
+	if !alive {
+		reserve = func(m session.Meta) (func(), *SpawnRefusal) { return reserveLaunch(m, &m) }
+	}
+	release, ref := reserve(m)
 	if ref != nil {
 		return nil, &StartRefusalError{ref}
 	}
@@ -243,7 +247,7 @@ func liveManagedHandle(d agents.Driver, m session.Meta) (agents.ThreadHandle, er
 // mark records when m's link has been re-pointed since; held through the send, the reservation
 // keeps a delete from marking the folder in the middle of it.
 func reserveLiveInput(m session.Meta) (release func(), err error) {
-	release, ref := reserveLaunch(m, &m)
+	release, ref := reserveInput(m)
 	if ref != nil {
 		return nil, &StartRefusalError{ref}
 	}

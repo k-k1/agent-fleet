@@ -272,6 +272,17 @@ func workProjectWritten(body []byte) (target, detail string) {
 	return target, ""
 }
 
+// projectSessionResumed reads which session of a paused project was started from the Agent's answer.
+func projectSessionResumed(body []byte) (target, detail string) {
+	var out struct {
+		Session string `json:"session"`
+	}
+	if json.Unmarshal(body, &out) == nil && auditSessionNameRe.MatchString(out.Session) {
+		target = out.Session
+	}
+	return target, ""
+}
+
 // auditMCPServer records a change to an MCP server registered under the id in the URL (the
 // body carries env and header values, which are never read).
 func auditMCPServer(verb string) relayAudit {

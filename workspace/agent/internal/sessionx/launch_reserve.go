@@ -48,6 +48,17 @@ func reserveLaunch(m session.Meta, src *session.Meta) (release func(), ref *Spaw
 // launch gate before the folder is reserved, and its refusal is the answer. Nothing can start
 // between that answer and the reservation. It must not run git or tmux (gitx.WithLaunchGate).
 func reserveLaunchIf(m session.Meta, src *session.Meta, refuse func() *SpawnRefusal) (release func(), ref *SpawnRefusal) {
+	return reserveFolder(m, src, refuse, false)
+}
+
+// reserveInput is reserveLaunch for input to a session that runs. A paused project takes it only
+// for a session the member has resumed.
+func reserveInput(m session.Meta) (release func(), ref *SpawnRefusal) {
+	return reserveFolder(m, &m, nil, true)
+}
+
+func reserveFolder(m session.Meta, src *session.Meta, refuse func() *SpawnRefusal, runs bool) (release func(), ref *SpawnRefusal) {
+	started := func() {}
 	cwd := ""
 	if m.Subdir != "" {
 		cwd = filepath.Join(m.Dir, filepath.FromSlash(m.Subdir))
@@ -58,7 +69,12 @@ func reserveLaunchIf(m session.Meta, src *session.Meta, refuse func() *SpawnRefu
 				return
 			}
 		}
-		if ref = pauseRefusal(m); ref != nil {
+		if runs {
+			ref = pausedInputRefusal(m)
+		} else {
+			ref = pauseRefusal(m)
+		}
+		if ref != nil {
 			return
 		}
 		reserve := func() (func(), bool) { return gitx.ReserveLaunch(m.Name, m.Dir, cwd) }
@@ -101,11 +117,18 @@ func reserveLaunchIf(m session.Meta, src *session.Meta, refuse func() *SpawnRefu
 			}
 		}
 		release = rel
+		if !runs {
+			started = noteLaunch(m)
+		}
 	})
 	if release == nil {
 		return nil, ref
 	}
-	held := release
+	unreserve := release
+	held := func() {
+		unreserve()
+		started()
+	}
 	var once sync.Once
 	return func() { once.Do(func() { gitx.WithLaunchGate(held) }) }, nil
 }

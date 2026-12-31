@@ -291,3 +291,13 @@ func TestWorkProjectWritten(t *testing.T) {
 		}
 	}
 }
+
+func TestAuditNamesTheResumedSession(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"ok":true,"session":"sabc12"}`: "sabc12", `{"ok":true}`: "", `{"session":"a b"}`: "", `[`: "",
+	} {
+		if target, detail := projectSessionResumed([]byte(body)); target != want || detail != "" {
+			t.Errorf("%s: %q %q", body, target, detail)
+		}
+	}
+}

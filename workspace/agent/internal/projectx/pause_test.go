@@ -2,6 +2,7 @@ package projectx
 
 import (
 	"context"
+	"errors"
 	"testing"
 )
 
@@ -22,6 +23,20 @@ func TestPauseBesideEdits(t *testing.T) {
 	}
 	if pause, _ := PauseOf(p.ID); pause.Holds("one") || !pause.Holds("two") {
 		t.Errorf("after a resume: %+v", pause)
+	}
+	first := got.Pause.ID
+	if _, err := LiftPause(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetPaused(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	// What an earlier pause's stop found says nothing about this one.
+	if err := errors.Join(NoteStopped(ctx, p.ID, first), NoteStopping(ctx, p.ID, first, "old")); err != nil {
+		t.Fatal(err)
+	}
+	if pause, _ := PauseOf(p.ID); !pause.Stopping || len(pause.Stopped) != 0 || !pause.Holds("one") {
+		t.Errorf("the second pause: %+v", pause)
 	}
 	if err := Delete(ctx, p.ID, got.Revision); err != nil {
 		t.Fatal(err)

@@ -108,7 +108,7 @@ Work across repositories needs the first. The second is [0159](0159-assistant-re
       conversation, so the warning of decision 11 covers memory too.
 15. **The member can pause a project**, from step 2 on, because a coordinator starts work without the member at hand.
     - Pausing stops every session recorded in the project and every child of one, wherever it runs, at once and resumably, as a stop does today. The pause is recorded first and checked where a session is created, so a child being started at that moment is refused or stopped too.
-      *Note (2026-12-31):* a child is found through the session that started it, so one outside the project whose parent has been deleted is not reached. While the store of the projects cannot be read, no session of a project is started.
+      *Note (2026-12-31):* each session notes the projects it is paused with when it is made, and a fork, a recreate and a move carry the note, so a child is reached after its parent is deleted. A child outside the project made before this version is found through its parent only. The member's resume is leave for that one start; the session is then left running, and any other start of it is refused. While the store of the projects cannot be read, no session of a project is started.
     - While it is paused, new launches into the project are refused, by the member too. The member can resume an existing session by hand. It then takes the member's input only, and cannot start, resume or message other sessions.
     - The Agent checks the pause wherever a session is started, given input or handed something stored:
 

@@ -318,12 +318,14 @@ func Delete(ctx context.Context, id string, revision int64) error {
 	})
 }
 
-func newID() (string, error) {
+func newID() (string, error) { return randomID("prj_") }
+
+func randomID(prefix string) (string, error) {
 	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}
-	return "prj_" + hex.EncodeToString(b), nil
+	return prefix + hex.EncodeToString(b), nil
 }
 
 // now is the clock; tests replace it.

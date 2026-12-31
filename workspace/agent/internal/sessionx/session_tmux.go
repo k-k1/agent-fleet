@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/afdb"
@@ -44,6 +45,9 @@ func startSessionTmux(m session.Meta, ssmForce bool) error {
 	// Session-side MCP tools need a provider-neutral owner identity. Native IDs differ
 	// across CLIs, while this slug is stable for every Agent Fleet session.
 	plan.Env = append(plan.Env, "AF_SESSION_NAME="+m.Name)
+	if ids := projectsOver(m); len(ids) > 0 {
+		plan.Env = append(plan.Env, paneProjectsEnv+"="+strings.Join(ids, ","))
+	}
 	// The session's throwaway directory (docs/log/116), created here so the path is real
 	// by the time the CLI reads it; removed when the session is deleted. A failure to create
 	// it does not block the launch — the variable is simply not set.

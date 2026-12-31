@@ -29,7 +29,8 @@ type pauseProbe struct {
 
 func newPauseProbe(t *testing.T) *pauseProbe {
 	p := &pauseProbe{projectProbe: newProjectProbe(t), alive: map[string]bool{}, stuck: map[string]bool{}}
-	prev := haltPaused
+	prev, prevLost, prevEnd := haltPaused, lostPanes, endLostPane
+	lostPanes = func() (map[string][]string, error) { return nil, nil }
 	haltPaused = func(m session.Meta) (session.Meta, error) {
 		p.mu.Lock()
 		defer p.mu.Unlock()
@@ -47,7 +48,7 @@ func newPauseProbe(t *testing.T) *pauseProbe {
 	t.Cleanup(func() {
 		pausePass.Lock() // a stop still going reads the seam
 		defer pausePass.Unlock()
-		haltPaused = prev
+		haltPaused, lostPanes, endLostPane = prev, prevLost, prevEnd
 	})
 	return p
 }
@@ -196,8 +197,20 @@ func TestPausedProjectRefusesStarts(t *testing.T) {
 	if rec := start(own.Name); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), errCodeProjectPaused) {
 		t.Errorf("a start: %d %s", rec.Code, rec.Body)
 	}
-	if status, out := p.signed(HandleProjectResume, map[string]any{"session": own.Name}); status != http.StatusOK {
+	if status, out = p.signed(HandleProjectResume, map[string]any{"session": own.Name}); status != http.StatusOK {
 		t.Fatalf("the member's resume: %d %v", status, out)
+	}
+	if out["session"] != own.Name {
+		t.Errorf("the resume answered %v", out)
+	}
+	// That was leave for one start, not for the next one by anybody.
+	if rec := start(own.Name); rec.Code != http.StatusConflict {
+		t.Errorf("another start: %d %s", rec.Code, rec.Body)
+	}
+	if release, ref := reserveInput(own); ref != nil {
+		t.Errorf("input to the resumed session: %+v", ref)
+	} else {
+		release()
 	}
 	if got := p.stored(); !slices.Equal(got.Resumed, []string{own.Name}) {
 		t.Errorf("resumed: %v", got.Resumed)
@@ -261,5 +274,130 @@ func TestUnreadablePauseRefuses(t *testing.T) {
 	}
 	if ref := pauseRefusal(session.Meta{Name: "other"}); ref != nil {
 		t.Errorf("a session of no project: %+v", ref)
+	}
+}
+
+// A member's resume that starts nothing leaves nothing behind.
+func TestAFailedResumeIsNoExemption(t *testing.T) {
+	p := newPauseProbe(t)
+	own := p.launch(map[string]any{"kind": "codex", "driver": "managed"})
+	p.ask(HandleProjectPause)
+	prev := KindStartRefusal
+	KindStartRefusal = func(string) *SpawnRefusal {
+		return &SpawnRefusal{Status: http.StatusConflict, Code: "probe", Message: "not installed"}
+	}
+	status, _ := p.signed(HandleProjectResume, map[string]any{"session": own.Name})
+	KindStartRefusal = prev
+	if got := p.stored(); status/100 == 2 || len(got.Resumed) != 0 || memberStarting(own.Name) {
+		t.Errorf("%d, and the record is %+v", status, got)
+	}
+}
+
+// The first prompt and the record of a pause never cross: a pause waits for the prompt to be on its
+// way, and stops the session after that.
+func TestPauseWaitsForAFirstPrompt(t *testing.T) {
+	p := newPauseProbe(t)
+	recorded := make(chan error, 1)
+	early := false
+	managedDrivers["codex"] = promptProbeDriver{h: promptProbeHandle{sent: &p.sent}}
+	persistedFirst = func(m session.Meta) {
+		go func() {
+			_, err := setPaused(context.Background(), p.project.ID)
+			recorded <- err
+		}()
+		select {
+		case <-recorded:
+			early = true
+		case <-time.After(200 * time.Millisecond):
+		}
+		if len(p.sent) != 0 {
+			t.Error("the prompt was sent before the seam")
+		}
+	}
+	t.Cleanup(func() { persistedFirst = nil })
+	p.launch(map[string]any{"kind": "codex", "driver": "managed", "initial_prompt": "Go."})
+	if early {
+		t.Fatal("the pause was recorded between the session and its first prompt")
+	}
+	if err := <-recorded; err != nil || len(p.sent) != 1 {
+		t.Errorf("pause %v, %d prompts", err, len(p.sent))
+	}
+}
+
+func TestPauseIsNotDoneWhileAStartIsUnderWay(t *testing.T) {
+	p := newPauseProbe(t)
+	m := session.Meta{Name: "slow", ProjectID: p.project.ID, Kind: session.KindClaude, Dir: p.repo}
+	p.meta(m)
+	release, ref := reserveLaunch(m, &m)
+	if ref != nil {
+		t.Fatal(ref)
+	}
+	if out := p.ask(HandleProjectPause); out["stopping"] != true {
+		t.Errorf("answered %v", out)
+	}
+	p.set("slow", true)
+	release()
+	SweepProjectPauses()
+	p.wantHalted("slow")
+	if got := p.stored(); got.Stopping || !slices.Equal(got.Stopped, []string{"slow"}) {
+		t.Errorf("stored %+v", got)
+	}
+}
+
+// A pane that came up just before its Agent ended has no session to be found by.
+func TestPauseStopsAnUnrecordedPane(t *testing.T) {
+	p := newPauseProbe(t)
+	lost := map[string][]string{"ghost": {p.project.ID}, "alien": {"prj_other"}}
+	var ended []string
+	fail := true
+	lostPanes = func() (map[string][]string, error) { return lost, nil }
+	endLostPane = func(name string) error {
+		if fail {
+			return errors.New("probe: it does not stop")
+		}
+		ended = append(ended, name)
+		delete(lost, name)
+		return nil
+	}
+	if out := p.ask(HandleProjectPause); out["stopping"] != true {
+		t.Errorf("answered %v", out)
+	}
+	fail = false
+	SweepProjectPauses()
+	if !slices.Equal(ended, []string{"ghost"}) || p.stored().Stopping {
+		t.Errorf("ended %v, stored %+v", ended, p.stored())
+	}
+}
+
+// What a session is paused with stays with it when its parent is deleted, and goes along with a
+// fork and a move.
+func TestPauseReachesPastTheParent(t *testing.T) {
+	p := newPauseProbe(t)
+	id := p.project.ID
+	p.has(session.Meta{Name: "own", ProjectID: id, Origin: session.OriginUser})
+	kid := p.child("own", nil)
+	if kid.ProjectID != "" || !slices.Equal(kid.UnderProjects, []string{id}) {
+		t.Fatalf("the child is under %v, in %q", kid.UnderProjects, kid.ProjectID)
+	}
+	if err := os.Remove(session.MetaPath("own")); err != nil {
+		t.Fatal(err)
+	}
+	if got := projectsOver(forkMeta(kid, "copy", "", "", "")); !slices.Equal(got, []string{id}) {
+		t.Errorf("a fork is under %v", got)
+	}
+	req := moveCreateReq(kid, moveRecord{Target: "moved", Kind: session.KindClaude})
+	if !slices.Equal(req.underProjects, []string{id}) {
+		t.Errorf("a move's target is under %v", req.underProjects)
+	}
+	p.set(kid.Name, true)
+	p.ask(HandleProjectPause)
+	p.wantHalted(kid.Name)
+	var refused *moveError
+	if err := checkMoveRequest(context.Background(), kid, moveRequest{Kind: "codex"}); !errors.As(err, &refused) || refused.Code != errCodeProjectPaused {
+		t.Errorf("a move: %v", err)
+	}
+	run := &createRun{req: &req, w: httptest.NewRecorder()}
+	if run.refuseStart() {
+		t.Error("a move's target was let through")
 	}
 }

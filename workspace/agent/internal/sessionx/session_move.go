@@ -308,6 +308,10 @@ func HandleSessionMove(w http.ResponseWriter, r *http.Request) {
 
 // checkMoveRequest refuses what no state of the source could make possible.
 func checkMoveRequest(ctx context.Context, src session.Meta, req moveRequest) error {
+	// The target is a new session, which a pause refuses even for one resumed by hand.
+	if ref := pauseRefusal(src); ref != nil {
+		return &moveError{Status: ref.Status, Code: ref.Code, Message: ref.Message}
+	}
 	if ref := refuseForCoordinator(src); ref != nil {
 		return &moveError{Status: ref.Status, Code: ref.Code, Message: ref.Message}
 	}
@@ -653,7 +657,7 @@ func moveCreateReq(src session.Meta, rec moveRecord) CreateReq {
 		InitialPrompt: moveInitialPrompt(src, rec.File, rec.Note),
 		// The project without its block: the moved conversation may already hold one (ADR 0158
 		// decision 9).
-		projectID: src.ProjectID,
+		projectID: src.ProjectID, underProjects: projectsAbove(src),
 		// The target continues the same work, so it keeps the tickets and PRs the source was
 		// linked to (#3134), the launch item included.
 		WorkItem: src.WorkItem, workItemState: src.WorkItemState, workItemFacts: src.WorkItemFacts, workItemSince: session.LaunchItemSince(src), links: src.Links, unlinked: src.Unlinked,

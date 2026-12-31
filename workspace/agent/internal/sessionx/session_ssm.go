@@ -64,10 +64,16 @@ var afterStartGate func()
 // SSO handshake runs before the pane is shown (resume flow). ?force=1 forces re-login
 // (logout + login) for ssm sessions. Idempotent: a live session is left as-is.
 func HandleStartSession(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
+	if startSession(w, r, r.PathValue("name")) {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}
+}
+
+// startSession is the start itself. It says whether the session runs, and has answered when it does not.
+func startSession(w http.ResponseWriter, r *http.Request, name string) (started bool) {
 	if !session.ValidName(name) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_name", "invalid session name")
-		return
+		return false
 	}
 	// Lock order everywhere: the lifecycle gate, then the retire gate (a Managed input holds a
 	// lifecycle lease when it reaches resumeManaged). The retire gate is held from the check of
@@ -78,10 +84,10 @@ func HandleStartSession(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, lifegate.ErrMetaUnreadable) {
 			writeStartMetaUnreadable(w, auto)
-			return
+			return false
 		}
 		writeGateErr(w, err)
-		return
+		return false
 	}
 	defer lease.Release()
 	g := retireGate(name)
@@ -96,18 +102,18 @@ func HandleStartSession(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case st == session.MetaUnreadable:
 		writeStartMetaUnreadable(w, auto)
-		return
+		return false
 	case st == session.MetaAbsent:
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session: "+name)
-		return
+		return false
 	case cur.Archived:
 		// A shelved session comes back only through a restore, which waits for an archive's
 		// clean-up; a start here would launch it on the shelf, under inputs that clean-up drops.
 		httpx.WriteErr(w, http.StatusConflict, errCodeSessionArchived, errSessionArchived.Error())
-		return
+		return false
 	case auto && isRetired(cur):
 		httpx.WriteErr(w, http.StatusConflict, "session_retired", errSessionRetired.Error())
-		return
+		return false
 	}
 	// The retire gate's read side is already held, so the act is recorded without taking it again.
 	// Before the launch, and refused when it cannot be written: a person's start that goes
@@ -116,39 +122,39 @@ func HandleStartSession(w http.ResponseWriter, r *http.Request) {
 		if err := recordPersonAct(name); err != nil {
 			httpx.WriteErr(w, http.StatusInternalServerError, "act_not_recorded",
 				"the start was not made, because it could not be recorded as a person's: "+err.Error())
-			return
+			return false
 		}
 	}
 	force := r.URL.Query().Get("force") == "1"
 	if r.URL.Query().Get("fresh") == "1" {
 		if ref := refuseForCoordinator(cur); ref != nil {
 			httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
-			return
+			return false
 		}
 		// Reserved before the fresh start moves the transcript aside, so a delete in flight
 		// refuses the start before anything is changed (reserveLaunch); the launch reserves again.
 		release, ref := reserveLaunch(cur, &cur)
 		if ref != nil {
 			httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
-			return
+			return false
 		}
 		defer release()
 		if err := startFreshFn(name); err != nil {
 			httpx.WriteErr(w, http.StatusInternalServerError, "fresh_failed", err.Error())
-			return
+			return false
 		}
 	}
 	if err := ensureSessionTmuxFrom(lease, name, force, &cur); err != nil {
 		if writeStartRefusal(w, err) {
-			return
+			return false
 		}
 		if writeLaunchRefusal(w, err) {
-			return
+			return false
 		}
 		if !writeCodexReleasingErr(w, err) {
 			httpx.WriteErr(w, http.StatusInternalServerError, "start_failed", err.Error())
 		}
-		return
+		return false
 	}
 	// A deliberate start makes a retired session an ordinary one again (ADR 0137 §6). An
 	// automatic one was refused above, so only a deliberate start reaches here with the mark.
@@ -158,10 +164,10 @@ func HandleStartSession(w http.ResponseWriter, r *http.Request) {
 			// person can press start again.
 			httpx.WriteErr(w, http.StatusInternalServerError, "retire_clear_failed",
 				"the session started, but its retired mark could not be cleared: "+err.Error())
-			return
+			return false
 		}
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+	return true
 }
 
 // startFreshFn is startFresh behind a test seam.
