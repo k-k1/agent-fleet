@@ -92,7 +92,18 @@ export function pageOffer(kind: CardKind, catalog: Pick<MemberCatalog, "kinds" |
   return (CARD_ROUTES[kind] ?? []).some((r) => catalog.addable.has(r)) ? "on" : "absent";
 }
 
+/** Whether the agent may be named: only once the catalogue says that the policy allows it (D10a). */
+export const isNamed = (kind: CardKind, catalog: Pick<MemberCatalog, "kinds" | "addable" | "off">): boolean =>
+  ["on", "off"].includes(pageOffer(kind, catalog));
+
 export type AgentState = "usable" | "attention" | "used-up" | "none" | "off" | "unknown";
+
+/** Whether the rail lists the agent apart from those in use. The connections do not have to be in for
+ *  it, or most agents would move from one group to the other as they arrive. */
+export function isIdle(kind: CardKind, access: Pick<AgentAccess, "catalog" | "conns">): boolean {
+  const state = agentState(kind, access);
+  return state === "none" || state === "off" || (state === "unknown" && access.catalog.kinds?.get(kind)?.usableRoutes?.length === 0);
+}
 
 /** What the rail and the overview say of an agent that has a page. */
 export function agentState(kind: CardKind, access: Pick<AgentAccess, "catalog" | "conns">): AgentState {
@@ -106,6 +117,8 @@ export function agentState(kind: CardKind, access: Pick<AgentAccess, "catalog" |
   if (usable?.length) return "usable";
   // A budget that resets by itself is nothing the member can connect.
   if (usable && exhaustedRoutes(live).length > 0) return "used-up";
+  // A sign-in that has expired leaves no usable route either, and only the connections tell the two apart.
+  if (usable && !access.conns) return "unknown";
   if (usable || !live) return "none";
   // The Agent could not tell in time: only a connection that is there says anything.
   return conn?.connected ? "usable" : "unknown";

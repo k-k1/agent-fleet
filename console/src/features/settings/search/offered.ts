@@ -172,9 +172,9 @@ export function useOffered(
   const { conns } = useConnections();
   const teams = conns?.teams as { connected?: boolean; pending?: unknown } | undefined;
   // One the member switched off and the policy forbids anyway is hidden by the policy, and is not
-  // named (ADR 0138 D10a). An older Agent says only that some allowed one is off.
+  // named (ADR 0138 D10a). An older Agent says only that some are off, so none of them is offered.
   const mine = offByOwn(settings);
-  const off = (kind: string) => mine(kind) && (!catalog.kinds || catalog.off.has(kind) || (catalog.off.size === 0 && catalog.hiddenByOwn));
+  const off = (kind: string) => mine(kind) && (!catalog.kinds || catalog.off.has(kind));
   const hasAgentPage = (key: string) => !isAgentPage(key) || off(key) || pageOffer(key, catalog) !== "absent";
   const by: OfferedBy = { facts, catalog, severalTenants, off, teamsConnected: !!(teams?.connected || teams?.pending) };
   const org = useOrgOffered(wanted, cost, facts.push);

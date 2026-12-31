@@ -57,7 +57,7 @@ import { MachineTab } from "./workspace/MachineTab.tsx";
 import { PreviewTab, usePreviewAvailable } from "./workspace/PreviewTab.tsx";
 import { AgentPage } from "./agents/AgentPage.tsx";
 import { AgentsOverview } from "./agents/AgentsOverview.tsx";
-import { agentState, pageOffer, useAgentAccess, type AgentAccess } from "./agents/agentAccess.ts";
+import { agentState, isIdle, isNamed, pageOffer, useAgentAccess, type AgentAccess } from "./agents/agentAccess.ts";
 import { isAgentPage } from "./agents/agentPages.ts";
 import { AgentStateLabel } from "./agents/AgentStateLabel.tsx";
 import { AGENT_SECTIONS } from "./items/agents.ts";
@@ -253,13 +253,12 @@ const ALL_SECTIONS = GROUPS.flatMap((g) => g.items.map(([k]) => k));
 const firstPage = (scope: Scope): string => GROUPS.find((g) => g.scope === scope)!.items[0][0];
 const scopeOf = (section: string): Scope => GROUPS.find((g) => g.items.some(([k]) => k === section))?.scope ?? "me";
 type RailGroup = (typeof GROUPS)[number];
-/** The agents known to have a page, those in use or in need of something before the others. While that
- *  is not known, only the one `shown`. */
-const railGroups = (groups: RailGroup[], access: AgentAccess, shown: string): RailGroup[] =>
+/** The agents known to have a page, those in use or in need of something before the others. */
+const railGroups = (groups: RailGroup[], access: AgentAccess): RailGroup[] =>
   groups.flatMap((g) => {
     if (g.key !== "agentpages") return [g];
-    const has = ([key]: RailGroup["items"][number]) => isAgentPage(key) && (["on", "off"].includes(pageOffer(key, access.catalog)) || key === shown);
-    const idle = ([key]: RailGroup["items"][number]) => isAgentPage(key) && ["none", "off"].includes(agentState(key, access));
+    const has = ([key]: RailGroup["items"][number]) => isAgentPage(key) && isNamed(key, access.catalog);
+    const idle = ([key]: RailGroup["items"][number]) => isAgentPage(key) && isIdle(key, access);
     const items = g.items.filter(has);
     return [
       { ...g, items: items.filter((i) => !idle(i)) },
@@ -449,7 +448,7 @@ export function SettingsScreen() {
     // A phone stays on the list, which now has this scope's pages.
     go(ALL_SECTIONS.includes(last) && scopeOf(last) === k ? last : firstPage(k), false);
   };
-  const groups = org ? org.groups : railGroups(GROUPS.filter((g) => g.scope === scope), access, section);
+  const groups = org ? org.groups : railGroups(GROUPS.filter((g) => g.scope === scope), access);
   const current = org ? org.shown : section;
   // A phone's bar does not hold every scope: bring the one shown into it. Only the bar is scrolled,
   // which scrollIntoView does not promise.
@@ -465,7 +464,9 @@ export function SettingsScreen() {
   // which tab they're viewing. Falls back to the modal title if a stale key slips in.
   const currentLabel = org
     ? org.label
-    : itemText(tr, GROUPS.flatMap((g) => g.items).find(([k]) => k === section)?.[1] ?? "set.title");
+    : isAgentPage(section) && !isNamed(section, access.catalog)
+      ? tr("set.scope_agents")
+      : itemText(tr, GROUPS.flatMap((g) => g.items).find(([k]) => k === section)?.[1] ?? "set.title");
 
   return (
     <Modal

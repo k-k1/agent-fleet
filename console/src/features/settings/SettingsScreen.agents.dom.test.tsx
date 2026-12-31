@@ -28,6 +28,7 @@ vi.mock("../../core/store/workspace.ts", async (importActual) => {
 
 const { SettingsScreen } = await import("./SettingsScreen.tsx");
 const { useSettingsUI } = await import("./store.ts");
+const { openSettingsItem } = await import("./items/link.ts");
 const { resetConnectionsCache } = await import("./parts/useConnections.ts");
 const { t } = await import("../../lib/i18n/index.ts");
 
@@ -39,15 +40,16 @@ const KINDS = [
 
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
-const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 5))));
-async function open(section: string) {
-  act(() => useSettingsUI.getState().openSettings(section));
+const settle = (ms = 5) => act(async () => void (await new Promise((r) => setTimeout(r, ms))));
+async function open(section: string | null) {
+  if (section) act(() => useSettingsUI.getState().openSettings(section));
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
   await act(async () => root!.render(<SettingsScreen />));
   await settle();
 }
 const page = () => document.querySelector<HTMLElement>(".settings-rail-item--active")?.dataset.section;
+const crumb = () => document.querySelector(".settings-current")?.textContent;
 /** Heading, then page and state of each item. */
 const rail = () =>
   [...document.querySelectorAll(".settings-rail-group")].map((g) => [
@@ -97,11 +99,52 @@ describe("the rail of the Agents scope", () => {
     expect(rail().flat().join(" ")).not.toContain("muse");
   });
 
-  it("names no agent but the one shown while the catalogue is not known", async () => {
+  it("names no agent while the catalogue is not known, the one asked for included", async () => {
     wsState = "stopped";
     await open("codex");
-    expect(rail()).toEqual([["", "agents"], [t("set.group_agents_used"), "codex"], [t("set.group_shared"), "credentials"]]);
+    expect(rail()).toEqual([["", "agents"], [t("set.group_shared"), "credentials"]]);
+    expect(document.body.textContent).not.toContain("Codex");
+    expect(crumb()).toBe(t("set.scope_agents"));
     expect(asked).not.toContain("api/agents/kinds");
+  });
+
+  it("does not name the agent of the page last open until the policy is known to allow it", async () => {
+    let answer: (v: unknown) => void = () => {};
+    const { kinds, access } = answers["api/agents/kinds"] as { kinds: typeof KINDS; access: object };
+    answers["api/agents/kinds"] = new Promise((r) => (answer = r));
+    await open("claude");
+    expect(document.body.textContent).not.toContain("Claude");
+    await act(async () => answer({ kinds: kinds.filter((k) => k.kind !== "claude"), access }));
+    await settle();
+    expect(page()).toBe("agents");
+    expect(document.body.textContent).not.toContain("Claude");
+  });
+
+  it("names a forbidden agent in no heading or rail item for a link to one of its settings", async () => {
+    act(() => openSettingsItem("agents.muse.model"));
+    await open(null);
+    expect(useSettingsUI.getState().settingsItem).toBeTruthy();
+    expect(document.querySelector(".settings-content")!.textContent).not.toContain("Muse");
+    expect(rail().flat().join(" ")).not.toContain("muse");
+    expect(crumb()).toBe(t("set.scope_agents"));
+  });
+
+  it("says that the connections could not be read, and calls no agent unconnected meanwhile", async () => {
+    answers["api/connections"] = { error: { code: "http_502" } };
+    await open("agents");
+    expect(rail().slice(1, 3)).toEqual([
+      [t("set.group_agents_used"), `claude ${t("agentpage.state_usable")}`, `copilot ${t("agentpage.state_usable")}`],
+      [t("set.group_agents_other"), "codex", `kiro ${t("common.off")}`],
+    ]);
+    const content = document.querySelector<HTMLElement>(".settings-content")!;
+    expect(content.textContent).toContain(t("cred.checking"));
+    await settle(2600); // GET /connections is asked twice more, 1.2 s apart
+    expect(content.textContent).toContain(t("conn.check_failed_note"));
+    answers["api/connections"] = { codex: { connected: true, expired: true } };
+    await act(async () => [...content.querySelectorAll("button")].find((b) => b.textContent === t("conn.retry"))!.click());
+    await settle();
+    expect(rail()[1]).toContain(`codex ${t("agentpage.state_attention")}`);
+    expect(content.textContent).not.toContain(t("conn.check_failed_note"));
   });
 
   it("asks the Agent for nothing while another scope is shown", async () => {

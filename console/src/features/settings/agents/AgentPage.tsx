@@ -76,6 +76,15 @@ export function AgentPage({ kind, access }: { kind: CardKind; access: AgentAcces
   const rootRef = useRef<HTMLDivElement>(null);
   useSettingsTarget(rootRef, access.phase !== "checking" && access.connsPhase !== "checking");
 
+  // Not named here either: a link or the page remembered may be of an agent now forbidden.
+  if (!on && offer !== "off") {
+    return (
+      <div className="conns agent-page" ref={rootRef}>
+        <AccessNotice access={access} phase={access.phase} stopped="agents.ws_required_hint" />
+      </div>
+    );
+  }
+
   const Behavior = BEHAVIOR[kind];
   const supported = (conns as Record<string, { supported?: boolean } | undefined> | null)?.[kind]?.supported;
   return (
@@ -84,7 +93,6 @@ export function AgentPage({ kind, access }: { kind: CardKind; access: AgentAcces
         {kindDisplayName(kind)}
         <AgentStateLabel state={agentState(kind, access)} />
       </h3>
-      <AccessNotice access={access} phase={access.phase} stopped="agents.ws_required_hint" />
       {(offer === "off" || (on && live)) && <AgentSwitch kind={kind} onToggled={() => void waitPrefsSaved().then(access.refresh)} />}
       {on && (
         <>

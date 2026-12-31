@@ -336,6 +336,16 @@ describe("what the search offers", () => {
     expect(await results("kiro")).toContain("agents.kiro.enabled");
   });
 
+  it("offers no switched-off agent when the Agent is too old to name those the policy allows", async () => {
+    act(() => setSettings({ agentEnabled: { kiro: false, muse: false } }));
+    const { kinds } = catalogOf(["claude"]);
+    answers = (path) => (path === "api/agents/kinds" ? { kinds, access: { policyConfirmed: true, someOffByOwnSettings: true } } : standard(path));
+    await open();
+    for (const kind of ["kiro", "muse"]) {
+      expect((await results(kind)).filter((h) => new RegExp(`^(page:|agents\\.|credentials\\.)${kind}\\b`).test(h))).toEqual([]);
+    }
+  });
+
   const gates: [string, string, string, unknown][] = [
     ["voice", "tts.voicevox-voice", "api/tts/status", { providers: { voicevox: { ready: false }, polly: { ready: true } } }],
     ["push", "notifications.push.devices", "api/push/config", { enabled: false }],
