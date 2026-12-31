@@ -84,6 +84,9 @@ func TestAPauseEndsAScheduledRun(t *testing.T) {
 	send := func(when, at string, refused bool) {
 		t.Helper()
 		for _, q := range requests {
+			if !refused && q.name == "start" {
+				continue // it would launch the real CLI
+			}
 			status, out := post(q.h, "own", "?origin=automatic&"+scheduledRunQuery+"="+url.QueryEscape(at), q.body)
 			if got := status == http.StatusConflict && strings.Contains(out, `"project_paused"`); got != refused {
 				t.Errorf("%s, %s: %d %s", when, q.name, status, out)
@@ -140,8 +143,12 @@ func TestALaterTurnIsNotTheRunsToStop(t *testing.T) {
 	}
 	for what, ends := range map[string]func(){
 		"the member's prompt": func() { agents.NotePrompt("other", time.Time{}); cancelStopArmOnNewPrompt("other") },
-		"a halt":              func() { stampHalted(readBack(t, "other")) },
-		"a new process":       func() { recordProcessStarted(readBack(t, "other")); setStopArm("other", false) },
+		"an archive": func() {
+			markArchived(&session.Meta{Name: "other"})
+			setStopArm("other", false)
+		},
+		"a halt":        func() { stampHalted(readBack(t, "other")) },
+		"a new process": func() { recordProcessStarted(readBack(t, "other")); setStopArm("other", false) },
 	} {
 		agents.NotePrompt("other", run.Time)
 		ends()
@@ -315,5 +322,41 @@ func TestALateStopOfARunKeepsANewerArm(t *testing.T) {
 	}
 	if m := readBack(t, "other"); m.StopAfterTurnAt != "a" || m.SpendCapArmAt != "a" || m.SpendCapArmPrev != "b" {
 		t.Errorf("the newer arm is %q %q %q", m.StopAfterTurnAt, m.SpendCapArmAt, m.SpendCapArmPrev)
+	}
+}
+
+// An arm that is already written goes with the run's prompt, and with whatever comes after it.
+func TestTheWrittenStopOfARunGoesWithIt(t *testing.T) {
+	newArrivalProbe(t)
+	run := arrival{Time: time.Now(), run: true}
+	live := func() bool {
+		_, live := session.StopArmedAt(readBack(t, "other"), time.Now())
+		return live
+	}
+	for what, c := range map[string]struct {
+		do   func()
+		live bool
+	}{
+		"nothing":            {func() {}, true},
+		"its prompt removed": {func() { agents.DropHeldOrigin("other", agents.OriginSchedule, agents.DropRemoved) }, false},
+		"a newer prompt whose cancel read the record before the arm": {func() { agents.NotePrompt("other", time.Time{}) }, false},
+		"the member's own arm": {func() { agents.NotePrompt("other", time.Time{}); setStopArm("other", true) }, true},
+	} {
+		q := agents.NewTurnQueue("other", nil, agents.LedgerAtAccept)
+		q.Accept(agents.TurnInput{Prompt: "x", Origin: agents.Origin{Kind: agents.OriginSchedule}, RunAt: run.Time})
+		if _, ok, err := setRunStopArm("other", run); !ok || err != nil {
+			t.Fatalf("%s: not armed: %v", what, err)
+		}
+		c.do()
+		if live() != c.live {
+			t.Errorf("%s: live %v", what, !c.live)
+		}
+		agents.DropHeld("other", agents.DropTrashed)
+		setStopArm("other", false)
+	}
+	agents.NotePrompt("other", run.Time)
+	UpdateSessionMeta("other", func(m *session.Meta) bool { m.Archived = true; return true })
+	if _, _, err := setRunStopArm("other", run); err == nil {
+		t.Error("armed on the shelf")
 	}
 }

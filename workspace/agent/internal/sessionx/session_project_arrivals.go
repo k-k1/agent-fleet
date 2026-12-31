@@ -190,14 +190,17 @@ func heldBack(name string, since time.Time) bool {
 	return st == session.MetaUnreadable || st == session.MetaOK && heldBackFor(m, since)
 }
 
-// runOver is agents.RunOver. When in doubt, the run is not over, and heldBack holds it.
-func runOver(name string, since time.Time) bool {
+// runOver is agents.RunOver.
+func runOver(name string, since time.Time) (bool, error) {
 	m, st := session.ReadMetaState(name)
-	if st != session.MetaOK {
-		return false
+	switch st {
+	case session.MetaAbsent:
+		return false, nil
+	case session.MetaUnreadable:
+		return false, errors.New("the session's record could not be read")
 	}
 	held, err := projectsHolding(m, func(p *projectx.Pause) bool { return p.Covers(since) })
-	return err == nil && len(held) > 0
+	return len(held) > 0, err
 }
 
 func heldBackFor(m session.Meta, since time.Time) bool {

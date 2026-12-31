@@ -1737,7 +1737,8 @@ func markArchived(m *session.Meta) {
 		m.ArchivedAt = time.Now().UTC().Format(time.RFC3339)
 	}
 	m.Archived = true
-	m.CoordinatorKey = "" // a restore does not reinstate a coordinator
+	agents.NotePrompt(m.Name, time.Time{}) // a restore begins anew
+	m.CoordinatorKey = ""                  // a restore does not reinstate a coordinator
 }
 
 // clearArchived takes m off the shelf; the date goes with it so a later archive starts a new

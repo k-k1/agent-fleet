@@ -95,17 +95,26 @@ func applyStopArm(m *session.Meta, on bool) {
 	// Whatever the user does to the arm now is theirs: the budget no longer owns it, and an
 	// arm it had displaced is superseded.
 	m.SpendCapArmAt, m.SpendCapArmPrev = "", ""
+	m.StopRunArmAt, m.StopRunAt = "", ""
 }
 
-// setRunStopArm is setStopArm for the stop that belongs to the turn of a scheduled run. A later prompt
-// or halt is noted before it changes the arm, so the look under the meta's lock misses none.
+func init() {
+	session.RunStopStands = func(name, run string) bool {
+		at, err := time.Parse(time.RFC3339Nano, run)
+		return err == nil && agents.LastPromptOfRun(name, at)
+	}
+}
+
+// setRunStopArm is setStopArm for the stop that belongs to the turn of a scheduled run. The look here
+// spares the arm of a newer prompt; what comes later is seen by whoever reads the arm (RunStopStands).
 func setRunStopArm(name string, run arrival) (session.Meta, bool, error) {
 	superseded := false
 	m, ok := UpdateSessionMeta(name, func(m *session.Meta) bool {
-		if superseded = !agents.LastPromptOfRun(name, run.Time); superseded {
+		if superseded = m.Archived || !agents.LastPromptOfRun(name, run.Time); superseded {
 			return false
 		}
 		applyStopArm(m, true)
+		m.StopRunArmAt, m.StopRunAt = m.StopAfterTurnAt, run.Format(time.RFC3339Nano)
 		return true
 	})
 	if superseded {
@@ -189,6 +198,7 @@ func rearmOverSpendCap(m session.Meta, keepLive bool) bool {
 		}
 		c.StopAfterTurnAt = time.Now().Format(time.RFC3339)
 		c.SpendCapArmAt, c.SpendCapArmPrev = c.StopAfterTurnAt, ""
+		c.StopRunArmAt, c.StopRunAt = "", ""
 		return true
 	})
 	return true

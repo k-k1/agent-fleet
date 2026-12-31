@@ -467,7 +467,11 @@ func (q *TurnQueue) HeldBackNow(in TurnInput) bool { return q.heldBack(in) }
 
 func (q *TurnQueue) runOver(in TurnInput) bool {
 	began := runBegan(in.RunAt, in.queuedAt)
-	return isRun(in.Origin.Kind) && !began.IsZero() && RunOver(q.name, began)
+	if !isRun(in.Origin.Kind) || began.IsZero() {
+		return false
+	}
+	over, _ := RunOver(q.name, began)
+	return over
 }
 
 // letWait takes in out of the queue. Its file, if it has one, stays for DeliverHeld, unless it is the

@@ -327,5 +327,6 @@ error, and the run fails. No take-up of what a pause left waiting brings a run b
 session's queue is dropped, and the Agent reports it as not executed with the reason `project_paused`, which the history
 shows as `skipped_project_paused` as well. It repeats the report for some minutes while the history has no such run yet. A
 restart (overlap) whose halt is refused sends nothing. When the session does not become ready, the scheduler asks the Agent about the
-run again, with `scheduled_run`. The stop after the run is armed only while the run's prompt is the session's last one and the session has not been stopped since. A
+run again, with `scheduled_run`. The stop after the run is armed only while the run's prompt is the session's last one and the session has not been stopped since. The arm names the run, and an
+Agent that restarts meanwhile no longer honours it: the session then stays up until it is idle. A
 session of a project is deleted only once the Agent has noted its project.

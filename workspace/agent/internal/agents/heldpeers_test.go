@@ -610,10 +610,10 @@ func TestAnOverRunIsDropped(t *testing.T) {
 		}, 0},
 	} {
 		reasons = nil
-		HeldBack, RunOver = func(string, time.Time) bool { return false }, func(string, time.Time) bool { return false }
+		HeldBack, RunOver = func(string, time.Time) bool { return false }, func(string, time.Time) (bool, error) { return false, nil }
 		q := NewTurnQueue("over", nil, LedgerAtAccept)
 		q.Accept(TurnInput{Prompt: "x", Origin: Origin{Kind: OriginSchedule}, Schedule: ScheduleRef{ID: "s"}})
-		HeldBack, RunOver = func(string, time.Time) bool { return c.back }, func(string, time.Time) bool { return c.over }
+		HeldBack, RunOver = func(string, time.Time) bool { return c.back }, func(string, time.Time) (bool, error) { return c.over, nil }
 		if HeldBackWaiting("over") {
 			t.Errorf("%s: offered to be taken up", c.name)
 		}
@@ -633,7 +633,7 @@ func TestALateQueuedRunIsAsOldAsItsRun(t *testing.T) {
 	prev := RunOver
 	t.Cleanup(func() { RunOver = prev })
 	lifted := time.Now()
-	RunOver = func(_ string, began time.Time) bool { return began.Before(lifted) }
+	RunOver = func(_ string, began time.Time) (bool, error) { return began.Before(lifted), nil }
 	for name, began := range map[string]time.Time{"late": lifted.Add(-time.Minute), "after": lifted.Add(time.Minute)} {
 		in := TurnInput{Prompt: "x", Origin: Origin{Kind: OriginSchedule}, RunAt: began}
 		q := NewTurnQueue(name, nil, LedgerAtAccept)
@@ -664,20 +664,16 @@ func TestAnOverRunBeingHandedOverStays(t *testing.T) {
 	t.Cleanup(func() { RunOver = prev })
 	q.Accept(TurnInput{Prompt: "x", Origin: Origin{Kind: OriginSchedule}})
 	tk := q.Take()
-	RunOver = func(string, time.Time) bool { // the driver goes on after DropOverRuns has read the file
+	asked := false
+	RunOver = func(string, time.Time) (bool, error) {
+		if asked {
+			return false, nil
+		}
+		asked = true // the driver goes on after DropOverRuns has read the file
 		if !q.CommitDurableStart(tk, &UnconfirmedStart{}) {
 			t.Error("not handed over")
 		}
-		return true
-	}
-	asked := false
-	inner := RunOver
-	RunOver = func(s string, at time.Time) bool {
-		if asked {
-			return false
-		}
-		asked = true
-		return inner(s, at)
+		return true, nil
 	}
 	DropOverRuns("tq")
 	if held := loadHeld("tq"); len(held) != 1 || held[0].Unconfirmed == nil {
@@ -721,7 +717,7 @@ func TestDropOverRunsSaysWhatMayBeLeft(t *testing.T) {
 	newQ(t, LedgerAtAccept)
 	prev := RunOver
 	t.Cleanup(func() { RunOver = prev })
-	RunOver = func(string, time.Time) bool { return true }
+	RunOver = func(string, time.Time) (bool, error) { return true, nil }
 	if err := DropOverRuns("none"); err != nil {
 		t.Errorf("nothing held: %v", err)
 	}
@@ -745,6 +741,12 @@ func TestDropOverRunsSaysWhatMayBeLeft(t *testing.T) {
 			t.Errorf("%s: %v, %d left", c.what, err, HeldCount("left"))
 		}
 	}
+	over := RunOver
+	RunOver = func(string, time.Time) (bool, error) { return false, os.ErrPermission }
+	if err := DropOverRuns("left"); err == nil {
+		t.Error("nobody knows whether the run is over, and nothing is said to be left")
+	}
+	RunOver = over
 	if err := DropOverRuns("left"); err != nil || HeldCount("left") != 0 {
 		t.Errorf("%v, %d left", err, HeldCount("left"))
 	}
