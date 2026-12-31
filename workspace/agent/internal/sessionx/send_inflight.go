@@ -185,6 +185,7 @@ type promptMarks struct {
 	send         *keySend
 	submit       func()
 	unattended   bool // typed by a delivery nobody waits for
+	keepsMark    bool // the caller takes the pane's mark away (boxMark), after its further Enters
 	forStop      bool // typed as a part of stopping the session, which a pause of its project does
 }
 

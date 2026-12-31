@@ -259,11 +259,18 @@ func confirmPromptDelivery(m session.Meta, pane, prompt string, base deliverySna
 			return false, err
 		}
 		log.Printf("delivery: %s composer still holds the prompt — resending Enter", m.Name)
+		box := &boxMark{name: m.Name, pane: pane}
+		if err := box.set(false); err != nil {
+			return false, fmt.Errorf("delivery retry: %w", err)
+		}
 		if err := pressUnlessPaused(m.Name, func() error {
 			_ = pressEnter(pane)
 			return nil
 		}); err != nil {
-			return false, leftByPause(m.Name, pane)
+			return false, leftByPause()
+		}
+		if !box.stays {
+			box.remove()
 		}
 	} else {
 		log.Printf("delivery: %s prompt vanished without a turn — retyping", m.Name)

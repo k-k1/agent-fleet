@@ -343,22 +343,28 @@ func eraseDraft(g agents.SubmitGate, pane, text, held string, by time.Time, ente
 // the same text again is then somebody's later paste, not the prompt the Enter swallowed. It is
 // asked last, after the screen, and only a positive answer holds the Enter back: when in doubt the
 // nudge is pressed, as it always was.
-func nudgeDraft(g agents.SubmitGate, name, pane, text, launch string, mark uint64, taken func() bool) {
+// The error tells of a pause that came first: the prompt was not submitted.
+func nudgeDraft(g agents.SubmitGate, name, pane, text, launch string, mark uint64, taken func() bool) error {
 	unlock, err := lockSend(name)
 	if err != nil {
-		return
+		return nil
 	}
 	defer unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), lockedRead)
 	defer cancel()
 	if id, _, ok := paneLaunch(ctx, session.TmuxName(name)); !ok || id != launch {
-		return
+		return nil
 	}
 	s, ok := gatePaneWithin(pane, lockedRead)
 	if !ok || g.TurnRunning(s) || g.SubmitHeld(s) || stopAsked(name, mark) {
-		return
+		return nil
 	}
 	if draft, read := g.ComposerDraft(s); read && g.OwnDraft(text, draft) && (taken == nil || !taken()) {
-		_ = pressUnlessPaused(name, func() error { return pressKeys(pane, keyTimeout, "Enter") })
+		err := pressUnlessPaused(name, func() error { return pressKeys(pane, keyTimeout, "Enter") })
+		var paused *sendRefused
+		if errors.As(err, &paused) {
+			return unsubmitted(g, name, pane, text, time.Now(), submitPaused, draft)
+		}
 	}
+	return nil
 }

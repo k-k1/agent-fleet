@@ -146,60 +146,71 @@ var errLeftByPause = &sendRefused{status: http.StatusConflict, code: errSubmitLe
 var errErasedByPause = &sendRefused{status: http.StatusConflict, code: errCodeProjectPaused,
 	msg: "the project was paused, so this was not submitted"}
 
-// promptLeftOption marks a pane whose composer may hold a prompt that was not submitted. It ends with
+func leftByPause() error { return fmt.Errorf("%w: %w", errLeftByPause, errSubmitLeft) }
+
+// promptLeftOption marks a pane whose input box may hold a prompt that was not submitted. It ends with
 // the pane, and outlives the Agent as the text does.
 const promptLeftOption = "@af_prompt_left"
 
-// leftPanes are the marks tmux did not take, by session and pane.
-var leftPanes sync.Map
-
-func leftByPause(name, pane string) error {
-	markPromptLeft(name, pane)
-	return fmt.Errorf("%w: %w", errLeftByPause, errSubmitLeft)
+// boxMark is that mark for one send. It is set before the text goes in and removed once the text is
+// gone, so a text that stays has it whatever fails in between: with no mark, nothing is typed.
+type boxMark struct {
+	name, pane string
+	on         bool // set by this send, or found
+	stays      bool // the box may hold a text that is not this send's, or that this send leaves
 }
 
-func markPromptLeft(name, pane string) {
+// set marks the pane. alone asks for an input box with nothing else in it: text typed behind a prompt
+// that was left there would be submitted with it. When in doubt that is refused, and a restart of the
+// session clears the way.
+func (b *boxMark) set(alone bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), enterTimeout)
 	defer cancel()
-	if err := tmuxx.RunContext(ctx, "set-option", "-p", "-t", pane, promptLeftOption, "1"); err != nil {
-		leftPanes.Store(name+" "+pane, true)
-		log.Printf("session %s: the mark for the prompt left in its input box is kept in memory only: %v", name, err)
+	out, err := tmuxx.CombinedOutputContext(ctx, "set-option", "-p", "-o", "-t", b.pane, promptLeftOption, "1")
+	if err != nil && !strings.Contains(string(out), "already set") {
+		return textErr(err, out)
+	}
+	b.on, b.stays = true, err != nil
+	if b.stays && alone {
+		if !boxEmpty(b.name, b.pane) {
+			return errSubmitLeft
+		}
+		b.stays = false
+	}
+	return nil
+}
+
+func (b *boxMark) remove() {
+	if !b.on {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), enterTimeout)
+	defer cancel()
+	if out, err := tmuxx.CombinedOutputContext(ctx, "set-option", "-p", "-u", "-t", b.pane, promptLeftOption); err != nil && !tmuxPaneGone(err, out) {
+		log.Printf("session %s: its input box stays marked as holding a prompt: %v", b.name, err)
 	}
 }
 
-// promptStillLeft says whether the composer may still hold a prompt left there. Text
-// typed now would be submitted together with it. When in doubt, true: a restart of the session still
-// clears the way.
-func promptStillLeft(name, pane string) bool {
+// boxEmpty says whether the input box is seen to hold nothing. A kind whose box cannot be read answers
+// false.
+func boxEmpty(name, pane string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), enterTimeout)
 	defer cancel()
-	out, err := tmuxx.CombinedOutputContext(ctx, "show-options", "-pqv", "-t", pane, promptLeftOption)
-	_, kept := leftPanes.Load(name + " " + pane)
-	if !kept && (err == nil && strings.TrimSpace(string(out)) == "" || err != nil && tmuxPaneGone(err, out)) {
-		return false
-	}
 	frame, err := captureStyledPane(ctx, pane)
 	if err != nil {
-		return true
+		return false
 	}
 	a, _ := RegisteredAgent(promptKind(name))
-	composer, reads := a.(agents.EmptyComposerReader)
-	_, confirms := a.(agents.DeliveryBaseliner) // confirmPromptDelivery reads the same composer
-	switch {
-	case reads:
-		if !composer.ComposerEmpty(frame) {
-			return true
-		}
-	case confirms:
-		if !composerEmpty(withoutComposerHint(frame)) {
-			return true
-		}
-	default:
-		return true
+	if composer, ok := a.(agents.EmptyComposerReader); ok {
+		return composer.ComposerEmpty(frame)
 	}
-	_ = tmuxx.RunContext(ctx, "set-option", "-pu", "-t", pane, promptLeftOption)
-	leftPanes.Delete(name + " " + pane)
-	return false
+	_, reads := a.(agents.DeliveryBaseliner) // confirmPromptDelivery reads the same box
+	return reads && composerEmpty(withoutComposerHint(frame))
+}
+
+func inProject(name string) bool {
+	m, ok := session.ReadMeta(name)
+	return ok && len(projectsOver(m)) > 0
 }
 
 func refusedByPause(held []string, err error) *SpawnRefusal {

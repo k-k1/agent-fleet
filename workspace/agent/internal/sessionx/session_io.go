@@ -552,6 +552,15 @@ var submitPause = time.Sleep
 // whose guard refuses on a pending dialog passes dialogBeforeEnter). Its error skips the Enter and
 // is returned as it is, without errPromptNotTyped: the text may be in the composer.
 func typeLineAndSubmitGuarded(marks *promptMarks, pane string, guard, beforeEnter func() error) error {
+	box := &boxMark{name: marks.name, pane: pane}
+	err := typeAndEnter(marks, pane, guard, beforeEnter, box)
+	if err == nil && !marks.keepsMark || errors.Is(err, errPromptNotTyped) && !box.stays {
+		box.remove()
+	}
+	return err
+}
+
+func typeAndEnter(marks *promptMarks, pane string, guard, beforeEnter func() error, box *boxMark) error {
 	name, text := marks.name, marks.prompt
 	kind := promptKind(name)
 	gate, gated := submitGate(kind)
@@ -570,8 +579,10 @@ func typeLineAndSubmitGuarded(marks *promptMarks, pane string, guard, beforeEnte
 			}
 			look.unattended = marks.unattended
 		}
-		if marks.unattended && promptStillLeft(name, pane) {
-			return errSubmitLeft
+		if marks.unattended || !marks.forStop && inProject(name) {
+			if err := box.set(marks.unattended); err != nil {
+				return err
+			}
 		}
 		if guard == nil {
 			return nil
@@ -630,7 +641,7 @@ func typeLineAndSubmitGuarded(marks *promptMarks, pane string, guard, beforeEnte
 		if gated && look.emptyBox && eraseUnsent(gate, pane, shapedPrompt(name, text), time.Now().Add(eraseBudget)) {
 			return fmt.Errorf("%w: %w", errPromptNotTyped, paused)
 		}
-		return leftByPause(name, pane)
+		return leftByPause()
 	}
 	// A slash command is copilot's own and starts no turn: nothing to watch.
 	if !gated || !marks.startsTurn() {
@@ -642,6 +653,7 @@ func typeLineAndSubmitGuarded(marks *promptMarks, pane string, guard, beforeEnte
 	if result == submitWent {
 		return nil
 	}
+	box.stays = box.stays || result == submitStuck // refused, with the text in the box
 	err := unsubmitted(gate, name, pane, typed, entered, result, held)
 	if err != nil && mine != nil {
 		forgetSubmitted(name, *mine)
@@ -675,7 +687,7 @@ func unsubmitted(gate agents.SubmitGate, name, pane, typed string, entered time.
 		log.Printf("send to %s: the held prompt stays in the composer: the model load failed", name)
 		return fmt.Errorf("%w: %w", errSubmitLeftModelFailed, errSubmitLeft)
 	case result == submitPaused && !erased:
-		return leftByPause(name, pane)
+		return leftByPause()
 	case result == submitPaused:
 		return fmt.Errorf("%w: %w", errPromptNotTyped, errErasedByPause)
 	case !erased:
@@ -1047,7 +1059,7 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 	var plan string // the plan pending when the keys last went in, for the delivery retry's look
 	// The marks go on with the keys and off with the working mark (beginSubmit). Not from the boot
 	// waits above, and not after a try that typed nothing.
-	marks := &promptMarks{name: name, prompt: prompt, unattended: true}
+	marks := &promptMarks{name: name, prompt: prompt, unattended: true, keepsMark: true}
 	defer marks.release()
 	submit := func(again bool, until time.Time) error {
 		if gated {
@@ -1152,7 +1164,7 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 		if err := pressUnlessPaused(name, func() error { return pressKeys(pane, keyTimeout, "Enter") }); err != nil {
 			var paused *sendRefused
 			if errors.As(err, &paused) {
-				return leftByPause(name, pane)
+				return leftByPause()
 			}
 			return errSubmitLeft
 		}
@@ -1206,11 +1218,8 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 			err = submit(true, until)
 		}
 	}
-	if err != nil {
+	notDelivered := func(err error) string {
 		log.Printf("initial prompt NOT delivered for %s: %v", name, err)
-		if errors.Is(err, errSubmitLeft) && !errors.Is(err, errLeftByPause) {
-			markPromptLeft(name, pane)
-		}
 		var refused *sendRefused
 		if errors.As(err, &refused) && refused.gate {
 			detail := ""
@@ -1221,6 +1230,15 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 		}
 		return session.InitialPromptFailed
 	}
+	if err != nil {
+		return notDelivered(err)
+	}
+	mayBeInBox := false
+	defer func() {
+		if !mayBeInBox {
+			(&boxMark{name: name, pane: pane, on: true}).remove()
+		}
+	}()
 	// A freshly booted CLI can coalesce the paste and swallow the Enter that arrives
 	// inside the paste window (the Console's seedSubmit nudges for the same reason).
 	// A second Enter after the window closes is a no-op if the first already submitted.
@@ -1228,11 +1246,14 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 	if gated {
 		// Such a CLI's dialogs reach no status record, so the composer itself is read.
 		shaped := shapedPrompt(name, prompt)
-		nudgeDraft(gate, name, pane, shaped, boot.launch, mark, initialPromptTaken(meta, metaOK, typedAt, sourceMark, shaped))
+		if err := nudgeDraft(gate, name, pane, shaped, boot.launch, mark, initialPromptTaken(meta, metaOK, typedAt, sourceMark, shaped)); err != nil {
+			mayBeInBox = errors.Is(err, errSubmitLeft)
+			return notDelivered(err)
+		}
 	} else if st, ok := status.Read(sid); !ok || st.Rev == before.Rev || !status.ModalState(st.State) {
 		// A dialog recorded since proves the first Enter submitted, and a second one would answer it.
 		if !connectorSignInOnPane(kind, pane) {
-			_ = pressUnlessPaused(name, func() error { return pressEnter(pane) })
+			mayBeInBox = pressUnlessPaused(name, func() error { return pressEnter(pane) }) != nil
 		}
 	}
 	// A real task starts a turn — mark working so the chip reacts before the agent's hook,
@@ -1249,6 +1270,7 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 		// A queued initial prompt (held) still counts: the CLI has it and runs it next.
 		if _, err := confirmPromptDelivery(meta, pane, prompt, base, plan); err != nil {
 			log.Printf("initial prompt delivery UNCONFIRMED for %s: %v", name, err)
+			mayBeInBox = true
 			if errors.Is(err, errSubmitLeft) { // seen in the box, so it has not arrived
 				noteInitialPromptReason(name, raised, errSubmitLeft.code, "")
 				return session.InitialPromptFailed
@@ -1301,7 +1323,19 @@ func disconnectRemoteControl(name string, m session.Meta) {
 		return // not a claude session, or RC has never been used here
 	}
 	pane := tmuxx.SessionPaneID(session.TmuxName(name))
-	if pane == "" {
+	if pane != "" {
+		typeRemoteControl(name, pane)
+	}
+}
+
+func typeRemoteControl(name, pane string) {
+	// A prompt that waits in the input box, or is on its way there, would go in with the command.
+	box := &boxMark{name: name, pane: pane}
+	if box.set(false) != nil || box.stays {
+		return
+	}
+	defer box.remove()
+	if !boxEmpty(name, pane) {
 		return
 	}
 	if typeLineAndSubmitGuarded(&promptMarks{name: name, prompt: "/remote-control", forStop: true}, pane, nil, nil) != nil {

@@ -823,28 +823,21 @@ func TestPauseLeavesNoSecondCopy(t *testing.T) {
 	show(composerFrame)
 	want("sent again after the member cleared it, and paused again", 2)
 
-	// tmux takes no option: the mark is kept, and nothing is typed on an unreadable answer.
+	// tmux takes no option: a text could not be marked, so none goes in.
 	if _, err := changePause(ctx, project.ID, projectx.LiftPause); err != nil {
 		t.Fatal(err)
 	}
 	bin, _, _ := strings.Cut(os.Getenv("PATH"), ":")
-	broken := filepath.Join(bin, "left.broken")
-	if err := os.WriteFile(broken, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	want("sent again while tmux answers no option", 2)
-	show(composerFrame)
-	want("paused while tmux takes no option", 3)
-	if err := os.Remove(broken); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.Remove(filepath.Join(bin, "left")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := changePause(ctx, project.ID, projectx.LiftPause); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "left.broken"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	want("sent again after that", 3)
+	show(composerFrame)
+	if got, _ := send(); got != session.InitialPromptFailed || typings != 2 {
+		t.Errorf("without a mark: %s after %d typings", got, typings)
+	}
 }
 
 // The watch presses Enter again while the CLI starts up. A pause met there takes the text out again,
@@ -886,8 +879,8 @@ func TestPauseMeetsTheWatch(t *testing.T) {
 			t.Errorf("%q: %v; want %s", c.prompt, err, c.code)
 		}
 		erased := !errors.Is(err, errSubmitLeft)
-		if left := promptStillLeft(p.name, p.pane); left == erased {
-			t.Errorf("%q: still left %v after %v", c.prompt, left, err)
+		if marked := isMarked(t, p.pane); marked == erased {
+			t.Errorf("%q: marked %v after %v", c.prompt, marked, err)
 		}
 		if !erased {
 			if err := send(); !errors.Is(err, errPromptNotTyped) {
@@ -966,5 +959,72 @@ func TestTheWatchKeepsItsSender(t *testing.T) {
 		if (pressed == 0) != unattended {
 			t.Errorf("unattended %v: %d further Enters", unattended, pressed)
 		}
+	}
+}
+
+func isMarked(t *testing.T, pane string) bool {
+	t.Helper()
+	out, err := tmuxx.Output("show-options", "-pqv", "-t", pane, promptLeftOption)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(out)) != ""
+}
+
+// A pause met by the launch nudge, which has just seen the prompt in the box, is told as well.
+func TestPauseMeetsTheNudge(t *testing.T) {
+	draft := strings.Replace(startupFrame(t, "held"), "! Managed account policy is still loading.", "● Ready.", 1)
+	p := newHeldPane(t, "nudge-paused", func(string) string { return draft })
+	roomForASlowHost()
+	ctx := context.Background()
+	project, err := projectx.Create(ctx, projectx.Draft{Name: "Checkout"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	UpdateSessionMeta(p.name, func(cur *session.Meta) bool { cur.ProjectID = project.ID; return true })
+	if _, err := changePause(ctx, project.ID, projectx.SetPaused); err != nil {
+		t.Fatal(err)
+	}
+	launch, _, ok := paneLaunch(ctx, session.TmuxName(p.name))
+	if !ok {
+		t.Fatal("no launch")
+	}
+	gate, _ := submitGate(session.KindCopilot)
+	err = nudgeDraft(gate, p.name, p.pane, heldPrompt, launch, stopMark(p.name), nil)
+	var refused *sendRefused
+	if !errors.As(err, &refused) || refused.code != errSubmitLeft.code {
+		t.Errorf("%v; want %s", err, errSubmitLeft.code)
+	}
+	if keys := p.keys(); strings.Contains(keys, keyEnter) {
+		t.Errorf("keys %q", keys)
+	}
+}
+
+// The stop ends Remote Control by typing a command, which must not submit a prompt in the box or on
+// its way there.
+func TestAStopTypesNothingBehindAPrompt(t *testing.T) {
+	m, _, keys, show := rejectedPlanReply(t, false)
+	pane := "%3"
+	stop := func() int {
+		before := len(keys())
+		typeRemoteControl(m.Name, pane)
+		return len(keys()) - before
+	}
+	show(strings.Replace(composerFrame, "❯", "❯ use tabs instead", 1))
+	if n := stop(); n != 0 {
+		t.Errorf("%d keys behind a draft", n)
+	}
+	show(composerFrame)
+	box := &boxMark{name: m.Name, pane: pane}
+	(&boxMark{name: m.Name, pane: pane, on: true}).remove()
+	if err := box.set(true); err != nil {
+		t.Fatal(err)
+	}
+	if n := stop(); n != 0 {
+		t.Errorf("%d keys beside a prompt on its way", n)
+	}
+	box.remove()
+	if n := stop(); n == 0 {
+		t.Error("an empty box got no command")
 	}
 }
