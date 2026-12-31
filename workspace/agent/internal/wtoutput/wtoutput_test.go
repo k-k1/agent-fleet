@@ -2,11 +2,13 @@ package wtoutput
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -233,6 +235,63 @@ func TestProcessUnderACandidateRefuses(t *testing.T) {
 		r := f.apply(dry)
 		if r.Status != "refused" || r.Reason != ReasonInUse || !exists(nm) {
 			t.Fatalf("dry=%v report = %+v", dry, r)
+		}
+	}
+}
+
+// A process we may not inspect is judged by its argv. One reaped before the argv is read holds
+// nothing, and the kernel says so with ESRCH rather than ENOENT.
+func TestDeniedProcessIsJudgedByItsArgv(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root is not denied by a mode 000 directory")
+	}
+	// A held-open /proc file of a reaped child: reading it through /proc/self/fd gives the
+	// kernel's own error for that moment, which no plain file can.
+	child := exec.Command("sleep", "60")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	held, err := os.Open(filepath.Join("/proc", strconv.Itoa(child.Process.Pid), "cmdline"))
+	_ = child.Process.Kill()
+	_ = child.Wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	reaped := "/proc/self/fd/" + strconv.Itoa(int(held.Fd()))
+	if _, err := os.ReadFile(reaped); !errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("reading a reaped process's cmdline = %v, want ESRCH", err)
+	}
+
+	root := t.TempDir()
+	nm := filepath.Join(root, "node_modules")
+	named := filepath.Join(t.TempDir(), "cmdline")
+	write(t, named, "git\x00-C\x00"+root+"\x00")
+	other := filepath.Join(t.TempDir(), "cmdline")
+	write(t, other, "git\x00gc\x00")
+	for _, c := range []struct {
+		name, cmdline string
+		busy          bool
+	}{
+		{"reaped", reaped, false},
+		{"gone", filepath.Join(root, "absent"), false},
+		{"names the worktree", named, true},
+		{"names something else", other, false},
+		{"unreadable", root, true}, // a directory: EISDIR
+	} {
+		deps := Deps{ProcRoot: t.TempDir()}
+		pd := filepath.Join(deps.ProcRoot, "4242")
+		if err := os.MkdirAll(pd, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(pd, "fd"), 0o000); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(c.cmdline, filepath.Join(pd, "cmdline")); err != nil {
+			t.Fatal(err)
+		}
+		if busy, err := inUse(deps.ProcRoot, root, nm); err != nil || busy != c.busy {
+			t.Errorf("%s: inUse = %v, %v; want %v", c.name, busy, err, c.busy)
 		}
 	}
 }

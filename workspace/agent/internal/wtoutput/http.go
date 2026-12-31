@@ -28,6 +28,10 @@ import (
 // applyMu keeps two applies from racing on one tree.
 var applyMu sync.Mutex
 
+// handlerProcRoot is the handlers' Deps.ProcRoot ("" = /proc). Tests point it at a fake tree:
+// a scan of the real one depends on whatever else runs on the host.
+var handlerProcRoot string
+
 func liveDeps() Deps {
 	return Deps{
 		Locked: func(dir string) bool {
@@ -35,6 +39,7 @@ func liveDeps() Deps {
 		},
 		LiveSessions: sessionx.LiveSessionsInDir,
 		LastSession:  func(dir string) time.Time { return sessionx.LastActivityInDir(session.ListMetas(), dir) },
+		ProcRoot:     handlerProcRoot,
 		Logf:         log.Printf,
 	}
 }

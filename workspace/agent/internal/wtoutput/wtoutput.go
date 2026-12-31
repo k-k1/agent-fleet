@@ -23,7 +23,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -595,10 +597,17 @@ func inUse(procRoot, root, abs string) (bool, error) {
 			}
 		}
 		if denied {
-			if b, err := os.ReadFile(filepath.Join(pd, "cmdline")); (err != nil && !os.IsNotExist(err)) || bytes.Contains(b, []byte(root)) {
+			if b, err := os.ReadFile(filepath.Join(pd, "cmdline")); (err != nil && !procGone(err)) || bytes.Contains(b, []byte(root)) {
 				return true, nil // unreadable argv or one that names the worktree: assume busy
 			}
 		}
 	}
 	return false, nil
+}
+
+// procGone says a /proc read failed because the process exited: ENOENT when it was reaped
+// before the open, ESRCH when between the open and the read. A zombie's fd directory also
+// answers EACCES, so without ESRCH any process ending during the scan can read as busy.
+func procGone(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH)
 }
