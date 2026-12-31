@@ -223,6 +223,9 @@ INVENTORY = [
     # quarantineHome re-tags the box before the detach, so the instance reads quarantined.
     ("internal/runtime/runtime_ecs_ec2_start.go", "quarantineHome", "DetachVolume", 1, [
         request("ec2:DetachVolume", [ec2("instance", "i-slot", QUARANTINED), ec2("volume", "vol-home", HOME)])]),
+    # Re-sent for a home the quarantine left attached, when its own stop did not take.
+    ("internal/runtime/runtime_ecs_ec2_release.go", "stopQuarantinedSlot", "StopInstances", 1, [
+        request("ec2:StopInstances", [ec2("instance", "i-slot", QUARANTINED)])]),
     # ForceStopSlot stops a working slot (it refuses a quarantined one); forceStopAfterGrace
     # re-stops the same box with Force.
     ("internal/runtime/runtime_ecs_ec2_force_stop.go", "ForceStopSlot", "StopInstances", 1, [
@@ -236,7 +239,9 @@ INVENTORY = [
     ("internal/runtime/runtime_ecs_ec2_start.go", "forceDetachHome", "DetachVolume", 1, [
         request("ec2:DetachVolume", [ec2("instance", "i-slot", SLOT), ec2("volume", "vol-home", HOME)])]),
     ("internal/runtime/runtime_ecs_ec2_release.go", "releaseSlotSince", "DetachVolume", 1, [
-        request("ec2:DetachVolume", [ec2("instance", "i-slot", SLOT), ec2("volume", "vol-home", HOME)])]),
+        request("ec2:DetachVolume", [ec2("instance", "i-slot", SLOT), ec2("volume", "vol-home", HOME)]),
+        # A home the quarantine left attached comes off once the box has stopped.
+        request("ec2:DetachVolume", [ec2("instance", "i-slot", QUARANTINED), ec2("volume", "vol-home", HOME)])]),
     # The dark-slot rescue (ADR 0121 rung L1): a graceful or forced stop of a slot, and the ordinary
     # detach of its home from the stopped box. The one deregistration it makes is
     # deregisterContainerInstance, which is already a call site of the sweeper.
