@@ -79,9 +79,10 @@ function wire(): void {
   if (wired || typeof window === "undefined") return;
   wired = true;
   const nav = (window as { navigation?: Navigation }).navigation;
-  // Told before the popstate of the same step.
+  // Told before the popstate of the same step. Only a traversal says which way it went: a listener added
+  // before ours may restamp the entry it lands on (the layout history does) before ours is called.
   nav?.addEventListener("currententrychange", (e) => {
-    forward = e.navigationType === "traverse" && (nav.currentEntry?.index ?? 0) > e.from.index;
+    if (e.navigationType === "traverse") forward = (nav.currentEntry?.index ?? 0) > e.from.index;
   });
   window.addEventListener("popstate", () => {
     const onward = forward;

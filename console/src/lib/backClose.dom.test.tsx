@@ -10,19 +10,37 @@ import { useBackClose } from "./backClose.ts";
  *  added before backClose adds its own, as the browser tells of the step before the popstate. */
 const navigation = Object.assign(new EventTarget(), { currentEntry: { index: 0 }, canGoForward: false });
 let last = 0;
+const tell = (navigationType: string, from: number) =>
+  void navigation.dispatchEvent(
+    Object.assign(new Event("currententrychange"), { navigationType, from: { index: from } }),
+  );
 const pushEntry = history.pushState.bind(history);
 history.pushState = (state, unused, url) => {
-  last = ++navigation.currentEntry.index;
+  const from = navigation.currentEntry.index;
+  last = from + 1;
+  navigation.currentEntry = { index: last };
+  navigation.canGoForward = false;
   pushEntry({ ...state, index: last }, unused, url);
+  tell("push", from);
+};
+const replaceEntry = history.replaceState.bind(history);
+history.replaceState = (state, unused, url) => {
+  replaceEntry({ ...state, index: navigation.currentEntry.index }, unused, url);
+  tell("replace", navigation.currentEntry.index);
 };
 window.addEventListener("popstate", () => {
-  const from = { index: navigation.currentEntry.index };
+  const from = navigation.currentEntry.index;
   const index: number = history.state?.index ?? 0;
   navigation.currentEntry = { index };
   navigation.canGoForward = index < last;
-  navigation.dispatchEvent(Object.assign(new Event("currententrychange"), { navigationType: "traverse", from }));
+  tell("traverse", from);
 });
 Object.assign(window, { navigation });
+/** A listener added before backClose's that restamps the entry it lands on, as the layout history does. */
+let restamps = false;
+window.addEventListener("popstate", () => {
+  if (restamps) history.replaceState(history.state, "");
+});
 
 let root: Root;
 let up: string[] = [];
@@ -77,6 +95,7 @@ beforeEach(() => {
   strict = false;
   locked = "";
   kept = "";
+  restamps = false;
 });
 afterEach(async () => {
   await show();
@@ -267,6 +286,15 @@ describe("forward", () => {
     await show("a", "b");
     layout();
     await back();
+    expect(await forward()).toEqual(["a new layout"]);
+    expect(up).toEqual(["a"]);
+  });
+
+  it("closes nothing where an earlier listener restamps the entry it lands on", async () => {
+    await show("a", "b");
+    layout();
+    await back();
+    restamps = true;
     expect(await forward()).toEqual(["a new layout"]);
     expect(up).toEqual(["a"]);
   });
