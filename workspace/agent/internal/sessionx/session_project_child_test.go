@@ -65,6 +65,11 @@ func TestAChildOfTheCoordinatorJoins(t *testing.T) {
 	if task, _ := envelopePayload(text); task != "Fix it." {
 		t.Errorf("the title is made from %q", task)
 	}
+	// Sent again, it can come after other turns.
+	later := append([]transcript.Turn{{Role: "user", Text: "Hello?"}, {Role: "assistant", Text: "Hi."}}, turns[0], transcript.Turn{Role: "user", Text: text})
+	if real, _ := titleRealTurns(later); real[2].Text != "Fix it." || real[3].Text != text {
+		t.Errorf("the title is made from %+v", real)
+	}
 	p.wantCoordinator(boss.Name)
 
 	// Without a task there is nothing for the block to stand in front of.
@@ -134,6 +139,80 @@ func TestAChildInAnExistingWorktreeJoins(t *testing.T) {
 	}
 	if m := p.child(boss.Name, map[string]any{"dir": tree, "worktree": false}); m.Dir != tree || m.ProjectID != p.project.ID {
 		t.Errorf("the child is %+v", m)
+	}
+}
+
+// The folder the child's process enters decides, not the spelling of the request.
+func TestTheFolderAChildWorksInDecides(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	boss := p.coordinator(nil)
+	other := filepath.Join(p.home, "repos", "other")
+	gitInit(t, other)
+	for _, dir := range []string{filepath.Join(p.repo, "src"), filepath.Join(other, "src")} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(other, "src"), filepath.Join(p.repo, "away")); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		dir, subdir string
+		joins       bool
+	}{
+		{p.repo, "src", true},
+		{filepath.Join(p.repo, "src"), "", true},
+		{p.repo, "away", false},
+		{filepath.Join(p.repo, "away"), "", false},
+	} {
+		m := p.child(boss.Name, map[string]any{"dir": tc.dir, "subdir": tc.subdir, "worktree": false})
+		if joined := m.ProjectID != ""; joined != tc.joins {
+			t.Errorf("in %q %q: joined %v", tc.dir, tc.subdir, joined)
+		}
+		projectPrompts.Remove(m.Name)
+		session.RemoveMeta(m.Name) // the parent has three children at most
+	}
+}
+
+// The repository can have been listed for the coordinator that came after the parent.
+func TestTheRoleIsAskedAfterTheList(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	boss := p.coordinator(nil)
+	childJudged = func() {
+		childJudged = nil
+		p.coordinator(map[string]any{"coordinator_replaces": boss.Name})
+	}
+	t.Cleanup(func() { childJudged = nil })
+	if m := p.child(boss.Name, nil); m.ProjectID != "" {
+		t.Errorf("the child of the replaced coordinator is %+v", m)
+	}
+}
+
+// The child's worktree is its own, so a base copy replaced meanwhile does not stop it.
+func TestABaseReplacedDuringTheStart(t *testing.T) {
+	for _, worktree := range []bool{true, false} {
+		p := newCoordinatorProbe(t)
+		boss := p.coordinator(nil)
+		childJudged = func() {
+			childJudged = nil
+			if err := os.Rename(p.repo, p.repo+"-old"); err != nil {
+				t.Error(err)
+			}
+			gitInit(t, p.repo)
+		}
+		status, out := p.spawn(boss.Name, map[string]any{"worktree": worktree})
+		if worktree && status/100 != 2 || !worktree && errCode(out) != "project_repo_not_usable" {
+			t.Errorf("worktree %v: %d %v", worktree, status, out)
+		}
+	}
+}
+
+// What the Agent tells a child without a task is no task.
+func TestAWarningIsNoTask(t *testing.T) {
+	c := &createRun{req: &CreateReq{InitialPrompt: SharedWorkingCopyWarning("boss1", nil, "")}, spawnParent: "boss1", childBlock: "[block]"}
+	before := c.req.InitialPrompt
+	if c.composeChildPrompt(); c.req.InitialPrompt != before || c.req.projectPrompt != nil {
+		t.Errorf("the prompt is %q", c.req.InitialPrompt)
 	}
 }
 

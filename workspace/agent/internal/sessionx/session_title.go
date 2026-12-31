@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -183,6 +184,8 @@ func maybeSuggestTitle(name string, turns []transcript.Turn, idleFor time.Durati
 func generateSessionTitle(name string, turns []transcript.Turn, size int) {
 	ok := false
 	defer func() { titleGenDone(name, ok, size) }()
+	turns = slices.Clone(turns) // the caller may still be writing them out
+	tagInjectedTurns(name, turns)
 
 	ctx, cancel := context.WithTimeout(context.Background(), autoTitleGenTimeout)
 	defer cancel()
@@ -354,6 +357,9 @@ func titleRealTurns(turns []transcript.Turn) (real []transcript.Turn, queueRun b
 		if opening && t.Role == "user" {
 			opening = false
 			t.Text, queueRun = envelopePayload(t.Text)
+		} else if t.Project && t.Role == "user" {
+			// A first prompt that was sent again can come after other turns.
+			t.Text, _ = envelopePayload(t.Text)
 		}
 		if t.Text == "" {
 			continue
@@ -1294,7 +1300,8 @@ func updateStartBranch(dir, branch string) {
 // sessionTitleTurns fetches the full turn list for a session regardless of kind,
 // for the manual suggest action (which needs the whole conversation, not a
 // poll window).
-func sessionTitleTurns(m session.Meta) []transcript.Turn {
+func sessionTitleTurns(m session.Meta) (turns []transcript.Turn) {
+	defer func() { tagInjectedTurns(m.Name, turns) }()
 	if m.Kind == session.KindClaude {
 		sid := session.UUID(m.Dir, m.Name)
 		lines, _, _ := claude.TranscriptRead(sid)
