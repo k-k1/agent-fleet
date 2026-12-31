@@ -41,6 +41,9 @@ type projectPrompt struct {
 	// Attempts counts the deliveries begun. Until the first, the prompt waits for its
 	// attachments and the session's InitialPromptState says nothing about it.
 	Attempts int `json:"attempts"`
+	// Spawn is the session whose create_session started this one, "" for a launch by the member. Its
+	// envelope stays in front of the block (SpawnEnvelope).
+	Spawn string `json:"spawn,omitempty"`
 	// Replaces is the coordinator the member saw and wants replaced by this session, "" for none.
 	Replaces string `json:"replaces,omitempty"`
 }
@@ -65,9 +68,17 @@ func (p projectPrompt) prompt(kind string, managed bool) string {
 		task = strings.TrimSpace(task + " " + instr + " " + strings.Join(p.Files, " "))
 	}
 	if p.Block == "" {
-		return task
+		return SpawnEnvelope(p.Spawn, task)
 	}
-	return projectx.Compose("", p.Block, task).Text
+	return projectx.Compose(spawnLine(p.Spawn), p.Block, task).Text
+}
+
+// source is the badge of the prompt in the mirror.
+func (p projectPrompt) source() string {
+	if p.Spawn != "" {
+		return TurnSourceSpawn
+	}
+	return ""
 }
 
 const projectPromptIDPrefix = "pp_"
@@ -240,17 +251,22 @@ func newProjectPromptID() string {
 	return projectPromptIDPrefix + hex.EncodeToString(b[:])
 }
 
+// injection is the mirror's record of the prompt as text.
+func (p projectPrompt) injection(text string, managed bool) injectedPrompt {
+	in := injectedPrompt{Text: strings.TrimSpace(text), Block: p.Block, Source: p.source()}
+	if managed {
+		in.Files = p.Files
+	}
+	return in
+}
+
 // noteProjectPrompt records the composed text for the mirror, before it is sent. A Managed
 // driver takes the files beside the text; a Terminal prompt names them in it.
 func noteProjectPrompt(name string, p projectPrompt, text string, managed bool) {
 	if p.Block != "" {
-		in := injectedPrompt{Text: strings.TrimSpace(text), Block: p.Block}
-		if managed {
-			in.Files = p.Files
-		}
-		storeInjection(name, in)
+		storeInjection(name, p.injection(text, managed))
 	}
-	if p.Task != "" {
+	if p.Task != "" && p.Spawn == "" { // the edge from a parent is the birth itself (noteCreateOrigin)
 		fleetgraph.RecordInstruct("user", name, "", p.Task)
 	}
 }
@@ -458,13 +474,13 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 	// The id names this attempt, so the driver drops a repeat of it and not one the member asks for.
 	awaitOutcome(m, p)
 	held, refuse := sendProjectPrompt(m, agents.TurnInput{Prompt: text, Attachments: p.Files,
-		ClientMessageID: p.messageID(), OwnTurn: true, Origin: turnOrigin("", "")})
+		ClientMessageID: p.messageID(), OwnTurn: true, Origin: turnOrigin(p.source(), p.Spawn)})
 	if refuse != nil {
 		settleInitialPrompt(name, raised, session.InitialPromptFailed)
 		refuse(w)
 		return
 	}
-	if p.Task != "" {
+	if p.Task != "" && p.Spawn == "" {
 		mirrorUserInputAsync(name, p.Task)
 	}
 	// Accepted is not arrived: a stop can drop it from the queue, and the runtime can refuse the

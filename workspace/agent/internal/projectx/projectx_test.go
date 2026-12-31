@@ -663,13 +663,13 @@ func TestListedCopiesReadALongHistoryOnce(t *testing.T) {
 	old := rootsTimeout
 	rootsTimeout = 3 * time.Second
 	t.Cleanup(func() { rootsTimeout = old })
-	never := Listed{Copy: copyIn("never"), project: p.ID, entry: p.Repos[0]}
+	never := Listed{Copy: CopyIn("never"), project: p.ID, entry: p.Repos[0]}
 	lookLonger([]Listed{never})
 	longLooks.running.Wait()
 	if got := paused(); !slices.Equal(got, []string{"never"}) {
 		t.Fatalf("paused after a long look that was cut = %v", got)
 	}
-	lookLonger([]Listed{never, {Copy: copyIn("web"), project: p.ID, entry: p.Repos[1]}})
+	lookLonger([]Listed{never, {Copy: CopyIn("web"), project: p.ID, entry: p.Repos[1]}})
 	longLooks.running.Wait()
 	if got := paused(); !slices.Equal(got, []string{"never"}) {
 		t.Errorf("paused = %v", got)
@@ -699,12 +699,12 @@ func TestLongLooksDoNotShareTheirTime(t *testing.T) {
 			t.Fatal(err)
 		}
 		clone(t, h, src, r.Folder)
-		cut = append(cut, Listed{Copy: copyIn(r.Folder), project: p.ID, entry: r})
+		cut = append(cut, Listed{Copy: CopyIn(r.Folder), project: p.ID, entry: r})
 	}
 	// Not on the list any more when its turn comes.
 	clone(t, h, src, "gone")
 	gone := cut[0]
-	gone.Copy, gone.entry.Folder = copyIn("gone"), "gone"
+	gone.Copy, gone.entry.Folder = CopyIn("gone"), "gone"
 	clear(rootsCache.m)
 	swapGit(t, h, `case "$*" in *rev-list*) echo "$PWD $*" >> `+walked+`; sleep 1.2;; esac`)
 	old := rootsTimeout
@@ -731,20 +731,20 @@ func TestCopyWithoutIDIsNotTheNextOne(t *testing.T) {
 		if err := errors.Join(os.Rename(filepath.Join(dir, ".git"), filepath.Join(h, data)), os.Symlink(filepath.Join(h, data), filepath.Join(dir, ".git"))); err != nil {
 			t.Fatal(err)
 		}
-		c := copyIn("web")
+		c := CopyIn("web")
 		if c.Dir == "" || c.id != "" {
 			t.Fatalf("not a copy without an id: %+v", c)
 		}
 		return c
 	}
 	first := noID("data1")
-	if !first.same(copyIn("web")) {
+	if !first.Same(CopyIn("web")) {
 		t.Error("a copy is not itself")
 	}
 	if err := os.RemoveAll(filepath.Join(h, "repos", "web")); err != nil {
 		t.Fatal(err)
 	}
-	if first.same(noID("data2")) {
+	if first.Same(noID("data2")) {
 		t.Error("the next copy in the folder passes for the first")
 	}
 }

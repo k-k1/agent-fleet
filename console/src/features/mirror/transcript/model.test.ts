@@ -410,7 +410,11 @@ describe("splitProjectBlock", () => {
       task: "Look at it.\nThen fix.",
     });
   });
+  it("keeps the origin line of a coordinator's child in front of the task", () => {
+    const line = "[agent-fleet:spawn from=s1abc]\n";
+    expect(splitProjectBlock(line + block + "\n\nLook at it.").task).toBe(line + "Look at it.");
+  });
   it("leaves every other text whole", () => {
-    for (const text of ["", " plain", "see " + block, "[agent-fleet:project id=prj_1] never closed"]) expect(splitProjectBlock(text)).toEqual({ block: "", task: text });
+    for (const text of ["", " plain", "see " + block, "[agent-fleet:spawn from=s1abc] " + block, "[agent-fleet:project id=prj_1] never closed"]) expect(splitProjectBlock(text)).toEqual({ block: "", task: text });
   });
 });

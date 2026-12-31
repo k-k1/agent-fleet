@@ -39,6 +39,8 @@ type createRun struct {
 
 	// spawnParent names the session that raised this create (ADR 0073), "" for every other route.
 	spawnParent string
+	// spawnTask: that session gave a first task.
+	spawnTask bool
 	// initialRaised is the raise of this create's pending initial prompt, 0 without one.
 	initialRaised initialRaise
 	// createdWorktree is the worktree this create ran `git worktree add` for ("" when it reused
@@ -90,6 +92,8 @@ type createRun struct {
 	// releaseSpace ends this create's reservation of the space it starts in (reserveSpaceLaunch),
 	// nil when it holds none. createSession defers it, so it outlasts the meta's publication.
 	releaseSpace func()
+	// childBlock is the project's text for a child that joins its coordinator's project (joinProject).
+	childBlock string
 	// sharedSiblings are the parent's other children in the working copy this spawn was let into
 	// (spawnChildWorkingCopy); each is told once the child exists (queueSharedCopyNotice).
 	sharedSiblings []sharedSibling
@@ -143,6 +147,7 @@ func (c *createRun) claim() bool {
 	// spawn regime hangs off it. Resolved here; the refusals run further down.
 	if origin, _, parent := CreateOrigin(c.req); origin == session.OriginSession {
 		c.spawnParent = parent
+		c.spawnTask = strings.TrimSpace(c.req.InitialPrompt) != ""
 		// The child has to be able to tell this instruction from one its user typed
 		// (ADR 0073 decision 14). Applied before the idempotency key is derived, so the key
 		// covers what is actually delivered, and here rather than in the calling tool so it
@@ -890,6 +895,7 @@ func (c *createRun) armMeta() (session.Meta, bool) {
 	if req.ReportTo != "" || req.delivery() != nil {
 		req.InitialPrompt = withSelfReportHint(req.InitialPrompt, meta)
 	}
+	c.composeChildPrompt()
 	// The studio's own `session` is written BEFORE the session is published or launched (ADR
 	// 0100 decision 2 ③): a Managed create sends the persona synchronously in launch, and its
 	// first get_image_studio is refused unless the studio already names this session back.

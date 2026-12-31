@@ -215,7 +215,7 @@ func storeInjection(name string, in injectedPrompt) {
 // so that the text is folded there too (tagInjectedTurns).
 func copyProjectInjection(from, to string) {
 	list, _ := injectionStore.Read(from)
-	for _, e := range list {
+	for _, e := range withFirstPrompt(from, list) {
 		if e.Block != "" {
 			storeInjection(to, e)
 		}
@@ -292,21 +292,26 @@ func tagInjectedTurns(name string, turns []transcript.Turn) {
 	if len(turns) == 0 {
 		return
 	}
-	list, ok := injectionStore.Read(name)
-	if !ok || len(list) == 0 {
+	list, _ := injectionStore.Read(name)
+	if list = withFirstPrompt(name, list); len(list) == 0 {
 		return
+	}
+	var echo agents.AttachmentEcho
+	if m, ok := session.ReadMeta(name); ok {
+		echo, _ = registeredCap[agents.AttachmentEcho](m.Kind)
 	}
 	byText := make(map[string]injectedPrompt, len(list))
 	for _, e := range list {
+		// Such a turn also names the files (findWithFiles). Without them the text can be the
+		// project's block alone, which is what a member who quotes it writes.
+		if echo != nil && e.Block != "" && len(e.Files) > 0 {
+			continue
+		}
 		byText[e.Text] = e
 		// claude is typed the shaped form (claude.ShapePrompt), so that is what its turn records.
 		if q := claude.ShapePrompt(e.Text); q != e.Text {
 			byText[q] = e
 		}
-	}
-	var echo agents.AttachmentEcho
-	if m, ok := session.ReadMeta(name); ok {
-		echo, _ = registeredCap[agents.AttachmentEcho](m.Kind)
 	}
 	find := func(text string) (injectedPrompt, bool) {
 		rec, hit := byText[text]
@@ -357,6 +362,27 @@ func tagInjectedTurns(name string, turns []transcript.Turn) {
 			turns[i].Source, turns[i].Notice, turns[i].Project = rec.Source, rec.Notice, rec.Block != ""
 		}
 	}
+}
+
+// withFirstPrompt adds a project's first prompt to the records of name when it is not among them:
+// later input can have pushed it out, or it could not be written.
+func withFirstPrompt(name string, list []injectedPrompt) []injectedPrompt {
+	m, found := session.ReadMeta(name)
+	if !found {
+		return list
+	}
+	p, ok := readFirstPrompt(m)
+	if !ok || p.Block == "" || p.Attempts == 0 {
+		return list
+	}
+	// In both forms: the execution method can have changed since it was sent.
+	for _, managed := range []bool{false, true} {
+		in := p.injection(p.prompt(m.Kind, managed), managed)
+		if !slices.ContainsFunc(list, func(e injectedPrompt) bool { return e.Text == in.Text && slices.Equal(e.Files, in.Files) }) {
+			list = append([]injectedPrompt{in}, list...)
+		}
+	}
+	return list
 }
 
 // turnOrigin is the TurnInput origin for an injection whose badge is badge (badgeOriginOf's
