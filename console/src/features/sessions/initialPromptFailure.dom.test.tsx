@@ -79,6 +79,18 @@ describe("noteInitialPromptFailures", () => {
     expect(said).toEqual([true, true, false]);
   });
 
+  it("revises the toast when a list says only that an earlier attempt may have arrived", () => {
+    const row = (mayHaveArrived?: boolean) => ({ ...s("failed"), projectPrompt: { id: "pp_1", mayHaveArrived } }) as Session;
+    noteInitialPromptFailures([s("pending")]);
+    noteInitialPromptFailures([row()]);
+    noteInitialPromptFailures([row(true)]);
+    noteInitialPromptFailures([row(true)]);
+    expect(toastMock).toHaveBeenCalledTimes(2);
+    const keys = toastMock.mock.calls.map((c) => (c[1] as { key?: string }).key);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]); // in place of the first
+  });
+
   it("toasts the reason, sticky, when a pending prompt settles failed with auth_expired", async () => {
     noteInitialPromptFailures([s("pending")]);
     expect(toastMock).not.toHaveBeenCalled();
