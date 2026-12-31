@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -374,5 +375,27 @@ func TestNewInputPreservesPendingDecision(t *testing.T) {
 	}
 	if got := h.queuedPrompts(); !reflect.DeepEqual(got, []string{reports[0].Prompt, reports[1].Prompt}) {
 		t.Fatalf("queue after refused input = %v", got)
+	}
+}
+
+// A paused project's held report does not go into the running turn, whether the pause was there before
+// or came while the report waited for its way out.
+func TestSteerQueuedReportHeldBack(t *testing.T) {
+	for looks, want := range []error{agents.ErrQueuedSteerUnavailable, nil} {
+		m, cl := newMockCodexServer(t)
+		h, reports := setupQueuedReports(t, m, cl)
+		var seen atomic.Int32
+		prev := agents.HeldBack
+		agents.HeldBack = func(string, time.Time) bool { return int(seen.Add(1)) > looks }
+		ok, err := h.SteerQueuedReport(reports[0].ClientMessageID, "turn_1")
+		if ok || !errors.Is(err, want) || m.callCount("turn/steer") != 0 {
+			t.Errorf("after %d looks: %v %v, %d steers", looks, ok, err, m.callCount("turn/steer"))
+		}
+		if got := h.queuedPrompts(); len(got) != 2 {
+			t.Errorf("after %d looks: %q are left", looks, got)
+		}
+		m.complete("completed")
+		waitPumpDone(t, h)
+		agents.HeldBack = prev
 	}
 }

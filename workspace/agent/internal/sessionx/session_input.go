@@ -526,9 +526,6 @@ func (c *inputRun) sendKeys() {
 		writeViewNavErr(w)
 		return
 	}
-	if slices.Contains(keys, "Enter") && c.refusedAnswer() {
-		return
-	}
 	release, ok := holdForPlanKeys(w, name, pane, slices.Contains(keys, "Enter"),
 		slices.Contains(keys, "Enter") || slices.Contains(keys, "Escape"))
 	if !ok {
@@ -542,10 +539,22 @@ func (c *inputRun) sendKeys() {
 	defer submit.release()
 	// Only an Enter alone leaves nothing behind it: any other key can fill the box.
 	soleEnter := len(keys) == 1 && keys[0] == "Enter"
-	if !soleEnter {
-		noteUnsent(name)
+	give := func() error {
+		if !soleEnter {
+			noteUnsent(name)
+		}
+		return sendNamedKeysBefore(pane, keys, namedKeyGap, submit.before, submit.sent)
 	}
-	if err := sendNamedKeysBefore(pane, keys, namedKeyGap, submit.before, submit.sent); err != nil {
+	var err error
+	if slices.Contains(keys, "Enter") {
+		err = giveAnswer(name, arrivedOf(c.r.Context()), give)
+	} else {
+		err = give()
+	}
+	if err != nil {
+		if writeAnswerRefusal(w, err) {
+			return
+		}
 		noteUnsent(name)
 		if submit.started() {
 			markSessionWorking(name) // the keys before the failed one are in
@@ -595,9 +604,6 @@ func (c *inputRun) sendSeq() {
 		writeViewNavErr(w)
 		return
 	}
-	if c.refusedAnswer() {
-		return
-	}
 	// A literal text step can pick a row by its number.
 	release, ok := holdForPlanKeys(w, name, pane,
 		slices.ContainsFunc(seqKeys, func(k string) bool { return k == "" || k == "Enter" }),
@@ -611,31 +617,39 @@ func (c *inputRun) sendSeq() {
 	submitsNothing := emptyEnter(send, pane, seqKeys)
 	submit := &submitMark{name: name, submitsNothing: submitsNothing}
 	defer submit.release()
-	if len(seqKeys) != 1 || seqKeys[0] != "Enter" {
-		noteUnsent(name)
-	}
-	for i, s := range req.Seq {
-		var cmd *exec.Cmd
-		submit.before(s.K)
-		if s.K != "" {
-			cmd = tmuxx.Cmd("send-keys", "-t", pane, s.K)
-		} else {
-			// -l: literal, so the answer text is typed verbatim (no key-name interp). "--" ends
-			// tmux's flags: text starting with "-" is otherwise parsed as one ("invalid flag --").
-			cmd = tmuxx.Cmd("send-keys", "-t", pane, "-l", "--", s.T)
-		}
-		if out, err := cmd.CombinedOutput(); err != nil {
+	if err := giveAnswer(name, arrivedOf(c.r.Context()), func() error {
+		if len(seqKeys) != 1 || seqKeys[0] != "Enter" {
 			noteUnsent(name)
-			if submit.started() {
-				markSessionWorking(name) // as for keys above
+		}
+		for i, s := range req.Seq {
+			var cmd *exec.Cmd
+			submit.before(s.K)
+			if s.K != "" {
+				cmd = tmuxx.Cmd("send-keys", "-t", pane, s.K)
+			} else {
+				// -l: literal, so the answer text is typed verbatim (no key-name interp). "--" ends
+				// tmux's flags: text starting with "-" is otherwise parsed as one ("invalid flag --").
+				cmd = tmuxx.Cmd("send-keys", "-t", pane, "-l", "--", s.T)
 			}
-			httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", string(out))
+			if out, err := cmd.CombinedOutput(); err != nil {
+				return errors.New(string(out))
+			}
+			submit.sent(s.K)
+			if i < len(req.Seq)-1 {
+				keyGapPause(namedKeyGap) // let the TUI re-render between steps
+			}
+		}
+		return nil
+	}); err != nil {
+		if writeAnswerRefusal(w, err) {
 			return
 		}
-		submit.sent(s.K)
-		if i < len(req.Seq)-1 {
-			keyGapPause(namedKeyGap) // let the TUI re-render between steps
+		noteUnsent(name)
+		if submit.started() {
+			markSessionWorking(name) // as for keys above
 		}
+		httpx.WriteErr(w, http.StatusInternalServerError, "tmux_failed", err.Error())
+		return
 	}
 	if submit.started() { // a submit (answering the question) starts a turn
 		markSessionWorking(name)

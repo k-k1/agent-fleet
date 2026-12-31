@@ -100,10 +100,7 @@ func applyManagedAnswerAll(h agents.ThreadHandle, name string, choices []int, ar
 		ID: inter.ID, Decision: agents.DecisionAnswer,
 		Answers: buildInteractionAnswers(picksOf(choices), len(inter.Questions)),
 	}
-	if err := answerAllowed(name, arrived); err != nil {
-		return nil, err
-	}
-	if err := h.Respond(reply); err != nil {
+	if err := giveAnswer(name, arrived, func() error { return h.Respond(reply) }); err != nil {
 		return nil, err
 	}
 	markSessionWorking(name)

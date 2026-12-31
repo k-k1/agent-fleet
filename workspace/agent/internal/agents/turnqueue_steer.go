@@ -65,7 +65,7 @@ func (q *TurnQueue) ReserveSteer(id string, eligible func(TurnInput) bool) (Turn
 		if !eligible(in) {
 			return TurnInput{}, ErrNotChildReport
 		}
-		if !in.onDisk {
+		if !in.onDisk || q.heldBack(in) {
 			return TurnInput{}, ErrQueuedSteerUnavailable
 		}
 		path := heldFile(q.name, id)

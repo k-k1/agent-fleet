@@ -174,6 +174,7 @@ type Taken struct {
 	phase     entryPhase
 	held      bool
 	cancelled bool
+	parked    bool // a pause came before CommitDurableStart, which let it wait
 }
 
 // ID is the entry's id (its ClientMessageID).
@@ -456,6 +457,9 @@ func (q *TurnQueue) heldBack(in TurnInput) bool {
 	return HeldBack(q.name, at)
 }
 
+// HeldBackNow is heldBack for a driver that has waited with an input it reserved. Under the lock.
+func (q *TurnQueue) HeldBackNow(in TurnInput) bool { return q.heldBack(in) }
+
 // letWait takes in out of the queue. Its file, if it has one, stays for DeliverHeld.
 func (q *TurnQueue) letWait(in TurnInput) {
 	delete(q.recorded, in.ClientMessageID)
@@ -527,7 +531,7 @@ func (q *TurnQueue) Hold(t *Taken, held bool) (redirect bool) {
 // or a removal cancelled t (or t is stale), a pause came while t waited, or a drop claimed its held file (an archive racing a
 // Resume) and reported it as not run; the pump must not send it.
 func (q *TurnQueue) Commit(t *Taken) bool {
-	if t != q.head {
+	if t == nil || t != q.head {
 		return false
 	}
 	held := q.heldBack(t.In)
@@ -557,6 +561,13 @@ func (q *TurnQueue) CommitDurableStart(t *Taken, start *UnconfirmedStart) bool {
 	if t == nil || t != q.head || t.phase != phaseTaken || !q.persistAll || !t.In.onDisk {
 		return false
 	}
+	if q.heldBack(t.In) {
+		q.letWait(t.In)
+		t.parked = true
+		q.head, q.stopPending, q.pendingFirst = nil, false, false
+		q.maybeEndEpisode()
+		return false
+	}
 	if !replaceHeldStart(q.name, t.In, start) {
 		return false
 	}
@@ -571,13 +582,14 @@ func (q *TurnQueue) RefuseDurableStart(t *Taken, start *UnconfirmedStart) {
 }
 
 // RequeueDurableStart restores the ordinary spool state when no bytes could
-// have been written. Once the write begins, only receipt or refusal can do so.
+// have been written. Once the write begins, only receipt or refusal can do so. cancelled also covers
+// an input that a pause holds: it is out of the queue, and what is behind it goes on.
 func (q *TurnQueue) RequeueDurableStart(t *Taken) (requeued, cancelled bool, err error) {
 	if t == nil {
 		return false, false, nil
 	}
 	if t != q.head {
-		return false, t.cancelled, nil
+		return false, t.cancelled || t.parked, nil
 	}
 	if q.stopPending {
 		// No bytes were written. A pending stop must cancel the saved

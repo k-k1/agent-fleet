@@ -329,9 +329,9 @@ func abortResumeDue(st abortResumeState, now time.Time) bool {
 // Agent restart.
 func abortEpisodeStart(a claude.Abort, now time.Time) string {
 	if !a.At.IsZero() {
-		return a.At.Format(time.RFC3339)
+		return a.At.Format(time.RFC3339Nano) // a pause can have ended within the same second
 	}
-	return now.Format(time.RFC3339)
+	return now.Format(time.RFC3339Nano)
 }
 
 func abortEpisodeStale(st abortResumeState, now time.Time) bool {

@@ -222,11 +222,8 @@ func applyManagedQuestion(h agents.ThreadHandle, name string, pi bridge.ParsedIn
 	reply := agents.InteractionReply{
 		ID: inter.ID, Decision: agents.DecisionAnswer, Answers: buildInteractionAnswers(st.Picks, len(qs)),
 	}
-	if err := answerAllowed(name, time.Time{}); err != nil {
+	if err := giveAnswer(name, time.Time{}, func() error { return h.Respond(reply) }); err != nil {
 		return pausedAnswerFeedback(err, en)
-	}
-	if err := h.Respond(reply); err != nil {
-		return "", err
 	}
 	markSessionWorking(name)
 	clearBridgeAnswer(name)
@@ -319,10 +316,7 @@ func answerClaudePlan(meta session.Meta, pi bridge.ParsedInteraction, en bool) (
 			"This button is not for the plan that is waiting now. Review the plan in the Console."), nil
 	}
 	if before.State != "plan" || now.state != "plan" {
-		if err := answerAllowed(meta.Name, time.Time{}); err != nil {
-			return pausedAnswerFeedback(err, en)
-		}
-		return typePlanKey(ctx, sid, id, pi.Choice, dialog, en), nil
+		return typePlanKey(ctx, meta.Name, sid, id, pi.Choice, dialog, en)
 	}
 	if !held {
 		return planNothingTyped(en), nil
@@ -386,38 +380,46 @@ func planNothingTyped(en bool) string {
 // Whether claude took the key is not known when it returns (planKeys), so the message claims no more
 // than the sending, and the session is not marked working: the hook of an approval that took effect
 // does that.
-func typePlanKey(ctx context.Context, sid, id, choice string, dialog planDialog, en bool) string {
+func typePlanKey(ctx context.Context, name, sid, id, choice string, dialog planDialog, en bool) (string, error) {
 	nothing := planNothingTyped(en)
 	if !dialog.Up {
-		return nothing
+		return nothing, nil
 	}
 	if open, _ := planCallState(ctx, sid, id); !open || ctx.Err() != nil {
-		return nothing
+		return nothing, nil
 	}
 	if choice == "approve" && !dialog.Approves {
 		return Fb(en, "端末で承認以外の選択肢が選ばれているため、何も送信していません。Console で計画を確認してください",
-			"Nothing was sent: another option is selected in the terminal. Review the plan in the Console.")
+			"Nothing was sent: another option is selected in the terminal. Review the plan in the Console."), nil
 	}
 	if ok, sent := claimChatPlanKey(ctx, sid, id); sent {
 		return Fb(en, "この計画への回答は、チャットからすでに送信されています。計画がまだ承認待ちのときは、Console のターミナルで回答してください",
-			"A decision for this plan was already sent from the chat. If the plan is still waiting, answer it in the Console terminal.")
+			"A decision for this plan was already sent from the chat. If the plan is still waiting, answer it in the Console terminal."), nil
 	} else if !ok {
-		return nothing
+		return nothing, nil
 	}
-	switch dialog.pane.SendKey(ctx, planDecisionKey(choice)) {
+	went := tmuxx.KeyNotSent
+	if err := giveAnswer(name, time.Time{}, func() error {
+		went = dialog.pane.SendKey(ctx, planDecisionKey(choice))
+		return nil
+	}); err != nil {
+		releaseChatPlanKey(sid)
+		return pausedAnswerFeedback(err, en)
+	}
+	switch went {
 	case tmuxx.KeyNotSent:
 		releaseChatPlanKey(sid)
-		return nothing
+		return nothing, nil
 	case tmuxx.KeyUnknown:
 		return Fb(en, "回答が送信されたか確認できませんでした。Console のターミナルで計画を確認してください",
-			"It could not be confirmed that the decision was sent. Check the plan in the Console terminal.")
+			"It could not be confirmed that the decision was sent. Check the plan in the Console terminal."), nil
 	}
 	if choice == "approve" {
 		return Fb(en, "✓ 承認を送信しました。計画がまだ承認待ちのときは、Console のターミナルで回答してください",
-			"✓ Approval sent. If the plan is still waiting, answer it in the Console terminal.")
+			"✓ Approval sent. If the plan is still waiting, answer it in the Console terminal."), nil
 	}
 	return Fb(en, "✓ 却下を送信しました。計画がまだ承認待ちのときは、Console のターミナルで回答してください",
-		"✓ Rejection sent. If the plan is still waiting, answer it in the Console terminal.")
+		"✓ Rejection sent. If the plan is still waiting, answer it in the Console terminal."), nil
 }
 
 // buildClaudeSingleSelectKeys reproduces console questionKeys.ts buildClaudeSeq for

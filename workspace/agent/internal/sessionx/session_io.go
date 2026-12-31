@@ -414,6 +414,7 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 	}
 	teamsx.CloseRun(name)
 	if err := typeLineAndSubmitGuarded(marks, pane, lastLookThen(guard, marks.take), func() error { return beforeEnter(name, pane, plan, byMember) }); err != nil {
+		noteUndelivered(ctx, name, pane, err)
 		var refused *sendRefused
 		if errors.As(err, &refused) {
 			writeSendRefusal(w, refused, meta.Kind)
@@ -432,6 +433,7 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		cancelStopArmOnNewPrompt(name)
 	}
 	marks.submitted()
+	noteUndelivered(ctx, name, pane, nil)
 	return sent, true
 }
 
@@ -590,7 +592,7 @@ func typeAndEnter(marks *promptMarks, pane string, guard, beforeEnter func() err
 			look.unattended, look.arrived = marks.unattended, marks.arrived
 		}
 		if marks.unattended || !marks.forStop && inProject(name) {
-			if err := box.set(marks.unattended); err != nil {
+			if err := box.set(marks.unattended || !marks.arrived.IsZero()); err != nil {
 				return err
 			}
 		}

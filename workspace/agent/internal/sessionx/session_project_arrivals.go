@@ -10,6 +10,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -76,13 +77,18 @@ func pausedSince(m session.Meta, at string) bool {
 	return len(held) > 0
 }
 
-// answerAllowed refuses an answer that a pause holds off, the member's own too unless the member has
-// resumed the session.
-func answerAllowed(name string, arrived time.Time) error {
-	return pressUnlessPausedFor(name, false, arrived, func() error { return nil })
+// giveAnswer gives an answer unless a pause holds it off, the member's own too unless the member has resumed
+// the session. The pause waits until give is through, and its stop then finds the turn.
+func giveAnswer(name string, arrived time.Time, give func() error) error {
+	return pressUnlessPausedFor(name, false, arrived, give)
 }
 
-// writeAnswerRefusal answers with err when it is a refusal of answerAllowed.
+// answerAllowed is a first look, for a refusal that says why. The one that counts is giveAnswer's.
+func answerAllowed(name string, arrived time.Time) error {
+	return giveAnswer(name, arrived, func() error { return nil })
+}
+
+// writeAnswerRefusal answers with err when it is a refusal of giveAnswer.
 func writeAnswerRefusal(w http.ResponseWriter, err error) bool {
 	var ref *sendRefused
 	if !errors.As(err, &ref) {
@@ -90,12 +96,6 @@ func writeAnswerRefusal(w http.ResponseWriter, err error) bool {
 	}
 	httpx.WriteErr(w, ref.status, ref.code, ref.msg)
 	return true
-}
-
-// refusedAnswer is answerAllowed for keys that can answer a dialog.
-func (c *inputRun) refusedAnswer() bool {
-	err := answerAllowed(c.name, arrivedOf(c.r.Context()))
-	return err != nil && writeAnswerRefusal(c.w, err)
 }
 
 // pausedAnswerFeedback is what a chat button is told when its answer was refused.
@@ -207,6 +207,8 @@ func hasHeldBack(m session.Meta) bool {
 	return ok && heldBackFor(m, since) || peersHeldBack(m)
 }
 
+var takeUps sync.Map // session name -> *sync.Mutex
+
 // HandleProjectTakeUp is POST /projects/take-up: the member lets go what a pause that has ended still
 // holds back for one session. It starts the session if it is stopped, and is the only thing that does.
 func HandleProjectTakeUp(w http.ResponseWriter, r *http.Request) {
@@ -230,6 +232,11 @@ func HandleProjectTakeUp(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusConflict, errCodeSessionArchived, errSessionArchived.Error())
 		return
 	}
+	// One at a time for a session: a note that a failed start takes back must not be one that another
+	// request goes by.
+	l, _ := takeUps.LoadOrStore(q.Session, &sync.Mutex{})
+	l.(*sync.Mutex).Lock()
+	defer l.(*sync.Mutex).Unlock()
 	if !hasHeldBack(m) {
 		httpx.WriteErr(w, http.StatusConflict, "nothing_held", "nothing waits for this session any more")
 		return
@@ -282,24 +289,24 @@ func feedLive(w http.ResponseWriter, r *http.Request, m session.Meta) bool {
 func noteTakenUp(ctx context.Context, m session.Meta) (undo func(), err error) {
 	ctx, cancel := context.WithTimeout(ctx, pauseChange)
 	defer cancel()
-	var noted []string
+	noted := map[string]string{}
 	undo = func() {
 		ctx, cancel := context.WithTimeout(context.Background(), pauseChange)
 		defer cancel()
-		for _, id := range noted {
-			if err := projectx.NoteNotTakenUp(ctx, id, m.Name); err != nil {
+		for id, pause := range noted {
+			if err := projectx.NoteNotTakenUp(ctx, id, pause, m.Name); err != nil {
 				log.Printf("session %s: what waited for it is not held back again: %v", m.Name, err)
 			}
 		}
 	}
 	for _, id := range projectsOver(m) {
-		on, err := projectx.NoteTakenUp(ctx, id, m.Name)
+		pause, err := projectx.NoteTakenUp(ctx, id, m.Name)
 		if err != nil {
 			undo()
 			return nil, err
 		}
-		if on {
-			noted = append(noted, id)
+		if pause != "" {
+			noted[id] = pause
 		}
 	}
 	return undo, nil

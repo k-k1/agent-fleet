@@ -72,11 +72,13 @@ func TestWhatAPauseHoldsBack(t *testing.T) {
 	_, err := SetPaused(ctx, p.ID)
 	step(err)
 	step(NoteResumed(ctx, p.ID, "one"))
-	takeUp := func(want bool) {
+	takeUp := func(want bool) string {
 		t.Helper()
-		if noted, err := NoteTakenUp(ctx, p.ID, "one"); err != nil || noted != want {
-			t.Errorf("taken up: %v %v, want %v", noted, err, want)
+		pause, err := NoteTakenUp(ctx, p.ID, "one")
+		if err != nil || (pause != "") != want {
+			t.Errorf("taken up: %q %v, want %v", pause, err, want)
 		}
+		return pause
 	}
 	if _, err := NoteTakenUp(ctx, p.ID, "one"); !errors.Is(err, ErrPaused) {
 		t.Errorf("taken up while paused: %v", err)
@@ -86,10 +88,11 @@ func TestWhatAPauseHoldsBack(t *testing.T) {
 	step(err)
 	holds("waited at the end", "one", at, true)
 	holds("arrived after it", "one", at.Add(time.Nanosecond), false)
-	takeUp(true)
+	pause := takeUp(true)
 	takeUp(false)
+	step(NoteNotTakenUp(ctx, p.ID, "pau_earlier", "one"))
 	holds("taken up", "one", at, false)
-	step(NoteNotTakenUp(ctx, p.ID, "one"))
+	step(NoteNotTakenUp(ctx, p.ID, pause, "one"))
 	holds("taken back", "one", at, true)
 	takeUp(true)
 	holds("of another session", "two", at, true)

@@ -506,11 +506,10 @@ func HandleSessionRespond(w http.ResponseWriter, r *http.Request) {
 			respond = h.Respond
 		}
 	}
-	if err := answerAllowed(name, time.Time{}); err != nil {
-		writeAnswerRefusal(w, err)
-		return
-	}
-	if err := respond(reply); err != nil {
+	if err := giveAnswer(name, time.Time{}, func() error { return respond(reply) }); err != nil {
+		if writeAnswerRefusal(w, err) {
+			return
+		}
 		if errors.Is(err, agents.ErrTerminalRespond) {
 			httpx.WriteErr(w, http.StatusNotImplemented, "respond_unsupported", respondKeysMsg)
 			return

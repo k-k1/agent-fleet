@@ -26,6 +26,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strings"
@@ -241,7 +242,64 @@ func dropPendingPeers(name, reason string) {
 // pendingDelivery is the context mark on a delivery's /input request.
 type pendingDeliveryKey struct{}
 
-type pendingDelivery struct{ queuedAt time.Time }
+type pendingDelivery struct {
+	id       string
+	queuedAt time.Time
+	out      *deliveryOutcome
+}
+
+// deliveryOutcome is what the typing knows of a delivery that its answer does not tell.
+type deliveryOutcome struct {
+	entered bool // the Enter went out, so no later refusal says that the message did not arrive
+	unsent  bool // the text did not go in, or its pane remembers it (peerLeftOption)
+}
+
+// peerLeftOption names, on a pane, the queued message whose text a pause left in its input box. What
+// becomes of that text is up to the member: the message must not go in again beside it, nor after it
+// was submitted there. It ends with the pane, and the text with it.
+const peerLeftOption = "@af_peer_left"
+
+// noteUndelivered records how the typing of a queued message ended.
+func noteUndelivered(ctx context.Context, name, pane string, err error) {
+	d, ok := ctx.Value(pendingDeliveryKey{}).(pendingDelivery)
+	if !ok || d.out == nil {
+		return
+	}
+	switch {
+	case err == nil:
+		d.out.entered = true
+	case errors.Is(err, errPromptNotTyped):
+		d.out.unsent = true
+	case errors.Is(err, errLeftByPause):
+		out, err := newBoxMark(name, pane).option("set-option", "-p", "-t", pane, peerLeftOption, d.id)
+		if err != nil {
+			log.Printf("pending peer message: %s: %s stays in the input box only: %v: %s", name, d.id, err, out)
+		}
+		d.out.unsent = err == nil
+	}
+}
+
+// peerLeft says whether the text of the message was left in the pane the session still has, and whether
+// it is still there. When in doubt it is.
+func peerLeft(m session.Meta, id string) (left, inBox bool) {
+	if m.DriverKind() == session.DriverManaged {
+		return false, false
+	}
+	pane := tmuxx.SessionPaneID(session.TmuxName(m.Name))
+	if pane == "" {
+		return false, false
+	}
+	defer holdBox(m.Name)()
+	out, err := newBoxMark(m.Name, pane).option("show-options", "-p", "-q", "-v", "-t", pane, peerLeftOption)
+	if err != nil {
+		return true, true
+	}
+	if strings.TrimSpace(string(out)) != id {
+		return false, false
+	}
+	empty, _ := boxEmpty(m.Name, pane)
+	return true, !empty
+}
 
 func pendingDeliveryOf(r *http.Request) (pendingDelivery, bool) {
 	d, ok := r.Context().Value(pendingDeliveryKey{}).(pendingDelivery)
@@ -424,6 +482,16 @@ func deliverPendingPeer(name string, p agents.PendingPeer) bool {
 		return false
 	}
 	defer lease.Release()
+	if m, ok := session.ReadMeta(name); ok {
+		if left, inBox := peerLeft(m, p.ID); inBox {
+			return false
+		} else if left {
+			if agents.TakePendingPeer(name, p.ID) {
+				log.Printf("pending peer message: %s: dropped %s from %s (it was submitted or cleared in the terminal)", name, p.ID, p.From)
+			}
+			return false
+		}
+	}
 	t := pendingTargetOf(name)
 	t.mu.Lock()
 	t.view.Lock()
@@ -445,8 +513,9 @@ func deliverPendingPeer(name string, p agents.PendingPeer) bool {
 		t.view.Unlock()
 		t.mu.Unlock()
 	}()
+	out := &deliveryOutcome{}
 	body, _ := json.Marshal(map[string]string{"prompt": p.Message, "peer_from": p.From, "peer_intent": p.Intent})
-	ctx := context.WithValue(lifegate.WithLease(context.Background(), lease), pendingDeliveryKey{}, pendingDelivery{queuedAt: p.QueuedAt})
+	ctx := context.WithValue(lifegate.WithLease(context.Background(), lease), pendingDeliveryKey{}, pendingDelivery{id: p.ID, queuedAt: p.QueuedAt, out: out})
 	if p.Auto {
 		ctx = context.WithValue(ctx, autoInputKey{}, true) // survives the spool: the origin is the Agent's
 	}
@@ -472,12 +541,12 @@ func deliverPendingPeer(name string, p agents.PendingPeer) bool {
 	// (the Enter may be what failed, the text typed) may already have reached the session; a
 	// retry could deliver twice, so they drop.
 	// A prompt left in the composer is not typed again either: the copy would join it.
-	// Unless a pause has left it there: its stop ends the pane with the text, and until then the mark on
-	// the pane keeps the copy out.
-	keep := rec.status == http.StatusConflict && (e.Code != errSubmitLeft.code || stopUnderWay(name) || heldBack(name, p.QueuedAt)) ||
+	// Unless a pause left it there: its stop ends the pane with the text, and until then peerLeft keeps
+	// the copy out.
+	keep := !out.entered && (rec.status == http.StatusConflict && (e.Code != errSubmitLeft.code || out.unsent) ||
 		rec.status == http.StatusServiceUnavailable && e.Code == "projects_busy" ||
 		rec.status == http.StatusTooManyRequests && e.Code == "peer_rate_limited" ||
-		rec.status == http.StatusInternalServerError && e.Code != "tmux_failed"
+		rec.status == http.StatusInternalServerError && e.Code != "tmux_failed")
 	if keep {
 		t.mu.Lock()
 		if t.gen != gen {

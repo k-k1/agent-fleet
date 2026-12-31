@@ -338,7 +338,7 @@ func refreshEpisodeRestarted(st authResumeState, a claude.Abort) bool {
 		return false
 	}
 	at, err := time.Parse(time.RFC3339, st.At)
-	// st.At was stored with its fraction dropped, so compare at the same precision.
+	// An earlier version stored st.At with its fraction dropped, so compare at the same precision.
 	return err == nil && a.At.Truncate(time.Second).After(at)
 }
 

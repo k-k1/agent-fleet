@@ -15,6 +15,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/watch"
 )
 
@@ -350,10 +351,6 @@ func TestNoAnswerBeforeTheMemberResumes(t *testing.T) {
 			t.Errorf("%s: %d %s", name, status, out)
 		}
 	}
-	c := &inputRun{w: httptest.NewRecorder(), r: httptest.NewRequest(http.MethodPost, "/", nil), name: "waits"}
-	if !c.refusedAnswer() {
-		t.Error("keys that answer a dialog were let through")
-	}
 }
 
 // The decision that waited for the lock looks at the pause again as it types.
@@ -499,13 +496,21 @@ func (failingResume) Resume(session.Meta) (agents.ThreadHandle, error) {
 	return nil, errors.New("probe: no runtime")
 }
 
-// A message for a stopped session whose older ones wait does not start it. The member's start does.
+// A message for a stopped session whose older ones wait does not start it, also when the pause came
+// and went while the start was on its way. The member's start does.
 func TestAMessageStartsNothingBehindOlderOnes(t *testing.T) {
 	p := newArrivalProbe(t)
-	if err := agents.PutPendingPeer("own", agents.PendingPeer{ID: "m1", From: "other", Intent: "notice", Message: "old", QueuedAt: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
 	p.ask(HandleProjectLift)
+	prev := afterStartGate
+	t.Cleanup(func() { afterStartGate = prev })
+	afterStartGate = func() {
+		afterStartGate = nil
+		if err := agents.PutPendingPeer("own", agents.PendingPeer{ID: "m1", From: "other", Intent: "notice", Message: "old", QueuedAt: time.Now()}); err != nil {
+			t.Error(err)
+		}
+		p.ask(HandleProjectPause)
+		p.ask(HandleProjectLift)
+	}
 	if status, out := post(HandleStartSession, "own", "?peer_from=other", ""); status != http.StatusConflict || !strings.Contains(out, `"held_back"`) {
 		t.Errorf("for a message: %d %s", status, out)
 	}
@@ -535,7 +540,15 @@ func TestAPauseEndsAnAutomaticResume(t *testing.T) {
 		t.Errorf("a login failure: %+v", st)
 	}
 	abortResumeStates.Remove(m.Name)
-	cut = time.Now().Add(2 * time.Second)
+	stored, err := projectx.PauseOf(m.ProjectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifted, err := time.Parse(time.RFC3339Nano, stored.Lifted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cut = lifted.Add(time.Microsecond) // within the same second
 	abortResumeAttempt(m, abState(t, m.Name), retryableAbort(cut), cut.Add(abortResumeFirstDelay+time.Second))
 	if len(f.sent) != 1 {
 		t.Errorf("one after the pause: %+v", abState(t, m.Name))
@@ -571,5 +584,205 @@ func TestANoticeCutOffByAPauseIsRefused(t *testing.T) {
 	submitPause = func(time.Duration) { pause(); lift() }
 	if err := injectSessionPrompt(m.Name, "use tabs instead", agents.Origin{Kind: agents.OriginNotice}); !errors.Is(err, errInjectPaused) {
 		t.Errorf("answered %v", err)
+	}
+}
+
+// The text of a cut-off message can stay in the box of a pane that no stop ends. It goes in a second
+// time neither beside that text nor after the member has dealt with it, but does in a new pane.
+func TestALeftMessageIsNotTypedAgain(t *testing.T) {
+	for _, next := range []string{"dealt with", "new pane"} {
+		t.Run(next, func(t *testing.T) {
+			m, _, keys, show := rejectedPlanReply(t, false)
+			enterBlocker = storedDialog
+			freshPeerRate(t)
+			shortDelivery(t)
+			session.WriteMeta(session.Meta{Name: "sender", Dir: t.TempDir(), Kind: session.KindClaude})
+			pause, lift := pausable(t, m.Name)
+			msg := agents.PendingPeer{ID: "m1", From: "sender", Intent: "notice", Message: "hello there", QueuedAt: time.Now()}
+			if err := agents.PutPendingPeer(m.Name, msg); err != nil {
+				t.Fatal(err)
+			}
+			draft := strings.Replace(composerFrame, "❯", "❯ something of the box", 1) // not erased: not the text
+			prev := submitPause
+			t.Cleanup(func() { submitPause = prev })
+			submitPause = func(time.Duration) {
+				show(draft)
+				pause()
+				lift()
+			}
+			typed := func() (n int) {
+				for _, k := range keys() {
+					if strings.Contains(k, "hello there") {
+						n++
+					}
+				}
+				return n
+			}
+			deliverPendingPeer(m.Name, msg)
+			if typed() != 1 || len(agents.PendingPeers(m.Name)) != 1 {
+				t.Fatalf("typed %d times, %d wait; keys %q", typed(), len(agents.PendingPeers(m.Name)), keys())
+			}
+			submitPause = func(time.Duration) {}
+			if _, err := projectx.NoteTakenUp(context.Background(), projectsOver(readBack(t, m.Name))[0], m.Name); err != nil {
+				t.Fatal(err)
+			}
+			deliverPendingPeer(m.Name, msg)
+			if typed() != 1 || len(agents.PendingPeers(m.Name)) != 1 {
+				t.Fatalf("beside its text: typed %d times, %d wait", typed(), len(agents.PendingPeers(m.Name)))
+			}
+			other := agents.PendingPeer{ID: "m2", From: "sender", Intent: "notice", Message: "another one", QueuedAt: time.Now()}
+			if err := agents.PutPendingPeer(m.Name, other); err != nil {
+				t.Fatal(err)
+			}
+			deliverPendingPeer(m.Name, other)
+			if strings.Contains(strings.Join(keys(), "\n"), other.Message) || !agents.TakePendingPeer(m.Name, other.ID) {
+				t.Fatalf("another one: typed or lost; keys %q", keys())
+			}
+			show(composerFrame)
+			again := next == "new pane"
+			if again {
+				box := newBoxMark(m.Name, "%3")
+				_, _ = box.option("set-option", "-p", "-t", "%3", peerLeftOption, "")
+				_, _ = box.option("set-option", "-p", "-u", "-t", "%3", promptLeftOption)
+			}
+			deliverPendingPeer(m.Name, msg)
+			if (typed() > 1) != again || len(agents.PendingPeers(m.Name)) != 0 {
+				t.Errorf("typed %d times, %d wait", typed(), len(agents.PendingPeers(m.Name)))
+			}
+		})
+	}
+}
+
+func readBack(t *testing.T, name string) session.Meta {
+	t.Helper()
+	m, ok := session.ReadMeta(name)
+	if !ok {
+		t.Fatal("no record")
+	}
+	return m
+}
+
+// Once its Enter went out, no refusal of a later step puts a message back.
+func TestAMessageWhoseEnterWentOutIsNotKept(t *testing.T) {
+	m, _, keys, _ := rejectedPlanReply(t, false)
+	enterBlocker = storedDialog
+	freshPeerRate(t)
+	shortDelivery(t)
+	session.WriteMeta(session.Meta{Name: "sender", Dir: t.TempDir(), Kind: session.KindClaude})
+	pause, _ := pausable(t, m.Name)
+	msg := agents.PendingPeer{ID: "m1", From: "sender", Intent: "notice", Message: "hello", QueuedAt: time.Now()}
+	if err := agents.PutPendingPeer(m.Name, msg); err != nil {
+		t.Fatal(err)
+	}
+	before, paused := enterCount(keys()), false
+	deliveryPaneBusy = func(string) bool {
+		if !paused && enterCount(keys()) > before {
+			paused = true
+			pause()
+		}
+		return false
+	}
+	deliverPendingPeer(m.Name, msg)
+	if !paused || enterCount(keys()) != before+1 || len(agents.PendingPeers(m.Name)) != 0 {
+		t.Errorf("paused %v, %d Enters, %d messages wait", paused, enterCount(keys())-before, len(agents.PendingPeers(m.Name)))
+	}
+}
+
+// Keys that waited behind a click are looked at again as they go out.
+func TestKeysThatWaitedStopAtAPause(t *testing.T) {
+	for body, passes := range map[string]bool{`{"keys":["Enter"]}`: false, `{"seq":[{"t":"1"}]}`: false, `{"keys":["Down"]}`: true} {
+		t.Run(body, func(t *testing.T) {
+			m, _, keys, _ := rejectedPlanReply(t, false)
+			pause, _ := pausable(t, m.Name)
+			gate := planKeyGate(m.Name)
+			gate.Lock()
+			before, done := len(keys()), make(chan *httptest.ResponseRecorder)
+			go func() { done <- postInput(t, m.Name, body) }()
+			time.Sleep(50 * time.Millisecond) // for the keys to reach the gate; too short, the test proves less
+			pause()
+			gate.Unlock()
+			rec := <-done
+			if (rec.Code == http.StatusOK) != passes || (len(keys()) > before) != passes {
+				t.Errorf("%d %s, keys %q", rec.Code, rec.Body, keys()[before:])
+			}
+		})
+	}
+}
+
+type lockedReply struct {
+	agents.ThreadHandle
+	during func()
+}
+
+func (h lockedReply) Snapshot() (agents.ThreadSnapshot, error) {
+	return agents.ThreadSnapshot{Interaction: &agents.Interaction{ID: "q", Kind: agents.InteractionQuestion, Questions: []transcript.Question{
+		{Question: "a", Options: []transcript.Option{{Label: "a1"}}}}}}, nil
+}
+func (h lockedReply) Respond(agents.InteractionReply) error { h.during(); return nil }
+
+// A pause cannot be recorded while a runtime takes an answer, however long that is.
+func TestAPauseWaitsForAnAnswer(t *testing.T) {
+	p := newArrivalProbe(t)
+	p.ask(HandleProjectLift)
+	asked := false
+	h := lockedReply{during: func() {
+		asked = true
+		if l := lockOf(p.project.ID); l.state.TryLock() {
+			l.state.Unlock()
+			t.Error("the pause could come in between")
+		}
+	}}
+	if _, err := applyManagedAnswerAll(h, "own", []int{1}, time.Time{}); err != nil || !asked {
+		t.Errorf("asked %v: %v", asked, err)
+	}
+}
+
+type slowResume struct {
+	agents.Driver
+	calls   *atomic.Int32
+	release chan struct{}
+}
+
+func (d slowResume) Resume(session.Meta) (agents.ThreadHandle, error) {
+	d.calls.Add(1)
+	<-d.release
+	return nil, errors.New("probe: no runtime")
+}
+
+// Two take-ups of one session go one after the other, so the first one's failure takes no note away
+// that the second goes by.
+func TestTakeUpsOfASessionTakeTurns(t *testing.T) {
+	p := newArrivalProbe(t)
+	p.has(session.Meta{Name: "managed", ProjectID: p.project.ID, Kind: session.KindCodex, Driver: session.DriverManaged, Dir: p.repo})
+	p.set("managed", false)
+	p.ask(HandleProjectLift)
+	p.events["managed"] = p.at(t)
+	d := slowResume{calls: &atomic.Int32{}, release: make(chan struct{})}
+	managedDrivers["codex"] = d
+	codes := make(chan string, 2)
+	take := func() {
+		_, out := p.signed(HandleProjectTakeUp, map[string]any{"session": "managed"})
+		codes <- errCode(out)
+	}
+	go take()
+	for d.calls.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	go take()
+	left := 2
+	select {
+	case code := <-codes:
+		left--
+		t.Errorf("the second did not wait: %s", code)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(d.release)
+	for range left {
+		if code := <-codes; code == "nothing_held" {
+			t.Error("one found nothing")
+		}
+	}
+	if d.calls.Load() != 2 {
+		t.Errorf("%d starts", d.calls.Load())
 	}
 }

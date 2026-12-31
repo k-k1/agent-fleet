@@ -123,13 +123,15 @@ func AnswerAsk(ctx context.Context, o AskOffer, choice int) error {
 	if ctx.Err() != nil { // the member has long stopped waiting for this one
 		return refused(o, ctx.Err())
 	}
-	if err := answerAllowed(m.Name, time.Time{}); err != nil {
-		return refused(o, err)
-	}
 	// The runtime compares the id once more, and takes one reply for it.
-	err = h.Respond(agents.InteractionReply{ID: o.AskID, Decision: agents.DecisionAnswer, Strict: true,
-		Answers: []agents.InteractionAnswer{{Options: []int{choice}}}})
+	err = giveAnswer(m.Name, time.Time{}, func() error {
+		return h.Respond(agents.InteractionReply{ID: o.AskID, Decision: agents.DecisionAnswer, Strict: true,
+			Answers: []agents.InteractionAnswer{{Options: []int{choice}}}})
+	})
+	var paused *sendRefused
 	switch {
+	case errors.As(err, &paused):
+		return refused(o, err)
 	case errors.Is(err, agents.ErrInteractionNotPending):
 		return ErrAskStale
 	case errors.Is(err, agents.ErrReplyNotTaken):

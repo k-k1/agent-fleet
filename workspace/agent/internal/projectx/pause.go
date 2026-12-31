@@ -83,27 +83,30 @@ func (p *Pause) lift() { p.Lifted, p.Stopping = now().UTC().Format(time.RFC3339N
 // ErrPaused refuses what the end of the pause has to come before.
 var ErrPaused = errors.New("the project is paused")
 
-// NoteTakenUp records that the member lets go what the ended pause holds back for the session. noted
-// is false when there is nothing to record.
-func NoteTakenUp(ctx context.Context, id, session string) (noted bool, err error) {
+// NoteTakenUp records that the member lets go what the ended pause holds back for the session. It
+// answers the pause it noted that on, "" when there was nothing to record.
+func NoteTakenUp(ctx context.Context, id, session string) (pause string, err error) {
 	err = change(ctx, func(f *file) error {
 		p := f.pause(id)
 		if p != nil && p.InForce() {
 			return ErrPaused
 		}
-		noted = p != nil && !slices.Contains(p.TakenUp, session)
-		if noted {
+		if p != nil && !slices.Contains(p.TakenUp, session) {
 			p.TakenUp = append(p.TakenUp, session)
+			pause = p.ID
 		}
 		return nil
 	})
-	return noted && err == nil, err
+	if err != nil {
+		return "", err
+	}
+	return pause, nil
 }
 
-// NoteNotTakenUp takes that note back, for a session that could not be started.
-func NoteNotTakenUp(ctx context.Context, id, session string) error {
+// NoteNotTakenUp takes that note back from that pause, for a session that could not be started.
+func NoteNotTakenUp(ctx context.Context, id, pause, session string) error {
 	return change(ctx, func(f *file) error {
-		if p := f.pause(id); p != nil {
+		if p := f.pause(id); p != nil && p.ID == pause {
 			p.TakenUp = slices.DeleteFunc(p.TakenUp, func(s string) bool { return s == session })
 		}
 		return nil
