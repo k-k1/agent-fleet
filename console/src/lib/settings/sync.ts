@@ -7,7 +7,7 @@
 // merge result and timer here, and a change to any of them is a behaviour change, not a refactor.
 import { useSyncExternalStore } from "react";
 import { api, apiJSON } from "../../core/api/client.ts";
-import { prefsChanges, rebase, sameJSON, valueAt, withChanges, type PrefsChange, type PrefsCopy } from "./edits.ts";
+import { isMap, prefsChanges, rebase, sameJSON, valueAt, withChanges, type PrefsChange, type PrefsCopy } from "./edits.ts";
 import {
   DEFAULTS,
   isAccumulatedSetting,
@@ -94,10 +94,11 @@ const REQUEST_MS = 30_000;
 const LATE_MS = 90_000;
 let lateTimer: ReturnType<typeof setTimeout> | null = null;
 
-// The unanswered edits that could still be stored: every value they expect is there, and they are
-// young. One that was stored, or that names a value gone since, never can again.
-const canStillLand = (copy: PrefsCopy) =>
-  unanswered.filter((u) => Date.now() - u.at < LATE_MS && u.changes.every((c) => sameJSON(valueAt(copy, c.path), c.was)));
+const young = (u: { at: number }): boolean => Date.now() - u.at < LATE_MS;
+// The unanswered edits that would be stored if they arrived now: every value they expect is there.
+// One that would not is kept all the same: the member may set the expected value again.
+const fits = (copy: PrefsCopy) => unanswered.filter((u) => u.changes.every((c) => sameJSON(valueAt(copy, c.path), c.was)));
+const canStillLand = (copy: PrefsCopy) => fits(copy).filter(young);
 
 // Whose settings are in memory; null until a read or an identity switch has settled it. Another tab
 // may write its own owner into the shared record (OWNER_KEY) at any time, which says nothing here.
@@ -204,6 +205,10 @@ export function setPrefsOwnerSource(fn: () => string): void {
   ownerSource = fn;
 }
 
+// Recorded while the stored settings are one owner's with another's changes on them: nobody's, so
+// that a reload in between takes none of them for its own. No owner looks like this (tenant|user).
+const MIXED_OWNER = "mixed";
+
 function readStoredOwner(): string {
   try {
     return localStorage.getItem(OWNER_KEY) || "";
@@ -301,6 +306,8 @@ export function scheduleServerSave(): void {
         // The user became known while the save was on its way (boot): it stopped, and what waits is
         // still this member's. A real switch has emptied `unsaved` and moved saveGen on.
         else if (ownerSource() !== sentFor) scheduleServerSave();
+        // Stored, but an earlier edit may still arrive over it (see lookAgainLater).
+        else setSyncState("pending");
       })
       // Swallowing a failure means believing the settings are synced when they are not. A
       // permanent failure such as exceeding the 64 KiB limit (413) is only visible here, so it
@@ -338,6 +345,8 @@ const SAVE_TRIES = 4;
 async function sendSave(gen: number, sentFor: string): Promise<void> {
   // A later save carries everything this one would; after an owner switch nothing here is theirs.
   const superseded = () => gen !== saveGen || ownerSource() !== sentFor;
+  let cap = SERVER_PREFS_MAX_BYTES;
+  let full = false;
   for (let tries = 0; ; tries++) {
     if (superseded()) return;
     // Nothing known to compare with, or values whose fate is not known: read before the first try.
@@ -349,9 +358,10 @@ async function sendSave(gen: number, sentFor: string): Promise<void> {
     }
     const carried = new Map(unsaved);
     const state = getSettings();
-    const { changes, over } = withinCap(known.copy, changesToSend(known.copy, state));
+    const { changes, over } = withinCap(known.copy, changesToSend(known.copy, state), cap);
     if (!changes.length) return landed(carried, state, changes, sentFor);
     if (tries === SAVE_TRIES) {
+      if (full) throw { code: "too_large" };
       if (!unsaved.size) return; // only defaults and migrated values are left; the next save takes them
       throw new Error("the settings kept changing elsewhere");
     }
@@ -364,6 +374,7 @@ async function sendSave(gen: number, sentFor: string): Promise<void> {
       err = e;
     }
     if (!err) {
+      unanswered = unanswered.filter((u) => u !== sent);
       for (const c of over) carried.delete(c.path[0] as keyof Settings);
       landed(carried, state, changes, sentFor);
       // The rest was saved; what does not fit is this tab's alone, and shown as not saved.
@@ -374,7 +385,12 @@ async function sendSave(gen: number, sentFor: string): Promise<void> {
     else unclear++;
     if (superseded()) return;
     if (noEditRoute(err)) return saveWhole(sentFor);
-    if (err.code !== "prefs_conflict") throw err;
+    if (err.code === "too_large" || httpStatus(err) === 413) {
+      // Either the copy grew elsewhere, or it is counted differently there: read it, and the second
+      // time leave out more.
+      if (full) cap = Math.min(cap, storedSize(withChanges(known.copy, changes))) - 1;
+      full = true;
+    } else if (err.code !== "prefs_conflict") throw err;
     const read: { error?: unknown } = {};
     await hydrateUIPrefsOnce({ held: false }, read);
     if (read.error && !superseded()) throw read.error;
@@ -392,16 +408,23 @@ function lookAgainLater(): void {
   }, Math.max(wait, 1_000));
 }
 
+// The bytes the Agent stores for a value: Go writes U+2028 and U+2029 as six-byte escapes.
+function storedSize(v: unknown): number {
+  if (v === undefined) return 0;
+  const text = JSON.stringify(v);
+  return new TextEncoder().encode(text).length + 3 * (text.match(/[\u2028\u2029]/g)?.length ?? 0);
+}
+
 // The Agent refuses a copy over its cap whole. Two tabs can each stay below it and be over it
 // together; the changes that add most are then left out, so that one of them does not keep every
 // other setting from being saved.
-function withinCap(copy: PrefsCopy, changes: PrefsChange[]): { changes: PrefsChange[]; over: PrefsChange[] } {
-  const size = (v: unknown): number => (v === undefined ? 0 : new TextEncoder().encode(JSON.stringify(v)).length);
-  if (size(withChanges(copy, changes)) <= SERVER_PREFS_MAX_BYTES) return { changes, over: [] };
+function withinCap(copy: PrefsCopy, changes: PrefsChange[], cap: number): { changes: PrefsChange[]; over: PrefsChange[] } {
+  const size = storedSize;
+  if (size(withChanges(copy, changes)) <= cap) return { changes, over: [] };
   const grows = (c: PrefsChange): number => size(c.now) - size(c.was);
   const left = [...changes].sort((a, b) => grows(a) - grows(b));
   const over: PrefsChange[] = [];
-  while (left.length && size(withChanges(copy, left)) > SERVER_PREFS_MAX_BYTES) over.push(left.pop()!);
+  while (left.length && size(withChanges(copy, left)) > cap) over.push(left.pop()!);
   // Nothing fits: let the Agent answer.
   return left.length ? { changes: left, over } : { changes, over: [] };
 }
@@ -410,7 +433,7 @@ const httpStatus = (err: any): number => (typeof err?.status === "number" ? err.
 
 // An answer that says nothing was stored. Any other failure (a proxy's 502, a broken connection) can
 // come after the Agent stored the edit.
-const refused = (err: any): boolean => err?.code === "prefs_conflict" || (httpStatus(err) >= 400 && httpStatus(err) < 500);
+const refused = (err: any): boolean => err?.code === "prefs_conflict" || err?.code === "too_large" || (httpStatus(err) >= 400 && httpStatus(err) < 500);
 
 // An Agent from before the route. The Console is served by the Control Plane, so it is newer than the
 // Agent of a workspace that has not restarted since the update.
@@ -430,6 +453,9 @@ function landed(carried: Map<keyof Settings, number>, sent: Settings, changes: P
   // Only the owner now signed in counts: a previous owner's save landing after an identity switch
   // says nothing about the new owner's keys.
   const mine = ownerSource() === sentFor;
+  // A key that an unanswered edit would still change stays unsaved although the server holds this
+  // tab's value: the edit may arrive after this, and the member's later choice has to win.
+  let atRisk = new Set<string>();
   if (mine) {
     const seq = ++landedSeq;
     for (const c of changes) {
@@ -439,16 +465,25 @@ function landed(carried: Map<keyof Settings, number>, sent: Settings, changes: P
     }
     if (known?.owner === sentFor) {
       known = { owner: sentFor, copy: withChanges(known.copy, changes) };
-      unanswered = canStillLand(known.copy);
+      atRisk = new Set(canStillLand(known.copy).flatMap((u) => u.changes.map((c) => c.path[0])));
+    }
+    // An entry that went without the rest of its key (see withinCap) is no longer a change of this tab.
+    for (const { path: [k, name], now } of changes) {
+      const key = k as keyof Settings;
+      if (name === undefined || carried.has(key) || !unsaved.has(key)) continue;
+      const was = before.get(key);
+      const next: PrefsCopy = isMap(was) ? { ...was } : {};
+      if (now === undefined) delete next[name];
+      else next[name] = now;
+      before.set(key, next);
     }
   }
-  // A key that an unanswered edit would still change stays unsaved although the server holds this
-  // tab's value: the edit may arrive after this, and the member's later choice has to win.
-  const atRisk = new Set(unanswered.flatMap((u) => u.changes.map((c) => c.path[0])));
   for (const [k, seq] of carried) {
     if (unsaved.get(k) === seq) {
-      if (mine && atRisk.has(k)) lookAgainLater();
-      else dropUnsaved(k);
+      if (mine && atRisk.has(k)) {
+        before.set(k, sent[k]);
+        lookAgainLater();
+      } else dropUnsaved(k);
     } else if (mine && unsaved.has(k)) before.set(k, sent[k]); // changed again since
   }
 }
@@ -684,7 +719,7 @@ async function hydrateUIPrefsOnce(out: { held: boolean }, save?: { error?: unkno
   const unclearAtStart = unclear;
   let answer: any;
   try {
-    answer = await (save ? inTime((signal) => api("api/env/ui-prefs", { signal })) : api("api/env/ui-prefs"));
+    answer = await inTime((signal) => api("api/env/ui-prefs", { signal }));
   } catch (e) {
     if (save) save.error = e;
     if (gen === hydrateGen) scheduleHydrateRetry();
@@ -718,7 +753,11 @@ async function hydrateUIPrefsOnce(out: { held: boolean }, save?: { error?: unkno
   }
   // This tab has seen a value there, and now it is stored as empty: somebody took the entries away.
   // Without that sight an empty value is more likely a loss (see `accumulated` in prefs.ts).
-  const emptied = (k: string): boolean => !marksDeletion(k) && !isEmptyPref(valueAt(wasKnown, [k]));
+  // So is a copy that holds nothing at all: the file is gone, nobody cleared every setting.
+  const wiped = isEmptyPref(raw);
+  const emptied = (k: string): boolean => !wiped && !marksDeletion(k) && !isEmptyPref(valueAt(wasKnown, [k]));
+  // The launch defaults have a rule of their own for a map that is gone (see `localRows`).
+  const removed = (k: string): boolean => copy[k] == null && k !== "agentLaunchDefaults" && emptied(k);
   known = { owner, copy };
   unclearRead = unclearAtStart;
   // A null value means the server holds nothing for that key: the Agent stores the blob verbatim
@@ -789,10 +828,28 @@ async function hydrateUIPrefsOnce(out: { held: boolean }, save?: { error?: unkno
   // taking the server's value (self-repair).
   let restore = false;
   const pendingEdits = canStillLand(raw);
+  // Only an edit that fitted the last known copy can have brought about what differs from it now.
+  const ownEdits = fits(wasKnown ?? {});
+  const sentFor = (k: string): PrefsChange[] => ownEdits.flatMap((u) => u.changes).filter((c) => c.path[0] === k);
   const lost: (keyof Settings)[] = [];
   for (const k of Object.keys(DEFAULTS)) {
     const key = k as keyof Settings;
     if (isDeviceLocalSetting(key)) continue; // device-local keys are never restored
+    if (!(k in srv) && removed(k)) {
+      const r = unsaved.has(key)
+        ? rebase({ before: before.get(key), mine: (merged as any)[k], oldRaw: valueAt(wasKnown, [k]), newRaw: undefined, server: DEFAULTS[key], sent: sentFor(k), known: true }, isLearnedSetting(k))
+        : { value: DEFAULTS[key], kept: false, lost: false };
+      if (r.lost) lost.push(key);
+      if (r.kept) {
+        restore = true;
+        before.set(key, DEFAULTS[key]);
+      } else dropUnsaved(key);
+      if (!sameValue(r.value, (merged as any)[k])) {
+        (merged as any)[k] = r.value;
+        changed = true;
+      }
+      continue;
+    }
     if (!(k in srv) && foreign && !isMachineWrittenSetting(k)) {
       // The previous owner's value, which the next save would store as this one's. What this owner
       // changed since the switch goes over the default instead.
@@ -858,7 +915,7 @@ async function hydrateUIPrefsOnce(out: { held: boolean }, save?: { error?: unkno
         oldRaw: valueAt(wasKnown, [k]),
         newRaw: valueAt(raw, [k]),
         server,
-        sent: unanswered.flatMap((u) => u.changes).filter((c) => c.path[0] === k),
+        sent: sentFor(k),
         known: wasKnown !== null,
       }, isLearnedSetting(k));
       if (r.lost) lost.push(key);
@@ -936,7 +993,9 @@ async function hydrateUIPrefsOnce(out: { held: boolean }, save?: { error?: unkno
   // `merged` was built from the state as it stood here; the write hooks below may take another
   // tab's changes into the state, and those must not be undone by writing or setting `merged`.
   const builtFrom = getSettings();
-  unanswered = canStillLand(copy);
+  // One that fitted the last known copy and shows now has been stored. Without that fit its values
+  // may be a later save's, and it may still be on its way.
+  unanswered = unanswered.filter((u) => young(u) && !(ownEdits.includes(u) && u.changes.every((c) => sameJSON(valueAt(raw, c.path), c.now))));
   if (owner && recorded !== owner) {
     writeRecord(() => (changed ? withCaughtUp(merged, builtFrom) : getSettings()));
     recordOwner(owner);
@@ -1041,6 +1100,7 @@ export function resyncAccumulatedForIdentitySwitch(): Promise<boolean> {
   // route names their connection): the new owner's hydrate brings theirs.
   const cur = getSettings();
   setState(withoutExtras({ ...cur, ...cleared, agentLaunchDefaults: knownLaunchDefaults(cur.agentLaunchDefaults) }));
+  recordOwner(MIXED_OWNER);
   persist();
   notify();
   // Local is already empty, so the restore guard above does not fire and the new owner's server
@@ -1066,5 +1126,6 @@ export const currentPrefsOwner = (): string => ownerSource();
 // later vouch for them as its own. Only once this tab has read its server copy — before that,
 // what it holds is not known to be this owner's.
 export function recordOwnerAfterLocalWrite(): void {
-  if (prefsLoaded) recordOwner(ownerSource());
+  if (leftover) recordOwner(MIXED_OWNER);
+  else if (prefsLoaded) recordOwner(ownerSource());
 }

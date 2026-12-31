@@ -16,8 +16,8 @@ const start = (stored: Record<string, unknown> = {}) => (link.agent = agent = ne
 type Tab = typeof import("./settings.ts") & { told: string[][] };
 
 /** A tab that has read the server copy. Its module, and so its state, is its own. */
-async function openTab(owner = ""): Promise<Tab> {
-  localStorage.clear();
+async function openTab(owner = "", reload = false): Promise<Tab> {
+  if (!reload) localStorage.clear();
   vi.resetModules();
   const s = await import("./settings.ts");
   s.setPrefsOwnerSource(() => owner);
@@ -262,6 +262,99 @@ describe("what a tab may take for its own", { timeout: 60_000 }, () => {
     expect(agentA.requests.filter((r) => r.method !== "GET")).toEqual([]);
   });
 
+  it("does not take the previous owner's settings for the new one's after a reload before the read", async () => {
+    let owner = "t|a";
+    start({ workItemBranchTemplate: "secret/{key}" });
+    const s = await openTab(owner);
+    s.setPrefsOwnerSource(() => owner);
+    owner = "t|b";
+    const agentB = start({});
+    agentB.down = true;
+    await s.resyncAccumulatedForIdentitySwitch();
+    s.setSetting("theme", "light"); // writes the whole local copy
+    s.cancelPrefsTimersForTest();
+    agentB.down = false;
+    const again = await openTab(owner, true);
+    again.setSetting("iconSet", "seti");
+    await settle();
+    expect(agentB.stored.iconSet).toBe("seti");
+    expect(JSON.stringify(agentB.requests)).not.toContain("secret");
+    expect(again.getSettings().theme).toBe("light");
+    expect(localStorage.getItem("af-display-settings-owner")).toBe("t|b");
+  });
+
+  it("follows a setting that another device took away, but restores a copy that was lost whole", async () => {
+    start({ quickRepliesPinned: ["OK"], chatSize: 15 });
+    const a = await openTab("t|a");
+    a.setSetting("iconSet", "seti");
+    await settle();
+    const { quickRepliesPinned: _, ...rest } = agent.stored;
+    agent.stored = rest;
+    a.setSetting("quickRepliesPinned", ["OK", "go"]);
+    await settle();
+    expect(a.told).toEqual([["quickRepliesPinned"]]);
+    expect(a.getSettings().quickRepliesPinned).toEqual([]);
+    a.setSetting("quickRepliesPinned", ["go"]);
+    await settle();
+    agent.stored = {};
+    await a.refreshUIPrefs();
+    await settle();
+    expect(agent.stored.quickRepliesPinned).toEqual(["go"]);
+  });
+
+  it("stops waiting for a read that is never answered", async () => {
+    start({ chatSize: 15 });
+    const a = await openTab();
+    const real = agent.api;
+    agent.api = () => new Promise(() => {});
+    const read = a.hydrateUIPrefs();
+    agent.api = real;
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(await read).toBe(false);
+  });
+
+  it("does not send again the entry of a map that did fit", async () => {
+    const host = (count: number, pad = "") => ({ count, at: 1, pad });
+    start({ ssmHostUsage: { old: host(1) }, ttsUserDict: "x".repeat(50_000) });
+    const a = await openTab();
+    a.setSetting("iconSet", "seti");
+    await settle();
+    a.setSetting("ssmHostUsage", { old: host(2), big: host(1, "y".repeat(20_000)) } as any);
+    await settle();
+    expect((agent.stored.ssmHostUsage as any).old.count).toBe(2);
+    expect(a.prefsSyncState()).toBe("failed");
+    agent.stored = { ...agent.stored, ssmHostUsage: { old: host(3) } }; // another device
+    a.retryPrefsSync();
+    await settle();
+    expect((agent.stored.ssmHostUsage as any).old.count).toBe(3);
+  });
+
+  it("reads again when the copy grew elsewhere, and stores what fits then", async () => {
+    start({ chatSize: 15 });
+    const a = await openTab();
+    a.setSetting("iconSet", "seti");
+    await settle();
+    agent.stored = { ...agent.stored, ttsUserDict: "x".repeat(40_000) };
+    a.setSettings({ readerFont: "y".repeat(30_000), chatSize: 17 });
+    await settle();
+    expect(agent.stored.chatSize).toBe(17);
+    expect(a.prefsSyncState()).toBe("failed");
+  });
+
+  it("leaves out more when the Agent counts more than this tab does", async () => {
+    start({ chatSize: 15 });
+    const a = await openTab();
+    a.setSetting("iconSet", "seti");
+    await settle();
+    const real = agent.apiJSON;
+    agent.apiJSON = (p, m, b) =>
+      JSON.stringify(b).length > 5_000 ? Promise.resolve({ error: { code: "too_large", message: "" } }) : real(p, m, b);
+    a.setSettings({ readerFont: "y".repeat(6_000), chatSize: 17 });
+    await settle();
+    expect(agent.stored.chatSize).toBe(17);
+    expect(a.prefsSyncState()).toBe("failed");
+  });
+
   it("follows a list that another tab emptied, and does not put it back with an entry of its own", async () => {
     start({ quickRepliesPinned: ["OK"], keybindings: { "app.palette": "Ctrl+P" } });
     const a = await openTab();
@@ -403,6 +496,33 @@ describe("a save that failed", { timeout: 60_000 }, () => {
     await vi.advanceTimersByTimeAsync(90_000);
     expect(agent.stored.chatSize).toBe(15);
     expect(a.getSettings().chatSize).toBe(15);
+    expect(a.told).toEqual([]);
+    expect(a.prefsSyncState()).toBe("synced");
+  });
+
+  it.each([
+    ["another value", 19],
+    ["the same value again", 17],
+  ])("does not win when %s was saved in between", async (_, between) => {
+    start({ chatSize: 15 });
+    const a = await openTab();
+    a.setSetting("iconSet", "seti");
+    await settle();
+    const store = hang();
+    a.setSetting("chatSize", 17);
+    await vi.advanceTimersByTimeAsync(31_000);
+    a.setSetting("chatSize", between);
+    a.retryPrefsSync();
+    await settle();
+    expect(agent.stored.chatSize).toBe(between);
+    await a.refreshUIPrefs(); // a read must not take the first edit for settled
+    a.setSetting("chatSize", 15);
+    await settle();
+    expect(agent.stored.chatSize).toBe(15);
+    await store();
+    expect(agent.stored.chatSize).toBe(17);
+    await vi.advanceTimersByTimeAsync(95_000);
+    expect(agent.stored.chatSize).toBe(15);
     expect(a.told).toEqual([]);
     expect(a.prefsSyncState()).toBe("synced");
   });

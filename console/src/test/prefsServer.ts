@@ -4,14 +4,20 @@ import { isMap, sameJSON, type PrefsChange, type PrefsCopy } from "../lib/settin
 const PREFS = "api/env/ui-prefs";
 type Fn = (...a: any[]) => any;
 
+const MAX_BYTES = 64 * 1024;
+// Go escapes U+2028 and U+2029, three bytes each otherwise, as six.
+const bytes = (text: string): number => new TextEncoder().encode(text.replace(/[\u2028\u2029]/g, "      ")).length;
+
 // The Agent's edit (workspace/agent/internal/uiprefs/edit.go), on its own so that it does not share a
 // mistake with the code under test: every change is checked before any is made.
 function applyEdit(copy: PrefsCopy, body: any): { copy: PrefsCopy } | { error: { code: string; status: number } } {
   const bad = { error: { code: "bad_edit", status: 400 } };
-  const changes = JSON.parse(JSON.stringify(body)).changes as PrefsChange[];
+  const text = JSON.stringify(body);
+  if (bytes(text) > 4 * MAX_BYTES) return { error: { code: "too_large", status: 413 } };
+  const changes = JSON.parse(text).changes as PrefsChange[];
   if (!Array.isArray(changes) || !changes.length || changes.length > 512) return bad;
   const paths = changes.map((c) => c.path);
-  if (paths.some((p) => !p.length || p.length > 8 || p[0] === "")) return bad;
+  if (paths.some((p) => !Array.isArray(p) || p.some((n) => typeof n !== "string") || !p.length || p.length > 8 || p[0] === "")) return bad;
   if (paths.some((p, i) => paths.some((q, j) => i < j && p.slice(0, q.length).every((n, x) => n === q[x])))) return bad;
   for (const { path, was } of changes) {
     let v: unknown = copy;
@@ -29,7 +35,8 @@ function applyEdit(copy: PrefsCopy, body: any): { copy: PrefsCopy } | { error: {
     if (now == null) delete at[path[path.length - 1]];
     else at[path[path.length - 1]] = now;
   }
-  if (new TextEncoder().encode(JSON.stringify(out)).length > 64 * 1024) return { error: { code: "too_large", status: 413 } };
+  for (const k of ["memoryReview", "memoryReviewAuto"]) delete out[k]; // retiredPrefKeys
+  if (bytes(JSON.stringify(out)) > MAX_BYTES) return { error: { code: "too_large", status: 413 } };
   return { copy: out };
 }
 

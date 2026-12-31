@@ -340,7 +340,7 @@ describe("settings.ts equivalence golden", { timeout: SWEEP_BUDGET_MS }, () => {
   it("reports a refused PUT and recovers the same way", async () => {
     const s = await fresh({}, "t|u", "t|u");
     expect(await s.hydrateUIPrefs()).toBe(true);
-    apiJSONMock.mockResolvedValueOnce({ error: { code: "http_413", message: "too big" } });
+    apiJSONMock.mockResolvedValueOnce({ error: { code: "http_400", message: "bad" } });
     s.setSetting("iconSet", "seti");
     await vi.advanceTimersByTimeAsync(700);
     const failed = s.prefsSyncState();
