@@ -197,7 +197,7 @@ func TestECSEC2CleanupInFlightLeavesTheRestartsSlotAlone(t *testing.T) {
 	}
 	w := &ec2Hooks{ec2API: h.ec2}
 	h.rt.ec2 = w
-	w.afterQuarantine = func() {
+	restart := func() {
 		if err := h.rt.Stop(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -214,6 +214,9 @@ func TestECSEC2CleanupInFlightLeavesTheRestartsSlotAlone(t *testing.T) {
 			t.Fatal("positive control: the restart did not launch")
 		}
 	}
+	// Armed at the deregistration, the last step under the claim lock the Stop needs: the next
+	// read is the wait for the task ENI.
+	h.ci.onDeregister = func() { h.ci.onDeregister, w.afterQuarantine = nil, restart }
 	h.runDeferred(ctx)
 	if !w.quarantined {
 		t.Fatal("positive control: the cleanup never started")

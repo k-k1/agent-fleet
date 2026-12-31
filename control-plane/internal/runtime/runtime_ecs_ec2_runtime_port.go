@@ -386,15 +386,25 @@ func (e *ecsEC2Runtime) startFrom(ctx context.Context, gen int64) error {
 		return nil
 	}
 	if err := e.launch(ctx, place, prep); err != nil {
+		if errors.Is(err, errHomeKept) {
+			e.giveUpStart(ctx, place, homeKeptWhy, err)
+			return err
+		}
 		if errors.Is(err, errSlotLost) {
 			// The slot answered placeHome and was gone by the time launch looked again.
 			// abandonLostSlot has freed the home; finding it another box is minutes of
 			// work, which is exactly what may not happen on this thread — so hand off and
 			// let State() keep saying `starting` off the claim.
-			e.setPhase("slot: replacing")
+			// A Stop can have come since: the phase would then outlive this Start, because
+			// the background half leaves a phase it does not own alone.
+			e.ifCurrentStart(ctx, place.gen, func() { e.setPhase("slot: replacing") })
 			e.bg(ctx, func(c context.Context) {
-				defer e.setPhase("")
-				if e.startSuperseded(c, place) {
+				// Keeps a blocked phase (the second slot can end the Start with a reason) and a
+				// newer Start's phase.
+				defer e.clearProgressPhase(c, place.gen)
+				// Not startSuperseded: a count that cannot be read may hide a Stop, and
+				// placing the home would write back the claim that Stop has dropped.
+				if e.supersededForSure(c, place) {
 					return
 				}
 				next, perr := e.placeHome(c)
@@ -404,12 +414,15 @@ func (e *ecsEC2Runtime) startFrom(ctx context.Context, gen int64) error {
 				}
 				if perr != nil {
 					log.Printf("ecs-ec2 start: re-placing %s after losing slot %s: %v", e.base.name, place.instanceID, perr)
-					e.unclaim(c, place.volumeID)
+					e.unclaimUnlessSuperseded(c, place)
 					return
 				}
 				e.converge(c, next, prep, 0)
 			})
 			return nil
+		}
+		if errors.Is(err, errStartSuperseded) {
+			return err // the phase is the Stop's or the newer Start's by now
 		}
 		e.setPhase("")
 		return err

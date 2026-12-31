@@ -232,12 +232,11 @@ INVENTORY = [
         request("ec2:StopInstances", [ec2("instance", "i-slot", SLOT)])]),
     ("internal/runtime/runtime_ecs_ec2_force_stop.go", "forceStopAfterGrace", "StopInstances", 1, [
         request("ec2:StopInstances", [ec2("instance", "i-slot", SLOT)])]),
+    # abandonLostSlot goes on only once the box is re-tagged, so it reads quarantined.
     ("internal/runtime/runtime_ecs_ec2_start.go", "abandonLostSlot", "StopInstances", 1, [
-        request("ec2:StopInstances", [ec2("instance", "i-slot", SLOT)])]),
+        request("ec2:StopInstances", [ec2("instance", "i-slot", QUARANTINED)])]),
     ("internal/runtime/runtime_ecs_ec2_start.go", "abandonLostSlot", "DetachVolume", 1, [
-        request("ec2:DetachVolume", [ec2("instance", "i-slot", SLOT), ec2("volume", "vol-home", HOME)])]),
-    ("internal/runtime/runtime_ecs_ec2_start.go", "forceDetachHome", "DetachVolume", 1, [
-        request("ec2:DetachVolume", [ec2("instance", "i-slot", SLOT), ec2("volume", "vol-home", HOME)])]),
+        request("ec2:DetachVolume", [ec2("instance", "i-slot", QUARANTINED), ec2("volume", "vol-home", HOME)])]),
     ("internal/runtime/runtime_ecs_ec2_release.go", "releaseSlotSince", "DetachVolume", 1, [
         request("ec2:DetachVolume", [ec2("instance", "i-slot", SLOT), ec2("volume", "vol-home", HOME)]),
         # A home the quarantine left attached comes off once the box has stopped.

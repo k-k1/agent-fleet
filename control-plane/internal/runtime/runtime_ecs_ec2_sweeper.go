@@ -626,7 +626,7 @@ var (
 //   - no home is attached to it, and no live claim points at it. That is the only guard
 //     whose absence would cost data rather than money.
 //
-// Tasks are deliberately NOT a guard. The box abandonLostSlot left running still holds the
+// Tasks are deliberately NOT a guard. A box abandonLostSlot gave up on can still hold the
 // ENI of a task whose workspace has already been moved off it, and that is precisely the
 // box an operator comes here to remove; terminateSlot deregisters the container instance
 // first, so ECS gives that task up instead of keeping a ghost that satisfies placement.

@@ -412,7 +412,7 @@ INVENTORY = [
         on_existing("ec2:CreateTags", "instance", SLOT, {"af-membership": "m-1", "af-tenant": "acme"}),
         on_existing("ec2:CreateTags", "instance", QUARANTINED, {"af-membership": "m-1"})]),
     # --- role changes ---
-    ("internal/runtime/runtime_ecs_ec2_start.go", "markQuarantined", "CreateTags", 1, [
+    ("internal/runtime/runtime_ecs_ec2_start.go", "markQuarantinedChecked", "CreateTags", 1, [
         on_existing("ec2:CreateTags", "instance", SLOT, {"af-role": "quarantined",
                     "af-quarantine-reason": "mount failed", "af-quarantine-at": T})]),
     ("internal/runtime/runtime_ecs_ec2_golden.go", "SetGoldenRole", "CreateTags", 1, [

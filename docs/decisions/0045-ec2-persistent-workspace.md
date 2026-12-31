@@ -1153,6 +1153,10 @@ a 504.** Four presses gave four 504s, and the CP's log says only `500 1m0.0s` (t
   disappear → force stop → a normal detach after it has stopped.** Force deregistering is permissible because
   one slot means one home means one workspace, so **what disappears is only the caller's own (already
   unreachable) task**.
+  **Amended (#7523):** the home comes off only once the instance reads `stopped`, never by force. An
+  unreachable agent does not show that the container has stopped writing. An ENI that stays no longer holds the
+  stop back, because the instance is quarantined and is not used again. An instance that does not stop
+  keeps the home; the Start ends with that reason, and the next one moves the home once it has stopped.
 - **Automate through re-placing home. The budget is one attempt.** Quarantine alone gives the user nothing here,
   unlike decision 20 (whose purpose was "stop it taking others down", with the person rescued by their next
   Start). Here the Start the person pressed is the thing failing, so we re-place and bring it back up.
@@ -1398,7 +1402,7 @@ the AWS console — which is exactly what a super_admin handed only the Console 
   the dormancy series (decisions 22/23), and this route must not become a window where typing an instance id
   deletes a machine somebody is sitting on. Refusals come back as 404/409 with the reason; an operator's typo
   is an answer, not a fault.
-- **Tasks are not a condition.** The instance `abandonLostSlot` left running still holds the ENI of a task whose
+- **Tasks are not a condition.** An instance `abandonLostSlot` gave up on can still hold the ENI of a task whose
   home has already been moved elsewhere — precisely the instance an operator comes to remove. `terminateSlot` calls
   `DeregisterContainerInstance(Force)` first, so ECS gives that task up.
 - **Copy the quarantine reason into the audit log before deleting.** The reason exists only in the instance's
