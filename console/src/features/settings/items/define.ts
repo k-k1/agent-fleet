@@ -3,12 +3,12 @@ import { isDeviceLocalSetting, type Settings } from "../../../lib/settings/prefs
 import type { MsgKey } from "../../../lib/i18n/index.ts";
 import type { ItemClass, ItemText, ItemValues, OrgItem, SettingsItem } from "./types.ts";
 
-type Rest = Partial<Pick<SettingsItem, "under" | "file" | "effect" | "resets" | "view" | "needs" | "requires">>;
+type Rest = Partial<Pick<SettingsItem, "under" | "file" | "effect" | "resets" | "view" | "needs" | "requires" | "section">>;
 
 const sectionOf = (id: string) => id.slice(0, id.indexOf("."));
 
 /** An item held in the preferences. The holder follows the key's own scope, so the two cannot
- *  disagree. The section is the id's first word. */
+ *  disagree. The section is the id's first word unless `rest` names another: an id stays when its item moves. */
 export function pref(
   id: string,
   label: ItemText,

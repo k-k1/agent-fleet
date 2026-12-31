@@ -52,7 +52,7 @@ export function OpsTab() {
   const { conns, reload } = useConnections();
 
   // (Re)load when the workspace is running — including a stopped→running
-  // transition while the dialog is open (same pattern as AgentsTab). Without
+  // transition while the dialog is open (same pattern as useAgentAccess). Without
   // this initial kick, useConnections stays null (stuck on "loading") forever.
   useEffect(() => {
     if (running) reload();

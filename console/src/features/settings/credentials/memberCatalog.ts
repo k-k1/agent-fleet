@@ -26,9 +26,12 @@ export interface MemberCatalog {
   /** Per-connection routes the policy would allow on a host it approves, though not on the
    *  connection stored now (access.addableRoutes): their entry is offered. Names no host. */
   addable: Set<string>;
+  /** The kinds the policy allows and the member switched off (access.offByOwnSettings), so that each
+   *  can be switched on again. Empty from an older Agent, which only says that there are some. */
+  off: Set<string>;
 }
 
-const EMPTY: MemberCatalog = { kinds: null, hiddenByOwn: false, noRoute: false, allOff: false, addable: new Set() };
+const EMPTY: MemberCatalog = { kinds: null, hiddenByOwn: false, noRoute: false, allOff: false, addable: new Set(), off: new Set() };
 const PENDING: MemberCatalog = { ...EMPTY, pending: true };
 
 /** parseMemberCatalog reads a GET /agents/kinds answer; null when it is not one, or when it does
@@ -45,14 +48,15 @@ export function parseMemberCatalog(raw: unknown): MemberCatalog | null {
   for (const k of r.kinds as LiveKind[]) {
     if (k && typeof k.kind === "string") kinds.set(k.kind, k);
   }
-  const a = r.access as { noRouteAvailable?: unknown; allOffByOwnSettings?: unknown; someOffByOwnSettings?: unknown; addableRoutes?: unknown; restricted?: unknown };
-  const addable = new Set(Array.isArray(a.addableRoutes) ? a.addableRoutes.filter((x): x is string => typeof x === "string") : []);
+  const a = r.access as { noRouteAvailable?: unknown; allOffByOwnSettings?: unknown; someOffByOwnSettings?: unknown; addableRoutes?: unknown; offByOwnSettings?: unknown; restricted?: unknown };
+  const names = (x: unknown) => new Set(Array.isArray(x) ? x.filter((v): v is string => typeof v === "string") : []);
   return {
     kinds,
     hiddenByOwn: a.someOffByOwnSettings === true || a.allOffByOwnSettings === true,
     noRoute: a.noRouteAvailable === true,
     allOff: a.allOffByOwnSettings === true,
-    addable,
+    addable: names(a.addableRoutes),
+    off: names(a.offByOwnSettings),
     restricted: a.restricted === true,
   };
 }

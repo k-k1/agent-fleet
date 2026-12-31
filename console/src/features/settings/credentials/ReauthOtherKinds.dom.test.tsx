@@ -27,7 +27,6 @@ const { AgyCard } = await import("./AgyCard.tsx");
 const { CursorCard, GrokCard } = await import("./CursorCard.tsx");
 const { KiroCard } = await import("./KiroCard.tsx");
 const { MuseCard } = await import("./MuseCard.tsx");
-const { useSettingsUI } = await import("../store.ts");
 const { t } = await import("../../../lib/i18n/index.ts");
 
 let root: Root | null = null;
@@ -312,15 +311,10 @@ it.each(["cursor", "grok"])("%s keeps the connection visible and allows retry af
 });
 
 
-it("links a missing Grok Build CLI to its Agents settings card", async () => {
+it("offers no sign-in while the Grok Build CLI is missing", async () => {
   await cards.grok.mount({ connected: false, supported: false, reason: "not_installed" });
-  useSettingsUI.setState({ settingsSection: "credentials", settingsTarget: null });
-  const link = host!.querySelector<HTMLButtonElement>("button.linklike");
-  expect(link).toBeTruthy();
+  expect(host!.querySelector(".ps-note-warn")).not.toBeNull();
   expect(host!.querySelector("button.p-opt")).toBeNull();
-
-  await act(async () => link!.click());
-  expect(useSettingsUI.getState()).toMatchObject({ settingsSection: "agents", settingsTarget: "grok" });
   expect(calls).toEqual([]);
 });
 

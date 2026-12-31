@@ -6,6 +6,7 @@ import (
 	"errors"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin/memberorigintest"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -365,10 +366,10 @@ func liveAccess(t *testing.T) memberAccessWire {
 }
 
 // The member's own switches hide a harness from the live catalog like the policy does, and the
-// access summary tells the three cases apart without naming a layer or a kind: nothing allowed
-// (ask an administrator), everything allowed switched off by the member (offer the reset), and
-// some allowed harness switched off. A harness the policy forbids anyway never counts as hidden
-// by the member, so the summary cannot reveal it.
+// access summary tells the three cases apart without naming a layer: nothing allowed (ask an
+// administrator), everything allowed switched off by the member (offer the reset), and some
+// allowed harness switched off, which it names. A harness the policy forbids anyway never counts
+// as hidden by the member, so the summary cannot reveal it.
 func TestKindCatalogMemberSwitchesAndAccess(t *testing.T) {
 	memberHome(t)
 	useHidingPolicy(t, routepolicy.Policy{Revision: 1, Allowed: []string{}})
@@ -384,7 +385,7 @@ func TestKindCatalogMemberSwitchesAndAccess(t *testing.T) {
 	if _, ok := by[session.KindShell]; !ok {
 		t.Error("shell runs no model and cannot be switched off, yet it was hidden")
 	}
-	if a := liveAccess(t); !reflect.DeepEqual(a, memberAccessWire{SomeOffByOwnSettings: true, PolicyConfirmed: true}) {
+	if a := liveAccess(t); !reflect.DeepEqual(a, memberAccessWire{SomeOffByOwnSettings: true, OffByOwnSettings: []string{session.KindCodex}, PolicyConfirmed: true}) {
 		t.Errorf("one harness switched off: %+v", a)
 	}
 
@@ -399,9 +400,14 @@ func TestKindCatalogMemberSwitchesAndAccess(t *testing.T) {
 	for k := range liveKinds(t) {
 		off[k] = false
 	}
+	// agy too, which the policy forbids: it is off by the member's hand and still not named.
+	named := slices.DeleteFunc(slices.Sorted(maps.Keys(off)), func(k string) bool { return len(kindRoutesOf(k)) == 0 })
+	off["agy"] = false
 	writeMemberPrefs(t, map[string]any{"agentEnabled": off})
-	if a := liveAccess(t); !reflect.DeepEqual(a, memberAccessWire{AllOffByOwnSettings: true, SomeOffByOwnSettings: true, PolicyConfirmed: true, Restricted: true}) {
-		t.Errorf("every allowed harness switched off: %+v", a)
+	a := liveAccess(t)
+	slices.Sort(a.OffByOwnSettings)
+	if !reflect.DeepEqual(a, memberAccessWire{AllOffByOwnSettings: true, SomeOffByOwnSettings: true, OffByOwnSettings: named, PolicyConfirmed: true, Restricted: true}) {
+		t.Errorf("every allowed harness switched off: %+v, want %v", a, named)
 	}
 
 	useHidingPolicy(t, routepolicy.Policy{Revision: 3, Restricted: true, Allowed: []string{"no-such-route"}})

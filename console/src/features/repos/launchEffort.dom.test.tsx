@@ -33,7 +33,7 @@ const ctx: RepoRailContext = {
   launchKinds: ["codex"],
   access: {
     kinds: new Map([["codex", { kind: "codex", fixedRoutes: ["chatgpt-subscription"], usableRoutes: ["chatgpt-subscription"] }]]),
-    hiddenByOwn: false, noRoute: false, allOff: false, addable: new Set(), refresh: async () => {},
+    hiddenByOwn: false, noRoute: false, allOff: false, addable: new Set(), off: new Set(), refresh: async () => {},
   },
   connsSettling: false, running: true, claudeExpired: false,
   activeRepo: null, scmRepo: null, rPanes: null, sPanes: null, multiPane: false, activeSession: null,

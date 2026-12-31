@@ -1,6 +1,6 @@
-// openSettings("credentials", { target }) — the Re-authenticate deep-link: Settings > Model
-// credentials scrolls the named agent's card into view and flashes it once the connection snapshot
-// has drawn the cards, and falls back to the top of the section (no error) when the card is absent.
+// openSettings("credentials", { target }) — the Re-authenticate deep-link: it opens the agent's page,
+// which scrolls the sign-in into view and flashes it once the connection snapshot has drawn it, and
+// stays at the top (no error) when there is none.
 // A card is drawn only for an entry the Agent sent (ADR 0138 D10a): none while there is no answer.
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { act } from "react";
@@ -20,7 +20,10 @@ vi.mock("../../../core/store/workspace.ts", () => ({
   wsStartBusy: () => false,
 }));
 
-const { CredentialsTab, CARD_ROUTES } = await import("./CredentialsTab.tsx");
+const { AgentPage } = await import("../agents/AgentPage.tsx");
+const { useAgentAccess } = await import("../agents/agentAccess.ts");
+const { isAgentPage } = await import("../agents/agentPages.ts");
+const { CARD_ROUTES } = await import("./cardTables.ts");
 const { useSettingsUI } = await import("../store.ts");
 const { resetConnectionsCache } = await import("../parts/useConnections.ts");
 
@@ -35,6 +38,12 @@ function answer(conns: Record<string, unknown>) {
   );
 }
 
+function Page() {
+  const access = useAgentAccess(true);
+  const asked = useSettingsUI((s) => s.settingsSection);
+  return <AgentPage kind={isAgentPage(asked) ? asked : "claude"} access={access} />;
+}
+
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
 const scrolled: Array<{ id: string | undefined; opts: unknown }> = [];
@@ -44,7 +53,7 @@ async function mount() {
   document.body.appendChild(host);
   root = createRoot(host);
   await act(async () => {
-    root!.render(<CredentialsTab />);
+    root!.render(<Page />);
   });
 }
 const card = (id: string) => host!.querySelector<HTMLElement>(`[data-settings-target="${id}"]`);
@@ -66,18 +75,19 @@ afterEach(() => {
   root = null;
   host = null;
   api.mockReset();
-  useSettingsUI.setState({ settingsTarget: null });
+  useSettingsUI.setState({ settingsTarget: null, settingsSection: "claude" });
   resetConnectionsCache();
 });
 
-describe("Settings > Model credentials target", () => {
+describe("an agent's page asked for with a target", () => {
   it("scrolls the requested agent's card into view, flashes it and consumes the request", async () => {
     useSettingsUI.getState().openSettings("credentials", { target: "codex" });
+    expect(useSettingsUI.getState().settingsSection).toBe("codex");
     await mount();
     await flushed();
     expect(scrolled).toEqual([{ id: "codex", opts: { block: "start", behavior: "smooth" } }]);
     expect(card("codex")!.classList.contains("p-card-flash")).toBe(true);
-    expect(card("claude")!.classList.contains("p-card-flash")).toBe(false);
+    expect(card("claude")).toBeNull();
     expect(useSettingsUI.getState().settingsTarget).toBeNull();
   });
 
@@ -146,7 +156,7 @@ describe("Settings > Model credentials target", () => {
   });
 
   it("falls back quietly to the top of the section when no such card exists", async () => {
-    useSettingsUI.getState().openSettings("credentials", { target: "no-such-agent" });
+    useSettingsUI.getState().openSettings("claude", { target: "no-such-agent" });
     await mount();
     await flushed();
     expect(scrolled).toEqual([]);

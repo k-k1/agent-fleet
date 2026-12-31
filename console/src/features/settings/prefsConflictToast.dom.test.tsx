@@ -29,7 +29,7 @@ describe("the notice of a change that was not saved", () => {
   it("names the setting, and the page for a key behind several", async () => {
     link.fn!(["wrap", "agentLaunchDefaults"]);
     await vi.waitFor(() => expect(said).toHaveLength(1));
-    expect(said[0]).toContain(t("set.tab_agents"));
+    expect(said[0]).toContain(t("set.scope_agents"));
     expect(said[0]).not.toMatch(/agentLaunchDefaults|\{names\}|set\./);
   });
 

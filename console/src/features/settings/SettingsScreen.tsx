@@ -55,7 +55,14 @@ import { MachineTab } from "./workspace/MachineTab.tsx";
 // a setting that decides who can reach the app is undiscoverable under a language version
 // picker. Only shown in the rail on deployments that issue them (usePreviewAvailable).
 import { PreviewTab, usePreviewAvailable } from "./workspace/PreviewTab.tsx";
-import { AgentsTab } from "./agents/AgentsTab.tsx";
+import { AgentPage } from "./agents/AgentPage.tsx";
+import { AgentsOverview } from "./agents/AgentsOverview.tsx";
+import { agentState, isIdle, isNamed, pageOffer, useAgentAccess, type AgentAccess } from "./agents/agentAccess.ts";
+import { isAgentPage } from "./agents/agentPages.ts";
+import { AgentStateLabel } from "./agents/AgentStateLabel.tsx";
+import { AGENT_SECTIONS } from "./items/agents.ts";
+import { itemText } from "./items/title.ts";
+import type { ItemText } from "./items/types.ts";
 import { CredentialsTab } from "./credentials/CredentialsTab.tsx";
 import { SessionsTab } from "./sessions/SessionsTab.tsx";
 import { ImagegenTab } from "./imagegen/ImagegenTab.tsx";
@@ -107,11 +114,11 @@ const SCOPES: [Scope, MsgKey][] = [
   ["reports", "set.scope_reports"],
 ];
 
-// Rail groups. Each item = [section key, i18n label key]. Order here IS the rail order.
+// Rail groups. Each item = [section key, label]. Order here IS the rail order.
 // Exported for settingsRail.dom.test.tsx: which group a section sits in is a decision, not an
 // implementation detail, and the deep links (openSettings("ssm") and friends) depend on the
 // keys surviving a reorganisation of the rail.
-export const GROUPS: { key: string; scope: Scope; label: string; items: [string, string][] }[] = [
+export const GROUPS: { key: string; scope: Scope; label: string; items: [string, ItemText][] }[] = [
   {
     key: "personal",
     scope: "me",
@@ -154,15 +161,25 @@ export const GROUPS: { key: string; scope: Scope; label: string; items: [string,
     ],
   },
   {
+    // Where the scope opens (ADR 0162 decision 6). It stands above the groups, without a heading.
     key: "agents",
     scope: "agents",
-    label: "set.scope_agents",
-    items: [
-      // Model credentials before the harnesses that use them (ADR 0138 D16): every sign-in, key and
-      // endpoint a model runs on, grouped by who is paid.
-      ["credentials", "set.tab_credentials"],
-      ["agents", "set.tab_agents"],
-    ],
+    label: "",
+    items: [["agents", "set.tab_agents"]],
+  },
+  {
+    // A page per agent (ADR 0162 decision 4). The rail shows those in use first (railGroups).
+    key: "agentpages",
+    scope: "agents",
+    label: "set.group_agents_used",
+    items: AGENT_SECTIONS.map((s) => [s.key, s.label]),
+  },
+  {
+    // What several agents can use (ADR 0162 decision 5).
+    key: "shared",
+    scope: "agents",
+    label: "set.group_shared",
+    items: [["credentials", "set.tab_credentials"]],
   },
   {
     key: "connections",
@@ -235,6 +252,19 @@ const ALL_SECTIONS = GROUPS.flatMap((g) => g.items.map(([k]) => k));
 /** The first page of a scope, which every deployment has. */
 const firstPage = (scope: Scope): string => GROUPS.find((g) => g.scope === scope)!.items[0][0];
 const scopeOf = (section: string): Scope => GROUPS.find((g) => g.items.some(([k]) => k === section))?.scope ?? "me";
+type RailGroup = (typeof GROUPS)[number];
+/** The agents known to have a page, those in use or in need of something before the others. */
+const railGroups = (groups: RailGroup[], access: AgentAccess): RailGroup[] =>
+  groups.flatMap((g) => {
+    if (g.key !== "agentpages") return [g];
+    const has = ([key]: RailGroup["items"][number]) => isAgentPage(key) && isNamed(key, access.catalog);
+    const idle = ([key]: RailGroup["items"][number]) => isAgentPage(key) && isIdle(key, access);
+    const items = g.items.filter(has);
+    return [
+      { ...g, items: items.filter((i) => !idle(i)) },
+      { ...g, key: "agentpages-other", label: "set.group_agents_other", items: items.filter(idle) },
+    ].filter((x) => x.items.length > 0);
+  });
 /** Whether going from `here` to `to` leaves what the member typed where it is. */
 const stays = (here: SettingsPlace, to: SettingsPlace): boolean => {
   if (here.area !== to.area || here.section !== to.section) return false;
@@ -269,8 +299,12 @@ export function SettingsScreen() {
   // While the answer is out the page counts as there. A link to one of its settings stays on it, to
   // say why.
   const settingsItem = useSettingsUI((s) => s.settingsItem);
+  // Asked only while the scope is shown: it is a reason to wake no other page.
+  const access = useAgentAccess(area === "personal" && scopeOf(asked) === "agents");
   const missing =
-    asked === "cost"
+    isAgentPage(asked)
+      ? pageOffer(asked, access.catalog) === "absent"
+      : asked === "cost"
       ? !!costProfile && !costProfile.available
       : asked === "preview"
         ? previewAvail === false
@@ -414,7 +448,7 @@ export function SettingsScreen() {
     // A phone stays on the list, which now has this scope's pages.
     go(ALL_SECTIONS.includes(last) && scopeOf(last) === k ? last : firstPage(k), false);
   };
-  const groups = org ? org.groups : GROUPS.filter((g) => g.scope === scope);
+  const groups = org ? org.groups : railGroups(GROUPS.filter((g) => g.scope === scope), access);
   const current = org ? org.shown : section;
   // A phone's bar does not hold every scope: bring the one shown into it. Only the bar is scrolled,
   // which scrollIntoView does not promise.
@@ -430,7 +464,9 @@ export function SettingsScreen() {
   // which tab they're viewing. Falls back to the modal title if a stale key slips in.
   const currentLabel = org
     ? org.label
-    : tr((GROUPS.flatMap((g) => g.items).find(([k]) => k === section)?.[1] ?? "set.title") as MsgKey);
+    : isAgentPage(section) && !isNamed(section, access.catalog)
+      ? tr("set.scope_agents")
+      : itemText(tr, GROUPS.flatMap((g) => g.items).find(([k]) => k === section)?.[1] ?? "set.title");
 
   return (
     <Modal
@@ -475,19 +511,20 @@ export function SettingsScreen() {
               {groups.map((g) => (
                 <div key={g.key} className="settings-rail-group">
                   {/* A group alone in its scope is named by the scope. */}
-                  {groups.length > 1 && <div className="settings-rail-head">{tr(g.label as MsgKey)}</div>}
+                  {groups.length > 1 && g.label && <div className="settings-rail-head">{tr(g.label as MsgKey)}</div>}
                   {g.items
                     .filter(([key]) => !!org || inRail(key))
                     .map(([key, label]) => (
                       <button
                         key={key}
                         type="button"
-                        className={"settings-rail-item" + (current === key ? " settings-rail-item--active" : "")}
+                        className={"settings-rail-item" + (current === key ? " settings-rail-item--active" : "") + (!org && isAgentPage(key) ? " settings-rail-item--state" : "")}
                         data-section={org ? `${org.pagesOf}.${key}` : key}
                         aria-current={current === key ? "page" : undefined}
                         onClick={() => (org ? org.pick(key) : pick(key))}
                       >
-                        {tr(label as Parameters<typeof tr>[0])}
+                        {itemText(tr, label as ItemText)}
+                        {!org && isAgentPage(key) && <AgentStateLabel state={agentState(key, access)} />}
                       </button>
                     ))}
                 </div>
@@ -512,8 +549,9 @@ export function SettingsScreen() {
                   org.body
                 ) : (
                   <>
-                    {section === "credentials" && <CredentialsTab />}
-                    {section === "agents" && <AgentsTab />}
+                    {section === "agents" && <AgentsOverview access={access} />}
+                    {isAgentPage(section) && <AgentPage key={section} kind={section} access={access} />}
+                    {section === "credentials" && <CredentialsTab access={access} />}
                     {section === "sessions" && <SessionsTab />}
                     {section === "imagegen" && <ImagegenTab />}
                     {section === "assistant" && <AssistantTab />}

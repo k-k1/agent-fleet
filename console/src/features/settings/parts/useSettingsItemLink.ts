@@ -1,6 +1,8 @@
 import { useEffect, useState, type RefObject } from "react";
 import { useWorkspaceStore } from "../../../core/store/workspace.ts";
 import { getSettings, subscribe } from "../../../lib/settings.ts";
+import { isAgentPage } from "../agents/agentPages.ts";
+import { AGENT_SECTIONS } from "../items/agents.ts";
 import { orgItemOf, settingsItemOf } from "../items/link.ts";
 import type { ItemText, OrgItem, SettingsItem } from "../items/types.ts";
 import { useSettingsUI, type OrgItemAsk } from "../store.ts";
@@ -44,11 +46,12 @@ function reasonFor(item: SettingsItem, root: HTMLElement): LinkMiss {
   const running = useWorkspaceStore.getState().state === "running";
   // What the Agent or a CLI holds, and what is chosen from a live catalogue, comes from the workspace.
   const fromWorkspace =
-    item.holder === "agent" || item.holder === "cli" || item.section === "agents" || (item.holder === "prefs" && item.values.type === "live");
+    item.holder === "agent" || item.holder === "cli" || isAgentPage(item.section) || (item.holder === "prefs" && item.values.type === "live");
   if (!running && fromWorkspace) return { item, why: "stopped" };
-  const kind = item.section === "agents" ? item.id.split(".")[1] : "";
-  if (kind && ![...root.querySelectorAll<HTMLElement>("[data-settings-target]")].some((e) => e.dataset.settingsTarget === kind)) {
-    return { item, why: "agent", of: item.under };
+  // The page of an agent that is not offered, or is switched off, does not name itself (AgentPage).
+  if (isAgentPage(item.section) && !root.querySelector(`[data-agent-page="${item.section}"]`)) {
+    // The list's own object, not a new one: `same` compares by identity.
+    return { item, why: "agent", of: AGENT_SECTIONS.find((s) => s.key === item.section)?.label };
   }
   return { item, why: "other" };
 }

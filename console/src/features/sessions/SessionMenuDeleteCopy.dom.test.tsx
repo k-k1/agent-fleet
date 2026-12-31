@@ -52,7 +52,7 @@ const legacyCopy = { ...parent, createdAt: "2026-11-19T10:00:00Z" };
 const legacySession = { ...source, createdAt: "2026-11-19T19:00:00+09:00" };
 const ctx: RepoRailContext = {
   launchKinds: [],
-  access: { kinds: new Map(), hiddenByOwn: false, noRoute: false, allOff: false, addable: new Set(), refresh: async () => {} },
+  access: { kinds: new Map(), hiddenByOwn: false, noRoute: false, allOff: false, addable: new Set(), off: new Set(), refresh: async () => {} },
   connsSettling: false, running: true, claudeExpired: false, activeRepo: null, scmRepo: null,
   rPanes: null, sPanes: null, multiPane: false, activeSession: null,
 };

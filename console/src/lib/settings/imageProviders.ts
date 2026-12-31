@@ -42,7 +42,7 @@ export function imageProviderIsFleet(id: string): boolean {
 //
 // This is the fallback's label only. Once the Agent has answered (ADR 0082 decision 3), each row
 // draws its OWN key plus a short kind label built from `settingsImageRows.ts`'s `kind` — see
-// AgentsTab, which is also where the two paths (live vs fallback) are chosen between.
+// ImagegenTab, which is also where the two paths (live vs fallback) are chosen between.
 export function imageProviderLabel(id: string): string {
   if (id === IMAGE_PROVIDER_FLEET_GROUP || imageProviderIsFleet(id)) return "Agent Fleet (self-hosted)";
   return "";

@@ -3,7 +3,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CARD_KINDS } from "./items/agents.ts";
+import { CARD_KINDS } from "./agents/agentPages.ts";
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -124,16 +124,10 @@ describe("a link to an item", () => {
     expect(flashed()).toEqual(["display.terminal-font"]);
   });
 
-  it("unfolds the card that hides it, and no other", async () => {
+  it("opens the agent's page for one of its settings", async () => {
     await open("agents.codex.effort");
+    expect(page()).toBe("codex");
     expect(flashed()).toEqual(["agents.codex.effort"]);
-    expect(document.querySelectorAll('.ps-disclosure[aria-expanded="true"]')).toHaveLength(1);
-  });
-
-  it("unfolds nothing for an item above the fold", async () => {
-    await open("agents.codex.enabled");
-    expect(flashed()).toEqual(["agents.codex.enabled"]);
-    expect(q('.ps-disclosure[aria-expanded="true"]')).toBeNull();
   });
 
   it("unfolds a chat card", async () => {
@@ -257,6 +251,11 @@ describe("an item that is not on the page", () => {
     await open("agents.muse.model");
     await settle(3100);
     expect(miss()).toMatch(/Muse.* is not offered to you/);
+    // The rail does not name the agent beyond what the link asked for.
+    act(() => q('.settings-rail-item[data-section="claude"]')!.click());
+    await settle();
+    expect(miss()).toBe("");
+    expect(q('.settings-rail-item[data-section="muse"]')).toBeNull();
   });
 
   it("says that the deployment does not have the page", async () => {

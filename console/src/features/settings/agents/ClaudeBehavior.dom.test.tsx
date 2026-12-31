@@ -31,15 +31,12 @@ async function mount(claude: Record<string, unknown>, updateClaude: (patch: unkn
       <ClaudeBehavior claude={claude} updateClaude={updateClaude} />,
     );
   });
-  await act(async () => {
-    host!.querySelector<HTMLButtonElement>("button.ps-disclosure")!.click();
-  });
 }
 
 // The OnOff buttons of the row whose label is the idle compaction label, or null.
 function idleRow(): HTMLButtonElement[] | null {
   const label = tr("agents.idle_compaction");
-  const rows = Array.from(host!.querySelectorAll<HTMLElement>(".ps-body *")).filter(
+  const rows = Array.from(host!.querySelectorAll<HTMLElement>(".agent-behavior *")).filter(
     (el) => el.children.length > 0 && el.textContent?.startsWith(label) && el.querySelector(".choice-seg"),
   );
   if (rows.length === 0) return null;
@@ -102,7 +99,7 @@ describe("ClaudeBehavior remote control under the deployment opt-out", () => {
 // The OnOff buttons of the auto-compact window row, or null.
 function windowRow(): HTMLButtonElement[] | null {
   const label = tr("agents.auto_compact_window");
-  const rows = Array.from(host!.querySelectorAll<HTMLElement>(".ps-body *")).filter(
+  const rows = Array.from(host!.querySelectorAll<HTMLElement>(".agent-behavior *")).filter(
     (el) => el.children.length > 0 && el.textContent?.startsWith(label) && el.querySelector(".choice-seg"),
   );
   if (rows.length === 0) return null;

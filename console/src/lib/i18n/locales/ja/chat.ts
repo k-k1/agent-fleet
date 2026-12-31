@@ -32,7 +32,7 @@ export const chat = {
   "chat.switch_agent_note":
     "これまでの会話は次の送信でまとめて引き継がれます（その 1 ターンだけトークン消費が増えます）。モデルは設定 > アシスタントの各 CLI の行から解決し直します。",
   "chat.switch_agent_failed": "エージェントの切り替えに失敗しました",
-  "chat.switch_agent_offline": "未接続の CLI です（設定 > エージェント > モデルの認証情報でログインすると選べます）",
+  "chat.switch_agent_offline": "未接続の CLI です（設定 > エージェントの各エージェントのページでログインすると選べます）",
   "chat.assistant_fallback": "アシスタント",
   "chat.greeting_empty": "メッセージを送って会話を始めましょう。",
   "chat.empty_hint":

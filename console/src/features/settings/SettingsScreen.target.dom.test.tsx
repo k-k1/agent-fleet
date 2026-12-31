@@ -11,7 +11,7 @@ vi.mock("../../core/api/client.ts", async (importActual) => ({
   apiJSON: () => Promise.resolve({}),
 }));
 vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
-vi.mock("./agents/AgentsTab.tsx", () => ({ AgentsTab: () => <div data-testid="agents-tab" /> }));
+vi.mock("./agents/AgentPage.tsx", () => ({ AgentPage: ({ kind }: { kind: string }) => <div data-testid={"page-" + kind} /> }));
 
 const { SettingsScreen } = await import("./SettingsScreen.tsx");
 const { useSettingsUI } = await import("./store.ts");
@@ -36,10 +36,10 @@ afterEach(() => {
 });
 
 describe("SettingsScreen target open", () => {
-  it("enters the agents detail view directly when a target is requested", async () => {
+  it("enters the page of the agent directly when a target is requested", async () => {
     await open("claude");
     expect(layout()!.classList.contains("entered")).toBe(true);
-    expect(document.querySelector("[data-testid=agents-tab]")).not.toBeNull();
+    expect(document.querySelector("[data-testid=page-claude]")).not.toBeNull();
   });
 
   it("a plain open still starts at the list", async () => {

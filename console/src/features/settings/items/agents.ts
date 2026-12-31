@@ -1,22 +1,19 @@
-// Settings of one agent, made from what its card can show (agents/registry.ts caps), so a new kind
-// gets its entries with its card. They are one item each, not one with an agent as a parameter: an
-// explanation links to "Codex's default model", and each agent may get a page of its own (ADR 0162).
+// Settings of one agent, made from what its page can show (agents/registry.ts caps), so a new kind
+// gets its entries with its page. They are one item each, not one with an agent as a parameter: an
+// explanation links to "Codex's default model", and each agent has a page of its own (ADR 0162).
 import { AGENTS } from "../../../agents/registry.ts";
 import type { MsgKey } from "../../../lib/i18n/index.ts";
 import type { Settings } from "../../../lib/settings/prefs.ts";
 import { ASSISTANT_AGENT_KINDS } from "../../../lib/settings/options.ts";
+import { CARD_KINDS, type CardKind } from "../agents/agentPages.ts";
 import { LIST, LIVE, NONE, SWITCH, held, oneOf, pref } from "./define.ts";
-import type { ItemClass, ItemValues, SettingsItem } from "./types.ts";
-
-/** The kinds with a card, in its order on the page. */
-export const CARD_KINDS = ["claude", "codex", "cursor", "grok", "copilot", "kiro", "agy", "opencode", "lcpp", "muse", "pi"] as const;
-type CardKind = (typeof CARD_KINDS)[number];
+import type { ItemClass, ItemValues, SettingsItem, SettingsSection } from "./types.ts";
 
 const THINKING: readonly CardKind[] = ["claude", "codex", "opencode"];
 const RTK: readonly CardKind[] = ["claude", "codex", "grok", "copilot", "agy", "opencode"];
 const INSTALLED_ON_DEMAND: readonly CardKind[] = ["grok", "kiro", "muse"];
 
-/** Agents whose card has only its head: no launch defaults, no behaviour. */
+/** Agents with no launch defaults and no behaviour but the default route. */
 const HEAD_ONLY: readonly CardKind[] = ["pi"];
 /** Agents with an on/off of their own instead of the shared one. */
 const OWN_SWITCH: Partial<Record<CardKind, readonly [MsgKey, keyof Settings]>> = { lcpp: ["agents.lcpp_enabled", "lcppEnabled"] };
@@ -91,4 +88,7 @@ const OWN_ITEMS: Partial<Record<CardKind, readonly SettingsItem[]>> = {
   ],
 };
 
-export const AGENT_ITEMS: SettingsItem[] = CARD_KINDS.flatMap(itemsOf);
+export const AGENT_ITEMS: SettingsItem[] = CARD_KINDS.flatMap((kind) => itemsOf(kind).map((i) => ({ ...i, section: kind })));
+
+/** Their pages, in the order of the rail. */
+export const AGENT_SECTIONS: SettingsSection[] = CARD_KINDS.map((kind) => ({ key: kind, label: agentName(kind), words: `setw.vendor_${kind}` }));

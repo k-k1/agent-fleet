@@ -1,12 +1,11 @@
-// llama.cpp's card on the Agents page (ADR 0138 D16): the on/off switch and the behaviour
-// disclosure, whose default-model row reads lcpp's live catalog.
+// The behaviour settings of llama.cpp, whose default-model row reads lcpp's live catalog.
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 const apiJSON = vi.fn();
 const raw = vi.fn();
-// The Behavior disclosure's launch-defaults row (AgentCardParts.tsx's LaunchDefaults) is the
+// The launch-defaults row (AgentCardParts.tsx's LaunchDefaults) is the
 // only thing here that calls the plain GET `api` — for lcpp's live model catalog. Overridden
 // completely (nothing else in this component touches it) so opening that section never makes a
 // real network call.
@@ -50,15 +49,13 @@ afterEach(() => {
 });
 
 // lcpp's CLI has no default model of its own, so "" is not one of the catalogue's entries. The row
-// must say that nothing is chosen, and must not choose by being shown: a link opens this card, and
+// must say that nothing is chosen, and must not choose by being shown: a link opens this page, and
 // opening a link writes nothing (ADR 0160 decision 6).
-describe("LcppBehavior — Behavior disclosure's default-model row with nothing chosen", () => {
+describe("LcppBehavior — default-model row with nothing chosen", () => {
   const openRow = async () => {
     const { getSettings, setSettings } = await import("../../../lib/settings.ts");
     setSettings({ agentLaunchDefaults: { ...getSettings().agentLaunchDefaults, lcpp: { model: "", effort: "", startMode: "normal", skipPermissions: true } } });
     await mount(undefined);
-    const disclosure = [...(host?.querySelectorAll("button") ?? [])].find((b) => /behavior/i.test(b.textContent || ""));
-    await act(async () => disclosure!.click());
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();
@@ -93,13 +90,6 @@ describe("LcppBehavior — Behavior disclosure's default-model row with nothing 
   });
 });
 
-describe("LcppBehavior — layout", () => {
-  it("keeps the enable switch inside .p-body", async () => {
-    await mount();
-    expect(host!.querySelector(".p-body .ps-row")).not.toBeNull();
-  });
-});
-
 // An empty catalog (no engine reachable) used to draw a segmented control with no segments —
 // a bare frame next to "Default model". It must say there is nothing to choose instead.
 describe("LcppBehavior — default-model row with an empty catalog", () => {
@@ -107,15 +97,11 @@ describe("LcppBehavior — default-model row with an empty catalog", () => {
     lcppModels = [];
     const { t } = await import("../../../lib/i18n/index.ts");
     await mount(undefined);
-    const disclosure = [...(host?.querySelectorAll("button") ?? [])].find((b) => /behavior/i.test(b.textContent || ""));
-    await act(async () => {
-      disclosure!.click();
-    });
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    const row = [...host!.querySelectorAll(".p-settings .ps-row")].find((r) =>
+    const row = [...host!.querySelectorAll(".ps-row")].find((r) =>
       r.querySelector(".ps-label")?.textContent?.startsWith(t("agents.default_model")),
     )!;
     expect(row.textContent).toContain(t("agents.default_model_none"));

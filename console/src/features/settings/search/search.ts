@@ -14,6 +14,8 @@ export type SearchHit = { section: SettingsSection; scope?: OrgItem["scope"] } &
 
 export interface Offered {
   page: (section: SettingsSection, scope?: OrgItem["scope"]) => boolean;
+  /** Whether a page that is there may be a result itself, not only its items. Absent = yes. */
+  pageHit?: (section: SettingsSection, scope?: OrgItem["scope"]) => boolean;
   item: (item: AnyItem) => boolean;
 }
 
@@ -51,7 +53,7 @@ function entries(): { pages: Entry[]; items: Entry[] } {
     for (const section of sections) {
       const at = { section, scope };
       const own = list.filter((i) => i.section === section.key);
-      const pageName = tLocales(section.label);
+      const pageName = texts(section.label);
       const pageWords = tLocales(section.words);
       // An item that stands for a whole page is found as that page, not beside it.
       const whole = words(own.filter((i) => i.page).flatMap((i) => i.words));
@@ -78,7 +80,7 @@ export function searchSettings(query: string, offered: Offered): SearchHit[] {
   const typed = qs.join(" ");
   const rank: SearchHit[][] = [[], [], [], [], [], []];
   for (const e of pages) {
-    if (!every(e.all, qs) || !offered.page(e.hit.section, e.hit.scope)) continue;
+    if (!every(e.all, qs) || !offered.page(e.hit.section, e.hit.scope) || offered.pageHit?.(e.hit.section, e.hit.scope) === false) continue;
     rank[e.own.includes(typed) ? 0 : every(e.name, qs) ? 1 : 3].push(e.hit);
   }
   for (const e of items) {

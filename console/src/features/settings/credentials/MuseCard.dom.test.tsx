@@ -20,9 +20,8 @@ vi.mock("../../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => () => Prom
 
 const { MuseCard } = await import("./MuseCard.tsx");
 const { KiroCard } = await import("./KiroCard.tsx");
-// The launch defaults moved to the Agents page with the rest of the behaviour (ADR 0138 D16).
+// The launch defaults are on the same page, with the rest of the behaviour.
 const { MuseBehavior } = await import("../agents/AgentBehaviors.tsx");
-const { useSettingsUI } = await import("../store.ts");
 const { getSettings, setSettings } = await import("../../../lib/settings.ts");
 
 let root: Root | null = null;
@@ -86,24 +85,17 @@ describe("MuseCard", () => {
     expect(text()).not.toContain("**");
   });
 
-  // The binary is not in the image. The install lives on the Agents page card (ADR 0138 D16), so
+  // The binary is not in the image. The install is above this card on the page, so
   // this card says the CLI is missing and where to install it, and offers no sign-in that cannot run.
-  it("points to the Agents page instead of offering a sign-in when the binary is absent", async () => {
+  it("says why instead of offering a sign-in when the binary is absent", async () => {
     await mount({ supported: false, connected: false });
     expect(text()).toMatch(/not installed|導入されていない/);
     expect(text()).not.toMatch(/Meta account|Meta アカウント/);
     expect(text()).not.toMatch(/299MB/);
-    const link = buttonWith("Agents page") || buttonWith("エージェントのページ");
-    expect(link).toBeTruthy();
-    await act(async () => {
-      link!.click();
-    });
-    const ui = useSettingsUI.getState();
-    expect(ui.settingsSection).toBe("agents");
-    expect(ui.settingsTarget).toBe("muse");
+    expect(buttons()).toEqual([]);
   });
 
-  it("points the Kiro card at the Agents page too", async () => {
+  it("says the same on the Kiro card", async () => {
     host = document.createElement("div");
     document.body.appendChild(host);
     root = createRoot(host);
@@ -111,12 +103,7 @@ describe("MuseCard", () => {
       root!.render(<KiroCard running st={{ supported: false, connected: false }} reload={() => {}} />);
     });
     expect(text()).toMatch(/not installed|導入されていない/);
-    const link = buttonWith("Agents page") || buttonWith("エージェントのページ");
-    await act(async () => {
-      link!.click();
-    });
-    expect(useSettingsUI.getState().settingsSection).toBe("agents");
-    expect(useSettingsUI.getState().settingsTarget).toBe("kiro");
+    expect(buttons()).toEqual([]);
   });
 
   it("offers both credentials once installed, sign-in first", async () => {
@@ -179,11 +166,6 @@ describe("MuseCard", () => {
       ),
     );
     await mountBehavior();
-    const disclosure = buttons().find((b) => b.getAttribute("aria-expanded") !== null);
-    expect(disclosure).toBeTruthy();
-    await act(async () => {
-      disclosure!.click();
-    });
     // The catalogue fetch resolves after the mount; let its promise chain settle.
     await act(async () => {
       await Promise.resolve();
@@ -220,10 +202,6 @@ describe("MuseCard", () => {
     api.mockImplementation(() => Promise.resolve({}));
     setSettings({ museContributorMode: false });
     await mountBehavior();
-    const disclosure = buttons().find((b) => b.getAttribute("aria-expanded") !== null);
-    await act(async () => {
-      disclosure!.click();
-    });
     const row = [...(host?.querySelectorAll(".ps-row") ?? [])].find((r) => /contributor/i.test(r.querySelector(".ps-label")?.textContent || ""));
     expect(row).toBeTruthy();
     const segs = [...row!.querySelectorAll("button.seg-btn")] as HTMLButtonElement[];

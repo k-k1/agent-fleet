@@ -198,7 +198,7 @@ func checkChatGPTRouteLocked(sel agents.RouteSelection, model string) (chatGPTRe
 	}
 	login, err := chatGPTCurrent.login, chatGPTCurrent.err
 	if errors.Is(err, os.ErrNotExist) || (err == nil && login.authFile == "") {
-		return refuse("Sign in to Pi ChatGPT in Settings → Agents → Model credentials")
+		return refuse("Sign in to Pi ChatGPT in Settings → Agents → Pi")
 	}
 	if errors.Is(err, errChatGPTLegacy) {
 		return refuse("Sign in again to Pi ChatGPT to enable Managed sessions")

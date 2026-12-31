@@ -30,8 +30,9 @@ type kindCatalogWire struct {
 }
 
 // memberAccessWire is the member-facing summary behind the launch dialog's one line and the
-// "hidden by your own settings" line. It is booleans only on purpose: a member's screens never
-// name a layer or list a hidden item (D10a), so nothing here could.
+// "hidden by your own settings" line. A member's screens never name a layer or list an item the
+// policy hides (D10a), so nothing here says that one is hidden by the policy: the only kinds named
+// are ones it allows (OffByOwnSettings).
 type memberAccessWire struct {
 	// NoRouteAvailable: no harness has a route the policy allows. The member is sent to an
 	// administrator.
@@ -43,6 +44,10 @@ type memberAccessWire struct {
 	// SomeOffByOwnSettings: the member's own switches hide at least one harness the policy
 	// allows. A harness the policy forbids anyway never counts, so this cannot reveal one.
 	SomeOffByOwnSettings bool `json:"someOffByOwnSettings"`
+	// OffByOwnSettings are the harnesses SomeOffByOwnSettings counts, in the catalogue's order. The
+	// settings keep a page for each, or the member could not switch it on again there. One the
+	// policy forbids is never in it.
+	OffByOwnSettings []string `json:"offByOwnSettings,omitempty"`
 	// PolicyConfirmed: the held policy is confirmed and recorded (routepolicy Gate), so the kinds
 	// and routes beside it are filtered by the policy in force. False while it cannot be: the
 	// catalogue may then be unfiltered (no policy held yet) or filtered by a stale one, and a
@@ -274,21 +279,23 @@ func buildKindCatalog(live bool) kindCatalogWire {
 // memberAccessOf folds the policy and the member's switches into memberAccessWire, over the kinds
 // that run on a model (a kind with no route, shell or ssm, is not a harness here).
 func memberAccessOf(kinds []string, hide routepolicy.Policy, hiding bool, switchedOff func(string) bool) memberAccessWire {
-	allowed, on := 0, 0
+	allowed := 0
+	var off []string
 	for _, k := range kinds {
 		rs := listedRoutesOf(k)
 		if len(rs) == 0 || hiding && hide.HidesKind(rs) {
 			continue
 		}
 		allowed++
-		if !switchedOff(k) {
-			on++
+		if switchedOff(k) {
+			off = append(off, k)
 		}
 	}
 	return memberAccessWire{
 		NoRouteAvailable:     allowed == 0,
-		AllOffByOwnSettings:  allowed > 0 && on == 0,
-		SomeOffByOwnSettings: on < allowed,
+		AllOffByOwnSettings:  allowed > 0 && len(off) == allowed,
+		SomeOffByOwnSettings: len(off) > 0,
+		OffByOwnSettings:     off,
 	}
 }
 

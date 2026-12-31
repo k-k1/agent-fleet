@@ -28,6 +28,7 @@ vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 vi.mock("../limits/LimitBoardView.tsx", () => ({ LimitBoardView: () => null }));
 
 const { GROUPS, SettingsScreen } = await import("./SettingsScreen.tsx");
+const { isAgentPage } = await import("./agents/agentPages.ts");
 const { useSettingsUI: ui } = await import("./store.ts");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
 const { useTenantStore } = await import("../../core/store/tenant.ts");
@@ -108,7 +109,8 @@ describe("the scopes", () => {
     for (const g of GROUPS) {
       for (const [key] of g.items) {
         await act(async () => ui.getState().openSettings(key));
-        expect([page(), scope()]).toEqual([key, g.scope]);
+        // No catalogue is served here, and without one the rail names no agent.
+        expect([page(), scope()]).toEqual([isAgentPage(key) ? undefined : key, g.scope]);
       }
     }
   });
