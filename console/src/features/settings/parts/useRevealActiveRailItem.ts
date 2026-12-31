@@ -9,8 +9,7 @@ function inSight(rail: HTMLElement, item: HTMLElement): boolean {
   return box.top >= view.top - 1 && box.bottom <= view.bottom + 1;
 }
 
-// useRevealActiveRailItem — keeps the chosen item of a settings rail in sight, in all three
-// dialogs. Returns the ref for the rail.
+// useRevealActiveRailItem — keeps the chosen item of the settings rail in sight. Returns the ref for the rail.
 //
 // A new choice is scrolled to. After that the item is followed only while the member can see it:
 // items arriving after a capability probe, the tenant picker or a resize may push it out, but once
@@ -19,7 +18,7 @@ function inSight(rail: HTMLElement, item: HTMLElement): boolean {
 // Only the rail's scrollTop is written: scrollIntoView would also move ancestors, and it can cut
 // short a smooth scroll to a card in the content pane.
 export function useRevealActiveRailItem(): (rail: HTMLElement | null) => void {
-  // State, not a ref: Admin mounts its rail only after the tenants have loaded.
+  // State, not a ref: the rail is not mounted while search results are shown.
   const [rail, setRail] = useState<HTMLElement | null>(null);
   const chosen = useRef<HTMLElement | null>(null);
   const following = useRef(true);

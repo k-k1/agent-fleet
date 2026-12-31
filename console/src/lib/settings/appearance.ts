@@ -168,7 +168,7 @@ export function applyTheme(s: Settings): void {
   const setVar = (name: string, val: string | null) =>
     val ? root.style.setProperty(name, val) : root.style.removeProperty(name);
   setVar("--topbar-bg", surfaceValue(s.topbarColor, theme));
-  // Admin modal accent follows the chosen top-bar surface (buttons/tabs/bars retint via
+  // The accent of the settings screen follows the chosen top-bar surface (buttons/tabs/bars retint via
   // .admin-surface). Null (no color chosen) → falls back to the CSS :root default blue.
   // The on-colour is set in the same pass as the fill, and removed with it, so a reset to the
   // default restores the theme's --on-accent and the first paint never shows the old pair.

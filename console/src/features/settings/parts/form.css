@@ -195,7 +195,7 @@
 }
 
 /* keyonly = no value column: the admin distributes header NAMES and each member types
-   their own value (AdminTab, user_secret on). */
+   their own value (mcpAdmin.tsx, user_secret on). */
 .mcp-kv-row.keyonly {
   grid-template-columns: minmax(0, 1fr) auto;
 }

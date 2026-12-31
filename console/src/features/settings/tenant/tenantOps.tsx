@@ -2,7 +2,7 @@
 //
 // For all three the CP returns "the whole deployment for a super_admin, their own tenant
 // for a tenant_admin" (GET /api/admin/sessions, /audit, /usage), so these views belong to
-// tenant administrators as well and must not live only in the admin modal.
+// tenant administrators as well and must not live only in the Deployment scope.
 //
 // isSuper only decides whether the tenant selector (i.e. whether to look across tenants)
 // is shown; the server always decides whose rows come back.

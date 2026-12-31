@@ -1006,7 +1006,7 @@ fails the stack operation for `McpOAuth=on` without `McpEnabled=on` rather than 
 OAuth path answering 404. `PUBLIC_BASE_URL` here is always `https://<Fqdn>`.
 
 `McpOAuthTrustedHosts` empty = the CP's built-in list (`claude.ai,claude.com,chatgpt.com`).
-A super admin can override the list at runtime in the Admin modal (Deployment > MCP sign-in
+A super admin can override the list at runtime under Admin (Deployment > MCP sign-in
 hosts); the saved list wins and this parameter is the fallback while nothing is saved. `none`
 leaves loopback clients only. Operator view: `guide/operate/secure/mcp.md#sign-remote-mcp-clients-in-with-oauth`.
 

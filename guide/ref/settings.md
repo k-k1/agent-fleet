@@ -23,18 +23,18 @@ Open **Settings** from the account menu in the top bar. It fills the window, and
 
 | Scope | Group | Tabs |
 |---|---|---|
-| Me | Personal | Display, Account, Keyboard, Read aloud, Notifications, Limit board, Sessions, Assistant, AI assistance, Image generation, Agent instructions, Skills, Agent memory, Memory snapshots, About |
-| Me | Workspace | Machine, Toolchains, Databases, Preview subdomains, Internal repos, Export / import, Danger zone |
+| General | Personal | Display, Account, Keyboard, Read aloud, Notifications, Limit board, Sessions, Assistant, AI assistance, Image generation, Agent instructions, Skills, Agent memory, Memory snapshots, About |
+| General | Workspace | Machine, Toolchains, Databases, Preview subdomains, Internal repos, Export / import, Danger zone |
 | Agents | | Model credentials, Agents |
 | Connections | Connections | Git hosting, Ops & monitoring, Issue tracker, Chat, MCP servers (used by sessions), AWS profiles/SSM, Google Cloud |
 | Connections | Outside access | MCP tokens & apps, Workspace SSH (where the deployment serves it) |
 | Reports | | Agent usage, Subscription usage, Cloud cost, Running time, MCP call counts |
 
-The scopes **Tenant** and **Deployment** appear for the administrators of a tenant and of the deployment. **Tenant** holds the [Tenant settings](#tenant-settings), and **Deployment** opens [Admin](#admin-modal). **Reports** is also an item of the account menu.
+The scopes **Tenant** and **Deployment** appear for the administrators of a tenant and of the deployment. **Tenant** holds the [Tenant settings](#tenant-settings), and **Deployment** holds [Admin](#admin). **Reports** is also an item of the account menu.
 
 - It remembers the tab you opened last and reopens there. Each scope also remembers its own.
 - Going to another tab, tenant or member, or back to work, with input that is not saved asks first.
-- The search field above the tabs finds a tab or a single setting by its label, tab name or a related word, including former names, in English or Japanese whatever the display language. Every word has to match; full and half width, upper and lower case, and hiragana and katakana count as the same. Arrow keys choose a result, Enter opens it and Esc clears the search. Tenant and deployment administrators also find the tabs and settings of Tenant settings and Admin there, as far as their role shows them; such a result opens there.
+- The search field above the tabs finds a tab or a single setting by its label, tab name or a related word, including former names, in English or Japanese whatever the display language. Every word has to match; full and half width, upper and lower case, and hiragana and katakana count as the same. Arrow keys choose a result, Enter opens it and Esc clears the search. Tenant and deployment administrators also find the tabs and settings of Tenant settings and Admin there, as far as their role shows them.
 - On a phone it opens as a list below the scopes, then the tab. Back returns to the list; back again closes it.
 - Some tabs need the workspace running, because the setting itself lives inside the workspace. While it is stopped the tab says so and offers a "Start workspace" button.
 - See [Where settings are saved](../user/settings/display.md#where-it-is-saved) for browser-local settings and settings that apply on another computer.
@@ -161,9 +161,9 @@ They are the scope **Tenant** of **Settings**; **Tenant settings** in the accoun
 | Cloud cost | the tenant's cloud spend, per member, only where the deployment runs on AWS ([Read running time and cloud cost](../admin/usage.md#read-cloud-cost)) |
 | Inference engine models | opens the model catalogue to add models to the self-hosted engines (only where the deployment administrator granted the tenant model ingest; enabling a model stays with the deployment administrator) |
 
-## Admin modal
+## Admin
 
-The shield-icon **Admin** item appears only for deployment administrators. See [Roles](roles.md). The navigation contains **Tenants**, **Deployment**, and **Across tenants**.
+The scope **Deployment** of **Settings**, for deployment administrators only ([Roles](roles.md)). The shield-icon **Admin** item of the account menu opens it directly. Its list of tabs contains **Tenants**, **Deployment**, and **Across tenants**.
 
 - **Slots** is available on `ecs-ec2`.
 - **Inference engines** and **API tokens** are available where the Control Plane serves the engine panel.
@@ -208,7 +208,7 @@ Set environment variables before starting the Control Plane. This section lists 
 | `AF_GITHUB_WEBHOOK_SECRET` | The webhook secret of this deployment's GitHub App. Set, the Control Plane accepts the App's deliveries at `/webhooks/github` (set the App's webhook URL to `<PUBLIC_BASE_URL>/webhooks/github`) and uses them only to tell running workspaces to check a public repository's pull request sooner; unset, that endpoint does not exist and watches rely on polling alone. Deliveries about private repositories are ignored on this path. Nothing of a delivery is passed on. |
 | `AF_WEB_PUSH`, `AF_WEB_PUSH_VAPID_PRIVATE_KEY`, `AF_WEB_PUSH_SUBJECT`, `AF_WEB_PUSH_ENDPOINT_HOSTS`, `AF_NOTIFICATION_DRAIN_INTERVAL` | Web Push to members' phones and computers. Only `true` turns it on, and then the VAPID private key and a `mailto:` or `https:` contact are required; with either missing or malformed the Control Plane logs a warning and runs without it. Off by default ([Switch on Web Push](../operate/run/web-push.md)). |
 | `AF_SSH`, `AF_SSH_HELPER_MIN`, `AF_SSH_HELPER_LATEST`, `AF_SSH_HELPER_INSTALL_URL` | Workspace SSH. `AF_SSH=1` serves the sign-in, devices and relay, and needs an `https` `PUBLIC_BASE_URL`; each tenant must also opt in. `AF_SSH_HELPER_MIN` (normally unset) refuses older helpers and `AF_SSH_HELPER_LATEST` only announces the newest one; `AF_SSH_HELPER_INSTALL_URL` (normally unset) is the mirror address the Console's install command uses, and has no template line ([Turn on Workspace SSH](../operate/secure/workspace-ssh.md), [Workspace SSH reference](workspace-ssh.md#environment-variables)). |
-| `AF_MCP_OAUTH_TRUSTED_HOSTS` | The client hosts or `https://host/path` URL prefixes MCP OAuth trusts, comma-separated (a bare host means any path); the default is `https://claude.ai/api/mcp/auth_callback`, `claude.com` and `chatgpt.com`, and `none` leaves loopback clients only. A list saved in the Admin modal (**MCP sign-in hosts**) wins over this variable ([Operate MCP sign-in](../operate/secure/mcp.md#decide-which-client-hosts-to-trust)). |
+| `AF_MCP_OAUTH_TRUSTED_HOSTS` | The client hosts or `https://host/path` URL prefixes MCP OAuth trusts, comma-separated (a bare host means any path); the default is `https://claude.ai/api/mcp/auth_callback`, `claude.com` and `chatgpt.com`, and `none` leaves loopback clients only. A list saved under **Admin → Deployment → MCP sign-in hosts** wins over this variable ([Operate MCP sign-in](../operate/secure/mcp.md#decide-which-client-hosts-to-trust)). |
 | `AF_MCP_CATALOG`, `AF_MCP_CATALOG_REGISTRY_URL` | The MCP catalog members search and add servers from, with mcporigin's verdicts as badges. On by default, also on a deployment upgraded from a version that had it off: unset or empty, `1`, `true`, `on` and `yes` turn it on, `0`, `false`, `off` and `no` turn it off (spaces around the value and letter case do not matter), and any other value leaves it off with a startup warning, so a typo never opens it. `AF_MCP_CATALOG_REGISTRY_URL` reads another registry in place of the official one; mcporigin judges only the official one, so its servers show as Not judged ([Configure MCP connections and OAuth](../operate/secure/mcp.md#the-mcp-catalog)). |
 | `AF_MCP_CATALOG_FEATURED` | The featured list's own switch (tenant administrators apply mcporigin's shortlist above the catalog search). On by default, read like `AF_MCP_CATALOG`: unset or empty, `1`, `true`, `on` and `yes` turn it on, `0`, `false`, `off` and `no` turn it off, and any other value leaves it off with a startup warning. Off, the Control Plane does not fetch the shortlist, does not read ahead the Registry versions it lists and applies nothing automatically; members see no featured list, and **Check for a newer list now** is refused. The rest of the catalog keeps working. `AF_MCP_CATALOG` off wins over it. On ECS, `update.sh --mcp-catalog-featured off` ([Configure MCP connections and OAuth](../operate/secure/mcp.md#the-mcp-catalog)). |
 | `AF_MCP_CATALOG_VERIFY` | Verifies the signed mcporigin shortlist manifest by default. Set `off` to accept shortlist publications without signature verification. Any other value requires verification. This switch applies only to the shortlist. |

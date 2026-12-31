@@ -18,7 +18,7 @@ When a default is selected, the step reads, for example, "Your team's default is
 2. Under "**Default agent**", choose one of Claude, Codex, Cursor, Grok Build, Copilot, Kiro, opencode and Muse, or "**None**".
 3. Press "**Save**".
 
-![The "Agent to point new members at" screen: under the explanation, the "Default agent" selector and the "Save" button](../../assets/admin-member-defaults-en-light.webp)
+![The "Agent to point new members at" screen: under the explanation, the "Default agent" selector, the launch defaults, the team repositories, the operations settings and the "Save" button](../../assets/admin-member-defaults-en-light.webp)
 
 - "**None**" brings back the ordinary wording that lists the choices.
 - Agents that need no account of the member's own are not offered: the shell, SSM and the deployment's inference engines. Who may use the inference engines is set under [Choose who may use the inference engines and which models](../resources/engines.md#choose-the-members-who-may-use-them).

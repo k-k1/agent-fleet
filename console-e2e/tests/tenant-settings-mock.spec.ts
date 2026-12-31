@@ -124,7 +124,7 @@ test("tenant admin: sign-in methods are editable but approval is not offered, an
   await page.locator(".acct-btn").click();
   await page.locator(".acct-menu .acct-item", { hasText: "テナント設定" }).click();
 
-  const modal = page.locator(".settings-screen--tenant");
+  const modal = page.locator(".settings-screen--org");
   await expect(modal).toBeVisible();
   // Sign-in methods (the default section). Deployment-wide methods and the tenant's own rows
   // share a single list (docs/log/61 §61.17.5).
@@ -157,7 +157,7 @@ test("tenant admin: sign-in methods are editable but approval is not offered, an
   await expect(modal.locator(".settings-content .admin-actions")).toHaveCount(0);
 });
 
-// Closing the admin modal to super_admin only must not cost a tenant_admin any screen; check
+// Closing the Deployment scope to super_admin only must not cost a tenant_admin any screen; check
 // that by running the bundle. The jsdom tests cover components alone, so what the account menu
 // offers and whether the moved screens actually render can only be seen here.
 test("tenant admin: Admin disappears, and members and operations are reachable from tenant settings", async ({ page }) => {
@@ -186,7 +186,7 @@ test("tenant admin: Admin disappears, and members and operations are reachable f
   await expect(menu.locator(".acct-item", { hasText: "管理" })).toHaveCount(0);
   await menu.locator(".acct-item", { hasText: "テナント設定" }).click();
 
-  const modal = page.locator(".settings-screen--tenant");
+  const modal = page.locator(".settings-screen--org");
   // Members: list -> detail -> back. The levels stack inside the body; the rail stays on
   // members.
   await modal.locator(".settings-rail-item", { hasText: "メンバー" }).first().click();
@@ -233,8 +233,9 @@ test("deployment admin: can approve and enable from a row in the register", asyn
 
   await page.locator(".acct-btn").click();
   await page.locator(".acct-menu .acct-item", { hasText: "管理" }).click();
-  // The admin modal is a left rail plus a body, landing on the tenant list; the register is one
-  // rail item.
+  // Admin is the Deployment scope of the settings screen, landing on the tenant list; the register
+  // is one rail item.
+  await expect(page.locator('[data-section="deployment.tenants"]')).toBeVisible();
   await page.locator(".settings-rail-item", { hasText: "サインイン方法の登録簿" }).click();
 
   const register = page.locator(".admin-panel", { hasText: "テナント定義のサインイン方法" });
@@ -271,7 +272,7 @@ test("tenant admin: a GitHub row asks for the org and shows no issuer / tid / tr
   await page.locator(".acct-btn").click();
   await page.locator(".acct-menu .acct-item", { hasText: "テナント設定" }).click();
 
-  const modal = page.locator(".settings-screen--tenant");
+  const modal = page.locator(".settings-screen--org");
   const rows = modal.locator(".adm-mcp-row");
   await expect(rows).toHaveCount(2);
   // Identity source: the issuer for OIDC, the org for GitHub.

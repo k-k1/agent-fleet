@@ -5,6 +5,7 @@ import { rawJSON } from "../../../core/api/client.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 import type { Tenant } from "../parts/adminShared.ts";
 
 export function TenantsList({
@@ -63,6 +64,7 @@ export function NewTenant({ onCreated, onCancel }: { onCreated: () => void; onCa
   const toast = useToast();
   const [slug, setSlug] = useState("");
   const [name, setName] = useState("");
+  useReportDirty(slug.trim() !== "" || name.trim() !== "");
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!slug.trim()) return;

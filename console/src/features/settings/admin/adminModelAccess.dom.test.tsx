@@ -17,6 +17,7 @@ vi.mock("../../../core/api/client.ts", async (orig) => ({
 }));
 
 import { AdminModelAccessView } from "./adminModelAccess.tsx";
+import { DirtyScope } from "../parts/dirtyScope.tsx";
 import { noteProvidedAdminRev, resetProvidedRev } from "../tenant/providedRevision.ts";
 import { RuleSummary } from "../tenant/routePolicyRuleEditor.tsx";
 
@@ -532,28 +533,19 @@ describe("admin overview and tenants", () => {
     expect(onOpen).toHaveBeenCalledWith("beta");
   });
 
-  it("asks before a tenant's Open drops an unsaved restriction for all tenants", async () => {
-    const onOpen = vi.fn();
-    const confirm = vi.spyOn(window, "confirm");
-    await mountNode(<AdminModelAccessView tenants={TENANTS} onOpenTenant={onOpen} />);
-    await click(tab("テナントごと"));
-    await flush();
-    const open = () => click(within('.mpol-tenants [data-tenant="beta"]').querySelector("button")!);
-    // Nothing unsaved: no question.
-    await open();
-    expect(confirm).not.toHaveBeenCalled();
-    expect(onOpen).toHaveBeenCalledTimes(1);
+  // The settings screen asks before it opens the tenant; it knows of the input only through this.
+  it("still reports an unsaved restriction for all tenants while the tenants show", async () => {
+    let dirty = false;
+    await mountNode(
+      <DirtyScope onChange={(d) => (dirty = d)}>
+        <AdminModelAccessView tenants={TENANTS} onOpenTenant={() => {}} />
+      </DirtyScope>,
+    );
     await click(tab("全テナント共通の制限"));
+    expect(dirty).toBe(false);
     await click(tickIn(within(".model-access-deployment"), "deny", "anthropic-api"));
     await click(tab("テナントごと"));
-    confirm.mockReturnValueOnce(false);
-    await open();
-    expect(confirm).toHaveBeenCalledTimes(1);
-    expect(onOpen).toHaveBeenCalledTimes(1);
-    confirm.mockReturnValueOnce(true);
-    await open();
-    expect(onOpen).toHaveBeenCalledTimes(2);
-    confirm.mockRestore();
+    expect(dirty).toBe(true);
   });
 
   it("reads each grant cell again when the super_admin's digest moves (#4371)", async () => {

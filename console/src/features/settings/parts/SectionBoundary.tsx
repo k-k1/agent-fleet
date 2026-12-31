@@ -1,5 +1,5 @@
 // SectionBoundary — keeps a settings section's render error inside the content pane. Without it
-// React unmounts the whole tree: the Console goes white, and since the dialogs reopen on the last
+// React unmounts the whole tree: the Console goes white, and since the settings reopen on the last
 // section it goes white again after a reload.
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { useT } from "../../../lib/i18n/index.ts";

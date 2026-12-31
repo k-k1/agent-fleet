@@ -1,7 +1,7 @@
 // Admin surface for the MCP servers distributed to a tenant.
 //
 // The CP opens /api/admin/mcp-servers* to tenant_admin (and super_admin), so this view has
-// to be reachable from tenant settings as well as from the admin modal.
+// to be reachable from tenant settings as well as from a tenant opened under Deployment.
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { errText } from "../../../core/api/client.ts";

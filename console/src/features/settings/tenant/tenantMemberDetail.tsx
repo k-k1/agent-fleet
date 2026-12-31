@@ -125,7 +125,7 @@ export function MemberView({
   const [cpuUnits, setCpuUnits] = useState<number | string>(member.cpu_limit ?? 0);
   const [diskGb, setDiskGb] = useState<number | string>(member.disk_gb ?? 0);
   // `member` is a SNAPSHOT taken when its row was clicked. The parent
-  // (useTenantPages / AdminTab) holds it in useState and `onChanged` reloads the tenant
+  // (useTenantPages / useAdminPages) holds it in useState and `onChanged` reloads the tenant
   // LIST, not the selection — so the prop never reflects anything saved from here.
   // Re-seeding the editor from it after a save therefore shows the values from BEFORE
   // the save. It is least visible on the numbers (an old figure looks like a typo) and

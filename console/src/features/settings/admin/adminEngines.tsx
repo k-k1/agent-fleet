@@ -5,6 +5,7 @@ import { errDetail } from "../../../core/api/client.ts";
 import { isOk } from "../api.ts";
 import { putEngineClass, putEngineIdle, putEngineMode, putEngineModelWindow, putEngineNegative, putEngineSpot, replaceEngineBox } from "./adminApi.ts";
 import { Icon } from "../../../ui/Icon.tsx";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { fmtNum, zonedMdHm } from "../../../lib/intl.ts";
 import { useSettingsUI } from "../store.ts";
@@ -69,17 +70,12 @@ export function EnginesAdminView() {
       failed: { id: string; why: string; stored: boolean | null }[];
     } | null
   >(null);
-  const closeAdmin = useSettingsUI((s) => s.closeAdmin);
   const closeSettingsThen = useSettingsUI((s) => s.closeSettingsThen);
   /** Opens the model catalogue for one row as its own PANE, the same act
-   *  `EngineCatalogLauncher` used to open from a sibling rail item. Closing Admin and the settings
-   *  screen is part of the act, not a courtesy: both render ABOVE the layout, so a pane opened from
-   *  inside one would be a screen nobody can see. */
-  const openCatalog = (key: string) =>
-    closeSettingsThen(() => {
-      openEngineAdd(key, false, "registered");
-      closeAdmin();
-    });
+   *  `EngineCatalogLauncher` used to open from a sibling rail item. Closing the settings screen is
+   *  part of the act, not a courtesy: it renders ABOVE the layout, so a pane opened from inside it
+   *  would be a screen nobody can see. */
+  const openCatalog = (key: string) => closeSettingsThen(() => openEngineAdd(key, false, "registered"));
 
   // Poll only while something is actually moving. An engine parked at "off", or stopped under
   // on-demand with nobody asking, is a settled state, and a GPU panel that polls forever is a
@@ -495,6 +491,8 @@ function EngineIdle({ row, busy, onSave }: { row: EngineRow; busy: boolean; onSa
   useEffect(() => setDraft(String(saved)), [saved]);
   const minutes = Number(draft);
   const valid = Number.isInteger(minutes) && minutes >= minimum && minutes <= 1440;
+  // A number half typed reads as "", which is not the stored one either.
+  useReportDirty(draft === "" || minutes !== saved);
   return (
     <div className="engines-negative" data-settings-item="deployment.engines.idle">
       <label className="engines-model-add-row">
@@ -563,6 +561,7 @@ function EngineNegative({
   // The server's value wins whenever it changes under us (another admin, a reload), but only
   // then: re-running this on every render would delete what is being typed.
   useEffect(() => setDraft(saved), [saved]);
+  useReportDirty(draft.trim() !== saved);
   const max = row.negative_max || 500;
   const tooLong = draft.length > max;
   return (

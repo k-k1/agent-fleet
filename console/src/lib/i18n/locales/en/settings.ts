@@ -859,7 +859,7 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "set.back": "All settings",
   "set.back_to_work": "Back to work",
   "set.scopes": "Kinds of settings",
-  "set.scope_me": "Me",
+  "set.scope_me": "General",
   "set.scope_agents": "Agents",
   "set.scope_connections": "Connections",
   "set.scope_tenant": "Tenant",

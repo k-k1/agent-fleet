@@ -1,6 +1,6 @@
 ---
 audience: "デプロイメント自前の推論エンジンを運用するデプロイメント管理者（super_admin）"
-source_of_truth: "管理モーダルの「推論エンジン」の各行（`console/src/features/settings/admin/adminEngines.tsx`・`EngineUptime.tsx`）と Control Plane のエンジン制御"
+source_of_truth: "「管理」の「推論エンジン」の各行（`console/src/features/settings/admin/adminEngines.tsx`・`EngineUptime.tsx`）と Control Plane のエンジン制御"
 ---
 
 # 推論エンジンの状態と履歴を見る

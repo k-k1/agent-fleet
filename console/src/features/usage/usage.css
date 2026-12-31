@@ -1,6 +1,6 @@
 /* Usage view (docs/log/46 P4) — for features/usage/UsageView.tsx only.
  *
- * The root class is .usage-board. AdminTab's showback already owns .usage-view, so this uses a
+ * The root class is .usage-board. The showback of the admin pages already owns .usage-view, so this uses a
  * separate family of names to avoid a collision.
  *
  * Colours come only from tokens.css: --viz-* (the validated categorical 8 slots) and --kind-*

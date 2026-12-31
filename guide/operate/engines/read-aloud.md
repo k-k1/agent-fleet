@@ -1,6 +1,6 @@
 ---
 audience: "a deployment administrator (super_admin) who provides and runs the read-aloud speech engine"
-source_of_truth: "the Admin modal's Read aloud (`console/src/features/settings/admin/adminTts.tsx`) and the Control Plane's speech code (`control-plane/internal/ttssrv`)"
+source_of_truth: "Admin's Read aloud (`console/src/features/settings/admin/adminTts.tsx`) and the Control Plane's speech code (`control-plane/internal/ttssrv`)"
 ---
 
 # Run the read-aloud engine

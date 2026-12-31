@@ -110,7 +110,7 @@ describe("tenant settings — last-opened section persistence (#1100)", () => {
   });
 });
 
-describe("admin modal — where it was left (#1100)", () => {
+describe("the deployment's pages — where they were left (#1100)", () => {
   it("defaults to the tenant list with nothing stored", () => {
     expect(store.lastAdminPlace()).toEqual({ root: "tenants", scope: null, scopeSection: "limits" });
   });

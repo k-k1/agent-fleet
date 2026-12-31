@@ -1,6 +1,6 @@
-// What both admin modals need, and nothing else.
+// What the pages of the Tenant and the Deployment scope both need, and nothing else.
 //
-// AdminTab (deployment admin) and useTenantPages (tenant admin) read the same CP admin API, so
+// useAdminPages (deployment admin) and useTenantPages (tenant admin) read the same CP admin API, so
 // the API shapes (Tenant / Member) and the way their numbers are rendered (GiB, %) have to
 // exist once: copied into two places, they drift the moment only one of them is fixed.
 //
@@ -279,7 +279,7 @@ export const WS_SIZE_PRESETS = [
   { id: "2xl", label: "2XL", cpu: 8192, mem: 32768, disk: 160 },
 ] as const;
 
-// GiB with adaptive precision (shared fmtGiB) plus AdminTab's "G" suffix.
+// GiB with adaptive precision (shared fmtGiB) plus the "G" suffix of the admin pages.
 export const fmtG = (b: number) => fmtGiB(b) + "G";
 export const fmtPct = (n: number | null | undefined) => (n == null ? "–" : Math.round(n) + "%");
 // MB → a "N GiB" hint for the memory input (whole number when clean, else 1 decimal).

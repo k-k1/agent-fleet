@@ -3,7 +3,7 @@
 //
 // The offboarding set (remove the member, stop the workspace, clean home) belongs to the
 // tenant_admin (docs/log/61 §61.10.6, decision 26), so it must be reachable from here and not
-// only from the admin modal.
+// only from the Deployment scope.
 //
 // isSuper only decides whether to show the operations that mean something to a deployment
 // admin alone (granting and revoking the role). PUT /api/admin/membership-role is fixed at
@@ -43,8 +43,8 @@ import { useLiveStats } from "./memberLiveStats.ts";
 import type { LiveReading } from "./memberLiveStats.ts";
 import { useReportDirty } from "../parts/dirtyScope.tsx";
 
-// MembersPanel — the roster and "add member", as one component so the settings screen
-// and the admin modal use the same implementation.
+// MembersPanel — the roster and "add member", as one component so the Tenant and the
+// Deployment scope use the same implementation.
 export function MembersPanel({
   slug,
   isSuper,

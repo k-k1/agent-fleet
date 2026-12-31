@@ -158,7 +158,7 @@ describe("the engine panel a granted tenant_admin sees", () => {
     ["forget", () => !!btn("登録を消す"), RegisteredView],
     // The deployment's Hugging Face and Civitai tokens used to be item 6 here, rendered inside
     // this same screen. They moved to their own rail item (adminEngineTokens.tsx), reachable
-    // only through AdminTab's root rail — which a granted tenant_admin has no entry to at all,
+    // only through the rail of the Deployment scope — which a granted tenant_admin has no entry to at all,
     // so there is no longer anything to assert against THIS screen either way. Their own
     // write-only behaviour is pinned in adminEngineTokens.dom.test.tsx.
   ];

@@ -1,6 +1,6 @@
 ---
 audience: "読み上げの音声エンジンを用意し、動かすデプロイメント管理者（super_admin）"
-source_of_truth: "管理モーダルの「読み上げ」（`console/src/features/settings/admin/adminTts.tsx`）と Control Plane の読み上げ（`control-plane/internal/ttssrv`）"
+source_of_truth: "「管理」の「読み上げ」（`console/src/features/settings/admin/adminTts.tsx`）と Control Plane の読み上げ（`control-plane/internal/ttssrv`）"
 ---
 
 # 読み上げエンジンを動かす

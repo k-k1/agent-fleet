@@ -6,7 +6,7 @@ import type { ItemText, OrgItem, SettingsItem } from "../items/types.ts";
 import { useSettingsUI, type OrgItemAsk } from "../store.ts";
 import { flashSettingsItem } from "./useSettingsTarget.ts";
 
-/** How long a page may take to draw the item before the dialog says that it is not there. */
+/** How long a page may take to draw the item before the screen says that it is not there. */
 const MISSING_MS = 3000;
 /** How long the item is kept in view after it was found: what is above it may still be loading. */
 const SETTLE_MS = 1500;
@@ -20,7 +20,7 @@ export interface LinkMiss {
   item?: Pick<SettingsItem, "label" | "under" | "requires">;
   why:
     | "unknown" | "page" | "unread" | "without" | "needs" | "stopped" | "agent" | "other"
-    /** Of tenant settings and Admin. */
+    /** Of a tenant's or the deployment's pages. */
     | "tenant" | "grant" | "role" | "member";
   of?: ItemText;
 }
@@ -61,7 +61,7 @@ function orgReasonFor(item: OrgItem, root: HTMLElement): LinkMiss {
 /** What differs between the personal settings and the organisation's. */
 interface LinkKind<I> {
   of: (id: string) => I | undefined;
-  /** The page of the item, as the dialog names the one it shows. */
+  /** The page of the item, as the screen names the one it shows. */
   page: (item: I) => string;
   reason: (item: I, root: HTMLElement) => LinkMiss;
 }
@@ -78,7 +78,7 @@ export function useSettingsItemLink(content: RefObject<HTMLElement | null>, sect
   return useItemLink(PERSONAL, asked, clear, content, section, offered);
 }
 
-/** The same in tenant settings and Admin. `asked` is the request when it is for this dialog, and
+/** The same on the pages of a tenant and of the deployment. `asked` is the request when it is for them, and
  *  `onMember` says that the page of one member is open. */
 export function useOrgItemLink(
   asked: OrgItemAsk | null,
@@ -95,7 +95,7 @@ export function useOrgItemLink(
 }
 
 /** Scrolls the item's element into view and flashes it once the page has drawn it. Returns why it is
- *  not there when the page does not draw it, for the dialog to say; the item is still found when it
+ *  not there when the page does not draw it, for the screen to say; the item is still found when it
  *  appears later, and the reason goes. `known` is a reason that needs no waiting. */
 function useItemLink<I extends LinkedItem>(
   kind: LinkKind<I>,
@@ -116,7 +116,7 @@ function useItemLink<I extends LinkedItem>(
       setMiss({ why: "unknown" });
       return forget;
     }
-    // While the dialog switches pages, the old one is still drawn for a render.
+    // While the screen switches pages, the old one is still drawn for a render.
     if (kind.page(item) !== page || offered === null) return;
     if (offered !== true) {
       setMiss({ item, why: offered === false ? "page" : offered });

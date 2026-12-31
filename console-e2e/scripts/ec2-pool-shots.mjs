@@ -50,7 +50,7 @@ const main = async () => {
   await page.waitForTimeout(3000);
   await shot(page, "00-app");
 
-  // The admin screen lives in the account menu, as a dialog separate from the settings modal.
+  // Admin in the account menu opens the Deployment scope of the settings screen.
   await page.getByText(EMAIL).first().click();
   await page.waitForTimeout(600);
   await shot(page, "01-account-menu");

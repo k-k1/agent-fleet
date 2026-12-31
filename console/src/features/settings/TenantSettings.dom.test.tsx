@@ -152,7 +152,8 @@ describe("tenant settings", () => {
 
   // Network restrictions (docs/log/66) lived only in tenant settings, whose entry
   // point appears solely for members holding tenant_admin, so a super_admin with no membership
-  // could never reach them. This pins the item into the rail; AdminTab pins the admin-modal copy.
+  // could never reach them. This pins the item into the rail; SettingsScreen.deployment.dom.test.tsx pins it
+  // for a tenant opened under Deployment.
   it("lists network restrictions in the rail and can open them", async () => {
     respond(false);
     await mount("network");

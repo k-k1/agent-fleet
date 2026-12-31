@@ -130,7 +130,7 @@ export function SecretsForm({
 
 // --- form ------------------------------------------------------------------------
 // Field / KVEditor / CheckRow live in mcpForm.tsx — the tenant distribution form in
-// AdminTab renders the same definition and shares them.
+// mcpAdmin.tsx renders the same definition and shares them.
 
 export function ServerForm({
   form,

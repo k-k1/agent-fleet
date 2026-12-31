@@ -10,7 +10,7 @@
 // restarting the CP never changes the picture.
 //
 // Other runtimes have no notion of a pool. An empty table would read as "every slot is gone" on
-// a Fargate deployment, so there the whole tab is omitted (in AdminTab).
+// a Fargate deployment, so there the whole page is omitted (adminRootGroups).
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { errText } from "../../../core/api/client.ts";
 import { isOk } from "../api.ts";

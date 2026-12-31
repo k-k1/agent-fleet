@@ -1,43 +1,22 @@
 // useTenantPages — the pages of one tenant in the settings screen: which tenant and page are shown,
 // and what the screen draws of them. The rail order and the pages themselves live in tenantScope,
-// shared with the Admin dialog, so the same tenant seen from another entry point does not get
-// another information architecture.
+// shared with the Deployment scope (admin/useAdminPages.tsx), so the same tenant seen from another
+// entry point does not get another information architecture.
 //
 // Showing a page here grants nothing: the server does. "Approve and enable" for a sign-in method is
 // checked against super_admin by the CP's setStatus (ADR0043 decision 30), and the login-rule PUT is
 // fixed to withSuperAdmin (decision 19); what the screen shows or hides is only guidance.
-import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { useT, type MsgKey } from "../../../lib/i18n/index.ts";
 import type { useCostProfile } from "../../cost/CloudCostView.tsx";
 import { getAdminTenants } from "../admin/adminApi.ts";
 import { isOk } from "../api.ts";
 import { orgItemOf } from "../items/link.ts";
 import type { Member, Tenant } from "../parts/adminShared.ts";
-import { useOrgItemLink, type LinkMiss, type PageOffer } from "../parts/useSettingsItemLink.ts";
-import { lastTenantSlug, leaveSettingsPage, rememberTenantSection, rememberTenantSlug, useSettingsUI, type SettingsPlace } from "../store.ts";
-import { TENANT_SCOPE_SECTIONS, TenantScopeBody, tenantScopeGroups, type ScopeGroup } from "./tenantScope.tsx";
-
-export interface TenantPages {
-  groups: ScopeGroup[];
-  /** The page shown, and its name. */
-  shown: string;
-  label: string;
-  place: SettingsPlace;
-  /** Names the tenant being edited. For someone who administers several it is also how to change it. */
-  name: ReactNode;
-  body: ReactNode;
-  /** Why what a link asked for is not shown. */
-  miss: LinkMiss | null;
-  /** Another body than this one stands under another key. */
-  bodyKey: string;
-  /** Goes to a page of the rail. */
-  pick: (section: string) => void;
-  /** Whether the page of one member is open, and the way back from it: false = it stays for now. */
-  onMember: boolean;
-  closeMember: () => boolean;
-  /** Forgets what a link asked for. Every way back does, as going on to another page does. */
-  dropLink: () => void;
-}
+import type { OrgPages } from "../parts/orgPages.ts";
+import { useOrgItemLink, type PageOffer } from "../parts/useSettingsItemLink.ts";
+import { lastTenantSlug, leaveSettingsPage, rememberTenantSection, rememberTenantSlug, useSettingsUI } from "../store.ts";
+import { TENANT_SCOPE_SECTIONS, TenantScopeBody, tenantScopeGroups } from "./tenantScope.tsx";
 
 /** `active`: the screen shows the tenant's pages. Nothing is read before, and what was read is
  *  forgotten after. `enter` shows the page on a phone, where the rail comes first. */
@@ -46,7 +25,7 @@ export function useTenantPages(
   costProfile: ReturnType<typeof useCostProfile>,
   content: RefObject<HTMLElement | null>,
   enter: () => void,
-): TenantPages {
+): OrgPages {
   const tr = useT();
   const ask = useSettingsUI((s) => s.settingsAsk);
   const tenantSection = useSettingsUI((s) => s.tenantSection);
@@ -54,7 +33,7 @@ export function useTenantPages(
   const slugTarget = useSettingsUI((s) => s.tenantSlugTarget);
   const clearMemberTarget = useSettingsUI((s) => s.clearTenantMemberTarget);
   // A link to an item of tenant settings.
-  const link = useSettingsUI((s) => (s.orgItem?.dialog === "tenant" ? s.orgItem : null));
+  const link = useSettingsUI((s) => (s.orgItem?.area === "tenant" ? s.orgItem : null));
   const askedSlug = memberTarget?.slug || slugTarget?.slug || link?.slug || "";
 
   const [section, setSection] = useState(TENANT_SCOPE_SECTIONS.includes(tenantSection) ? tenantSection : "signin");
@@ -64,8 +43,8 @@ export function useTenantPages(
   // 40-person department, and the rail would shift the moment someone is added or removed, so the
   // second level is stacked in the body instead.
   const [member, setMember] = useState<Member | null>(null);
-  // isSuper is the super_admin field of the same GET /api/admin/tenants response the Admin dialog
-  // uses — a separate surface must not mean a separate source (a tenant-only admin gets false and
+  // isSuper is the super_admin field of the same GET /api/admin/tenants response the Deployment
+  // scope uses — a separate surface must not mean a separate source (a tenant-only admin gets false and
   // never sees the approve button). tenants is filtered server side: every tenant for a super_admin,
   // otherwise only those where the caller is tenant_admin.
   const [tenants, setTenants] = useState<Tenant[] | null>(null);
@@ -245,6 +224,7 @@ export function useTenantPages(
 
   return {
     groups,
+    pagesOf: "tenant",
     shown,
     label: tr((groups.flatMap((g) => g.items).find(([k]) => k === shown)?.[1] ?? "tenant.title") as MsgKey),
     place: { area: "tenant", section: shown, slug, userKey: member?.user_key },

@@ -1,5 +1,4 @@
-/* The modal shell — the outer frame shared by the settings, tenant settings and admin
- * dialogs, the left rail, the mobile drill-down, and the base styles for headings and notes.
+/* The shell of the settings screen — its outer frame, the left rail, the mobile drill-down, and the base styles for headings and notes.
  *
  * One slice of `settings.css` (ADR 0067 / FE-SETTINGS). A class name must appear in exactly
  * one file: every stylesheet in this Console is global, so the same class split across two
@@ -62,8 +61,8 @@
    --topbar-accent) instead, so they are unaffected either way. */
 .settings-modal {
   background: var(--bg);
-  /* Retint accents (buttons, active tabs, …) to the top-bar surface, like the admin
-     modal — --topbar-accent is concrete so rebinding --accent here can't cycle. */
+  /* Retint accents (buttons, active tabs, …) to the top-bar surface — --topbar-accent is
+     concrete, so rebinding --accent here can't cycle. */
   --accent: var(--topbar-accent);
   /* Everything in the modal that paints --accent (primary button, preset chips, count badges)
      reads --on-accent; the theme's value was not chosen for the user's accent. Unset → the
@@ -74,18 +73,6 @@
      --accent, so it wouldn't follow the top bar. Retint it to a soft tint of the accent
      (theme-adaptive via --bg); at the default blue it matches the prior look. */
   --active-bg: color-mix(in srgb, var(--topbar-accent) 18%, var(--bg));
-}
-
-/* Old .modal sizing: the settings dialog is a fixed large surface (not a
-   content-sized sheet) so the tab bar and content don't reflow per tab. Sized
-   up toward the admin modal's footprint (min(1100px,94vw)×min(900px,92vh))
-   so grouped forms have room to breathe — a touch more modest since the rail +
-   single-column forms are narrower than the admin drill-down. */
-.settings-modal.ui-modal {
-  width: min(1000px, 94vw);
-  max-width: min(1000px, 94vw);
-  height: min(760px, 90vh);
-  max-height: 90vh;
 }
 
 .settings-modal > header {
@@ -129,6 +116,11 @@
   border-radius: 6px;
   background: transparent;
   white-space: nowrap;
+}
+
+/* Inside the button: the bar scrolls sideways, so it cuts off what is drawn around one. */
+.settings-modal .settings-scope:focus-visible {
+  outline-offset: -2px;
 }
 
 .settings-modal .settings-scope:hover:not(.settings-scope--active) {
@@ -202,7 +194,8 @@
   flex: 0 0 auto;
   width: 176px;
   overflow-y: auto;
-  padding: 2px 12px 8px 2px;
+  /* None above: the search field sticks inside the padding, and items scrolled past would show over it. */
+  padding: 0 12px 8px 2px;
   margin-right: 14px;
   border-right: 1px solid var(--btn-border);
   display: flex;
@@ -242,7 +235,7 @@
   top: 0;
   z-index: 1;
   flex: 0 0 auto;
-  padding: 2px 0 6px;
+  padding: 4px 0 6px;
   background: var(--bg);
 }
 
@@ -305,7 +298,7 @@
     min-height: 0;
     margin-right: 0;
     border-right: none;
-    padding: 2px 0 8px;
+    padding: 0 0 8px;
   }
 
   .settings-layout.entered .settings-rail {
@@ -365,42 +358,41 @@
   color: var(--dialog-muted);
 }
 
-/* The tenant's pages of the settings screen (useTenantPages). They come from the admin modal
-   (.admin-*), so its content gets the same adjustments in both. Muted text inherited from .admin-*
-   is too faint at the plain --muted, so it is lifted to the dialog value here. */
-:is(.settings-screen--tenant, .admin-modal) .tc-slug,
-:is(.settings-screen--tenant, .admin-modal) .admin-panel h4 .af-note,
-:is(.settings-screen--tenant, .admin-modal) .af-suffix,
-:is(.settings-screen--tenant, .admin-modal) .af-unit,
-:is(.settings-screen--tenant, .admin-modal) .af-val.unset,
-:is(.settings-screen--tenant, .admin-modal) .mrow-sub,
-:is(.settings-screen--tenant, .admin-modal) .mnext dt,
-:is(.settings-screen--tenant, .admin-modal) .admin-hint,
-:is(.settings-screen--tenant, .admin-modal) .admin-hint code {
+/* The pages of a tenant and of the deployment in the settings screen (useTenantPages,
+   useAdminPages). Muted text inherited from .admin-* is too faint at the plain --muted, so it is
+   lifted to the dialog value here. */
+.settings-screen--org .tc-slug,
+.settings-screen--org .admin-panel h4 .af-note,
+.settings-screen--org .af-suffix,
+.settings-screen--org .af-unit,
+.settings-screen--org .af-val.unset,
+.settings-screen--org .mrow-sub,
+.settings-screen--org .mnext dt,
+.settings-screen--org .admin-hint,
+.settings-screen--org .admin-hint code {
   color: var(--dialog-muted);
 }
 
-:is(.settings-screen--tenant, .admin-modal) .settings-content .admin-panel + .admin-panel {
+.settings-screen--org .settings-content .admin-panel + .admin-panel {
   margin-top: 12px;
 }
 
-/* The two member levels (list → detail). They render the same implementation (tenantScope)
-   as the admin modal, so the rules apply to both. Without this the settings-modal button
+/* The two member levels (list → detail). Without this the settings-modal button
    reset (a bordered pill) turns the back control into a pill, so undo just that much.
    .settings-crumb (mobile rail ↔ content) is a level of the screen itself while this is a
    level inside the content; showing both is not a duplication. */
-:is(.settings-screen--tenant, .admin-modal) .tenant-drill {
+.settings-screen--org .tenant-drill {
   margin: 0 0 12px;
 }
 
-:is(.settings-screen--tenant, .admin-modal) .admin-back {
+.settings-screen--org .admin-back {
   border: none;
   background: transparent;
   color: var(--dialog-muted);
   padding: 4px 6px;
 }
 
-:is(.settings-screen--tenant, .admin-modal) .admin-back:hover:not(:disabled) {
+.settings-screen--org .admin-back:hover:not(:disabled) {
   background: var(--btn);
   color: var(--fg);
 }
@@ -620,23 +612,6 @@
   }
 
 }
-/* ===== Admin modal (AdminDialog) =====
-   The shell is the same ui/Modal + .settings-modal as the personal and tenant settings, so
-   the settings-modal rules apply as they are and nothing is redefined here. All that remains
-   is the size difference — admin needs the extra width (1100×900). */
-.admin-modal.ui-modal {
-  width: min(1100px, 94vw);
-  max-width: min(1100px, 94vw);
-  height: min(900px, 92vh);
-  max-height: 92vh;
-}
-
-.admin-modal > header > h3 {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .settings-modal .admin-rail-back {
   display: inline-flex;
   align-items: center;
@@ -888,7 +863,7 @@
   flex: 1;
 }
 
-/* Tenant-distributed MCP servers (docs/log/48 P4, AdminTab McpAdminView). Row layout
+/* Tenant-distributed MCP servers (docs/log/48 P4, McpAdminView). Row layout
    follows .adm-allow-row so the admin panels read as one family. */
 .adm-mcp-row {
   display: flex;
@@ -1140,17 +1115,6 @@
 }
 
 @media (max-width: 760px) {
-  /* The admin modal on a phone: one column, forms stacked vertically, a larger tap target for
-     back. Scoped to .admin*, so the global form-row and friends are untouched. */
-  .admin-modal.ui-modal {
-      /* Same as the personal settings: rather than forcing a 100vw child into a padded
-         backdrop, fit it into the backdrop's phone content box. */
-      width: 100%;
-      max-width: 100%;
-      height: min(900px, 88dvh);
-      max-height: 88dvh;
-    }
-
   .admin-back {
     padding: 8px 14px;
     font-size: 14px;

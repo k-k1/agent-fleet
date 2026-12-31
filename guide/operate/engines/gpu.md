@@ -1,6 +1,6 @@
 ---
 audience: "a deployment administrator (super_admin) running inference engines on the deployment's own GPUs"
-source_of_truth: "the Admin modal's Inference engines item (`console/src/features/settings/admin/`) and the Control Plane's engine control (`control-plane/engine_*.go`)"
+source_of_truth: "Admin's Inference engines item (`console/src/features/settings/admin/`) and the Control Plane's engine control (`control-plane/engine_*.go`)"
 ---
 
 # Run inference engines on your own GPUs
@@ -8,7 +8,7 @@ source_of_truth: "the Admin modal's Inference engines item (`console/src/feature
 English | [日本語](gpu.ja.md)
 
 A deployment can run a chat engine (llm) and an image engine (image) on its own GPUs.
-The **Inference engines** item in the Admin modal controls when a GPU instance is provisioned, when it stops, and how large it is.
+The **Inference engines** item under **Admin** controls when a GPU instance is provisioned, when it stops, and how large it is.
 
 ## Overview
 

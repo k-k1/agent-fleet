@@ -25,7 +25,6 @@ const ROOTS: { file: string; scope: string; markers: string[] }[] = [
   { file: "features/sharing/SharedSessionView.tsx", scope: "shared-view", markers: ["ui-bare-btns", "ui-bare-btns--shared"] },
   { file: "features/terminal/OnboardingCard.tsx", scope: "onboard-scope", markers: ["ui-bare-btns"] },
   { file: "features/settings/SettingsScreen.tsx", scope: "settings-modal", markers: ["ui-bare-btns", "ui-bare-btns--settings"] },
-  { file: "features/settings/AdminDialog.tsx", scope: "settings-modal", markers: ["ui-bare-btns", "ui-bare-btns--settings"] },
 ];
 
 // The element-level class attribute that names the scope, wherever it sits in the file.

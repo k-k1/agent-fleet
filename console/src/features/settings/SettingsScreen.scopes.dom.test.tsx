@@ -61,8 +61,12 @@ const click = (sel: string) => act(async () => q(sel)!.click());
 const pickScope = (k: string) => click(`[data-scope="${k}"]`);
 const pick = (k: string) => click(`.settings-rail-item[data-section="${k}"]`);
 const nameField = () => q('.settings-content [data-settings-item="tokens.issue"] input') as HTMLInputElement;
-/** A layer that closes steps back in the history, and the step arrives in a later task. */
-const traversed = () => act(async () => void (await new Promise((r) => setTimeout(r, 20))));
+/** A layer that closes steps back in the history, and the step arrives in a later task. Several short waits, not one long:
+ *  the step is a chain of timers, and on a busy host they are all due at once. */
+const traversed = () =>
+  act(async () => {
+    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 4));
+  });
 const pressBack = async () => {
   await act(async () => history.back());
   await traversed();
@@ -79,16 +83,10 @@ beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   localStorage.clear();
   costAvailable = true;
-  // jsdom drops one of two steps back asked for in the same task (the question and the screen closing
-  // together), and backClose.ts then waits for it. With no layer up, an extra popstate only ends that.
-  for (let i = 0; i < 2; i++) window.dispatchEvent(new PopStateEvent("popstate"));
 });
 afterEach(async () => {
   act(() => root?.unmount());
-  act(() => {
-    ui.getState().closeSettings();
-    ui.getState().closeAdmin();
-  });
+  act(() => ui.getState().closeSettings());
   await traversed();
   host?.remove();
   root = host = null;
@@ -192,13 +190,6 @@ describe("the scopes", () => {
     expect(entered()).toBe(false);
     await pick("uptime");
     expect(entered()).toBe(true);
-  });
-
-  it("opens Admin on top, and stays where it is", async () => {
-    await open("keys", "super_admin");
-    await pickScope("deployment");
-    expect(ui.getState().adminOpen).toBe(true);
-    expect([ui.getState().settingsOpen, page(), scope()]).toEqual([true, "keys", "me"]);
   });
 
   it("opens the reports at the one last open", async () => {

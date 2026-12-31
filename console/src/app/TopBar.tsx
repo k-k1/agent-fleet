@@ -177,7 +177,7 @@ export function TopBar({ toggleNav, toggleLeft, toggleLeftMode }: TopBarProps) {
         <div className={"brand" + (brand.label ? " brand-stacked" : "")}>
           {/* The deployment label, in the same colour as this deployment's favicon — the
               in-app half of "which environment is this". From the store, not the module
-              constants, so it follows a change made in the Admin modal without a reload. */}
+              constants, so it follows a change made under Settings, Deployment, Appearance without a reload. */}
           {brand.label && (
             <span
               className="brand-env"

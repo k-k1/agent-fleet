@@ -48,9 +48,14 @@ if (DEMO_NAME && !/^[a-z]+$/.test(DEMO_NAME)) throw new Error(`--demo: bad scena
 const DEMO = DEMO_NAME ? (await import(`./demo/${DEMO_NAME}.mjs`)).fixtures(LOCALE, fx) : null;
 // The Model access pages (SHOT_MODEL_ACCESS=<rules>, SHOT_PROVIDED=<state>, fixtures.mjs
 // modelAccess). SHOT_MODEL_ACCESS_SUPER=1 makes the caller the deployment administrator, whose
-// account menu offers the admin modal.
+// account menu offers Admin.
 const MODEL_ACCESS = process.env.SHOT_MODEL_ACCESS ? fx.modelAccess(process.env.SHOT_MODEL_ACCESS, process.env.SHOT_PROVIDED || "off") : null;
 const MA_SUPER = !!MODEL_ACCESS && process.env.SHOT_MODEL_ACCESS_SUPER === "1";
+// Both answers that name the deployment administrator say the same, as the Control Plane's do: the
+// Deployment scope draws no page on one alone.
+const SUPER =
+  MA_SUPER ||
+  ["SHOT_OPERATE_RUN", "SHOT_OPERATE_SIGNIN", "SHOT_OPERATE_SECURE", "SHOT_OPERATE_KEYS", "SHOT_OPERATE_GPU", "SHOT_OPERATE_ENGINES"].some((k) => !!process.env[k]);
 // The memory pages of the user guide: their own memory set, served only in a run that asks.
 const MEM_GUIDE = !!process.env.SHOT_MEMORY_GUIDE;
 
@@ -85,11 +90,11 @@ const exact = {
     ...(process.env.SHOT_ADMIN_GUIDE ? { home_erase: true } : {}),
   }),
   // SHOT_OPERATE_RUN: the operate pages' deployment administrator, so the account menu offers the
-  // admin modal (guide scene operate-brand). Every other run stays a plain member or tenant admin.
+  // Deployment scope (guide scene operate-brand). Every other run stays a plain member or tenant admin.
   "/api/tenants": () => ({
     tenants: [{ slug: "demo", name: "Demo Team", role: ADMIN ? "tenant_admin" : "member" }],
     // The operate guide's pages (SHOT_OPERATE_*) are the deployment administrator's.
-    super_admin: MA_SUPER || ["SHOT_OPERATE_RUN", "SHOT_OPERATE_SIGNIN", "SHOT_OPERATE_SECURE", "SHOT_OPERATE_KEYS", "SHOT_OPERATE_GPU", "SHOT_OPERATE_ENGINES"].some((k) => !!process.env[k]),
+    super_admin: SUPER,
   }),
   // SHOT_AGENT_SILENT: the Agent has stopped answering, so the bar shows the "Not responding" badge
   // (guide scene ws-agent-silent). The getting-started pages (SHOT_START_GUIDE=stale) show the bar's
@@ -321,8 +326,7 @@ const exact = {
   // Tenant settings -> members -> detail (the entry point appears only with --admin).
   "/api/admin/tenants": () => {
     const d = ADMIN_RES ? fx.adminResTenants() : fx.adminTenants();
-    // SHOT_OPERATE_SLOT_HOMES: the limits editor (and its slot-pool fields) is super_admin's view.
-    return MA_SUPER || process.env.SHOT_OPERATE_SIGNIN || process.env.SHOT_OPERATE_SECURE || process.env.SHOT_OPERATE_SLOT_HOMES ? { ...d, super_admin: true } : d;
+    return SUPER ? { ...d, super_admin: true } : d;
   },
   // Admin › Slots of the operate guide (SHOT_OPERATE_KEYS): an ecs-ec2 pool with an outdated, a
   // reserved and a wedged slot. Without it the route stays unhandled and the tab is hidden.
@@ -356,7 +360,17 @@ const exact = {
   // Admin › Inference engines for the operate engine pages (SHOT_OPERATE_ENGINES): a deployment
   // whose only image engine is a ComfyUI on the LAN, set from the panel over an AF_COMFY_URL.
   ...(process.env.SHOT_OPERATE_ENGINES ? { "/api/admin/engines": () => fx.operateEnginesLan() } : {}),
-  ...(process.env.SHOT_OPERATE_GPU ? { "/api/admin/engines": fx.operateGpuEngines } : {}),
+  // The GPU and read-aloud pages of the operate guide (SHOT_OPERATE_GPU).
+  ...(process.env.SHOT_OPERATE_GPU
+    ? {
+        "/api/admin/engines": () => fx.operateGpuEngines(),
+        "/api/admin/engines/llm/hourly": () => fx.operateGpuHourly("llm"),
+        "/api/admin/engines/llm/ingest/search": () => fx.operateGpuSearch(),
+        "/api/admin/tts": () => fx.operateGpuTts(LOCALE),
+      }
+    : {}),
+  // The recent runs below the AWS and Google Cloud profiles.
+  "/api/aws-runs": () => ({ runs: [] }),
   // Admin › Appearance for the operate pages (SHOT_OPERATE_RUN): a staging deployment branded
   // violet from this screen, over an environment that names none.
   ...(process.env.SHOT_OPERATE_RUN === "1"

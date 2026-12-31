@@ -30,7 +30,6 @@ vi.mock("../../core/api/client.ts", async (importActual) => ({
 }));
 vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 vi.mock("../limits/LimitBoardView.tsx", () => ({ LimitBoardView: () => null }));
-vi.mock("./AdminDialog.tsx", () => ({ AdminDialog: () => null }));
 const openEngineAdd = vi.hoisted(() => vi.fn());
 vi.mock("./admin/openEngineAdd.ts", () => ({ openEngineAdd }));
 const phone = vi.hoisted(() => ({ on: false }));
@@ -44,15 +43,16 @@ const { t } = await import("../../lib/i18n/index.ts");
 
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
-/** Mounts the screen the way App does. */
 function App() {
-  const open = ui((s) => s.settingsOpen);
-  const run = ui((s) => s.settingsRun);
-  return open ? <SettingsScreen key={run} /> : null;
+  return ui((s) => s.settingsOpen) ? <SettingsScreen /> : null;
 }
 
-/** A layer that closes steps back in the history, and the step arrives in a later task. */
-const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 20))));
+/** A layer that closes steps back in the history, and the step arrives in a later task. Several short waits, not one long:
+ *  the step is a chain of timers, and on a busy host they are all due at once. */
+const settle = () =>
+  act(async () => {
+    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 4));
+  });
 async function open(ask: () => void = () => ui.getState().openTenantSettings("members")) {
   act(ask);
   host = document.body.appendChild(document.createElement("div"));
@@ -116,15 +116,10 @@ beforeEach(() => {
   ];
   useTenantStore.setState({ whoami: { home_wipe: true } as never, superAdmin: false, tenants: [{ slug: "acme", name: "Acme Corp", role: "tenant_admin" }] as never });
   ui.setState({ tenantSection: "signin", settingsSection: "display" });
-  // jsdom drops one of two steps back asked for in the same task; an extra popstate ends the wait.
-  for (let i = 0; i < 2; i++) window.dispatchEvent(new PopStateEvent("popstate"));
 });
 afterEach(async () => {
   act(() => root?.unmount());
-  act(() => {
-    ui.getState().closeSettings();
-    ui.getState().closeAdmin();
-  });
+  act(() => ui.getState().closeSettings());
   await settle();
   host?.remove();
   root = host = null;
@@ -226,15 +221,15 @@ describe("the Tenant scope", () => {
     expect([ui.getState().settingsOpen, page()]).toEqual([true, "tenant.members"]);
   });
 
-  it("opens on top of Admin when a notice asks for it there", async () => {
+  it("opens in the screen that is there when a notice asks for it", async () => {
     await open(() => ui.getState().openSettings("keys"));
     const before = q(".settings-screen");
     await run(() => ui.getState().openTenantSettings("members", { slug: "beta" }));
-    expect(q(".settings-screen")).toBe(before);
+    expect([page(), picker()!.value]).toEqual(["tenant.members", "beta"]);
     await run(() => ui.getState().openAdmin());
     await run(() => ui.getState().openTenantSettings("network", { slug: "beta" }));
-    expect(q(".settings-screen")).not.toBe(before);
-    expect([page(), picker()!.value, ui.getState().adminOpen]).toEqual(["tenant.network", "beta", true]);
+    expect([scope(), page(), picker()!.value]).toEqual(["tenant", "tenant.network", "beta"]);
+    expect(q(".settings-screen")).toBe(before);
   });
 });
 
@@ -306,9 +301,7 @@ describe("input that is not saved", () => {
     await act(async () => answerConfirm(true));
     await settle();
     expect(member()).toBeNull();
-    // The layer of the member is gone: one step back closes the screen. The event first is the step
-    // jsdom dropped, of the two the question and the member asked for together.
-    window.dispatchEvent(new PopStateEvent("popstate"));
+    // The layer of the member is gone: one step back closes the screen.
     await back();
     expect(ui.getState().settingsOpen).toBe(false);
   });

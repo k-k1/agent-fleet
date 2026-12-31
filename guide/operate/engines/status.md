@@ -1,6 +1,6 @@
 ---
 audience: "a deployment administrator (super_admin) running the deployment's own inference engines"
-source_of_truth: "each row of the Admin modal's Inference engines (`console/src/features/settings/admin/adminEngines.tsx`, `EngineUptime.tsx`) and the Control Plane's engine control"
+source_of_truth: "each row of Admin's Inference engines (`console/src/features/settings/admin/adminEngines.tsx`, `EngineUptime.tsx`) and the Control Plane's engine control"
 ---
 
 # Check the inference engines' state and history

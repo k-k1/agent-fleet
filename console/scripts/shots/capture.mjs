@@ -82,17 +82,24 @@ const openTenantSection = (label) => `
       [...document.querySelectorAll(".settings-rail button")].find((el) => ${label}.test((el.textContent || "").trim()))?.click();
       await new Promise((r) => setTimeout(r, 1500));`;
 
-// Tenant settings for the guide's admin resource pages (SHOT_ADMIN_RES): open the modal from the
-// account menu and pick a rail item. The modal grows to its content so a clip below the fold is
+// The windows the guide's pictures of the settings are taken in: the whole screen, a page of Tenant
+// settings, a page of the Deployment scope. The settings fill the window, and a page much wider than
+// this is hard to read once the guide has scaled its picture down.
+const SETTINGS_W = 1100;
+const TENANT_W = 1042;
+const ADMIN_W = 1142;
+
+// Tenant settings for the guide's admin resource pages (SHOT_ADMIN_RES): open them from the
+// account menu and pick a rail item. The screen grows to its content so a clip below the fold is
 // on screen.
 const openTenant = (rail) => `
   document.querySelector(".acct-btn")?.click();
   await new Promise((r) => setTimeout(r, 500));
   [...document.querySelectorAll(".acct-item")].find((el) => /テナント設定|Tenant settings/.test(el.textContent || ""))?.click();
-  for (let i = 0; i < 50 && !document.querySelector(".settings-screen--tenant .settings-rail-item"); i++) await new Promise((r) => setTimeout(r, 200));
-  [...document.querySelectorAll(".settings-screen--tenant .settings-rail-item")].find((b) => ${rail}.test(b.textContent || ""))?.click();
+  for (let i = 0; i < 50 && !document.querySelector(".settings-screen--org .settings-rail-item"); i++) await new Promise((r) => setTimeout(r, 200));
+  [...document.querySelectorAll(".settings-screen--org .settings-rail-item")].find((b) => ${rail}.test(b.textContent || ""))?.click();
   await new Promise((r) => setTimeout(r, 1500));
-  const modal = document.querySelector(".settings-screen--tenant");
+  const modal = document.querySelector(".settings-screen--org");
   if (modal) { modal.style.height = "auto"; modal.style.maxHeight = "none"; }
 `;
 // The member detail of aoi-tanaka with only the sections `keep` picks left visible, each tagged
@@ -112,7 +119,7 @@ const ADMIN_RES_BASE = {
   stubEnv: ADMIN_RES_ENV,
   pad: 0,
   sections: FOCUS_TREE,
-  width: 1500,
+  width: TENANT_W,
   height: 1800,
   layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
   settle: 2000,
@@ -129,7 +136,7 @@ const openModelAccess = (admin, view) => `(async () => {
       document.querySelector(".acct-btn")?.click();
       await wait(500);
       [...document.querySelectorAll(".acct-item")].find((el) => ${admin ? "/^\\s*(管理|Admin)\\s*$/" : "/テナント設定|Tenant settings/"}.test(el.textContent || ""))?.click();
-      const modal = ${JSON.stringify(admin ? ".admin-modal" : ".settings-screen--tenant")};
+      const modal = ${JSON.stringify(admin ? ".settings-screen--org" : ".settings-screen--org")};
       for (let i = 0; i < 50 && !document.querySelector(modal + " .settings-rail-item"); i++) await wait(200);
       [...document.querySelectorAll(modal + " .settings-rail-item")].find((b) => /^(モデルの利用|Model access)$/.test((b.textContent || "").trim()))?.click();
       ${view ? `for (let i = 0; i < 50 && !document.querySelector(modal + ' [role="tab"][id$="-tab-${view}"]'); i++) await wait(200);
@@ -139,7 +146,7 @@ const openModelAccess = (admin, view) => `(async () => {
 const visible = (sel) => `[...document.querySelectorAll(${JSON.stringify(sel)})].some((el) => !el.closest("[hidden]"))`;
 // asSuper opens the tenant page as the deployment administrator, who sees the cap and grant cards.
 const modelAccessScene = (name, { admin = false, asSuper = false, rules, provided = "off", view = "", verify, ...rest }) => {
-  const modal = admin ? ".admin-modal" : ".settings-screen--tenant";
+  const modal = admin ? ".settings-screen--org" : ".settings-screen--org";
   return {
     name,
     guide: true,
@@ -165,54 +172,54 @@ const modelAccessGuideScene = (name, opts) =>
   modelAccessScene(name, {
     rules: "restricted",
     provided: "granted",
-    width: 1500,
+    width: opts.admin ? ADMIN_W : TENANT_W,
     first: false,
-    clip: `${opts.admin ? ".admin-modal" : ".settings-screen--tenant"} [data-view="${opts.view || "overview"}"]`,
+    clip: `${opts.admin ? ".settings-screen--org" : ".settings-screen--org"} [data-view="${opts.view || "overview"}"]`,
     pad: 8,
     ...opts,
   });
 
 const MODEL_ACCESS_SCENES = [
-  modelAccessGuideScene("mpol-guide-tenant-overview", { verify: visible('.settings-screen--tenant [data-owner="claude"]') }),
+  modelAccessGuideScene("mpol-guide-tenant-overview", { verify: visible('.settings-screen--org [data-owner="claude"]') }),
   modelAccessGuideScene("mpol-guide-tenant-restrictions", {
     view: "restrictions",
-    verify: visible('.settings-screen--tenant .model-access-rule [data-field="presets"]'),
+    verify: visible('.settings-screen--org .model-access-rule [data-field="presets"]'),
   }),
   modelAccessGuideScene("mpol-guide-tenant-provided", {
     view: "provided",
-    verify: visible(".settings-screen--tenant .prov-members tbody tr"),
+    verify: visible(".settings-screen--org .prov-members tbody tr"),
   }),
   modelAccessGuideScene("mpol-guide-admin-overview", {
     admin: true,
-    verify: visible('.admin-modal [data-layer="ceiling"]'),
+    verify: visible('.settings-screen--org [data-layer="ceiling"]'),
   }),
   modelAccessGuideScene("mpol-guide-admin-tenants", {
     admin: true,
     view: "tenants",
-    verify: visible('.admin-modal .mpol-tenants [data-tenant="demo"] [data-col="cap"]'),
+    verify: visible('.settings-screen--org .mpol-tenants [data-tenant="demo"] [data-col="cap"]'),
   }),
   // Tenant: every layer unrestricted, a CP without provided routes.
   // (Before #4380 P-4 the page said "nothing is hidden"; from it, every agent's row is usable.)
   modelAccessScene("mpol-tenant-open", {
     rules: "open",
-    verify: `(${visible('.settings-screen--tenant [data-testid="hidden-none"]')} || ${visible('.settings-screen--tenant [data-owner="claude"][data-usable="true"]')})`,
+    verify: `(${visible('.settings-screen--org [data-testid="hidden-none"]')} || ${visible('.settings-screen--org [data-owner="claude"][data-usable="true"]')})`,
   }),
   // Tenant: a ceiling, a cap and the tenant's own rule hide harnesses; no provided routes.
-  modelAccessScene("mpol-tenant-hidden", { rules: "restricted", verify: visible('.settings-screen--tenant [data-hidden="cursor"]') }),
+  modelAccessScene("mpol-tenant-hidden", { rules: "restricted", verify: visible('.settings-screen--org [data-hidden="cursor"]') }),
   // Tenant: the operator allows Bedrock only; the deployment's provided route exists but this
   // tenant is not granted it.
   modelAccessScene("mpol-tenant-notgranted", {
     rules: "bedrockonly",
     provided: "notgranted",
     view: "provided",
-    verify: visible('.settings-screen--tenant [data-testid="prov-grant"]'),
+    verify: visible('.settings-screen--org [data-testid="prov-grant"]'),
   }),
   // Tenant: restricted as above, and granted the provided route: six members, budgets and spend.
   modelAccessScene("mpol-tenant-provided", {
     rules: "restricted",
     provided: "granted",
     view: "provided",
-    verify: visible(".settings-screen--tenant .prov-members tbody tr"),
+    verify: visible(".settings-screen--org .prov-members tbody tr"),
   }),
   // The same at phone width, with the phone's coarse pointer: the desktop flags would hide the
   // hover-only controls a real phone shows.
@@ -224,13 +231,13 @@ const MODEL_ACCESS_SCENES = [
     height: 844,
     mobile: true,
     desktop: false,
-    verify: visible(".settings-screen--tenant .prov-members tbody tr"),
+    verify: visible(".settings-screen--org .prov-members tbody tr"),
   }),
   // Tenant: the Restrictions tab under the restricted layers (the rule editor).
   modelAccessScene("mpol-tenant-restrictions", {
     rules: "restricted",
     view: "restrictions",
-    verify: visible('.settings-screen--tenant .model-access-rule [data-field="classes"]'),
+    verify: visible('.settings-screen--org .model-access-rule [data-field="classes"]'),
   }),
   // Tenant, opened by the deployment administrator: the cap above the tenant's own restriction.
   modelAccessScene("mpol-tenant-super", {
@@ -238,7 +245,7 @@ const MODEL_ACCESS_SCENES = [
     rules: "restricted",
     provided: "granted",
     view: "restrictions",
-    verify: `(${visible(".settings-screen--tenant [data-cap-editor]")} || ${visible(".settings-screen--tenant .model-access-rule")})`,
+    verify: `(${visible(".settings-screen--org [data-cap-editor]")} || ${visible(".settings-screen--org .model-access-rule")})`,
   }),
   // Admin: the overview under a ceiling, with a registered source.
   modelAccessScene("mpol-admin-overview", {
@@ -246,21 +253,21 @@ const MODEL_ACCESS_SCENES = [
     rules: "restricted",
     provided: "granted",
     // Before #4380 P-7 the overview was the ceiling's panel alone.
-    verify: `(${visible('.admin-modal [data-layer="ceiling"]')} || ${visible(".admin-modal .model-access-ceiling")})`,
+    verify: `(${visible('.settings-screen--org [data-layer="ceiling"]')} || ${visible(".settings-screen--org .model-access-ceiling")})`,
   }),
   // Admin: the restriction for all tenants under an operator setting (the deployment editor).
   modelAccessScene("mpol-admin-deployment", {
     admin: true,
     rules: "restricted",
     view: "deployment",
-    verify: visible('.admin-modal .model-access-deployment [data-field="classes"]'),
+    verify: visible('.settings-screen--org .model-access-deployment [data-field="classes"]'),
   }),
   // Admin: every layer unrestricted, a CP without provided routes; the per-tenant view.
   modelAccessScene("mpol-admin-open", {
     admin: true,
     rules: "open",
     view: "tenants",
-    verify: visible('.admin-modal .mpol-tenants [data-tenant="demo"] [data-col="cap"]'),
+    verify: visible('.settings-screen--org .mpol-tenants [data-tenant="demo"] [data-col="cap"]'),
   }),
   // Admin: a ceiling, a cap on Demo Team, a registered source granted to it; the source's view.
   modelAccessScene("mpol-admin-provided", {
@@ -268,7 +275,7 @@ const MODEL_ACCESS_SCENES = [
     rules: "restricted",
     provided: "granted",
     view: "provided",
-    verify: visible('.admin-modal [data-testid="prov-source"]'),
+    verify: visible('.settings-screen--org [data-testid="prov-source"]'),
   }),
   // Admin: a deployment rule without subscriptions, and no source registered yet.
   modelAccessScene("mpol-admin-nosource", {
@@ -276,7 +283,7 @@ const MODEL_ACCESS_SCENES = [
     rules: "nosubs",
     provided: "nosource",
     view: "provided",
-    verify: `${visible(".admin-modal .model-access-provided-source textarea")} && !document.querySelector('.admin-modal [data-testid="prov-source"]')`,
+    verify: `${visible(".settings-screen--org .model-access-provided-source textarea")} && !document.querySelector('.settings-screen--org [data-testid="prov-source"]')`,
   }),
 ];
 
@@ -731,8 +738,8 @@ const SCENES = [
     pad: 0,
     sections: FOCUS_TREE,
     settings: "ssm",
-    width: 1500,
-    height: 1000,
+    width: SETTINGS_W,
+    height: 840,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
     action: `(async () => {
       document.querySelector(".acct-btn")?.click();
@@ -867,8 +874,8 @@ const SCENES = [
     pad: 0,
     sections: FOCUS_TREE,
     settings: "gcp",
-    width: 1500,
-    height: 1000,
+    width: SETTINGS_W,
+    height: 840,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
     action: `(async () => {
       document.querySelector(".acct-btn")?.click();
@@ -2380,7 +2387,7 @@ const SCENES = [
     },
     { name: "admin-signin-methods", section: "signin", target: `document.querySelector(".settings-content .admin-panel")` },
     { name: "admin-networks", section: "network", target: `document.querySelector(".settings-content .admin-panel")` },
-    { name: "admin-oauth-github", section: "git-oauth", target: `document.querySelector(".settings-content .admin-panel")` },
+    { name: "admin-oauth-github", section: "git-oauth", target: `document.querySelector('[data-settings-item="tenant.git-oauth.github"]')` },
     { name: "admin-branch-rules", section: "branch-rules", target: `document.querySelector(".settings-content .admin-panel")` },
     { name: "admin-member-defaults", section: "member-defaults", target: `document.querySelector(".settings-content .admin-panel")` },
   ].map((a) => ({
@@ -2390,7 +2397,7 @@ const SCENES = [
     clip: a.clip || "#shot-admin",
     pad: 12,
     sections: FOCUS_TREE,
-    width: 1500,
+    width: TENANT_W,
     height: a.height || 1600,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
     action: `(async () => {
@@ -2420,7 +2427,7 @@ const SCENES = [
     clip: "#shot-register",
     pad: 12,
     sections: FOCUS_TREE,
-    width: 1500,
+    width: ADMIN_W,
     height: 1200,
     storage: { "af-admin-place": JSON.stringify({ root: "register", scope: null, scopeSection: "limits" }) },
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
@@ -2429,7 +2436,7 @@ const SCENES = [
       await new Promise((r) => setTimeout(r, 500));
       [...document.querySelectorAll(".acct-item")].find((el) => /^\\s*(管理|Admin)\\s*$/.test(el.textContent || ""))?.click();
       await new Promise((r) => setTimeout(r, 2000));
-      const p = document.querySelector(".admin-modal .admin-panel");
+      const p = document.querySelector(".settings-screen--org .admin-panel");
       if (p) p.id = "shot-register";
     })()`,
     settle: 2000,
@@ -2834,7 +2841,7 @@ const SCENES = [
     clip: ".memo-queues",
     pad: 8,
     sections: FOCUS_TREE,
-    width: 1400,
+    width: TENANT_W,
     height: 1000,
     layout: { cols: [col("c0", [pane("p0", null, { kind: "home" })])], colRatios: [1], activeId: "p0" },
     action: `(async () => {${openTenantSection("/^(メモの自動実行|Memo auto-run)$/")}
@@ -2916,8 +2923,8 @@ const SCENES = [
     pad: 0,
     sections: FOCUS_TREE,
     settings: "display",
-    width: 1500,
-    height: 1000,
+    width: SETTINGS_W,
+    height: 840,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
     action: `(async () => {
       document.querySelector(".acct-btn")?.click();
@@ -3079,17 +3086,17 @@ const SCENES = [
     clip: "#shot-operate",
     pad: 8,
     sections: FOCUS_TREE,
-    width: 1500,
+    width: ADMIN_W,
     height: 1100,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
     action: `(async () => {
       document.querySelector(".acct-btn")?.click();
       await new Promise((r) => setTimeout(r, 500));
       [...document.querySelectorAll(".acct-item")].find((el) => /^\\s*(管理|Admin)\\s*$/.test(el.textContent || ""))?.click();
-      for (let i = 0; i < 50 && !document.querySelector(".admin-modal .settings-rail-item"); i++) await new Promise((r) => setTimeout(r, 200));
-      [...document.querySelectorAll(".admin-modal .settings-rail-item")].find((b) => /^(見た目|Appearance)$/.test((b.textContent || "").trim()))?.click();
-      for (let i = 0; i < 50 && !document.querySelector(".admin-modal .swatch"); i++) await new Promise((r) => setTimeout(r, 200));
-      document.querySelector(".admin-modal .admin-panel")?.setAttribute("id", "shot-operate");
+      for (let i = 0; i < 50 && !document.querySelector(".settings-screen--org .settings-rail-item"); i++) await new Promise((r) => setTimeout(r, 200));
+      [...document.querySelectorAll(".settings-screen--org .settings-rail-item")].find((b) => /^(見た目|Appearance)$/.test((b.textContent || "").trim()))?.click();
+      for (let i = 0; i < 50 && !document.querySelector(".settings-screen--org .swatch"); i++) await new Promise((r) => setTimeout(r, 200));
+      document.querySelector(".settings-screen--org .admin-panel")?.setAttribute("id", "shot-operate");
     })()`,
     settle: 1500,
   },
@@ -3103,20 +3110,20 @@ const SCENES = [
     clip: "#shot-operate",
     pad: 8,
     sections: FOCUS_TREE,
-    width: 1500,
+    width: ADMIN_W,
     height: 1600,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
     action: `(async () => {
       document.querySelector(".acct-btn")?.click();
       await new Promise((r) => setTimeout(r, 500));
       [...document.querySelectorAll(".acct-item")].find((el) => /^\\s*(管理|Admin)\\s*$/.test(el.textContent || ""))?.click();
-      for (let i = 0; i < 50 && !document.querySelector(".admin-modal .settings-rail-item"); i++) await new Promise((r) => setTimeout(r, 200));
-      [...document.querySelectorAll(".admin-modal .settings-rail-item")].find((b) => /^(通信|Egress)$/.test((b.textContent || "").trim()))?.click();
-      for (let i = 0; i < 50 && !document.querySelector(".admin-modal .adm-egress-row"); i++) await new Promise((r) => setTimeout(r, 200));
+      for (let i = 0; i < 50 && !document.querySelector(".settings-screen--org .settings-rail-item"); i++) await new Promise((r) => setTimeout(r, 200));
+      [...document.querySelectorAll(".settings-screen--org .settings-rail-item")].find((b) => /^(通信|Egress)$/.test((b.textContent || "").trim()))?.click();
+      for (let i = 0; i < 50 && !document.querySelector(".settings-screen--org .adm-egress-row"); i++) await new Promise((r) => setTimeout(r, 200));
       await new Promise((r) => setTimeout(r, 800));
-      const m = document.querySelector(".admin-modal .settings-content") || document.querySelector(".admin-modal");
+      const m = document.querySelector(".settings-screen--org .settings-content") || document.querySelector(".settings-screen--org");
       if (m) { m.style.maxHeight = "none"; m.style.height = "auto"; }
-      (document.querySelector(".admin-modal .admin-stage") || document.querySelector(".admin-modal .admin-panel"))?.setAttribute("id", "shot-operate");
+      (document.querySelector(".settings-screen--org .admin-stage") || document.querySelector(".settings-screen--org .admin-panel"))?.setAttribute("id", "shot-operate");
     })()`,
     settle: 1500,
   },
@@ -3129,20 +3136,20 @@ const SCENES = [
     clip: "#shot-operate",
     pad: 8,
     sections: FOCUS_TREE,
-    width: 1500,
+    width: ADMIN_W,
     height: 1200,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
     action: `(async () => {
       document.querySelector(".acct-btn")?.click();
       await new Promise((r) => setTimeout(r, 500));
       [...document.querySelectorAll(".acct-item")].find((el) => /^\\s*(管理|Admin)\\s*$/.test(el.textContent || ""))?.click();
-      for (let i = 0; i < 50 && !document.querySelector(".admin-modal .settings-rail-item"); i++) await new Promise((r) => setTimeout(r, 200));
-      [...document.querySelectorAll(".admin-modal .settings-rail-item")].find((b) => /^(MCP ログイン許可ホスト|MCP sign-in hosts)$/.test((b.textContent || "").trim()))?.click();
-      for (let i = 0; i < 50 && !document.querySelector(".admin-modal textarea"); i++) await new Promise((r) => setTimeout(r, 200));
+      for (let i = 0; i < 50 && !document.querySelector(".settings-screen--org .settings-rail-item"); i++) await new Promise((r) => setTimeout(r, 200));
+      [...document.querySelectorAll(".settings-screen--org .settings-rail-item")].find((b) => /^(MCP ログイン許可ホスト|MCP sign-in hosts)$/.test((b.textContent || "").trim()))?.click();
+      for (let i = 0; i < 50 && !document.querySelector(".settings-screen--org textarea"); i++) await new Promise((r) => setTimeout(r, 200));
       await new Promise((r) => setTimeout(r, 800));
-      const m = document.querySelector(".admin-modal .settings-content") || document.querySelector(".admin-modal");
+      const m = document.querySelector(".settings-screen--org .settings-content") || document.querySelector(".settings-screen--org");
       if (m) { m.style.maxHeight = "none"; m.style.height = "auto"; }
-      (document.querySelector(".admin-modal .admin-stage") || document.querySelector(".admin-modal .admin-panel"))?.setAttribute("id", "shot-operate");
+      (document.querySelector(".settings-screen--org .admin-stage") || document.querySelector(".settings-screen--org .admin-panel"))?.setAttribute("id", "shot-operate");
     })()`,
     settle: 1500,
   },
@@ -3155,20 +3162,20 @@ const SCENES = [
     clip: "#shot-operate",
     pad: 8,
     sections: FOCUS_TREE,
-    width: 1500,
+    width: ADMIN_W,
     height: 1100,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
     action: `(async () => {
       document.querySelector(".acct-btn")?.click();
       await new Promise((r) => setTimeout(r, 500));
       [...document.querySelectorAll(".acct-item")].find((el) => /^\\s*(管理|Admin)\\s*$/.test(el.textContent || ""))?.click();
-      for (let i = 0; i < 50 && !document.querySelector(".admin-modal .settings-rail-item"); i++) await new Promise((r) => setTimeout(r, 200));
-      [...document.querySelectorAll(".admin-modal .settings-rail-item")].find((b) => /^(開発用ログイン|Dev sign-in)$/.test((b.textContent || "").trim()))?.click();
-      for (let i = 0; i < 50 && !document.querySelector(".admin-modal input[type=checkbox]"); i++) await new Promise((r) => setTimeout(r, 200));
+      for (let i = 0; i < 50 && !document.querySelector(".settings-screen--org .settings-rail-item"); i++) await new Promise((r) => setTimeout(r, 200));
+      [...document.querySelectorAll(".settings-screen--org .settings-rail-item")].find((b) => /^(開発用ログイン|Dev sign-in)$/.test((b.textContent || "").trim()))?.click();
+      for (let i = 0; i < 50 && !document.querySelector(".settings-screen--org input[type=checkbox]"); i++) await new Promise((r) => setTimeout(r, 200));
       await new Promise((r) => setTimeout(r, 800));
-      const m = document.querySelector(".admin-modal .settings-content") || document.querySelector(".admin-modal");
+      const m = document.querySelector(".settings-screen--org .settings-content") || document.querySelector(".settings-screen--org");
       if (m) { m.style.maxHeight = "none"; m.style.height = "auto"; }
-      (document.querySelector(".admin-modal .admin-stage") || document.querySelector(".admin-modal .admin-panel"))?.setAttribute("id", "shot-operate");
+      (document.querySelector(".settings-screen--org .admin-stage") || document.querySelector(".settings-screen--org .admin-panel"))?.setAttribute("id", "shot-operate");
     })()`,
     settle: 1500,
   },
@@ -3181,18 +3188,18 @@ const SCENES = [
     clip: "#shot-operate",
     pad: 8,
     sections: FOCUS_TREE,
-    width: 1500,
+    width: ADMIN_W,
     height: 1100,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
     action: `(async () => {
       document.querySelector(".acct-btn")?.click();
       await new Promise((r) => setTimeout(r, 500));
       [...document.querySelectorAll(".acct-item")].find((el) => /^\\s*(管理|Admin)\\s*$/.test(el.textContent || ""))?.click();
-      for (let i = 0; i < 50 && !document.querySelector(".admin-modal .settings-rail-item"); i++) await new Promise((r) => setTimeout(r, 200));
-      for (let i = 0; i < 50 && ![...document.querySelectorAll(".admin-modal .settings-rail-item")].some((b) => /^(スロット|Slots)$/.test((b.textContent || "").trim())); i++) await new Promise((r) => setTimeout(r, 200));
-      [...document.querySelectorAll(".admin-modal .settings-rail-item")].find((b) => /^(スロット|Slots)$/.test((b.textContent || "").trim()))?.click();
-      for (let i = 0; i < 50 && !document.querySelector(".admin-modal .pool-table"); i++) await new Promise((r) => setTimeout(r, 200));
-      document.querySelector(".admin-modal .pool-view .admin-panel")?.setAttribute("id", "shot-operate");
+      for (let i = 0; i < 50 && !document.querySelector(".settings-screen--org .settings-rail-item"); i++) await new Promise((r) => setTimeout(r, 200));
+      for (let i = 0; i < 50 && ![...document.querySelectorAll(".settings-screen--org .settings-rail-item")].some((b) => /^(スロット|Slots)$/.test((b.textContent || "").trim())); i++) await new Promise((r) => setTimeout(r, 200));
+      [...document.querySelectorAll(".settings-screen--org .settings-rail-item")].find((b) => /^(スロット|Slots)$/.test((b.textContent || "").trim()))?.click();
+      for (let i = 0; i < 50 && !document.querySelector(".settings-screen--org .pool-table"); i++) await new Promise((r) => setTimeout(r, 200));
+      document.querySelector(".settings-screen--org .pool-view .admin-panel")?.setAttribute("id", "shot-operate");
     })()`,
     settle: 1500,
   },
@@ -3206,20 +3213,20 @@ const SCENES = [
     clip: ["#shot-hib", "#shot-backup"],
     pad: 8,
     sections: FOCUS_TREE,
-    width: 1500,
+    width: ADMIN_W,
     height: 1600,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
     action: `(async () => {
       document.querySelector(".acct-btn")?.click();
       await new Promise((r) => setTimeout(r, 500));
       [...document.querySelectorAll(".acct-item")].find((el) => /^\\s*(管理|Admin)\\s*$/.test(el.textContent || ""))?.click();
-      for (let i = 0; i < 50 && !document.querySelector(".admin-modal .tenant-card"); i++) await new Promise((r) => setTimeout(r, 200));
+      for (let i = 0; i < 50 && !document.querySelector(".settings-screen--org .tenant-card"); i++) await new Promise((r) => setTimeout(r, 200));
       // The pool probe decides whether the fields render; give it time before opening the tenant.
       await new Promise((r) => setTimeout(r, 1000));
-      document.querySelector(".admin-modal .tenant-card")?.click();
-      const findGroup = (re) => [...document.querySelectorAll(".admin-modal .admin-fgroup")].find((g) => re.test(g.querySelector("h4")?.textContent || ""));
+      document.querySelector(".settings-screen--org .tenant-card")?.click();
+      const findGroup = (re) => [...document.querySelectorAll(".settings-screen--org .admin-fgroup")].find((g) => re.test(g.querySelector("h4")?.textContent || ""));
       for (let i = 0; i < 50 && !findGroup(/使われない home の退避|Hibernate unused homes/); i++) await new Promise((r) => setTimeout(r, 200));
-      const m = document.querySelector(".admin-modal .settings-content") || document.querySelector(".admin-modal");
+      const m = document.querySelector(".settings-screen--org .settings-content") || document.querySelector(".settings-screen--org");
       if (m) { m.style.maxHeight = "none"; m.style.height = "auto"; }
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
       const fill = (g, v) => { const el = g?.querySelector("input"); if (el) { setter.call(el, v); el.dispatchEvent(new Event("input", { bubbles: true })); } };
@@ -3243,17 +3250,18 @@ const SCENES = [
     clip: "#shot-operate-gpu",
     pad: 8,
     sections: FOCUS_TREE,
-    width: 1500,
+    width: ADMIN_W,
     height: 1300,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
     action: `(async () => {
       document.querySelector(".acct-btn")?.click();
       await new Promise((r) => setTimeout(r, 500));
       [...document.querySelectorAll(".acct-item")].find((el) => /^\\s*(管理|Admin)\\s*$/.test(el.textContent || ""))?.click();
-      for (let i = 0; i < 50 && !document.querySelector(".admin-modal .settings-rail-item"); i++) await new Promise((r) => setTimeout(r, 200));
-      [...document.querySelectorAll(".admin-modal .settings-rail-item")].find((b) => /^(推論エンジン|Inference engines)$/.test((b.textContent || "").trim()))?.click();
-      for (let i = 0; i < 50 && !document.querySelector(".admin-modal .engines-class"); i++) await new Promise((r) => setTimeout(r, 200));
-      document.querySelector(".admin-modal .admin-panel")?.setAttribute("id", "shot-operate-gpu");
+      // The item comes with the answer of the engines probe, after the rest of the rail.
+      for (let i = 0; i < 50 && ![...document.querySelectorAll(".settings-screen--org .settings-rail-item")].some((b) => /^(推論エンジン|Inference engines)$/.test((b.textContent || "").trim())); i++) await new Promise((r) => setTimeout(r, 200));
+      [...document.querySelectorAll(".settings-screen--org .settings-rail-item")].find((b) => /^(推論エンジン|Inference engines)$/.test((b.textContent || "").trim()))?.click();
+      for (let i = 0; i < 50 && !document.querySelector(".settings-screen--org .engines-class"); i++) await new Promise((r) => setTimeout(r, 200));
+      document.querySelector(".settings-screen--org .admin-panel")?.setAttribute("id", "shot-operate-gpu");
     })()`,
     settle: 1500,
   },
@@ -3265,17 +3273,18 @@ const SCENES = [
     clip: "#shot-operate-gpu",
     pad: 8,
     sections: FOCUS_TREE,
-    width: 1500,
+    width: ADMIN_W,
     height: 1500,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
     action: `(async () => {
       document.querySelector(".acct-btn")?.click();
       await new Promise((r) => setTimeout(r, 500));
       [...document.querySelectorAll(".acct-item")].find((el) => /^\\s*(管理|Admin)\\s*$/.test(el.textContent || ""))?.click();
-      for (let i = 0; i < 50 && !document.querySelector(".admin-modal .settings-rail-item"); i++) await new Promise((r) => setTimeout(r, 200));
-      [...document.querySelectorAll(".admin-modal .settings-rail-item")].find((b) => /^(推論エンジン|Inference engines)$/.test((b.textContent || "").trim()))?.click();
-      for (let i = 0; i < 50 && !document.querySelector(".admin-modal .engines-history"); i++) await new Promise((r) => setTimeout(r, 200));
-      const d = document.querySelector(".admin-modal .engines-history");
+      // The item comes with the answer of the engines probe, after the rest of the rail.
+      for (let i = 0; i < 50 && ![...document.querySelectorAll(".settings-screen--org .settings-rail-item")].some((b) => /^(推論エンジン|Inference engines)$/.test((b.textContent || "").trim())); i++) await new Promise((r) => setTimeout(r, 200));
+      [...document.querySelectorAll(".settings-screen--org .settings-rail-item")].find((b) => /^(推論エンジン|Inference engines)$/.test((b.textContent || "").trim()))?.click();
+      for (let i = 0; i < 50 && !document.querySelector(".settings-screen--org .engines-history"); i++) await new Promise((r) => setTimeout(r, 200));
+      const d = document.querySelector(".settings-screen--org .engines-history");
       // Only the history: the rest of the row is the operate-gpu-engine picture, and with it
       // above, the opened grid runs past the bottom of the modal.
       for (const el of d.parentElement.children) if (el !== d) el.style.display = "none";
@@ -3307,17 +3316,17 @@ const SCENES = [
     clip: "#shot-operate-gpu",
     pad: 8,
     sections: FOCUS_TREE,
-    width: 1500,
+    width: ADMIN_W,
     height: 1100,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
     action: `(async () => {
       document.querySelector(".acct-btn")?.click();
       await new Promise((r) => setTimeout(r, 500));
       [...document.querySelectorAll(".acct-item")].find((el) => /^\\s*(管理|Admin)\\s*$/.test(el.textContent || ""))?.click();
-      for (let i = 0; i < 50 && !document.querySelector(".admin-modal .settings-rail-item"); i++) await new Promise((r) => setTimeout(r, 200));
-      [...document.querySelectorAll(".admin-modal .settings-rail-item")].find((b) => /^(読み上げ|Read aloud)$/.test((b.textContent || "").trim()))?.click();
-      for (let i = 0; i < 50 && !document.querySelector(".admin-modal .ds-userdict"); i++) await new Promise((r) => setTimeout(r, 200));
-      document.querySelector(".admin-modal .admin-stage")?.setAttribute("id", "shot-operate-gpu");
+      for (let i = 0; i < 50 && !document.querySelector(".settings-screen--org .settings-rail-item"); i++) await new Promise((r) => setTimeout(r, 200));
+      [...document.querySelectorAll(".settings-screen--org .settings-rail-item")].find((b) => /^(読み上げ|Read aloud)$/.test((b.textContent || "").trim()))?.click();
+      for (let i = 0; i < 50 && !document.querySelector(".settings-screen--org .ds-userdict"); i++) await new Promise((r) => setTimeout(r, 200));
+      document.querySelector(".settings-screen--org .admin-stage")?.setAttribute("id", "shot-operate-gpu");
     })()`,
     settle: 1500,
   },
@@ -3334,17 +3343,18 @@ const SCENES = [
     clip: "#shot-operate",
     pad: 8,
     sections: FOCUS_TREE,
-    width: 1500,
+    width: ADMIN_W,
     height: 1400,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
     action: `(async () => {
       document.querySelector(".acct-btn")?.click();
       await new Promise((r) => setTimeout(r, 500));
       [...document.querySelectorAll(".acct-item")].find((el) => /^\\s*(管理|Admin)\\s*$/.test(el.textContent || ""))?.click();
-      for (let i = 0; i < 50 && !document.querySelector(".admin-modal .settings-rail-item"); i++) await new Promise((r) => setTimeout(r, 200));
-      [...document.querySelectorAll(".admin-modal .settings-rail-item")].find((b) => /^(推論エンジン|Inference engines)$/.test((b.textContent || "").trim()))?.click();
+      // The item comes with the answer of the engines probe, after the rest of the rail.
+      for (let i = 0; i < 50 && ![...document.querySelectorAll(".settings-screen--org .settings-rail-item")].some((b) => /^(推論エンジン|Inference engines)$/.test((b.textContent || "").trim())); i++) await new Promise((r) => setTimeout(r, 200));
+      [...document.querySelectorAll(".settings-screen--org .settings-rail-item")].find((b) => /^(推論エンジン|Inference engines)$/.test((b.textContent || "").trim()))?.click();
       for (let i = 0; i < 50 && !document.querySelector(${JSON.stringify(target)}); i++) await new Promise((r) => setTimeout(r, 200));
-      const m = document.querySelector(".admin-modal");
+      const m = document.querySelector(".settings-screen--org");
       if (m) { m.style.height = "1300px"; m.style.maxHeight = "none"; }
       const el = document.querySelector(${JSON.stringify(target)});
       el?.setAttribute("id", "shot-operate");
@@ -3460,7 +3470,7 @@ const SCENES = [
     clip: ".audit-view",
     pad: 8,
     sections: FOCUS_TREE,
-    width: 1400,
+    width: TENANT_W,
     height: 1000,
     layout: { cols: [col("c0", [pane("p0", null, { kind: "home" })])], colRatios: [1], activeId: "p0" },
     action: `(async () => {${openTenantSection("/^(監査|Audit)$/")}
@@ -3475,7 +3485,7 @@ const SCENES = [
     clip: ".usage-view .monthly-trend",
     pad: 8,
     sections: FOCUS_TREE,
-    width: 1400,
+    width: TENANT_W,
     height: 1200,
     layout: { cols: [col("c0", [pane("p0", null, { kind: "home" })])], colRatios: [1], activeId: "p0" },
     action: `(async () => {${openTenantSection("/^(稼働時間|Running time)$/")}
@@ -3492,7 +3502,7 @@ const SCENES = [
     clip: ".adm-mcp-form",
     pad: 8,
     sections: FOCUS_TREE,
-    width: 1400,
+    width: TENANT_W,
     height: 1400,
     layout: { cols: [col("c0", [pane("p0", null, { kind: "home" })])], colRatios: [1], activeId: "p0" },
     action: `(async () => {${openTenantSection("/^(MCP 配布|MCP distribution)$/")}
@@ -3525,7 +3535,7 @@ const SCENES = [
     clip: ".ext-memory",
     pad: 8,
     sections: FOCUS_TREE,
-    width: 1400,
+    width: TENANT_W,
     height: 1000,
     layout: { cols: [col("c0", [pane("p0", null, { kind: "home" })])], colRatios: [1], activeId: "p0" },
     action: `(async () => {${openTenantSection("/^(外部からのメモリ利用|External memory access)$/")}
@@ -3540,7 +3550,7 @@ const SCENES = [
     clip: ".watch-src",
     pad: 8,
     sections: FOCUS_TREE,
-    width: 1400,
+    width: TENANT_W,
     height: 1000,
     layout: { cols: [col("c0", [pane("p0", null, { kind: "home" })])], colRatios: [1], activeId: "p0" },
     action: `(async () => {${openTenantSection("/^(ウォッチのソース|Watch sources)$/")}

@@ -21,8 +21,9 @@ export const admin = {
   "tenant.ssh_load_failed": "Workspace SSH の設定を読み込めませんでした。",
   "tenant.ssh_save_failed": "Workspace SSH の設定を保存できませんでした。",
 
-  // --- 管理（features/settings/AdminTab.tsx。super_admin / tenant_admin）---
+  // --- admin (the Deployment scope and what it shares with tenant settings)---
   "admin.title": "管理",
+  "admin.back": "デプロイメント設定一覧",
   "admin.forbidden": "権限がありません（super_admin のみ）。",
   "admin.deploy_warn_plaintext_secrets":
     "このデプロイメントにはマスターキー（AF_MASTER_KEY）がありません。メンバーが保存した認証情報（git のトークン・Claude のトークン・API キー・MCP やチャット連携の接続情報）は、各ホームに暗号化されずに置かれています。Control Plane の環境変数にキーを設定して再起動し、既存のワークスペースをすべて停止してから起動し直してください（動いたままのものはまだ鍵を持ちません）。そのあとでメンバーが保存していた認証情報をつなぎ直します。暗号化されていない古いファイルは削除するまで各ホームとバックアップに残るので、削除してその認証情報をローテーションしてください。",
@@ -117,7 +118,7 @@ export const admin = {
   "admin.delete_tenant_confirm": "削除する",
   "admin.delete_tenant_body": "テナントの設定（上限・サインイン規則・接続元制限・サインイン方法・MCP 配布）と、外したメンバーの行を削除します。取り消せません。",
   "admin.delete_tenant_kept": "監査ログ・クラウド費用・稼働時間は残ります（テナント欄は空になります）。",
-  // --- テナント配布 MCP（docs/log/48 P4・AdminTab の McpAdminView）---
+  // --- Tenant-distributed MCP servers (docs/log/48 P4, McpAdminView)---
   "admin.mcp_intro":
     "テナントの全メンバーへ配布する MCP サーバーです。配布できるのはリモート（Streamable HTTP）だけで、コマンドを起動する stdio は配布できません（管理者が全員のコンテナで任意のコマンドを実行できることと等価になるため）。",
   "admin.mcp_distributed": "配布中の MCP サーバー",
@@ -795,7 +796,7 @@ export const admin = {
   "admin.remove_keeps": "ワークスペース・home・保存済みの認証情報は残ります（消すには先に「ホームのクリーンアップ」を使ってください）。",
   "admin.remove_undo": "戻すには、同じメールアドレスでもう一度「メンバー追加」してください。",
 
-  // --- tenant settings (the tenant administrator's surface). The admin modal is the whole
+  // --- tenant settings (the tenant administrator's surface). Deployment is the whole
   // deployment and personal settings are oneself; this is the tenant one administers. The text
   // of the panels themselves keeps its admin.* keys. ---
   "tenant.title": "テナント設定",
@@ -1270,8 +1271,6 @@ export const admin = {
   "admin.model_access_caps_note": "全テナント共通の制限を、1 つのテナントについてさらに狭めます。テナントの管理者はこの下で自分たちの制限を決めますが、この制限は変更できません。",
   "admin.model_access_tenant": "テナント",
   "admin.model_access_no_tenants": "テナントはまだありません。",
-  "admin.model_access_open_discard_title": "このページを離れますか？",
-  "admin.model_access_open_discard_body": "全テナント共通の制限に、保存していない変更があります。テナントを開くと、その変更は消えます。",
   "admin.model_access_col_cap": "デプロイメント管理者からの制限",
   "admin.model_access_col_own": "テナント自身の制限",
   "admin.model_access_tenants_note": "テナントを開くと、そのテナントのモデルの利用ページで、デプロイメント管理者からの制限と提供モデルの許可を変えられます。このタブを初めて開いたときに、テナントごとに 20 件ずつ読み込みます。",

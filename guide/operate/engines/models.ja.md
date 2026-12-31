@@ -1,6 +1,6 @@
 ---
 audience: "デプロイメント自前の推論エンジンにモデルを入れるデプロイメント管理者（super_admin）"
-source_of_truth: "管理モーダルの「推論エンジン」→「モデルカタログ」と「API トークン」（`console/src/features/settings/admin/`）、Control Plane の取り込み（`control-plane/engine_*.go`）"
+source_of_truth: "「管理」の「推論エンジン」→「モデルカタログ」と「API トークン」（`console/src/features/settings/admin/`）、Control Plane の取り込み（`control-plane/engine_*.go`）"
 ---
 
 # 推論エンジンにモデルを取り込む

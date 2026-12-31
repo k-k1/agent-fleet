@@ -111,7 +111,6 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root?.unmount());
   act(() => useSettingsUI.getState().closeSettings());
-  act(() => useSettingsUI.getState().closeAdmin());
   act(() => setSettings({ agentEnabled: {} }));
   root = null;
   host.remove();
@@ -415,7 +414,7 @@ describe("tenant settings and Admin in the search", () => {
     expect(place("tenant.network.addresses")).toBe(`${t("tenant.title")} › ${t("tenant.tab_network")}`);
   });
 
-  it("open in the Tenant scope or in Admin, and nothing is written", async () => {
+  it("open in the Tenant or the Deployment scope, and nothing is written", async () => {
     administers(true);
     await open();
     const choose = async (text: string, id: string) => {
@@ -425,16 +424,15 @@ describe("tenant settings and Admin in the search", () => {
     };
     const ui = () => useSettingsUI.getState();
     await choose("allowed source addresses", "tenant.network.addresses");
-    expect(ui()).toMatchObject({ settingsOpen: true, settingsArea: "tenant", adminOpen: false, orgItem: { id: "tenant.network.addresses", section: "network", slug: "" } });
+    expect(ui()).toMatchObject({ settingsOpen: true, settingsArea: "tenant", orgItem: { id: "tenant.network.addresses", section: "network", slug: "" } });
     await choose("audit", "page:tenant.audit");
     expect(ui()).toMatchObject({ settingsOpen: true, settingsArea: "tenant", tenantSection: "audit" });
     expect(q(".settings-current")!.textContent).toBe(t("tenant.tab_audit"));
     await choose("audit", "page:deployment.audit");
-    expect(ui()).toMatchObject({ settingsOpen: true, adminOpen: true, orgItem: { id: "deployment.audit", section: "audit" } });
-    act(() => ui().closeAdmin());
-    // A tenant's item that only Admin draws.
+    expect(ui()).toMatchObject({ settingsOpen: true, settingsArea: "deployment", orgItem: { id: "deployment.audit", section: "audit" } });
+    // A tenant's item that only a super_admin has.
     await choose(t("admin.hibernate_after"), "tenant.limits.home-hibernate");
-    expect(ui()).toMatchObject({ adminOpen: true, orgItem: { id: "tenant.limits.home-hibernate" } });
+    expect(ui()).toMatchObject({ settingsArea: "deployment", orgItem: { id: "tenant.limits.home-hibernate" } });
     expect(ui().settingsSection).toBe("display");
     expect(requests.filter((r) => r.method !== "GET")).toEqual([]);
   });
