@@ -53,8 +53,7 @@ export function useTenantPages(
   const memberTarget = useSettingsUI((s) => s.tenantMemberTarget);
   const slugTarget = useSettingsUI((s) => s.tenantSlugTarget);
   const clearMemberTarget = useSettingsUI((s) => s.clearTenantMemberTarget);
-  // A link to an item of tenant settings. The tenant it names stays the one asked for even when the
-  // list turns out not to have it: falling back to another would show the wrong tenant's settings.
+  // A link to an item of tenant settings.
   const link = useSettingsUI((s) => (s.orgItem?.dialog === "tenant" ? s.orgItem : null));
   const askedSlug = memberTarget?.slug || slugTarget?.slug || link?.slug || "";
 
@@ -98,13 +97,21 @@ export function useTenantPages(
     if (isMemberAsked(member)) clearMemberTarget();
   });
 
+  // The tenant a link or notice names stays the one asked for even when the list turns out not to have
+  // it: falling back to another would show the wrong tenant's settings.
   const named = useRef("");
   useEffect(() => {
-    if (link) named.current = link.slug;
-  }, [link]);
+    named.current = askedSlug;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a request is taken once; its targets are cleared later
+  }, [ask]);
+  // Only the newest read counts: one begun before the scope was left would put its older tenants under
+  // a form being filled in, which takes the stored values again.
+  const reads = useRef(0);
   const load = useCallback(async () => {
+    const read = ++reads.current;
     try {
       const d = await getAdminTenants();
+      if (read !== reads.current) return;
       if (!isOk(d)) {
         setForbidden(true);
         return;
@@ -114,13 +121,14 @@ export function useTenantPages(
       setIsSuper(!!d.super_admin);
       setSlug((cur) => (cur && cur === named.current ? cur : ownTenant(list, cur)));
     } catch {
-      setForbidden(true);
+      if (read === reads.current) setForbidden(true);
     }
   }, []);
   useEffect(() => {
     if (!active) return;
     load();
     return () => {
+      reads.current++;
       named.current = "";
     };
   }, [active, load]);

@@ -10,6 +10,8 @@ vi.setConfig({ testTimeout: 30_000 });
 let tenants: { slug: string; name: string }[] = [];
 let engines: { key: string }[] = [];
 let forbidden = false;
+/** While set, a read of the tenants waits here for the test to answer it. */
+let held: ((answer: unknown) => void)[] | null = null;
 const answer = (path: string): unknown => {
   if (path === "api/admin/tenants") return forbidden ? { error: { code: "forbidden" } } : { tenants, super_admin: false };
   if (path === "api/admin/engines") return { engines };
@@ -22,7 +24,8 @@ const answer = (path: string): unknown => {
 };
 vi.mock("../../core/api/client.ts", async (importActual) => ({
   ...(await importActual<typeof import("../../core/api/client.ts")>()),
-  api: (path: string) => Promise.resolve(answer(path)),
+  api: (path: string) =>
+    held && path === "api/admin/tenants" ? new Promise((r) => held!.push(r)) : Promise.resolve(answer(path)),
   apiJSON: () => Promise.resolve({}),
 }));
 vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
@@ -104,6 +107,7 @@ beforeEach(() => {
   localStorage.clear();
   phone.on = false;
   forbidden = false;
+  held = null;
   engines = [];
   openEngineAdd.mockClear();
   tenants = [
@@ -169,6 +173,45 @@ describe("the Tenant scope", () => {
     tenants = [{ slug: "beta", name: "Beta renamed" }];
     await click('[data-scope="tenant"]');
     expect(q(".settings-head .settings-tenant")!.textContent).toContain("Beta renamed");
+  });
+
+  it.each([
+    ["the tenants as they were", { tenants: [{ slug: "acme", name: "Old Corp" }], super_admin: true }],
+    ["a refusal", { error: { code: "forbidden" } }],
+    ["no answer at all", null],
+  ])("keeps what was typed when a read from before it was left brings %s", async (_what, late) => {
+    held = [];
+    await open(() => ui.getState().openTenantSettings("limits"));
+    await click('[data-scope="connections"]');
+    await click('[data-scope="tenant"]');
+    const [first, second] = held;
+    await run(() => second({ tenants: [{ slug: "acme", name: "Acme Corp" }], super_admin: true }));
+    const field = () => q<HTMLInputElement>('.settings-content input[type="number"]')!;
+    await type(field(), "77");
+    await run(() => first(late));
+    expect(field()?.value).toBe("77");
+    expect(q(".settings-tenant-name")!.textContent).toBe("Acme Corp");
+  });
+
+  it.each([
+    ["a notice about a page", "network", {}],
+    ["a notice about a member", "members", { userKey: "ann-gone" }],
+    ["a notice about an app", "gitoauth", { app: "teams" }],
+  ])("shows no other tenant when %s names one that is not theirs", async (_what, section, opts) => {
+    const ask = () => ui.getState().openTenantSettings(section, { slug: "gone", ...opts });
+    const said = () => [q(".settings-link-miss")?.textContent, q(".settings-content .admin-panel, .member-card")];
+    await open(ask);
+    expect(said()).toEqual([t("set.link_tenant"), null]);
+    expect(picker()!.value).toBe("");
+    await pickTenant("beta");
+    expect([picker()!.value, q(".settings-link-miss")]).toEqual(["beta", null]);
+    // Also with the screen open already, and for someone who administers none.
+    await run(ask);
+    expect(said()).toEqual([t("set.link_tenant"), null]);
+    await click('[data-scope="connections"]');
+    tenants = [];
+    await run(ask);
+    expect(said()).toEqual([t("set.link_tenant"), null]);
   });
 
   it("does not come back to the page that opens the model catalogue", async () => {
