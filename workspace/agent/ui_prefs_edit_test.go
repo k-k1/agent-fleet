@@ -311,6 +311,15 @@ func TestThePrefsCopyNeverUndoesTheSave(t *testing.T) {
 			link(t, prefs+".real", name)
 			link(t, name, prefs)
 		}, true},
+		// A hard link stands in for one entry seen under two paths, which takes a mount.
+		"a link on the way is the name under another path": {func(t *testing.T, prefs, name string) {
+			move(t, prefs, prefs+".real")
+			link(t, prefs+".real", prefs+".mid")
+			link(t, prefs+".mid", prefs)
+			if err := os.Link(prefs+".mid", name); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
 		"the name is a linked directory on the way": {func(t *testing.T, prefs, name string) {
 			real := filepath.Join(filepath.Dir(prefs), "real")
 			move(t, prefs, filepath.Join(real, "p.json"))

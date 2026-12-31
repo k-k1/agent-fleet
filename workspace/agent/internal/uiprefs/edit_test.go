@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -148,5 +149,25 @@ func TestEncode(t *testing.T) {
 	}
 	if _, err := Encode(map[string]any{"a": deep}); err == nil {
 		t.Fatal("stored something that cannot be read back")
+	}
+}
+
+// A name that cannot be looked at is not the end of the chain: what lies behind it is unknown.
+func TestLinkChainStopsOnlyAtWhatIsNotThere(t *testing.T) {
+	dir := t.TempDir()
+	for name, c := range map[string]struct {
+		to string
+		ok bool
+	}{
+		"dangling":   {"missing", true},
+		"unreadable": {strings.Repeat("n", 300), false}, // ENAMETOOLONG, also for root
+	} {
+		at := filepath.Join(dir, name)
+		if err := os.Symlink(c.to, at); err != nil {
+			t.Fatal(err)
+		}
+		if chain, err := linkChain(at); (err == nil) != c.ok {
+			t.Errorf("%s: %v, %v", name, chain, err)
+		}
 	}
 }

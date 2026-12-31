@@ -252,7 +252,18 @@ func leadsToPrefs(name string) bool {
 		return true
 	}
 	chain, err := linkChain(Path())
-	return err != nil || slices.Contains(chain, filepath.Join(dir, filepath.Base(name)))
+	if err != nil || slices.Contains(chain, filepath.Join(dir, filepath.Base(name))) {
+		return true
+	}
+	// One entry can have two spellings: a bind mount, or a volume that ignores case.
+	at, err := os.Lstat(name)
+	if err != nil {
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	return slices.ContainsFunc(chain, func(p string) bool {
+		fi, err := os.Lstat(p)
+		return err != nil || os.SameFile(at, fi)
+	})
 }
 
 // Drop removes the copy again, after a save that failed.

@@ -2,6 +2,7 @@ package uiprefs
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -749,6 +750,9 @@ func linkChain(path string) ([]string, error) {
 		path = filepath.Join(dir, name)
 		chain = append(chain, path)
 		fi, err := os.Lstat(path)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
 		if err != nil || fi.Mode()&os.ModeSymlink == 0 {
 			return chain, nil
 		}
