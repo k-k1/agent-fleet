@@ -72,6 +72,7 @@ const { useReposStore } = await import("../repos/store.ts");
 const { useSpacesStore } = await import("../spaces/store.ts");
 const { attachLastKey } = await import("./attachPlan.ts");
 const { getSettings, setSettings, cancelPrefsTimersForTest } = await import("../../lib/settings.ts");
+const { itHoldsPrefsSaves } = await import("../../test/prefsSavesHeld.ts");
 const saveDefaultRoute = (route?: string, connection?: string) => {
   setSettings({ agentLaunchDefaults: { ...getSettings().agentLaunchDefaults, claude: { ...getSettings().agentLaunchDefaults.claude, route: route ? { route, ...(connection ? { connection } : {}) } : undefined } } });
   setLocale("ja");
@@ -151,10 +152,12 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  await act(async () => root.unmount());
-  host.remove();
+  await act(async () => root?.unmount());
+  host?.remove();
   document.body.innerHTML = "";
 });
+
+itHoldsPrefsSaves(await import("../../lib/settings.ts"));
 
 describe("start a studio from a working-copy row", () => {
   it("will not start until an image model is picked", async () => {

@@ -89,6 +89,7 @@ const { parseKindCatalog, setKindCatalog } = await import("../../agents/kindCata
 const { resetAttachDraftDB } = await import("../../lib/attachDraft.ts");
 const { t } = await import("../../lib/i18n/index.ts");
 const { cancelPrefsTimersForTest } = await import("../../lib/settings.ts");
+const { itHoldsPrefsSaves } = await import("../../test/prefsSavesHeld.ts");
 const device = await import("../../lib/device.ts");
 import type { LaunchOpts, LaunchResult } from "./LaunchModal.tsx";
 import { openAccess } from "../../test/launchAccess.ts";
@@ -268,6 +269,8 @@ it("focuses the prompt on open and restores the opener when the dialog closes", 
     pointer.mockRestore();
   }
 });
+
+itHoldsPrefsSaves(await import("../../lib/settings.ts"));
 
 // ADR 0142 decision 7: what -> where -> details. The prompt comes first with the run-with strip
 // (agent, route, model) under it, then the place, then one Details fold holding the rest; nothing

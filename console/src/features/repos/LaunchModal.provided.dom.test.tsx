@@ -22,6 +22,7 @@ vi.mock("../../core/api/client.ts", () => ({
 
 const { LaunchModal } = await import("./LaunchModal.tsx");
 const { getSettings, setSettings, cancelPrefsTimersForTest } = await import("../../lib/settings.ts");
+const { itHoldsPrefsSaves } = await import("../../test/prefsSavesHeld.ts");
 const { rememberBedrockModel } = await import("./bedrockProfiles.ts");
 const { fmtDateTime } = await import("../../lib/intl.ts");
 const { resetAttachDraftDB } = await import("../../lib/attachDraft.ts");
@@ -127,6 +128,8 @@ const press = async () => {
   await act(async () => launchBtn().click());
   await turns(2);
 };
+
+itHoldsPrefsSaves(await import("../../lib/settings.ts"));
 
 describe("the deployment's provided route", () => {
   it("offers only the source's models, shows the budget left and sends the picked model", async () => {

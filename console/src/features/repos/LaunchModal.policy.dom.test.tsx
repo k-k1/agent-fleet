@@ -34,6 +34,7 @@ vi.mock("../../core/api/client.ts", () => ({
 const { LaunchModal } = await import("./LaunchModal.tsx");
 const { resetAttachDraftDB } = await import("../../lib/attachDraft.ts");
 const { getSettings, setSettings, cancelPrefsTimersForTest } = await import("../../lib/settings.ts");
+const { itHoldsPrefsSaves } = await import("../../test/prefsSavesHeld.ts");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { useSettingsUI } = await import("../settings/store.ts");
@@ -121,6 +122,8 @@ afterEach(() => {
   root = null;
   host.remove();
 });
+
+itHoldsPrefsSaves(await import("../../lib/settings.ts"));
 
 describe("route step", () => {
   it("lists only the allowed routes, before the model", async () => {

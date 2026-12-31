@@ -57,6 +57,7 @@ const { elicitQuestions, guardReply, isGoogleServer, HEAD } = await import("./tr
 const { questionTranslateSource } = await import("../mirror/questionTranslate.ts");
 const { t } = await import("../../lib/i18n/index.ts");
 const { setSettings, cancelPrefsTimersForTest } = await import("../../lib/settings.ts");
+const { itHoldsPrefsSaves } = await import("../../test/prefsSavesHeld.ts");
 const { useTenantStore } = await import("../../core/store/tenant.ts");
 
 const held = {
@@ -132,6 +133,8 @@ const TRANSLATED = [
   "`Q1.text` このエージェントは、承認済みの一覧の外にある内容を読む許可を求めています。",
   "`Q1.O3.label` この送信者を許可",
 ].join("\n\n");
+
+itHoldsPrefsSaves(await import("../../lib/settings.ts"));
 
 describe("the MCP confirmation card's translation", () => {
   it("asks only for the server's free text, under its own head, never a known label, the tool or the arguments", async () => {
