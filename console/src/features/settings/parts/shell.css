@@ -229,6 +229,18 @@
   font-weight: 600;
 }
 
+/* An agent's page has its state at the end of the line, or under the name where both do not fit. */
+.settings-modal .settings-rail-item--state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+}
+
+.settings-rail-item--state > span {
+  margin-left: auto;
+}
+
 /* The search stays at the top of the rail while the pages or the results scroll under it. */
 .settings-search {
   position: sticky;

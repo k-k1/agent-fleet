@@ -284,32 +284,14 @@ A setting is changed by the reader, on its page. Never offer to change one, and 
 
 - `about.page` このアプリについて / About
 
-### モデルの認証情報 / Model credentials
+### 接続状態 / Connection status
 
-- `credentials.claude` Claude Code
-- `credentials.codex` Codex
-- `credentials.opencode` OpenCode
-- `credentials.agy` Antigravity
-- `credentials.muse` Muse Code
-- `credentials.copilot` GitHub Copilot
-- `credentials.cursor` Cursor
-- `credentials.grok` Grok Build
-- `credentials.kiro` Kiro
-- `credentials.lcpp` llama.cpp
-- `credentials.opencode.enabled` OpenCode: opencode を使う / Use opencode
-- `credentials.opencode.usage` OpenCode: opencode.ai への課金 / opencode.ai billing
 - `credentials.remove-unusable` 削除する / Remove them
 - `credentials.reset-own` 自分の設定をリセット / Reset my settings
-- `credentials.pi` Pi · ChatGPT
-- `credentials.anthropic` Anthropic API キー / Anthropic API key
-- `credentials.openai` OpenAI API キー / OpenAI API key
-- `credentials.google` Gemini API キー / Gemini API key
-- `credentials.provider-keys` その他のプロバイダのキー / Other provider keys
-- `credentials.amazon-bedrock` Amazon Bedrock
-- `credentials.af-engine` このデプロイメントのエンジン / This deployment's engine
 
-### エージェント / Agents
+### Claude Code
 
+- `credentials.claude` Claude Code
 - `agents.claude.enabled` Claude Code: このエージェントを使う / Use this agent
 - `agents.claude.route` Claude Code: デフォルトの経路 / Default route
 - `agents.claude.model` Claude Code: デフォルトモデル / Default model
@@ -327,6 +309,10 @@ A setting is changed by the reader, on its page. Never offer to change one, and 
 - `agents.claude.notifications` Claude Code: 通知 / Notifications
 - `agents.claude.idle-compaction` Claude Code: アイドル中の自動圧縮 / Idle compaction
 - `agents.claude.compact-window` Claude Code: 約 40 万トークンでの自動圧縮 / Auto-compact at about 400K
+
+### Codex
+
+- `credentials.codex` Codex
 - `agents.codex.enabled` Codex: このエージェントを使う / Use this agent
 - `agents.codex.route` Codex: デフォルトの経路 / Default route
 - `agents.codex.model` Codex: デフォルトモデル / Default model
@@ -338,40 +324,13 @@ A setting is changed by the reader, on its page. Never offer to change one, and 
 - `agents.codex.remember-defaults` Codex: Codex 自身のモデルと推論レベルを記憶 / Remember Codex's own model and reasoning level
 - `agents.codex.resume-after-limit` Codex: 利用上限リセット後の自動再開 / Auto-resume after a usage limit resets
 - `agents.codex.model-nudge` Codex: 利用制限時のモデル切替案内 / Model-switch nudge at usage limits
-- `agents.cursor.enabled` Cursor: このエージェントを使う / Use this agent
-- `agents.cursor.route` Cursor: デフォルトの経路 / Default route
-- `agents.cursor.model` Cursor: デフォルトモデル / Default model
-- `agents.cursor.start-mode` Cursor: 開始モード / Start mode
-- `agents.cursor.permission-prompts` Cursor: 権限確認 / Tool permissions
-- `agents.cursor.hidden-models` Cursor: 使わないモデル / Models to exclude
-- `agents.grok.enabled` Grok Build: このエージェントを使う / Use this agent
-- `agents.grok.route` Grok Build: デフォルトの経路 / Default route
-- `agents.grok.install` Grok Build: CLI のインストール / Install the CLI
-- `agents.grok.model` Grok Build: デフォルトモデル / Default model
-- `agents.grok.start-mode` Grok Build: 開始モード / Start mode
-- `agents.grok.hidden-models` Grok Build: 使わないモデル / Models to exclude
-- `agents.grok.rtk` Grok Build: RTK（トークン節約） / RTK (token savings)
-- `agents.copilot.enabled` GitHub Copilot: このエージェントを使う / Use this agent
-- `agents.copilot.route` GitHub Copilot: デフォルトの経路 / Default route
-- `agents.copilot.model` GitHub Copilot: デフォルトモデル / Default model
-- `agents.copilot.effort` GitHub Copilot: デフォルトの推論の強さ / Default effort
-- `agents.copilot.start-mode` GitHub Copilot: 開始モード / Start mode
-- `agents.copilot.permission-prompts` GitHub Copilot: 権限確認 / Tool permissions
-- `agents.copilot.hidden-models` GitHub Copilot: 使わないモデル / Models to exclude
-- `agents.copilot.rtk` GitHub Copilot: RTK（トークン節約） / RTK (token savings)
-- `agents.kiro.enabled` Kiro: このエージェントを使う / Use this agent
-- `agents.kiro.route` Kiro: デフォルトの経路 / Default route
-- `agents.kiro.install` Kiro: CLI のインストール / Install the CLI
-- `agents.kiro.model` Kiro: デフォルトモデル / Default model
-- `agents.kiro.start-mode` Kiro: 開始モード / Start mode
-- `agents.kiro.permission-prompts` Kiro: 権限確認 / Tool permissions
-- `agents.kiro.hidden-models` Kiro: 使わないモデル / Models to exclude
-- `agents.agy.enabled` Antigravity: このエージェントを使う / Use this agent
-- `agents.agy.route` Antigravity: デフォルトの経路 / Default route
-- `agents.agy.model` Antigravity: デフォルトモデル / Default model
-- `agents.agy.permission-prompts` Antigravity: 権限確認 / Tool permissions
-- `agents.agy.hidden-models` Antigravity: 使わないモデル / Models to exclude
-- `agents.agy.rtk` Antigravity: RTK（トークン節約） / RTK (token savings)
+
+### OpenCode
+
+- `credentials.opencode` OpenCode
+- `credentials.opencode.enabled` OpenCode: opencode を使う / Use opencode
+- `credentials.opencode.usage` OpenCode: opencode.ai への課金 / opencode.ai billing
+- `credentials.provider-keys` OpenCode: その他のプロバイダのキー / Other provider keys
 - `agents.opencode.enabled` OpenCode: このエージェントを使う / Use this agent
 - `agents.opencode.route` OpenCode: デフォルトの経路 / Default route
 - `agents.opencode.model` OpenCode: デフォルトモデル / Default model
@@ -380,11 +339,70 @@ A setting is changed by the reader, on its page. Never offer to change one, and 
 - `agents.opencode.hidden-models` OpenCode: 使わないモデル / Models to exclude
 - `agents.opencode.thinking` OpenCode: 思考を展開して表示 / Show thinking expanded
 - `agents.opencode.rtk` OpenCode: RTK（トークン節約） / RTK (token savings)
-- `agents.lcpp.enabled` llama.cpp: llama.cpp を使う / Use llama.cpp
-- `agents.lcpp.route` llama.cpp: デフォルトの経路 / Default route
-- `agents.lcpp.model` llama.cpp: デフォルトモデル / Default model
-- `agents.lcpp.permission-prompts` llama.cpp: 権限確認 / Tool permissions
-- `agents.lcpp.hidden-models` llama.cpp: 使わないモデル / Models to exclude
+
+### Antigravity
+
+- `credentials.agy` Antigravity
+- `agents.agy.enabled` Antigravity: このエージェントを使う / Use this agent
+- `agents.agy.route` Antigravity: デフォルトの経路 / Default route
+- `agents.agy.model` Antigravity: デフォルトモデル / Default model
+- `agents.agy.permission-prompts` Antigravity: 権限確認 / Tool permissions
+- `agents.agy.hidden-models` Antigravity: 使わないモデル / Models to exclude
+- `agents.agy.rtk` Antigravity: RTK（トークン節約） / RTK (token savings)
+
+### GitHub Copilot
+
+- `credentials.copilot` GitHub Copilot
+- `agents.copilot.enabled` GitHub Copilot: このエージェントを使う / Use this agent
+- `agents.copilot.route` GitHub Copilot: デフォルトの経路 / Default route
+- `agents.copilot.model` GitHub Copilot: デフォルトモデル / Default model
+- `agents.copilot.effort` GitHub Copilot: デフォルトの推論の強さ / Default effort
+- `agents.copilot.start-mode` GitHub Copilot: 開始モード / Start mode
+- `agents.copilot.permission-prompts` GitHub Copilot: 権限確認 / Tool permissions
+- `agents.copilot.hidden-models` GitHub Copilot: 使わないモデル / Models to exclude
+- `agents.copilot.rtk` GitHub Copilot: RTK（トークン節約） / RTK (token savings)
+
+### Pi
+
+- `credentials.pi` Pi · ChatGPT
+- `agents.pi.enabled` Pi: このエージェントを使う / Use this agent
+- `agents.pi.route` Pi: デフォルトの経路 / Default route
+
+### Cursor
+
+- `credentials.cursor` Cursor
+- `agents.cursor.enabled` Cursor: このエージェントを使う / Use this agent
+- `agents.cursor.route` Cursor: デフォルトの経路 / Default route
+- `agents.cursor.model` Cursor: デフォルトモデル / Default model
+- `agents.cursor.start-mode` Cursor: 開始モード / Start mode
+- `agents.cursor.permission-prompts` Cursor: 権限確認 / Tool permissions
+- `agents.cursor.hidden-models` Cursor: 使わないモデル / Models to exclude
+
+### Grok Build
+
+- `credentials.grok` Grok Build
+- `agents.grok.enabled` Grok Build: このエージェントを使う / Use this agent
+- `agents.grok.route` Grok Build: デフォルトの経路 / Default route
+- `agents.grok.install` Grok Build: CLI のインストール / Install the CLI
+- `agents.grok.model` Grok Build: デフォルトモデル / Default model
+- `agents.grok.start-mode` Grok Build: 開始モード / Start mode
+- `agents.grok.hidden-models` Grok Build: 使わないモデル / Models to exclude
+- `agents.grok.rtk` Grok Build: RTK（トークン節約） / RTK (token savings)
+
+### Kiro
+
+- `credentials.kiro` Kiro
+- `agents.kiro.enabled` Kiro: このエージェントを使う / Use this agent
+- `agents.kiro.route` Kiro: デフォルトの経路 / Default route
+- `agents.kiro.install` Kiro: CLI のインストール / Install the CLI
+- `agents.kiro.model` Kiro: デフォルトモデル / Default model
+- `agents.kiro.start-mode` Kiro: 開始モード / Start mode
+- `agents.kiro.permission-prompts` Kiro: 権限確認 / Tool permissions
+- `agents.kiro.hidden-models` Kiro: 使わないモデル / Models to exclude
+
+### Muse Code
+
+- `credentials.muse` Muse Code
 - `agents.muse.enabled` Muse Code: このエージェントを使う / Use this agent
 - `agents.muse.route` Muse Code: デフォルトの経路 / Default route
 - `agents.muse.install` Muse Code: CLI のインストール / Install the CLI
@@ -392,8 +410,23 @@ A setting is changed by the reader, on its page. Never offer to change one, and 
 - `agents.muse.effort` Muse Code: デフォルトの推論の強さ / Default effort
 - `agents.muse.hidden-models` Muse Code: 使わないモデル / Models to exclude
 - `agents.muse.contributor` Muse Code: contributor モード / Contributor mode
-- `agents.pi.enabled` Pi: このエージェントを使う / Use this agent
-- `agents.pi.route` Pi: デフォルトの経路 / Default route
+
+### llama.cpp
+
+- `credentials.lcpp` llama.cpp
+- `agents.lcpp.enabled` llama.cpp: llama.cpp を使う / Use llama.cpp
+- `agents.lcpp.route` llama.cpp: デフォルトの経路 / Default route
+- `agents.lcpp.model` llama.cpp: デフォルトモデル / Default model
+- `agents.lcpp.permission-prompts` llama.cpp: 権限確認 / Tool permissions
+- `agents.lcpp.hidden-models` llama.cpp: 使わないモデル / Models to exclude
+
+### モデルの認証情報 / Model credentials
+
+- `credentials.anthropic` Anthropic API キー / Anthropic API key
+- `credentials.openai` OpenAI API キー / OpenAI API key
+- `credentials.google` Gemini API キー / Gemini API key
+- `credentials.amazon-bedrock` Amazon Bedrock
+- `credentials.af-engine` このデプロイメントのエンジン / This deployment's engine
 
 ### Git ホスティング / Git hosting
 

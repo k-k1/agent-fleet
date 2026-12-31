@@ -60,7 +60,7 @@ function readRemembered(key: string): { found: boolean; value: string } {
 // ABOVE this — they overwrite whatever this returns — so this only computes the initial
 // default. Only meaningful for kinds with caps.model.
 // A model listed under "models to exclude" (settings.hiddenModels) is never adopted at any step of
-// the chain. AgentsTab sweeps the stored values on the device where the setting changed, but prefs
+// the chain. HiddenModelsRow sweeps the stored values on the device where the setting changed, but prefs
 // sync per user while localStorage does not, so another device keeps its pre-sweep copy — that
 // device alone would default to an excluded model and be refused by the Agent's guard on every
 // launch. This is the last line of defence against that.
@@ -86,7 +86,7 @@ export function resolveModel(kind: string, repo: string, defaultModel: string): 
 }
 
 // forgetHiddenRepoModels drops an id that was added to "models to exclude" from the per-repo
-// last-used memory (this localStorage) as well. Sweeping only the settings side (AgentsTab) leaves
+// last-used memory (this localStorage) as well. Sweeping only the settings side (HiddenModelsRow) leaves
 // this behind, and that repo's launch path keeps defaulting to the excluded model. Once removed,
 // resolveModel falls back to the kind's default.
 const OTHER_KIND_PREFIXES = repoLaunchKinds

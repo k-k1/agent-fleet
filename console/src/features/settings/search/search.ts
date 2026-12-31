@@ -51,7 +51,7 @@ function entries(): { pages: Entry[]; items: Entry[] } {
     for (const section of sections) {
       const at = { section, scope };
       const own = list.filter((i) => i.section === section.key);
-      const pageName = tLocales(section.label);
+      const pageName = texts(section.label);
       const pageWords = tLocales(section.words);
       // An item that stands for a whole page is found as that page, not beside it.
       const whole = words(own.filter((i) => i.page).flatMap((i) => i.words));

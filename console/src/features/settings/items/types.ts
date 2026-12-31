@@ -83,7 +83,7 @@ export interface SettingsItem {
 
 export interface SettingsSection {
   key: string;
-  label: MsgKey;
+  label: ItemText;
   /** As SettingsItem.words; they count for every item on the page. */
   words: MsgKey;
 }

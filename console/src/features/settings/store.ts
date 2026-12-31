@@ -6,6 +6,7 @@
 // does not close but reopens. The levels inside the screen (list→page, tenants→tenant→member)
 // are pushed by SettingsScreen as layers of useBackClose.
 import { create } from "zustand";
+import { agentPageFor } from "./agents/agentPages.ts";
 
 // Each of the three (personal / tenant / deployment) remembers where it was left in localStorage, so
 // reopening lands there. First-ever open (nothing stored) uses the entrance: display for the
@@ -266,15 +267,16 @@ export const useSettingsUI = create<SettingsUIStore>((set, get) => ({
     // "section:view" names a view of a section that has a view-nav (memorysnapshots:transfer).
     const [sec, view] = (section ?? "").split(":");
     section = sec;
-    // "connections" is a legacy alias for the merged agents tab (the old connections
-    // tab was folded into it), so any caller asking for connections lands there.
+    // "connections" is a legacy alias for "agents" (the old connections tab was folded into it).
     // No explicit section → restore the last-opened one (localStorage), else display.
-    const to = section === "connections" ? "agents" : section || lastSection() || "display";
+    const asked = section === "connections" ? "agents" : section || lastSection() || "display";
+    const agent = agentPageFor(asked, opts?.target);
+    const to = agent?.section ?? asked;
     show(
       { area: "personal", section: to },
       {
         previewAddPort: opts?.addPort ?? null,
-        settingsTarget: opts?.target ?? null,
+        settingsTarget: agent?.target ?? opts?.target ?? null,
         settingsView: view || null,
         settingsItem: opts?.item ? { id: opts.item } : null,
       },

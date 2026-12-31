@@ -36,6 +36,7 @@ const { resetAttachDraftDB } = await import("../../lib/attachDraft.ts");
 const { getSettings, setSettings } = await import("../../lib/settings.ts");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
+const { useSettingsUI } = await import("../settings/store.ts");
 import type { LaunchAccess, LaunchOpts, LaunchResult } from "./LaunchModal.tsx";
 import type { LiveKindAccess } from "../../agents/launchAccess.ts";
 
@@ -135,7 +136,9 @@ describe("route step", () => {
     const opt = [...routeSelect()!.options].find((o) => o.value === "anthropic-api")!;
     expect(opt.disabled).toBe(true);
     expect(opt.textContent).toContain("no credential yet");
-    expect(document.body.textContent).toContain("Model credentials");
+    const link = document.querySelector<HTMLButtonElement>(".launch-route-nokey button")!;
+    await act(async () => link.click());
+    expect(useSettingsUI.getState()).toMatchObject({ settingsSection: "claude", settingsTarget: "claude" });
   });
 
   it("launches claude on an Anthropic key alone, once the route is chosen", async () => {

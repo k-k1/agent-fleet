@@ -5,26 +5,28 @@ import type { ItemText, SettingsItem } from "./types.ts";
 
 // A connection card is one item: its form is typed and sent as a whole, and nothing in it can be
 // proposed or written to a file. A switch the card saves by itself is an item of its own.
-const card = (id: string, label: ItemText, words: readonly MsgKey[], under?: ItemText): SettingsItem =>
-  held("agent", id, label, "member", NONE, words, under ? { under } : {});
+const card = (id: string, label: ItemText, words: readonly MsgKey[], under?: ItemText, section?: string): SettingsItem =>
+  held("agent", id, label, "member", NONE, words, { ...(under && { under }), ...(section && { section }) });
 
 const LOGINS = ["claude", "codex", "opencode", "agy", "muse", "copilot", "cursor", "grok", "kiro", "lcpp"] as const;
 
+/** What the Agents scope signs in with. A credential only one agent uses is on that agent's page, one
+ *  that several can use on Model credentials (ADR 0162 decisions 4 and 5). */
 export const CREDENTIALS: SettingsItem[] = [
-  ...LOGINS.map((k) => card(`credentials.${k}`, agentName(k), ["setw.sign_in", `setw.vendor_${k}`])),
-  pref("credentials.opencode.enabled", "agents.oc_enabled", "member", SWITCH, ["setw.agent_enabled", "setw.vendor_opencode"], "opencodeCatalog", { under: agentName("opencode") }),
-  pref("credentials.opencode.usage", "agents.oc_usage", "member", oneOf(["own", "free", "go", "zen"]), ["setw.billing", "setw.vendor_opencode"], "opencodeCatalog", { under: agentName("opencode"), needs: "credentials.opencode.enabled" }),
-  card("credentials.remove-unusable", "cred.unusable_remove", ["setw.sign_in"]),
-  // Also drawn on the Agents page.
+  card("credentials.remove-unusable", "cred.unusable_remove", ["setw.sign_in"], undefined, "agents"),
   pref("credentials.reset-own", "cred.own_settings_reset", "member", NONE, ["setw.agent_enabled", "setw.reset"], ["agentEnabled", "lcppEnabled"], {
+    section: "agents",
     file: "no",
     resets: AGENT_ITEMS.filter((i) => i.id.endsWith(".enabled")).map((i) => i.id),
   }),
-  card("credentials.pi", "conn.pi_chatgpt", ["setw.sign_in", "setw.vendor_pi"]),
+  ...LOGINS.map((k) => card(`credentials.${k}`, agentName(k), ["setw.sign_in", `setw.vendor_${k}`], undefined, k)),
+  pref("credentials.opencode.enabled", "agents.oc_enabled", "member", SWITCH, ["setw.agent_enabled", "setw.vendor_opencode"], "opencodeCatalog", { section: "opencode", under: agentName("opencode") }),
+  pref("credentials.opencode.usage", "agents.oc_usage", "member", oneOf(["own", "free", "go", "zen"]), ["setw.billing", "setw.vendor_opencode"], "opencodeCatalog", { section: "opencode", under: agentName("opencode"), needs: "credentials.opencode.enabled" }),
+  card("credentials.provider-keys", "cred.card_other_keys", ["setw.api_key", "setw.other_providers"], agentName("opencode"), "opencode"),
+  card("credentials.pi", "conn.pi_chatgpt", ["setw.sign_in", "setw.vendor_pi"], undefined, "pi"),
   card("credentials.anthropic", "cred.card_anthropic_key", ["setw.api_key", "setw.vendor_claude"]),
   card("credentials.openai", "cred.card_openai_key", ["setw.api_key", "setw.vendor_codex"]),
   card("credentials.google", "cred.card_gemini_key", ["setw.api_key", "setw.vendor_agy"]),
-  card("credentials.provider-keys", "cred.card_other_keys", ["setw.api_key", "setw.other_providers"]),
   held("control-plane", "credentials.amazon-bedrock", { name: "Amazon Bedrock" }, "member", NONE, ["setw.aws"]),
   held("control-plane", "credentials.af-engine", "cred.engine_name", "member", NONE, ["setw.engine"]),
 ];

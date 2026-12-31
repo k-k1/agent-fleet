@@ -35,6 +35,7 @@ Thirteen similar tools were compared from their documentation in December 2026 (
    - A sign-in that two agents use with the same account is still shown once per agent, because signing in to one does nothing for the other.
    - A key that an agent keeps as its own copy (Codex's OpenAI key) is on that agent's page and is named as its own.
    - opencode's account, its billing choice and the keys only opencode reads are on opencode's page. A member's own llama.cpp server is on llama.cpp's page. Copilot's page links to the GitHub connection it uses.
+   - An agent the member switched off keeps its page, with the switch alone on it. The live catalogue names those agents (`offByOwnSettings`) only when the policy allows them, so one that is forbidden as well stays unnamed (0138 D10a).
    - The page "Model credentials" goes away. What is paid by whom stays visible: each provider carries a label (subscription, pay per use, your AWS, own server), and the reports still group by payer.
 5. **A provider that two or more agents can use has its own page**, next to the agents. It lists the agents that can use it.
    - Choosing which of them may use it is 0138 D3's "Use for" (#4170). Until that is built the list is read only, because a switch that is not enforced would be a false statement: today an Anthropic key entered for Claude Code also reaches opencode.
@@ -52,7 +53,7 @@ Thirteen similar tools were compared from their documentation in December 2026 (
 2. Tenant and deployment items in the list (#7485).
 3. Search (#7486). It works in the present dialogs and is useful before the screen exists.
 4. The full-screen screen, with today's pages moved as they are (#7487).
-5. The agents' pages, the shared providers and the overview (#7488).
+5. The agents' pages, the shared providers and the overview (#7488), in that order. With the first, the scope already opens on "Connection status", as a table, and "Model credentials" holds only what several agents can use.
 6. "Use for" (#4170), at which point the shared provider's list can be changed.
 
 Moving first and redrawing afterwards keeps each change small enough to check. The order of items and the shared parts of the other pages follow page by page.

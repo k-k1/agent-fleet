@@ -3,7 +3,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CARD_KINDS } from "./items/agents.ts";
+import { CARD_KINDS } from "./agents/agentPages.ts";
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -35,9 +35,9 @@ const { setSettings } = await import("../../lib/settings.ts");
 const { useTenantStore } = await import("../../core/store/tenant.ts");
 const { t } = await import("../../lib/i18n/index.ts");
 
-const catalogOf = (kinds: readonly string[]) => ({
+const catalogOf = (kinds: readonly string[], off: readonly string[] = []) => ({
   kinds: kinds.map((kind) => ({ kind, routes: ["anthropic-api"], usableRoutes: ["anthropic-api"] })),
-  access: { policyConfirmed: true },
+  access: { policyConfirmed: true, someOffByOwnSettings: off.length > 0, offByOwnSettings: off },
 });
 /** A deployment and a tenant that have everything. */
 const has: Record<string, unknown> = {
@@ -252,11 +252,11 @@ describe("the settings search", () => {
     expect(hits()).toContain("mcp.catalog");
   });
 
-  it("shows what the Agents page has just asked the Agent again", async () => {
+  it("shows what an agent's page has just asked the Agent again", async () => {
     let allowed: readonly string[] = CARD_KINDS.filter((k) => k !== "kiro");
     answers = (path) => (path === "api/agents/kinds" ? catalogOf(allowed) : standard(path));
     await open();
-    act(() => useSettingsUI.getState().openSettings("agents"));
+    act(() => useSettingsUI.getState().openSettings("claude"));
     await settle();
     expect(await results("kiro")).not.toContain("agents.kiro.enabled");
     allowed = CARD_KINDS;
@@ -323,12 +323,15 @@ describe("what the search offers", () => {
   });
 
   it("leaves out an agent the policy forbids, and keeps one the member switched off", async () => {
-    act(() => setSettings({ agentEnabled: { kiro: false } }));
-    answers = (path) => (path === "api/agents/kinds" ? catalogOf(["claude"]) : standard(path));
+    act(() => setSettings({ agentEnabled: { kiro: false, muse: false } }));
+    // The Agent names the ones off by the switch alone: muse is forbidden as well.
+    answers = (path) => (path === "api/agents/kinds" ? catalogOf(["claude"], ["kiro"]) : standard(path));
     await open();
     expect(await results("openai")).not.toContain("agents.codex.enabled");
     expect(hits()).not.toContain("credentials.codex");
     expect(hits()).not.toContain("credentials.openai");
+    expect(hits()).not.toContain("page:codex");
+    expect((await results("muse")).filter((h) => /^(page:|agents\.|credentials\.)muse\b/.test(h))).toEqual([]);
     expect(await results("anthropic")).toEqual(expect.arrayContaining(["agents.claude.enabled", "credentials.anthropic"]));
     expect(await results("kiro")).toContain("agents.kiro.enabled");
   });

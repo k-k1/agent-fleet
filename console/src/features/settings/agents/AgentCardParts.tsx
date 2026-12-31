@@ -13,7 +13,8 @@ import { forgetHiddenRepoModels } from "../../../lib/repoLast.ts";
 import type { SessionKind } from "../../../agents/kindTable.ts";
 import { agentOf, nonPlanModeLabel } from "../../../agents/registry.ts";
 import { Choice, OnOff, Select } from "../parts/controls.tsx";
-import { SettingRow, SettingsDisclosure } from "../parts/cardSettings.tsx";
+import { SettingRow } from "../parts/cardSettings.tsx";
+import { BEHAVIOR_TARGET } from "./agentPages.ts";
 import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 export { SettingRow };
@@ -26,19 +27,18 @@ export type LoginFlow = { url: string; flow_id: string };
 // ended: the flow is over (expired, failed) and nothing is being waited for.
 export type DeviceFlow = LoginFlow & { status: string; user_code?: string; code?: string; instructions?: string; ended?: boolean };
 
-// CardSettings: the per-agent behavior-settings disclosure. Its body is the client launch
-// defaults (always usable) + any container-backed toggles the card passes.
-export function CardSettings({ kind, children }: { kind: string; children?: ReactNode }) {
+/** The behaviour settings of an agent's page: its default route (`head`), the client launch defaults,
+ *  and any container-backed toggles the agent has. */
+export function CardSettings({ head, children }: { head?: ReactNode; children?: ReactNode }) {
   const tr = useT();
-  const holds = (item: string) => item.startsWith(`agents.${kind}.`) && !ABOVE_THE_FOLD.some((name) => item === `agents.${kind}.${name}`);
   return (
-    <SettingsDisclosure label={tr("agents.behavior")} holds={holds}>
+    <section className="ds-group agent-behavior" data-settings-target={BEHAVIOR_TARGET}>
+      <h4 className="ds-title">{tr("agents.behavior")}</h4>
+      {head}
       {children}
-    </SettingsDisclosure>
+    </section>
   );
 }
-/** The card's items that are drawn outside the disclosure. */
-const ABOVE_THE_FOLD = ["enabled", "route", "install"];
 
 // ThinkingRow: "expand thinking" (kind-scoped, off by default). The mirror renders its thinking
 // blocks collapsed, so only people who always want to read them make expanded the default here.

@@ -33,7 +33,7 @@ export const chat: Record<keyof typeof jaChat, string> = {
   "chat.switch_agent_note":
     "The history so far is handed over with your next message (that one turn costs extra tokens). The model is re-resolved from each CLI's row in Settings > Assistant.",
   "chat.switch_agent_failed": "Failed to switch the agent.",
-  "chat.switch_agent_offline": "This CLI is not connected (sign in under Settings > Agents > Model credentials to select it).",
+  "chat.switch_agent_offline": "This CLI is not connected (sign in on its page under Settings > Agents to select it).",
   "chat.state_idle": "Idle",
   "chat.assistant_fallback": "Assistant",
   "chat.greeting_empty": "Send a message to start the conversation.",

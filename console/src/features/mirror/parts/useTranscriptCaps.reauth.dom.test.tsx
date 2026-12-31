@@ -39,14 +39,14 @@ function Probe({ kind, out, meta = {}, pendingPlan = null, stable }: ProbeProps)
 afterEach(() => useSettingsUI.getState().closeSettings());
 
 describe("useTranscriptCaps onReauth", () => {
-  it.each(["claude", "codex", "opencode"])("targets the %s card", (kind) => {
+  it.each(["claude", "codex", "opencode"])("targets the sign-in on the page of %s", (kind) => {
     const out: { caps?: TranscriptCaps } = {};
     const root = createRoot(document.createElement("div"));
     act(() => root.render(<Probe kind={kind} out={out} />));
     out.caps!.onReauth!();
     const s = useSettingsUI.getState();
     expect(s.settingsOpen).toBe(true);
-    expect(s.settingsSection).toBe("credentials");
+    expect(s.settingsSection).toBe(kind);
     expect(s.settingsTarget).toBe(kind);
     act(() => root.unmount());
   });

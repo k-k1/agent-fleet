@@ -18,7 +18,7 @@ export function Row({ label, children, "data-settings-item": item }: { label: Re
 }
 
 // Shared settings-tab controls, so the segmented Choice and the on/off toggle are defined
-// once instead of copied between DisplayTab and AgentsTab (they drift otherwise).
+// once instead of copied between DisplayTab and the agents' pages (they drift otherwise).
 export type ChoiceOption<T> = readonly [value: T, label: ReactNode];
 export interface ChoiceProps<T> {
   value: T;

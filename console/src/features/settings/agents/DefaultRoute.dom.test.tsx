@@ -1,6 +1,5 @@
-// The rows every harness card on Settings > Agents opens with (ADR 0138 D16): the member's on/off,
-// the default route (D11b) and "Runs on". They read the live catalogue, so they offer only what the
-// policy allows; a default route is saved with the connection the Agent holds a launch to.
+// The default route of an agent (ADR 0138 D11b). It reads the live catalogue, so it offers only what
+// the policy allows, and is saved with the connection the Agent holds a launch to.
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -11,7 +10,7 @@ vi.mock("../../../core/api/client.ts", async (importActual) => ({
   apiJSON: vi.fn(() => Promise.resolve({})),
 }));
 
-const { HarnessHead } = await import("./HarnessHead.tsx");
+const { DefaultRoute } = await import("./DefaultRoute.tsx");
 const { getSettings, setSettings, settingsDefaults } = await import("../../../lib/settings.ts");
 const { t } = await import("../../../lib/i18n/index.ts");
 
@@ -44,18 +43,10 @@ afterEach(() => {
   setSettings(settingsDefaults());
 });
 
-describe("HarnessHead", () => {
-  it("says a budget is used up instead of that nothing is set up", async () => {
-    const spent = { route: "bedrock-deployment", models: [], remainingMicro: 0, reset: "2027-01-01T00:00:00Z", exhausted: true };
-    await mount(<HarnessHead kind="claude" live={{ kind: "claude", usableRoutes: [], providedRoutes: [spent] }} profiles={[]} onToggled={() => {}} />);
-    expect(host!.querySelector(".launch-used-up-kind")?.textContent).toContain("Claude Code");
-    expect(host!.querySelector(".harness-runs-on")).toBeNull();
-    expect(select()).toBeNull();
-  });
-
+describe("DefaultRoute", () => {
   it("offers only the routes the catalogue allows, and saves the pick", async () => {
     await mount(
-      <HarnessHead kind="claude" live={{ kind: "claude", routes: ["anthropic-api"] }} profiles={[]} onToggled={() => {}} />,
+      <DefaultRoute kind="claude" live={{ kind: "claude", routes: ["anthropic-api"] }} profiles={[]} />,
     );
     expect(options()).toEqual([t("agents.default_route_none"), route("anthropic-api")]);
     expect(options()).not.toContain(route("anthropic-subscription"));
@@ -69,11 +60,10 @@ describe("HarnessHead", () => {
 
   it("saves a Bedrock default with the marked profile it runs on", async () => {
     await mount(
-      <HarnessHead
+      <DefaultRoute
         kind="claude"
         live={{ kind: "claude", routes: ["bedrock"] }}
         profiles={[{ id: "work", label: "Work", region: "us-east-1" }]}
-        onToggled={() => {}}
       />,
     );
     await choose(`${route("bedrock")} — Work`);
@@ -82,25 +72,21 @@ describe("HarnessHead", () => {
 
   it("saves a llama.cpp default with the endpoint's binding, and offers none without an endpoint", async () => {
     await mount(
-      <HarnessHead kind="lcpp" live={{ kind: "lcpp", fixedRoutes: ["member-llamacpp"] }} profiles={null} ownSwitch onToggled={() => {}} />,
+      <DefaultRoute kind="lcpp" live={{ kind: "lcpp", fixedRoutes: ["member-llamacpp"] }} profiles={null} />,
     );
     expect(select()).toBeNull();
     act(() => root?.unmount());
     host?.remove();
     await mount(
-      <HarnessHead
+      <DefaultRoute
         kind="lcpp"
         live={{ kind: "lcpp", fixedRoutes: ["member-llamacpp"] }}
         profiles={null}
         lcppBinding="member-llamacpp@mac123"
-        ownSwitch
-        onToggled={() => {}}
       />,
     );
     await choose(route("member-llamacpp"));
     expect(getSettings().agentLaunchDefaults.lcpp.route).toEqual({ route: "member-llamacpp", connection: "member-llamacpp@mac123" });
-    // llama.cpp's own switch is on its card, not repeated here.
-    expect(host!.textContent).not.toContain(t("agents.enabled"));
   });
 
   it("does not name a saved default the policy now hides, and says it cannot be used", async () => {
@@ -110,7 +96,7 @@ describe("HarnessHead", () => {
       agentLaunchDefaults: { ...defaults, claude: { ...defaults.claude, route: saved } },
     });
     await mount(
-      <HarnessHead kind="claude" live={{ kind: "claude", routes: ["anthropic-api"] }} profiles={[]} onToggled={() => {}} />,
+      <DefaultRoute kind="claude" live={{ kind: "claude", routes: ["anthropic-api"] }} profiles={[]} />,
     );
     expect(select()!.selectedOptions[0].textContent).toBe(t("agents.default_route_saved"));
     expect(host!.textContent).toContain(t("agents.default_route_unusable"));
@@ -127,8 +113,8 @@ describe("HarnessHead", () => {
     const defaults = settingsDefaults().agentLaunchDefaults;
     setSettings({ agentLaunchDefaults: { ...defaults, pi: { ...defaults.pi, route: saved } } });
     await mount(
-      <HarnessHead kind="pi" live={{ kind: "pi", routes: [saved.route], usableRoutes: [saved.route] }}
-        profiles={[]} onToggled={() => {}} />,
+      <DefaultRoute kind="pi" live={{ kind: "pi", routes: [saved.route], usableRoutes: [saved.route] }}
+        profiles={[]} />,
     );
     const label = route(saved.route);
     expect(options()).toEqual([
@@ -152,47 +138,21 @@ describe("HarnessHead", () => {
       },
     });
     const live = { kind: "claude", routes: ["bedrock", "anthropic-api"] };
-    await mount(<HarnessHead kind="claude" live={live} profiles={null} connectionsKnown={false} onToggled={() => {}} />);
+    await mount(<DefaultRoute kind="claude" live={live} profiles={null} connectionsKnown={false} />);
     expect(host!.textContent).not.toContain(t("agents.default_route_unusable"));
     act(() => root?.unmount());
     host?.remove();
     // Loaded: the saved profile is chosen.
     await mount(
-      <HarnessHead kind="claude" live={live} profiles={[{ id: "work", label: "Work", region: "us-east-1" }]} onToggled={() => {}} />,
+      <DefaultRoute kind="claude" live={live} profiles={[{ id: "work", label: "Work", region: "us-east-1" }]} />,
     );
     expect(select()!.selectedOptions[0].textContent).toBe(`${route("bedrock")} — Work`);
     expect(host!.textContent).not.toContain(t("agents.default_route_unusable"));
     act(() => root?.unmount());
     host?.remove();
     // Loaded and the profile is gone: now it is unusable.
-    await mount(<HarnessHead kind="claude" live={live} profiles={[]} onToggled={() => {}} />);
+    await mount(<DefaultRoute kind="claude" live={live} profiles={[]} />);
     expect(host!.textContent).toContain(t("agents.default_route_unusable"));
   });
 
-  it("switches the harness off through agentEnabled and asks the page to refresh", async () => {
-    const onToggled = vi.fn();
-    await mount(<HarnessHead kind="codex" live={{ kind: "codex", fixedRoutes: ["openai-api"] }} profiles={[]} onToggled={onToggled} />);
-    const off = Array.from(host!.querySelectorAll<HTMLButtonElement>(".seg-btn")).find((b) => b.textContent === t("common.off"))!;
-    await act(async () => off.click());
-    expect(getSettings().agentEnabled).toEqual({ codex: false });
-    expect(onToggled).toHaveBeenCalledTimes(1);
-    // Back on: the page asks again too, so its routes are not stale for a refresh period.
-    const on = Array.from(host!.querySelectorAll<HTMLButtonElement>(".seg-btn")).find((b) => b.textContent === t("common.on"))!;
-    await act(async () => on.click());
-    expect(getSettings().agentEnabled).toEqual({});
-    expect(onToggled).toHaveBeenCalledTimes(2);
-  });
-
-  it("says what the harness runs on now, by the catalogue's usable routes", async () => {
-    await mount(
-      <HarnessHead
-        kind="opencode"
-        live={{ kind: "opencode", fixedRoutes: ["anthropic-api", "opencode-zen"], usableRoutes: ["anthropic-api"] }}
-        profiles={[]}
-        onToggled={() => {}}
-      />,
-    );
-    expect(host!.querySelector(".harness-runs-on")!.textContent).toContain(`${t("agents.runs_on")} ${route("anthropic-api")}`);
-    expect(host!.querySelector(".harness-runs-on")!.textContent).not.toContain(route("opencode-zen"));
-  });
 });

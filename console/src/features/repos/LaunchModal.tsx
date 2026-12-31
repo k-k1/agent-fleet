@@ -1422,7 +1422,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
               {someNoKey && (
                 <span className="ui-field-hint launch-route-nokey">
                   {tr("launch.route_no_key_hint")}{" "}
-                  <button type="button" className="linklike" onClick={() => useSettingsUI.getState().openSettings("credentials")}>
+                  <button type="button" className="linklike" onClick={() => useSettingsUI.getState().openSettings("credentials", { target: kind })}>
                     {tr("agents.runs_on_link")}
                   </button>
                 </span>

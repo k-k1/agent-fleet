@@ -4,6 +4,7 @@
 import { t } from "../../lib/i18n/index.ts";
 import { subscribePrefsConflict, type Settings } from "../../lib/settings.ts";
 import { toast } from "../../ui/toast.ts";
+import { isAgentPage } from "./agents/agentPages.ts";
 
 const NAMED = 3;
 
@@ -22,13 +23,15 @@ async function tell(keys: (keyof Settings)[]): Promise<void> {
 async function namesOf(keys: (keyof Settings)[]): Promise<string[]> {
   const other = t("set.prefs_conflict_other");
   try {
-    const [{ SETTINGS_ITEMS, SETTINGS_SECTIONS }, { itemTitle }] = await Promise.all([import("./items/index.ts"), import("./items/title.ts")]);
+    const [{ SETTINGS_ITEMS, SETTINGS_SECTIONS }, { itemText, itemTitle }] = await Promise.all([import("./items/index.ts"), import("./items/title.ts")]);
     const name = (k: keyof Settings): string => {
       const items = SETTINGS_ITEMS.filter((i) => i.keys?.includes(k));
       if (!items.length) return other;
-      // One key behind several settings (an agent's defaults): the page is all that is known.
+      // One key behind several settings: the page is all that is known, and behind the same setting of
+      // several agents (their launch defaults) only that it is the agents'.
+      if (items.some((i) => i.section !== items[0].section) && items.every((i) => i.section === "agents" || isAgentPage(i.section))) return t("set.scope_agents");
       const page = SETTINGS_SECTIONS.find((s) => s.key === items[0].section);
-      return items.length > 1 && page ? t(page.label) : itemTitle(t, items[0]);
+      return items.length > 1 && page ? itemText(t, page.label) : itemTitle(t, items[0]);
     };
     return [...new Set(keys.map(name))];
   } catch {

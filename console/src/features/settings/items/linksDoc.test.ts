@@ -30,7 +30,7 @@ const line = (i: SettingsItem | OrgItem) =>
 const part = (title: string, sections: readonly SettingsSection[], items: readonly (SettingsItem | OrgItem)[]) =>
   [
     `## ${title}`,
-    ...sections.map((s) => [`### ${tLocales(s.label).join(" / ")}`, items.filter((i) => i.section === s.key).map(line).join("\n")].join("\n\n")),
+    ...sections.map((s) => [`### ${both(s.label)}`, items.filter((i) => i.section === s.key).map(line).join("\n")].join("\n\n")),
   ].join("\n\n");
 
 const doc = () =>

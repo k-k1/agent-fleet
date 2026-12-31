@@ -3,6 +3,7 @@ import { setLocale, t } from "../../../lib/i18n/index.ts";
 import { DEPLOYMENT_ITEMS, DEPLOYMENT_SECTIONS } from "../items/deployment.ts";
 import { SETTINGS_ITEMS, SETTINGS_SECTIONS } from "../items/index.ts";
 import { TENANT_ITEMS, TENANT_SECTIONS } from "../items/tenant.ts";
+import { itemText } from "../items/title.ts";
 import type { ItemText, OrgItem } from "../items/types.ts";
 import { foldText, queryWords } from "./normalize.ts";
 import { isOrgItemOffered, isOrgPageOffered, tenantToOpen, type OrgOfferedBy } from "./orgGates.ts";
@@ -63,8 +64,8 @@ describe("searchSettings", () => {
     for (const locale of ["ja", "en"]) {
       setLocale(locale);
       const found = ids("GitHub");
-      // The connection is named so; the items of GitHub Copilot, earlier in the rail, only contain it.
-      expect(found.slice(0, 2)).toEqual(["git.github", "credentials.copilot"]);
+      // The connection is named so; the page of GitHub Copilot, earlier in the rail, only contains it.
+      expect(found.slice(0, 2)).toEqual(["git.github", "page:copilot"]);
       expect(found.filter((x) => x !== "git.github")).toEqual(ids("GitHu").filter((x) => x !== "git.github"));
       expect(ids("　ｇｉｔｈｕｂ ")).toEqual(found);
     }
@@ -116,7 +117,7 @@ describe("searchSettings", () => {
 
   it("finds a page once, not beside the item that stands for it", () => {
     for (const i of SETTINGS_ITEMS.filter((x) => x.page)) {
-      const found = ids(t(SETTINGS_SECTIONS.find((s) => s.key === i.section)!.label));
+      const found = ids(itemText(t, SETTINGS_SECTIONS.find((s) => s.key === i.section)!.label));
       expect(found.filter((x) => x === `page:${i.section}`)).toHaveLength(1);
       expect(found).not.toContain(i.id);
     }
@@ -140,7 +141,7 @@ describe("tenant settings and Admin in the search", () => {
   };
   const org = (offered: Offered) => {
     // Every entry has a word of its page, so the pages' own words together find them all.
-    const all = [...TENANT_SECTIONS, ...DEPLOYMENT_SECTIONS].flatMap((s) => ids(t(s.label), offered));
+    const all = [...TENANT_SECTIONS, ...DEPLOYMENT_SECTIONS].flatMap((s) => ids(itemText(t, s.label), offered));
     return new Set(all.filter((x) => /^(page:)?(tenant|deployment)\./.test(x)));
   };
   const reachable = (items: readonly OrgItem[], sections: readonly { key: string }[], scope: string) => [

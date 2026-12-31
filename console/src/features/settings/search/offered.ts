@@ -17,7 +17,9 @@ import { probePushKey } from "../../push/pushApi.ts";
 import { getWsSettings, isOk } from "../api.ts";
 import { getGitOAuthAvailability, listMcpOAuthGrants } from "../connect/connectApi.ts";
 import { isNotServed } from "../connect/sshServed.ts";
-import { CARD_ROUTES, KEY_CARDS } from "../credentials/CredentialsTab.tsx";
+import { listed, pageOffer } from "../agents/agentAccess.ts";
+import { isAgentPage } from "../agents/agentPages.ts";
+import { CARD_ROUTES, KEY_CARDS } from "../credentials/cardTables.ts";
 import { getHostUpdateStatus } from "../hostUpdate.ts";
 import { allowedRoutesOf, useMemberCatalog, type MemberCatalog } from "../credentials/memberCatalog.ts";
 import { CREDENTIAL_USE, usableBy } from "../credentials/usableBy.ts";
@@ -63,9 +65,7 @@ export const offByOwn = (s: Settings) => (kind: string) => {
   return key === "agentEnabled" ? s.agentEnabled[kind] === false : s[key] === false;
 };
 
-/** Agents whose card is drawn only while the policy leaves them a route (AgentsTab). */
-const NEEDS_A_ROUTE = new Set(["pi"]);
-/** The routes a sign-in card stores a credential for, the one outside CredentialsTab's list too. */
+/** The routes a sign-in card stores a credential for, the one outside that list too. */
 const SIGN_IN_ROUTES: Record<string, string[]> = { ...CARD_ROUTES, pi: ["chatgpt-subscription"] };
 
 function agentAllows(item: SettingsItem, by: OfferedBy): boolean {
@@ -73,8 +73,7 @@ function agentAllows(item: SettingsItem, by: OfferedBy): boolean {
   if (!kinds) return true;
   const [section, second, third] = item.id.split(".");
   if (section === "agents") {
-    const drawn = NEEDS_A_ROUTE.has(second) ? !!kinds.get(second)?.routes?.length : kinds.has(second);
-    return by.off(second) || drawn;
+    return by.off(second) || listed(second, by.catalog!.kinds);
   }
   if ((section === "assistant" && second === "model") || (section === "aiassist" && (second === "short-model" || second === "prose-model"))) {
     return by.off(third) || chatOffered(third, kinds);
@@ -172,10 +171,15 @@ export function useOffered(
   const settings = useSettings();
   const { conns } = useConnections();
   const teams = conns?.teams as { connected?: boolean; pending?: unknown } | undefined;
-  const by: OfferedBy = { facts, catalog, severalTenants, off: offByOwn(settings), teamsConnected: !!(teams?.connected || teams?.pending) };
+  // One the member switched off and the policy forbids anyway is hidden by the policy, and is not
+  // named (ADR 0138 D10a). An older Agent says only that some allowed one is off.
+  const mine = offByOwn(settings);
+  const off = (kind: string) => mine(kind) && (!catalog.kinds || catalog.off.has(kind) || (catalog.off.size === 0 && catalog.hiddenByOwn));
+  const hasAgentPage = (key: string) => !isAgentPage(key) || off(key) || pageOffer(key, catalog) !== "absent";
+  const by: OfferedBy = { facts, catalog, severalTenants, off, teamsConnected: !!(teams?.connected || teams?.pending) };
   const org = useOrgOffered(wanted, cost, facts.push);
   return {
-    page: (section, scope) => (scope ? isOrgPageOffered(scope, section.key, org) : hasPage(section.key)),
+    page: (section, scope) => (scope ? isOrgPageOffered(scope, section.key, org) : hasPage(section.key) && hasAgentPage(section.key)),
     item: (item) => ("scope" in item ? isOrgItemOffered(item, org) : isOffered(item, by)),
     tenantOf: (hit) => (hit.scope === "tenant" ? tenantToOpen(hit.section.key, org.facts, lastTenantSlug()) : ""),
   };

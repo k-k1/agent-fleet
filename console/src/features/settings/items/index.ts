@@ -2,7 +2,7 @@
 // Assistant's proposals and the backup all read it; none keeps a list of its own. A control on a
 // page of the settings needs an entry here and an element naming it with `data-settings-item`;
 // settingsItems.test.ts fails without them.
-import { AGENT_ITEMS } from "./agents.ts";
+import { AGENT_ITEMS, AGENT_SECTIONS } from "./agents.ts";
 import { CHAT, CREDENTIALS, GCP, GIT, MCP, OPS, SSH, SSM, TOKENS, TRACKER } from "./connections.ts";
 import {
   ABOUT, ACCOUNT, AIASSIST, ASSISTANT, DISPLAY, IMAGEGEN, INSTRUCTIONS, KEYS, LIMITS, MEMORY, MEMORY_SNAPSHOTS, NOTIFICATIONS, SESSIONS, SKILLS, TTS,
@@ -29,8 +29,9 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { key: "memory", label: "set.tab_memory", words: "setw.page_memory" },
   { key: "memorysnapshots", label: "set.tab_memory_snapshots", words: "setw.page_memorysnapshots" },
   { key: "about", label: "set.tab_about", words: "setw.page_about" },
-  { key: "credentials", label: "set.tab_credentials", words: "setw.page_credentials" },
   { key: "agents", label: "set.tab_agents", words: "setw.page_agents" },
+  ...AGENT_SECTIONS,
+  { key: "credentials", label: "set.tab_credentials", words: "setw.page_credentials" },
   { key: "git", label: "set.tab_git", words: "setw.page_git" },
   { key: "ops", label: "set.tab_ops", words: "setw.page_ops" },
   { key: "tracker", label: "set.tab_tracker", words: "setw.page_tracker" },

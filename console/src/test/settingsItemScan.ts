@@ -136,7 +136,8 @@ export class SettingsScan {
   }
 
   /** What each page draws: section key -> the branches of the dialog behind `section === "<key>"`, as
-   *  references to walk. The key "" is the dialog around them. */
+   *  references to walk. The key "" is the dialog around them, and "isAgentPage" the one branch that
+   *  draws the page of every agent. */
   pages(dialog: string): Map<string, string[]> {
     if (!this.opts.dialogs.has(dialog)) throw new Error(`${dialog} is not one of the dialogs`);
     const out = new Map<string, string[]>();
@@ -386,7 +387,7 @@ export class SettingsScan {
       // `section === "x" && <X />` or `if (section === "x") return <X />`. A page after the last `if`
       // has no branch and is walked with the dialog.
       const inLocals = new Set<ts.Node>(locals.map(([, b]) => b));
-      const pageKey = (test: ts.Expression) => /\b(?:\w*S|s)ection === "([\w-]+)"/.exec(test.getText(sf))?.[1];
+      const pageKey = (test: ts.Expression) => /\b(?:\w*S|s)ection === "([\w-]+)"|^(isAgentPage)\(section\)$/.exec(test.getText(sf))?.slice(1).find(Boolean);
       const findPages = (n: ts.Node): void => {
         if (inLocals.has(n)) return;
         const branch =

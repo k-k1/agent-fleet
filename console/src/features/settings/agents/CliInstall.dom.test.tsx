@@ -1,5 +1,4 @@
-// Kiro and Muse Code install / update live on their Agents cards (ADR 0138 D16); the sign-in stays
-// on Model credentials. What would go wrong silently: a second install started on a remount, an
+// Kiro and Muse Code are installed and updated on their pages, above the sign-in. What would go wrong silently: a second install started on a remount, an
 // install button drawn before the state is known, an update notice that is not reported by the Agent.
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { act } from "react";
@@ -13,7 +12,7 @@ vi.mock("../../../core/api/client.ts", async (importActual) => ({
 const toast = vi.fn();
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => toast }));
 
-const { GrokBehavior, KiroBehavior, MuseBehavior } = await import("./AgentBehaviors.tsx");
+const { CliInstall } = await import("./CliInstall.tsx");
 
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
@@ -56,13 +55,13 @@ afterEach(() => {
 });
 
 describe.each([
-  ["kiro", "Kiro", "855MB", KiroBehavior],
-  ["muse", "Muse Code", "299MB", MuseBehavior],
-] as const)("%s install on the Agents card", (kind, name, size, Behavior) => {
+  ["kiro", "Kiro", "855MB"],
+  ["muse", "Muse Code", "299MB"],
+] as const)("%s install on its page", (kind, name, size) => {
   it("offers the install when the CLI is missing, and swaps to nothing once the Agent reports done", async () => {
     let state: Record<string, unknown> = { state: "idle", installed: false, pin: "1.0.0", updateAvailable: false };
     agent(kind, () => state);
-    await mount(<Behavior running />);
+    await mount(<CliInstall kind={kind} running />);
     const btn = buttonWith(`Install ${name}`) || buttonWith(`${name} を導入`);
     expect(btn).toBeTruthy();
     expect(text()).toContain(size);
@@ -86,7 +85,7 @@ describe.each([
   // state=installing, so the remount must show progress and must not offer a second install.
   it("resumes the progress of a running install on remount, without a second POST", async () => {
     agent(kind, () => ({ state: "installing" }));
-    await mount(<Behavior running />);
+    await mount(<CliInstall kind={kind} running />);
     expect(text()).toMatch(/Installing|導入中/);
     expect(buttonWith(`Install ${name}`)).toBeFalsy();
     expect(posts()).toHaveLength(0);
@@ -94,17 +93,17 @@ describe.each([
 
   it("draws nothing before the Agent has answered, or when the workspace is stopped", async () => {
     api.mockImplementation(() => new Promise(() => {}));
-    await mount(<Behavior running />);
+    await mount(<CliInstall kind={kind} running />);
     expect(buttonWith(`Install ${name}`)).toBeFalsy();
     unmount();
     agent(kind, () => ({ state: "idle", installed: false }));
-    await mount(<Behavior running={false} />);
+    await mount(<CliInstall kind={kind} running={false} />);
     expect(buttonWith(`Install ${name}`)).toBeFalsy();
   });
 
   it("offers the update only when the Agent reports a version mismatch", async () => {
     agent(kind, () => ({ state: "idle", installed: true, version: "1.2.9", pin: "1.3.0", updateAvailable: true }));
-    await mount(<Behavior running />);
+    await mount(<CliInstall kind={kind} running />);
     expect(text()).toContain("1.2.9");
     expect(text()).toContain("1.3.0");
     expect(buttonWith(`Update ${name}`) || buttonWith(`${name} を更新`)).toBeTruthy();
@@ -112,7 +111,7 @@ describe.each([
 
     unmount();
     agent(kind, () => ({ state: "idle", installed: true, version: "", pin: "1.3.0", updateAvailable: false }));
-    await mount(<Behavior running />);
+    await mount(<CliInstall kind={kind} running />);
     expect(text()).not.toContain("1.3.0");
     expect(buttonWith(`Update ${name}`)).toBeFalsy();
   });
@@ -121,10 +120,10 @@ describe.each([
   // install stays reachable instead of leaving the card empty.
   it("falls back to the connections answer when the install GET fails", async () => {
     api.mockImplementation(() => Promise.resolve({ error: { code: "http_502" } }));
-    await mount(<Behavior running supported={false} />);
+    await mount(<CliInstall kind={kind} running supported={false} />);
     expect(buttonWith(`Install ${name}`) || buttonWith(`${name} を導入`)).toBeTruthy();
     unmount();
-    await mount(<Behavior running supported />);
+    await mount(<CliInstall kind={kind} running supported />);
     expect(buttonWith(`Install ${name}`)).toBeFalsy();
   });
 
@@ -133,7 +132,7 @@ describe.each([
     api.mockImplementation((path: string, opts?: { method?: string }) =>
       opts?.method === "POST" ? Promise.reject(new Error("offline")) : Promise.resolve({ state: "idle", installed: false }),
     );
-    await mount(<Behavior running />);
+    await mount(<CliInstall kind={kind} running />);
     await act(async () => {
       (buttonWith(`Install ${name}`) || buttonWith(`${name} を導入`))!.click();
     });
@@ -144,7 +143,7 @@ describe.each([
 
   it("keeps the update wording while an update runs", async () => {
     agent(kind, () => ({ state: "idle", installed: true, version: "1.2.9", pin: "1.3.0", updateAvailable: true }));
-    await mount(<Behavior running />);
+    await mount(<CliInstall kind={kind} running />);
     await act(async () => {
       (buttonWith(`Update ${name}`) || buttonWith(`${name} を更新`))!.click();
     });
@@ -153,10 +152,10 @@ describe.each([
 });
 
 
-it("installs Grok Build from its Agents card and hides the install on completion", async () => {
+it("installs Grok Build from its page and hides the install on completion", async () => {
   let state = { state: "idle", installed: false };
   agent("grok", () => state);
-  await mount(<GrokBehavior running agents={null} updateAgents={vi.fn()} />);
+  await mount(<CliInstall kind="grok" running />);
   const button = buttonWith("Install Grok Build") || buttonWith("Grok Build を導入");
   expect(button).toBeTruthy();
   await act(async () => button!.click());
@@ -172,7 +171,7 @@ it("offers the Grok Build update only for a known mismatch, and calls it an upda
   const stale = { installed: true, version: "2.0.21", pin: "2.0.25", updateAvailable: true };
   let state: Record<string, unknown> = { state: "idle", ...stale };
   agent("grok", () => state);
-  await mount(<GrokBehavior running agents={null} updateAgents={vi.fn()} />);
+  await mount(<CliInstall kind="grok" running />);
   expect(text()).toContain("2.0.21");
   expect(text()).toContain("2.0.25");
   await act(async () => (buttonWith("Update Grok Build") || buttonWith("Grok Build を更新"))!.click());
@@ -182,7 +181,7 @@ it("offers the Grok Build update only for a known mismatch, and calls it an upda
   // A remount mid-download has no earlier answer: the Agent's facts keep it an update.
   unmount();
   state = { state: "installing", ...stale };
-  await mount(<GrokBehavior running agents={null} updateAgents={vi.fn()} />);
+  await mount(<CliInstall kind="grok" running />);
   expect(text()).toMatch(/Updating Grok Build|Grok Build を更新中/);
   expect(posts()).toHaveLength(1);
 
@@ -194,7 +193,7 @@ it("offers the Grok Build update only for a known mismatch, and calls it an upda
   for (const facts of [{ version: "2.0.25" }, {}]) {
     unmount();
     state = { state: "idle", installed: true, pin: "2.0.25", ...facts };
-    await mount(<GrokBehavior running agents={null} updateAgents={vi.fn()} />);
+    await mount(<CliInstall kind="grok" running />);
     expect(host!.querySelector('[data-testid="cli-install-grok"]')).toBeNull();
   }
 });

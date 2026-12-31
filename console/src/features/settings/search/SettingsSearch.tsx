@@ -6,7 +6,7 @@ import { useT } from "../../../lib/i18n/index.ts";
 import { mobileMatches } from "../../../lib/device.ts";
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { orgPageId } from "../items/link.ts";
-import { itemTitle } from "../items/title.ts";
+import { itemText, itemTitle } from "../items/title.ts";
 import { useOffered } from "./offered.ts";
 import { searchSettings, type SearchHit } from "./search.ts";
 
@@ -104,13 +104,13 @@ export function SettingsSearch({
     }
   };
 
-  const title = (h: SearchHit) => (h.kind === "page" ? tr(h.section.label) : itemTitle(tr, h.item));
+  const title = (h: SearchHit) => (h.kind === "page" ? itemText(tr, h.section.label) : itemTitle(tr, h.item));
   // Where the result is. The names alone do not tell: the member's own pages, a tenant's and the
   // deployment's each have one on MCP servers.
   const place = (h: SearchHit) => {
     const pages = h.scope && tr(PAGES[h.scope]);
     if (h.kind === "page") return pages ?? tr("set.search_page");
-    return pages ? `${pages} › ${tr(h.section.label)}` : tr(h.section.label);
+    return pages ? `${pages} › ${itemText(tr, h.section.label)}` : itemText(tr, h.section.label);
   };
 
   return (

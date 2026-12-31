@@ -33,14 +33,11 @@ async function mount(skipPermissions: boolean) {
       <ClaudeBehavior claude={{ rtk_available: true }} updateClaude={() => {}} />,
     );
   });
-  await act(async () => {
-    host!.querySelector<HTMLButtonElement>("button.ps-disclosure")!.click();
-  });
 }
 
 function toggle(): HTMLButtonElement[] {
   const label = tr("agents.skip_permissions");
-  const rows = Array.from(host!.querySelectorAll<HTMLElement>(".ps-body *")).filter(
+  const rows = Array.from(host!.querySelectorAll<HTMLElement>(".agent-behavior *")).filter(
     (el) => el.children.length > 0 && el.textContent?.startsWith(label) && el.querySelector(".choice-seg"),
   );
   return Array.from(rows[rows.length - 1].querySelectorAll<HTMLButtonElement>(".choice-seg button"));

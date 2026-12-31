@@ -25,7 +25,9 @@ Open **Settings** from the account menu in the top bar. It fills the window, and
 |---|---|---|
 | General | Personal | Display, Account, Keyboard, Read aloud, Notifications, Limit board, Sessions, Assistant, AI assistance, Image generation, Agent instructions, Skills, Agent memory, Memory snapshots, About |
 | General | Workspace | Machine, Toolchains, Databases, Preview subdomains, Internal repos, Export / import, Danger zone |
-| Agents | | Model credentials, Agents |
+| Agents | | Connection status |
+| Agents | Agents in use, Other agents | one tab per agent |
+| Agents | Shared keys and providers | Model credentials |
 | Connections | Connections | Git hosting, Ops & monitoring, Issue tracker, Chat, MCP servers (used by sessions), AWS profiles/SSM, Google Cloud |
 | Connections | Outside access | MCP tokens & apps, Workspace SSH (where the deployment serves it) |
 | Reports | | Agent usage, Subscription usage, Cloud cost, Running time, MCP call counts |
@@ -56,8 +58,9 @@ The scopes **Tenant** and **Deployment** appear for the administrators of a tena
 | Agent memory | Agent Fleet's own shared memory, in four views: Memories (browse, search, create, edit, pin, forget, unforget, purge), Changes (the change list, with revert and forget), Import & export (a hub of cards: import from Claude Code, muse or a memory bundle, write back to Claude Code, project move) and Settings (the sessions' switch with the sync status, outside access) | [Read and correct agent memory](../user/memory/overview.md) |
 | Memory snapshots | version management of each agent kind's own memory, in three views: History (with Restore this point; the Agent Fleet memory writes are hidden unless you ask), Targets (the roots, codex memories, automatic snapshots) and Export & import | [Restore memory from a snapshot](../user/memory/snapshots.md) |
 | About | the deployment version and image, the Console's build, and a link that opens the third-party licence notices in a Markdown pane | [Where the licences are](../user/security/licenses.md) |
-| Model credentials | every agent's sign-in, API keys and endpoint, grouped by destination (Anthropic, OpenAI, opencode.ai, Google, Meta, GitHub/Cursor/Grok Build/Kiro, Other providers, Amazon Bedrock, Self-hosted), each with who can use it ("Usable by"); provider API keys on their providers' cards; marked AWS profiles and the deployment's engine read-only: Claude, Codex, Cursor, Grok Build, GitHub Copilot, Kiro, Antigravity, OpenCode (account, keys, billing), your own llama-server connection, Muse Code; removing stored credentials your organisation's policy does not allow | [Choose an agent](../user/agents/choose.md#connect), [Handle credentials safely](../user/security/credentials.md) |
-| Agents | each agent's on/off, default route and "Runs on", and its behaviour: launch defaults (model, effort, start mode, tool permissions), models to exclude, thinking and streaming display, auto-resume, Remote Control, notifications, idle compaction, the 400K auto-compact window, RTK, Muse Code contributor mode, llama.cpp on / off, Kiro and Muse Code install and update | [Choose an agent](../user/agents/choose.md#choose-the-behavior) |
+| Connection status | the agents you can use, whether each is ready, needs attention, is not connected or is off, and what it can run on now; removing stored credentials your organisation's policy does not allow, and resetting your own switches | [Choose an agent](../user/agents/choose.md#connect) |
+| Claude Code, Codex, OpenCode, Antigravity, GitHub Copilot, Pi, Cursor, Grok Build, Kiro, Muse Code, llama.cpp | one tab per agent your organisation allows, those in use first: on/off, install and update (Grok Build, Kiro, Muse Code), its own sign-in (for OpenCode also the billing choice and the keys only it uses, for llama.cpp your own server), the model providers it can use with who pays and whether each is ready, and its behaviour: default route, launch defaults (model, effort, start mode, tool permissions), models to exclude, thinking and streaming display, auto-resume, Remote Control, notifications, idle compaction, the 400K auto-compact window, RTK, Muse Code contributor mode | [Choose an agent](../user/agents/choose.md#choose-the-behavior), [Handle credentials safely](../user/security/credentials.md) |
+| Model credentials | the keys and connections several agents can use, each with who can use it ("Usable by"): the Anthropic, OpenAI and Gemini API keys, and read-only the AWS profiles marked as a model route and the deployment's engine | [Choose an agent](../user/agents/choose.md#connect), [Handle credentials safely](../user/security/credentials.md) |
 | Git hosting | GitHub, Bitbucket, GitLab, Gitea and Forgejo connections, Subversion credentials and commit identities | [Connect a Git service](../user/code/connect-git.md) |
 | Ops & monitoring | monitoring integrations | [Connect monitoring tools](../user/integrations/ops-monitoring.md) |
 | Issue tracker | Jira and the other work-item sources | [Connect an issue tracker](../user/integrations/issue-tracker.md) |
@@ -105,8 +108,8 @@ The scopes **Tenant** and **Deployment** appear for the administrators of a tena
 | Stop AI from writing titles or reply suggestions | AI assistance (per-feature on/off) |
 | Run only the assistance on a cheap model | AI assistance (priority, models) |
 | I keep typing the same preamble | Agent instructions |
-| Sign in to Claude / Codex | Model credentials |
-| Stop a model that bills extra from being picked | Agents (models to exclude) |
+| Sign in to Claude / Codex | Agents → Claude Code / Codex |
+| Stop a model that bills extra from being picked | Agents → the agent (models to exclude) |
 | Keep stopped sessions in the list longer, or out of it sooner | Sessions (archive stopped sessions after) |
 | Let sessions talk to each other | Sessions (session-to-session messaging) |
 | Stop sessions from searching past conversations | Sessions (past-session search) |

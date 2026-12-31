@@ -1,6 +1,6 @@
-// Settings > Model credentials groups the cards by destination (ADR 0138 D16) and draws a card
-// only for an entry GET /connections sent: a kind the policy forbids, or the member switched off,
-// has no entry and no card (D10a), and a group with no card has no heading either.
+// The credential cards of Settings > Agents: each agent's sign-in is on its page and what several can
+// use is on Model credentials (ADR 0162 decisions 4 and 5). A card is drawn only for an entry GET
+// /connections sent: a kind the policy forbids, or the member switched off, has none (ADR 0138 D10a).
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -23,7 +23,8 @@ vi.mock("../../../core/store/workspace.ts", () => ({
   wsStartBusy: () => false,
 }));
 
-const { CredentialsTab, CREDENTIAL_GROUPS, CARD_ROUTES } = await import("./CredentialsTab.tsx");
+const { AllAgentPages } = await import("../../../test/agentPages.tsx");
+const { CARD_ROUTES } = await import("./cardTables.ts");
 const { resetConnectionsCache } = await import("../parts/useConnections.ts");
 const { CATALOG_REFRESH_MS } = await import("./memberCatalog.ts");
 const { t } = await import("../../../lib/i18n/index.ts");
@@ -31,7 +32,7 @@ const { t } = await import("../../../lib/i18n/index.ts");
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
 
-const ALL_KINDS = ["claude", "codex", "cursor", "copilot", "kiro", "agy", "opencode", "lcpp", "muse"];
+const ALL_KINDS = ["claude", "codex", "opencode", "agy", "copilot", "cursor", "kiro", "muse", "lcpp"];
 /** The live catalogue: the kinds the policy allows and the member has not switched off. */
 const catalogOf = (kinds: (string | Record<string, unknown>)[], access: Record<string, unknown> = {}) => ({
   // A bare name is a kind with every route its card stores a credential for allowed.
@@ -50,7 +51,7 @@ async function mount() {
   document.body.appendChild(host);
   root = createRoot(host);
   await act(async () => {
-    root!.render(<CredentialsTab />);
+    root!.render(<AllAgentPages />);
   });
   await act(async () => {
     await new Promise((r) => setTimeout(r, 0));
@@ -60,7 +61,8 @@ async function mount() {
 // checked on their own (allCards).
 const allCards = () => Array.from(host!.querySelectorAll<HTMLElement>(".p-card")).map((c) => c.dataset.settingsTarget);
 const cards = () => allCards().filter((id) => ALL_KINDS.includes(id ?? ""));
-const groups = () => Array.from(host!.querySelectorAll<HTMLElement>("[data-cred-group]")).map((g) => g.dataset.credGroup);
+const cardsOn = (page: string) =>
+  Array.from(host!.querySelectorAll<HTMLElement>(`[data-page="${page}"] .p-card`)).map((c) => c.dataset.settingsTarget);
 
 beforeEach(() => {
   resetConnectionsCache();
@@ -78,25 +80,23 @@ afterEach(() => {
 });
 
 describe("Model credentials page", () => {
-  it("groups every card by destination, in D16's order", async () => {
-    const all = CREDENTIAL_GROUPS.flatMap((g) => g.kinds).filter((k) => ALL_KINDS.includes(k));
-    answer(Object.fromEntries(all.map((k) => [k, { connected: false }])));
+  it("draws each agent's sign-in on its page, and what several can use on the shared page", async () => {
+    answer(Object.fromEntries(ALL_KINDS.map((k) => [k, { connected: false }])));
     await mount();
-    expect(groups()).toEqual(["anthropic", "openai", "opencode", "google", "meta", "github", "other", "selfhosted"]);
-    expect(cards()).toEqual(all);
-    const heads = Array.from(host!.querySelectorAll(".cred-group > .ds-title")).map((h) => h.textContent);
-    expect(heads[0]).toBe(t("cred.group_anthropic"));
+    for (const k of ALL_KINDS.filter((x) => x !== "opencode")) expect(cardsOn(k)).toEqual([k]);
+    expect(cardsOn("opencode")).toEqual(["opencode", "provider-keys"]);
+    expect(cardsOn("credentials")).toEqual(["anthropic", "openai", "google"]);
+    expect(cardsOn("agents")).toEqual([]);
   });
 
-  it("draws no card for a kind the Agent sent no entry for, and no empty group", async () => {
+  it("draws no card for a kind the Agent sent no entry for", async () => {
     // The policy forbids claude (and the member switched agy off): neither has an entry.
     answer({ codex: { connected: true }, opencode: {}, lcpp: { connected: false }, github: { connected: true } });
     await mount();
     expect(cards()).toEqual(["codex", "opencode", "lcpp"]);
     // opencode takes every provider key, so their cards stay; Claude's sign-in does not.
-    expect(groups()).toEqual(["anthropic", "openai", "opencode", "google", "other", "selfhosted"]);
+    expect(cardsOn("credentials")).toEqual(["anthropic", "openai", "google"]);
     expect(allCards()).not.toContain("claude");
-    expect(host!.textContent).not.toContain(t("cred.group_meta"));
   });
 
   it.each([
@@ -194,7 +194,7 @@ describe("Model credentials page", () => {
       host = document.createElement("div");
       document.body.appendChild(host);
       root = createRoot(host);
-      await act(async () => root!.render(<CredentialsTab />));
+      await act(async () => root!.render(<AllAgentPages />));
       expect(allCards()).toContain("pi");
       expect(status).toHaveBeenCalledTimes(1);
 
@@ -263,7 +263,7 @@ describe("Model credentials page", () => {
       host = document.createElement("div");
       document.body.appendChild(host);
       root = createRoot(host);
-      await act(async () => root!.render(<CredentialsTab />));
+      await act(async () => root!.render(<AllAgentPages />));
       await act(async () => { await vi.advanceTimersByTimeAsync(10); });
       expect(cards()).toEqual(["claude", "codex"]);
       act(() => root?.unmount());
@@ -276,7 +276,7 @@ describe("Model credentials page", () => {
       host = document.createElement("div");
       document.body.appendChild(host);
       root = createRoot(host);
-      await act(async () => root!.render(<CredentialsTab />));
+      await act(async () => root!.render(<AllAgentPages />));
       await act(async () => { await vi.advanceTimersByTimeAsync(10); });
       expect(cards()).toEqual([]); // the old snapshot is not drawn while the fetch is out
       for (let i = 0; i < 4; i++) await act(async () => { await vi.advanceTimersByTimeAsync(1300); });
@@ -304,7 +304,7 @@ describe("opencode card under a partial policy", () => {
     );
     await mount();
     expect(usageChoices()).toEqual(["own"]);
-    expect(allCards()).toEqual(["anthropic", "opencode"]);
+    expect(allCards()).toEqual(["opencode", "anthropic"]);
     // A stored key whose route is forbidden is not listed.
     expect(host!.textContent).toContain("ANTHROPIC_API_KEY");
     expect(host!.textContent).not.toContain("OPENAI_API_KEY");
@@ -334,7 +334,7 @@ describe("opencode card under a partial policy", () => {
     // The opencode.ai key alone: provider keys are on their providers' cards.
     expect(presetLabels()).toEqual([t("agents.oc_preset_opencode")]);
     expect(host!.querySelector('[data-settings-target="opencode"] input[type="password"]')).not.toBeNull();
-    expect(allCards()).toEqual(["anthropic", "openai", "opencode", "google", "provider-keys"]);
+    expect(allCards()).toEqual(["opencode", "provider-keys", "anthropic", "openai", "google"]);
     expect(host!.textContent).toContain(t("agents.oc_account_connect"));
   });
 });
@@ -349,7 +349,7 @@ describe("credential cards under a mixed policy", () => {
       { kind: "opencode", fixedRoutes: ["anthropic-api"] },
     ]));
     await mount();
-    expect(allCards()).toEqual(["anthropic", "opencode"]);
+    expect(allCards()).toEqual(["opencode", "anthropic"]);
     expect(host!.textContent).not.toContain("c@example.com");
   });
 
@@ -394,7 +394,7 @@ describe("opencode under an account-only policy", () => {
     setSettings({ opencodeCatalog: "off" });
     answer({ opencode: { envs: [] } }, catalogOf([{ kind: "opencode", fixedRoutes: ["opencode-account"] }]));
     await mount();
-    const on = Array.from(host!.querySelectorAll<HTMLButtonElement>(".seg-btn")).find((b) => b.textContent === t("agents.oc_enabled_on"))!;
+    const on = Array.from(host!.querySelectorAll<HTMLButtonElement>('[data-settings-target="opencode"] .seg-btn')).find((b) => b.textContent === t("agents.oc_enabled_on"))!;
     await act(async () => on.click());
     expect(getSettings().opencodeCatalog).toBe("zen");
     // Zen is the only choice: Go needs the Go key, and free runs on no credential at all.
@@ -441,7 +441,7 @@ describe("the catalogue's freshness", () => {
       host = document.createElement("div");
       document.body.appendChild(host);
       root = createRoot(host);
-      await act(async () => root!.render(<CredentialsTab />));
+      await act(async () => root!.render(<AllAgentPages />));
       await act(async () => { await vi.advanceTimersByTimeAsync(10); });
       expect(cards()).toEqual(["claude", "codex"]);
       kindsAnswer = catalogOf(["claude"]);

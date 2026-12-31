@@ -1,7 +1,7 @@
 import { bedrockConnection, type ModelRouteProfile } from "../../repos/bedrockProfiles.ts";
 import type { LiveKind } from "../credentials/memberCatalog.ts";
 
-// The default routes a harness may take, shared by the Agents page (HarnessHead) and the schedule
+// The default routes a harness may take, shared by an agent's page (DefaultRoute) and the schedule
 // editor. Kept apart from the page's components so a screen outside Settings can import it.
 
 /** A default route the select offers: the route, and the connection it is saved with. */

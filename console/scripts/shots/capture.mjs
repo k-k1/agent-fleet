@@ -1826,16 +1826,15 @@ const SCENES = [
     settle: 2500,
   },
   {
-    // Settings › Model credentials › the Claude Code card for the user guide's agent pages: connected, with the
-    // account, plan and expiry, and Re-authenticate / Disconnect. Behavior stays closed: open, the
-    // card is taller than the modal.
+    // Settings › Agents › Claude Code › the sign-in card for the user guide's agent pages: connected, with
+    // the account, plan and expiry, and Re-authenticate / Disconnect.
     name: "agents-claude",
     guide: true,
     stubEnv: { SHOT_AGENTS_GUIDE: "1" },
     clip: '.p-card[data-settings-target="claude"]',
     pad: 0,
     sections: FOCUS_TREE,
-    settings: "credentials",
+    settings: "claude",
     width: 1500,
     height: 1000,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
@@ -1877,15 +1876,14 @@ const SCENES = [
   },
 
   {
-    // Settings › Agents › the Behavior block of one card (GitHub Copilot), open: the launch defaults
-    // every card shares.
+    // Settings › Agents › GitHub Copilot › Behavior: the launch defaults every agent has.
     name: "agents-behavior",
     guide: true,
     stubEnv: { SHOT_AGENTS_GUIDE: "1" },
-    clip: '.p-card[data-settings-target="copilot"] .p-settings',
+    clip: ".agent-behavior",
     pad: 0,
     sections: FOCUS_TREE,
-    settings: "agents",
+    settings: "copilot",
     width: 1500,
     height: 2200,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
@@ -1899,10 +1897,7 @@ const SCENES = [
       for (let i = 0; i < 40 && /接続を確認しています|Checking the connection/.test(document.querySelector(".settings-modal")?.textContent || ""); i++) {
         await new Promise((r) => setTimeout(r, 500));
       }
-      const card = document.querySelector('.p-card[data-settings-target="copilot"]');
-      card?.querySelector(".ps-disclosure")?.click();
-      await new Promise((r) => setTimeout(r, 600));
-      card?.querySelector(".p-settings")?.scrollIntoView({ block: "start" });
+      document.querySelector(".agent-behavior")?.scrollIntoView({ block: "start" });
     })()`,
     settle: 2500,
   },
@@ -1914,7 +1909,7 @@ const SCENES = [
     clip: '.p-card[data-settings-target="codex"]',
     pad: 0,
     sections: FOCUS_TREE,
-    settings: "credentials",
+    settings: "codex",
     width: 1500,
     height: 2200,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
@@ -1940,7 +1935,7 @@ const SCENES = [
     clip: '.p-card[data-settings-target="copilot"]',
     pad: 0,
     sections: FOCUS_TREE,
-    settings: "credentials",
+    settings: "copilot",
     width: 1500,
     height: 2200,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
@@ -1967,7 +1962,7 @@ const SCENES = [
     clip: ['.p-card[data-settings-target="opencode"] .p-head', '.p-card[data-settings-target="opencode"] [role=radiogroup]'],
     pad: 0,
     sections: FOCUS_TREE,
-    settings: "credentials",
+    settings: "opencode",
     width: 1500,
     height: 2200,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
@@ -1993,7 +1988,7 @@ const SCENES = [
     clip: '.p-card[data-settings-target="cursor"]',
     pad: 0,
     sections: FOCUS_TREE,
-    settings: "credentials",
+    settings: "cursor",
     width: 1500,
     height: 2200,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
@@ -2019,7 +2014,7 @@ const SCENES = [
     clip: '.p-card[data-settings-target="kiro"]',
     pad: 0,
     sections: FOCUS_TREE,
-    settings: "agents",
+    settings: "kiro",
     width: 1500,
     height: 2200,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
@@ -2045,7 +2040,7 @@ const SCENES = [
     clip: '.p-card[data-settings-target="agy"]',
     pad: 0,
     sections: FOCUS_TREE,
-    settings: "credentials",
+    settings: "agy",
     width: 1500,
     height: 2200,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
@@ -2071,7 +2066,7 @@ const SCENES = [
     clip: '.p-card[data-settings-target="muse"]',
     pad: 0,
     sections: FOCUS_TREE,
-    settings: "agents",
+    settings: "muse",
     width: 1500,
     height: 2200,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
@@ -2097,7 +2092,7 @@ const SCENES = [
     clip: '.p-card[data-settings-target="lcpp"]',
     pad: 0,
     sections: FOCUS_TREE,
-    settings: "credentials",
+    settings: "lcpp",
     width: 1500,
     height: 2200,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },

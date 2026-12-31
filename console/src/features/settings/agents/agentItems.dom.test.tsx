@@ -1,4 +1,4 @@
-// The Agents page draws the entries the settings list makes from each agent's capabilities, and no
+// The agents' pages draw the entries the settings list makes from each agent's capabilities, and no
 // others. The source scan cannot tell: `agents.${kind}.effort` matches whichever agent has one.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -18,8 +18,9 @@ vi.mock("../../../core/store/workspace.ts", () => ({
   wsStartBusy: () => false,
 }));
 
-const { AgentsTab } = await import("./AgentsTab.tsx");
-const { AGENT_ITEMS, CARD_KINDS } = await import("../items/agents.ts");
+const { AllAgentPages } = await import("../../../test/agentPages.tsx");
+const { CARD_KINDS } = await import("./agentPages.ts");
+const { AGENT_ITEMS } = await import("../items/agents.ts");
 
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
@@ -35,16 +36,14 @@ it("draws each agent's entries and nothing the list does not name", async () => 
   api.mockImplementation((path: string) => Promise.resolve(path === "api/agents/kinds" ? { kinds, access: { policyConfirmed: true } } : all));
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
-  await act(async () => root!.render(<AgentsTab />));
+  await act(async () => root!.render(<AllAgentPages />));
   await act(async () => {
     await Promise.resolve();
     await Promise.resolve();
   });
-  // The rows sit behind each card's disclosure.
-  await act(async () => host!.querySelectorAll<HTMLElement>('[aria-expanded="false"]').forEach((b) => b.click()));
-
-  const drawn = [...host!.querySelectorAll("[data-settings-item]")].map((e) => e.getAttribute("data-settings-item")!);
+  const drawn = [...host!.querySelectorAll("[data-settings-item]")].map((e) => e.getAttribute("data-settings-item")!).filter((id) => id.startsWith("agents."));
   const listed = AGENT_ITEMS.map((i) => i.id);
   expect(drawn.filter((id) => !listed.includes(id))).toEqual([]);
   expect(listed.filter((id) => !drawn.includes(id))).toEqual([]);
+  for (const i of AGENT_ITEMS) expect(host!.querySelector(`[data-page="${i.section}"] [data-settings-item="${i.id}"]`), i.id).not.toBeNull();
 });

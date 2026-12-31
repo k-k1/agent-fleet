@@ -13,6 +13,8 @@ import { ja } from "../../../lib/i18n/locales/ja.ts";
 import { en } from "../../../lib/i18n/locales/en.ts";
 import { DEFAULTS, TTS_RESET, type Settings } from "../../../lib/settings/prefs.ts";
 import { SettingsScan, unexplained, type NotItem } from "../../../test/settingsItemScan.ts";
+import { CARD_KINDS } from "../agents/agentPages.ts";
+import { AGENT_SECTIONS } from "./agents.ts";
 import { DEPLOYMENT_ITEMS, DEPLOYMENT_SECTIONS } from "./deployment.ts";
 import { SETTINGS_ITEMS, SETTINGS_SECTIONS, type SettingsItem } from "./index.ts";
 import { TENANT_ITEMS, TENANT_SECTIONS } from "./tenant.ts";
@@ -45,8 +47,7 @@ const S = "features/settings/";
  *  matches fails, so the list cannot outlive the code. */
 const NOT_ITEMS: NotItem[] = [
   ...[
-    "credentials/CredentialsTab.tsx#CredentialsTab",
-    "agents/AgentsTab.tsx#AgentsTab",
+    "agents/AccessNotice.tsx#AccessNotice",
     "personal/InstructionsTab.tsx#InstructionsTab",
     "personal/SkillsTab.tsx#SkillsTab",
     "connect/GitTab.tsx#GitTab",
@@ -57,13 +58,14 @@ const NOT_ITEMS: NotItem[] = [
     "memory/MemoryTab.tsx#MemoryTab",
     "memory/MemorySnapshotsTab.tsx#MemorySnapshotsTab",
   ].map((at) => ({ at: S + at, source: "void startWs()", why: "starts the Workspace the page needs" })),
-  { at: S + "credentials/CredentialsTab.tsx#CredentialsTab", source: "onClick={reload}", why: "reads the page again" },
+  { at: S + "agents/AccessNotice.tsx#AccessNotice", source: "access.refresh()", why: "reads the page again" },
   { at: S + "memory/MemorySnapshotsTab.tsx#MemorySnapshotsTab", source: "setReload(", why: "reads the page again" },
   { at: "features/push/PushSection.tsx#PushSection", source: "loadPrefs()", why: "reads the page again" },
   { at: "features/limits/LimitBoardView.tsx#LimitBoardView", source: "onClick={more}", why: "reads more of the list" },
   { at: "features/limits/LimitBoardView.tsx#LimitBoardView", source: "onClick={save}", why: "saves limits.audience, limits.members and limits.level" },
-  { at: S + "agents/AgentsTab.tsx#AgentsTab", source: 'openSettings("credentials")', why: "goes to another page" },
-  { at: S + "agents/HarnessHead.tsx#HarnessHead", source: 'openSettings("credentials")', why: "goes to another page" },
+  { at: S + "agents/AgentsOverview.tsx#AgentsOverview", source: "openSettings(k)", why: "goes to another page" },
+  { at: S + "agents/AgentProviders.tsx#AgentProviders", source: 'openSettings("credentials", { target: shared })', why: "goes to another page" },
+  { at: S + "credentials/CredentialsTab.tsx#CredentialsTab", source: 'openSettings("agents")', why: "goes to another page" },
   { at: S + "memory/ExternalMemoryHelpLink.tsx#ExternalMemoryHelpLink", source: 'openSettings("tokens")', why: "goes to another page" },
   { at: S + "connect/TokenCapabilities.tsx#TokenCapabilities", source: 'openSettings("memory:settings")', why: "goes to another page" },
   { at: S + "connect/TokensTab.tsx#TokensTab", source: "<DirectionNote", why: "goes to another page" },
@@ -80,7 +82,6 @@ const NOT_ITEMS: NotItem[] = [
   { at: DIALOG + "#SettingsScreen", source: "onClick={toRail}", why: "goes back to the list of pages" },
   { at: DIALOG + "#SettingsScreen", source: "<SectionBoundary", why: "draws a retry when a page fails" },
   { at: S + "PrefsSyncBanner.tsx#PrefsSyncBanner", source: "retryPrefsSync", why: "sends the changes again" },
-  { at: S + "agents/AgentCardParts.tsx#CardSettings", source: "<SettingsDisclosure", why: "folds the card's rows" },
   { at: S + "personal/InstructionsTab.tsx#InstructionsTab", source: "setPeek(null)", why: "closes the text shown" },
   { at: S + "personal/TtsTab.tsx#EngineState", source: "onClick={wake}", why: "wakes the sleeping speech engine, as reading aloud does" },
   { at: "lib/authExpiredToast.tsx#AuthExpiredToast", source: "openAgentsSettings(kind)", why: "a toast, reached through its trigger" },
@@ -140,7 +141,8 @@ describe("every control in personal settings has an entry", () => {
   });
 
   it("reads every page of the dialog", () => {
-    expect([...scan.pages(DIALOG).keys()].filter(Boolean).sort()).toEqual(SETTINGS_SECTIONS.map((s) => s.key).sort());
+    const pages = [...scan.pages(DIALOG).keys()].filter(Boolean).flatMap((k) => (k === "isAgentPage" ? CARD_KINDS : [k]));
+    expect(pages.sort()).toEqual(SETTINGS_SECTIONS.map((s) => s.key).sort());
   });
 });
 
@@ -270,7 +272,7 @@ describe("the entries", () => {
 
   it("are on a page of the rail, whose order and names the list repeats", () => {
     const rail = /export const GROUPS[\s\S]*?\n\];/.exec(read(DIALOG)!)![0];
-    const items = [...rail.matchAll(/\["(\w+)", "([\w.]+)"\]/g)].map((m) => [m[1], m[2]]);
+    const items = [...rail.matchAll(/\["(\w+)", "([\w.]+)"\]|(AGENT_SECTIONS)\.map/g)].flatMap((m) => (m[3] ? AGENT_SECTIONS.map((s) => [s.key, s.label]) : [[m[1], m[2]]]));
     expect(items.length).toBeGreaterThan(30);
     expect(SETTINGS_SECTIONS.map((s) => [s.key, s.label])).toEqual(items);
     const keys = new Set(SETTINGS_SECTIONS.map((s) => s.key));
@@ -313,7 +315,7 @@ describe("the entries", () => {
   });
 
   it("put nothing but the member's own class on a sign-in, a connection or an action", () => {
-    const loose = SETTINGS_ITEMS.filter((i) => i.class !== "member" && ["credentials", "git", "ops", "tracker", "chat", "mcp", "gcp", "tokens", "ssh", "danger", "skills", "instructions"].includes(i.section));
+    const loose = SETTINGS_ITEMS.filter((i) => i.class !== "member" && ["credentials", "git", "ops", "tracker", "chat", "mcp", "gcp", "tokens", "ssh", "danger", "skills", "instructions"].includes(i.id.startsWith("credentials.") ? "credentials" : i.section));
     expect(loose.map((i) => i.id)).toEqual([]);
   });
 

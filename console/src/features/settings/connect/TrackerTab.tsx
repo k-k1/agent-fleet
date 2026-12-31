@@ -46,7 +46,7 @@ export function TrackerTab() {
 
   // Re-read once running, including on a stopped -> running transition: the credentials live
   // inside the container, so while it is stopped the card's state is unknown. Same as
-  // AgentsTab and OpsTab.
+  // useAgentAccess and OpsTab.
   useEffect(() => {
     if (running) reload();
   }, [running, reload]);

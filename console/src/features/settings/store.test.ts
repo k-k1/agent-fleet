@@ -131,13 +131,29 @@ describe("the deployment's pages — where they were left (#1100)", () => {
 describe("settings modal — scroll target", () => {
   it("carries the requested target, and a plain open or a close drops it", () => {
     const ui = store.useSettingsUI;
-    ui.getState().openSettings("agents", { target: "claude" });
+    ui.getState().openSettings("claude", { target: "claude" });
     expect(ui.getState().settingsTarget).toBe("claude");
     ui.getState().openSettings("agents");
     expect(ui.getState().settingsTarget).toBeNull();
-    ui.getState().openSettings("agents", { target: "codex" });
+    ui.getState().openSettings("codex", { target: "codex" });
     ui.getState().closeSettings();
     expect(ui.getState().settingsTarget).toBeNull();
+  });
+
+  it("leads the pages that held every agent's card to the page of the agent asked for", () => {
+    const at = (section: string, target?: string) => {
+      store.useSettingsUI.getState().openSettings(section, target ? { target } : undefined);
+      const { settingsSection, settingsTarget } = store.useSettingsUI.getState();
+      return [settingsSection, settingsTarget];
+    };
+    // Its card on Agents held the behaviour; its card on Model credentials, the sign-in.
+    expect(at("agents", "codex")).toEqual(["codex", "behavior"]);
+    expect(at("credentials", "codex")).toEqual(["codex", "codex"]);
+    // What several agents can use stays, and so does a request for no agent.
+    expect(at("credentials", "anthropic")).toEqual(["credentials", "anthropic"]);
+    expect(at("credentials")).toEqual(["credentials", null]);
+    expect(at("agents")).toEqual(["agents", null]);
+    expect(at("connections")).toEqual(["agents", null]);
   });
 });
 

@@ -1,4 +1,4 @@
-/* The agents tab (agents/).
+/* The Agents scope (agents/).
  *
  * One slice of `settings.css` (ADR 0067 / FE-SETTINGS). A class name must appear in exactly
  * one file: every stylesheet in this Console is global, so the same class split across two
@@ -86,4 +86,111 @@
   border: 1px solid var(--border);
   border-radius: 999px;
   padding: 0 6px;
+}
+
+/* An agent's page (AgentPage) and the overview. The words carry the state; the colour repeats it. */
+.agent-state {
+  font-size: var(--fs-11);
+  font-weight: 400;
+  color: var(--dialog-muted, var(--muted));
+  white-space: nowrap;
+}
+
+.agent-state--usable {
+  color: var(--ok);
+}
+
+.agent-state--attention,
+.agent-state--used-up {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.agent-page-name {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0 0 12px;
+  font-size: 18px;
+}
+
+.agent-switch {
+  margin-bottom: 24px;
+}
+
+.agent-install:not(:empty) {
+  margin-bottom: 24px;
+  border: 1px solid var(--border);
+  border-top: 0;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+/* The rows stand on the page itself, not in a card, and need the room a card gave them. */
+.agent-behavior > div {
+  padding-block: 7px;
+}
+
+.agent-providers {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.agent-providers li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-height: 40px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.agent-provider-name {
+  font-size: var(--fs-13);
+  flex: 1 1 220px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.agent-payer {
+  font-size: var(--fs-11);
+  padding: 1px 7px;
+  border: 1px solid var(--border2);
+  border-radius: 6px;
+  color: var(--dialog-muted, var(--muted));
+}
+
+.agent-overview {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-13);
+}
+
+.agent-overview th,
+.agent-overview td {
+  padding: 8px 10px 8px 0;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: baseline;
+}
+
+.agent-overview thead th {
+  font-size: var(--fs-12);
+  font-weight: 600;
+  color: var(--dialog-muted, var(--muted));
+}
+
+.agent-overview tbody th {
+  font-weight: 600;
+}
+
+/* The breadcrumb names the page on a phone. */
+@media (max-width: 760px) {
+  .agent-page-name {
+    display: none;
+  }
 }

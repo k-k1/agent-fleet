@@ -3607,8 +3607,8 @@ const LIVE_ROUTES = {
   copilot: { fixedRoutes: ["copilot-login"], usableRoutes: [], chat: true },
   kiro: { fixedRoutes: ["kiro-login"], usableRoutes: [] },
   agy: { fixedRoutes: ["agy-login"], usableRoutes: [] },
-  // The opencode.ai billing routes and the member's own llama-server route: the Model credentials
-  // page draws these two cards only when the policy allows one of their routes.
+  // The opencode.ai billing routes and the member's own llama-server route: the agents' pages draw
+  // these two cards only when the policy allows one of their routes.
   opencode: { routes: ["bedrock", "anthropic-api", "opencode-account", "opencode-go", "opencode-zen"], usableRoutes: ["opencode-zen"], chat: true },
   lcpp: { fixedRoutes: ["member-llamacpp"], usableRoutes: ["member-llamacpp"], chat: true },
 };
