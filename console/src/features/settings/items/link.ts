@@ -11,7 +11,7 @@ export const settingsItemOf = (id: string): SettingsItem | undefined => SETTINGS
 
 const ORG_SECTIONS = { tenant: TENANT_SECTIONS, deployment: DEPLOYMENT_SECTIONS };
 
-/** The address of a page of tenant settings or Admin as a whole: `tenant.network`. */
+/** The address of a page of a tenant or of the deployment as a whole: `tenant.network`. */
 export const orgPageId = (scope: OrgItem["scope"], section: string): string => `${scope}.${section}`;
 
 const orgPages = (scope: OrgItem["scope"], role: OrgItem["role"]): OrgItem[] =>
@@ -26,7 +26,7 @@ const ORG_ENTRIES = new Map(
 export const orgItemOf = (id: string): OrgItem | undefined => ORG_ENTRIES.get(id);
 
 /** Opens the page of the item and asks for the item on it. An id that is not in the list opens the
- *  page it names, if any, and the dialog says that the setting is unknown. `tenant` is the slug of the
+ *  page it names, if any, and the screen says that the setting is unknown. `tenant` is the slug of the
  *  tenant whose settings to open; without one a tenant's item opens in the one last used. */
 export function openSettingsItem(id: string, tenant = ""): void {
   const [first, second] = id.split(".");
@@ -36,7 +36,7 @@ export function openSettingsItem(id: string, tenant = ""): void {
     ui.openOrgItem({
       id,
       scope: first,
-      dialog: first === "deployment" || item?.adminOnly ? "admin" : "tenant",
+      area: first === "deployment" || item?.adminOnly ? "deployment" : "tenant",
       section: ORG_SECTIONS[first].find((s) => s.key === (item?.section ?? second))?.key ?? "",
       view: item?.view,
       slug: first === "tenant" ? tenant : "",

@@ -3,6 +3,7 @@ import { errDetail } from "../../../core/api/client.ts";
 import { isOk } from "../api.ts";
 import { sendComfyLan } from "./adminApi.ts";
 import { fmtDateTime } from "../../../lib/intl.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { Button } from "../../../ui/Button.tsx";
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
@@ -69,6 +70,8 @@ export function ComfyLanPanel({ status, onChanged }: { status: ComfyLanStatus; o
       setBusy(false);
     }
   };
+
+  useReportDirty(url.trim() !== (st.panel_url || "") || key.trim() !== "");
 
   const source = st.source || "";
   return (

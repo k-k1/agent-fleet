@@ -855,7 +855,7 @@ export const settings = {
   "set.back": "設定一覧",
   "set.back_to_work": "作業に戻る",
   "set.scopes": "設定の種類",
-  "set.scope_me": "自分",
+  "set.scope_me": "一般",
   "set.scope_agents": "エージェント",
   "set.scope_connections": "接続",
   "set.scope_tenant": "テナント",

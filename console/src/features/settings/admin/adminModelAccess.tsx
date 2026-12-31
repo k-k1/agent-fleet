@@ -25,10 +25,9 @@ import {
   type Vocabulary,
 } from "../tenant/routePolicyRule.ts";
 import { PolicyLimits, useTenantRoutePolicy } from "../tenant/tenantModelAccess.tsx";
-import { TabbedViews, usePageDirty, useShowView, useViewActive } from "../parts/tabbedViews.tsx";
+import { TabbedViews, useShowView, useViewActive } from "../parts/tabbedViews.tsx";
 import { isOff } from "../tenant/providedRoutes.ts";
 import { parseTenantCounts, type TenantCounts } from "./tenantCounts.ts";
-import { askConfirm } from "../../../ui/confirmBridge.ts";
 
 // The variable the ceiling is read from (routepolicy.EnvCeiling), named when the wire's source is
 // "deployment", the only source the CP has; any other source is shown as the CP spells it.
@@ -172,23 +171,6 @@ function AdminTenantsTable({
   const active = useViewActive();
   const [opened, setOpened] = useState(false);
   const [shown, setShown] = useState(TENANT_PAGE);
-  const pageDirty = usePageDirty();
-  // Opening a tenant leaves this page, which drops an unsaved restriction for all tenants: ask
-  // first, as other places that would discard edits do.
-  const open = onOpen
-    ? async (slug: string) => {
-        if (
-          pageDirty() &&
-          !(await askConfirm({
-            title: tr("admin.model_access_open_discard_title"),
-            body: tr("admin.model_access_open_discard_body"),
-            danger: true,
-          }))
-        )
-          return;
-        onOpen(slug);
-      }
-    : undefined;
   useEffect(() => {
     if (active) setOpened(true);
   }, [active]);
@@ -213,7 +195,7 @@ function AdminTenantsTable({
               </thead>
               <tbody>
                 {tenants.slice(0, shown).map((t) => (
-                  <TenantRow key={t.slug} tenant={t} provided={provided} onOpen={open} />
+                  <TenantRow key={t.slug} tenant={t} provided={provided} onOpen={onOpen} />
                 ))}
               </tbody>
             </table>

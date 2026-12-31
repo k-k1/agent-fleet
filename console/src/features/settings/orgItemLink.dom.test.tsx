@@ -1,4 +1,4 @@
-// A link to one item of tenant settings or Admin (ADR 0162 decision 2), where it really opens: which
+// A link to one item of a tenant's or the deployment's settings (ADR 0162 decision 2), where it really opens: which
 // tenant it opens, what it says when the item or the tenant is not there, and that none of it writes.
 import { readFileSync } from "node:fs";
 import { act } from "react";
@@ -49,7 +49,6 @@ vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 vi.mock("../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => async () => false }));
 
 const { SettingsScreen } = await import("./SettingsScreen.tsx");
-const { AdminDialog } = await import("./AdminDialog.tsx");
 const { useSettingsUI, lastTenantSlug, lastAdminPlace, rememberAdminPlace, rememberTenantSlug } = await import("./store.ts");
 const { openSettingsItem } = await import("./items/link.ts");
 const { TENANT_ITEMS, TENANT_SECTIONS } = await import("./items/tenant.ts");
@@ -90,17 +89,7 @@ const standard = (path: string): unknown => {
   return {};
 };
 
-function Dialogs() {
-  const settings = useSettingsUI((s) => s.settingsOpen);
-  const run = useSettingsUI((s) => s.settingsRun);
-  const admin = useSettingsUI((s) => s.adminOpen);
-  return (
-    <>
-      {admin && <AdminDialog />}
-      {settings && <SettingsScreen key={run} />}
-    </>
-  );
-}
+const Screen = () => (useSettingsUI((s) => s.settingsOpen) ? <SettingsScreen /> : null);
 
 let root: Root | null = null;
 let host: HTMLDivElement;
@@ -114,7 +103,7 @@ async function open(id: string, tenant?: string) {
   act(() => openSettingsItem(id, tenant));
   if (!root) {
     root = createRoot(host);
-    await act(async () => root!.render(<Dialogs />));
+    await act(async () => root!.render(<Screen />));
   }
   await settle();
 }
@@ -123,6 +112,8 @@ const flashed = () => [...document.querySelectorAll<HTMLElement>(".settings-item
 const miss = () => q(".settings-link-miss")?.textContent ?? "";
 const page = () => q('.settings-rail-item--active')?.textContent;
 const picker = () => q<HTMLSelectElement>(".tenant-picker");
+/** The tenant open in the Deployment scope, which has no picker. */
+const tenantName = () => q(".settings-tenant-name")?.textContent;
 /** The tenants whose own answers were read. */
 const touched = () => [...new Set(reads.map((p) => /^api\/admin\/tenants\/([^/]+)/.exec(p)?.[1]).filter(Boolean))];
 const railItem = (label: string) => [...document.querySelectorAll<HTMLElement>(".settings-rail-item")].find((b) => b.textContent === label)!;
@@ -142,7 +133,7 @@ beforeEach(() => {
     // A browser does not scroll to what a hidden view holds.
     if (this.dataset.settingsItem && !this.closest("[hidden]")) {
       scrolled.push(this.dataset.settingsItem);
-      scrolledIn.push(q(".admin-crumbs .here")?.textContent || q(".admin-scope-name")?.textContent?.trim() || picker()?.value || "");
+      scrolledIn.push(q(".admin-crumbs .here")?.textContent || tenantName() || picker()?.value || "");
       const page = q(".settings-content")!;
       scrolledOver.push([page.textContent, ...[...page.querySelectorAll("input")].map((i) => i.value)].join("\n"));
     }
@@ -154,10 +145,7 @@ beforeEach(() => {
   reads.length = writes.length = scrolled.length = scrolledIn.length = scrolledOver.length = 0;
 });
 afterEach(() => {
-  act(() => {
-    useSettingsUI.getState().closeSettings();
-    useSettingsUI.getState().closeAdmin();
-  });
+  act(() => useSettingsUI.getState().closeSettings());
   act(() => root?.unmount());
   root = null;
   host.remove();
@@ -190,7 +178,7 @@ describe("a link to a tenant's item", () => {
     expect(picker()!.value).toBe("acme");
   });
 
-  it("goes to another tenant while the dialog is open, on the same page and twice", async () => {
+  it("goes to another tenant while the screen is open, on the same page and twice", async () => {
     await open("tenant.network.addresses", "acme");
     await settle(4000);
     scrolledIn.length = 0;
@@ -366,7 +354,7 @@ describe("a tenant's item that is not on the page", () => {
   });
 });
 
-describe("going elsewhere in the dialog", () => {
+describe("going elsewhere in the screen", () => {
   const tab = (view: string) => act(async () => q(`[role="tab"][id$="-tab-${view}"]`)!.click());
 
   it("to another view drops the reason", async () => {
@@ -406,7 +394,7 @@ describe("going elsewhere in the dialog", () => {
       async () => {
         rememberAdminPlace({ root: "tenants", scope: "sales", scopeSection: "members" });
         act(() => useSettingsUI.getState().closeSettings());
-        act(() => useSettingsUI.getState().openOrgItem({ id: "tenant.members.gone", scope: "tenant", dialog: "admin", section: "members", view: undefined, slug: "sales" }));
+        act(() => useSettingsUI.getState().openOrgItem({ id: "tenant.members.gone", scope: "tenant", area: "deployment", section: "members", view: undefined, slug: "sales" }));
         await settle();
       },
     ]) {
@@ -421,7 +409,7 @@ describe("going elsewhere in the dialog", () => {
   });
 });
 
-describe("going back in the dialog", () => {
+describe("going back in the screen", () => {
   const deviceBack = async () => {
     act(() => void backLayers.at(-1)!());
     await settle();
@@ -430,25 +418,25 @@ describe("going back in the dialog", () => {
     await act(async () => q(sel)!.click());
     await settle();
   };
-  const show = async (dialog: "tenant" | "admin", id: string, view?: string) => {
-    act(() => useSettingsUI.getState().openOrgItem({ id, scope: "tenant", dialog, section: id.split(".")[1], view, slug: "sales" }));
+  const show = async (area: "tenant" | "deployment", id: string, view?: string) => {
+    act(() => useSettingsUI.getState().openOrgItem({ id, scope: "tenant", area, section: id.split(".")[1], view, slug: "sales" }));
     root = createRoot(host);
-    await act(async () => root!.render(<Dialogs />));
+    await act(async () => root!.render(<Screen />));
     await settle();
   };
-  const dialogs = ["tenant", "admin"] as const;
+  const areas = ["tenant", "deployment"] as const;
   beforeEach(() => {
     isSuper = true;
   });
 
-  describe.each(dialogs)("%s", (dialog) => {
+  describe.each(areas)("%s", (area) => {
     it.each([
       ["the button", press(".admin-back")],
       ["the device's back", deviceBack],
     ])("from a member to the list with %s drops the link", async (_, back) => {
       const openMember = () => act(async () => [...document.querySelectorAll<HTMLElement>(".settings-content button")].find((e) => e.textContent?.includes("alice"))!.click());
       // A deployment that cannot erase a home does not offer it.
-      await show(dialog, "tenant.members.clean-home");
+      await show(area, "tenant.members.clean-home");
       await openMember();
       await settle(4000);
       expect(miss()).toContain(t("set.link_other"));
@@ -473,7 +461,7 @@ describe("going back in the dialog", () => {
       it("from the page to the rail with the button drops the link, also one still waiting", async () => {
         let answer: (v: unknown) => void = () => {};
         answers = (path) => (path.endsWith("/provided-routes/deployment") ? new Promise((r) => (answer = r)) : standard(path));
-        await show(dialog, "tenant.model-access.budgets", "provided");
+        await show(area, "tenant.model-access.budgets", "provided");
         expect(useSettingsUI.getState().orgItem).not.toBeNull();
         await press(".settings-back")();
         expect(q(".settings-layout")!.classList.contains("entered")).toBe(false);
@@ -486,8 +474,7 @@ describe("going back in the dialog", () => {
       });
 
       it("with the device's back drops the link", async () => {
-        // In Admin the back of a tenant leaves the tenant; only a page of the deployment is next to the rail.
-        await (dialog === "admin" ? open("deployment.tts.gone") : show(dialog, "tenant.network.gone"));
+        await show(area, "tenant.network.gone");
         expect(miss()).toBe(t("set.link_unknown"));
         await deviceBack();
         expect(q(".settings-layout")!.classList.contains("entered")).toBe(false); // the rail, not closed
@@ -498,7 +485,7 @@ describe("going back in the dialog", () => {
   });
 });
 
-describe("a link to an item of Admin", () => {
+describe("a link to an item in the Deployment scope", () => {
   beforeEach(() => {
     isSuper = true;
   });
@@ -513,10 +500,10 @@ describe("a link to an item of Admin", () => {
     expect(q('[data-settings-item="deployment.model-access.source"]')!.closest("[hidden]")).toBeNull();
   });
 
-  it("opens an item only Admin shows for a tenant in the tenant it names", async () => {
+  it("opens an item only a super_admin has for a tenant in the tenant it names", async () => {
     rememberAdminPlace({ root: "tenants", scope: "acme", scopeSection: "network" });
     await open("tenant.limits.delete", "sales");
-    expect(q(".admin-scope-name")?.textContent).toContain("Name of sales");
+    expect(tenantName()).toContain("Name of sales");
     expect(flashed()).toEqual(["tenant.limits.delete"]);
     expect(touched()).toEqual(["sales"]);
   });
@@ -560,11 +547,11 @@ describe("a link to an item of Admin", () => {
     expect(document.body.textContent).not.toContain(t("admin.delete_tenant_confirm_title", { slug: "acme" }));
   });
 
-  it("without a tenant opens the one last used in Admin, then in tenant settings, then the first", async () => {
+  it("without a tenant opens the one last used there, then in the Tenant scope, then the first", async () => {
     const at = async () => {
       await open("tenant.limits.delete");
-      const name = q(".admin-scope-name")?.textContent;
-      act(() => useSettingsUI.getState().closeAdmin());
+      const name = tenantName();
+      act(() => useSettingsUI.getState().closeSettings());
       await settle();
       return name;
     };
@@ -580,20 +567,20 @@ describe("a link to an item of Admin", () => {
     expect(await at()).toContain("acme");
   });
 
-  it("is left for the list of tenants by the device's back, before the dialog closes", async () => {
+  it("is left for the list of tenants by the device's back, before the screen closes", async () => {
     await open("tenant.limits.delete", "sales");
     act(() => void backLayers.at(-1)!());
     await settle(4000);
-    expect(q(".admin-scope-name")).toBeNull();
+    expect(tenantName()).toBeUndefined();
     expect(q(".tenant-card")).not.toBeNull();
-    expect(useSettingsUI.getState().adminOpen).toBe(true);
+    expect(useSettingsUI.getState().settingsOpen).toBe(true);
   });
 
   it("can be left for the list of tenants", async () => {
     await open("tenant.limits.delete");
     act(() => q(".admin-rail-back")!.click());
     await settle(4000);
-    expect(q(".admin-scope-name")).toBeNull();
+    expect(tenantName()).toBeUndefined();
   });
 
   it("says that the tenant does not exist, and does not keep it", async () => {
@@ -637,7 +624,7 @@ describe("a link to an item of Admin", () => {
       await open(id, "sales");
       await settle(4000);
       expect(q(".settings-modal")!.textContent).toContain(t("admin.forbidden"));
-      expect(q(".settings-rail")).toBeNull();
+      expect(q(".settings-rail-item")).toBeNull();
     }
     expect(touched()).toEqual([]);
   });
@@ -652,7 +639,7 @@ describe("opening a link writes nothing", () => {
   it.each(cases)("on the %s page %s", async (scope, section) => {
     isSuper = true;
     const items = (scope === "tenant" ? TENANT_ITEMS : DEPLOYMENT_ITEMS).filter((i) => i.section === section);
-    // One item per view and per dialog is enough to draw everything a link can show.
+    // One item per view and per scope is enough to draw everything a link can show.
     const parts = new Map(items.map((i) => [`${i.view} ${i.adminOnly}`, i.id]));
     for (const id of parts.values()) {
       await open(id, "sales");

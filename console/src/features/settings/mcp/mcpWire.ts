@@ -472,7 +472,7 @@ export const formValid = (f: Form): boolean =>
     ? f.command.trim() !== ""
     : /^https?:\/\/.+/.test(f.url.trim()) && bearerReady(f.auth, f.token, f.headers));
 
-// --- tenant distribution (docs/log/48 P4, AdminTab) -----------------------------------
+// --- tenant distribution (docs/log/48 P4, mcpAdmin.tsx) -----------------------------------
 //
 // A tenant-distributed definition is a STRICT SUBSET of the member's own: remote only,
 // with no command / args / env. That is ADR0031 decision 2 — a distributed stdio server is an

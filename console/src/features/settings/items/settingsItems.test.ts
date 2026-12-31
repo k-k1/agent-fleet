@@ -32,8 +32,8 @@ const coverOf = (id: RegExp) => {
   return hit.some((i) => i.values.type === "list") ? "list" : "value";
 };
 // The dialogs and toasts a page opens: their buttons answer the control that opened them.
-// The tenant's pages, which the same screen shows, are orgItems.test.ts's.
-const SKIP = new Set(["ui/Modal.tsx", "ui/ToastProvider.tsx", "ui/ConfirmProvider.tsx", "ui/ConfirmDialog.tsx", "features/settings/tenant/useTenantPages.tsx"]);
+// The pages of a tenant and of the deployment, which the same screen shows, are orgItems.test.ts's.
+const SKIP = new Set(["ui/Modal.tsx", "ui/ToastProvider.tsx", "ui/ConfirmProvider.tsx", "ui/ConfirmDialog.tsx", "features/settings/tenant/useTenantPages.tsx", "features/settings/admin/useAdminPages.tsx"]);
 // The one model of an agent: a list for claude, a combo for the others, in two branches.
 const SINGLE = new Set(["ui/ModelPicker.tsx#ModelPicker"]);
 // What a keyboard command runs.

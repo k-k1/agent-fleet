@@ -1,4 +1,4 @@
-// ./tenant.ts and ./deployment.ts cover every control of tenant settings and Admin (ADR 0162
+// ./tenant.ts and ./deployment.ts cover every control of a tenant's and the deployment's settings (ADR 0162
 // decision 2). When this fails on a control you added, do as settingsItems.test.ts says, with an
 // entry in one of those two files; a control that sets nothing goes into NOT_ITEMS below.
 import { existsSync, readFileSync } from "node:fs";
@@ -19,9 +19,9 @@ const read = (file: string) => {
 
 const S = "features/settings/";
 const TENANT_FRAME = S + "tenant/useTenantPages.tsx";
-const ADMIN_DIALOG = S + "AdminDialog.tsx";
+const DEPLOYMENT_FRAME = S + "admin/useAdminPages.tsx";
 const TENANT_PAGES = S + "tenant/tenantScope.tsx";
-const DEPLOYMENT_PAGES = S + "admin/AdminTab.tsx";
+const DEPLOYMENT_PAGES = S + "admin/adminPages.tsx";
 /** The page a scope shows when no `if` names the section: its body falls through to it. */
 const FALLTHROUGH: Record<string, string> = { [TENANT_PAGES]: "signin", [DEPLOYMENT_PAGES]: "tenants" };
 
@@ -88,9 +88,7 @@ const NOT_ITEMS: NotItem[] = [
     ["admin/adminTenants.tsx#TenantsList", "onOpen(t.slug)"],
     ["admin/adminModelAccess.tsx#TenantRow", "onOpen(tenant.slug)"],
     ["admin/adminEngines.tsx#EnginesAdminView", "openCatalog("],
-    ["admin/AdminTab.tsx#AdminTab", "leaveScope", "settings-rail-item", "backToRail"],
   ),
-  ...not("draws a retry when a page fails", ["admin/AdminTab.tsx#AdminTab", "<SectionBoundary"]),
   ...not(
     "picks what a report or a list shows",
     ["features/cost/CloudCostView.tsx#CostRangeBar", 'type="date"', "onApply()", "<RangePresets"],
@@ -113,9 +111,10 @@ const NOT_ITEMS: NotItem[] = [
   ...not("the acknowledgement in a confirmation of deployment.pool.slots", ["tenant/ec2Pool.tsx#PoolView", "setStopAck("]),
 ];
 
-/** What the settings screen draws of the tenant around the pages. */
+/** What the settings screen draws around the pages. */
 const FRAME: NotItem[] = [
   ...not("picks the tenant shown", ["tenant/useTenantPages.tsx#useTenantPages/name", "tenant-picker"]),
+  ...not("leaves the tenant shown", ["admin/useAdminPages.tsx#useAdminPages", "admin-rail-back"]),
 ];
 
 const reports = (items: readonly OrgItem[]) => new Set(items.filter((i) => i.page).map((i) => i.section));
@@ -130,7 +129,7 @@ function check(scan: SettingsScan): { missing: string[]; used: Set<NotItem> } {
   const deployment = unexplained(scan, DEPLOYMENT_PAGES, reports(DEPLOYMENT_ITEMS), [...known.keys()]);
   const used = new Set([...tenant.used, ...deployment.used].map((x) => known.get(x)!));
   const missing = new Set([...tenant.missing, ...deployment.missing]);
-  for (const root of [`${TENANT_FRAME}#useTenantPages`, `${ADMIN_DIALOG}#AdminDialog`]) {
+  for (const root of [`${TENANT_FRAME}#useTenantPages`, `${DEPLOYMENT_FRAME}#useAdminPages`]) {
     for (const f of scan.uncovered(root)) {
       const why = [...FRAME, ...NOT_ITEMS].filter((x) => explains(x, f));
       why.forEach((x) => used.add(x));
@@ -147,7 +146,7 @@ function changed(file: string, from: string, to: string): (f: string) => string 
   return (f) => (f === file ? text.replace(from, () => to) : read(f));
 }
 
-describe("every control in tenant settings and Admin has an entry", () => {
+describe("every control of a tenant and of the deployment has an entry", () => {
   const scan = scanOf();
   const { missing, used } = check(scan);
   const { anchors, problems } = scan.anchors();
@@ -223,7 +222,7 @@ describe("a control left out on purpose", { timeout: 30_000 }, () => {
     for (const [file, at] of [
       [S + "admin/adminBrand.tsx", '<p className="muted">{tr("admin.brand_note")}</p>'],
       [TENANT_FRAME, "<TenantScopeBody"],
-      [ADMIN_DIALOG, "<AdminTab"],
+      [DEPLOYMENT_FRAME, "<AdminRootBody"],
     ]) {
       const { missing } = check(scanOf(changed(file, at, `${bare}${at}`)));
       expect(missing, file).toEqual([expect.stringContaining("left-out")]);
@@ -261,7 +260,7 @@ describe("the entries", () => {
   it("are on a page of the rail, whose order and names the lists repeat", () => {
     for (const [file, name, items, sections] of [
       [TENANT_PAGES, "tenantScopeGroups", TENANT_ITEMS, TENANT_SECTIONS],
-      [DEPLOYMENT_PAGES, "rootGroups", DEPLOYMENT_ITEMS, DEPLOYMENT_SECTIONS],
+      [DEPLOYMENT_PAGES, "adminRootGroups", DEPLOYMENT_ITEMS, DEPLOYMENT_SECTIONS],
     ] as const) {
       const rail = new RegExp(`function ${name}\\([\\s\\S]*?\\n\\}`).exec(read(file)!)![0];
       const pairs = [...rail.matchAll(/\["([\w-]+)", "([\w.]+)"\]/g)].map((m) => [m[1], m[2]]);

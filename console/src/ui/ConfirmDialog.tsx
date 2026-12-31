@@ -52,7 +52,7 @@ export function ConfirmDialog({
   const backdrop = useBackdropClose(onCancel, !busy);
 
   // Portal to <body> + ui-confirm-backdrop (higher z-index): callers render this
-  // from inside a settings/admin dialog, so an in-tree overlay at the modal
+  // from inside the settings screen, so an in-tree overlay at the modal
   // z-index could paint behind the dialog it should cover.
   return createPortal(
     <div className="ui-modal-backdrop ui-confirm-backdrop" {...backdrop}>

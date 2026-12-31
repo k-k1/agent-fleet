@@ -11,6 +11,7 @@ import { errText } from "../../../core/api/client.ts";
 import { isOk } from "../api.ts";
 import { deleteMcpTrusted, getMcpTrusted, putMcpTrusted } from "./adminApi.ts";
 import { Icon } from "../../../ui/Icon.tsx";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 
 export interface TrustedView {
@@ -91,6 +92,7 @@ export function McpTrustedHostsView() {
       .split(/[\s,]+/)
       .map((h) => h.trim())
       .filter(Boolean);
+  useReportDirty(hostsFromText().join() !== (data?.hosts ?? []).join());
 
   const fallbackLabel = data
     ? data.fallback.length

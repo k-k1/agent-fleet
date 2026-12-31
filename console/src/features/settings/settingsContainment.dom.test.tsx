@@ -1,4 +1,4 @@
-// The settings screen and the Admin dialog keep a section's render error inside the content pane, and keep the
+// The settings screen keeps a section's render error inside the content pane, and the
 // chosen rail item in sight. There is no other error boundary in the app: without this one a throw
 // blanks the whole Console, and reopening it on the same section blanks it again.
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
@@ -94,7 +94,6 @@ vi.mock("./tenant/tenantScope.tsx", async (importActual) => {
 });
 
 const { SettingsScreen } = await import("./SettingsScreen.tsx");
-const { AdminTab } = await import("./admin/AdminTab.tsx");
 const { useSettingsUI, rememberAdminPlace } = await import("./store.ts");
 const { chosenInSight, fakeRailLayout } = await import("../../test/fakeRailLayout.ts");
 const { t } = await import("../../lib/i18n/index.ts");
@@ -112,6 +111,11 @@ async function render(node: React.ReactElement) {
     await Promise.resolve();
   });
 }
+
+const admin = async () => {
+  act(() => useSettingsUI.getState().openAdmin());
+  await render(<SettingsScreen />);
+};
 
 const $ = (sel: string) => document.querySelector<HTMLElement>(sel);
 const failed = () => $(".settings-content [role=alert]");
@@ -226,11 +230,11 @@ describe("a section that throws in tenant settings", () => {
   });
 });
 
-describe("a section that throws in Admin", () => {
+describe("a section that throws in the Deployment scope", () => {
   it("leaves the rail usable and resets on another section", async () => {
     broken.add("brand");
     rememberAdminPlace({ root: "brand", scope: null, scopeSection: "limits" });
-    await render(<AdminTab />);
+    await admin();
     expect(failed()).not.toBeNull();
     await click(rail(t("admin.tenants_list")));
     expect(failed()).toBeNull();
@@ -240,7 +244,7 @@ describe("a section that throws in Admin", () => {
   it("resets when only the member changes", async () => {
     broken.add("acme/members/ann");
     rememberAdminPlace({ root: "tenants", scope: "acme", scopeSection: "members" });
-    await render(<AdminTab />);
+    await admin();
     await click($("[data-member=ann]")!);
     expect(failed()).not.toBeNull();
     await click(rail(t("tenant.tab_members")));
@@ -252,7 +256,7 @@ describe("a section that throws in Admin", () => {
   it("resets when another tenant is chosen", async () => {
     broken.add("acme/limits");
     rememberAdminPlace({ root: "tenants", scope: "acme", scopeSection: "limits" });
-    await render(<AdminTab />);
+    await admin();
     expect(failed()).not.toBeNull();
     await click($(".admin-rail-back")!);
     expect(failed()).toBeNull();
@@ -281,16 +285,16 @@ describe("the chosen rail item", () => {
     expect(chosenInSight()).toBe(true);
   });
 
-  it("is in sight in Admin, at the root and inside a tenant", async () => {
+  it("is in sight in the Deployment scope, at the root and inside a tenant", async () => {
     rememberAdminPlace({ root: "audit", scope: null, scopeSection: "limits" });
-    await render(<AdminTab />);
+    await admin();
     expect(chosenInSight()).toBe(true);
     expect($(".settings-rail")!.scrollTop).toBeGreaterThan(0);
     act(() => root?.unmount());
     host?.remove();
 
     rememberAdminPlace({ root: "tenants", scope: "acme", scopeSection: "memo-queues" });
-    await render(<AdminTab />);
+    await admin();
     expect(chosenInSight()).toBe(true);
     expect($(".settings-rail")!.scrollTop).toBeGreaterThan(0);
   });

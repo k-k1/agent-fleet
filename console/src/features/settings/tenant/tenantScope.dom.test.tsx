@@ -1,8 +1,8 @@
 // Pins where the destructive "delete tenant" action may appear (docs/log/61 §61.18).
 //
 // Two things:
-//   1. It appears only in the admin modal, i.e. the caller that passes onDeleted. The
-//      settings screen edits a tenant's own settings and has no business deleting it.
+//   1. It appears only in a tenant opened under Deployment, i.e. the caller that passes
+//      onDeleted. Tenant settings edit a tenant and have no business deleting it.
 //   2. It calls DELETE /api/admin/tenants/{slug} and, on success, leaves via the caller rather
 //      than staying inside a tenant that no longer exists.
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
@@ -88,7 +88,7 @@ describe("tenant deletion", () => {
     expect(buttonWith("テナントを削除")).toBeFalsy();
   });
 
-  it("appears at the end of the limits section in the admin modal, sends DELETE, then exits", async () => {
+  it("appears at the end of the limits section under Deployment, sends DELETE, then exits", async () => {
     const onDeleted = vi.fn();
     await mount(onDeleted);
 

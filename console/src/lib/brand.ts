@@ -63,7 +63,7 @@ export function readableInk(hex: string): string {
 // --- the live value -------------------------------------------------------------------
 //
 // The constants above are the value this document was SERVED with. An administrator who
-// changes the colour in the Admin modal is looking at the top bar while they do it, so the
+// changes the colour on the Appearance page is looking at the top bar while they do it, so the
 // chip has to move with them — being told to reload after picking a colour reads as "it
 // did not work". Everything the browser owns (the tab title, the favicon, the theme
 // colour) is re-pointed by applyBrand; the manifest and any other tab follow on reload.

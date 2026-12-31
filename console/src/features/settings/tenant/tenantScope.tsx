@@ -1,7 +1,7 @@
 // tenantScope — the view of a single tenant (rail order plus body).
 //
 // The same tenant is reached from two entry points: a tenant admin sees their own tenant in
-// the settings screen, a deployment admin sees any tenant in the admin modal. If the
+// the Tenant scope, a deployment admin sees any tenant in the Deployment scope. If the
 // information architecture differed per entry point, both the documentation and the operation
 // would have to exist twice, so the rail order and the body switch live here once and are
 // used from both (the only switch is the isSuper prop; server gates are untouched).
@@ -93,9 +93,9 @@ export function tenantScopeGroups(opts: { cost: boolean; engines?: boolean }): S
     // exist rather than existing and being hidden, because the CP answers 403 without the
     // grant and a rail entry that leads to a refusal is worse than no entry.
     //
-    // 🔴 It lives HERE and not in the admin modal, which is where the operator's version is:
-    // the admin modal's entry point is super_admin-only in TopBar, so a tenant_admin has no
-    // door to it at all. Tenant settings is the only surface a tenant administrator reaches.
+    // It lives here as well as in the Deployment scope, where the operator's version is: that
+    // scope is shown to super_admin only, so tenant settings is the only surface a tenant
+    // administrator reaches.
     ...(opts.engines ? ([["engines", "tenant.tab_engines"]] as [string, string][]) : []),
   ];
   return [
@@ -617,7 +617,7 @@ export function TenantScopeBody({
   /** Closes the member after a removal, with nothing left to ask about. */
   onMemberGone?: () => void;
   onChanged: () => void;
-  /** Delete tenant is shown only when this is passed (admin modal only, docs/log/61 §61.18). */
+  /** Delete tenant is shown only when this is passed (Deployment scope only, docs/log/61 §61.18). */
   onDeleted?: () => void;
 }) {
   const tr = useT();

@@ -79,16 +79,10 @@ beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   localStorage.clear();
   costAvailable = true;
-  // jsdom drops one of two steps back asked for in the same task (the question and the screen closing
-  // together), and backClose.ts then waits for it. With no layer up, an extra popstate only ends that.
-  for (let i = 0; i < 2; i++) window.dispatchEvent(new PopStateEvent("popstate"));
 });
 afterEach(async () => {
   act(() => root?.unmount());
-  act(() => {
-    ui.getState().closeSettings();
-    ui.getState().closeAdmin();
-  });
+  act(() => ui.getState().closeSettings());
   await traversed();
   host?.remove();
   root = host = null;
@@ -192,13 +186,6 @@ describe("the scopes", () => {
     expect(entered()).toBe(false);
     await pick("uptime");
     expect(entered()).toBe(true);
-  });
-
-  it("opens Admin on top, and stays where it is", async () => {
-    await open("keys", "super_admin");
-    await pickScope("deployment");
-    expect(ui.getState().adminOpen).toBe(true);
-    expect([ui.getState().settingsOpen, page(), scope()]).toEqual([true, "keys", "me"]);
   });
 
   it("opens the reports at the one last open", async () => {

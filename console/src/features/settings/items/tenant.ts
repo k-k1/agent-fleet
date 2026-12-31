@@ -1,4 +1,4 @@
-// Tenant settings, as reached from tenant settings itself and from a tenant opened in Admin: both
+// Tenant settings, as reached from tenant settings itself and from a tenant opened under Deployment: both
 // draw tenant/tenantScope.tsx. See OrgItem for what an entry here is for.
 import { orgItems, reportPage } from "./define.ts";
 import type { OrgItem, SettingsSection } from "./types.ts";

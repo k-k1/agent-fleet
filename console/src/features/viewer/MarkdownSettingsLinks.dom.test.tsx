@@ -40,10 +40,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   act(() => root.unmount());
-  act(() => {
-    ui().closeSettings();
-    ui().closeAdmin();
-  });
+  act(() => ui().closeSettings());
   host.remove();
 });
 
@@ -57,15 +54,15 @@ describe("a setting in an assistant's answer", () => {
     expect(calls).toEqual([]);
   });
 
-  it("may be one of tenant settings, of the tenant it names, or of Admin", async () => {
+  it("may be one of tenant settings, of the tenant it names, or of the deployment", async () => {
     await answer("[a](?settings=tenant.network.addresses&tenant=sales) and [b](?settings=deployment.tts.engine) and [c](?settings=tenant.audit)");
     expect(links()).toHaveLength(3);
     click(links()[0]);
     expect(ui()).toMatchObject({ settingsArea: "tenant", orgItem: { id: "tenant.network.addresses", slug: "sales" } });
     act(() => ui().closeSettings());
     click(links()[1]);
-    expect(ui()).toMatchObject({ settingsOpen: false, adminOpen: true, orgItem: { id: "deployment.tts.engine" } });
-    act(() => ui().closeAdmin());
+    expect(ui()).toMatchObject({ settingsOpen: true, settingsArea: "deployment", orgItem: { id: "deployment.tts.engine" } });
+    act(() => ui().closeSettings());
     click(links()[2]);
     expect(ui()).toMatchObject({ settingsArea: "tenant", orgItem: { id: "tenant.audit" } });
     expect(calls).toEqual([]);

@@ -12,7 +12,7 @@ import { searchSettings, type SearchHit } from "./search.ts";
 
 const pageOf = (h: SearchHit) => (h.scope ? orgPageId(h.scope, h.section.key) : h.section.key);
 const idOf = (h: SearchHit) => (h.kind === "page" ? `page:${pageOf(h)}` : h.item.id);
-const DIALOG = { tenant: "tenant.title", deployment: "admin.title" } as const;
+const PAGES = { tenant: "tenant.title", deployment: "admin.title" } as const;
 
 // The Enter that confirms an IME conversion: some browsers report it with isComposing already
 // false, and then only keyCode 229 marks it.
@@ -83,7 +83,7 @@ export function SettingsSearch({
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
-    // Both keys stop here: the dialog closes on an Escape that reaches the document.
+    // Both keys stop here: the screen closes on an Escape that reaches the document.
     if (e.key === "Escape") {
       if (composing(e)) e.stopPropagation();
       else if (query) {
@@ -105,11 +105,12 @@ export function SettingsSearch({
   };
 
   const title = (h: SearchHit) => (h.kind === "page" ? tr(h.section.label) : itemTitle(tr, h.item));
-  // Where the result is. The names alone do not tell: all three dialogs have a page on MCP servers.
+  // Where the result is. The names alone do not tell: the member's own pages, a tenant's and the
+  // deployment's each have one on MCP servers.
   const place = (h: SearchHit) => {
-    const dialog = h.scope && tr(DIALOG[h.scope]);
-    if (h.kind === "page") return dialog ?? tr("set.search_page");
-    return dialog ? `${dialog} › ${tr(h.section.label)}` : tr(h.section.label);
+    const pages = h.scope && tr(PAGES[h.scope]);
+    if (h.kind === "page") return pages ?? tr("set.search_page");
+    return pages ? `${pages} › ${tr(h.section.label)}` : tr(h.section.label);
   };
 
   return (

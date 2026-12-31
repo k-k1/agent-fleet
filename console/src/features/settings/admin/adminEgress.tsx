@@ -5,6 +5,7 @@ import { errText } from "../../../core/api/client.ts";
 import { addEgressEntry, putEgressMode, setEgressEntryState } from "./adminApi.ts";
 import { getEgressAllowlist, getEgressStats, isOk, type EgressAllowEntry, type EgressStats } from "../api.ts";
 import { Icon } from "../../../ui/Icon.tsx";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { MAX_TCP_RANGE, isTcpEntry, parseTcpParts, tcpEntryParts } from "./egressTcp.ts";
 import { hostsForKinds, suggestedEgressHosts } from "./egressSuggest.ts";
@@ -59,6 +60,8 @@ export function EgressView() {
   // (and only it: the rest of the tab does not wait for this).
   const [suggestAsking, setSuggestAsking] = useState(false);
   const [reason, setReason] = useState("");
+  // Of both forms: what the one not showing holds is still there when the member goes back to it.
+  useReportDirty([entry, tcpHost, tcpPorts, reason].some((v) => v.trim() !== ""));
   const [busy, setBusy] = useState(false);
 
   // Asked afresh on every load (the refresh button included): enabling Antigravity, or adding the

@@ -1,7 +1,7 @@
 // The tenant sign-in surface (docs/log/61 §61.9 / §61.11, ADR0043 decision 19 / 29-33).
 //
-// Two places host it — the deployment admin's admin modal and the tenant admin's pages in
-// the settings screen — so both have to be able to mount the same implementation. The only
+// Two places host it — a tenant opened under Deployment and the tenant admin's own pages —
+// so both have to be able to mount the same implementation. The only
 // per-reader difference is props (isSuper / read-only); the permission itself always lives on
 // the server:
 //   - PUT of the login rules is fixed to withSuperAdmin (decision 19)

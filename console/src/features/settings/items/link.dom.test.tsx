@@ -13,7 +13,6 @@ const VIEWS: Record<string, readonly string[]> = { [MEMORY_SECTION]: MEMORY_VIEW
 beforeEach(() => {
   localStorage.clear();
   useSettingsUI.getState().closeSettings();
-  useSettingsUI.getState().closeAdmin();
 });
 
 describe("the settings list, for links", () => {
@@ -60,20 +59,17 @@ describe("openSettingsItem", () => {
   });
 });
 
-describe("openSettingsItem for tenant settings and Admin", () => {
+describe("openSettingsItem for a tenant and for the deployment", () => {
   const state = () => useSettingsUI.getState();
-  const open = () => ({ screen: state().settingsOpen && state().settingsArea, admin: state().adminOpen });
-
   it("opens each item in the place that draws it, on its page and view", () => {
     for (const i of [...TENANT_ITEMS, ...DEPLOYMENT_ITEMS]) {
       openSettingsItem(i.id, "sales");
-      const admin = i.scope === "deployment" || !!i.adminOnly;
-      expect(open(), i.id).toEqual({ screen: !admin && "tenant", admin });
+      const area = i.scope === "deployment" || i.adminOnly ? "deployment" : "tenant";
+      expect([state().settingsOpen, state().settingsArea], i.id).toEqual([true, area]);
       expect(state().orgItem, i.id).toEqual({
-        id: i.id, scope: i.scope, dialog: admin ? "admin" : "tenant", section: i.section, view: i.view, slug: i.scope === "tenant" ? "sales" : "",
+        id: i.id, scope: i.scope, area, section: i.section, view: i.view, slug: i.scope === "tenant" ? "sales" : "",
       });
       state().closeSettings();
-      state().closeAdmin();
       expect(state().orgItem).toBeNull();
     }
   });
@@ -85,7 +81,7 @@ describe("openSettingsItem for tenant settings and Admin", () => {
         const id = orgPageId(scope, s.key);
         expect(items.has(id), id).toBe(false);
         expect(orgItemOf(id), id).toMatchObject({ scope, section: s.key, page: true });
-        // The dialog compares what it is given, so it has to be the same one each time.
+        // The screen compares what it is given, so it has to be the same one each time.
         expect(orgItemOf(id)).toBe(orgItemOf(id));
       }
     }
@@ -95,25 +91,20 @@ describe("openSettingsItem for tenant settings and Admin", () => {
     openSettingsItem("tenant.mcp.gone");
     expect(state()).toMatchObject({ settingsArea: "tenant", tenantSection: "mcp", orgItem: { section: "mcp", slug: "" } });
     openSettingsItem("deployment.nonsense");
-    expect(state()).toMatchObject({ adminOpen: true, orgItem: { section: "" } });
+    expect(state()).toMatchObject({ settingsArea: "deployment", orgItem: { section: "" } });
   });
 
-  it("is dropped by a later open of the same place, and by no other", () => {
-    openSettingsItem("tenant.mcp.servers");
-    state().openAdmin();
-    expect(state().orgItem?.id).toBe("tenant.mcp.servers");
-    state().closeAdmin();
-    state().openSettings("chat");
-    expect(state().orgItem).toBeNull();
-    openSettingsItem("tenant.mcp.servers");
-    state().openTenantSettings("signin");
-    expect(state().orgItem).toBeNull();
-    openSettingsItem("deployment.tts.engine");
-    state().openTenantSettings("signin");
-    state().openSettings("chat");
-    expect(state().orgItem?.id).toBe("deployment.tts.engine");
-    state().openAdmin();
-    expect(state().orgItem).toBeNull();
+  it.each([
+    ["the personal pages", () => state().openSettings("chat")],
+    ["the tenant's", () => state().openTenantSettings("signin")],
+    ["the deployment's", () => state().openAdmin()],
+  ])("is dropped by a later open of %s", (_which, later) => {
+    for (const id of ["tenant.mcp.servers", "deployment.tts.engine"]) {
+      openSettingsItem(id);
+      expect(state().orgItem?.id).toBe(id);
+      later();
+      expect(state().orgItem).toBeNull();
+    }
   });
 });
 

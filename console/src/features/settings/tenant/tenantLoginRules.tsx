@@ -287,7 +287,7 @@ export function TenantLoginRulesView({
             "how do we sign in", so point at the sign-in methods surface, which lists them as
             rows and is readable by tenant_admin too (§61.17.9 (1)). */}
         <p className="admin-hint">{tr("admin.login_rules_methods_moved")}</p>
-        {/* The admin modal's hint of the same name (admin.login_rules_hint) does not fit here:
+        {/* The deployment administrator's hint (admin.login_rules_hint) does not fit here:
             it tells the reader to remove someone from the member detail below, an action this
             screen does not have. */}
         <p className="admin-hint">{tr("tenant.rules_hint")}</p>

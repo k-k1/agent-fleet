@@ -108,7 +108,7 @@ afterEach(() => {
 // The model catalogue used to be a sibling rail item (EngineCatalogLauncher); it is now a
 // button on each engine's own row, opened as a pane the same way that launcher did.
 describe("the model catalogue button", () => {
-  it("opens the pane for THIS row's key and closes the admin dialog behind it", async () => {
+  it("opens the pane for THIS row's key and closes the settings screen over it", async () => {
     api.mockResolvedValue({ super_admin: true, engines: [row({ key: "image" }), row({ key: "llm", api: "chat" })] });
     await mount();
 

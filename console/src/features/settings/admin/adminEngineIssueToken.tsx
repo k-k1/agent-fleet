@@ -33,6 +33,7 @@ import type { FormEvent } from "react";
 import { errDetail } from "../../../core/api/client.ts";
 import { isOk } from "../api.ts";
 import { issueEngineToken } from "./adminApi.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 
 /** What `POST /api/admin/engines/issue-token` answers (engineIssueTokenView). Everything after
@@ -83,6 +84,11 @@ export function EngineIssueTokenPanel() {
   // it lives in this state and nowhere else — so a screen share of this panel shows the dots.
   const [shown, setShown] = useState(false);
 
+  // Once the token is there, the two fields have done their work.
+  const membership = `${slug.trim()}\n${userKey.trim()}`;
+  const [issuedFor, setIssuedFor] = useState("\n");
+  useReportDirty(membership !== "\n" && membership !== issuedFor);
+
   const drop = () => {
     setIssued(null);
     setShown(false);
@@ -125,6 +131,7 @@ export function EngineIssueTokenPanel() {
       }
       setErr("");
       setIssued(d);
+      setIssuedFor(membership);
       setShown(false);
     } finally {
       setBusy(false);

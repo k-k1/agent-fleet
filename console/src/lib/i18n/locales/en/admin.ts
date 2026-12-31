@@ -23,8 +23,9 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "tenant.ssh_load_failed": "Could not load the Workspace SSH setting.",
   "tenant.ssh_save_failed": "Could not save the Workspace SSH setting.",
 
-  // --- admin (AdminTab; super_admin / tenant_admin) ---
+  // --- admin (the Deployment scope and what it shares with tenant settings) ---
   "admin.title": "Admin",
+  "admin.back": "All deployment settings",
   "admin.forbidden": "You don't have permission (super_admin only).",
   "admin.deploy_warn_plaintext_secrets":
     "This deployment has no master key (AF_MASTER_KEY), so members' stored credentials (git tokens, the Claude token, API keys, MCP and chat connections) are kept unencrypted in their homes. Set the key in the Control Plane's environment and restart it, then stop and start every existing workspace (a running one has no key yet), and only then have members reconnect what they had stored. The old unencrypted file stays in each home and in backups until deleted, so delete it and rotate those credentials.",
@@ -119,7 +120,7 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "admin.delete_tenant_confirm": "Delete",
   "admin.delete_tenant_body": "Deletes the tenant's settings (quotas, sign-in rules, source-network restriction, sign-in methods, MCP distribution) and the rows of members already removed. This cannot be undone.",
   "admin.delete_tenant_kept": "The audit log, cloud cost and occupancy are kept (their tenant column will be blank).",
-  // --- Tenant-distributed MCP servers (docs/log/48 P4, AdminTab's McpAdminView) ---
+  // --- Tenant-distributed MCP servers (docs/log/48 P4, McpAdminView) ---
   "admin.mcp_intro":
     "MCP servers distributed to every member of the tenant. Only remote (Streamable HTTP) servers can be distributed. A stdio server cannot, because distributing a command is equivalent to running arbitrary code in every member's container.",
   "admin.mcp_distributed": "Distributed MCP servers",
@@ -798,7 +799,7 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "admin.remove_keeps": "The workspace, its home and stored credentials are kept (use \"Clean home\" first to erase them).",
   "admin.remove_undo": "To restore access, add the same email address as a member again.",
 
-  // --- tenant settings (the tenant administrator's surface). The admin modal is
+  // --- tenant settings (the tenant administrator's surface). Deployment is
   // the whole deployment, personal settings are yourself; this one is "the tenant you
   // administer". Panels moved here keep their admin.* keys (renaming is a separate
   // change from moving). ---
@@ -1274,8 +1275,6 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "admin.model_access_caps_note": "Narrows the restriction for all tenants for one tenant. The tenant's administrators set their own restriction under it and cannot change this one.",
   "admin.model_access_tenant": "Tenant",
   "admin.model_access_no_tenants": "No tenant yet.",
-  "admin.model_access_open_discard_title": "Leave this page?",
-  "admin.model_access_open_discard_body": "The restriction for all tenants has changes that are not saved. Opening the tenant discards them.",
   "admin.model_access_col_cap": "Deployment admin's restriction",
   "admin.model_access_col_own": "Tenant's own restriction",
   "admin.model_access_tenants_note": "Open a tenant to change, on its own Model access page, the deployment admin's restriction on it and its provided-model grant. Read per tenant when this view is first opened, twenty at a time.",

@@ -84,7 +84,6 @@ import { McpOAuthReturn } from "../features/settings/mcp/McpOAuthReturn.tsx";
 import { TeamsOAuthReturn } from "../features/settings/chat/TeamsOAuthReturn.tsx";
 import { SettingsLink } from "../features/settings/SettingsLink.tsx";
 import { SettingsScreen } from "../features/settings/SettingsScreen.tsx";
-import { AdminDialog } from "../features/settings/AdminDialog.tsx";
 import { useUIStateStore } from "../core/store/uiState.ts";
 import { GuideModal } from "../features/terminal/OnboardingCard.tsx";
 import { StartHost } from "../features/repos/StartHost.tsx";
@@ -142,8 +141,6 @@ export function App() {
   const layout = useLayoutStore((s) => s.layout);
   const paneLayout = useSettings().paneLayout;
   const settingsOpen = useSettingsUI((s) => s.settingsOpen);
-  const adminOpen = useSettingsUI((s) => s.adminOpen);
-  const settingsRun = useSettingsUI((s) => s.settingsRun);
   const guideOpen = useSettingsUI((s) => s.guideOpen);
   const [booted, setBooted] = useState(false);
   const notificationSource = useNotificationStore((s) => s.sourceState);
@@ -201,10 +198,7 @@ export function App() {
       phone: () => mq.matches,
       coarse: coarsePointer,
       // While a modal is up, don't let an edge swipe open the rail behind it.
-      modal: () => {
-        const { settingsOpen, adminOpen } = useSettingsUI.getState();
-        return settingsOpen || adminOpen;
-      },
+      modal: () => useSettingsUI.getState().settingsOpen,
       drawerOpen: () => navOpenRef.current,
       railOpen: () => useLeftRail.getState().open,
       // A popped-out tab is a minimal single-pane UI; switching session is outside what
@@ -508,8 +502,7 @@ export function App() {
         <main className="app-main">
           <PaneHost />
         </main>
-        {settingsOpen && <SettingsScreen key={settingsRun} />}
-        {adminOpen && <AdminDialog />}
+        {settingsOpen && <SettingsScreen />}
         {guideOpen && <GuideModal />}
         <SessionModals />
         {/* The launch stack (StartModal / LaunchModal). It renders nothing while there is
@@ -678,8 +671,7 @@ export function App() {
       <TeamsOAuthReturn booted={booted} />
       {/* The tenant decides what its member is offered, so the link waits for it. */}
       <SettingsLink ready={booted && tenantResolved} />
-      {settingsOpen && <SettingsScreen key={settingsRun} />}
-      {adminOpen && <AdminDialog />}
+      {settingsOpen && <SettingsScreen />}
       {guideOpen && <GuideModal />}
       <StartHost />
       <WorkItemModalHost />

@@ -1,6 +1,6 @@
 // The one list of what a member can set in Settings (ADR 0160 decision 1). Links, the search, the
 // Assistant's proposals and the backup all read it; none keeps a list of its own. A control on a
-// page of the dialog needs an entry here and an element naming it with `data-settings-item`;
+// page of the settings needs an entry here and an element naming it with `data-settings-item`;
 // settingsItems.test.ts fails without them.
 import { AGENT_ITEMS } from "./agents.ts";
 import { CHAT, CREDENTIALS, GCP, GIT, MCP, OPS, SSH, SSM, TOKENS, TRACKER } from "./connections.ts";
