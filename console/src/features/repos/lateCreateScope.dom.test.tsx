@@ -12,7 +12,10 @@ vi.mock("../sessions/open.ts", () => ({ openSessionChat: opened, openSessionTerm
 const access = vi.hoisted(() => ({ kinds: new Map([["claude", { kind: "claude" }]]), noRoute: false, allOff: false, refresh: () => {} }));
 vi.mock("./useRepoRail.ts", () => ({ useRepoRailContext: () => ({ access, launchKinds: ["claude"], connsSettling: false }) }));
 vi.mock("../../agents/launchAccess.ts", async (orig) => ({ ...((await orig()) as object), quickLaunchRoute: () => ({}) }));
-vi.mock("../../lib/agentModels.ts", async (orig) => ({ ...((await orig()) as object), resolveQuickLaunchModel: async () => "" }));
+vi.mock("../../lib/agentModels.ts", async (orig) => ({ ...((await orig()) as object), resolveQuickLaunchModel: () => modelRead }));
+
+/** What a quick launch waits for before its create. */
+let modelRead: Promise<string> = Promise.resolve("");
 
 // The hub and the dialogs are stand-ins that hand their launch callback out.
 type Launch = (o: LaunchOpts) => Promise<LaunchResult>;
@@ -41,7 +44,9 @@ const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { useTenantStore } = await import("../../core/store/tenant.ts");
 const { setTenant } = await import("../../core/api/client.ts");
 const { getSettings, setSettings } = await import("../../lib/settings.ts");
-const { readRepoLast } = await import("../../lib/repoLast.ts");
+const { readRepoLast, resolveSubdir, writeRepoSubdir } = await import("../../lib/repoLast.ts");
+const { readPromptHistory } = await import("../../lib/promptHistory.ts");
+const { takeLaunchSeed } = await import("../../lib/launchSeed.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 
 let root: Root | null = null;
@@ -105,13 +110,15 @@ const late = async <T,>(begin: () => Promise<T>, move: () => Promise<unknown>, n
 
 beforeEach(async () => {
   localStorage.clear();
+  takeLaunchSeed("late-1"); // an echo an earlier launch left under this name
   setTenant("acme");
   useTenantStore.setState({ tenant: "acme", resolved: true, notProvisioned: false, whoami: { email: "member@example.com" } as never });
   useWorkspaceStore.setState({ state: "running" } as never);
   useSessionsStore.setState({ sessions: [] });
-  setSettings({ workingSets: [{ id: "w1", name: "Set", repos: [], convs: [], sessions: [], schedules: [] }], workingSetActive: "w1", ssmHostUsage: {} } as never);
+  setSettings({ workingSets: [{ id: "w1", name: "Set", repos: [], convs: [], sessions: [], schedules: [] }], workingSetActive: "w1", ssmHostUsage: {}, launchHistory: { items: [] } } as never);
   opened.mockClear();
   creates = [];
+  modelRead = Promise.resolve("");
   hub = dialog = null;
   fetchMock.mockReset().mockImplementation(async (url: string, init?: RequestInit) => {
     const path = pathOf(url);
@@ -198,7 +205,7 @@ describe("what the Start host writes after a create", () => {
 describe("a launch without attachments, a project or an offer", () => {
   beforeEach(() => render(<Probe />));
   const home = () => startWork({ dir: "", repo: "" }, opts);
-  const inRepo = () => startWork({ dir: "/home/dev/repos/site", repo: "site" }, opts);
+  const inRepo = () => startWork({ dir: "/home/dev/repos/site", repo: "site" }, { ...opts, subdir: "docs" });
 
   it.each(away)("opens no pane and joins no working set after %s", async (_, move) => {
     expect(await late(home, move)).toMatchObject({ ok: true, name: "late-1" });
@@ -206,9 +213,13 @@ describe("a launch without attachments, a project or an offer", () => {
     expect(members()).toEqual([]);
   });
 
-  it.each(away)("remembers nothing for the repository after %s", async (_, move) => {
+  it.each(away)("remembers and shows nothing for the repository after %s", async (_, move) => {
+    writeRepoSubdir("site", "kept");
     await late(inRepo, move);
     expect(readRepoLast("site").kind).toBeUndefined();
+    expect(resolveSubdir("site")).toBe("kept");
+    expect(readPromptHistory("site")).toEqual([]);
+    expect(takeLaunchSeed("late-1")).toBeUndefined();
     expect(opened).not.toHaveBeenCalled();
   });
 
@@ -216,8 +227,13 @@ describe("a launch without attachments, a project or an offer", () => {
     await late(home, move);
     expect(opened).toHaveBeenCalledWith("late-1");
     expect(members()).toEqual(["late-1"]);
-    await late(inRepo, async () => {}, "late-2");
+    writeRepoSubdir("site", "kept");
+    await late(inRepo, move, "late-2");
     expect(readRepoLast("site").kind).toBe("claude");
+    expect(resolveSubdir("site")).toBe("docs");
+    expect(readPromptHistory("site")).toEqual(["go"]);
+    expect(takeLaunchSeed("late-2")).toBe("go");
+    expect(opened).toHaveBeenCalledWith("late-2");
   });
 
   const FIRST = "member@example.com";
@@ -280,6 +296,30 @@ describe("a quick launch", () => {
       expect(members()).toEqual("space" in target ? ["late-1"] : []);
     });
 
+    // The model is read before the create, which would go to the scope switched to.
+    const whileModelRead = async (move: () => Promise<unknown>) => {
+      let read!: (model: string) => void;
+      modelRead = new Promise((r) => (read = r));
+      let done!: Promise<unknown>;
+      await act(async () => void (done = begin()));
+      await settle();
+      expect(writes()).toEqual([]);
+      await move();
+      await act(async () => read(""));
+      await settle();
+      return done;
+    };
+    it.each(away)("sends no create after %s while the model was read", async (_name, move) => {
+      await whileModelRead(move);
+      expect(writes()).toEqual([]);
+    });
+    it.each(stays)("sends the create after %s while the model was read", async (_name, move) => {
+      const done = whileModelRead(move);
+      await vi.waitFor(() => expect(writes()).toEqual(["POST sessions"]));
+      await answer({ name: "late-1" });
+      await done;
+    });
+
     // An old Agent refuses the managed driver, and the launch is sent again without it.
     const refused = async (move: () => Promise<unknown>) => {
       let done!: Promise<unknown>;
@@ -301,6 +341,18 @@ describe("a quick launch", () => {
       await answer({ name: "late-1" });
       await done;
       expect(opened).toHaveBeenCalledWith("late-1");
+      expect(readRepoLast("site").kind).toBe("space" in target ? undefined : "opencode");
+      expect(members()).toEqual("space" in target ? ["late-1"] : []);
+    });
+    it.each(away)("leaves the new scope alone after %s while the second create was out", async (_name, move) => {
+      const done = refused(async () => {});
+      await vi.waitFor(() => expect(writes()).toHaveLength(2));
+      await move();
+      await answer({ name: "late-1" });
+      await done;
+      expect(opened).not.toHaveBeenCalled();
+      expect(readRepoLast("site").kind).toBeUndefined();
+      expect(members()).toEqual([]);
     });
   });
 });
