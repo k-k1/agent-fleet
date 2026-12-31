@@ -1,6 +1,7 @@
 package afdb
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -67,7 +68,8 @@ func printUsage() {
 Engines: postgres (default), mysql
 
 Verbs:
-  up [engine] [--major N] [--durable] [--ephemeral]      ensure engine is installed and running
+  up [engine] [--major N] [--durable|--no-durable] [--ephemeral]
+                                                         ensure engine is installed and running
   url [engine] [--major N] [--db=NAME] [--tcp]          print connection URL (installs/starts if needed)
       [--format=go-dsn]
   env [engine] [--major N] [--db=NAME] [--tcp]          print export lines for AF_DB_URL_* / DATABASE_URL
@@ -81,8 +83,12 @@ Verbs:
   --major defaults to 17 for postgres, 8.4 for mysql
 
   The datadir lives in ~/.local/state/af-db and survives a workspace stop.
-  --durable also turns fsync on; --ephemeral moves the datadir to the
-  task-local disk, which is faster and is WIPED when the workspace stops.
+  PostgreSQL runs with fsync on by default. --no-durable turns it off: faster, but
+  a crash can leave the whole cluster unable to start. Use it for data you can
+  recreate. --durable flushes every commit on MySQL too, and undoes --no-durable.
+  --ephemeral moves the datadir to the task-local disk, which is faster and is
+  WIPED when the workspace stops; fsync is off there unless --durable is set.
+  These choices are remembered for later starts.
 
 Exit codes: 0=ok  2=usage  3=install failed  4=server failed  5=not running  6=memory gate`)
 }
@@ -192,6 +198,8 @@ func cmdUp(args []string) error {
 		switch a {
 		case "--durable":
 			opts.Durable = true
+		case "--no-durable":
+			opts.NoDurable = true
 		case "--persist":
 			// The old spelling of --durable. It used to mean "home datadir and fsync
 			// on"; home is now the default (decision 4″), so only the fsync half is
@@ -205,6 +213,9 @@ func cmdUp(args []string) error {
 		default:
 			return errUsage(fmt.Sprintf("unknown option: %s", a))
 		}
+	}
+	if opts.Durable && opts.NoDurable {
+		return errUsage("--durable and --no-durable cannot be used together")
 	}
 	if opts.Ephemeral && os.Getenv("AF_WS_SCRATCH") == "" {
 		fmt.Fprintln(os.Stderr,
@@ -506,8 +517,70 @@ func cmdStatus(args []string) error {
 type startOpts struct {
 	// Ephemeral puts the datadir on the task-local scratch disk (wiped on stop).
 	Ephemeral bool
-	// Durable turns fsync / flush-at-commit on.
+	// Durable asks for fsync / flush-at-commit on.
 	Durable bool
+	// NoDurable asks for fsync off on Postgres. Never set together with Durable.
+	NoDurable bool
+}
+
+// stickyOpts merges what this start asks for with what the instance remembers. A
+// later plain `af-db up` keeps every switch. For Ephemeral that matters most:
+// forgetting it between restarts would move the datadir to home and initdb an empty
+// one over a database the member could still see a moment ago. Durable and NoDurable
+// undo each other, so the newest request wins.
+func stickyOpts(current *Instance, opts startOpts) startOpts {
+	eff := startOpts{
+		Ephemeral: current.Ephemeral || opts.Ephemeral,
+		Durable:   opts.Durable,
+		NoDurable: opts.NoDurable,
+	}
+	if !opts.Durable && !opts.NoDurable {
+		eff.Durable, eff.NoDurable = current.Durable, current.NoDurable
+	}
+	return eff
+}
+
+// pgFsync decides fsync for a Postgres start. It is on unless the member opted out:
+// with it off, losing the disk or the host before the dirty pages are written can
+// leave the cluster without a valid checkpoint, and it then never starts again. A
+// datadir on the scratch disk is wiped by the stop anyway, so there it stays off
+// unless asked for.
+func pgFsync(opts startOpts, onScratch bool) bool {
+	if opts.Durable {
+		return true
+	}
+	return !opts.NoDurable && !onScratch
+}
+
+// ranWithoutFsync reports whether the last server on this datadir may have left
+// unflushed files. Postgres writes its command line to postmaster.opts at every
+// start, each argument in double quotes, so this holds whatever the registry says.
+// Only the exact ending startServer produces counts as synced: a server started by
+// hand can turn fsync off again with a later -F or --fsync=off, and a path may
+// contain "fsync=on". When in doubt, answer true: the cost is one extra sync. The file itself is not fsynced, but
+// a host crash that loses it also loses the page cache this is about.
+func ranWithoutFsync(datadir string) bool {
+	b, err := os.ReadFile(filepath.Join(datadir, "postmaster.opts"))
+	return err != nil || !strings.HasSuffix(strings.TrimSpace(string(b)), ` "-c" "fsync=on"`)
+}
+
+// syncDatadir flushes a whole datadir to disk. The exit status is not enough: initdb
+// prints an error and still exits 0 when it cannot open or list something (measured
+// on 17 with a dangling tablespace link), so a reported error counts as a failure.
+func syncDatadir(binDir, datadir string) error {
+	cmd := exec.Command(filepath.Join(binDir, "initdb"), "--sync-only", "-D", datadir)
+	// The messages are matched below, so they must not be translated.
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	var stderr bytes.Buffer
+	cmd.Stdout = os.Stderr
+	cmd.Stderr = io.MultiWriter(os.Stderr, &stderr)
+	err := cmd.Run()
+	for _, line := range strings.Split(stderr.String(), "\n") {
+		if strings.Contains(line, "error: ") {
+			return errors.New(strings.TrimSpace(line))
+		}
+	}
+	return err
 }
 
 // ensureUp installs the engine if needed and starts it if stopped.
@@ -568,13 +641,22 @@ func ensureUp(engine, major string, opts startOpts) (*Instance, error) {
 		if isInstanceRunning(current) {
 			return nil
 		}
-		// Both switches are sticky: the flags turn them on, a later plain `af-db up`
-		// keeps them. For Ephemeral that matters most — forgetting it between
-		// restarts would move the datadir to home and initdb an empty one over a
-		// database the member could still see a moment ago.
-		eff := startOpts{
-			Ephemeral: current.Ephemeral || opts.Ephemeral,
-			Durable:   current.Durable || opts.Durable,
+		eff := stickyOpts(current, opts)
+		// Record the durability choice before the start: pg_ctl can give up waiting on a
+		// server that then comes up anyway, and the next start must not go back to the
+		// setting the member has just changed.
+		if err := withLock(func() error {
+			r, err := readRegistry()
+			if err != nil {
+				return err
+			}
+			if i, ok := r.Instances[key]; ok && (i.Durable != eff.Durable || i.NoDurable != eff.NoDurable) {
+				i.Durable, i.NoDurable = eff.Durable, eff.NoDurable
+				return writeRegistry(r)
+			}
+			return nil
+		}); err != nil {
+			return err
 		}
 		if engine == "mysql" {
 			return startMySQLServer(current, eff)
@@ -1097,9 +1179,12 @@ func startServer(inst *Instance, opts startOpts) error {
 	inst.Datadir = datadir
 	inst.Sockdir = sockdir
 	inst.Durable = opts.Durable
+	inst.NoDurable = opts.NoDurable
 	inst.Ephemeral = onScratch
 
+	newInit := false
 	if _, err := os.Stat(datadir); os.IsNotExist(err) {
+		newInit = true
 		if err := os.MkdirAll(datadir, 0o700); err != nil {
 			return errStart(fmt.Sprintf("create datadir: %v", err))
 		}
@@ -1139,9 +1224,10 @@ func startServer(inst *Instance, opts startOpts) error {
 	inst.PreferredPort = port
 
 	fsync := "off"
-	if opts.Durable {
+	if pgFsync(opts, onScratch) {
 		fsync = "on"
 	}
+	// fsync stays last: ranWithoutFsync reads the end of this line back.
 	serverFlags := fmt.Sprintf(
 		"-k %s -h 127.0.0.1 -p %d -c shared_buffers=32MB -c max_connections=50 -c fsync=%s",
 		sockdir, port, fsync)
@@ -1157,6 +1243,15 @@ func startServer(inst *Instance, opts startOpts) error {
 	// day that number is reused it refuses instead, with nothing the member can do
 	// from the Console.
 	clearStalePIDFile(filepath.Join(datadir, "postmaster.pid"), "postgres", datadir)
+
+	// Turning fsync on protects only what is written from then on. Files an earlier
+	// fsync=off run left in the page cache have to be flushed first, or a crash can
+	// still break the cluster. initdb has already synced a new one.
+	if fsync == "on" && !newInit && ranWithoutFsync(datadir) {
+		if err := syncDatadir(binDir, datadir); err != nil {
+			return errStart(fmt.Sprintf("the server was not started: flushing its files to disk failed: %v (check the disk, then start again)", err))
+		}
+	}
 
 	cmd := exec.Command(filepath.Join(binDir, "pg_ctl"),
 		"-w", "start",

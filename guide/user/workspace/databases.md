@@ -97,9 +97,13 @@ To start one database over, use that row's **Reset**, not **Stop and remove data
 
 | Option | Behaviour |
 |---|---|
-| (none) | Commits are not flushed to disk one by one. A workspace crash can lose the last few transactions. A normal stop preserves them. |
-| `af-db up --durable` | Every commit is flushed to disk (`fsync`). |
-| `af-db up --ephemeral` | The data goes on the working disk. Faster, but **gone when the workspace stops**. On a deployment without a working disk it stays in your home. |
+| (none) | PostgreSQL in your home flushes every commit to disk (`fsync`). MySQL does not: a workspace crash can lose the commits since its last flush, normally about one second. A normal stop preserves them. |
+| `af-db up --durable` | Every commit is flushed to disk, on MySQL and on the working disk too. |
+| `af-db up --no-durable` | PostgreSQL runs without `fsync`. Tests that commit often or create many databases run faster, but a crash can leave the server **unable to start, with every database on it lost**. Use it only for data you can recreate. |
+| `af-db up --ephemeral` | The data goes on the working disk. Faster, but **gone when the workspace stops**. PostgreSQL runs without `fsync` there unless `--durable` is set. On a deployment without a working disk it stays in your home. |
+
+An option takes effect when the server starts, so run `af-db down` first if it is running. It is remembered for later starts:
+after `--no-durable`, a plain start stays without `fsync` until you run `af-db up --durable`.
 
 ## Commands
 

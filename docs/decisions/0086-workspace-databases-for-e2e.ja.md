@@ -553,7 +553,7 @@ Agent が止める。あるセッションの終了が、兄弟セッション�
 | データディレクトリ | `<root>/postgres-<major>/data`。`<root>` = `$AF_WS_SCRATCH/af-db` か `~/.local/state/af-db`。 |
 | ソケット | `~/.local/state/af-db/run/postgres-<major>/`（短いパス。ファイルは `.s.PGSQL.<port>`）。 |
 | ポート | Agent が `127.0.0.1:0` を bind して離し、`-p` で渡し、記録する。 |
-| サーバのフラグ | `-k <sockdir> -h 127.0.0.1 -p <port> -c shared_buffers=32MB -c max_connections=50 -c fsync=off`（`--persist` では `fsync=on`）。 |
+| サーバのフラグ | `-k <sockdir> -h 127.0.0.1 -p <port> -c shared_buffers=32MB -c max_connections=50 -c fsync=off`（`--persist` では `fsync=on`。2026-12-31 からは既定で有効。末尾の節を参照）。 |
 | URL（既定） | `postgres://postgres:<pw>@/<db>?host=<sockdir>&sslmode=disable` |
 | URL（`--tcp`） | `postgres://postgres:<pw>@127.0.0.1:<port>/<db>?sslmode=disable` |
 | 動詞 | `af-db up [postgres] [--major N] [--persist]` · `af-db url [--db=NAME] [--tcp]`（未導入なら導入、停止中なら起動、無ければデータベースを作る） · `af-db env [--db=NAME] [--tcp]`（`export AF_DB_URL_POSTGRES=…` と `export DATABASE_URL=…` を出力） · `af-db reset [--db=NAME]`（DROP + CREATE） · `af-db down [--purge]`（停止。`--purge` は pid が消えた後にデータディレクトリも消す） · `af-db status [--json]` |
@@ -1113,3 +1113,26 @@ bash は捨てない——exec した瞬間から行編集付きの tty を持�
   ワークスペースを上限の向こうへ押し出す経路になってはいけない。
 - **失敗は記録するだけで、致命傷にしない。** これは起動中のセッション復旧の隣で走る。起動できない
   データベースが、ワークスペースの起動を道連れにしてはならない。
+
+## Postgres は既定で `fsync` を有効にする（2026-12-31）
+
+契約のサーバーフラグは `fsync=off` だった。データディレクトリが停止で捨てられるテスト用の置き場だった頃の値である。
+決定 4″ でそこは利用者自身のデータになったが、フラグはそのまま残っていた。`fsync=off` では、書き込み待ちのページが
+ディスクに届く前にディスクやホストが失われると、クラスタに有効なチェックポイントが残らないことがある。そうなると
+二度と起動せず、失うのは直前のコミットだけでなく、中のデータベースすべてになる。ecs-ec2 で実際に起きた
+（[#7499](https://github.com/k-k1/agent-fleet/issues/7499)）。
+
+- **Postgres は `fsync=on` で起動し、`af-db up --no-durable` で外せる。** 外した設定は次の起動にも残り、`--durable` と
+  `--no-durable` は互いを取り消す。タスクローカルのディスクに置いたデータディレクトリは、`--durable` を求められない
+  かぎり `fsync=off` のままにする。停止すれば消えるからである。
+- **ホームにあり、外す設定のない既存のクラスタは、次の起動で切り替わる。** 前回が `fsync` なしだったか、分からないときは、先に
+  `initdb --sync-only` を 1 度実行する。`fsync=on` が守るのは
+  それ以降の書き込みだけなので、前の起動がページキャッシュに残した分を先に書き切る必要がある。要るかどうかは
+  `postmaster.opts` に残る前回のコマンドラインで決める。
+- **MySQL は変えない。** `innodb-flush-log-at-trx-commit=0` は最後のフラッシュ以降（ふつうは約 1 秒ぶん）の
+  コミットを失うことがあるが、InnoDB のクラッシュリカバリーは働く。
+- **コスト**（ローカルディスクの docker ワークスペース 1 つで 2 回計測）：1 行ずつのコミット 2,000 回が 0.18 秒 → 1.3〜1.5 秒、
+  `CREATE`/`DROP DATABASE` 5 組が 0.2〜0.3 秒 → 2.2〜3.5 秒、50 万行の投入が 0.9 秒 → 2.2〜2.6 秒。EBS と EFS は
+  計測していない。EFS については未解決の問い 2″ に加わる。
+
+残り：[#7501](https://github.com/k-k1/agent-fleet/issues/7501)。

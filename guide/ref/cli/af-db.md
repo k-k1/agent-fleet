@@ -13,7 +13,7 @@ English | [日本語](af-db.ja.md)
 ## Synopsis
 
 ```sh
-af-db up       [engine] [--major N] [--durable] [--ephemeral]
+af-db up       [engine] [--major N] [--durable | --no-durable] [--ephemeral]
 af-db url      [engine] [--major N] [--db=NAME] [--tcp] [--format=go-dsn]
 af-db env      [engine] [--major N] [--db=NAME] [--tcp]
 af-db connect  [engine] [--major N] [--db=NAME]
@@ -56,14 +56,17 @@ servers side by side.
 | `--db=NAME` | `url`, `env`, `connect`, `create`, `drop`, `reset` | Uses the database `NAME` instead of the working directory’s default database. Required for `create` and `drop`. |
 | `--tcp` | `url`, `env` | Prints a URL that connects over TCP on `127.0.0.1` instead of the Unix socket. |
 | `--format=go-dsn` | `url` | Prints the `go-sql-driver/mysql` form. For PostgreSQL the output is the same URL. |
-| `--durable` | `up` | Flushes every commit to disk (`fsync` on PostgreSQL, a flush at each commit on MySQL). |
+| `--durable` | `up` | Flushes every commit to disk (`fsync` on PostgreSQL, a flush at each commit on MySQL). In the home, PostgreSQL does this unless `--no-durable` is set. |
+| `--no-durable` | `up` | Turns `fsync` off on PostgreSQL, and undoes `--durable` on either engine. Writes are faster, but a crash of the workspace or its host can leave the PostgreSQL server **unable to start, with every database on it lost**. |
 | `--ephemeral` | `up` | Puts the data directory on the working disk, which is faster and **wiped when the workspace stops**. Without a working disk it is ignored with a notice and the data stays in the home. |
 | `--purge` | `down` | Removes the data directory: **every database on that engine and major**. |
 | `--json` | `status` | Prints JSON instead of text. |
 
-- `--durable` and `--ephemeral` take effect only when the server starts. On a running server they are ignored without
+- `--durable`, `--no-durable` and `--ephemeral` take effect only when the server starts. On a running server they are ignored without
   a message: run `af-db down` first.
-- These settings persist for the server across later starts without the flags. No `af-db` option disables them.
+- These settings persist for the server across later starts without the flags. `--durable` and `--no-durable` undo each
+  other, and using both at once is an error. No `af-db` option undoes `--ephemeral`.
+- With `--ephemeral` on a working disk, PostgreSQL runs without `fsync` unless `--durable` is set.
 - `--ephemeral` does not move existing data. It starts the server on the data directory on the working disk: an
   existing one if an earlier `--ephemeral` start left it there, otherwise a new, empty one. The data in the home stays
   where it was and is no longer used. Without a working disk the server keeps using the home.
