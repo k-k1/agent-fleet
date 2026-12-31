@@ -64,15 +64,15 @@ func (h *threadHandle) SteerQueuedReport(id, turnID string) (bool, error) {
 	}
 
 	err = h.afterProject(cl, func(admit func() bool) error {
-		epoch := agents.HoldEpoch.Load()
+		mark := agents.MarkHold()
 		h.mu.Lock()
 		held := h.tq().HeldBackNow(in) // the wait for the project's block can be long
 		h.mu.Unlock()
-		if held {
+		if held || !mark.Stands() {
 			return errSteerHeldBack
 		}
 		return steerTurn(cl, tid, turnID, in, func() bool { // refused, afterProject comes back here
-			return agents.HoldEpoch.Load() == epoch && (admit == nil || admit())
+			return mark.Stands() && (admit == nil || admit())
 		})
 	})
 	var rejection *rpcError

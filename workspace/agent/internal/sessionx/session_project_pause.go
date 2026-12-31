@@ -125,30 +125,40 @@ func pressUnlessPaused(name string, press func() error) error {
 // a stop for a pause is known to be under way. arrived is as for arrivalRefusal, asked together with
 // the rest: a pause that came and went since then counts too.
 func pressUnlessPausedFor(name string, unattended bool, arrived time.Time, press func() error) error {
+	release, err := keepPauseOut(name, unattended, arrived)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return press()
+}
+
+// keepPauseOut is the look of pressUnlessPausedFor. No pause is recorded until release.
+func keepPauseOut(name string, unattended bool, arrived time.Time) (release func(), err error) {
 	m, st := readMetaDecide(name)
 	if st == session.MetaUnreadable && !unattended && arrived.IsZero() && !stopUnderWay(name) {
-		return press()
+		return func() {}, nil
 	}
 	if st == session.MetaUnreadable {
-		return &sendRefused{status: http.StatusInternalServerError, code: "meta_unreadable",
+		return nil, &sendRefused{status: http.StatusInternalServerError, code: "meta_unreadable",
 			msg: "the session's record could not be read, so nothing was sent"}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), pauseWrite)
 	defer cancel()
-	release, err := holdPauses(ctx, projectsOver(m), false)
+	release, err = holdPauses(ctx, projectsOver(m), false)
 	if err != nil {
 		ref := refusedByPause(nil, err)
-		return &sendRefused{status: ref.Status, code: ref.Code, msg: ref.Message}
+		return nil, &sendRefused{status: ref.Status, code: ref.Code, msg: ref.Message}
 	}
-	defer release()
 	ref := pausedInputRefusal(m)
 	if ref == nil {
 		ref = heldBackRefusal(m, arrived)
 	}
 	if ref != nil {
-		return &sendRefused{status: ref.Status, code: ref.Code, msg: ref.Message}
+		release()
+		return nil, &sendRefused{status: ref.Status, code: ref.Code, msg: ref.Message}
 	}
-	return press()
+	return release, nil
 }
 
 // errLeftByPause is errSubmitLeft for a pause that came between the text and its Enter. It keeps the
@@ -478,7 +488,7 @@ func changePause(ctx context.Context, project string, change func(context.Contex
 		return projectx.Project{}, err
 	}
 	defer release()
-	defer agents.HoldEpoch.Add(1) // before anybody is told that the project is paused
+	defer agents.ChangeHold()()
 	return change(ctx, project)
 }
 

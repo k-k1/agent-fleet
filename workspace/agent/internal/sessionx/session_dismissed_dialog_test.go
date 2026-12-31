@@ -30,11 +30,7 @@ func dialogPane(t *testing.T) (log func() []string, show func(frame string)) {
 	screen := filepath.Join(dir, "screen")
 	keys := filepath.Join(dir, "keys.log")
 	left := filepath.Join(dir, "left") // with left.broken beside it, tmux takes and answers no option
-	peer := filepath.Join(dir, "peer")
-	script := "#!/bin/sh\ncase \"$*\" in\n" +
-		"  set-option*" + peerLeftOption + "*) echo \"$6\" > " + peer + " ; exit 0 ;;\n" +
-		"  show-options*" + peerLeftOption + "*) /bin/cat " + peer + " 2>/dev/null ; exit 0 ;;\n" +
-		"esac\ncase \"$1\" in\n" +
+	script := "#!/bin/sh\ncase \"$1\" in\n" +
 		"  has-session) exit 0 ;;\n" +
 		"  list-panes) printf '1 %%3\\n' ;;\n" +
 		"  set-option) [ -e " + left + ".broken ] && exit 1\n" +

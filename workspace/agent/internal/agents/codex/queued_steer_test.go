@@ -423,7 +423,7 @@ func TestSteerQueuedReportHeldBackAtTheWriter(t *testing.T) {
 	}
 	time.Sleep(20 * time.Millisecond) // to the writer
 	paused.Store(true)
-	agents.HoldEpoch.Add(1)
+	agents.ChangeHold()()
 	cl.wmu.Unlock()
 	if err := <-done; err != nil || m.callCount("turn/steer") != 0 || len(h.queuedPrompts()) != 2 {
 		t.Errorf("%v, %d steers, left %q", err, m.callCount("turn/steer"), h.queuedPrompts())

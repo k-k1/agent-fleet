@@ -252,16 +252,10 @@ type pendingDelivery struct {
 type deliveryOutcome struct {
 	entered bool // the Enter went out, so no later refusal says that the message did not arrive
 	unsent  bool // the text did not go in
-	left    bool // it went in and no Enter followed, and its pane remembers that (peerLeftOption)
 }
 
-// peerLeftOption names, on a pane, the queued message whose text a pause left in its input box. What
-// becomes of that text is up to the member: the message must not go in again beside it, nor after it
-// was submitted there. It ends with the pane, and the text with it.
-const peerLeftOption = "@af_peer_left"
-
 // noteUndelivered records how the typing of a queued message ended.
-func noteUndelivered(ctx context.Context, name, pane string, err error) {
+func noteUndelivered(ctx context.Context, err error) {
 	d, ok := ctx.Value(pendingDeliveryKey{}).(pendingDelivery)
 	if !ok || d.out == nil {
 		return
@@ -271,89 +265,12 @@ func noteUndelivered(ctx context.Context, name, pane string, err error) {
 		d.out.entered = true
 	case errors.Is(err, errPromptNotTyped):
 		d.out.unsent = true
-	case errors.Is(err, errLeftByPause):
-		out, err := newBoxMark(name, pane).option("set-option", "-p", "-t", pane, peerLeftOption, d.id)
-		if err != nil {
-			log.Printf("pending peer message: %s: %s stays in the input box only: %v: %s", name, d.id, err, out)
-		}
-		d.out.left = err == nil
 	}
 }
 
 func pendingDeliveryOf(r *http.Request) (pendingDelivery, bool) {
 	d, ok := r.Context().Value(pendingDeliveryKey{}).(pendingDelivery)
 	return d, ok
-}
-
-// leftPane answers the pane the session has now, and whether it is the one the text of the message was
-// left in. When in doubt it is.
-func leftPane(m session.Meta, id string) (pane string, same bool) {
-	pane = tmuxx.SessionPaneID(session.TmuxName(m.Name))
-	if pane == "" {
-		return "", false
-	}
-	out, err := newBoxMark(m.Name, pane).option("show-options", "-p", "-q", "-v", "-t", pane, peerLeftOption)
-	return pane, err != nil || strings.TrimSpace(string(out)) == id
-}
-
-// settleLeft decides about a message with Left. It waits while its text can still be in the box. After
-// that the text was submitted or cleared there, or its pane ended with nobody seeing which, and the
-// message is dropped: a request that runs twice is worse than one that its sender has to repeat.
-func settleLeft(m session.Meta, p agents.PendingPeer) {
-	defer holdBox(m.Name)()
-	pane, same := leftPane(m, p.ID)
-	if pane == "" {
-		return
-	}
-	if same {
-		if empty, _ := boxEmpty(m.Name, pane); !empty {
-			return
-		}
-	}
-	if agents.TakePendingPeer(m.Name, p.ID) {
-		log.Printf("pending peer message: %s: dropped %s from %s (its text was left in the terminal, and may have been submitted there)", m.Name, p.ID, p.From)
-	}
-}
-
-// leftWait bounds a stop's wait for a delivery that is ending.
-const leftWait = 3 * time.Second
-
-// proveLeftUnsent takes Left off the messages whose text is seen in the input box of the pane that is
-// about to end: they were not submitted, and go out again in the next one.
-func proveLeftUnsent(m session.Meta) {
-	if len(projectsOver(m)) == 0 {
-		return
-	}
-	t := pendingTargetOf(m.Name)
-	ctx, cancel := context.WithTimeout(context.Background(), leftWait)
-	defer cancel()
-	tryUntil(ctx, func() bool { // one that this pause has cut off may not be back in the spool yet
-		t.mu.Lock()
-		defer t.mu.Unlock()
-		return t.inflight == nil
-	})
-	defer holdBox(m.Name)()
-	for _, p := range agents.PendingPeers(m.Name) {
-		if !p.Left {
-			continue
-		}
-		pane, same := leftPane(m, p.ID)
-		if pane == "" || !same {
-			continue
-		}
-		empty, reads := boxEmpty(m.Name, pane)
-		if empty || !reads || !promptDraftVisible(tmuxx.CapturePaneID(pane), p.Message) {
-			continue
-		}
-		t.mu.Lock()
-		if agents.TakePendingPeer(m.Name, p.ID) { // not dropped meanwhile
-			p.Left = false
-			if err := agents.PutPendingPeer(m.Name, p); err != nil {
-				log.Printf("pending peer message: %s: lost %s from %s: write back: %v", m.Name, p.ID, p.From, err)
-			}
-		}
-		t.mu.Unlock()
-	}
 }
 
 // pendingQueueFull is the refusal past pendingPeerCap.
@@ -532,12 +449,6 @@ func deliverPendingPeer(name string, p agents.PendingPeer) bool {
 		return false
 	}
 	defer lease.Release()
-	if p.Left {
-		if m, ok := session.ReadMeta(name); ok {
-			settleLeft(m, p)
-		}
-		return false
-	}
 	t := pendingTargetOf(name)
 	t.mu.Lock()
 	t.view.Lock()
@@ -587,14 +498,14 @@ func deliverPendingPeer(name string, p agents.PendingPeer) bool {
 	// (the Enter may be what failed, the text typed) may already have reached the session; a
 	// retry could deliver twice, so they drop.
 	// A prompt left in the composer is not typed again either: the copy would join it.
-	// Unless a pause left it there: its stop ends the pane with the text, and p.Left keeps the copy out
-	// until that is known.
-	keep := !out.entered && (rec.status == http.StatusConflict && (e.Code != errSubmitLeft.code || out.unsent || out.left) ||
+	// That holds for a text that a pause left there too: the member can submit it until the pane ends,
+	// and no later look can tell whether that happened. A request that runs twice is worse than one that
+	// its sender has to repeat.
+	keep := !out.entered && (rec.status == http.StatusConflict && (e.Code != errSubmitLeft.code || out.unsent) ||
 		rec.status == http.StatusServiceUnavailable && e.Code == "projects_busy" ||
 		rec.status == http.StatusTooManyRequests && e.Code == "peer_rate_limited" ||
 		rec.status == http.StatusInternalServerError && e.Code != "tmux_failed")
 	if keep {
-		p.Left = out.left
 		t.mu.Lock()
 		if t.gen != gen {
 			t.mu.Unlock()

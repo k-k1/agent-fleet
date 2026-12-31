@@ -1681,7 +1681,6 @@ func haltSession(m session.Meta, promote bool) (session.Meta, error) {
 	if promote {
 		PromoteCarriedFor(m)
 	}
-	proveLeftUnsent(m)
 	// Kinds that only flush their resume state on a graceful exit (agy) get a
 	// chance to quit on their own; true = the pane already ended, skip the kill.
 	stopped := false
