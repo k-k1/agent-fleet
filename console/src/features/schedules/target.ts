@@ -85,7 +85,8 @@ export function deriveTargetState(target: ScheduleTarget | null, l: TargetLists)
   if (!l.archived) return { kind: "unknown" };
   const shelved = l.archived.find((x) => x.name === target.name);
   if (!shelved) return { kind: "gone" };
-  return shelved.underProject ? { kind: "archived", ofProject: true } : { kind: "archived" };
+  // An Agent from before underProject still names the session's own project.
+  return shelved.underProject || shelved.projectId ? { kind: "archived", ofProject: true } : { kind: "archived" };
 }
 
 /** Does the state deserve a badge? */

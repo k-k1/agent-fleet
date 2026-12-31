@@ -154,21 +154,30 @@ func DropOverRuns(name string) error {
 	return errors.Join(errs...)
 }
 
-// HeldBackSince is when the oldest input of the session that HeldBack holds came, ok false for none. A
-// scheduled one does not count: the pause that holds it has ended its run.
-func HeldBackSince(name string) (since time.Time, ok bool) {
+// HeldBackWaiting reports whether the session has an input that HeldBack holds. A scheduled one does not
+// count: the pause that holds it has ended its run.
+func HeldBackWaiting(name string) bool {
 	for _, hp := range loadHeld(name) {
-		if hp.Unconfirmed == nil && !hp.steering && !isRun(hp.origin()) && heldBack(name, hp) && (!ok || hp.QueuedAt.Before(since)) {
-			since, ok = hp.QueuedAt, true
+		if waitsForMember(hp) && heldBack(name, hp) {
+			return true
 		}
 	}
-	return since, ok
+	return false
 }
 
-// HeldBackWaiting reports whether there is such an input.
-func HeldBackWaiting(name string) bool {
-	_, ok := HeldBackSince(name)
-	return ok
+// OldestHoldable is when the oldest input came that HeldBackWaiting would ask HeldBack about, ok false
+// for none. It leaves the asking to a caller that knows the pauses already.
+func OldestHoldable(name string) (since time.Time, ok bool) {
+	for _, hp := range loadHeld(name) { // oldest first
+		if waitsForMember(hp) && isHeldOrigin(hp.origin()) {
+			return hp.QueuedAt, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func waitsForMember(hp heldPeer) bool {
+	return hp.Unconfirmed == nil && !hp.steering && !isRun(hp.origin())
 }
 
 // heldClaimMu serializes claims against in-place durable state changes.

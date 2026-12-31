@@ -66,10 +66,10 @@ A project has one coordinator at a time. **"Replace the coordinator"** starts a 
 
 ## Pause a project
 
-Pausing is a brake: it stops the work at once and keeps anything from starting it again behind your back.
+Pausing is a brake: from that moment nothing new starts in the project, and the sessions that run are being stopped. Nothing starts them again behind your back.
 
 1. Open the project's pane, press **"Pause"** and confirm.
-2. Every session of the project stops, and so do the sessions they started, in whichever repository. You can resume them later, as after any stop. That can take a moment: until the pane no longer says that some sessions are still being stopped, one of them may still be working. A stop that fails is tried again.
+2. Every session of the project is stopped, and so are the sessions they started, in whichever repository. You can resume them later, as after any stop. Stopping can take a moment: until the pane no longer says that some sessions are still being stopped, one of them may still be working. A stop that fails is tried again.
 
 | While the project is paused | |
 |---|---|

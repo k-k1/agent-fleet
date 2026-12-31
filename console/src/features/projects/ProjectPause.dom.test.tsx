@@ -173,6 +173,13 @@ it("keeps an answer to itself after a switch of tenant", async () => {
     onRequest = (path) => path === "api/projects/resume" && setTenant("elsewhere");
     expect(await realStart("own")).toBe(false);
     expect(paths()).toContain("api/projects/resume");
+    // Or while the list is read after it.
+    setTenant(was);
+    onRequest = () => {};
+    const late = vi.fn(async () => setTenant("elsewhere"));
+    useSessionsStore.setState({ refresh: late } as never);
+    expect(await realStart("own")).toBe(false);
+    expect(late).toHaveBeenCalled();
   } finally {
     setTenant(was);
   }

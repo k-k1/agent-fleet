@@ -247,7 +247,7 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
       toast(tr("srow.resume_failed"), { kind: "error" });
     }
     await useSessionsStore.getState().refresh();
-    return ok;
+    return ok && scopeNow() === scope;
   },
 }));
 

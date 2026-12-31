@@ -279,7 +279,8 @@ func pausesToTakeUp(m session.Meta, over []string, pauses map[string]*projectx.P
 	return held
 }
 
-// waitingSince has when the oldest of each kind of thing that can wait for the member came.
+// waitingSince has when the oldest of each kind of thing that can wait for the member came. It reads no
+// project, since a list asks for many sessions.
 func waitingSince(name string) (at []time.Time) {
 	if since, ok := watchWaitsSince(name); ok {
 		at = append(at, since)
@@ -287,7 +288,7 @@ func waitingSince(name string) (at []time.Time) {
 	if q := agents.PendingPeers(name); len(q) > 0 {
 		at = append(at, q[0].QueuedAt)
 	}
-	if since, ok := agents.HeldBackSince(name); ok {
+	if since, ok := agents.OldestHoldable(name); ok {
 		at = append(at, since)
 	}
 	return at

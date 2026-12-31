@@ -73,7 +73,7 @@ The button is disabled in the following cases. The tooltip identifies the reason
 - The schedule specifies a model route that the successor does not use.
 - **Details / edit** has unsaved changes.
 
-A session of a [project](../sessions/projects.md#pause-a-project) is not replaced while it is archived: the runs are skipped until you restore it or choose another target. The same goes for one that was deleted, so choose another target then. Only a session deleted long ago, whose project Agent Fleet no longer knows, is handled by the **Missing target** setting. While the project is paused, they are skipped as **Skipped (project paused)**.
+A session of a [project](../sessions/projects.md#pause-a-project) is not replaced while it is archived: the runs are skipped until you restore it or choose another target. The same goes for one that was deleted, so choose another target then. If Agent Fleet has no record of the deleted session's project, the **Missing target** setting applies instead. While the project is paused, they are skipped as **Skipped (project paused)**.
 
 When a run is skipped because a fixed reuse target is archived and **Missing target** is set to skip, the run history says **Skipped (target archived)** and the notification says the session is archived; a deleted target keeps the plain "no longer exists" wording.
 
