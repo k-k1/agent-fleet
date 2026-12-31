@@ -32,6 +32,9 @@ type Event struct {
 	Summary string     `json:"summary"`
 	Data    []DataItem `json:"data,omitempty"`
 	At      time.Time  `json:"at"`
+	// Since is when the engine first queued an event of the type that is undelivered still, this one
+	// or one it replaced. Zero in a state from before the field.
+	Since time.Time `json:"since,omitzero"`
 	// Failed marks a pr.checks.completed whose result is a failure, so a session's watch on
 	// completed checks is known to have told what a built-in's pr.checks.failed would.
 	Failed bool `json:"failed,omitempty"`

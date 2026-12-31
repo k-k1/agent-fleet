@@ -63,3 +63,21 @@ func TestHeldRefusedStartDoesNotLetTheCallerOvertake(t *testing.T) {
 		t.Fatalf("held after delivery = %d, want 0 (the refused one must not come back)", n)
 	}
 }
+
+// An input that a pause holds as an idle runtime takes it is reported as queued, and starts nothing.
+func TestInputHeldAsItIsTaken(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	prev := agents.HeldBack
+	agents.HeldBack = func(string, time.Time) bool { return true }
+	t.Cleanup(func() { agents.HeldBack = prev })
+	h := &threadHandle{}
+	host := newTestHandle(t, h)
+	host.Handle(msp.MethodTurnStart, func(msptest.Message) (any, *msp.Error) {
+		t.Error("a turn started")
+		return msp.CommandAcceptedResult{}, nil
+	})
+	queued, err := h.SendQueued(agents.TurnInput{Prompt: "x", ClientMessageID: "p1", Origin: agents.Origin{Kind: agents.OriginPeer, From: "other"}})
+	if !queued || err != nil || !agents.HeldBackWaiting(h.name) {
+		t.Errorf("queued %v, waits %v: %v", queued, agents.HeldBackWaiting(h.name), err)
+	}
+}

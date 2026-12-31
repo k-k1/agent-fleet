@@ -946,10 +946,10 @@ func TestHoldForPlanKeysWithAnUnreadableMeta(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := httptest.NewRecorder()
-	if _, ok := holdForPlanKeys(rec, "planner", "%3", true, true); ok || rec.Code != 503 {
+	if _, _, ok := holdForPlanKeys(rec, "planner", "%3", true, true); ok || rec.Code != 503 {
 		t.Errorf("a deciding key: %v, %d", ok, rec.Code)
 	}
-	release, ok := holdForPlanKeys(httptest.NewRecorder(), "planner", "%3", false, false)
+	_, release, ok := holdForPlanKeys(httptest.NewRecorder(), "planner", "%3", false, false)
 	if !ok {
 		t.Fatal("another key was refused")
 	}

@@ -347,6 +347,9 @@ func sharedCopyNoticeStepOne(child string) bool {
 		if done {
 			continue
 		}
+		if st == session.MetaOK && pausedSince(m, rec.QueuedAt.Format(time.RFC3339Nano)) {
+			continue // dropped for this sibling: the end of the pause starts no turn
+		}
 		if st == session.MetaUnreadable {
 			sharedCopyNoticeMu.Lock()
 			delete(noticeReadyOnce, key) // a look that read nothing breaks the run of ready looks
@@ -531,6 +534,8 @@ func classifyNoticeErr(err error, m session.Meta, st session.MetaState) noticeOu
 			return noticeDrop
 		}
 		return noticeRetry
+	case errors.Is(err, errInjectPaused):
+		return noticeDrop // the end of the pause starts no turn
 	case errors.Is(err, errInjectTargetForbidden) && st == session.MetaOK && !peerTargetAllowed(m.Kind):
 		return noticeDrop
 	}

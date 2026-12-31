@@ -11,6 +11,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/managed"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
@@ -64,6 +65,7 @@ type reserveFor int
 
 const (
 	toStart         reserveFor = iota // nothing while the project is paused
+	toStartForPeer                    // the same for a message, which queues behind what a pause left waiting
 	toStartByMember                   // a session the member has resumed, for that very request (HandleProjectResume)
 	toSend                            // input to a running session the member has resumed
 	toReopen                          // the same, by a call that starts the runtime again if it has ended
@@ -90,8 +92,12 @@ func reserveFolder(m session.Meta, src *session.Meta, refuse func() *SpawnRefusa
 				return
 			}
 		}
-		if purpose == toStart {
+		if purpose == toStart || purpose == toStartForPeer {
 			ref = pauseRefusal(m)
+			if ref == nil && purpose == toStartForPeer && peersHeldBack(m) {
+				ref = &SpawnRefusal{Status: http.StatusConflict, Code: mcpx.CodeHeldBack,
+					Message: "older messages wait there for the user, so a message does not start the session"}
+			}
 		} else {
 			ref = pausedInputRefusal(m)
 		}

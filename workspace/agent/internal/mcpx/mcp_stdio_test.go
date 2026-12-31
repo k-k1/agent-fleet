@@ -1366,3 +1366,60 @@ func TestSendToPeerSessionStartsAStoppedSessionAsDeliberate(t *testing.T) {
 		t.Fatalf("start query = %q, want peer_from=<sender>", starts[0])
 	}
 }
+
+// An assistant's tool says that the input or the answer is not the member's own. A session's message
+// has its sender for that.
+func TestMCPNamesTheAssistant(t *testing.T) {
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			got = append(got, r.URL.RequestURI())
+		}
+		_, _ = w.Write([]byte(`{"alive":true,"ready":true}`))
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	t.Setenv("AGENT_ADDR", u.Host)
+	withWriteEnabled(t, true)
+	for _, c := range []struct{ tool, args string }{
+		{"send_to_session", `{"name":"slot01","prompt":"x"}`},
+		{"answer_session_question", `{"name":"slot01","choices":[1]}`},
+		{"respond_session_plan", `{"name":"slot01","decision":"approve"}`},
+	} {
+		params, _ := json.Marshal(map[string]any{"name": c.tool, "arguments": json.RawMessage(c.args)})
+		mcpStdioCall(mcpReq{ID: json.RawMessage(`1`), Params: params})
+	}
+	if _, _, err := AgentSendToSession("slot01", []byte(`{"prompt":"x","peer_from":"slot02"}`)); err != nil {
+		t.Fatal(err)
+	}
+	want := "/sessions/slot01/input?by=assistant,/sessions/slot01/answer-question?by=assistant," +
+		"/sessions/slot01/plan-respond?by=assistant,/sessions/slot01/input"
+	if strings.Join(got, ",") != want {
+		t.Errorf("asked %q", got)
+	}
+}
+
+// A message that the Agent wants queued behind older ones does not start the peer.
+func TestMCPQueuesBehindHeldMessages(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/status"):
+			_, _ = w.Write([]byte(`{"alive":false}`))
+		case strings.HasSuffix(r.URL.Path, "/start"):
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":{"code":"held_back","message":"x"}}`))
+		default:
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"queued":"slot01","blocked_on":"paused"}`))
+		}
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	t.Setenv("AGENT_ADDR", u.Host)
+	out, resumed, err := AgentSendToSession("slot01", []byte(`{"prompt":"x","peer_from":"slot02"}`))
+	if err != nil || resumed || !strings.Contains(out, "paused") || len(paths) != 3 {
+		t.Errorf("%q %v %v after %q", out, resumed, err, paths)
+	}
+}

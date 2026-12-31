@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -537,6 +538,46 @@ func TestPiPolicyChangeAfterSavingAnInputPreventsTheWrite(t *testing.T) {
 	h.mu.Unlock()
 	if items := agents.DurableQueueItems(m.Name); requeueErr != nil || !requeued || cancelled || len(items) != 1 || items[0].State != agents.EntryQueued {
 		t.Fatalf("unwritten input was not preserved: %+v", items)
+	}
+}
+
+// A pause can come at any wait on the way to the pipe. The input it holds goes back to wait, and the
+// member's behind it runs.
+func TestPiPauseBeforeTheWriteHoldsTheInput(t *testing.T) {
+	for _, at := range []string{"take", "save", "write"} {
+		d, m := managedPiFixture(t)
+		h, err := d.Resume(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var taken, paused atomic.Bool
+		prev := agents.HeldBack
+		t.Cleanup(func() { agents.HeldBack = prev })
+		agents.HeldBack = func(name string, _ time.Time) bool {
+			items := agents.DurableQueueItems(name)
+			saved := len(items) > 0 && items[0].State == agents.EntryUnconfirmed
+			if at == "take" || at == "save" && taken.Swap(true) || saved {
+				paused.Store(true)
+			}
+			return paused.Load()
+		}
+		for _, in := range []agents.TurnInput{
+			{Prompt: "from a peer", ClientMessageID: "p1", Origin: agents.Origin{Kind: agents.OriginPeer, From: "other"}},
+			{Prompt: "the member's", ClientMessageID: "m1", Origin: agents.Origin{Kind: agents.OriginMember}},
+		} {
+			if err := h.Send(in); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var history agents.TranscriptData
+		for end := time.Now().Add(10 * time.Second); len(history.Turns) == 0 && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			history, _ = (agentImpl{}).Transcript(m)
+		}
+		if len(history.Turns) == 0 || strings.Contains(history.Turns[0].Text, "from a peer") || !agents.HeldBackWaiting(m.Name) {
+			t.Errorf("at the %s: %+v, waits %v", at, history.Turns, agents.HeldBackWaiting(m.Name))
+		}
+		dropHandle(m.Name)
+		agents.HeldBack = prev
 	}
 }
 

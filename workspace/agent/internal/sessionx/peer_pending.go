@@ -26,6 +26,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strings"
@@ -241,7 +242,31 @@ func dropPendingPeers(name, reason string) {
 // pendingDelivery is the context mark on a delivery's /input request.
 type pendingDeliveryKey struct{}
 
-type pendingDelivery struct{ queuedAt time.Time }
+type pendingDelivery struct {
+	id       string
+	queuedAt time.Time
+	out      *deliveryOutcome
+}
+
+// deliveryOutcome is what the typing knows of a delivery that its answer does not tell.
+type deliveryOutcome struct {
+	entered bool // the Enter went out, so no later refusal says that the message did not arrive
+	unsent  bool // the text did not go in
+}
+
+// noteUndelivered records how the typing of a queued message ended.
+func noteUndelivered(ctx context.Context, err error) {
+	d, ok := ctx.Value(pendingDeliveryKey{}).(pendingDelivery)
+	if !ok || d.out == nil {
+		return
+	}
+	switch {
+	case err == nil:
+		d.out.entered = true
+	case errors.Is(err, errPromptNotTyped):
+		d.out.unsent = true
+	}
+}
 
 func pendingDeliveryOf(r *http.Request) (pendingDelivery, bool) {
 	d, ok := r.Context().Value(pendingDeliveryKey{}).(pendingDelivery)
@@ -279,6 +304,9 @@ func enqueueDecision(name string, dst session.Meta, from, intent, message string
 	default:
 		if q := agents.PendingPeers(name); len(q) > 0 {
 			blockedOn = q[0].BlockedOn
+		}
+		if peersHeldBack(dst) {
+			blockedOn = peerBlockedPaused
 		}
 	}
 	if blockedOn == "" {
@@ -368,6 +396,11 @@ func runPendingPeers(name string) {
 			dropPendingPeers(name, "the session no longer exists or is archived")
 			continue
 		}
+		if peersHeldBack(meta) {
+			readyBefore = false
+			pendingPeerWait(pendingPeerIdlePoll)
+			continue
+		}
 		ready, alive := peerDeliveryReady(meta)
 		confirmed := ready && readyBefore
 		readyBefore = ready
@@ -437,8 +470,9 @@ func deliverPendingPeer(name string, p agents.PendingPeer) bool {
 		t.view.Unlock()
 		t.mu.Unlock()
 	}()
+	out := &deliveryOutcome{}
 	body, _ := json.Marshal(map[string]string{"prompt": p.Message, "peer_from": p.From, "peer_intent": p.Intent})
-	ctx := context.WithValue(lifegate.WithLease(context.Background(), lease), pendingDeliveryKey{}, pendingDelivery{queuedAt: p.QueuedAt})
+	ctx := context.WithValue(lifegate.WithLease(context.Background(), lease), pendingDeliveryKey{}, pendingDelivery{id: p.ID, queuedAt: p.QueuedAt, out: out})
 	if p.Auto {
 		ctx = context.WithValue(ctx, autoInputKey{}, true) // survives the spool: the origin is the Agent's
 	}
@@ -464,9 +498,13 @@ func deliverPendingPeer(name string, p agents.PendingPeer) bool {
 	// (the Enter may be what failed, the text typed) may already have reached the session; a
 	// retry could deliver twice, so they drop.
 	// A prompt left in the composer is not typed again either: the copy would join it.
-	keep := rec.status == http.StatusConflict && e.Code != errSubmitLeft.code ||
+	// That holds for a text that a pause left there too: the member can submit it until the pane ends,
+	// and no later look can tell whether that happened. A request that runs twice is worse than one that
+	// its sender has to repeat.
+	keep := !out.entered && (rec.status == http.StatusConflict && (e.Code != errSubmitLeft.code || out.unsent) ||
+		rec.status == http.StatusServiceUnavailable && e.Code == "projects_busy" ||
 		rec.status == http.StatusTooManyRequests && e.Code == "peer_rate_limited" ||
-		rec.status == http.StatusInternalServerError && e.Code != "tmux_failed"
+		rec.status == http.StatusInternalServerError && e.Code != "tmux_failed")
 	if keep {
 		t.mu.Lock()
 		if t.gen != gen {

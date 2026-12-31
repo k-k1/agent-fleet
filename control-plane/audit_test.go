@@ -90,6 +90,7 @@ func TestAuditActionTarget(t *testing.T) {
 		{"POST", "/api/projects/pause", "", "project.pause", "", true},
 		{"POST", "/api/projects/lift", "", "project.lift", "", true},
 		{"POST", "/api/projects/resume", "", "session.start", "", true},
+		{"POST", "/api/projects/take-up", "", "session.project.take_up", "", true},
 		{"GET", "/api/projects", "", "", "", false},
 		{"GET", "/api/aws-login", "", "", "", false},
 		// ADR 0107 decision 3: the presses, the cancel and the code; the code route names the

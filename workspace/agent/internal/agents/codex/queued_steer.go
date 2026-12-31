@@ -38,6 +38,8 @@ func (h *threadHandle) steerableTurn() string {
 	}
 }
 
+var errSteerHeldBack = errors.New("the project was paused before the report was sent")
+
 // SteerQueuedReport never falls back to Steer or Send: only the selected turn can
 // accept it. A refusal either restores ordinary queue delivery or leaves the report parked.
 func (h *threadHandle) SteerQueuedReport(id, turnID string) (bool, error) {
@@ -61,9 +63,20 @@ func (h *threadHandle) SteerQueuedReport(id, turnID string) (bool, error) {
 		return false, err
 	}
 
-	err = h.afterProject(cl, func(admit func() bool) error { return steerTurn(cl, tid, turnID, in, admit) })
+	err = h.afterProject(cl, func(admit func() bool) error {
+		mark := agents.MarkHold()
+		h.mu.Lock()
+		held := h.tq().HeldBackNow(in) // the wait for the project's block can be long
+		h.mu.Unlock()
+		if held || !mark.Stands() {
+			return errSteerHeldBack
+		}
+		return steerTurn(cl, tid, turnID, in, func() bool { // refused, afterProject comes back here
+			return mark.Stands() && (admit == nil || admit())
+		})
+	})
 	var rejection *rpcError
-	refused := errors.As(err, &rejection) || errors.Is(err, errWriterClosed)
+	refused := errors.As(err, &rejection) || errors.Is(err, errWriterClosed) || errors.Is(err, errSteerHeldBack)
 	h.mu.Lock()
 	finishErr := q.FinishSteer(id, err == nil, refused)
 	h.mu.Unlock()

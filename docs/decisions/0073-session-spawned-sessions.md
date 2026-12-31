@@ -802,3 +802,9 @@ prompt of a child that joins is stored, so the member can have it sent again whe
   reservation, but the parent holds it, not the child (`reserveSpawnSlot` counts under the parent's
   name; a child's Meta carries no slot), so **when the parent goes, so does the limit**. The
   conclusion stands; only the wording predated round 2 (reservation).
+
+## Note 2027-01-01: a paused project refuses its sessions' messages ([0158](0158-projects.md) decision 15)
+
+While a project is paused, a session of it, or a child of one, neither gets a message from another session nor sends, starts or
+resumes one. The sender is told (`409 project_paused`). A message that was queued before stays queued, also after the pause, until the
+member takes it up; one sent after the pause waits behind it (`blocked_on: "paused"`).

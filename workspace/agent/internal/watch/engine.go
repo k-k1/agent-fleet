@@ -684,6 +684,32 @@ type Listed struct {
 	View *SubjectView `json:"view,omitempty"`
 }
 
+// WaitsSince is when the owner should have been told first.
+func (ev Event) WaitsSince() time.Time {
+	if ev.Since.IsZero() {
+		return ev.At
+	}
+	return ev.Since
+}
+
+// WaitsSince is when the oldest event that owner has not been told was seen, ok false for none.
+func (e *Engine) WaitsSince(owner string) (since time.Time, ok bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.load()
+	for _, s := range e.state.Subs {
+		if s.Owner != owner || s.Done || s.Notify == NotifyMember || spent(s) {
+			continue
+		}
+		for _, ev := range s.Pending {
+			if at := ev.WaitsSince(); !ok || at.Before(since) {
+				since, ok = at, true
+			}
+		}
+	}
+	return since, ok
+}
+
 // List returns owner's subscriptions, oldest first.
 // isListed is what List shows an owner as its watches: not a built-in, not a claimed notice. The
 // session row's listed count (WakersListed) uses the same rule so the two never disagree.
@@ -1606,8 +1632,10 @@ func (e *Engine) matchLocked(id SubjectID, events []Event, stale func(Subscripti
 				continue
 			}
 			replaced := false
+			ev.Since = e.now().UTC()
 			for j := range s.Pending {
 				if s.Pending[j].Type == ev.Type {
+					ev.Since = s.Pending[j].WaitsSince()
 					s.Pending[j], replaced = ev, true
 					break
 				}

@@ -448,7 +448,7 @@ func TestRefreshWatchContinuesWhenTheHandOverRestartsTheEpisode(t *testing.T) {
 	if done := refreshWatchStep(m, renewed.Add(authResumeRefreshSettle)); done {
 		t.Fatal("the watch ended although the hand over restarted the episode on a newer failure")
 	}
-	if st := arState(t, m.Name); st.At != newer.At.Format(time.RFC3339) {
-		t.Fatalf("episode At = %q, want the newer failure %q", st.At, newer.At.Format(time.RFC3339))
+	if st := arState(t, m.Name); st.At != newer.At.Format(time.RFC3339Nano) {
+		t.Fatalf("episode At = %q, want the newer failure %q", st.At, newer.At.Format(time.RFC3339Nano))
 	}
 }

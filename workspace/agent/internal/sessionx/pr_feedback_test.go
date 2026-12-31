@@ -78,7 +78,7 @@ func newFeedbackFixture(t *testing.T) *feedbackFixture {
 	watchAlive = func(m session.Meta) bool { return f.alive[m.Name] }
 	watchReady = func(m session.Meta) bool { return f.ready[m.Name] }
 	watchBusy = func(session.Meta) bool { return false }
-	watchInject = func(name, prompt string, _ agents.Origin) error {
+	watchInject = func(name, prompt string, _ agents.Origin, _ time.Time) error {
 		f.sent = append(f.sent, name+"|"+prompt)
 		return nil
 	}
@@ -623,11 +623,11 @@ func TestPRFeedbackReleasesAClaimWhoseSendFailed(t *testing.T) {
 	failing(f.pr(1, "h1"), "unit")
 	fail := true
 	inject := watchInject
-	watchInject = func(name, prompt string, o agents.Origin) error {
+	watchInject = func(name, prompt string, o agents.Origin, since time.Time) error {
 		if fail {
 			return errors.New("pane gone")
 		}
-		return inject(name, prompt, o)
+		return inject(name, prompt, o, since)
 	}
 	f.ticks(2)
 	fail = false

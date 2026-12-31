@@ -31,6 +31,7 @@ package sessionx
 // AbortResumeHolds.
 
 import (
+	"errors"
 	"log"
 	"strings"
 	"time"
@@ -72,6 +73,7 @@ const (
 const (
 	abortGaveUpCapped        = "capped"        // re-sent, cut-off persists (maxAutoResumeAttempts in a row)
 	abortGaveUpUndeliverable = "undeliverable" // the resume prompt cannot be delivered to the session
+	abortGaveUpPaused        = "paused"        // the project was paused since
 	abortGaveUpStale         = "stale"         // the episode passed its TTL (no progress)
 )
 
@@ -220,8 +222,11 @@ func abortResumeAttempt(m session.Meta, st abortResumeState, a claude.Abort, now
 	if st.GaveUp != "" {
 		return // an episode already stepped back from; the report path has taken it over
 	}
-	if abortEpisodeStale(st, now) {
+	if stale := abortEpisodeStale(st, now); stale || pausedSince(m, st.At) {
 		st.GaveUp = abortGaveUpStale
+		if !stale {
+			st.GaveUp = abortGaveUpPaused // also when nothing could be sent meanwhile: its end starts no turn
+		}
 		log.Printf("abort-resume: giving up on the automatic resume of %s (%s)", m.Name, st.GaveUp)
 		_ = abortResumeStates.Write(m.Name, st)
 		escalateManagedAbort(m, st)
@@ -267,8 +272,8 @@ func abortResumeAttempt(m session.Meta, st abortResumeState, a claude.Abort, now
 	if err := abortResumeInject(m.Name, prompt, agents.Origin{Kind: agents.OriginAutoResume}); err != nil {
 		st.Attempts--
 		st.DeliverTries++
-		if st.DeliverTries >= abortResumeMaxDeliverTries {
-			st.GaveUp = abortGaveUpUndeliverable
+		if st.DeliverTries >= abortResumeMaxDeliverTries || errors.Is(err, errInjectPaused) {
+			st.GaveUp = abortGaveUpUndeliverable // of a paused project at once: the end of the pause starts no turn
 		}
 		_ = abortResumeStates.Write(m.Name, st)
 		if st.GaveUp != "" {
@@ -324,9 +329,9 @@ func abortResumeDue(st abortResumeState, now time.Time) bool {
 // Agent restart.
 func abortEpisodeStart(a claude.Abort, now time.Time) string {
 	if !a.At.IsZero() {
-		return a.At.Format(time.RFC3339)
+		return a.At.Format(time.RFC3339Nano) // a pause can have ended within the same second
 	}
-	return now.Format(time.RFC3339)
+	return now.Format(time.RFC3339Nano)
 }
 
 func abortEpisodeStale(st abortResumeState, now time.Time) bool {

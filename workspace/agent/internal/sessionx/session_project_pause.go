@@ -117,33 +117,48 @@ func pausedSend(name string) error {
 // cannot be recorded between the look and the keys: recorded before, no turn starts, and recorded
 // after, its stop finds the turn.
 func pressUnlessPaused(name string, press func() error) error {
-	return pressUnlessPausedFor(name, true, press)
+	return pressUnlessPausedFor(name, true, time.Time{}, press)
 }
 
 // pressUnlessPausedFor is pressUnlessPaused for a sender that may be there. A record that cannot be
 // read holds back what nobody attends to, and lets the member's own input through as elsewhere, unless
-// a stop for a pause is known to be under way.
-func pressUnlessPausedFor(name string, unattended bool, press func() error) error {
+// a stop for a pause is known to be under way. arrived is as for arrivalRefusal, asked together with
+// the rest: a pause that came and went since then counts too.
+func pressUnlessPausedFor(name string, unattended bool, arrived time.Time, press func() error) error {
+	release, err := keepPauseOut(name, unattended, arrived)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return press()
+}
+
+// keepPauseOut is the look of pressUnlessPausedFor. No pause is recorded until release.
+func keepPauseOut(name string, unattended bool, arrived time.Time) (release func(), err error) {
 	m, st := readMetaDecide(name)
-	if st == session.MetaUnreadable && !unattended && !stopUnderWay(name) {
-		return press()
+	if st == session.MetaUnreadable && !unattended && arrived.IsZero() && !stopUnderWay(name) {
+		return func() {}, nil
 	}
 	if st == session.MetaUnreadable {
-		return &sendRefused{status: http.StatusInternalServerError, code: "meta_unreadable",
+		return nil, &sendRefused{status: http.StatusInternalServerError, code: "meta_unreadable",
 			msg: "the session's record could not be read, so nothing was sent"}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), pauseWrite)
 	defer cancel()
-	release, err := holdPauses(ctx, projectsOver(m), false)
+	release, err = holdPauses(ctx, projectsOver(m), false)
 	if err != nil {
 		ref := refusedByPause(nil, err)
-		return &sendRefused{status: ref.Status, code: ref.Code, msg: ref.Message}
+		return nil, &sendRefused{status: ref.Status, code: ref.Code, msg: ref.Message}
 	}
-	defer release()
-	if ref := pausedInputRefusal(m); ref != nil {
-		return &sendRefused{status: ref.Status, code: ref.Code, msg: ref.Message}
+	ref := pausedInputRefusal(m)
+	if ref == nil {
+		ref = heldBackRefusal(m, arrived)
 	}
-	return press()
+	if ref != nil {
+		release()
+		return nil, &sendRefused{status: ref.Status, code: ref.Code, msg: ref.Message}
+	}
+	return release, nil
 }
 
 // errLeftByPause is errSubmitLeft for a pause that came between the text and its Enter. It keeps the
@@ -171,10 +186,11 @@ const promptLeftOption = "@af_prompt_left"
 // Everything but release needs the box held (holdBox).
 type boxMark struct {
 	name, pane, token string
-	on                bool // set by this send
-	placed            bool // the same, by its latest try to type
-	stays             bool // the box may hold a text that is not this send's, or that this send leaves
-	again             bool // the prompt was typed twice, so a receipt may be the first copy's
+	arrived           time.Time // promptMarks.arrived
+	on                bool      // set by this send
+	placed            bool      // the same, by its latest try to type
+	stays             bool      // the box may hold a text that is not this send's, or that this send leaves
+	again             bool      // the prompt was typed twice, so a receipt may be the first copy's
 }
 
 var boxMarks atomic.Uint64
@@ -472,6 +488,7 @@ func changePause(ctx context.Context, project string, change func(context.Contex
 		return projectx.Project{}, err
 	}
 	defer release()
+	defer agents.ChangeHold()()
 	return change(ctx, project)
 }
 

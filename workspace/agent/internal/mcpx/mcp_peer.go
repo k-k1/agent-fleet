@@ -46,6 +46,11 @@ const peerBlockedNote = "相手は利用者の回答（質問・プラン承認�
 const peerStartingNote = "相手は起動したばかりです。メッセージは相手の CLI が入力を受け付けられる状態になってから、" +
 	"次のターンとして届きます（まだ読まれていません）。再送しないでください。"
 
+// peerPausedNote is peerQueuedNote for a peer whose project was paused (blocked_on "paused",
+// sessionx/session_project_arrivals.go).
+const peerPausedNote = "相手のプロジェクトは一時停止されていました。メッセージは、停止中から待っている分を利用者が Console で" +
+	"再開したあとに届きます（まだ読まれていません）。再送しないでください。"
+
 // sendToPeerArgs is send_to_peer_session's (docs/log/58 §58.14).
 type sendToPeerArgs struct {
 	Name    string `json:"name"`
@@ -199,6 +204,10 @@ func peerTools() []toolSpec {
 					result["queued"] = true
 					result["blocked_on"] = sent.BlockedOn
 					result["note"] = peerStartingNote
+				case sent.BlockedOn == "paused":
+					result["queued"] = true
+					result["blocked_on"] = sent.BlockedOn
+					result["note"] = peerPausedNote
 				case sent.BlockedOn != "":
 					result["queued"] = true
 					result["blocked_on"] = sent.BlockedOn

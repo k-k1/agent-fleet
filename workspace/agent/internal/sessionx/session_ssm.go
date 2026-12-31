@@ -76,6 +76,13 @@ func startSession(w http.ResponseWriter, r *http.Request, name string, purpose r
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_name", "invalid session name")
 		return false
 	}
+	if ref := pausedSenderRefusal(r.URL.Query().Get(StartPeerFromQuery)); ref != nil {
+		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
+		return false
+	}
+	if purpose == toStart && r.URL.Query().Has(StartPeerFromQuery) {
+		purpose = toStartForPeer
+	}
 	if !awaitStop(r.Context(), name) {
 		ref := refusedByPause(nil, projectx.ErrBusy)
 		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)

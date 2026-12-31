@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -375,4 +376,59 @@ func TestNewInputPreservesPendingDecision(t *testing.T) {
 	if got := h.queuedPrompts(); !reflect.DeepEqual(got, []string{reports[0].Prompt, reports[1].Prompt}) {
 		t.Fatalf("queue after refused input = %v", got)
 	}
+}
+
+// A paused project's held report does not go into the running turn, whether the pause was there before
+// or came while the report waited for its way out.
+func TestSteerQueuedReportHeldBack(t *testing.T) {
+	for looks, want := range []error{agents.ErrQueuedSteerUnavailable, nil} {
+		m, cl := newMockCodexServer(t)
+		h, reports := setupQueuedReports(t, m, cl)
+		var seen atomic.Int32
+		prev := agents.HeldBack
+		agents.HeldBack = func(string, time.Time) bool { return int(seen.Add(1)) > looks }
+		ok, err := h.SteerQueuedReport(reports[0].ClientMessageID, "turn_1")
+		if ok || !errors.Is(err, want) || m.callCount("turn/steer") != 0 {
+			t.Errorf("after %d looks: %v %v, %d steers", looks, ok, err, m.callCount("turn/steer"))
+		}
+		if got := h.queuedPrompts(); len(got) != 2 {
+			t.Errorf("after %d looks: %q are left", looks, got)
+		}
+		m.complete("completed")
+		waitPumpDone(t, h)
+		agents.HeldBack = prev
+	}
+}
+
+// A pause that comes while the report waits for another writer still stops it.
+func TestSteerQueuedReportHeldBackAtTheWriter(t *testing.T) {
+	m, cl := newMockCodexServer(t)
+	h, reports := setupQueuedReports(t, m, cl)
+	var looks atomic.Int32
+	var paused atomic.Bool
+	prev := agents.HeldBack
+	t.Cleanup(func() { agents.HeldBack = prev })
+	agents.HeldBack = func(string, time.Time) bool { looks.Add(1); return paused.Load() }
+	cl.wmu.Lock()
+	done := make(chan error)
+	go func() {
+		ok, err := h.SteerQueuedReport(reports[0].ClientMessageID, "turn_1")
+		if ok {
+			err = errors.New("sent")
+		}
+		done <- err
+	}()
+	for looks.Load() < 2 {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond) // to the writer
+	paused.Store(true)
+	agents.ChangeHold()()
+	cl.wmu.Unlock()
+	if err := <-done; err != nil || m.callCount("turn/steer") != 0 || len(h.queuedPrompts()) != 2 {
+		t.Errorf("%v, %d steers, left %q", err, m.callCount("turn/steer"), h.queuedPrompts())
+	}
+	m.complete("completed")
+	waitPumpDone(t, h)
+	agents.HeldBack = prev
 }

@@ -684,6 +684,8 @@ export const errors = {
   "err.projects_unavailable": "保存されたプロジェクトを読めませんでした。何も変更していません。",
   "err.projects_busy": "保存の順番が来ませんでした。何も変更していません。もう一度試してください。",
   "err.project_paused": "このプロジェクトは一時停止中です。一時停止を解除してから、もう一度お試しください。",
+  "err.held_back": "このセッションには、受け取りを待っている古いメッセージがあります。",
+  "err.nothing_held": "このセッションを待っているものは、もうありません。",
   "err.project_launch_only": "プロジェクトのセッションは、プロジェクトの画面から起動してください。",
   "err.project_kind_refused": "シェルはプロジェクトから起動できません。",
   "err.project_repo_not_listed": "このリポジトリはプロジェクトの一覧にありません。",

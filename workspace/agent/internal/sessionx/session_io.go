@@ -187,7 +187,7 @@ func writePeerErr(w http.ResponseWriter, err error) {
 // start op (session_turn.go) — same ThreadHandle.Send delivery, but keeps /input's
 // report_to contract (addInstruction / recordOperatorInjection) that /turn doesn't
 // carry, so send_to_session's docs/log/30 auto-report keeps working for managed sessions.
-func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta session.Meta, prompt string, attachments []string, clientMessageID, reportTo, source, peerFrom string, sched agents.ScheduleRef, delivery *chatx.ScheduleDelivery, deliberate bool) {
+func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta session.Meta, prompt string, attachments []string, clientMessageID, reportTo, source, peerFrom string, sched agents.ScheduleRef, delivery *chatx.ScheduleDelivery, deliberate bool, arrived time.Time) {
 	if err := lease.Check(meta.Name); err != nil {
 		writeGateErr(w, err)
 		return
@@ -211,6 +211,9 @@ func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta
 	h, err := resumeManagedAs(d, meta, true, deliberate)
 	if err != nil {
 		writeRuntimeErr(w, err)
+		return
+	}
+	if refusedArrival(w, meta.Name, arrived) { // the resume can take a while
 		return
 	}
 	// Same reason as the TUI path: record the origin before sending (see recordInjection).
@@ -360,7 +363,7 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		writeSendRefusal(w, errPaneAsksMember, meta.Kind)
 		return typedSend{}, false
 	}
-	marks := &promptMarks{name: name, prompt: prompt}
+	marks := &promptMarks{name: name, prompt: prompt, arrived: arrivedOf(ctx)}
 	defer marks.release() // after the working mark is written
 	if confirmSubmit {
 		meta, ok := session.ReadMeta(name)
@@ -411,6 +414,7 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 	}
 	teamsx.CloseRun(name)
 	if err := typeLineAndSubmitGuarded(marks, pane, lastLookThen(guard, marks.take), func() error { return beforeEnter(name, pane, plan, byMember) }); err != nil {
+		noteUndelivered(ctx, err)
 		var refused *sendRefused
 		if errors.As(err, &refused) {
 			writeSendRefusal(w, refused, meta.Kind)
@@ -429,6 +433,7 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		cancelStopArmOnNewPrompt(name)
 	}
 	marks.submitted()
+	noteUndelivered(ctx, nil)
 	return sent, true
 }
 
@@ -573,6 +578,8 @@ func typeAndEnter(marks *promptMarks, pane string, guard, beforeEnter func() err
 	gate, gated := submitGate(kind)
 	var look submitLook
 	var mark uint64
+	entered := func() {}
+	defer func() { entered() }()
 	looks := func() error {
 		// Ahead of the caller's guard, whose own checks have to stay the last ones.
 		if gated {
@@ -584,17 +591,28 @@ func typeAndEnter(marks *promptMarks, pane string, guard, beforeEnter func() err
 			if look, err = lookBeforeSubmit(gate, pane, marks.startsTurn()); err != nil {
 				return err
 			}
-			look.unattended = marks.unattended
+			look.unattended, look.arrived = marks.unattended, marks.arrived
 		}
 		if marks.unattended || !marks.forStop && inProject(name) {
-			if err := box.set(marks.unattended); err != nil {
+			if err := box.set(marks.unattended || !marks.arrived.IsZero()); err != nil {
 				return err
 			}
 		}
-		if guard == nil {
+		if guard != nil {
+			if err := guard(); err != nil {
+				return err
+			}
+		}
+		if marks.arrived.IsZero() {
 			return nil
 		}
-		return guard()
+		// A pause waits from here to the Enter. Between the two it would leave the text in the box, where
+		// nobody can tell later whether the member submitted it.
+		release, err := keepPauseOut(name, marks.unattended, marks.arrived)
+		if err == nil {
+			entered = sync.OnceFunc(release)
+		}
+		return err
 	}
 	if err := typePromptText(name, pane, text, looks); err != nil {
 		return err
@@ -633,7 +651,9 @@ func typeAndEnter(marks *promptMarks, pane string, guard, beforeEnter func() err
 		}
 	}
 	enter := func() error { return pressEnter(pane) }
-	press := func(keys func() error) error { return pressUnlessPausedFor(name, marks.unattended, keys) }
+	press := func(keys func() error) error {
+		return pressUnlessPausedFor(name, marks.unattended, marks.arrived, keys)
+	}
 	if marks.forStop {
 		press = func(keys func() error) error { return keys() }
 	}
@@ -650,18 +670,19 @@ func typeAndEnter(marks *promptMarks, pane string, guard, beforeEnter func() err
 		}
 		return leftByPause()
 	}
+	entered()
 	// A slash command is copilot's own and starts no turn: nothing to watch.
 	if !gated || !marks.startsTurn() {
 		return nil
 	}
 	typed := shapedPrompt(name, text)
-	entered := time.Now()
+	pressed := time.Now()
 	result, held := watchSubmit(gate, name, pane, typed, look, mark)
 	if result == submitWent {
 		return nil
 	}
 	box.stays = box.stays || result == submitStuck // refused, with the text in the box
-	err := unsubmitted(gate, name, pane, typed, entered, result, held)
+	err := unsubmitted(gate, name, pane, typed, pressed, result, held)
 	if err != nil && mine != nil {
 		forgetSubmitted(name, *mine)
 	}

@@ -28,6 +28,7 @@ package sessionx
 // (injectLiveSessionPrompt): the notice never starts a session again.
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -364,7 +365,11 @@ func stalledTreeNudge(t stalledTree, now time.Time, after time.Duration) {
 		Kind: transcript.NoticeStalledTree, Sessions: t.Children, Minutes: int(after / time.Minute),
 	})
 	if err := stalledTreeInject(root.Name, prompt, agents.Origin{Kind: agents.OriginNotice}); err != nil {
-		stalledTreeRetryLater(t.Root, now)
+		if errors.Is(err, errInjectPaused) {
+			stalledTreeFired(t.Root) // not kept for the end of the pause, which starts no turn
+		} else {
+			stalledTreeRetryLater(t.Root, now)
+		}
 		log.Printf("stalled-tree: could not deliver the notice to %s: %v", t.Root, err)
 		return
 	}

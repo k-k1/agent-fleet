@@ -485,3 +485,104 @@ func TestHeldQueueInputSurvivesTeardown(t *testing.T) {
 		t.Errorf("restored origin = %q, want %q", got, OriginQueue)
 	}
 }
+
+// What a pause holds back is not delivered, by a start nor ahead of the member's own input.
+func TestHeldBackInputWaits(t *testing.T) {
+	q := newQ(t, LedgerAtAccept)
+	q.Accept(member("m0"))
+	running(t, q) // so the message waits behind it
+	q.Accept(peer("p1"))
+	q.DropAll()
+	back := true
+	prev := HeldBack
+	HeldBack = func(string, time.Time) bool { return back }
+	t.Cleanup(func() { HeldBack = prev })
+	h := &queueHandle{q: NewTurnQueue("tq", q.ledger, LedgerAtAccept)}
+	DeliverHeld("tq", h)
+	h.q.Accept(member("m1"))
+	sameIDs(t, "held back", h.q.Items(), "m1")
+	if !HeldBackWaiting("tq") || len(heldFiles(t, "tq")) != 1 {
+		t.Error("the message is gone")
+	}
+	back = false
+	if HeldBackWaiting("tq") {
+		t.Error("still held back")
+	}
+	DeliverHeld("tq", h)
+	sameIDs(t, "taken up", h.q.Items(), "m1", "p1")
+}
+
+// A pause that comes while a message is queued behind a turn, or taken and not handed over yet, holds
+// it. The member's own input goes on.
+func TestHeldBackInputLeavesTheQueue(t *testing.T) {
+	for _, at := range []LedgerPoint{LedgerAtAccept, LedgerAtTake} {
+		q := newQ(t, at)
+		q.Accept(member("m0"))
+		running(t, q)
+		q.Accept(peer("p1"))
+		q.Accept(member("m1"))
+		notice := peer("n1")
+		notice.Origin = Origin{Kind: OriginNotice}
+		q.Accept(notice)
+		q.Accept(peer("p2"))
+		q.Settle(q.Head())
+		back := true
+		prev := HeldBack
+		HeldBack = func(string, time.Time) bool { return back }
+		t.Cleanup(func() { HeldBack = prev })
+		if tk := q.Take(); tk == nil || tk.ID() != "m1" || !q.Commit(tk) {
+			t.Fatalf("took %+v", tk)
+		}
+		q.Settle(q.Head())
+		if tk := q.Take(); tk != nil {
+			t.Fatalf("took %s", tk.ID())
+		}
+		back = false
+		h := &queueHandle{q: q}
+		DeliverHeld("tq", h)
+		sameIDs(t, "taken up", q.Items(), "p1", "p2")
+		tk := q.Take()
+		back = true
+		if q.Commit(tk) || q.Head() != nil {
+			t.Fatal("handed over")
+		}
+		back = false
+		DeliverHeld("tq", h)
+		sameIDs(t, "taken up again", q.Items(), "p2", "p1")
+	}
+}
+
+// holding sets HeldBack to the value of back for this test.
+func holding(t *testing.T, back *bool) {
+	prev := HeldBack
+	HeldBack = func(string, time.Time) bool { return *back }
+	t.Cleanup(func() { HeldBack = prev })
+}
+
+// The durable start checks as Commit does, and says that what is behind the held input goes on.
+func TestHeldBackInputIsNoDurableStart(t *testing.T) {
+	back := false
+	holding(t, &back)
+	q := newQ(t, LedgerAtTake)
+	if q.Commit(q.Take()) {
+		t.Error("committed nothing")
+	}
+	q.PersistAllInputs()
+	q.Accept(peer("p1"))
+	q.Accept(member("m1"))
+	tk := q.Take()
+	back = true
+	if q.CommitDurableStart(tk, &UnconfirmedStart{}) {
+		t.Fatal("handed over")
+	}
+	if requeued, goesOn, err := q.RequeueDurableStart(tk); requeued || !goesOn || err != nil {
+		t.Fatalf("requeued %v, goes on %v: %v", requeued, goesOn, err)
+	}
+	q.Settle(tk)
+	if tk := q.Take(); tk == nil || tk.ID() != "m1" || !q.CommitDurableStart(tk, &UnconfirmedStart{}) {
+		t.Fatalf("took %+v", tk)
+	}
+	if !HeldBackWaiting("tq") {
+		t.Error("the held input is gone")
+	}
+}

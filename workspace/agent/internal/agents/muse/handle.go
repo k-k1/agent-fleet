@@ -1354,6 +1354,10 @@ func (h *threadHandle) accept(in agents.TurnInput, steer bool) (queued bool, err
 		return true, nil
 	}
 	t := h.tq().Take()
+	if t == nil { // a gate or a pause keeps it for later
+		h.mu.Unlock()
+		return true, nil
+	}
 	id, ok := h.commitLocked(t, false)
 	h.mu.Unlock()
 	if !ok {

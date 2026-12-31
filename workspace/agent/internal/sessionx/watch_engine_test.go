@@ -37,7 +37,7 @@ func newWatchFixture(t *testing.T) *watchFixture {
 	watchAlive = func(m session.Meta) bool { return f.alive[m.Name] }
 	watchReady = func(m session.Meta) bool { return f.ready[m.Name] }
 	watchBusy = func(session.Meta) bool { return false }
-	watchInject = func(name, prompt string, _ agents.Origin) error {
+	watchInject = func(name, prompt string, _ agents.Origin, _ time.Time) error {
 		f.sent = append(f.sent, name+"|"+prompt)
 		return nil
 	}
@@ -687,7 +687,7 @@ func TestWatchSinkArmsANoticeWithAllowedReplies(t *testing.T) {
 	session.WriteMeta(session.Meta{Name: "a", Kind: session.KindClaude, Dir: t.TempDir()})
 	armed := 0
 	old := watchArmed
-	watchArmed = func(_, _ string, arm func()) error { armed++; return nil }
+	watchArmed = func(_, _ string, arm func(), _ time.Time) error { armed++; return nil }
 	t.Cleanup(func() { watchArmed = old })
 	sub := watch.Subscription{ID: "w1", Owner: "a", Source: teamsx.WatchKind, Until: watch.UntilDeadline}
 	evs := []watch.Event{{Source: teamsx.WatchKind, Type: teamsx.EventMention, Version: "1", Data: []watch.DataItem{{Text: "x", Key: "1/2"}}}}
