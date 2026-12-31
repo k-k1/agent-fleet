@@ -1425,7 +1425,15 @@ func TestStopNoteIsRecordedWhenThePaneLookupHangs(t *testing.T) {
 // A plan that is first published while a stop looks for the launched pane is newer than the stop's
 // key, and its button passes. Its hook has not run yet when the stop is typed, so the state is still
 // the turn's: no dialog can be up for the key to meet.
+//
+// The fake lookup publishes the plan in two steps, the move and then a new file time, and a stop
+// kills its lookup after a quarter of planNoteWait. A loaded host overruns the default between the
+// two, which leaves a record older than the key and a refused click, so the window is raised here.
+// The sleep keeps the new time after the key's: file times come from a coarser clock than time.Now.
 func TestPlanButtonOfAPlanPublishedDuringAStop(t *testing.T) {
+	old := planNoteWait
+	t.Cleanup(func() { planNoteWait = old })
+	planNoteWait = time.Minute
 	sid, button, tok := overwrittenPlan(t, "working")
 	record := filepath.Join(paths.AgentStateDir(), "pending-plan", sid+".md")
 	aside := record + ".aside"
