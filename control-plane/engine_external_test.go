@@ -319,7 +319,7 @@ func TestExternalEngineGoesThroughEveryHandler(t *testing.T) {
 	}
 	mgr := &manager{store: st}
 	a := newEngineAdminAPI(mgr, reg, st)
-	g := newEngineGateway(mgr, reg)
+	g := testEngineGateway(t, mgr, reg)
 
 	// The admin list, and the mode toggle in both directions.
 	_ = adminRowFor(t, a)

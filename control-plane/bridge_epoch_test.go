@@ -308,7 +308,7 @@ func TestEngineSessionTokenDiesWithTheEpoch(t *testing.T) {
 	st, mgr, victim, tn := destroyFixture(t, &envRecordingFactory{})
 	mgr.master32 = []byte("master-key-for-bridge-tests-00000")
 	memID := membershipIDOf(t, st, victim, tn)
-	g := newEngineGateway(mgr, &engineRegistry{SignKey: engineSignKey(mgr.tokenSigningRoot())})
+	g := testEngineGateway(t, mgr, &engineRegistry{SignKey: engineSignKey(mgr.tokenSigningRoot())})
 	epoch, _ := mgr.bridgeEpoch(ctx, memID)
 	tok := mintEngineSessionToken(bridgeKeyAt(g.Reg.SignKey, epoch), memID, "s1", "llm", timeNowPlus())
 	if c, ok := g.VerifySession(ctx, tok, timeNow()); !ok || c.MembershipID != memID {
@@ -331,7 +331,7 @@ func TestAdminIssuedEngineTokenWorksAfterRotationAndReactivation(t *testing.T) {
 	ctx := context.Background()
 	st, mgr, reg, a := issueTokenFixture(t)
 	mem := issueTokenMember(t, st, "acme", "borrow-bot", "member")
-	g := newEngineGateway(mgr, reg)
+	g := testEngineGateway(t, mgr, reg)
 	fetch := func() string {
 		t.Helper()
 		rec, out := callIssueToken(a, `{"tenant_slug":"acme","user_key":"borrow-bot"}`)

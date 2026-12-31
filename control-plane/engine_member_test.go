@@ -416,7 +416,7 @@ func TestEngineInFlightRisesAndFalls(t *testing.T) {
 	reg := &engineRegistry{ByKey: map[string]*engineRuntimeState{"image": e}, SignKey: engineSignKey([]byte(strings.Repeat("k", 32)))}
 	mgr := &manager{store: st}
 	a := newEngineAdminAPI(mgr, reg, st)
-	g := newEngineGateway(mgr, reg)
+	g := testEngineGateway(t, mgr, reg)
 
 	if code, out := adminModel(t, a, "POST", "image", "",
 		`{"id":"sdxl-base-1.0","kind":"checkpoint","base_model":"sdxl",
@@ -474,13 +474,6 @@ func TestEngineInFlightRisesAndFalls(t *testing.T) {
 	if n := e.Inflight.Count(); n != 0 {
 		t.Fatalf("in-flight = %d after the answer went out, want 0", n)
 	}
-	// serve attributes the request on TWO detached goroutines (admission and, on success,
-	// RecordUsage) — wait for both rather than let either hit the sqlite handle after t.Cleanup
-	// closes it (the same ordering trap TestEngineRequestIsAttributedEvenWhenTheEngineNeverAnswers's
-	// helper exists for).
-	waitForAttribution(t, st, "image", func(r []store.EngineMembershipHourRow) bool {
-		return len(r) == 1 && r[0].Requests == 1 && r[0].OKRequests == 1
-	})
 }
 
 // --- decision 2: the `engines` stream must not carry a value that ticks on its own ------------

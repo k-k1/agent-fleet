@@ -62,6 +62,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/comfyguard"
@@ -180,6 +181,18 @@ type Gateway struct {
 	// AgentClient posts the ledger rows to a Workspace's Agent. Never a bare client: only the
 	// Control Plane's own transport resolves a Workspace created after it started.
 	AgentClient *http.Client
+	// Detached counts the goroutines a request leaves behind, for a caller that has to outlive
+	// them before it closes the Store. nil: they are not counted.
+	Detached *sync.WaitGroup
+}
+
+// detach runs f on a goroutine that nothing in the request has to wait for.
+func (g Gateway) detach(f func()) {
+	if g.Detached == nil {
+		go f()
+		return
+	}
+	g.Detached.Go(f)
 }
 
 // Host is what the gateway needs of the Control Plane besides its store: whose
@@ -1075,7 +1088,7 @@ func (g Gateway) streamed(w http.ResponseWriter, r *http.Request, eng *enginerun
 	}
 	defer cancel()
 	ch := make(chan upstreamStart, 1)
-	go func() { ch <- g.dialThroughWaking(ctx, eng, r, body, claims) }()
+	g.detach(func() { ch <- g.dialThroughWaking(ctx, eng, r, body, claims) })
 
 	tick := time.NewTicker(engineHeartbeatInterval)
 	defer tick.Stop()

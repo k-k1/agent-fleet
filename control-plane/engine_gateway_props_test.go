@@ -115,8 +115,8 @@ func enginePropsFixture(t *testing.T) (mgr *manager, signKey []byte, membershipI
 	return enginePropsShared.mgr, enginePropsShared.signKey, enginePropsShared.membershipID
 }
 
-func propsGateway(mgr *manager, signKey []byte, eng *engineRuntimeState) enginegw.Gateway {
-	return newEngineGateway(mgr, &engineRegistry{
+func propsGateway(t *testing.T, mgr *manager, signKey []byte, eng *engineRuntimeState) enginegw.Gateway {
+	return testEngineGateway(t, mgr, &engineRegistry{
 		ByKey:   map[string]*engineRuntimeState{"llm": eng},
 		SignKey: signKey,
 	})
@@ -136,7 +136,7 @@ func propsRequest(tok string) *http.Request {
 func TestEnginePropsNoToken401(t *testing.T) {
 	mgr, signKey, _ := enginePropsFixture(t)
 	eng := newTestEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	g := propsGateway(mgr, signKey, eng)
+	g := propsGateway(t, mgr, signKey, eng)
 
 	rec := httptest.NewRecorder()
 	g.Props(rec, propsRequest(""))
@@ -151,7 +151,7 @@ func TestEnginePropsNoToken401(t *testing.T) {
 func TestEnginePropsBrokenToken401(t *testing.T) {
 	mgr, signKey, _ := enginePropsFixture(t)
 	eng := newTestEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	g := propsGateway(mgr, signKey, eng)
+	g := propsGateway(t, mgr, signKey, eng)
 
 	rec := httptest.NewRecorder()
 	g.Props(rec, propsRequest("not-a-real-token"))
@@ -165,7 +165,7 @@ func TestEnginePropsBrokenToken401(t *testing.T) {
 func TestEnginePropsWrongEngineToken401(t *testing.T) {
 	mgr, signKey, mid := enginePropsFixture(t)
 	eng := newTestEngine(t, "http://127.0.0.1:1", &engineTestECS{})
-	g := propsGateway(mgr, signKey, eng)
+	g := propsGateway(t, mgr, signKey, eng)
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "image", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
@@ -181,7 +181,7 @@ func TestEnginePropsNonLlamacppProvider404(t *testing.T) {
 	mgr, signKey, mid := enginePropsFixture(t)
 	eng := newTestEngine(t, "http://127.0.0.1:1", &engineTestECS{})
 	eng.Def.Provider = "comfy"
-	g := propsGateway(mgr, signKey, eng)
+	g := propsGateway(t, mgr, signKey, eng)
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "llm", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
@@ -210,7 +210,7 @@ func TestEnginePropsSleepingEngine503NeverWakes(t *testing.T) {
 
 	api := &engineTestECS{Desired: 0}
 	eng := newTestEngine(t, url, api)
-	g := propsGateway(mgr, signKey, eng)
+	g := propsGateway(t, mgr, signKey, eng)
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "llm", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
@@ -251,7 +251,7 @@ func TestEnginePropsWarmEngineRelaysUpstream(t *testing.T) {
 	api := &engineTestECS{Desired: 1, Running: 1}
 	eng := newTestEngine(t, up.URL, api)
 	eng.APIKey = "engine-secret"
-	g := propsGateway(mgr, signKey, eng)
+	g := propsGateway(t, mgr, signKey, eng)
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "llm", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
@@ -327,7 +327,7 @@ func TestEnginePropsBorrowedRowAsksTheFarGatewaysOwnRoute(t *testing.T) {
 		Remote: rem,
 		APIKey: "local-key-that-must-not-travel",
 	}
-	g := propsGateway(mgr, signKey, eng)
+	g := propsGateway(t, mgr, signKey, eng)
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "llm", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
@@ -393,7 +393,7 @@ func TestEnginePropsRouterModeReadsV1ModelsForWindow(t *testing.T) {
 	api := &engineTestECS{Desired: 1, Running: 1}
 	eng := newTestEngine(t, up.URL, api)
 	eng.APIKey = "engine-secret"
-	g := propsGateway(mgr, signKey, eng)
+	g := propsGateway(t, mgr, signKey, eng)
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "llm", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
@@ -479,7 +479,7 @@ func TestEnginePropsRouterModeNonDefaultModelLoaded(t *testing.T) {
 			{ID: "llama-3.1-8b-instruct-q4_k_m", Kind: "checkpoint", Enabled: true},
 		}, nil
 	}}
-	g := propsGateway(mgr, signKey, eng)
+	g := propsGateway(t, mgr, signKey, eng)
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "llm", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
@@ -523,7 +523,7 @@ func TestEnginePropsSingleModelNeverReadsV1Models(t *testing.T) {
 
 	api := &engineTestECS{Desired: 1, Running: 1}
 	eng := newTestEngine(t, up.URL, api)
-	g := propsGateway(mgr, signKey, eng)
+	g := propsGateway(t, mgr, signKey, eng)
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "llm", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
@@ -574,7 +574,7 @@ func TestEnginePropsBorrowedRowNeverAugmentedLocally(t *testing.T) {
 		},
 		Remote: rem,
 	}
-	g := propsGateway(mgr, signKey, eng)
+	g := propsGateway(t, mgr, signKey, eng)
 
 	tok := mintEngineSessionToken(signKey, mid, "sess-1", "llm", time.Now().Add(time.Hour))
 	rec := httptest.NewRecorder()
