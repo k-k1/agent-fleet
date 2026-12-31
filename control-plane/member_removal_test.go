@@ -863,6 +863,27 @@ func TestRemovedMembersEngineStreamEnds(t *testing.T) {
 	}
 }
 
+// waitRemovalStops waits for the sweep's stops still in flight. runRemovedMemberSweep
+// returns without them, and they write to the store after Stop returns, so a test that held
+// one must wait before its cleanup closes the store and removes the database's directory.
+// Call it only once nothing can start another stop.
+func waitRemovalStops(t *testing.T, mgr *manager) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		busy := false
+		mgr.removalStops.Range(func(_, _ any) bool { busy = true; return false })
+		if !busy {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Error("a released removal stop never finished")
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 // One slow workspace stop must not hold up closing the connections of a later removal: the
 // connection sweep is its own loop, and stops run off the sweep.
 func TestConnectionSweepDoesNotWaitForAWorkspaceStop(t *testing.T) {
@@ -877,7 +898,12 @@ func TestConnectionSweepDoesNotWaitForAWorkspaceStop(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { mgr.runRemovedMemberSweep(ctx, 10*time.Millisecond); close(done) }()
-	defer func() { cancel(); close(f.hold); <-done }()
+	defer func() {
+		cancel()
+		close(f.hold)
+		<-done
+		waitRemovalStops(t, mgr)
+	}()
 
 	deadline := time.Now().Add(5 * time.Second)
 	for { // until the first stop holds the sales workspace's lock and is stuck in Stop
