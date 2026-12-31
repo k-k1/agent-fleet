@@ -280,6 +280,68 @@ describe("what a tab may take for its own", { timeout: 60_000 }, () => {
     expect(agentB.stored.usageChipsPinned).toEqual(["b-chip"]);
   });
 
+  it("keeps the model of the older key when another field is changed before the read", async () => {
+    let owner = "t|a";
+    start({ chatSize: 15 });
+    const s = await openTab(owner);
+    s.setPrefsOwnerSource(() => owner);
+    owner = "t|b";
+    const agentB = start({ defaultModel: "opus" });
+    const resync = s.resyncAccumulatedForIdentitySwitch();
+    const cur = s.getSettings().agentLaunchDefaults;
+    s.setSetting("agentLaunchDefaults", { ...cur, claude: { ...cur.claude, startMode: "plan" } });
+    await resync;
+    await settle();
+    expect(agentB.stored.agentLaunchDefaults).toMatchObject({ claude: { model: "opus", startMode: "plan" } });
+  });
+
+  it("starts the reading dictionary empty for the new owner, so an added line brings no other along", async () => {
+    let owner = "t|a";
+    start({ ttsUserDict: "a-word=x" });
+    const s = await openTab(owner);
+    s.setPrefsOwnerSource(() => owner);
+    owner = "t|b";
+    const agentB = start({});
+    const resync = s.resyncAccumulatedForIdentitySwitch();
+    s.setSetting("ttsUserDict", s.getSettings().ttsUserDict + "b-word=y");
+    await resync;
+    await settle();
+    expect(agentB.stored.ttsUserDict).toBe("b-word=y");
+    expect(JSON.stringify(agentB.requests)).not.toContain("a-word");
+  });
+
+  it("still repairs its own lost copy while another tab is between two owners", async () => {
+    start({ quickRepliesPinned: ["OK"] });
+    const a = await openTab("t|a");
+    a.setSetting("iconSet", "seti");
+    await settle();
+    localStorage.setItem("af-display-settings-owner", "mixed"); // the other tab
+    agent.stored = {};
+    await a.refreshUIPrefs();
+    await settle();
+    expect(a.getSettings().quickRepliesPinned).toEqual(["OK"]);
+    expect(agent.stored.quickRepliesPinned).toEqual(["OK"]);
+  });
+
+  it.each([false, true])("sends nothing of a recorded owner's copy while the user is not known (older Agent: %s)", async (old) => {
+    start({ readerFont: "a-font", ttsUserDict: "a-word=x", workItemBranchTemplate: "a/{key}" });
+    await openTab("t|a");
+    const agentB = start({ chatSize: 15 });
+    agentB.old = old;
+    const s = await openTab("", true); // whoami failed
+    s.setSetting("iconSet", "seti");
+    await settle();
+    expect(agentB.stored.iconSet).toBe("seti");
+    s.setSetting("ttsUserDict", s.getSettings().ttsUserDict + "b-word=y");
+    await settle();
+    expect(s.prefsSyncState()).toBe("pending"); // not saved, and not said to be
+    s.setSetting("readerFont", "b-font");
+    await settle();
+    expect(agentB.stored.readerFont).toBe("b-font");
+    expect(JSON.stringify(agentB.requests)).not.toMatch(/a-font|a-word|a\/\{key/);
+    expect(localStorage.getItem("af-display-settings-owner")).toBe("mixed"); // no longer t|a's
+  });
+
   it("counts a copy without what the Agent drops from it", async () => {
     start({ memoryReview: "z".repeat(30_000), ttsUserDict: "x".repeat(20_000) });
     const a = await openTab();
@@ -595,6 +657,26 @@ describe("a save that failed", { timeout: 60_000 }, () => {
     expect(agent.stored).toMatchObject({ chatSize: 15, tabSize: 4 });
     expect(a.getSettings()).toMatchObject({ chatSize: 15, tabSize: 4 });
     expect(a.prefsSyncState()).toBe("synced");
+  });
+
+  it("is watched again, and shown as pending, when another device makes it fit", async () => {
+    start({ chatSize: 15 });
+    const a = await openTab();
+    a.setSetting("iconSet", "seti");
+    await settle();
+    hang();
+    a.setSetting("chatSize", 17);
+    await vi.advanceTimersByTimeAsync(31_000);
+    a.setSetting("chatSize", 19);
+    await settle();
+    expect(a.prefsSyncState()).toBe("synced");
+    agent.stored = { ...agent.stored, chatSize: 15 };
+    await a.refreshUIPrefs();
+    expect(a.getSettings().chatSize).toBe(15);
+    expect(a.prefsSyncState()).toBe("pending");
+    await vi.advanceTimersByTimeAsync(95_000);
+    expect(a.prefsSyncState()).toBe("synced");
+    expect(agent.stored.chatSize).toBe(15);
   });
 
   it("is over once it is too old to arrive", async () => {
