@@ -106,20 +106,10 @@ let stateOwner: string | null = null;
 // After an identity switch: the settings on screen are still the previous owner's, apart from what
 // was changed since (`unsaved`). They stay for the eye until the new owner's copy is read.
 let leftover = false;
-// Settings of a recorded owner's local copy that the server lacks, read while the user is not known
-// (whoami failed at boot). The server answers for whoever is signed in, so they stay on screen and
-// are not sent: a save would store them as that member's.
-const withheld = new Set<keyof Settings>();
-// Whose local copy that was; the settings are that owner's again when whoami names them.
-let withheldFrom = "";
-// For a withheld setting changed here, what the server held for it at that time.
-const heldBase = new Map<string, unknown>();
-
-function releaseWithheld(): void {
-  withheld.clear();
-  heldBase.clear();
-  withheldFrom = "";
-}
+// The recorded owner of the local copy while the member is not known (whoami failed at boot). The
+// server answers for whoever is signed in, so until whoami names them its copy is not read, and with
+// that nothing is merged or sent (see `prefsLoaded`): this copy may be another member's.
+let waitingFor = "";
 // Counts identity switches.
 let ownerEpoch = 0;
 
@@ -371,7 +361,6 @@ async function sendSave(gen: number, sentFor: string): Promise<void> {
       if (read.error || known?.owner !== sentFor) throw read.error ?? new Error("the server copy could not be read");
     }
     const carried = new Map(unsaved);
-    for (const k of unsent()) carried.delete(k);
     const state = getSettings();
     const { changes, over } = withinCap(known.copy, changesToSend(known.copy, state), cap);
     if (!changes.length) return landed(carried, state, changes, sentFor);
@@ -459,9 +448,6 @@ const refused = (err: any): boolean => err?.code === "prefs_conflict" || err?.co
 // Agent of a workspace that has not restarted since the update.
 const noEditRoute = (err: any): boolean => httpStatus(err) === 404 || httpStatus(err) === 405;
 
-// The withheld settings, but for a single choice made since: that replaces the old value whole.
-const unsent = (): (keyof Settings)[] => [...withheld].filter((k) => !unsaved.has(k) || editedInPlace(k));
-
 // Whether a change to the setting keeps the rest of its old value: a list, a map or free text.
 const editedInPlace = (k: keyof Settings): boolean =>
   isAccumulatedSetting(k) || typeof DEFAULTS[k] === "object" || k === "workItemBranchTemplate" || k === "defaultModel";
@@ -471,10 +457,6 @@ const editedInPlace = (k: keyof Settings): boolean =>
 function changesToSend(copy: PrefsCopy, s: Settings): PrefsChange[] {
   const want = JSON.parse(JSON.stringify(serverPrefs(s))) as PrefsCopy;
   for (const k of Object.keys(want)) if (!(k in DEFAULTS)) delete want[k];
-  for (const k of unsent()) {
-    if (k in copy) want[k] = copy[k];
-    else delete want[k];
-  }
   const gone = Object.keys(copy).filter((k) => !(k in want) && (RETIRED_SERVER_KEYS.has(k) || k in DEFAULTS));
   return prefsChanges(copy, want, gone);
 }
@@ -537,11 +519,6 @@ async function saveWhole(sentFor: string): Promise<void> {
   const state = getSettings();
   // Device-local keys are not sent to the server; they never leave this device.
   const body = serverPrefs(state);
-  for (const k of unsent()) {
-    if (known?.owner === sentFor && k in known.copy) (body as PrefsCopy)[k] = known.copy[k];
-    else delete body[k];
-    carried.delete(k);
-  }
   const res = await inTime((signal) => apiJSON("api/env/ui-prefs", "PUT", body, undefined, { signal }));
   if (res && typeof res === "object" && res.error) throw res.error;
   if (ownerSource() === sentFor) known = { owner: sentFor, copy: JSON.parse(JSON.stringify(body)) };
@@ -760,6 +737,23 @@ async function hydrateUIPrefsOnce(out: { held: boolean }, save?: { error?: unkno
   out.held = false;
   const gen = ++hydrateGen;
   const owner = ownerSource();
+  if (!owner && stateOwner !== "" && readStoredOwner()) {
+    waitingFor ||= readStoredOwner();
+    if (save) save.error = new Error("the signed-in user is not known yet");
+    // The shell reads again when whoami answers, except when that falls into the end of the boot.
+    scheduleHydrateRetry();
+    return false;
+  }
+  if (owner && waitingFor) {
+    if (waitingFor === owner) {
+      // The copy in memory is this member's. Written with the record, as another tab may have stored
+      // its owner's since.
+      stateOwner = owner;
+      writeRecord(getSettings);
+      recordOwner(owner);
+    }
+    waitingFor = "";
+  }
   const startedAt = landedSeq;
   const unclearAtStart = unclear;
   let answer: any;
@@ -852,12 +846,12 @@ async function hydrateUIPrefsOnce(out: { held: boolean }, save?: { error?: unkno
   // tab of this browser may have put its own owner there.
   const recorded = readStoredOwner();
   const storedOwner = stateOwner === owner ? owner : recorded;
-  const foreign = leftover || storedOwner === MIXED_OWNER || (!!owner && !!storedOwner && storedOwner !== owner);
+  const foreign = leftover || (!!owner && !!storedOwner && storedOwner !== owner);
   // With no record (a copy written before the record existed, or by a browser that never finished
   // a hydrate) only the keys the server has never held are dropped: recording this owner over
   // them would make the next boot push them as this account's, while the empty-server self-heal
   // below keeps working as it did before the record.
-  if ((owner && storedOwner !== owner) || storedOwner === MIXED_OWNER) {
+  if (owner && storedOwner !== owner) {
     if (storedOwner) dropAllUnsaved();
     for (const k of Object.keys(DEFAULTS) as (keyof Settings)[]) {
       if (!isAccumulatedSetting(k) || (!storedOwner && k in srv)) continue;
@@ -875,10 +869,6 @@ async function hydrateUIPrefsOnce(out: { held: boolean }, save?: { error?: unkno
   // Only an edit that fitted the last known copy can have brought about what differs from it now.
   const ownEdits = fits(wasKnown ?? {});
   const sentFor = (k: string): PrefsChange[] => ownEdits.flatMap((u) => u.changes).filter((c) => c.path[0] === k);
-  // The member is not known, and this copy is a recorded owner's: it may be shown, not mixed into the
-  // server's values.
-  const unsure = !owner && !!storedOwner && storedOwner !== MIXED_OWNER;
-  if (unsure) withheldFrom = storedOwner;
   // What this owner has where the server holds no value. The Claude model may be in its older key.
   const absent = (k: keyof Settings): unknown =>
     k === "agentLaunchDefaults" && typeof srv.defaultModel === "string" ? normalizeAgentLaunchDefaults({}, srv.defaultModel) : DEFAULTS[k];
@@ -914,16 +904,6 @@ async function hydrateUIPrefsOnce(out: { held: boolean }, save?: { error?: unkno
       }
       continue;
     }
-    if (unsure && !sameValue((merged as any)[k], k in srv ? srv[k] : DEFAULTS[key])) {
-      // Kept back: what the server lacks or holds empty, and a change made on the recorded copy.
-      const lacks = !(k in srv) || (isAccumulatedSetting(key) && isEmptyPref(srv[k]));
-      if (lacks || (unsaved.has(key) && editedInPlace(key))) withheld.add(key);
-    }
-    if (withheld.has(key) && unsaved.has(key) && !heldBase.has(k)) heldBase.set(k, (wasKnown ?? copy)[k]);
-    if (withheld.has(key) && k in srv) {
-      if (editedInPlace(key)) continue;
-      withheld.delete(key);
-    }
     if (key === "agentLaunchDefaults" && !(k in srv) && !wasKnown && unsaved.has(key) && typeof srv.defaultModel === "string") {
       // Changed before the first read, over a Claude model the server holds in its older key only.
       const was = before.get(key) as Settings["agentLaunchDefaults"];
@@ -958,7 +938,7 @@ async function hydrateUIPrefsOnce(out: { held: boolean }, save?: { error?: unkno
     }
     // A key merged per entry: the union goes on screen and, when the server lacks part of it, out.
     const mergeFn = settingMerge(key);
-    if (mergeFn && !unsure) {
+    if (mergeFn) {
       const m = mergeFn((merged as any)[k], srv[k]);
       if (!sameValue(m, mergeFn(srv[k], srv[k]))) restore = true; // the server copy, read the same way
       if (!sameValue(m, (merged as any)[k])) {
@@ -1081,8 +1061,8 @@ async function hydrateUIPrefsOnce(out: { held: boolean }, save?: { error?: unkno
   }
   setState(withCaughtUp(merged, builtFrom));
   guardAgainstLateEdits();
-  // Values read for a member not known yet must not stand under the recorded owner's name.
-  if (!owner && recorded && !wiped) recordOwner(MIXED_OWNER);
+  // Values read for a member not known must not stand under the owner another tab recorded.
+  if (!owner && recorded) recordOwner(MIXED_OWNER);
   persist();
   // persist() may have taken another tab's changes over `merged`; show what is now the state.
   applyToPage(getSettings());
@@ -1144,19 +1124,9 @@ function withCaughtUp(merged: Settings, builtFrom: Settings): Settings {
 // with no per-key fix. The returned Promise is fire-and-forget for the caller (App.tsx), but is
 // awaitable so tests can wait for completion.
 export function resyncAccumulatedForIdentitySwitch(): Promise<boolean> {
-  // Not a switch: whoami only now named the member whose local copy this is. What was kept back is
-  // theirs, and so is what they changed meanwhile.
-  if (stateOwner === "" && withheldFrom && withheldFrom === ownerSource()) {
-    stateOwner = withheldFrom;
-    // The server answered for this member all along. Where a kept-back setting was changed here, the
-    // copy to compare with is the one from then.
-    if (known) known = { owner: stateOwner, copy: { ...known.copy, ...Object.fromEntries(heldBase) } };
-    releaseWithheld();
-    // Together, as another tab may have written its owner's copy since.
-    writeRecord(getSettings);
-    recordOwner(stateOwner);
-    return hydrateUIPrefs();
-  }
+  // Not a switch: whoami only now named the member whose local copy this is. What they changed
+  // meanwhile is still to be saved.
+  if (waitingFor && waitingFor === ownerSource()) return hydrateUIPrefs();
   // A pending save (the 600ms debounce) may be carrying the previous owner's values, so drop it
   // rather than send it under the new owner.
   if (saveTimer) {
@@ -1176,7 +1146,7 @@ export function resyncAccumulatedForIdentitySwitch(): Promise<boolean> {
   landedAt.clear();
   filledAt.clear();
   known = null;
-  releaseWithheld();
+  waitingFor = "";
   unanswered = [];
   setSyncState("synced");
   const cleared: Partial<Settings> = {};
@@ -1214,6 +1184,6 @@ export const currentPrefsOwner = (): string => ownerSource();
 // later vouch for them as its own. Only once this tab has read its server copy — before that,
 // what it holds is not known to be this owner's.
 export function recordOwnerAfterLocalWrite(): void {
-  if (leftover || withheldFrom) recordOwner(MIXED_OWNER);
+  if (leftover || waitingFor) recordOwner(MIXED_OWNER);
   else if (prefsLoaded) recordOwner(ownerSource() || (readStoredOwner() && MIXED_OWNER));
 }

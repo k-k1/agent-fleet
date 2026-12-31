@@ -7629,13 +7629,11 @@
   "storedOwner": "t|a"
  },
  "localVsServer.ownerUnknown.absent": {
-  "ok": true,
-  "gets": [
-   "api/env/ui-prefs"
-  ],
+  "ok": false,
+  "gets": [],
   "puts": [],
   "syncState": "synced",
-  "loaded": true,
+  "loaded": false,
   "state": {
    "order": "defaults",
    "set": {
@@ -8224,25 +8222,35 @@
   "storedOwner": "t|a"
  },
  "localVsServer.ownerUnknown.emptyValues": {
-  "ok": true,
-  "gets": [
-   "api/env/ui-prefs"
-  ],
+  "ok": false,
+  "gets": [],
   "puts": [],
   "syncState": "synced",
-  "loaded": true,
+  "loaded": false,
   "state": {
    "order": "defaults",
    "set": {
-    "termFont": "",
-    "cjkFont": "",
-    "viewerFont": "",
-    "chatFont": "",
-    "iconSet": "",
+    "termFont": "Source Code Pro-x",
+    "termSize": 14,
+    "termCtrlCV": false,
+    "cjkFont": "Meiryo",
+    "viewerFont": "JetBrains Mono-x",
+    "viewerSize": 14,
+    "chatFont": "システム-x",
+    "chatSize": 15,
+    "lineNumbers": false,
+    "nyanSpinner": false,
+    "wrap": true,
+    "tabSize": 5,
+    "minimap": false,
+    "markdownCodeWrap": false,
+    "iconSet": "vscode-x",
     "theme": "light",
     "textContrast": "strong",
     "paneLayout": "split",
-    "locale": "",
+    "locale": "ja",
+    "timeZone": "auto-x",
+    "browserTimeZone": "x",
     "mirrorTheme": "dark",
     "sharedTheme": "light",
     "assistantTheme": "dark",
@@ -8253,14 +8261,14 @@
     "sharedColor": "teal",
     "assistantColor": "mono",
     "appearancePerTenant": true,
-    "mirrorSend": "",
-    "defaultModel": "",
+    "mirrorSend": "enter",
+    "defaultModel": "opus",
     "agentLaunchDefaults": {
      "claude": {
-      "model": "",
-      "effort": "",
-      "startMode": "normal",
-      "skipPermissions": true
+      "model": "opus",
+      "effort": "high",
+      "startMode": "plan",
+      "skipPermissions": false
      },
      "codex": {
       "model": "",
@@ -8329,46 +8337,162 @@
      "claude-opus-4-9",
      "claude-sonnet-x"
     ],
-    "imageProviderOrder": [],
+    "autoTitleSuggest": false,
+    "peerMessaging": true,
+    "imageGeneration": true,
+    "prFeedback": true,
+    "sessionFleetSpawn": true,
+    "sessionSearch": false,
+    "goCacheAutoTrim": false,
+    "agentMemory": true,
+    "externalMemory": "read",
+    "memoryConsolidation": true,
+    "memoryLintSchedule": true,
+    "agentSkillCuration": true,
+    "museContributorMode": true,
+    "sessionSpawnChildLimit": 4,
+    "sessionStoppedArchiveDays": 1,
+    "sessionSpendCapUsd": 1,
+    "imageProviderOrder": [
+     "agy",
+     "codex",
+     "comfy",
+     "openai-compat"
+    ],
+    "opencodeCatalog": "go",
+    "lcppEnabled": false,
     "expandThinking": {
      "claude": true
     },
-    "outputLanguage": "",
-    "assistantAgentOrder": [],
-    "aiAssistOrder": [],
+    "streamReplies": {
+     "claude": "lines",
+     "codex": false
+    },
+    "assistantTitleSuggest": false,
+    "branchSuggestEnabled": false,
+    "editSuggestEnabled": false,
+    "mirrorTranslateEnabled": false,
+    "mirrorAutoTranslate": true,
+    "planUpdateEnabled": false,
+    "outputLanguage": "ja",
+    "assistantAgentOrder": [
+     "muse",
+     "agy",
+     "cursor",
+     "opencode",
+     "codex",
+     "claude"
+    ],
+    "aiAssistOrder": [
+     "codex",
+     "claude"
+    ],
+    "aiFeatureAgents": {
+     "x": "y"
+    },
+    "aiFeatureModels": {
+     "x": "y"
+    },
+    "assistantModels": {
+     "x": "y",
+     "claude": "recommended",
+     "codex": "recommended",
+     "opencode": "recommended",
+     "cursor": "recommended",
+     "agy": "recommended",
+     "muse": "recommended"
+    },
+    "aiShortModels": {
+     "x": "y",
+     "claude": "recommended",
+     "codex": "recommended",
+     "opencode": "recommended",
+     "cursor": "recommended",
+     "agy": "recommended",
+     "muse": "recommended"
+    },
+    "aiProseModels": {
+     "x": "y",
+     "claude": "recommended",
+     "codex": "recommended",
+     "opencode": "recommended",
+     "cursor": "recommended",
+     "agy": "recommended",
+     "muse": "recommended"
+    },
+    "assistantAutoTurn": false,
+    "assistantAutoTurnLimit": 11,
+    "assistantAutoTurnModel": "x",
+    "assistantAutoTurnDelay": 61,
+    "assistantQuietCompletion": true,
+    "assistantAutoPilot": true,
+    "assistantAutoResume": false,
+    "rateLimitAutoResume": false,
+    "codexRememberDefaults": false,
+    "claudeAbortAutoResume": false,
+    "assistantAutoCompact": false,
+    "assistantAutoCompactTokens": 150001,
+    "assistantOutputTailKiB": 33,
     "ssmHostColors": {
      "x": "y"
     },
     "ttsEnabled": true,
-    "ttsProvider": "",
-    "ttsLang": "",
-    "ttsVoiceVoicevox": "",
-    "ttsVoicePolly": "",
-    "ttsBackgroundPlayback": "",
+    "ttsProvider": "polly",
+    "ttsLang": "en",
+    "ttsVoiceVoicevox": "3-x",
+    "ttsVoicePolly": "Takumi-x",
+    "ttsSpeed": 2.25,
+    "ttsZundamonVolume": 1.85,
+    "ttsBackgroundPlayback": "mute",
+    "ttsBackgroundVolume": 1.35,
+    "ttsStereoByPane": false,
     "ttsSessionNotify": true,
     "usageResetNotify": false,
+    "childIdleNotify": false,
+    "notifyUnread": {
+     "turn-child": false
+    },
     "notifyDevice": {
      "turn-child.os": false,
      "turn-child.voice": true
     },
+    "ttsEnglishKana": false,
     "ttsUserDict": "x",
-    "ttsWorkRead": "",
+    "ttsCacheSec": 901,
+    "ttsAutoReadMirror": false,
+    "ttsAutoReadAllPanes": false,
+    "ttsWorkRead": "whisper",
+    "ttsWorkVolume": 1.5,
+    "ttsVoicePerSession": false,
     "ttsVoicePool": {
      "ずんだもん": {
       "use": true,
       "speed": 1.5
      }
     },
-    "readerFont": "",
+    "ttsEmotion": true,
+    "ttsReadPending": false,
+    "ttsSummaryRead": true,
+    "ttsAbbrevCode": false,
+    "ttsParticlePause": false,
+    "readerVertical": true,
+    "readerVoice": "x",
+    "readerFont": "ゴシック",
+    "readerSize": 18,
     "keybindings": {
      "x": "y"
     },
+    "terminalPriority": true,
+    "shellTermPassthrough": true,
     "ssmHostUsage": {
      "h1": {
       "count": 3,
       "at": 5
      }
     },
+    "quickRepliesEnabled": false,
+    "replySuggestEnabled": false,
+    "assistantReplySuggestEnabled": false,
     "quickReplies": {
      "ok": {
       "text": "OK",
@@ -8382,6 +8506,13 @@
     "quickRepliesPinned": [
      "x"
     ],
+    "usageChipsPinned": [
+     "x"
+    ],
+    "usageChipsFolded": [
+     "x"
+    ],
+    "workItemBranchTemplate": "x",
     "workItemRepoMap": {
      "x": {
       "repo": "y",
@@ -8416,27 +8547,38 @@
        "a"
       ]
      }
-    }
+    },
+    "railViewsOff": [
+     "x"
+    ]
    },
    "absent": []
   },
-  "stored": "same as state",
-  "storedOwner": "mixed"
- },
- "localVsServer.ownerUnknown.defaults": {
-  "ok": true,
-  "gets": [
-   "api/env/ui-prefs"
-  ],
-  "puts": [],
-  "syncState": "synced",
-  "loaded": true,
-  "state": {
+  "stored": {
    "order": "defaults",
    "set": {
+    "termFont": "Source Code Pro-x",
+    "termSize": 14,
+    "termCtrlCV": false,
+    "cjkFont": "Meiryo",
+    "viewerFont": "JetBrains Mono-x",
+    "viewerSize": 14,
+    "chatFont": "システム-x",
+    "chatSize": 15,
+    "lineNumbers": false,
+    "nyanSpinner": false,
+    "wrap": true,
+    "tabSize": 5,
+    "minimap": false,
+    "markdownCodeWrap": false,
+    "iconSet": "vscode-x",
     "theme": "light",
     "textContrast": "strong",
     "paneLayout": "split",
+    "locale": "ja",
+    "regionFormat": "auto-x",
+    "timeZone": "auto-x",
+    "browserTimeZone": "x",
     "mirrorTheme": "dark",
     "sharedTheme": "light",
     "assistantTheme": "dark",
@@ -8447,40 +8589,171 @@
     "sharedColor": "teal",
     "assistantColor": "mono",
     "appearancePerTenant": true,
+    "appearanceShuffle": "off-x",
+    "mirrorSend": "enter",
+    "defaultModel": "opus",
+    "agentLaunchDefaults": {
+     "claude": {
+      "model": "opus",
+      "effort": "high",
+      "startMode": "plan",
+      "skipPermissions": false
+     }
+    },
+    "hiddenModels": {
+     "claude": [
+      "opus"
+     ],
+     "codex": [
+      "gpt-x"
+     ]
+    },
     "claudeCustomModels": [
      "claude-opus-4-9",
      "claude-sonnet-x"
     ],
+    "autoTitleSuggest": false,
+    "peerMessaging": true,
+    "imageGeneration": true,
+    "prFeedback": true,
+    "sessionFleetSpawn": true,
+    "sessionSearch": false,
+    "goCacheAutoTrim": false,
+    "agentMemory": true,
+    "externalMemory": "read",
+    "memoryConsolidation": true,
+    "memoryLintSchedule": true,
+    "agentSkillCuration": true,
+    "museContributorMode": true,
+    "sessionSpawnChildLimit": 4,
+    "sessionStoppedArchiveDays": 1,
+    "sessionSpendCapUsd": 1,
+    "imageProviderOrder": [
+     "agy",
+     "codex",
+     "comfy",
+     "openai-compat"
+    ],
+    "opencodeCatalog": "go",
+    "lcppEnabled": false,
+    "agentEnabled": {
+     "x": "y"
+    },
     "expandThinking": {
      "claude": true
     },
-    "claudeLimitResumeMode": "af",
+    "streamReplies": {
+     "claude": "lines",
+     "codex": false
+    },
+    "assistantTitleSuggest": false,
+    "branchSuggestEnabled": false,
+    "editSuggestEnabled": false,
+    "mirrorTranslateEnabled": false,
+    "mirrorAutoTranslate": true,
+    "planUpdateEnabled": false,
+    "outputLanguage": "ja",
+    "assistantAgentOrder": [
+     "muse",
+     "agy",
+     "cursor",
+     "opencode",
+     "codex",
+     "claude"
+    ],
+    "aiAssistOrder": [
+     "codex",
+     "claude"
+    ],
+    "aiFeatureAgents": {
+     "x": "y"
+    },
+    "aiFeatureModels": {
+     "x": "y"
+    },
+    "assistantModels": {
+     "x": "y"
+    },
+    "aiShortModels": {
+     "x": "y"
+    },
+    "aiProseModels": {
+     "x": "y"
+    },
+    "assistantAutoTurn": false,
+    "assistantAutoTurnLimit": 11,
+    "assistantAutoTurnModel": "x",
+    "assistantAutoTurnDelay": 61,
+    "assistantQuietCompletion": true,
+    "assistantAutoPilot": true,
+    "assistantAutoResume": false,
+    "rateLimitAutoResume": false,
+    "codexRememberDefaults": false,
+    "claudeLimitResumeMode": "inherit-x",
+    "claudeAbortAutoResume": false,
+    "assistantAutoCompact": false,
+    "assistantAutoCompactTokens": 150001,
+    "assistantOutputTailKiB": 33,
     "ssmHostColors": {
      "x": "y"
     },
     "ttsEnabled": true,
+    "ttsProvider": "polly",
+    "ttsLang": "en",
+    "ttsVoiceVoicevox": "3-x",
+    "ttsVoicePolly": "Takumi-x",
+    "ttsSpeed": 2.25,
+    "ttsZundamonVolume": 1.85,
+    "ttsBackgroundPlayback": "mute",
+    "ttsBackgroundVolume": 1.35,
+    "ttsStereoByPane": false,
     "ttsSessionNotify": true,
     "usageResetNotify": false,
+    "childIdleNotify": false,
+    "notifyUnread": {
+     "turn-child": false
+    },
     "notifyDevice": {
      "turn-child.os": false,
      "turn-child.voice": true
     },
+    "ttsEnglishKana": false,
     "ttsUserDict": "x",
+    "ttsCacheSec": 901,
+    "ttsAutoReadMirror": false,
+    "ttsAutoReadAllPanes": false,
+    "ttsWorkRead": "whisper",
+    "ttsWorkVolume": 1.5,
+    "ttsVoicePerSession": false,
     "ttsVoicePool": {
      "ずんだもん": {
       "use": true,
       "speed": 1.5
      }
     },
+    "ttsEmotion": true,
+    "ttsReadPending": false,
+    "ttsSummaryRead": true,
+    "ttsAbbrevCode": false,
+    "ttsParticlePause": false,
+    "readerVertical": true,
+    "readerVoice": "x",
+    "readerFont": "ゴシック",
+    "readerSize": 18,
     "keybindings": {
      "x": "y"
     },
+    "terminalPriority": true,
+    "shellTermPassthrough": true,
     "ssmHostUsage": {
      "h1": {
       "count": 3,
       "at": 5
      }
     },
+    "quickRepliesEnabled": false,
+    "replySuggestEnabled": false,
+    "assistantReplySuggestEnabled": false,
     "quickReplies": {
      "ok": {
       "text": "OK",
@@ -8494,6 +8767,345 @@
     "quickRepliesPinned": [
      "x"
     ],
+    "usageChipsPinned": [
+     "x"
+    ],
+    "usageChipsFolded": [
+     "x"
+    ],
+    "workItemBranchTemplate": "x",
+    "workItemRepoMap": {
+     "x": "y"
+    },
+    "workingSets": [
+     {
+      "id": "w1",
+      "name": "one",
+      "repos": [
+       "r"
+      ],
+      "chats": [],
+      "sessions": []
+     }
+    ],
+    "workingSetActive": "x",
+    "launchTemplates": {
+     "v": 1,
+     "items": [
+      {
+       "id": "t",
+       "text": "hi"
+      }
+     ]
+    },
+    "launchHistory": {
+     "v": 1,
+     "repos": {
+      "r": [
+       "a"
+      ]
+     }
+    },
+    "railViewsOff": [
+     "x"
+    ]
+   },
+   "absent": []
+  },
+  "storedOwner": "t|a"
+ },
+ "localVsServer.ownerUnknown.defaults": {
+  "ok": false,
+  "gets": [],
+  "puts": [],
+  "syncState": "synced",
+  "loaded": false,
+  "state": {
+   "order": "defaults",
+   "set": {
+    "termFont": "Source Code Pro-x",
+    "termSize": 14,
+    "termCtrlCV": false,
+    "cjkFont": "Meiryo",
+    "viewerFont": "JetBrains Mono-x",
+    "viewerSize": 14,
+    "chatFont": "システム-x",
+    "chatSize": 15,
+    "lineNumbers": false,
+    "nyanSpinner": false,
+    "wrap": true,
+    "tabSize": 5,
+    "minimap": false,
+    "markdownCodeWrap": false,
+    "iconSet": "vscode-x",
+    "theme": "light",
+    "textContrast": "strong",
+    "paneLayout": "split",
+    "locale": "ja",
+    "timeZone": "auto-x",
+    "browserTimeZone": "x",
+    "mirrorTheme": "dark",
+    "sharedTheme": "light",
+    "assistantTheme": "dark",
+    "topbarColor": "blue",
+    "leftpaneColor": "green",
+    "viewerColor": "slate",
+    "chatColor": "rose",
+    "sharedColor": "teal",
+    "assistantColor": "mono",
+    "appearancePerTenant": true,
+    "mirrorSend": "enter",
+    "defaultModel": "opus",
+    "agentLaunchDefaults": {
+     "claude": {
+      "model": "opus",
+      "effort": "high",
+      "startMode": "plan",
+      "skipPermissions": false
+     },
+     "codex": {
+      "model": "",
+      "effort": "",
+      "startMode": "normal",
+      "skipPermissions": true
+     },
+     "cursor": {
+      "model": "",
+      "effort": "",
+      "startMode": "normal",
+      "skipPermissions": true
+     },
+     "copilot": {
+      "model": "",
+      "effort": "",
+      "startMode": "normal",
+      "skipPermissions": true
+     },
+     "kiro": {
+      "model": "",
+      "effort": "",
+      "startMode": "normal",
+      "skipPermissions": true
+     },
+     "agy": {
+      "model": "",
+      "effort": "",
+      "startMode": "normal",
+      "skipPermissions": true
+     },
+     "opencode": {
+      "model": "",
+      "effort": "",
+      "startMode": "normal",
+      "skipPermissions": true
+     },
+     "lcpp": {
+      "model": "",
+      "effort": "",
+      "startMode": "normal",
+      "skipPermissions": true
+     },
+     "muse": {
+      "model": "",
+      "effort": "",
+      "startMode": "normal",
+      "skipPermissions": true
+     },
+     "pi": {
+      "model": "",
+      "effort": "",
+      "startMode": "normal",
+      "skipPermissions": true
+     }
+    },
+    "hiddenModels": {
+     "claude": [
+      "opus"
+     ],
+     "codex": [
+      "gpt-x"
+     ]
+    },
+    "claudeCustomModels": [
+     "claude-opus-4-9",
+     "claude-sonnet-x"
+    ],
+    "autoTitleSuggest": false,
+    "peerMessaging": true,
+    "imageGeneration": true,
+    "prFeedback": true,
+    "sessionFleetSpawn": true,
+    "sessionSearch": false,
+    "goCacheAutoTrim": false,
+    "agentMemory": true,
+    "externalMemory": "read",
+    "memoryConsolidation": true,
+    "memoryLintSchedule": true,
+    "agentSkillCuration": true,
+    "museContributorMode": true,
+    "sessionSpawnChildLimit": 4,
+    "sessionStoppedArchiveDays": 1,
+    "sessionSpendCapUsd": 1,
+    "imageProviderOrder": [
+     "agy",
+     "codex",
+     "comfy",
+     "openai-compat"
+    ],
+    "opencodeCatalog": "go",
+    "lcppEnabled": false,
+    "expandThinking": {
+     "claude": true
+    },
+    "streamReplies": {
+     "claude": "lines",
+     "codex": false
+    },
+    "assistantTitleSuggest": false,
+    "branchSuggestEnabled": false,
+    "editSuggestEnabled": false,
+    "mirrorTranslateEnabled": false,
+    "mirrorAutoTranslate": true,
+    "planUpdateEnabled": false,
+    "outputLanguage": "ja",
+    "assistantAgentOrder": [
+     "muse",
+     "agy",
+     "cursor",
+     "opencode",
+     "codex",
+     "claude"
+    ],
+    "aiAssistOrder": [
+     "codex",
+     "claude"
+    ],
+    "aiFeatureAgents": {
+     "x": "y"
+    },
+    "aiFeatureModels": {
+     "x": "y"
+    },
+    "assistantModels": {
+     "x": "y",
+     "claude": "recommended",
+     "codex": "recommended",
+     "opencode": "recommended",
+     "cursor": "recommended",
+     "agy": "recommended",
+     "muse": "recommended"
+    },
+    "aiShortModels": {
+     "x": "y",
+     "claude": "recommended",
+     "codex": "recommended",
+     "opencode": "recommended",
+     "cursor": "recommended",
+     "agy": "recommended",
+     "muse": "recommended"
+    },
+    "aiProseModels": {
+     "x": "y",
+     "claude": "recommended",
+     "codex": "recommended",
+     "opencode": "recommended",
+     "cursor": "recommended",
+     "agy": "recommended",
+     "muse": "recommended"
+    },
+    "assistantAutoTurn": false,
+    "assistantAutoTurnLimit": 11,
+    "assistantAutoTurnModel": "x",
+    "assistantAutoTurnDelay": 61,
+    "assistantQuietCompletion": true,
+    "assistantAutoPilot": true,
+    "assistantAutoResume": false,
+    "rateLimitAutoResume": false,
+    "codexRememberDefaults": false,
+    "claudeAbortAutoResume": false,
+    "assistantAutoCompact": false,
+    "assistantAutoCompactTokens": 150001,
+    "assistantOutputTailKiB": 33,
+    "ssmHostColors": {
+     "x": "y"
+    },
+    "ttsEnabled": true,
+    "ttsProvider": "polly",
+    "ttsLang": "en",
+    "ttsVoiceVoicevox": "3-x",
+    "ttsVoicePolly": "Takumi-x",
+    "ttsSpeed": 2.25,
+    "ttsZundamonVolume": 1.85,
+    "ttsBackgroundPlayback": "mute",
+    "ttsBackgroundVolume": 1.35,
+    "ttsStereoByPane": false,
+    "ttsSessionNotify": true,
+    "usageResetNotify": false,
+    "childIdleNotify": false,
+    "notifyUnread": {
+     "turn-child": false
+    },
+    "notifyDevice": {
+     "turn-child.os": false,
+     "turn-child.voice": true
+    },
+    "ttsEnglishKana": false,
+    "ttsUserDict": "x",
+    "ttsCacheSec": 901,
+    "ttsAutoReadMirror": false,
+    "ttsAutoReadAllPanes": false,
+    "ttsWorkRead": "whisper",
+    "ttsWorkVolume": 1.5,
+    "ttsVoicePerSession": false,
+    "ttsVoicePool": {
+     "ずんだもん": {
+      "use": true,
+      "speed": 1.5
+     }
+    },
+    "ttsEmotion": true,
+    "ttsReadPending": false,
+    "ttsSummaryRead": true,
+    "ttsAbbrevCode": false,
+    "ttsParticlePause": false,
+    "readerVertical": true,
+    "readerVoice": "x",
+    "readerFont": "ゴシック",
+    "readerSize": 18,
+    "keybindings": {
+     "x": "y"
+    },
+    "terminalPriority": true,
+    "shellTermPassthrough": true,
+    "ssmHostUsage": {
+     "h1": {
+      "count": 3,
+      "at": 5
+     }
+    },
+    "quickRepliesEnabled": false,
+    "replySuggestEnabled": false,
+    "assistantReplySuggestEnabled": false,
+    "quickReplies": {
+     "ok": {
+      "text": "OK",
+      "count": 2,
+      "at": 9
+     }
+    },
+    "quickRepliesHidden": [
+     "x"
+    ],
+    "quickRepliesPinned": [
+     "x"
+    ],
+    "usageChipsPinned": [
+     "x"
+    ],
+    "usageChipsFolded": [
+     "x"
+    ],
+    "workItemBranchTemplate": "x",
     "workItemRepoMap": {
      "x": {
       "repo": "y",
@@ -8528,12 +9140,272 @@
        "a"
       ]
      }
-    }
+    },
+    "railViewsOff": [
+     "x"
+    ]
    },
    "absent": []
   },
-  "stored": "same as state",
-  "storedOwner": "mixed"
+  "stored": {
+   "order": "defaults",
+   "set": {
+    "termFont": "Source Code Pro-x",
+    "termSize": 14,
+    "termCtrlCV": false,
+    "cjkFont": "Meiryo",
+    "viewerFont": "JetBrains Mono-x",
+    "viewerSize": 14,
+    "chatFont": "システム-x",
+    "chatSize": 15,
+    "lineNumbers": false,
+    "nyanSpinner": false,
+    "wrap": true,
+    "tabSize": 5,
+    "minimap": false,
+    "markdownCodeWrap": false,
+    "iconSet": "vscode-x",
+    "theme": "light",
+    "textContrast": "strong",
+    "paneLayout": "split",
+    "locale": "ja",
+    "regionFormat": "auto-x",
+    "timeZone": "auto-x",
+    "browserTimeZone": "x",
+    "mirrorTheme": "dark",
+    "sharedTheme": "light",
+    "assistantTheme": "dark",
+    "topbarColor": "blue",
+    "leftpaneColor": "green",
+    "viewerColor": "slate",
+    "chatColor": "rose",
+    "sharedColor": "teal",
+    "assistantColor": "mono",
+    "appearancePerTenant": true,
+    "appearanceShuffle": "off-x",
+    "mirrorSend": "enter",
+    "defaultModel": "opus",
+    "agentLaunchDefaults": {
+     "claude": {
+      "model": "opus",
+      "effort": "high",
+      "startMode": "plan",
+      "skipPermissions": false
+     }
+    },
+    "hiddenModels": {
+     "claude": [
+      "opus"
+     ],
+     "codex": [
+      "gpt-x"
+     ]
+    },
+    "claudeCustomModels": [
+     "claude-opus-4-9",
+     "claude-sonnet-x"
+    ],
+    "autoTitleSuggest": false,
+    "peerMessaging": true,
+    "imageGeneration": true,
+    "prFeedback": true,
+    "sessionFleetSpawn": true,
+    "sessionSearch": false,
+    "goCacheAutoTrim": false,
+    "agentMemory": true,
+    "externalMemory": "read",
+    "memoryConsolidation": true,
+    "memoryLintSchedule": true,
+    "agentSkillCuration": true,
+    "museContributorMode": true,
+    "sessionSpawnChildLimit": 4,
+    "sessionStoppedArchiveDays": 1,
+    "sessionSpendCapUsd": 1,
+    "imageProviderOrder": [
+     "agy",
+     "codex",
+     "comfy",
+     "openai-compat"
+    ],
+    "opencodeCatalog": "go",
+    "lcppEnabled": false,
+    "agentEnabled": {
+     "x": "y"
+    },
+    "expandThinking": {
+     "claude": true
+    },
+    "streamReplies": {
+     "claude": "lines",
+     "codex": false
+    },
+    "assistantTitleSuggest": false,
+    "branchSuggestEnabled": false,
+    "editSuggestEnabled": false,
+    "mirrorTranslateEnabled": false,
+    "mirrorAutoTranslate": true,
+    "planUpdateEnabled": false,
+    "outputLanguage": "ja",
+    "assistantAgentOrder": [
+     "muse",
+     "agy",
+     "cursor",
+     "opencode",
+     "codex",
+     "claude"
+    ],
+    "aiAssistOrder": [
+     "codex",
+     "claude"
+    ],
+    "aiFeatureAgents": {
+     "x": "y"
+    },
+    "aiFeatureModels": {
+     "x": "y"
+    },
+    "assistantModels": {
+     "x": "y"
+    },
+    "aiShortModels": {
+     "x": "y"
+    },
+    "aiProseModels": {
+     "x": "y"
+    },
+    "assistantAutoTurn": false,
+    "assistantAutoTurnLimit": 11,
+    "assistantAutoTurnModel": "x",
+    "assistantAutoTurnDelay": 61,
+    "assistantQuietCompletion": true,
+    "assistantAutoPilot": true,
+    "assistantAutoResume": false,
+    "rateLimitAutoResume": false,
+    "codexRememberDefaults": false,
+    "claudeLimitResumeMode": "inherit-x",
+    "claudeAbortAutoResume": false,
+    "assistantAutoCompact": false,
+    "assistantAutoCompactTokens": 150001,
+    "assistantOutputTailKiB": 33,
+    "ssmHostColors": {
+     "x": "y"
+    },
+    "ttsEnabled": true,
+    "ttsProvider": "polly",
+    "ttsLang": "en",
+    "ttsVoiceVoicevox": "3-x",
+    "ttsVoicePolly": "Takumi-x",
+    "ttsSpeed": 2.25,
+    "ttsZundamonVolume": 1.85,
+    "ttsBackgroundPlayback": "mute",
+    "ttsBackgroundVolume": 1.35,
+    "ttsStereoByPane": false,
+    "ttsSessionNotify": true,
+    "usageResetNotify": false,
+    "childIdleNotify": false,
+    "notifyUnread": {
+     "turn-child": false
+    },
+    "notifyDevice": {
+     "turn-child.os": false,
+     "turn-child.voice": true
+    },
+    "ttsEnglishKana": false,
+    "ttsUserDict": "x",
+    "ttsCacheSec": 901,
+    "ttsAutoReadMirror": false,
+    "ttsAutoReadAllPanes": false,
+    "ttsWorkRead": "whisper",
+    "ttsWorkVolume": 1.5,
+    "ttsVoicePerSession": false,
+    "ttsVoicePool": {
+     "ずんだもん": {
+      "use": true,
+      "speed": 1.5
+     }
+    },
+    "ttsEmotion": true,
+    "ttsReadPending": false,
+    "ttsSummaryRead": true,
+    "ttsAbbrevCode": false,
+    "ttsParticlePause": false,
+    "readerVertical": true,
+    "readerVoice": "x",
+    "readerFont": "ゴシック",
+    "readerSize": 18,
+    "keybindings": {
+     "x": "y"
+    },
+    "terminalPriority": true,
+    "shellTermPassthrough": true,
+    "ssmHostUsage": {
+     "h1": {
+      "count": 3,
+      "at": 5
+     }
+    },
+    "quickRepliesEnabled": false,
+    "replySuggestEnabled": false,
+    "assistantReplySuggestEnabled": false,
+    "quickReplies": {
+     "ok": {
+      "text": "OK",
+      "count": 2,
+      "at": 9
+     }
+    },
+    "quickRepliesHidden": [
+     "x"
+    ],
+    "quickRepliesPinned": [
+     "x"
+    ],
+    "usageChipsPinned": [
+     "x"
+    ],
+    "usageChipsFolded": [
+     "x"
+    ],
+    "workItemBranchTemplate": "x",
+    "workItemRepoMap": {
+     "x": "y"
+    },
+    "workingSets": [
+     {
+      "id": "w1",
+      "name": "one",
+      "repos": [
+       "r"
+      ],
+      "chats": [],
+      "sessions": []
+     }
+    ],
+    "workingSetActive": "x",
+    "launchTemplates": {
+     "v": 1,
+     "items": [
+      {
+       "id": "t",
+       "text": "hi"
+      }
+     ]
+    },
+    "launchHistory": {
+     "v": 1,
+     "repos": {
+      "r": [
+       "a"
+      ]
+     }
+    },
+    "railViewsOff": [
+     "x"
+    ]
+   },
+   "absent": []
+  },
+  "storedOwner": "t|a"
  },
  "localChange.all": {
   "putsAt599": 0,
