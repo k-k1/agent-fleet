@@ -159,6 +159,16 @@ describe("sessions store", () => {
     });
   });
 
+  it("publishes the rows together with whose they are", () => {
+    const seen: (string | null)[] = [];
+    const off = useSessionsStore.subscribe((st, was) => void (st.sessions !== was.sessions && seen.push(st.owner)));
+    useSessionsStore.getState().applyList([row("sowner1", true)] as never, "a");
+    useSessionsStore.getState().applyList([row("sowner2", true)] as never, "b");
+    off();
+    expect(seen).toEqual(["a", "b"]);
+    useSessionsStore.setState({ owner: null });
+  });
+
   it("keeps the last known list when a refresh fails", async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ sessions: [row("ssko6g5", false)] }));
     await useSessionsStore.getState().refresh();

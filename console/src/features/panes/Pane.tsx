@@ -7,7 +7,7 @@ import type { Cell, Pane as PaneT } from "../../layout/types.ts";
 import { ordClass } from "../../layout/badges.ts";
 import { usePaneHover, hoverMatches } from "../../lib/panehover.tsx";
 import { useLayoutStore } from "../../layout/store.ts";
-import { useSessionsStore } from "../sessions/store.ts";
+import { useSessionListIsCurrent, useSessionsStore } from "../sessions/store.ts";
 import { useSessionUI } from "../sessions/ui.ts";
 import { SessionMenu } from "../sessions/SessionMenu.tsx";
 import { useSessionActions } from "../sessions/useSessionActions.tsx";
@@ -370,7 +370,9 @@ function PopulatedPane({
   // The session on screen is waiting on the user's answer (#1057). Being on screen already
   // clears its unread dot, but not this: only answering does. A studio pane shows its bound
   // session's mirror, so it counts too.
-  const shownMeta = sessionByName.get(shownSession(pane, sessions));
+  const listCurrent = useSessionListIsCurrent();
+  const shown = useLayoutStore((s) => shownSession(pane, sessions, s.layout));
+  const shownMeta = listCurrent ? sessionByName.get(shown) : undefined;
   const needsYou = !!shownMeta && isWaiting(shownMeta);
   // Sessions with an unseen notification, for the tab dots below. One set for the whole
   // strip: the per-tab hook form would be a hook count that changes with the tab count.

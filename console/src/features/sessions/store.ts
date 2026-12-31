@@ -91,14 +91,12 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
     // A pushed list is at least as new as every call made so far; reread() overrides this for the
     // answer of one call. Before set(), so a call a subscriber makes is not counted.
     freshSeq = refreshSeq;
-    if (!get().loaded) set({ loaded: true });
-    if (s !== ser) {
-      ser = s;
-      set({ sessions: list });
-    }
-    // Outside the change check: a switch to a tenant whose list serializes the same must still
-    // move the owner, or the folds would stay inert for good. `sessions` keeps its identity.
-    if (get().owner !== owner) set({ owner });
+    const changed = s !== ser;
+    ser = s;
+    // One set: rows published before their owner are taken for the previous scope's. The owner moves
+    // without a change too (a tenant whose list serializes the same), or the folds would stay inert
+    // for good. `sessions` keeps its identity then.
+    if (changed || !get().loaded || get().owner !== owner) set({ loaded: true, owner, ...(changed && { sessions: list }) });
   },
 
   setLocked(name: string, locked: boolean) {

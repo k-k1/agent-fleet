@@ -65,6 +65,21 @@ const seenPosts = () =>
   apiJSON.mock.calls.filter((c) => c[0] === "api/notifications/seen").map((c) => (c[2] as { eventIds?: string[] }).eventIds);
 
 describe("jumpToNextAttention", () => {
+  it("brings the stop into the column that a phone shows", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} }));
+    const beside = (l: Layout): Layout => ({ ...l, colRatios: [0.5, 0.5], cols: [{ id: "c9", rowRatio: 0.5, cells: [{ id: "g9", selectedViewId: null, views: [] }] }, ...l.cols] });
+    setLayout = (l) => useLayoutStore.setState({ layout: beside(l) });
+    useLayoutStore.setState({ layout: beside(show("asks")) });
+    useSessionsStore.setState({ sessions: [{ name: "asks", kind: "claude", alive: true, state: "question" }] });
+    useNotificationStore.setState({ items: [] });
+    await jumpToNextAttention();
+    expect(opened).toEqual(["session:asks"]); // it was not on screen
+    const { layout } = useLayoutStore.getState();
+    expect(layout.cols[0].cells[0].id).toBe("g0");
+    expect(layout.activeCellId).toBe("g0");
+    vi.unstubAllGlobals();
+  });
+
   it("opens an unread report's conversation, and a waiting session itself", async () => {
     useSessionsStore.setState({
       sessions: [

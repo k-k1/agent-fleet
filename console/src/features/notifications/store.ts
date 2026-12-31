@@ -6,7 +6,7 @@ import { foldScopeKey } from "../../lib/foldStore.ts";
 import { getSettings, subscribe as subscribeSettings } from "../../lib/settings.ts";
 import { toast } from "../../ui/toast.ts";
 import { t as tr } from "../../lib/i18n/index.ts";
-import { activePane, visiblePanes } from "../../layout/ops.ts";
+import { visibleActivePane, visiblePanes } from "../../layout/ops.ts";
 import { useLayoutStore } from "../../layout/store.ts";
 import { announce, sessionVoiceOpts } from "../chat/tts.ts";
 import { currentSessions, useSessionsStore } from "../sessions/store.ts";
@@ -85,7 +85,8 @@ async function deliver(n: FleetNotification): Promise<void> {
   // left. Swallowing one per open pane would turn a background window into a silent one.
   // Suppressed only where its destination is: a report is not on screen just because its
   // session is (that pane does not acknowledge it either), and is when its conversation is.
-  if (destinationShown(n, activePane(useLayoutStore.getState().layout), currentSessions(), useLayoutStore.getState().layout)) {
+  const { layout } = useLayoutStore.getState();
+  if (destinationShown(n, visibleActivePane(layout, mobileMatches()), currentSessions(), layout)) {
     return;
   }
   // Each effect is its own cell of the notification table (prefs.ts). A row whose unread dot is
@@ -409,7 +410,9 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
 // this matter — under the old active-pane-only rule every unfocused pane wore one.
 // Watch both sides: layout changes catch navigation/history and tab selection, notification
 // changes catch an event that arrives while its session is already on screen.
+// A background browser tab shows nothing; what came meanwhile is acknowledged when it is back.
 export function wireNotificationReadOnVisibleSessions(): () => void {
+  const onScreen = () => (document.hidden ? [] : visiblePanes(useLayoutStore.getState().layout, mobileMatches()));
   const pending = new Set<string>();
   const sync = () => {
     const items = useNotificationStore.getState().items;
@@ -417,7 +420,7 @@ export function wireNotificationReadOnVisibleSessions(): () => void {
     const { layout } = useLayoutStore.getState();
     // The same session can occupy two panes, so dedupe before posting the acknowledgement.
     const ids = [...new Set([
-      ...visiblePanes(layout, mobileMatches()).flatMap((p) => [
+      ...onScreen().flatMap((p) => [
         ...unseenSessionEventIDs(items, shownSession(p, sessions, layout)),
         ...(p.content.kind === "chat" ? unseenConversationEventIDs(items, p.content.conversationId || "") : []),
       ]),
@@ -448,7 +451,7 @@ export function wireNotificationReadOnVisibleSessions(): () => void {
   const inflight = new Set<string>();
   const checkGoneReports = (items: FleetNotification[], sessions: Session[]) => {
     const { layout } = useLayoutStore.getState();
-    const panes = visiblePanes(layout, mobileMatches());
+    const panes = onScreen();
     const now = Date.now();
     for (const n of items) {
       if (n.seen || inflight.has(n.id) || now - (probedAt.get(n.id) ?? -Infinity) < REPROBE_MS) continue;
@@ -471,7 +474,7 @@ export function wireNotificationReadOnVisibleSessions(): () => void {
   };
   const unLayout = useLayoutStore.subscribe(sync);
   const unSessions = useSessionsStore.subscribe((state, previous) => {
-    if (state.sessions !== previous.sessions) sync();
+    if (state.sessions !== previous.sessions || state.owner !== previous.owner) sync();
   });
   const unSettings = subscribeSettings(sync);
   const unNotifications = useNotificationStore.subscribe((state, previous) => {
@@ -479,9 +482,11 @@ export function wireNotificationReadOnVisibleSessions(): () => void {
   });
   const phone = window.matchMedia(MOBILE_QUERY); // crossing it shows or hides columns
   phone.addEventListener("change", sync);
+  document.addEventListener("visibilitychange", sync);
   sync();
   return () => {
     phone.removeEventListener("change", sync);
+    document.removeEventListener("visibilitychange", sync);
     unLayout();
     unSessions();
     unSettings();

@@ -18,6 +18,7 @@ vi.mock("../terminal/TerminalView.tsx", () => ({ TerminalView: () => <div classN
 vi.mock("../mirror/MirrorView.tsx", () => ({ MirrorView: () => <div className="mirror-stub" /> }));
 vi.mock("../sessions/useSessionActions.tsx", () => ({ useSessionActions: () => ({}) }));
 
+const { useLayoutStore } = await import("../../layout/store.ts");
 const SESSIONS: Session[] = [
   { name: "front", kind: "claude", driver: "tui", alive: true, title: "前" },
   { name: "behind", kind: "claude", driver: "tui", alive: true, title: "奥" },
@@ -111,6 +112,19 @@ describe("pane: needs-you ring", () => {
   it("rings a pane whose session waits on a question", async () => {
     await show({ ...SESSIONS[0], state: "question" });
     expect(ringed()).toBe(true);
+  });
+
+  it("rings a project's pane for its coordinator only where the conversation is", async () => {
+    const lead = { ...SESSIONS[0], state: "question", coordinator: true, projectId: "prj_1" };
+    const project: PaneView = { id: "v-prj", session: null, content: { kind: "project", projectId: "prj_1" }, wrap: null };
+    await show(lead, project);
+    expect(ringed()).toBe(true);
+    const before = useLayoutStore.getState().layout;
+    await act(async () =>
+      useLayoutStore.setState({ layout: { version: 3, mode: "split", colRatios: [1], activeCellId: "c2", cols: [{ id: "c", rowRatio: 0.5, cells: [{ id: "c2", selectedViewId: "v-front", views: [frontView] }] }] } }),
+    );
+    expect(ringed()).toBe(false);
+    await act(async () => useLayoutStore.setState({ layout: before }));
   });
 
   it("leaves a working session's pane alone", async () => {

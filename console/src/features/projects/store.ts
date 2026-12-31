@@ -33,7 +33,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
       // A read that a later one overtook still counts until that one brings a list: it may fail.
       if (mine < applied) return;
       applied = mine;
-      return set({ owner, projects: res.projects, ...(mine === started && { error: "" }) });
+      return set({ owner, projects: res.projects, error: mine === started || get().owner !== owner ? "" : get().error });
     }
     if (mine !== started) return;
     set({

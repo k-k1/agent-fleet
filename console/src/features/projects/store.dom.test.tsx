@@ -45,3 +45,17 @@ it("does not go back to an older list", async () => {
   await both[0];
   expect(ids()).toEqual(["new"]);
 });
+
+it("does not show the error of the member before with the list of the next", async () => {
+  const failed = useProjectsStore.getState().load();
+  reads[0]({ error: "unclear" });
+  await failed;
+  expect(useProjectsStore.getState().error).not.toBe("");
+  setUser("other");
+  const first = useProjectsStore.getState().load();
+  void useProjectsStore.getState().load(); // still on its way
+  reads[1](list("theirs"));
+  await first;
+  expect(useProjectsStore.getState()).toMatchObject({ owner: foldScopeKey(), error: "" });
+  expect(ids()).toEqual(["theirs"]);
+});

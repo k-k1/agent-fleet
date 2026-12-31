@@ -2,7 +2,7 @@
 // of attention.ts. A module of its own because it reaches both sessions/open.ts (which pulls
 // in the terminal service, i.e. xterm) and the notification store (which imports open.ts back);
 // the keyboard command table loads it lazily so the node test project never evaluates either.
-import { activePane } from "../../layout/ops.ts";
+import { activePane, visibleActivePane } from "../../layout/ops.ts";
 import { useLayoutStore } from "../../layout/store.ts";
 import type { Layout } from "../../layout/types.ts";
 import { useWorkspaceStore, wsRunning } from "../../core/store/workspace.ts";
@@ -18,6 +18,7 @@ import { openSessionFromList } from "./open.ts";
 import { waitingAtFromNotifications } from "./order.ts";
 import { shownSession } from "./shown.ts";
 import { useSessionsStore } from "./store.ts";
+import { mobileMatches } from "../../lib/device.ts";
 import { isWaiting, observedWaitingAt } from "./waiting.ts";
 import type { Session } from "../../types/session.ts";
 
@@ -91,7 +92,7 @@ export async function jumpToNextAttention(): Promise<void> {
     const queue = attentionQueue(sessions, waitingAt, unreadAtFromNotifications(items));
     const layout = useLayoutStore.getState().layout;
     const prev = walk && placeKey(layout) === landedAt ? walk : null;
-    const place = activePane(layout);
+    const place = visibleActivePane(layout, mobileMatches());
     const current = prev ? prev.at : shownSession(place, sessions, layout);
     // Being at a session is not being at every one of its stops, and on a continued walk
     // `current` is where the walk was, not what is on screen: the current session is done
@@ -112,6 +113,9 @@ export async function jumpToNextAttention(): Promise<void> {
     }
     toast(t("noti.jump_to", { name: displayName(target), total: queue.length }), { kind: "info", duration: 1600 });
     await openStop(target, items);
+    // A phone shows the first column only, and the stop may have its pane in another one.
+    const { layout: opened, swapPanes } = useLayoutStore.getState();
+    if (activePane(opened) && !visibleActivePane(opened, mobileMatches())) swapPanes(opened.activeCellId, opened.cols[0].cells[0].id);
     // A press that outlived its guard (a hung fetch) must not claim the walk for a place the
     // user has since moved on from.
     if (busySince !== started || Date.now() - started >= BUSY_MS) return;

@@ -20,6 +20,7 @@ vi.mock("../../core/api/client.ts", async (orig) => ({
 const { useNotificationStore, wireNotificationReadOnVisibleSessions } = await import("./store.ts");
 const { useLayoutStore } = await import("../../layout/store.ts");
 const { useSessionsStore } = await import("../sessions/store.ts");
+const { foldScopeKey } = await import("../../lib/foldStore.ts");
 const { setSetting } = await import("../../lib/settings.ts");
 type FleetNotification = import("./store.ts").FleetNotification;
 
@@ -82,6 +83,34 @@ describe("which sessions count as looked at", () => {
     await Promise.resolve();
     expect(acked()).toEqual(["e1"]);
     vi.unstubAllGlobals();
+  });
+
+  it("waits for a background browser tab to be shown", async () => {
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    useNotificationStore.setState({ items: [event("e1", "s")] });
+    useLayoutStore.setState({ layout: layout([cell("g1", [view("p1", "s")])]) });
+    stop = wireNotificationReadOnVisibleSessions();
+    await Promise.resolve();
+    expect(acked()).toEqual([]);
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await Promise.resolve();
+    expect(acked()).toEqual(["e1"]);
+    hidden.mockRestore();
+  });
+
+  it("acknowledges for a project's pane once the list is this member's", async () => {
+    const rows = [{ name: "lead", kind: "claude" as const, alive: true, coordinator: true, projectId: "prj_1" }];
+    useSessionsStore.setState({ sessions: rows, owner: "before" });
+    useNotificationStore.setState({ items: [event("e1", "lead")] });
+    useLayoutStore.setState({ layout: layout([cell("g1", [{ id: "p1", session: null, content: { kind: "project", projectId: "prj_1" }, wrap: null }])]) });
+    stop = wireNotificationReadOnVisibleSessions();
+    await Promise.resolve();
+    expect(acked()).toEqual([]);
+    useSessionsStore.setState({ owner: foldScopeKey() }); // the same rows
+    await Promise.resolve();
+    expect(acked()).toEqual(["e1"]);
+    useSessionsStore.setState({ sessions: [], owner: null });
   });
 
   it("posts one acknowledgement for a session open in two panes", async () => {

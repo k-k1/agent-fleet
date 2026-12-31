@@ -71,10 +71,13 @@ export function ProjectView({ paneId, projectId, showList = false, active, heade
 
   const root = useRef<HTMLDivElement>(null);
   const [narrow, setNarrow] = useState(false);
+  const [offScreen, setOffScreen] = useState(false); // a phone keeps the columns after the first mounted
   useLayoutEffect(() => {
     const el = root.current!;
-    // 0 is a pane that is not laid out (a phone's hidden column): what it was stays.
-    const measure = () => void (el.clientWidth && setNarrow(el.clientWidth <= NARROW_PX));
+    const measure = () => {
+      setOffScreen(!el.clientWidth);
+      if (el.clientWidth) setNarrow(el.clientWidth <= NARROW_PX);
+    };
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(measure);
@@ -85,7 +88,7 @@ export function ProjectView({ paneId, projectId, showList = false, active, heade
   const project = projects?.find((p) => p.id === projectId);
   const { coordinator, groups } = projectMembers(sessions, projectId);
   // Taken away and not only hidden: a conversation off the screen would still be read aloud.
-  const showTalk = !!coordinator && !(narrow && showList);
+  const showTalk = !!coordinator && !offScreen && !(narrow && showList);
   const panes = sessionPanes(layout);
   const show = (list: boolean) => setPaneTarget(paneId, { content: { kind: "project", projectId, ...(list ? { showList: true } : {}) } });
 

@@ -33,3 +33,16 @@ it("counts the first column alone as visible on a phone", () => {
   expect(visiblePanes(l, false).map((v) => v.id)).toEqual(["p0", "p1"]);
   expect(visiblePanes(l, true).map((v) => v.id)).toEqual(["p0"]);
 });
+
+it("does not count a project's tab that split mode drops", () => {
+  const term = { id: "t", session: "s", wrap: null, content: { kind: "terminal", chat: false } };
+  const cell = (id: string, views: { id: string }[]) => ({ id, selectedViewId: views[0].id, views });
+  const l = normalizeStored({
+    version: 3, mode: "split", activeCellId: "g0", colRatios: [0.5, 0.5],
+    cols: [
+      { id: "c0", rowRatio: 0.5, cells: [cell("g0", [term, project("p0", "prj_1")])] },
+      { id: "c1", rowRatio: 0.5, cells: [cell("g1", [project("p1", "prj_1")])] },
+    ],
+  })!;
+  expect(allViews(l).map((v) => v.id)).toEqual(["t", "p1"]);
+});

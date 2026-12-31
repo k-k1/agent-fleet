@@ -56,6 +56,11 @@ export const visiblePanes = (l: Layout, phone: boolean): Pane[] =>
 export const allPanes = (l: Layout): Pane[] => allCells(l).flatMap((c) => selectedView(c) || []);
 export const paneById = (l: Layout, id: string): Pane | undefined => viewById(l, id);
 export const activePane = activeView;
+/** The active pane, or null while a phone hides its column. */
+export const visibleActivePane = (l: Layout, phone: boolean): Pane | null => {
+  const p = activePane(l);
+  return p && visiblePanes(l, phone).includes(p) ? p : null;
+};
 export const isBlankPane = (p: Pane | Cell): boolean =>
   "views" in p ? p.views.length === 0 : p.content.kind === "terminal" && !p.session;
 export const orderedTabViews = (cell: Cell): View[] => cell.views;

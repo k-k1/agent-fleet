@@ -147,3 +147,9 @@ it("brings the coordinator's own view over from a column that a phone hides", as
   expect(layout.cols.map((c) => c.cells[0].id)).toEqual(["g2", "g1"]);
   expect(layout.activeCellId).toBe("g2");
 });
+
+it("takes the conversation away while a phone hides the pane's column", async () => {
+  width = 0;
+  await view();
+  expect(q("[data-mirror]")).toBeNull();
+});
