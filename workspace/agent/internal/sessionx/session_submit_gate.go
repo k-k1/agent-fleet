@@ -145,7 +145,7 @@ type submitLook struct {
 	refused  bool // a startup refusal already stood on screen, so one seen later proves nothing
 	// unattended is promptMarks.unattended, for the Enters the watch presses.
 	unattended bool
-	arrived    time.Time // promptMarks.arrived
+	arrived    arrival // promptMarks.arrived
 }
 
 // lookBeforeSubmit judges the pane right before a send types: err refuses it. startsTurn is

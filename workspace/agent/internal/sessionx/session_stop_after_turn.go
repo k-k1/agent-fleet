@@ -23,6 +23,7 @@ package sessionx
 
 import (
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
@@ -57,11 +58,12 @@ func HandleSessionStopAfterTurn(w http.ResponseWriter, r *http.Request) {
 	}
 	var m session.Meta
 	ok := false
-	set := func() error { m, ok = setStopArm(name, req.On); return nil }
-	if at := scheduledRunAt(r); at.IsZero() {
-		_ = set()
-	} else if err := pressUnlessPausedFor(name, true, at, set); err != nil {
-		// The turn of the run ended with the pause. The arm would end a later one.
+	if run := scheduledRunAt(r); run.IsZero() {
+		m, ok = setStopArm(name, req.On)
+	} else if err := pressUnlessPausedFor(name, true, run, func() (err error) {
+		m, ok, err = setRunStopArm(name, req.On, run)
+		return err
+	}); err != nil {
 		writeAnswerRefusal(w, err)
 		return
 	}
@@ -94,6 +96,25 @@ func setStopArm(name string, on bool) (session.Meta, bool) {
 	return m, true
 }
 
+// runPrompts has the sessions whose last prompt came from a scheduled run, with that run. An Agent that
+// restarts forgets it, and the session then stays up until it is idle.
+var runPrompts = struct {
+	sync.Mutex
+	last map[string]arrival
+}{last: map[string]arrival{}}
+
+// setRunStopArm is setStopArm for the stop that belongs to the turn of a scheduled run.
+func setRunStopArm(name string, on bool, run arrival) (session.Meta, bool, error) {
+	runPrompts.Lock()
+	defer runPrompts.Unlock()
+	if last, ok := runPrompts.last[name]; !ok || !last.Equal(run.Time) {
+		return session.Meta{}, false, &sendRefused{status: http.StatusConflict, code: "run_superseded",
+			msg: "another prompt has come since that run, so its stop was not armed"}
+	}
+	m, ok := setStopArm(name, on)
+	return m, ok, nil
+}
+
 // clearStopArm drops the arm from the meta on disk and returns the meta as written. Used by
 // every path that consumes or invalidates it (the halt itself, a new instruction).
 func clearStopArm(m session.Meta) session.Meta {
@@ -121,7 +142,14 @@ func clearStopArm(m session.Meta) session.Meta {
 // A session over its spend budget (#1054) is the exception: the new prompt re-arms the stop at
 // its own instant, so the turn it starts is allowed to finish and the session then stops again.
 // Releasing it would let one prompt after the crossing run unbudgeted for as long as it is fed.
-func cancelStopArmOnNewPrompt(name string) {
+func cancelStopArmOnNewPrompt(name string, arrived arrival) {
+	runPrompts.Lock()
+	defer runPrompts.Unlock()
+	if arrived.run {
+		runPrompts.last[name] = arrived
+	} else {
+		delete(runPrompts.last, name)
+	}
 	m, ok := session.ReadMeta(name)
 	if !ok {
 		return

@@ -408,10 +408,10 @@ func TestADeliveryLooksAtWhenItBeganToWait(t *testing.T) {
 	}
 	pressed := 0
 	press := func() error { pressed++; return nil }
-	if err := pressUnlessPausedFor("own", true, waited, press); err == nil || pressed != 0 {
+	if err := pressUnlessPausedFor("own", true, arrival{Time: waited}, press); err == nil || pressed != 0 {
 		t.Errorf("at the Enter: %v, %d presses", err, pressed)
 	}
-	if err := errors.Join(pressUnlessPausedFor("own", true, time.Now(), press), pressUnlessPausedFor("own", true, time.Time{}, press)); err != nil || pressed != 2 {
+	if err := errors.Join(pressUnlessPausedFor("own", true, arrival{Time: time.Now()}, press), pressUnlessPausedFor("own", true, arrival{}, press)); err != nil || pressed != 2 {
 		t.Errorf("a newer one and the member's: %v, %d presses", err, pressed)
 	}
 	var since time.Time
@@ -794,7 +794,7 @@ func TestAPauseWaitsForAnAnswer(t *testing.T) {
 			t.Error("the pause could come in between")
 		}
 	}}
-	if _, err := applyManagedAnswerAll(h, "own", []int{1}, time.Time{}); err != nil || !asked {
+	if _, err := applyManagedAnswerAll(h, "own", []int{1}, arrival{}); err != nil || !asked {
 		t.Errorf("asked %v: %v", asked, err)
 	}
 }

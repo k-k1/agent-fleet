@@ -1000,6 +1000,10 @@ func (a API) RunNotExecuted(w http.ResponseWriter, r *http.Request, mv store.Mem
 		reason = "dropped"
 	}
 	status := truncStatus("error:not executed: the queued prompt was dropped before it ran (" + reason + ")")
+	kind := "schedule-failed"
+	if body.Reason == "project_paused" {
+		status, kind = statusProjectPaused, "schedule-skipped" // as for a pause that came before the fire
+	}
 	found, changed, err := a.store.MarkScheduleRunNotExecuted(r.Context(), id, mv.MembershipID, body.Session,
 		slot.UTC().Format(time.RFC3339), status, reason)
 	if err != nil {
@@ -1011,7 +1015,7 @@ func (a API) RunNotExecuted(w http.ResponseWriter, r *http.Request, mv store.Mem
 		return
 	}
 	if changed {
-		notifyScheduleNotExecuted(r.Context(), a.cp.Store(), sch, slot, body.Session, status)
+		notifyScheduleNotExecuted(r.Context(), a.cp.Store(), sch, slot, body.Session, status, kind)
 	}
 	writeJSON(w, http.StatusOK, scheduleRunNotExecutedResp{ScheduleID: id, Status: status, Changed: changed})
 }
@@ -1069,7 +1073,7 @@ type scheduleRunNotExecutedResp struct {
 // new-mode schedule's create is retried under the same slot.
 func notifyScheduleNotExecuted(ctx context.Context, st interface {
 	InsertNotification(context.Context, store.Notification) error
-}, sch store.Schedule, slot time.Time, session, status string) {
+}, sch store.Schedule, slot time.Time, session, status, kind string) {
 	label := sch.SpecLabel
 	if label == "" {
 		label = sch.ID
@@ -1079,7 +1083,7 @@ func notifyScheduleNotExecuted(ctx context.Context, st interface {
 	})
 	n := store.Notification{
 		EventID:      "sched-not-executed-" + sch.ID + "-" + slot.UTC().Format(time.RFC3339) + "-" + session,
-		MembershipID: sch.MembershipID, Kind: "schedule-failed",
+		MembershipID: sch.MembershipID, Kind: kind,
 		TargetType: "schedule", TargetID: sch.ID, TargetKind: sch.AgentKind,
 		DisplayName: label, Payload: string(payload), CreatedAt: store.NowTS(),
 	}

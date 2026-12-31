@@ -3,6 +3,7 @@ package schedsrv
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -72,6 +73,17 @@ func TestScheduleRunNotExecuted(t *testing.T) {
 	}
 	if notes, _ := api.cp.Store().ListNotifications(ctx, mid, "", 10); len(notes) != 1 {
 		t.Fatalf("notifications after a repeat = %d, want 1", len(notes))
+	}
+	// A pause of the session's project is no failure.
+	r = doJSON(api.RunNotExecuted, mv, "POST", `{"session":"s2","slot":"2026-10-03T09:05:00Z","reason":"project_paused"}`, dto.ID)
+	if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), statusProjectPaused) {
+		t.Fatalf("paused code=%d body=%s", r.Code, r.Body.String())
+	}
+	notes, _ = api.cp.Store().ListNotifications(ctx, mid, "", 10)
+	if len(notes) != 2 || !slices.ContainsFunc(notes, func(n store.Notification) bool {
+		return n.Kind == "schedule-skipped" && strings.Contains(n.Payload, statusProjectPaused)
+	}) {
+		t.Fatalf("notifications after a pause = %+v", notes)
 	}
 	if r := doJSON(api.RunNotExecuted, mv, "POST", `{"session":"s1","slot":"2026-10-03T09:15:00Z"}`, dto.ID); r.Code != http.StatusNotFound {
 		t.Fatalf("unknown slot code=%d", r.Code)

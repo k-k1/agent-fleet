@@ -133,7 +133,7 @@ func TestNewPromptReleasesTheStopArm(t *testing.T) {
 	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindClaude})
 	postStopAfterTurn(t, name, `{"on":true}`)
 
-	cancelStopArmOnNewPrompt(name)
+	cancelStopArmOnNewPrompt(name, arrival{})
 	if m, _ := session.ReadMeta(name); m.StopAfterTurnAt != "" {
 		t.Fatalf("a new instruction must release the arm: %q", m.StopAfterTurnAt)
 	}

@@ -187,7 +187,7 @@ func writePeerErr(w http.ResponseWriter, err error) {
 // start op (session_turn.go) — same ThreadHandle.Send delivery, but keeps /input's
 // report_to contract (addInstruction / recordOperatorInjection) that /turn doesn't
 // carry, so send_to_session's docs/log/30 auto-report keeps working for managed sessions.
-func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta session.Meta, prompt string, attachments []string, clientMessageID, reportTo, source, peerFrom string, sched agents.ScheduleRef, delivery *chatx.ScheduleDelivery, deliberate bool, arrived time.Time) {
+func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta session.Meta, prompt string, attachments []string, clientMessageID, reportTo, source, peerFrom string, sched agents.ScheduleRef, delivery *chatx.ScheduleDelivery, deliberate bool, arrived arrival) {
 	if err := lease.Check(meta.Name); err != nil {
 		writeGateErr(w, err)
 		return
@@ -254,7 +254,7 @@ func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta
 	chatx.MarkInstrSent(meta.Name, in.Instr)
 	acceptedTurns.Add(meta.Name, clientMessageID)
 	markSessionWorking(meta.Name)
-	cancelStopArmOnNewPrompt(meta.Name) // new work supersedes a stop-after-turn arm (docs/log/85)
+	cancelStopArmOnNewPrompt(meta.Name, arrived) // new work supersedes a stop-after-turn arm (docs/log/85)
 	// The usage-limit auto-resume's "resumed" notice, same as the TUI path above: Send having
 	// returned means the app-server took the turn, which is this driver's delivery proof (the
 	// user turn is already in the store). Without this the codex resume would land silently
@@ -430,7 +430,7 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		sent = typedSend{workingRev: markSessionWorkingFrom(name, pre), turn: pre, prompt: shapedPrompt(name, prompt), at: at, plan: plan}
 		// The same predicate decides that a stop-after-turn arm is superseded (docs/log/85):
 		// what releases the arm is new WORK arriving, and a slash command starts none.
-		cancelStopArmOnNewPrompt(name)
+		cancelStopArmOnNewPrompt(name, marks.arrived)
 	}
 	marks.submitted()
 	noteUndelivered(ctx, nil)

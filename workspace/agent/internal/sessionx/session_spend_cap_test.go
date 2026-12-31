@@ -167,7 +167,7 @@ func TestNewPromptReArmsAnOverBudgetSession(t *testing.T) {
 	m.SpendCapHitAt = time.Now().Add(-time.Hour).Format(time.RFC3339)
 	session.WriteMeta(m) // crossed earlier, its stop consumed, resumed without raising the cap
 
-	cancelStopArmOnNewPrompt(m.Name)
+	cancelStopArmOnNewPrompt(m.Name, arrival{})
 	got, _ := session.ReadMeta(m.Name)
 	if _, live := session.StopArmedAt(got, time.Now()); !live {
 		t.Fatalf("a prompt to an over-budget session must re-arm the stop, got %q", got.StopAfterTurnAt)
@@ -184,7 +184,7 @@ func TestNewPromptReArmsAnOverBudgetSession(t *testing.T) {
 		t.Fatalf("raising the cap must lift the crossing and its arm: %+v", got)
 	}
 	postStopAfterTurn(t, m.Name, `{"on":true}`)
-	cancelStopArmOnNewPrompt(m.Name)
+	cancelStopArmOnNewPrompt(m.Name, arrival{})
 	if got, _ = session.ReadMeta(m.Name); got.StopAfterTurnAt != "" {
 		t.Fatal("once lifted, a new prompt releases a user's arm as before")
 	}

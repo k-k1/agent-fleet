@@ -142,7 +142,7 @@ func answerClaudeQuestion(meta session.Meta, pi bridge.ParsedInteraction, en boo
 	if err != nil {
 		return "", err
 	}
-	if err := pressUnlessPausedFor(meta.Name, false, time.Time{}, func() error {
+	if err := pressUnlessPausedFor(meta.Name, false, arrival{}, func() error {
 		return sendNamedKeys(pane, buildClaudeSingleSelectKeys(len(qs), st.Picks))
 	}); err != nil {
 		return pausedAnswerFeedback(err, en)
@@ -222,7 +222,7 @@ func applyManagedQuestion(h agents.ThreadHandle, name string, pi bridge.ParsedIn
 	reply := agents.InteractionReply{
 		ID: inter.ID, Decision: agents.DecisionAnswer, Answers: buildInteractionAnswers(st.Picks, len(qs)),
 	}
-	if err := giveAnswer(name, time.Time{}, func() error { return h.Respond(reply) }); err != nil {
+	if err := giveAnswer(name, arrival{}, func() error { return h.Respond(reply) }); err != nil {
 		return pausedAnswerFeedback(err, en)
 	}
 	markSessionWorking(name)
@@ -332,7 +332,7 @@ func answerClaudePlan(meta session.Meta, pi bridge.ParsedInteraction, en bool) (
 	if paneErr != nil {
 		return "", paneErr
 	}
-	if err := pressUnlessPausedFor(meta.Name, false, time.Time{}, func() error {
+	if err := pressUnlessPausedFor(meta.Name, false, arrival{}, func() error {
 		return sendPlanDecision(meta.Name, pane, pi.Choice)
 	}); err != nil {
 		return pausedAnswerFeedback(err, en)
@@ -399,7 +399,7 @@ func typePlanKey(ctx context.Context, name, sid, id, choice string, dialog planD
 		return nothing, nil
 	}
 	went := tmuxx.KeyNotSent
-	if err := giveAnswer(name, time.Time{}, func() error {
+	if err := giveAnswer(name, arrival{}, func() error {
 		went = dialog.pane.SendKey(ctx, planDecisionKey(choice))
 		return nil
 	}); err != nil {

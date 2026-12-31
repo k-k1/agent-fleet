@@ -1,9 +1,12 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
@@ -19,5 +22,25 @@ func TestTrashNotesTheProjectOfASession(t *testing.T) {
 	}
 	if got, err := projectx.ProjectsOfDeleted("sproject1"); err != nil || !slices.Equal(got, []string{"prj_a", "prj_b"}) {
 		t.Errorf("projects %v, %v", got, err)
+	}
+}
+
+func TestTrashWaitsForTheNoteOfTheProject(t *testing.T) {
+	promptSession(t, "sproject2", "", 0)
+	m, _ := session.ReadMeta("sproject2")
+	m.ProjectID = "prj_a"
+	session.WriteMeta(m)
+	store := filepath.Join(paths.AgentConfigDir(), "projects.json")
+	if err := os.MkdirAll(filepath.Dir(store), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(store, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := trashSession(m, false); err == nil {
+		t.Error("deleted without the note")
+	}
+	if _, ok := session.ReadMeta("sproject2"); !ok {
+		t.Error("the record is gone")
 	}
 }

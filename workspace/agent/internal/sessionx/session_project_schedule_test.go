@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
@@ -33,7 +36,9 @@ func TestAScheduledRunLearnsOfThePause(t *testing.T) {
 	p.has(session.Meta{Name: "gone", ProjectID: p.project.ID})
 	for _, name := range []string{"gone", "other"} {
 		m, _ := session.ReadMeta(name)
-		NoteDeletedOfProject(m)
+		if err := NoteDeletedOfProject(m); err != nil {
+			t.Fatal(err)
+		}
 		session.RemoveMeta(name)
 	}
 	look := func(when string, paused bool) {
@@ -96,8 +101,170 @@ func TestAPauseEndsAScheduledRun(t *testing.T) {
 	}
 	p.ask(HandleProjectLift)
 	send("come and gone", before, true)
+	if _, err := projectx.NoteTakenUp(context.Background(), p.project.ID, "own"); err != nil {
+		t.Fatal(err)
+	}
+	send("come and gone, and what waited is taken up", before, true)
+	if status, out := post(HandleScheduledRun, "own", "?"+scheduledRunQuery+"="+url.QueryEscape(before), ""); status != http.StatusOK || !strings.Contains(out, `"paused":true`) {
+		t.Errorf("the run asks again: %d %s", status, out)
+	}
 	if m := readBack(t, "own"); m.StopAfterTurnAt != "" {
 		t.Error("a later turn was given the run's stop")
 	}
-	send("a later run", beginScheduledRun(t, "own").At, false)
+	later := beginScheduledRun(t, "own").At
+	at, _ := time.Parse(time.RFC3339Nano, later)
+	cancelStopArmOnNewPrompt("own", arrival{Time: at, run: true})
+	send("a later run", later, false)
+}
+
+// The stop after a run ends the turn of that run only.
+func TestALaterTurnIsNotTheRunsToStop(t *testing.T) {
+	newArrivalProbe(t)
+	arm := func(run arrival) (status int, armed bool) {
+		status, _ = post(HandleSessionStopAfterTurn, "other", "?"+scheduledRunQuery+"="+url.QueryEscape(run.Format(time.RFC3339Nano)), `{"on":true}`)
+		return status, readBack(t, "other").StopAfterTurnAt != ""
+	}
+	run := arrival{Time: time.Now(), run: true}
+	if status, armed := arm(run); status != http.StatusConflict || armed {
+		t.Errorf("before its prompt: %d, armed %v", status, armed)
+	}
+	cancelStopArmOnNewPrompt("other", run)
+	if status, armed := arm(run); status != http.StatusOK || !armed {
+		t.Errorf("after its prompt: %d, armed %v", status, armed)
+	}
+	if status, _ := arm(arrival{Time: run.Add(-time.Minute), run: true}); status != http.StatusConflict {
+		t.Errorf("an earlier run: %d", status)
+	}
+	cancelStopArmOnNewPrompt("other", arrival{})
+	if status, armed := arm(run); status != http.StatusConflict || armed {
+		t.Errorf("after the member's: %d, armed %v", status, armed)
+	}
+}
+
+// pausingBody pauses and lifts while the request's body is read.
+type pausingBody struct {
+	*strings.Reader
+	during func()
+}
+
+func (b *pausingBody) Read(p []byte) (int, error) {
+	if b.during != nil {
+		b.during()
+		b.during = nil
+	}
+	return b.Reader.Read(p)
+}
+
+func TestARunsHaltIsAdmittedOnce(t *testing.T) {
+	p := newArrivalProbe(t)
+	p.ask(HandleProjectLift)
+	halt := func(during func()) (int, string) {
+		at := url.QueryEscape(beginScheduledRun(t, "own").At)
+		r := httptest.NewRequest(http.MethodPost, "/sessions/own/halt?"+scheduledRunQuery+"="+at, &pausingBody{strings.NewReader("{}"), during})
+		r.SetPathValue("name", "own")
+		w := httptest.NewRecorder()
+		HandleHaltSession(w, r)
+		return w.Code, w.Body.String()
+	}
+	change := func(f func(context.Context, string) (projectx.Project, error)) {
+		if _, err := changePause(context.Background(), p.project.ID, f); err != nil {
+			t.Error(err)
+		}
+	}
+	if status, out := halt(func() { change(projectx.SetPaused); change(projectx.LiftPause) }); status != http.StatusConflict || !strings.Contains(out, "project_paused") {
+		t.Errorf("a pause while the request was read: %d %s", status, out)
+	}
+	// While it runs, the member's input does not go into what it ends.
+	done, ref := admitRunHalt(readBack(t, "own"), arrival{Time: time.Now(), run: true})
+	if ref != nil || !stopUnderWay("own") {
+		t.Fatalf("refused %v, or not announced", ref)
+	}
+	done()
+	release := noteLaunch(readBack(t, "own"), nil)
+	if _, ref := admitRunHalt(readBack(t, "own"), arrival{Time: time.Now(), run: true}); ref == nil {
+		t.Error("admitted beside a start")
+	}
+	release()
+	if status, out := halt(nil); status != http.StatusOK || stopUnderWay("own") {
+		t.Errorf("no pause: %d %s", status, out)
+	}
+}
+
+// A start that waits for its launch is asked about the run again there.
+func TestARunsStartIsAskedAtTheLaunch(t *testing.T) {
+	p := newArrivalProbe(t)
+	p.ask(HandleProjectLift)
+	p.set("own", false)
+	query := "?origin=automatic&" + scheduledRunQuery + "=" + url.QueryEscape(beginScheduledRun(t, "own").At)
+	answer := make(chan string, 1)
+	gitx.WithLaunchGate(func() {
+		go func() {
+			_, out := post(HandleStartSession, "own", query, "")
+			answer <- out
+		}()
+		time.Sleep(300 * time.Millisecond) // past its first look
+		for _, f := range []func(context.Context, string) (projectx.Project, error){projectx.SetPaused, projectx.LiftPause} {
+			if _, err := changePause(context.Background(), p.project.ID, f); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	if out := <-answer; !strings.Contains(out, "project_paused") {
+		t.Errorf("started: %s", out)
+	}
+}
+
+// A scheduled prompt that waits behind a turn goes with the pause, and its history hears of it.
+func TestAPauseDropsQueuedRuns(t *testing.T) {
+	p := newArrivalProbe(t)
+	p.ask(HandleProjectLift)
+	var dropped []agents.HeldDrop
+	prev := agents.OnHeldDropped
+	agents.OnHeldDropped = func(d agents.HeldDrop) { dropped = append(dropped, d) }
+	t.Cleanup(func() { agents.OnHeldDropped = prev })
+	for _, name := range []string{"own", "other"} {
+		q := agents.NewTurnQueue(name, nil, agents.LedgerAtAccept)
+		q.Accept(agents.TurnInput{Prompt: "a", Origin: agents.Origin{Kind: agents.OriginSchedule}, Schedule: agents.ScheduleRef{ID: "s1"}})
+		q.Accept(agents.TurnInput{Prompt: "b", Origin: agents.Origin{Kind: agents.OriginPeer, From: "other"}})
+	}
+	p.ask(HandleProjectPause)
+	if len(dropped) != 1 || dropped[0].Session != "own" || dropped[0].Schedule.ID != "s1" || dropped[0].Reason != agents.DropPaused {
+		t.Errorf("dropped %+v", dropped)
+	}
+	if own, other := agents.HeldCount("own"), agents.HeldCount("other"); own != 1 || other != 2 {
+		t.Errorf("%d and %d wait", own, other)
+	}
+}
+
+// A pause that is lifted before its first pass has ended the runs that waited all the same.
+func TestALiftedAtOncePauseDropsQueuedRuns(t *testing.T) {
+	p := newArrivalProbe(t)
+	p.ask(HandleProjectLift)
+	q := agents.NewTurnQueue("own", nil, agents.LedgerAtAccept)
+	q.Accept(agents.TurnInput{Prompt: "a", Origin: agents.Origin{Kind: agents.OriginSchedule}})
+	for _, f := range []func(context.Context, string) (projectx.Project, error){projectx.SetPaused, projectx.LiftPause} {
+		if _, err := changePause(context.Background(), p.project.ID, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stopPaused(p.project.ID)
+	if n := agents.HeldCount("own"); n != 0 {
+		t.Errorf("%d wait", n)
+	}
+}
+
+func TestATypedPromptIsKnownAsItsRuns(t *testing.T) {
+	const name = "cxq_run"
+	askingPane(t, name, false)
+	run := arrival{Time: time.Now(), run: true}
+	ours := func() bool {
+		_, _, err := setRunStopArm(name, false, run)
+		return err == nil
+	}
+	if status, out := post(HandleSessionInput, name, "?"+scheduledRunQuery+"="+url.QueryEscape(run.Format(time.RFC3339Nano)), scheduledInput); status != http.StatusOK || !ours() {
+		t.Errorf("the run's: %d %s", status, out)
+	}
+	if status, out := post(HandleSessionInput, name, "", `{"prompt":"go on"}`); status != http.StatusOK || ours() {
+		t.Errorf("the member's: %d %s", status, out)
+	}
 }

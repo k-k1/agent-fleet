@@ -88,14 +88,40 @@ func (m HoldMark) Stands() bool { return holdChanges.Load() == 0 && holdEpoch.Lo
 // not asked about. It runs under a driver's handle lock, so it must not block. Set once at boot.
 var HeldBack = func(session string, queuedAt time.Time) bool { return false }
 
+// RunOver, when set, says that a scheduled prompt queued then does not run any more: its project was
+// paused since. No take-up brings it back. It is asked where HeldBack is.
+var RunOver = func(session string, queuedAt time.Time) bool { return false }
+
+func isRun(kind string) bool { return kind == OriginSchedule || kind == OriginScheduleManual }
+
+// heldBack says that hp must not be sent now. A scheduled prompt whose run is over is dropped.
 func heldBack(name string, hp heldPeer) bool {
-	return isHeldOrigin(hp.origin()) && HeldBack(name, hp.QueuedAt)
+	return dropOverRun(name, hp) || isHeldOrigin(hp.origin()) && HeldBack(name, hp.QueuedAt)
 }
 
-// HeldBackWaiting reports whether the session has an input that HeldBack holds.
+func dropOverRun(name string, hp heldPeer) bool {
+	if hp.Unconfirmed != nil || hp.steering || !isRun(hp.origin()) || !RunOver(name, hp.QueuedAt) {
+		return false
+	}
+	if claimHeldDrop(name, &hp, false) {
+		Withdrawn.Add(name, hp.ID)
+		reportDropped(heldDropOf(name, hp, DropPaused))
+	}
+	return true
+}
+
+// DropOverRuns drops the scheduled prompts held for the session whose runs are over.
+func DropOverRuns(name string) {
+	for _, hp := range loadHeld(name) {
+		dropOverRun(name, hp)
+	}
+}
+
+// HeldBackWaiting reports whether the session has an input that HeldBack holds. A scheduled one does not
+// count: the pause that holds it has ended its run.
 func HeldBackWaiting(name string) bool {
 	for _, hp := range loadHeld(name) {
-		if hp.Unconfirmed == nil && !hp.steering && heldBack(name, hp) {
+		if hp.Unconfirmed == nil && !hp.steering && !isRun(hp.origin()) && heldBack(name, hp) {
 			return true
 		}
 	}
@@ -174,10 +200,11 @@ const (
 	DropRecreated = "recreated"
 	DropTerminal  = "switched-to-terminal"
 	DropGone      = "session-gone"
-	DropDiscarded = "discarded" // a second stop or the discard-queue stop
-	DropStopped   = "stopped"   // a first stop caught it before it started
-	DropRemoved   = "removed"   // the member removed it from the queue
-	DropWithdrawn = "withdrawn" // the operator's stop_session withdrew its instructions
+	DropDiscarded = "discarded"      // a second stop or the discard-queue stop
+	DropStopped   = "stopped"        // a first stop caught it before it started
+	DropRemoved   = "removed"        // the member removed it from the queue
+	DropPaused    = "project_paused" // the project was paused before a scheduled prompt started
+	DropWithdrawn = "withdrawn"      // the operator's stop_session withdrew its instructions
 	// DropDeliveryUnconfirmed abandons a retry whose original delivery is still unknown.
 	DropDeliveryUnconfirmed = "delivery_unconfirmed"
 )

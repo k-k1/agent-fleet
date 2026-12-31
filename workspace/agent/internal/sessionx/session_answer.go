@@ -77,7 +77,7 @@ func picksOf(choices []int) map[int]int {
 // call: snapshot the live interaction, validate the full-form choices against it,
 // Respond. The live re-read (same as the bridge / /respond) makes staleness
 // self-guarding — an already-answered or changed form fails validation or Respond.
-func applyManagedAnswerAll(h agents.ThreadHandle, name string, choices []int, arrived time.Time) ([]string, error) {
+func applyManagedAnswerAll(h agents.ThreadHandle, name string, choices []int, arrived arrival) ([]string, error) {
 	snap, err := h.Snapshot()
 	if err != nil {
 		return nil, err
@@ -144,9 +144,9 @@ func HandleSessionAnswerQuestion(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session: "+name)
 		return
 	}
-	arrived := time.Time{}
+	arrived := arrival{}
 	if byAssistant(r) {
-		arrived = time.Now()
+		arrived = arrival{Time: time.Now()}
 	}
 	if err := answerAllowed(name, arrived); err != nil {
 		writeAnswerRefusal(w, err)
@@ -863,9 +863,9 @@ func HandleSessionPlanRespond(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session: "+name)
 		return
 	}
-	arrived := time.Time{}
+	arrived := arrival{}
 	if byAssistant(r) || req.ExpectPlan != "" {
-		arrived = time.Now()
+		arrived = arrival{Time: time.Now()}
 	}
 	if err := answerAllowed(name, arrived); err != nil {
 		writeAnswerRefusal(w, err)

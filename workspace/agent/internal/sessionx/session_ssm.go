@@ -128,7 +128,8 @@ func startSession(w http.ResponseWriter, r *http.Request, name string, purpose r
 		httpx.WriteErr(w, http.StatusConflict, "session_retired", errSessionRetired.Error())
 		return false
 	}
-	if refusedArrival(w, name, scheduledRunAt(r)) {
+	run := scheduledRunAt(r)
+	if refusedArrival(w, name, run) {
 		return false
 	}
 	// The retire gate's read side is already held, so the act is recorded without taking it again.
@@ -160,7 +161,7 @@ func startSession(w http.ResponseWriter, r *http.Request, name string, purpose r
 			return false
 		}
 	}
-	if err := ensureSessionTmuxUnder(lease, name, force, &cur, purpose); err != nil {
+	if err := ensureSessionTmuxUnder(lease, name, force, &cur, purpose, func() *SpawnRefusal { return arrivalRefusal(name, run) }); err != nil {
 		if writeStartRefusal(w, err) {
 			return false
 		}

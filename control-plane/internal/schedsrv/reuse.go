@@ -114,6 +114,11 @@ func (f *WakeFirer) fireReuse(ctx context.Context, res *Workspace, sch store.Sch
 		return statusProjectPaused, cur.Name, nil
 	}
 	if derr != nil {
+		// A pause can stop the session where no request of the run meets it: while the run waits for
+		// the session to become ready.
+		if again, err := f.askReuseRun(ctx, res.RT, cur.Name, run); err == nil && again.Paused {
+			return statusProjectPaused, cur.Name, nil
+		}
 		return "", "", derr
 	}
 	if skip != "" {

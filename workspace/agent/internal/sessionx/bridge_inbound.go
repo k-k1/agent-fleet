@@ -73,19 +73,19 @@ func agentNotice(origin agents.Origin) bool {
 // each caller retries an error and would type it twice. The Terminal guards never erase text from
 // the input box here: nobody at the Console would see what they took (lateRestoredBlocks).
 func injectSessionPrompt(name, prompt string, origin agents.Origin) error {
-	return injectWaiting(name, prompt, origin, arrivalOf(origin))
+	return injectPrompt(name, prompt, origin, false, nil, arrivalOf(origin))
 }
 
 // injectWaiting is injectSessionPrompt for a text that has waited since then.
 func injectWaiting(name, prompt string, origin agents.Origin, since time.Time) error {
-	return injectPrompt(name, prompt, origin, false, nil, since)
+	return injectPrompt(name, prompt, origin, false, nil, arrival{Time: since})
 }
 
 // injectArmedNotice is injectWaiting for a notice whose turn is allowed something: arm runs as
 // the last step before the text goes out, so that no other input can have started the turn. A Managed
 // session is never armed.
 func injectArmedNotice(name, prompt string, arm func(), since time.Time) error {
-	return injectPrompt(name, prompt, agents.Origin{Kind: agents.OriginNotice}, false, arm, since)
+	return injectPrompt(name, prompt, agents.Origin{Kind: agents.OriginNotice}, false, arm, arrival{Time: since})
 }
 
 // injectLiveSessionPrompt is injectSessionPrompt for a session that must already be running: a
@@ -95,7 +95,7 @@ func injectLiveSessionPrompt(name, prompt string, origin agents.Origin) error {
 	return injectPrompt(name, prompt, origin, true, nil, arrivalOf(origin))
 }
 
-func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool, arm func(), arrived time.Time) error {
+func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool, arm func(), arrived arrival) error {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
 		return ErrInjectEmpty
@@ -263,7 +263,7 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool, arm 
 		if agentNotice(origin) {
 			rearmAfterNotice(name)
 		} else {
-			cancelStopArmOnNewPrompt(name)
+			cancelStopArmOnNewPrompt(name, arrival{})
 		}
 	}
 	marks.submitted()
@@ -315,7 +315,7 @@ func unwrapRefusal(err error) error {
 // Agent notice a live stop-after-turn arm. It is read once before the
 // pane is resolved, and its parts again immediately before the send, because a wait in between
 // (the boot, the terminal lock and the turn mark, a Managed resume) can outlast the first reading.
-func injectRefusal(name string, origin agents.Origin, arrived time.Time) error {
+func injectRefusal(name string, origin agents.Origin, arrived arrival) error {
 	if err := blockedRefusal(promptBlocker(name)); err != nil {
 		return err
 	}
@@ -327,7 +327,7 @@ func injectRefusal(name string, origin agents.Origin, arrived time.Time) error {
 
 // askRefusal keeps an automatic text out of a pane that would take it as the member's answer, and out
 // of a session whose project is paused.
-func askRefusal(name string, origin agents.Origin, arrived time.Time) error {
+func askRefusal(name string, origin agents.Origin, arrived arrival) error {
 	if err := errOfArrival(arrivalRefusal(name, arrived)); err != nil {
 		return err
 	}
@@ -393,7 +393,7 @@ func rearmAfterNotice(name string) {
 
 // injectManagedPrompt is the managed-session (no tmux pane) counterpart — the non-HTTP core
 // of handleManagedInputPrompt (session_io.go).
-func injectManagedPrompt(lease *lifegate.Lease, meta session.Meta, prompt string, origin agents.Origin, liveOnly bool, arrived time.Time) error {
+func injectManagedPrompt(lease *lifegate.Lease, meta session.Meta, prompt string, origin agents.Origin, liveOnly bool, arrived arrival) error {
 	if err := lease.Check(meta.Name); err != nil {
 		return err
 	}
@@ -432,7 +432,7 @@ func injectManagedPrompt(lease *lifegate.Lease, meta session.Meta, prompt string
 	if agentNotice(origin) {
 		rearmAfterNotice(meta.Name)
 	} else {
-		cancelStopArmOnNewPrompt(meta.Name) // new work supersedes a stop-after-turn arm (docs/log/85)
+		cancelStopArmOnNewPrompt(meta.Name, arrival{}) // new work supersedes a stop-after-turn arm (docs/log/85)
 	}
 	return nil
 }

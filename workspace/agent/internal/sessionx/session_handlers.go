@@ -1611,13 +1611,16 @@ func HandleHaltSession(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session: "+name)
 		return
 	}
-	if refusedArrival(w, name, scheduledRunAt(r)) {
-		return
-	}
 	var body struct {
 		DisarmReport bool `json:"disarm_report"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body) // body is optional (Console sends none)
+	done, ref := admitRunHalt(m, scheduledRunAt(r))
+	if ref != nil {
+		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
+		return
+	}
+	defer done()
 	if body.DisarmReport {
 		// Disarm even when the session turns out to be already stopped below: the
 		// operator's intent (cancel the instruction) does not depend on liveness.

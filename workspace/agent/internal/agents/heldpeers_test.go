@@ -586,3 +586,43 @@ func TestHeldBackInputIsNoDurableStart(t *testing.T) {
 		t.Error("the held input is gone")
 	}
 }
+
+// The prompt of a run that a pause has ended is dropped wherever it would be sent. One that only waits,
+// or whose pause cannot be found out, stays.
+func TestAnOverRunIsDropped(t *testing.T) {
+	newQ(t, LedgerAtAccept) // the state root of this test
+	var reasons []string
+	prevDrop, prevBack, prevOver := OnHeldDropped, HeldBack, RunOver
+	t.Cleanup(func() { OnHeldDropped, HeldBack, RunOver = prevDrop, prevBack, prevOver })
+	OnHeldDropped = func(d HeldDrop) { reasons = append(reasons, d.Reason) }
+	for _, c := range []struct {
+		name       string
+		back, over bool
+		send       func(q *TurnQueue) bool
+		left       int
+	}{
+		{"taken", false, true, func(q *TurnQueue) bool { return q.Take() != nil }, 0},
+		{"taken in doubt", true, false, func(q *TurnQueue) bool { return q.Take() != nil }, 1},
+		{"adopted", false, true, func(q *TurnQueue) bool {
+			next := NewTurnQueue(q.name, nil, LedgerAtAccept)
+			next.Accept(TurnInput{Prompt: "member's", Origin: Origin{Kind: OriginMember}})
+			return next.Len() != 1
+		}, 0},
+	} {
+		reasons = nil
+		HeldBack, RunOver = func(string, time.Time) bool { return false }, func(string, time.Time) bool { return false }
+		q := NewTurnQueue("over", nil, LedgerAtAccept)
+		q.Accept(TurnInput{Prompt: "x", Origin: Origin{Kind: OriginSchedule}, Schedule: ScheduleRef{ID: "s"}})
+		HeldBack, RunOver = func(string, time.Time) bool { return c.back }, func(string, time.Time) bool { return c.over }
+		if HeldBackWaiting("over") {
+			t.Errorf("%s: offered to be taken up", c.name)
+		}
+		if c.send(q) {
+			t.Errorf("%s: sent", c.name)
+		}
+		if n := HeldCount("over"); n != c.left || len(reasons) != 1-c.left || c.left == 0 && reasons[0] != DropPaused {
+			t.Errorf("%s: %d left, dropped %v", c.name, n, reasons)
+		}
+		DropHeld("over", DropTrashed)
+	}
+}

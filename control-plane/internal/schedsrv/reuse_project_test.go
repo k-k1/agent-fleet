@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -127,6 +128,30 @@ func TestFireReuseNeedsTheAgentsAnswer(t *testing.T) {
 			t.Errorf("%s: %q %v, created %d", name, status, err, a.created)
 		} else if a.status != 0 && !strings.Contains(err.Error(), "projects_unavailable") {
 			t.Errorf("%s: the run's record does not say why: %v", name, err)
+		}
+	}
+}
+
+// A pause that stops the session while the run waits for it is met by no request of the run.
+func TestFireReuseAsksAgainWhenTheSessionStaysUnready(t *testing.T) {
+	t.Parallel()
+	for paused, want := range map[bool]string{true: statusProjectPaused, false: ""} {
+		inner := (&fakeAgent{sessions: []agentsession.Session{{Name: "s"}}, unready: map[string]bool{"s": true}}).handler()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/scheduled-run") {
+				again := r.URL.Query().Get("scheduled_run") == runBegan
+				_, _ = io.WriteString(w, `{"at":"`+runBegan+`","of_project":true,"paused":`+strconv.FormatBool(again && paused)+`}`)
+				return
+			}
+			inner.ServeHTTP(w, r)
+		}))
+		t.Cleanup(srv.Close)
+		sch := store.Schedule{ID: "sch", SessionMode: "reuse", ReuseTarget: "s", Prompt: "go"}
+		f, res, _, ctx := newReuseFixture(t, &fakeAgent{}, sch)
+		res.RT = stubRuntime{endpoint: srv.URL}
+		f.sessionReadyTimeout, f.readyInterval = 50*time.Millisecond, 10*time.Millisecond
+		if status, _, err := f.fireReuse(ctx, res, sch, time.Now().UTC()); status != want || (err == nil) != paused {
+			t.Errorf("paused %v: %q %v", paused, status, err)
 		}
 	}
 }

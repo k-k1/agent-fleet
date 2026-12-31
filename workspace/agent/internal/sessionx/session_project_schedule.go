@@ -6,10 +6,13 @@ package sessionx
 
 import (
 	"context"
-	"log"
+	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -49,13 +52,14 @@ func HandleScheduledRun(w http.ResponseWriter, r *http.Request) {
 	default:
 		ids = projectsOver(m)
 	}
+	run := scheduledRunAt(r) // of a run that asks again
 	paused := false
 	for _, id := range ids {
 		var p *projectx.Pause
 		if p, err = projectx.PauseOf(id); err != nil {
 			break
 		}
-		paused = paused || p.InForce()
+		paused = paused || p.InForce() || !run.IsZero() && p.Covers(run.Time)
 	}
 	if ref := refusedByPause(nil, err); ref != nil {
 		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
@@ -66,25 +70,58 @@ func HandleScheduledRun(w http.ResponseWriter, r *http.Request) {
 
 // scheduledRunAt is when the scheduled run began that the request belongs to, zero for any other
 // request. An instant that cannot be read is now.
-func scheduledRunAt(r *http.Request) time.Time {
+func scheduledRunAt(r *http.Request) arrival {
 	if r.URL == nil || !r.URL.Query().Has(scheduledRunQuery) {
-		return time.Time{}
+		return arrival{}
 	}
 	at, err := time.Parse(time.RFC3339Nano, r.URL.Query().Get(scheduledRunQuery))
 	if err != nil {
-		return time.Now()
+		at = time.Now()
 	}
-	return at
+	return arrival{Time: at, run: true}
 }
 
 // NoteDeletedOfProject keeps the projects of a session that is about to be deleted. It is called
-// before the session's record goes; for a session that then stays the note has no effect.
-func NoteDeletedOfProject(m session.Meta) {
+// before the session's record goes; for a session that then stays the note has no effect. Without it a
+// schedule would replace the session, also while its project is paused, so the deletion waits for it.
+func NoteDeletedOfProject(m session.Meta) error {
 	ids := projectsOver(m)
 	if len(ids) == 0 {
-		return
+		return nil
 	}
 	if err := notePause(func(ctx context.Context) error { return projectx.NoteDeleted(ctx, m.Name, ids) }); err != nil {
-		log.Printf("delete %s: its projects were not noted, so a schedule that reuses it may replace it: %v", m.Name, err)
+		return fmt.Errorf("its project could not be noted, so it was not deleted: %w", err)
+	}
+	return nil
+}
+
+// admitRunHalt admits the halt that a scheduled run asks for, and announces it like a pause's stop: a
+// start or an input of the member that comes after a pause and its lift must not run beside it. done is
+// called when the halt is through. Any other halt is let through.
+func admitRunHalt(m session.Meta, run arrival) (done func(), ref *SpawnRefusal) {
+	if run.IsZero() || len(projectsOver(m)) == 0 {
+		return func() {}, nil
+	}
+	err := pressUnlessPausedFor(m.Name, true, run, func() error {
+		done = announceStop(m.Name)
+		return nil
+	})
+	var refused *sendRefused
+	switch {
+	case errors.As(err, &refused):
+		return nil, &SpawnRefusal{Status: refused.status, Code: refused.code, Message: refused.msg}
+	case err != nil || done == nil:
+		return nil, refusedByPause(nil, projectx.ErrBusy)
+	}
+	return done, nil
+}
+
+// dropPausedRuns takes out the scheduled prompts that wait in the sessions of a paused project. Their
+// runs are over, and their histories say so.
+func dropPausedRuns(project string, metas []session.Meta) {
+	for _, m := range metas {
+		if slices.Contains(projectsOver(m), project) {
+			agents.DropOverRuns(m.Name)
+		}
 	}
 }

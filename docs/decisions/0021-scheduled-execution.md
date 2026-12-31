@@ -323,4 +323,8 @@ the run is recorded as `skipped_project_paused`. A session of a project that is 
 or `skipped_target_missing`. Both notify like the other skips. The halt, start, input and stop after the run carry
 `scheduled_run=<at>`, and the Agent refuses each of them with 409 `project_paused` when a pause has come since, also one that
 is lifted again. An Agent from before the route answers 404, and the fire goes on as before; one that cannot tell answers an
-error, and the run fails.
+error, and the run fails. No take-up of what a pause left waiting brings a run back: its prompt that still waits in a Managed
+session's queue is dropped, and the Agent reports it as not executed with the reason `project_paused`, which the history
+shows as `skipped_project_paused` as well. When the session does not become ready, the scheduler asks the Agent about the
+run again, with `scheduled_run`. The stop after the run is armed only while the run's prompt is the session's last one. A
+session of a project is deleted only once the Agent has noted its project.

@@ -43,11 +43,17 @@ func (r reuseRun) on(path string) string {
 
 // beginReuseRun asks the Agent about the session name, which may be archived or deleted.
 func (f *WakeFirer) beginReuseRun(ctx context.Context, rt runtime.Runtime, name string) (reuseRun, error) {
-	var run reuseRun
 	if name == "" {
-		return run, nil
+		return reuseRun{}, nil
 	}
-	body, status, err := f.agentReq(ctx, rt, http.MethodGet, "/sessions/"+url.PathEscape(name)+"/scheduled-run", nil)
+	return f.askReuseRun(ctx, rt, name, reuseRun{})
+}
+
+// askReuseRun is beginReuseRun, and for a run that has begun it says Paused also when a pause has come
+// and gone since.
+func (f *WakeFirer) askReuseRun(ctx context.Context, rt runtime.Runtime, name string, begun reuseRun) (reuseRun, error) {
+	var run reuseRun
+	body, status, err := f.agentReq(ctx, rt, http.MethodGet, begun.on("/sessions/"+url.PathEscape(name)+"/scheduled-run"), nil)
 	switch {
 	case err != nil:
 		return run, fmt.Errorf("begin run: %w", err)
