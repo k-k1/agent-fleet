@@ -659,11 +659,17 @@ func TestPlanButtonAndConsoleKeysDoNotInterleave(t *testing.T) {
 		"Down":   func(t *testing.T) int { return postInput(t, "planner", `{"keys":["Down"]}`).Code },
 	}
 	// hold installs a fake tmux that holds key back just before it is typed. held returns once the
-	// key is there, and release lets it go.
-	hold := func(t *testing.T, key string) (sent func() []string, held, release func()) {
+	// key is there, and release lets it go. The two sides run in calls: however the test ends, the
+	// key is let go and both are waited for, so that neither runs on into the next test.
+	hold := func(t *testing.T, key string) (sent func() []string, calls *sync.WaitGroup, held, release func()) {
 		t.Helper()
 		sent = tmuxScreen{screen: livePlanDialog(t), send: `[ "$key" != ` + key + ` ] || { touch held; while [ -e held ] && [ ! -e go ]; do sleep 0.01; done; }`}.install(t)
 		bin := strings.SplitN(os.Getenv("PATH"), ":", 2)[0]
+		calls = new(sync.WaitGroup)
+		t.Cleanup(func() { // before the removal of the fake and of the test's home
+			_ = os.WriteFile(filepath.Join(bin, "go"), nil, 0o600)
+			calls.Wait()
+		})
 		held = func() {
 			t.Helper()
 			for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(5 * time.Millisecond) {
@@ -680,16 +686,16 @@ func TestPlanButtonAndConsoleKeysDoNotInterleave(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		return sent, held, release
+		return sent, calls, held, release
 	}
 	for key, press := range console {
 		t.Run("click first, "+key, func(t *testing.T) {
 			_, button, tok := overwrittenPlan(t, "permission")
-			sent, held, release := hold(t, "Enter")
+			sent, calls, held, release := hold(t, "Enter")
 			out, code := make(chan string, 1), make(chan int, 1)
-			go func() { out <- clickPlanAsync(planButton(button, "approve", tok)) }()
+			calls.Go(func() { out <- clickPlanAsync(planButton(button, "approve", tok)) })
 			held()
-			go func() { code <- press(t) }()
+			calls.Go(func() { code <- press(t) })
 			time.Sleep(200 * time.Millisecond)
 			if got := sent(); len(got) != 0 {
 				t.Fatalf("typed before the click's key: %q", got)
@@ -703,14 +709,17 @@ func TestPlanButtonAndConsoleKeysDoNotInterleave(t *testing.T) {
 			}
 		})
 		t.Run(key+" first", func(t *testing.T) {
-			_, button, tok := overwrittenPlan(t, "permission")
-			sent, held, release := hold(t, key)
+			sid, button, tok := overwrittenPlan(t, "permission")
+			sent, calls, held, release := hold(t, key)
 			out, code := make(chan string, 1), make(chan int, 1)
-			go func() { code <- press(t) }()
+			calls.Go(func() { code <- press(t) })
 			held()
-			go func() { out <- clickPlanAsync(planButton(button, "approve", tok)) }()
+			// The record of the key is forgotten, so that only the locks keep the click out: /input
+			// notes a key before it types it, and the note alone would refuse the click.
+			setPlanKeys(t.Context(), sid, func(k *status.PlanKeys) { *k = status.PlanKeys{} })
+			calls.Go(func() { out <- clickPlanAsync(planButton(button, "approve", tok)) })
 			// The key is let go only once the click has met it, however long the click takes to get
-			// there: a released key is refused from its record, with or without the locks. A click
+			// there: once it is out, its record refuses the click with or without the locks. A click
 			// behind a stop queues for the terminal; behind a raw key it returns at once.
 			clicked, returned := "", false
 			for deadline := time.Now().Add(30 * time.Second); !returned && !terminalQueued("planner"); {
