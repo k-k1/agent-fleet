@@ -362,6 +362,89 @@ describe("what a tab may take for its own", { timeout: 60_000 }, () => {
     expect(s.prefsSyncState()).toBe("pending");
   });
 
+  it("does not mix it in after a reload either, when the user is still not known", async () => {
+    const m = await import("./settings/repoMap.ts");
+    start({ workItemRepoMap: m.withRepoEntry({}, "jira:A", "a-repo", 100), ttsUserDict: "a-word=x" });
+    await openTab("t|a");
+    const agentB = start({ workItemRepoMap: {}, ttsUserDict: "" });
+    const s = await openTab("", true);
+    s.setSetting("iconSet", "seti"); // writes the whole local copy
+    await settle();
+    const again = await openTab("", true);
+    await settle();
+    again.setSetting("iconSet", "vscode");
+    await settle();
+    expect(agentB.stored).toMatchObject({ iconSet: "vscode", workItemRepoMap: {}, ttsUserDict: "" });
+    expect(JSON.stringify(agentB.requests)).not.toMatch(/a-repo|a-word/);
+  });
+
+  it("does not record values read for an unknown user as the recorded owner's", async () => {
+    start({ readerFont: "a-font" });
+    await openTab("t|a");
+    start({ readerFont: "b-font", chatSize: 19 });
+    await openTab("", true);
+    expect(localStorage.getItem("af-display-settings")).toContain("b-font");
+    expect(localStorage.getItem("af-display-settings-owner")).toBe("mixed");
+  });
+
+  it("does not vouch for the copy in the moment between whoami's answer and the switch", async () => {
+    start({ readerFont: "a-font" });
+    await openTab("t|a");
+    start({ chatSize: 15 });
+    let owner = "";
+    const s = await openTab("", true);
+    s.setPrefsOwnerSource(() => owner);
+    owner = "t|b";
+    s.setSetting("theme", "light");
+    expect(localStorage.getItem("af-display-settings-owner")).toBe("mixed");
+    s.cancelPrefsTimersForTest();
+  });
+
+  it("does not write an unknown user's settings under the owner that another tab recorded", async () => {
+    start({ readerFont: "own-font" });
+    const s = await openTab(""); // no record yet
+    localStorage.setItem("af-display-settings-owner", "t|b");
+    s.setSetting("theme", "light");
+    expect(localStorage.getItem("af-display-settings-owner")).toBe("mixed");
+  });
+
+  it("writes its own copy with the record when the user turns out to be its owner", async () => {
+    start({ readerFont: "a-font" });
+    await openTab("t|a");
+    let owner = "";
+    const s = await openTab("", true);
+    s.setPrefsOwnerSource(() => owner);
+    // Another tab stores its own owner's settings meanwhile.
+    const other = { ...JSON.parse(localStorage.getItem("af-display-settings")!), readerFont: "b-font" };
+    localStorage.setItem("af-display-settings", JSON.stringify(other));
+    localStorage.setItem("af-display-settings-owner", "t|b");
+    owner = "t|a";
+    agent.down = true;
+    await s.resyncAccumulatedForIdentitySwitch();
+    expect(localStorage.getItem("af-display-settings-owner")).toBe("t|a");
+    expect(localStorage.getItem("af-display-settings")).not.toContain("b-font");
+    s.cancelPrefsTimersForTest();
+  });
+
+  it("tells of a setting that another device changed while it was kept back", async () => {
+    start({ ttsUserDict: "a-word=x" });
+    await openTab("t|a");
+    agent.stored = { chatSize: 15 }; // the server lost it
+    let owner = "";
+    const s = await openTab("", true);
+    s.setPrefsOwnerSource(() => owner);
+    s.setSetting("ttsUserDict", "a-word=x\nmore=y");
+    await settle();
+    agent.stored = { ...agent.stored, ttsUserDict: "other=z" }; // another device
+    await s.refreshUIPrefs();
+    owner = "t|a";
+    await s.resyncAccumulatedForIdentitySwitch();
+    await settle();
+    expect(agent.stored.ttsUserDict).toBe("other=z");
+    expect(s.getSettings().ttsUserDict).toBe("other=z");
+    expect(s.told).toEqual([["ttsUserDict"]]);
+  });
+
   it("keeps back a map changed on a recorded owner's copy before the read", async () => {
     start({ agentLaunchDefaults: { claude: row("a-model") } });
     await openTab("t|a");
@@ -423,6 +506,22 @@ describe("what a tab may take for its own", { timeout: 60_000 }, () => {
     await s.hydrateUIPrefs();
     await settle();
     expect(agent.stored.agentLaunchDefaults).toMatchObject({ claude: { model: "opus", startMode: "plan" } });
+  });
+
+  it("does not bring back a default route that is gone on the server with an edit before the first read", async () => {
+    start({ agentLaunchDefaults: { claude: { ...row("sonnet"), route: { route: "r", connection: "old-conn" } } } });
+    await openTab("t|a");
+    agent.stored = { defaultModel: "opus" };
+    vi.resetModules();
+    const s = await import("./settings.ts");
+    s.setPrefsOwnerSource(() => "t|a");
+    const cur = s.getSettings().agentLaunchDefaults;
+    expect(JSON.stringify(cur)).toContain("old-conn");
+    s.setSetting("agentLaunchDefaults", { ...cur, claude: { ...cur.claude, startMode: "plan" } });
+    await s.hydrateUIPrefs();
+    await settle();
+    expect(agent.stored.agentLaunchDefaults).toMatchObject({ claude: { model: "opus", startMode: "plan" } });
+    expect(JSON.stringify(agent.stored)).not.toContain("old-conn");
   });
 
   it("counts a copy without what the Agent drops from it", async () => {
