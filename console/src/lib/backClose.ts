@@ -22,8 +22,13 @@ import type { MutableRefObject } from "react";
 //     it lands one too deep; what the layers that stay lack is added again. Another's entry between two
 //     layers (a change of the layout) looks the same from where the press lands, hence `onLayer`.
 //
-// The guard entry carries { afModal: true, depth: its place among the layers }; App's drawer popstate logic keys off
-// { drawer: true }, so the two histories don't collide.
+// Not every step is a Back press. Forward reaches the entry of a layer that has closed, and there is
+// nothing to close there: the history steps back off it. Such a step lands deeper than the layers that
+// are up, on a higher id than the entry it left. The depth alone does not tell: a Back press lands as
+// deep on an entry buried under another's when its layer closed, or left from before a reload.
+//
+// The guard entry carries { afModal: true, depth: its place among the layers, id }; App's drawer popstate
+// logic keys off { drawer: true }, so the two histories don't collide.
 /** What a back handler may answer: "hold" swallows the press and puts the guard entry back, so the
  *  layer stays open and the next press finds it again (a locked dialog stacked on another one). */
 type BackAnswer = void | "hold";
@@ -41,20 +46,23 @@ let spare = 0;
 let waiting = 0;
 /** By depth: whether the entry of that layer was put right on the one of the layer below. */
 const onLayer: boolean[] = [];
+/** The last id given to a guard entry. Ids only grow, from one load of the page to the next too. */
+let lastId = Date.now();
+/** The id of the guard entry last stood on; a little under it after a step to another's entry, so
+ *  that the step forward from there reads as one. */
+let at = 0;
 let wired = false;
 
 function pushEntry(depth: number): void {
   onLayer[depth] = !!history.state?.afModal;
+  at = ++lastId;
   try {
-    history.pushState({ __af: true, afModal: true, depth }, "");
+    history.pushState({ __af: true, afModal: true, depth, id: at }, "");
   } catch {}
 }
 
-function dropSpare(): void {
-  if (!spare || suppress) return;
-  const n = spare;
-  spare = 0;
-  if (!history.state?.afModal) return;
+/** A step back of our own: the popstate it causes is not the user's. */
+function stepBack(n: number): void {
   suppress++;
   try {
     history.go(-n);
@@ -63,20 +71,35 @@ function dropSpare(): void {
   }
 }
 
+function dropSpare(): void {
+  if (!spare || suppress) return;
+  const n = spare;
+  spare = 0;
+  if (history.state?.afModal) stepBack(n);
+}
+
 function wire(): void {
   if (wired || typeof window === "undefined") return;
   wired = true;
   window.addEventListener("popstate", () => {
+    const state = history.state;
+    const left = at;
+    at = state?.afModal ? (state.id ?? 0) : at - 0.5;
     if (suppress > 0) {
       suppress--; // our own step back, not a user back-press
       for (; waiting > 0; waiting--) pushEntry(stack.length - waiting + 1);
       dropSpare();
       return;
     }
+    // Forward: close nothing.
+    if (state?.afModal && state.depth > stack.length && state.id > left) {
+      stepBack(state.depth - stack.length);
+      return;
+    }
     const top = stack[stack.length - 1];
     if (!top) return;
     const below = stack.length - 1;
-    const landed: number = history.state?.afModal ? (history.state.depth ?? below) : 0;
+    const landed: number = state?.afModal ? (state.depth ?? below) : 0;
     top.closedByBack = true; // the browser already popped this layer's entry
     let from = stack.length;
     while (from > landed + 1 && onLayer[from]) from--;

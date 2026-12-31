@@ -35,6 +35,10 @@ const back = async () => {
   await act(async () => history.back());
   await settle();
 };
+const forward = async () => {
+  await act(async () => history.forward());
+  await settle();
+};
 const at = () => (history.state as { at?: string; afModal?: boolean } | null)?.at ?? "a layer";
 
 beforeEach(() => {
@@ -198,6 +202,74 @@ it("adds no entry where a held press lands right", async () => {
   expect([up, history.length - entries]).toEqual([["a", "b"], 0]);
   locked = "";
   expect(await pressAll()).toEqual([[["a"], []], "work"]);
+});
+
+describe("forward", () => {
+  const layout = () => history.pushState({ at: "a new layout" }, "");
+
+  it("closes nothing after a press closed the top layer, however often", async () => {
+    await show("a", "b");
+    await back();
+    for (let i = 0; i < 2; i++) {
+      await forward();
+      expect(up).toEqual(["a"]);
+    }
+    expect(await pressAll()).toEqual([[[]], "work"]);
+  });
+
+  it("closes nothing and stays off the dead entry after every layer is gone", async () => {
+    await show("a", "b");
+    await pressAll();
+    await forward();
+    expect([up, at()]).toEqual([[], "work"]);
+  });
+
+  it("closes nothing after a layer closed by the UI", async () => {
+    await show("a", "b");
+    await show("a");
+    await settle();
+    await forward();
+    expect(up).toEqual(["a"]);
+    expect(await pressAll()).toEqual([[[]], "work"]);
+  });
+
+  it("goes back to the other entry it left", async () => {
+    await show("a");
+    layout();
+    await show("a", "b");
+    await back();
+    await forward();
+    expect([up, at()]).toEqual([["a"], "a new layout"]);
+    await back();
+    expect(up).toEqual([]);
+  });
+
+  it("does not put a held entry back", async () => {
+    await show("a", "b");
+    await back();
+    locked = "a";
+    const entries = history.length;
+    await forward();
+    expect([up, history.length - entries]).toEqual([["a"], 0]);
+    locked = "";
+    expect(await pressAll()).toEqual([[[]], "work"]);
+  });
+
+  it("is not what a press onto an entry buried when its layer closed is", async () => {
+    await show("a", "b");
+    layout();
+    await show("a");
+    await back();
+    expect(up).toEqual([]);
+  });
+
+  it("is not what a press onto an entry from before a reload is", async () => {
+    // Left by an earlier load of the page: deeper than what is up now, and older.
+    history.pushState({ __af: true, afModal: true, depth: 2, id: Date.now() - 3_600_000 }, "");
+    await show("a");
+    await back();
+    expect(up).toEqual([]);
+  });
 });
 
 describe("another entry between those of two layers", () => {
