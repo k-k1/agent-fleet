@@ -1,6 +1,6 @@
 // The history behind useBackClose, on jsdom's own: each layer that is up has one entry, however the
 // layers came and went, so a back press closes one of them and the press after the last leaves.
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { useBackClose } from "./backClose.ts";
@@ -14,7 +14,11 @@ const Layer = ({ name }: { name: string }) => {
   });
   return null;
 };
-const draw = () => root.render(up.map((n) => <Layer key={n} name={n} />));
+let strict = false;
+const draw = () => {
+  const layers = up.map((n) => <Layer key={n} name={n} />);
+  root.render(strict ? <StrictMode>{layers}</StrictMode> : layers);
+};
 /** jsdom answers a step in the history a task or two later. Several short waits, not one long:
  *  the step is a chain of timers, and on a busy host they are all due at once. */
 const settle = () =>
@@ -36,6 +40,7 @@ beforeEach(() => {
   history.pushState({ at: "before" }, "");
   history.pushState({ at: "work" }, "");
   root = createRoot(document.createElement("div"));
+  strict = false;
 });
 afterEach(async () => {
   await show();
@@ -102,4 +107,58 @@ it("does not step back over an entry that is not a layer's", async () => {
   await settle();
   await back();
   expect([up, at()]).toEqual([[], "a new layout"]);
+});
+
+it.each([
+  [["a", "b", "c"], ["d", "e", "f"]],
+  [["a", "b", "c"], ["a", "d"]],
+  [["a", "b"], ["a", "c", "d", "e"]],
+  [["a", "b"], ["c"]],
+])("keeps one entry a layer when several change at once: %s to %s", async (before, after) => {
+  await show(...before);
+  await show(...after);
+  await settle();
+  expect(await pressAll()).toEqual([after.map((_, i) => after.slice(0, after.length - 1 - i)), "work"]);
+});
+
+it("keeps one entry a layer where effects run twice", async () => {
+  strict = true;
+  await show("a", "b");
+  await settle();
+  await show("a", "c", "d");
+  await settle();
+  await show("a", "c");
+  await settle();
+  expect(await pressAll()).toEqual([[["a"], []], "work"]);
+});
+
+/** What a press while a step back is under way comes to. Measured in Chromium: it counts from where that
+ *  step is going, so it passes the entry a waiting layer gets in between. jsdom drops such a press, so
+ *  here the step lands first and the press goes over that entry. */
+const pressDuringStep = async (over: number) => {
+  await settle();
+  await act(async () => history.go(-1 - over));
+  await settle();
+};
+
+it("takes a press during its own step back for the member's", async () => {
+  await show("a", "b", "c");
+  await show("a", "b");
+  await pressDuringStep(0);
+  expect(up).toEqual(["a"]);
+  expect(await pressAll()).toEqual([[[]], "work"]);
+});
+
+it.each([
+  [["a"], ["a", "c"]],
+  [["a", "b"], ["a", "b", "c"]],
+  [["a"], ["a", "c", "d"]],
+  [["a", "b"], ["a", "b", "c", "d"]],
+])("closes only the top layer on such a press while layers wait for their entries: %s to %s", async (left, then) => {
+  await show(...left, "x");
+  await show(...left);
+  await show(...then);
+  await pressDuringStep(then.length - left.length);
+  expect(up).toEqual(then.slice(0, -1));
+  expect(await pressAll()).toEqual([then.slice(1).map((_, i) => then.slice(0, then.length - 2 - i)), "work"]);
 });

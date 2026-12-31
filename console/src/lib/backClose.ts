@@ -18,8 +18,10 @@ import type { MutableRefObject } from "react";
 //     pushState right after history.back() is lost, since the step back still lands on the entry
 //     chosen before it, and a later press then leaves the Console.
 //   - For the same reason a layer that comes while a step back is under way gets its entry after it.
+//     A press before the step has landed counts from where the step was going, not from that entry, so
+//     it lands one too deep; what the layers that stay lack is added again.
 //
-// The guard entry carries { afModal: true }; App's drawer popstate logic keys off
+// The guard entry carries { afModal: true, depth: its place among the layers }; App's drawer popstate logic keys off
 // { drawer: true }, so the two histories don't collide.
 /** What a back handler may answer: "hold" swallows the press and puts the guard entry back, so the
  *  layer stays open and the next press finds it again (a locked dialog stacked on another one). */
@@ -28,6 +30,8 @@ type BackAnswer = void | "hold";
 interface Layer {
   cb: MutableRefObject<(() => BackAnswer) | undefined>;
   closedByBack: boolean;
+  /** Its entry came after a step back that was under way. */
+  late?: boolean;
 }
 
 const stack: Layer[] = [];
@@ -38,9 +42,9 @@ let spare = 0;
 let waiting = 0;
 let wired = false;
 
-function pushEntry(): void {
+function pushEntry(depth: number): void {
   try {
-    history.pushState({ __af: true, afModal: true }, "");
+    history.pushState({ __af: true, afModal: true, depth }, "");
   } catch {}
 }
 
@@ -63,18 +67,25 @@ function wire(): void {
   window.addEventListener("popstate", () => {
     if (suppress > 0) {
       suppress--; // our own step back, not a user back-press
-      for (; waiting > 0; waiting--) pushEntry();
+      for (; waiting > 0; waiting--) {
+        stack[stack.length - waiting].late = true;
+        pushEntry(stack.length - waiting + 1);
+      }
       dropSpare();
       return;
     }
     const top = stack[stack.length - 1];
     if (!top) return;
+    const below = stack.length - 1;
     top.closedByBack = true; // the browser already popped this layer's entry
     if (top.cb.current?.() === "hold") {
       // The press is refused: restore the entry it consumed, or the next one would fall through to
       // the layer below, and then to the page behind the Console.
       top.closedByBack = false;
-      pushEntry();
+      pushEntry(stack.length);
+    } else if (top.late) {
+      const landed: number = history.state?.afModal ? history.state.depth : 0;
+      for (let depth = landed + 1; depth <= Math.min(below, stack.length); depth++) pushEntry(depth);
     }
   });
 }
@@ -90,7 +101,7 @@ export function useBackClose(onClose: (() => BackAnswer) | undefined, active = t
     stack.push(layer);
     if (spare > 0) spare--;
     else if (suppress > 0) waiting++;
-    else pushEntry();
+    else pushEntry(stack.length);
     return () => {
       const i = stack.lastIndexOf(layer);
       if (i >= 0) stack.splice(i, 1);

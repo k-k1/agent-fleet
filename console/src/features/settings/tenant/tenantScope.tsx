@@ -536,7 +536,7 @@ export function TenantLimits({
 // TenantDeletePanel — delete a tenant (docs/log/61 §61.18, super_admin only).
 //
 // Placed at the end of the limits section, which is the "tenant itself" section rather than
-// members, login or manage. Only reachable from the admin modal (the settings screen
+// members, login or manage. Only reachable from Admin (the settings screen
 // passes no onDelete): a tenant's own settings screen has no business offering to delete it.
 //
 // The refusal reason is shown verbatim from the server. Each one is a variation of "what is
