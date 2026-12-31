@@ -577,7 +577,13 @@ func TestDropHandleBeforeTheTurnWaiterIsInstalled(t *testing.T) {
 
 	DropHandle(h.name)
 	done := make(chan struct{})
-	go func() { h.runTurn(taken, gen, lease); close(done) }()
+	go func() {
+		defer close(done)
+		h.runTurn(taken, gen, lease)
+		h.mu.Lock()
+		h.pumping = false // this goroutine stands in for the pump
+		h.mu.Unlock()
+	}()
 	t.Cleanup(func() { h.runtimeLost(); <-done })
 	waitCodexCalls(t, m, "turn/start", 1)
 	waitCodexCalls(t, m, "turn/interrupt", 1)

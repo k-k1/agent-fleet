@@ -96,6 +96,7 @@ func TestCreateSessionAllowsEmptyModelForOtherKinds(t *testing.T) {
 		t.Skip("tmux not installed")
 	}
 	isolateAgentState(t)
+	stubLaunch(t)
 	dir := t.TempDir()
 
 	mux := http.NewServeMux()
