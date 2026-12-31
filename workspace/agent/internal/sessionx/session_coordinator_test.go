@@ -399,6 +399,73 @@ func TestACandidateStaysProtectedUntilItIsSuperseded(t *testing.T) {
 	}
 }
 
+// The role goes back also when the write that gives it back fails.
+func TestARoleGoesBackWithoutTheWrite(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	old := p.coordinator(nil)
+	m := p.starting(map[string]any{"kind": "codex", "driver": "managed", "coordinator_replaces": old.Name})
+	failCoordinatorRef(t)
+	noteProjectPromptNotTaken(m.Name, p.sent[len(p.sent)-1].ClientMessageID, true)
+	p.wantCoordinator(old.Name)
+
+	// The prompt is not sent again over a reference that still names the attempt before.
+	stored, _ := projectPrompts.Read(m.Name)
+	again := map[string]any{"session": m.Name, "prompt": stored.ID, "again": true}
+	sent := len(p.sent)
+	if status, out := p.signed(HandleProjectDeliver, again); status != http.StatusInternalServerError || len(p.sent) != sent {
+		t.Errorf("sent again: %d %v", status, out)
+	}
+	p.wantCoordinator(old.Name)
+	writeCoordinatorRef = coordinatorRefs.Write
+	if status, out := p.signed(HandleProjectDeliver, again); status != http.StatusOK {
+		t.Fatalf("sent again: %d %v", status, out)
+	}
+	p.wantCoordinator(m.Name)
+	noteProjectPromptNotTaken(m.Name, p.sent[len(p.sent)-1].ClientMessageID, true)
+	p.wantCoordinator(old.Name)
+}
+
+func TestATurnCannotSpendAFirstPromptsID(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	m := p.starting(map[string]any{"kind": "codex", "driver": "managed", "project_files": true})
+	stored, _ := projectPrompts.Read(m.Name)
+	stored.Attempts = 1
+	body := fmt.Sprintf(`{"op":"start","prompt":"hi","clientMessageID":%q}`, stored.messageID())
+	if code, out := post(HandleSessionTurn, m.Name, "", body); code != http.StatusBadRequest || len(p.sent) != 0 {
+		t.Errorf("a turn under that id: %d %s", code, out)
+	}
+}
+
+// While an assistant's archive runs, no delivery can make the session the coordinator.
+func TestAnArchiveAndADeliveryDoNotPassEachOther(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	old := p.coordinator(nil)
+	late := p.starting(map[string]any{"coordinator_replaces": old.Name, "project_files": true})
+	next := p.coordinator(map[string]any{"coordinator_replaces": old.Name})
+	stored, _ := projectPrompts.Read(late.Name)
+	deliver := map[string]any{"session": late.Name, "prompt": stored.ID, "files": []string{p.upload(late)}}
+	tried := false
+	beforeArchiveMark = func(name string) {
+		if name != late.Name {
+			return
+		}
+		tried = true
+		if err := ArchiveSession(next); err != nil {
+			t.Error(err)
+		}
+		if status, out := p.signed(HandleProjectDeliver, deliver); status != http.StatusConflict || errCode(out) != "project_prompt_busy" {
+			t.Errorf("deliver during the archive: %d %v", status, out)
+		}
+	}
+	t.Cleanup(func() { beforeArchiveMark = nil })
+	code, body := post(HandleArchiveSession, late.Name, "?unless_coordinator=1", "")
+	t.Logf("archive: %d %s", code, body)
+	if !tried {
+		t.Fatal("the archive did not get to its mark")
+	}
+	p.wantCoordinator("")
+}
+
 // The reference moves between two rows of one list. The rows come in no fixed order, so the list is
 // read many times.
 func TestAListNamesOneCoordinator(t *testing.T) {

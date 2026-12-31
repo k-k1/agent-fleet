@@ -1759,6 +1759,14 @@ func HandleArchiveSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Query().Get("unless_coordinator") == "1" {
+		// Held to the end: a first prompt delivered meanwhile could make it the coordinator after
+		// the look, and the archive would stop its work before it is refused.
+		unlock, ok := moveOpLock(name)
+		if !ok {
+			httpx.WriteErr(w, http.StatusConflict, "project_prompt_busy", "this session is being moved, or its first prompt is being sent")
+			return
+		}
+		defer unlock()
 		others := guard
 		guard = func() error {
 			if err := refuseIfCoordinator(name); err != nil || others == nil {

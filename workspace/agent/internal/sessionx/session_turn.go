@@ -304,6 +304,12 @@ func handleManagedTurn(lease *lifegate.Lease, w http.ResponseWriter, meta sessio
 		writeInputWithdrawn(w)
 		return
 	}
+	// A project's first prompt is told apart by its id. Under one spent here the runtime's ledger
+	// would drop the prompt as a repeat, and nobody would hear of it.
+	if (req.Op == "start" || req.Op == "steer") && strings.HasPrefix(req.ClientMessageID, projectPromptIDPrefix) {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "clientMessageID must not start with "+projectPromptIDPrefix)
+		return
+	}
 	if (req.Op == "start" || req.Op == "steer") && acceptedTurns.Has(meta.Name, req.ClientMessageID) {
 		writeTurnSent(w, meta.Name, req, true)
 		return

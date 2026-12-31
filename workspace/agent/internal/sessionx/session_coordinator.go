@@ -58,12 +58,25 @@ func canCoordinate(kind, driver string) bool {
 
 // readCoordinatorRef is the reference of a project, the zero value for none. A damaged one is none:
 // it names nobody, and treating it as an error would keep the project from ever having another.
+//
+// A reference whose own attempt failed counts as the one before it: unappoint puts that one back,
+// and this holds when it could not.
 func readCoordinatorRef(project string) (coordinatorRef, error) {
 	ref, _, err := loadCoordinatorRef(project)
 	if errors.Is(err, fstore.ErrDamaged) {
 		return coordinatorRef{}, nil
 	}
-	return ref, err
+	if err != nil || ref.Session == "" {
+		return ref, err
+	}
+	p, ok := projectPrompts.Read(ref.Session)
+	if m, found := session.ReadMeta(ref.Session); ok && found && p.Attempts == ref.Attempt && m.InitialPromptState == session.InitialPromptFailed {
+		if ref.Prev == nil {
+			return coordinatorRef{}, nil
+		}
+		return *ref.Prev, nil
+	}
+	return ref, nil
 }
 
 // isCoordinator reports whether m is the current coordinator of its project.
@@ -300,15 +313,21 @@ func appoint(ctx context.Context, name string, p projectPrompt) error {
 // unappoint gives the role back when the attempt that took it certainly sent nothing. It runs before
 // that attempt is settled, so no other one has begun and nobody has replaced the session. A role
 // taken by an earlier attempt stays: that one may have arrived.
-func unappoint(name string) {
+//
+// When it fails, readCoordinatorRef makes up for it until the next attempt, which has to have it
+// done first.
+func unappoint(name string) error {
 	p, ok := projectPrompts.Read(name)
 	if m, found := session.ReadMeta(name); !ok || !found || m.CoordinatorKey == "" {
-		return
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	err := projectx.Hold(ctx, p.Project, func() error {
-		ref, err := readCoordinatorRef(p.Project)
+		ref, _, err := loadCoordinatorRef(p.Project) // as it is stored
+		if errors.Is(err, fstore.ErrDamaged) {
+			return nil
+		}
 		if err != nil || ref.Session != name || ref.Attempt != p.Attempts {
 			return err
 		}
@@ -317,9 +336,11 @@ func unappoint(name string) {
 		}
 		return writeCoordinatorRef(p.Project, *ref.Prev)
 	})
-	if err != nil && !errors.Is(err, projectx.ErrNotFound) {
-		log.Printf("session %s keeps the role of coordinator, though its first prompt was not sent: %v", name, err)
+	if err == nil || errors.Is(err, projectx.ErrNotFound) {
+		return nil
 	}
+	log.Printf("session %s: its role as coordinator was not taken back on disk: %v", name, err)
+	return err
 }
 
 // appointCreated is appoint for a session just published. When it fails the session is withdrawn:

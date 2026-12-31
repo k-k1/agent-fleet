@@ -113,7 +113,7 @@ func noteProjectPromptNotTaken(name, id string, unsent bool) {
 	if !unsent || !last() {
 		return
 	}
-	unappoint(name)
+	_ = unappoint(name)
 	UpdateSessionMeta(name, func(m *session.Meta) bool {
 		if m.ProjectID == "" || !last() || m.InitialPromptState != session.InitialPromptPending && m.InitialPromptState != session.InitialPromptUnknown {
 			return false
@@ -365,6 +365,12 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 	if _, busy := appointing.Load(name); busy {
 		httpx.WriteErr(w, http.StatusConflict, "project_prompt_busy", "this session's first prompt is still on its way")
 		return
+	}
+	if m.InitialPromptState == session.InitialPromptFailed {
+		if err := unappoint(name); err != nil {
+			writeAppointErr(w, err)
+			return
+		}
 	}
 	mayDuplicate := p.Attempts > 0
 	p.Attempts++
