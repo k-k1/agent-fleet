@@ -11,6 +11,7 @@ import { orderedRepos, workingCopyLabel } from "../../lib/project.ts";
 import type { ShellPlace } from "../../lib/project.ts";
 import { autoAddToActiveWorkingSet } from "../../lib/workingSetsStore.ts";
 import { api } from "../../core/api/client.ts";
+import { holdScope } from "../../core/store/tenant.ts";
 import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { useReposStore } from "../repos/store.ts";
 import { SsmStage } from "../repos/SsmStage.tsx";
@@ -61,6 +62,7 @@ export function NewShellModal({ onClose }: { onClose: () => void }) {
   const start = async (place: ShellPlace, title: string) => {
     if (busy) return;
     setBusy(true);
+    const held = holdScope();
     try {
       const r = await startWork(
         { dir: shellDirOf(place), repo: "" },
@@ -68,7 +70,7 @@ export function NewShellModal({ onClose }: { onClose: () => void }) {
       );
       // useStartWork files a home session in the active working set by itself; a space shell is
       // repo-less too and has no copy to inherit from.
-      if (r.ok && r.name && place.kind === "space") autoAddToActiveWorkingSet("sessions", r.name);
+      if (r.ok && r.name && place.kind === "space" && held()) autoAddToActiveWorkingSet("sessions", r.name);
       if (r.ok) onClose();
     } catch {
       // The create never got an answer (the network): useStartWork toasts the Agent's refusals itself.

@@ -17,13 +17,33 @@ import { isTenantItemId } from "../../features/settings/items/linkUrl.ts";
  *  signed-in identity, named the way this store names it (email first, then user: the real
  *  whoami carries the email and no user key). A switch of either changes the string. */
 export function identityScope(s: { tenant: string; whoami: Whoami | null }): string {
-  return s.tenant + "|" + (s.whoami?.email || s.whoami?.user || "");
+  return s.tenant + "|" + memberOf(s);
 }
 
 /** How many times the tenant or the account was switched in this page. Work that answers late
  *  compares the count it started with: the scope alone looks unchanged after a switch away and
  *  back. An identity or a tenant that was not known yet and resolves is no switch. */
 export const useScopeSwitches = create<{ n: number }>(() => ({ n: 0 }));
+
+/** The signed-in member as this store names them, "" while unknown. */
+const memberOf = (s: { whoami: Whoami | null }): string => s.whoami?.email || s.whoami?.user || "";
+
+/** Holds the scope some work begins in: the returned check says whether requests and the screen
+ *  still belong to it. The API client stamps a request with the tenant selected when it is SENT, so
+ *  whatever writes after a late answer asks this first. Unlike useScopeSwitches, a switch away and
+ *  back counts as the same scope, since a write then goes where it belongs. A member not known yet
+ *  at the start may become known; until one is, any switch ends the scope. */
+export function holdScope(): () => boolean {
+  const { tenant, whoami } = useTenantStore.getState();
+  const sent = getTenant();
+  const member = memberOf({ whoami });
+  const switches = useScopeSwitches.getState().n;
+  return () => {
+    const now = useTenantStore.getState();
+    if (now.tenant !== tenant || getTenant() !== sent) return false;
+    return member ? memberOf(now) === member : useScopeSwitches.getState().n === switches;
+  };
+}
 
 interface TenantStore {
   whoami: Whoami | null;
@@ -319,8 +339,8 @@ function storeHas(named: (s: TenantStore) => boolean, withinMs?: number): Promis
 }
 
 useTenantStore.subscribe((s, prev) => {
-  const was = prev.whoami?.email || prev.whoami?.user || "";
-  const now = s.whoami?.email || s.whoami?.user || "";
+  const was = memberOf(prev);
+  const now = memberOf(s);
   if ((s.tenant !== prev.tenant && (prev.tenant || prev.resolved)) || (was && was !== now)) {
     useScopeSwitches.setState((c) => ({ n: c.n + 1 }));
   }

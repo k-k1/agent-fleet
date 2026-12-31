@@ -15,7 +15,7 @@ import { Icon } from "../../ui/Icon.tsx";
 import { Button, IconButton } from "../../ui/Button.tsx";
 import { EmptyState } from "../../ui/EmptyState.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
-import { useTenantStore } from "../../core/store/tenant.ts";
+import { holdScope, useTenantStore } from "../../core/store/tenant.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { useReposStore, useLaunchTarget, useRepoReveal } from "../repos/store.ts";
 import { NewRepoModal } from "../repos/NewRepoModal.tsx";
@@ -108,7 +108,10 @@ export const ProjectTree = memo(function ProjectTree() {
   // starts it and awaits the outcome; the "importing" row is rendered from the job list by
   // RepoJobRow above the tree, and the job continues even if the tab is closed.
   const doImport = async (start: () => Promise<ImportResult>, doneKey: "pj.cloned" | "pj.checked_out" | "pj.folder_created") => {
+    const held = holdScope();
     const res = await start();
+    // The set selected now, and the copy the toast would open, belong to the scope switched to.
+    if (!held()) return;
     // An import made while a set is selected joins that set (docs/log/52 §1) — otherwise what
     // was just created disappears behind the filter.
     if (res.ok && res.name) autoAddToActiveWorkingSet("repos", res.name);
