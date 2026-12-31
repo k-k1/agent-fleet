@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// Nothing tells when a person's Enter reaches the pane, so a run that follows it at once is not taken
+// A person's Enter can reach the pane later than it is noted, so a run that follows it at once is not taken
 // for the last prompt.
 func TestLastPromptAfterAPersonsEnter(t *testing.T) {
 	window := PersonEnterWindow

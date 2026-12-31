@@ -14,7 +14,7 @@ var lastRuns = struct {
 }{at: map[string]time.Time{}, person: map[string]time.Time{}}
 
 // PersonEnterWindow is how long an Enter that a person pressed in the terminal may still be on its way:
-// tmux takes it from a pipe and says nothing back. A run whose prompt goes in meanwhile is not taken
+// tmux reads it from a pty or a pipe later, and only a control client is told when. A run whose prompt goes in meanwhile is not taken
 // for the last one. Longer than a send waits for its own Enter; a variable for tests.
 var PersonEnterWindow = 10 * time.Second
 
