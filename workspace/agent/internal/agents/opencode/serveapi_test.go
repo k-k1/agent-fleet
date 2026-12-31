@@ -34,6 +34,7 @@ type fakeServe struct {
 
 func newFakeServe(t *testing.T, major int, password string) *fakeServe {
 	t.Helper()
+	assertMonitorsEnded(t)
 	f := &fakeServe{major: major, password: password, bodies: map[string]string{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.handle))
 	t.Cleanup(f.srv.Close)
@@ -256,8 +257,8 @@ func TestEnsureStartsServeWithPassword(t *testing.T) {
 			_ = s.cmd.Process.Kill()
 		}
 		s.mu.Unlock()
-		time.Sleep(1500 * time.Millisecond) // let the event monitor see it is gone
 	})
+	defer StopServeLoopsForTest()
 	if _, _, err := s.ensure(true); err != nil {
 		t.Fatal(err)
 	}
@@ -435,6 +436,7 @@ func TestFailedStartKeepsThePasswordOfTheLiveDaemon(t *testing.T) {
 		t.Fatalf("password file = %q, want P1", b)
 	}
 	t.Cleanup(func() { s.mu.Lock(); s.up = false; s.mu.Unlock() })
+	defer StopServeLoopsForTest()
 	if _, _, err := s.ensure(true); err != nil { // the daemon recovered: adopt it
 		t.Fatalf("second Ensure: %v", err)
 	}

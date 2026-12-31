@@ -15,12 +15,25 @@ import (
 // machine's home nor its versions.json can decide the test.
 func isolatedHome(t *testing.T) string {
 	t.Helper()
+	assertMonitorsEnded(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	oldPins := buildPinsPath
 	buildPinsPath = filepath.Join(home, "no-versions.json")
 	t.Cleanup(func() { buildPinsPath = oldPins })
 	return home
+}
+
+// assertMonitorsEnded fails the test if an event monitor is still running once all cleanups
+// registered after this call have run. A fixture calls it first, so it covers the whole test.
+func assertMonitorsEnded(t *testing.T) {
+	t.Helper()
+	t.Cleanup(func() {
+		if n := eventMonitors.running(); n != 0 {
+			t.Errorf("%d event monitor(s) outlived the test: defer StopServeLoopsForTest()", n)
+			StopServeLoopsForTest()
+		}
+	})
 }
 
 // stubTerminalSlots replaces terminalSlots for the test. The restore waits for the reconciles the

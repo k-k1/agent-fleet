@@ -67,6 +67,7 @@ func TestUnrestrictedServeIsNeverTouched(t *testing.T) {
 // it is adopted as before.
 func TestAdoptedServeIsNotUsedUnderARestriction(t *testing.T) {
 	isolatedHome(t)
+	defer StopServeLoopsForTest()
 	fakeBusyServe(t)
 	useIsolationPolicy(t, routepolicy.Policy{Revision: 1, Allowed: []string{}})
 	s := &Supervisor{}
