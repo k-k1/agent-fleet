@@ -2,7 +2,7 @@
 
 English | [日本語](0158-projects.ja.md)
 
-- Status: **accepted** (2026-12-26). Decided with the owner; the two questions left open were measured and settled on 2026-12-31. Step 1 is implemented (`internal/projectx`, `internal/sessionx/session_project*.go`, `console/src/features/projects`). Step 2 is not built yet
+- Status: **accepted** (2026-12-26). Decided with the owner; the two open questions were measured and settled on 2026-12-31 ("Measured before the coordinator"). Step 1 is implemented (`internal/projectx`, `internal/sessionx/session_project*.go`, `console/src/features/projects`). Step 2 is not built yet
 - Follow-ups: #7059 (step 2)
 - Tracking: #7059
 - Related: [0036](0036-working-sets.md) (working sets) / [0073](0073-session-spawned-sessions.md) (child sessions) /
@@ -43,9 +43,10 @@ Work across repositories needs the first. The second is [0159](0159-assistant-re
      folder counts as the same one when it is a base working copy with the same remote address and a first commit in common. When that cannot be
      told (a shallow clone, no remote or one written differently, no commit), the entry stays unusable until it is linked again. The row "Workspace Recreate" of decision 9 is read this way too.
    - The list tells agents where things are and offers launch targets. It is not an access limit. Removing an entry changes no session.
-2. **The coordinator is an ordinary session**, not a chat thread. The member picks its agent and model among the kinds that can start child sessions and get the block back after a compaction ([measured](#long-conversations)),
+2. **The coordinator is an ordinary session**, not a chat thread. The member picks its agent and model among the kinds that can start child sessions,
    and it needs session steering (`sessionFleetSpawn`, off by default) to be on. It gains no new power: it steers its own children as in 0073, sees the status of
    any session, and peeks at or messages sessions it did not start only while messages between sessions are on. It approves nothing for the member.
+   *Note (2026-12-31, decided with the owner):* only kinds shown to get the block back after a compaction can coordinate; see "Measured before the coordinator".
 3. **Work happens in sessions in the repositories**, by default each in its own worktree. SVN has none, so there the existing rules for a
    working copy in use apply. A session belongs to at most one project, recorded in its meta and never derived later from the repository.
 4. **A session joins a project in one of two ways.**
@@ -82,7 +83,7 @@ Work across repositories needs the first. The second is [0159](0159-assistant-re
    | Move of a working session to another agent | The target keeps the project. No block is added by itself: the moved conversation may already hold one, and the working copy may have left the list and be shared. The Console offers to insert the current instructions |
    | Recreate, fresh start or move of the coordinator | Refused by the Agent, not only hidden in the Console, which offers to start a new coordinator instead. Those routes do not need the member's mark, and the first two would leave a coordinator without the block |
    | Launch from a handoff proposal | None, unless the member chooses the project in the dialog |
-   | Resume, or later input from anywhere | Keeps the project; no second block |
+   | Resume, or later input from anywhere | Keeps the project; no second block. *Note (2026-12-31):* a compaction of the current coordinator's conversation is the exception, also when it happens during a later input; see "Measured before the coordinator" |
    | Replacing the coordinator | The member starts a new one with a first task. The old one stays as an ordinary session of the project. The old one's children stay in the project, but 0073 ties steering and slots to the old parent, and the Console says so |
    | Archive or deletion of the coordinator | The project has none. Restoring the session does not reinstate it. Only the member archives it: a stopped coordinator is not archived for its age |
    | Workspace Recreate | The project and the sessions' membership stay. Listed repositories are missing until linked again. Resuming an old session follows today's rules, which check that the folder exists and not which repository it holds |
@@ -141,63 +142,83 @@ On 2026-12-26 the owner took the recommended answer to three questions this reco
 3. **A working session started with no first task gets no block** (decision 6). Set aside: adding the block to the first message that arrives. The Agent would have to decide which input counts as first (the
    Console, the terminal, another session, a chat), and forks, slash commands and uncertain deliveries would each need a rule.
 
+## Open questions
+
+*Note (2026-12-31):* both are answered in the next section.
+
+**Long conversations.** The block can be lost when a conversation is compacted, which matters most for the coordinator. It is measured before
+the coordinator is built, and how to present the instructions again is decided then.
+
+**What waking the coordinator costs.** Each child's answer wakes it, and it reads its whole conversation again. This is the cost 0159 decision 9 ends for the operator, whose reports were at least delivered together. It is measured in the same step, and whether answers that arrive close together become one
+turn is decided before the coordinator is offered.
+
 ## Measured before the coordinator
 
-Measured on 2026-12-31 with Claude Code 2.1.358 (Sonnet and Opus) and codex-cli 0.180.0 (gpt-6.1-terra). The owner settled both points the same day. Each condition ran one to three times, so the numbers show
-what can happen, not how often.
+Measured on 2026-12-31 with Claude Code 2.1.358 (Sonnet and Opus) and codex-cli 0.180.0 (gpt-6.1-terra, through its app-server as in a Managed session). The owner settled both points the same day. Each condition
+ran one to three times, so the numbers show what can happen, not how often.
 
 ### Long conversations
 
-A block with 139 short instructions, each with a value of its own (14 KB, near the 16 KiB limit), was followed by reports of up to 15 KB, as children send them, and a compaction. The agent then wrote down the
-instructions it still had.
+The block held 139 short instructions, each with a value of its own (14 KB, near the 16 KiB limit). Reports of up to 15 KB followed, as children send them, and then a compaction asked for by the test. The agent was then told to write
+down every instruction it still had. The score counts the values it reproduced, not whether the sentence or its number was right.
 
-| Condition | Instructions left |
+| Condition | Values reproduced, of 139 |
 |---|---|
-| Claude Opus, 3 reports, and 3 more with a second compaction | 139 and 139 |
-| Claude Sonnet, 2 or 3 reports | 139 in two runs, 2 in one |
-| Claude Sonnet, 12 reports | 0 in one run. Another, asked only for a task, still had the 11 values that task needed |
-| Managed Codex, up to 12 reports | 139 |
-| Managed Codex, 20 reports | 0, and the repositories' paths were gone too. The controls agree |
+| Claude Opus, 3 reports, and again after 3 more and a second compaction | 139, 139 |
+| Claude Sonnet, 2 reports (two runs) | 139, 139 |
+| Claude Sonnet, 3 reports, and again after 3 more and a second compaction | 2, 2 |
+| Claude Sonnet, 12 reports | 0 |
+| Codex, 3 reports, and again after 3 more and a second compaction | 139, 139 |
+| Codex, 12 reports | 139 |
+| Codex, 20 reports | 0, and none of the repositories' paths |
 
-Claude's summary decides what is kept, so the result varies. Codex kept the messages it had received word for word until they were too many, and then the first one, which holds the block, was gone. Eight short
-instructions all stayed with Claude; Codex left one out.
+So the block can be lost with both. With 8 short instructions Claude reproduced all of them, and Codex left one out.
 
-Ways to present the block again, each after the loss had been possible:
+Ways to present the block again:
 
 | Way | Result |
 |---|---|
-| A tool that returns the block, with a description that says to call it after a compaction | Claude called it. Codex did not: it wrote the next task with none of the 11 values that applied |
-| Claude's `SessionStart` hook with source `compact`, the block in one piece | 17 of 139: over 10,000 characters Claude Code passes on only a preview |
-| The same hook, the block split into parts of at most 9,000 characters | 139 of 139 |
-| Managed Codex, `thread/inject_items` when the compaction has ended | 139 of 139. The next task used 6 of the 11 values, against 0 without it |
+| A tool that returns the block, with a description that says to call it after a compaction | Codex, 20 reports: did not call it, and wrote the next task with none of the 11 values that applied. Claude, 12 reports: called it once; its control had the 11 values without the tool, so this run shows the call and no recovery |
+| Claude's `SessionStart` hook with source `compact`, the block in one piece (two runs) | 17 of 139 in both. The [hooks reference](https://code.claude.com/docs/en/hooks) gives 10,000 characters as the limit, past which Claude gets a preview and a file path |
+| The same hook, the block split into parts of at most 9,000 characters, 12 reports | 139 of 139 |
+| Codex, `thread/inject_items` once after the compaction, 20 reports, with the role `user` | 139 of 139. The next task used 9 of the 11 values, against none in the controls |
+| Codex, the same with the role `user` at each of two automatic compactions, one before a turn and one in the middle of it | 139 of 139. The task written in that turn used 11 of the 11 values, against none without the injection |
 | A `SessionStart` hook given to Codex's app-server with `-c` | Did not run |
 
-**Decided: the Agent presents the block again by itself, right after each compaction of the coordinator.** It is the block the coordinator was started with, so decision 7 holds: changed instructions still reach
-only new sessions. The agent is not relied on to notice the loss.
+An injection with the role `developer` worked as well and is not used: it would rank the block above the member's own messages, against decision 5.
 
-A kind can coordinate only when presenting the block again has been measured for it: at first Claude, and Codex as a Managed session. Not measured: Codex in a terminal, every other kind, and an injection into Codex
-when it compacts in the middle of a turn, which has to be tried before Codex is offered.
+**Decided: the Agent presents the block again by itself, right after each compaction of the current coordinator's conversation.**
+
+- It is the block the coordinator was started with, so decision 7 holds: changed instructions still reach only new sessions. The first task is not sent again.
+- It has the standing it had in the first prompt (decision 5): context that overrides none of the other instructions and approves nothing. For Codex that is the role `user`. A hook's text reaches Claude as a system reminder, so
+  the block keeps the sentence that says this.
+- Working sessions, a fork of the coordinator and a former coordinator do not get it.
+- The agent is not relied on to notice the loss.
+
+A kind can be chosen as the coordinator only when this has been shown for it in a real session. The candidates are Claude and Codex as a Managed session. The tests above drove the CLIs directly. Still to be shown in Agent Fleet
+itself, before each is offered (#7059): the delivery through the Agent, and for Claude an automatic compaction and a second one. Codex in a terminal and every other kind are not candidates until they are measured.
 
 Set aside: the tool alone, for the result above; and a button in the Console, because the coordinator works while the member is away.
 
 ### What waking the coordinator costs
 
-Three short answers reached a conversation of 139,000 tokens (Claude Sonnet, at list price):
+Three short answers reached a conversation of 139,000 tokens (Claude Sonnet, one comparison, at list price, with the prompt cache warm):
 
 | | Cost |
 |---|---|
 | Three answers, three turns | $0.057 |
 | The same answers in one turn | $0.021 |
-| One wake after the prompt cache has expired (calculated from the unit prices) | about $0.56 |
 
-**Decided: answers are not put together.** They arrive as messages between sessions do today. Joining them saves about $0.02 for each answer. The expensive wake is the one after a long gap, which joining does not
+A wake after the cache has expired was not observed. Writing 139,000 tokens to the cache again at $4 per million, the rate that fits the costs the CLI reported, comes to about $0.56.
+
+**Decided: answers are not put together.** They arrive as messages between sessions do today. Joining the three saved $0.036, about $0.02 for each turn avoided. The expensive wake is the one after a long gap, which joining does not
 avoid, and holding answers back could cause it.
 
 ## Order of work
 
 1. The object with its instructions and repositories, a list of projects in the Console with an entry to edit one and start sessions from it, delivery of the block, attachments included, and memory across the listed repositories. It is useful
    without a coordinator.
-2. The measurements above, then the coordinator, the project's view and pausing.
+2. The measurements of the open questions, then the coordinator, the project's view and pausing.
 3. Then, from use: a memory scope of the project's own (for what belongs to no single repository), schedules, export.
 
 ## Alternatives set aside
