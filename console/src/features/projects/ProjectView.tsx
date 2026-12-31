@@ -27,6 +27,8 @@ import { useSessionActions } from "../sessions/useSessionActions.tsx";
 import { observedWaitingAt } from "../sessions/waiting.ts";
 import { CoordinatorStart } from "./CoordinatorStart.tsx";
 import { projectMembers } from "./members.ts";
+import { isPaused } from "./api.ts";
+import { PauseButton, PausePanel } from "./ProjectPause.tsx";
 import type { ProjectGroup } from "./members.ts";
 import { useProjects, useProjectsStore } from "./store.ts";
 import "../overview/overview.css";
@@ -97,7 +99,8 @@ export function ProjectView({ paneId, projectId, showList = false, active, heade
     <div ref={root} className={cx("pjv", showTalk && !narrow && "pjv--both")}>
       <ViewHead actions={headerActions}>
         <strong className="pjv-name">{project?.name ?? tr("pane.kind.project")}</strong>
-        {running && loaded && project && <CoordinatorStart key={scope} project={project} current={coordinator ?? undefined} />}
+        {running && loaded && project && !isPaused(project) && <CoordinatorStart key={scope} project={project} current={coordinator ?? undefined} />}
+        {running && project && <PauseButton key={`${scope} pause`} project={project} />}
         {coordinator && narrow && (
           <span className="pjv-switch" role="group" aria-label={tr("pjx.view_switch")}>
             <Button small variant="ghost" aria-pressed={!showList} onClick={() => show(false)}>{tr("pjx.view_talk")}</Button>
@@ -118,6 +121,7 @@ export function ProjectView({ paneId, projectId, showList = false, active, heade
           </section>
         )}
         {(!showTalk || !narrow) && <section className="pjv-sessions" aria-label={tr("pjx.view_sessions")}>
+          {running && loaded && project && <PausePanel key={scope} project={project} sessions={sessions} />}
           {groups.map(({ group, sessions: rows }) => (
             <div key={group}>
               <h3 className="ovw-gtitle">

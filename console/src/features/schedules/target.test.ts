@@ -136,6 +136,11 @@ describe("targetReason", () => {
     expect(targetReason({ kind: "archived" }, tg, "fail")).toBe(t("sched.target_archived_fail", { name: "sOne" }));
     expect(targetReason({ kind: "archived" }, tg, "recreate")).toBe(t("sched.target_archived_recreate", { name: "sOne" }));
   });
+  it("an archived target of a project gets no new session, whatever the policy", () => {
+    const row = { name: "sOne", projectId: "prj_1" } as Session;
+    const st = deriveTargetState(tg, { sessions: [], sessionsLoaded: true, archived: [row], running: true, convs: null });
+    for (const policy of ["fail", "recreate"] as const) expect(targetReason(st, tg, policy)).toBe(t("sched.target_archived_project", { name: "sOne" }));
+  });
   it("a retired target says it will not be started by a run", () => {
     expect(targetReason({ kind: "retired" }, tg, "recreate")).toBe(t("sched.target_retired_hint", { name: "sOne" }));
   });

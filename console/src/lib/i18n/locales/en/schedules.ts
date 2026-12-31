@@ -96,6 +96,7 @@ export const schedules: Record<keyof typeof jaSchedules, string> = {
   "sched.target_unknown": "Can't tell whether the target session still exists right now.",
   "sched.target_archived": "Target archived",
   "sched.target_archived_fail": "Session {name} is archived. The next run will be skipped.",
+  "sched.target_archived_project": "Session {name} is archived. It belongs to a project, so no run starts a new session in its place. Restore it, or choose another target.",
   "sched.target_archived_recreate": "Session {name} is archived. The next run will start a new session in its place.",
   "sched.target_handed": "Handed over to",
   "sched.target_handed_hint": "The conversation of {name} moved to another agent.",

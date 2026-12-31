@@ -144,6 +144,29 @@ func TestMessagesWaitForTheMember(t *testing.T) {
 	}
 }
 
+// The row says that something waits only while the member can take it up.
+func TestTheRowOffersTheTakeUp(t *testing.T) {
+	p := newArrivalProbe(t)
+	offered := func(when string, want bool) {
+		t.Helper()
+		if got := wireSession(readBack(t, "own"), false).HeldByPause; got != want {
+			t.Errorf("%s: offered %v", when, got)
+		}
+	}
+	p.events["own"] = time.Now()
+	offered("paused", false)
+	p.ask(HandleProjectLift)
+	offered("lifted", true)
+	at := p.events["own"]
+	delete(p.events, "own")
+	offered("nothing waits", false)
+	p.events["own"] = at
+	if status, out := p.signed(HandleProjectTakeUp, map[string]any{"session": "own"}); status != http.StatusOK {
+		t.Fatalf("taken up: %d %v", status, out)
+	}
+	offered("taken up", false)
+}
+
 func TestWatchesWaitForTheMember(t *testing.T) {
 	f := newWatchFixture(t) // first: it has a sessions directory of its own
 	p := newArrivalProbe(t)

@@ -240,6 +240,20 @@ func hasHeldBack(m session.Meta) bool {
 	return ok && heldBackFor(m, since) || peersHeldBack(m)
 }
 
+// offersTakeUp is hasHeldBack for the session's row, false while a take-up would be refused. It looks at
+// what waits only after a pause that the member has not taken up, which spares every other row the reads.
+func offersTakeUp(m session.Meta) bool {
+	if m.Archived {
+		return false
+	}
+	paused := false
+	held, err := projectsHolding(m, func(p *projectx.Pause) bool {
+		paused = paused || p.InForce()
+		return p.HoldsBack(m.Name, time.Time{})
+	})
+	return err == nil && !paused && len(held) > 0 && hasHeldBack(m)
+}
+
 var takeUps sync.Map // session name -> *sync.Mutex
 
 // HandleProjectTakeUp is POST /projects/take-up: the member lets go what a pause that has ended still

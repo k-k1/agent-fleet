@@ -175,6 +175,8 @@ export interface Session {
   };
   /** It is the project's current coordinator. */
   coordinator?: boolean;
+  /** Messages or watches wait for it since a pause of its project that has ended. */
+  heldByPause?: boolean;
   // The image studio this session is bound to (ADR 0100 decision 2); such a session opens in
   // the studio pane, not the mirror. Absent for an ordinary session.
   studio?: string;

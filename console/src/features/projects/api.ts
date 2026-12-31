@@ -11,6 +11,17 @@ export interface ProjectRepo {
   state: ProjectRepoState;
 }
 
+/** The project's last pause (ADR 0158 decision 15). */
+export interface ProjectPause {
+  at: string;
+  /** When it ended, "" while the project is paused. */
+  lifted: string;
+  /** Some of the sessions may still run. */
+  stopping: boolean;
+  /** The sessions it stopped, by name. They can be archived or deleted since. */
+  stopped: string[];
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -20,6 +31,7 @@ export interface Project {
   revision: number;
   createdAt: string;
   updatedAt: string;
+  pause?: ProjectPause;
 }
 
 export interface ProjectDraft {
@@ -78,3 +90,11 @@ export const updateProject = (p: Project, d: ProjectDraft): Promise<Written> =>
 
 export const deleteProject = (p: Project): Promise<Written> =>
   write("api/projects/delete", { id: p.id, revision: p.revision });
+
+export const isPaused = (p: Project | undefined): boolean => !!p?.pause && !p.pause.lifted;
+
+export const pauseProject = (id: string): Promise<Written> => write("api/projects/pause", { id });
+export const liftProject = (id: string): Promise<Written> => write("api/projects/lift", { id });
+
+/** Lets go what a pause that has ended still holds back for one session, and starts it for that. */
+export const takeUpHeld = (session: string) => post<{ session: string }>("api/projects/take-up", { session }, (r) => r.session === session);

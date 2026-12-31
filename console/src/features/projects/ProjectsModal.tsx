@@ -13,7 +13,7 @@ import type { Repo } from "../repos/store.ts";
 import { ProjectForm } from "./ProjectForm.tsx";
 import { ProjectLaunch } from "./ProjectLaunch.tsx";
 import { useSharing } from "./useSharing.ts";
-import { deleteProject } from "./api.ts";
+import { deleteProject, isPaused } from "./api.ts";
 import type { Project } from "./api.ts";
 import { openProject } from "./open.ts";
 import { useProjects, useProjectsStore } from "./store.ts";
@@ -126,7 +126,9 @@ export function ProjectsModal({ onClose, onLaunched }: {
                       <span className="muted">{p.repos.length ? p.repos.map((r) => r.folder).join(", ") : tr("pjx.no_repos")}</span>
                       {broken.length > 0 && <span className="pjx-warn">{tr("pjx.row_broken", { folders: broken.join(", ") })}</span>}
                       {open.length > 0 && <span className="pjx-warn">{tr("pjx.row_shared", { folders: open.join(", ") })}</span>}
-                      {usable.length > 0 ? (
+                      {isPaused(p) ? (
+                        <span className="pjx-warn">{tr("pjx.row_paused")}</span>
+                      ) : usable.length > 0 ? (
                         <div className="pjx-starts">
                           {usable.map((repo) => (
                             <Button key={repo.name} small icon="play" disabled={busy} aria-label={tr("pjx.start_in", { name: p.name, folder: repo.name })} onClick={() => setLaunching({ project: p, repo })}>

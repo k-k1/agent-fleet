@@ -46,7 +46,8 @@ export function findConv(convs: ConversationMeta[] | null, name: string): Conver
  *  none      — the schedule names no target */
 export type TargetState =
   | { kind: "live" }
-  | { kind: "archived" }
+  /** `ofProject`: no run starts a new session in its place (ADR 0158 decision 15). */
+  | { kind: "archived"; ofProject?: boolean }
   | { kind: "handed"; to: string }
   | { kind: "retired" }
   | { kind: "gone" }
@@ -82,7 +83,9 @@ export function deriveTargetState(target: ScheduleTarget | null, l: TargetLists)
     return l.running && live.retired && !live.alive ? { kind: "retired" } : { kind: "live" };
   }
   if (!l.archived) return { kind: "unknown" };
-  return l.archived.some((x) => x.name === target.name) ? { kind: "archived" } : { kind: "gone" };
+  const shelved = l.archived.find((x) => x.name === target.name);
+  if (!shelved) return { kind: "gone" };
+  return shelved.projectId ? { kind: "archived", ofProject: true } : { kind: "archived" };
 }
 
 /** Does the state deserve a badge? */
@@ -177,6 +180,7 @@ export function targetReason(st: TargetState, target: ScheduleTarget | null, pol
     case "unknown":
       return t("sched.target_unknown");
     case "archived":
+      if (st.ofProject) return t("sched.target_archived_project", { name });
       return t(policy === "fail" ? "sched.target_archived_fail" : "sched.target_archived_recreate", { name });
     case "handed":
       return t("sched.target_handed_hint", { name });
