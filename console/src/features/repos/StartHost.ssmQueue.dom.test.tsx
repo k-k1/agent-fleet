@@ -199,6 +199,19 @@ describe("two SSM sign-ins", () => {
     expect(document.activeElement).toBe(loginPanel());
   });
 
+  // A touch device focuses nothing in a dialog by itself, so the focus can be on the body while a
+  // dialog on top is the one in use.
+  it("leave the focus on the body when the first had none of it", async () => {
+    await act(async () => useLaunchTarget.getState().open({ name: "app", path: "/home/dev/repos/app", branch: "main" } as never));
+    await settle();
+    await act(async () => (document.activeElement as HTMLElement | null)?.blur());
+    expect(document.activeElement).toBe(document.body);
+    ready.add("ssm-1");
+    await wait(1600);
+    expect(shown()).toBe("ssm-2");
+    expect(document.activeElement).toBe(document.body);
+  });
+
   it("leave a dialog opened over the first in front when that one is ready", async () => {
     await act(async () => useLaunchTarget.getState().open({ name: "app", path: "/home/dev/repos/app", branch: "main" } as never));
     await settle();

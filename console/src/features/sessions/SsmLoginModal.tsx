@@ -7,7 +7,8 @@
 //   ready     → onReady(name) so the caller attaches
 //   error     → shows the failure
 // `start` (resume) first POSTs /start; `force` re-authenticates.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { MutableRefObject } from "react";
 import { Modal } from "../../ui/Modal.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { useT } from "../../lib/i18n/index.ts";
@@ -24,7 +25,8 @@ interface SsmLoginModalProps {
 
 export function SsmLoginModal({ name, start = false, force = false, onReady, onCancel }: SsmLoginModalProps) {
   const tr = useT();
-  const opened = useRef(name);
+  // Set by a step that goes with the focus in it, read by the one that takes its place.
+  const focusTaken = useRef(false);
 
   const cancel = async () => {
     // Fresh create (New Session): delete the just-created session (it goes to the trash like
@@ -55,26 +57,31 @@ export function SsmLoginModal({ name, start = false, force = false, onReady, onC
       }}
     >
       {/* Keyed: nothing read or polled for one session, and no focus on its Cancel, reaches the next. */}
-      <SsmLoginStep key={name} replaced={name !== opened.current} name={name} start={start} force={force} onReady={onReady} onCancel={cancel} />
+      <SsmLoginStep key={name} focusTaken={focusTaken} name={name} start={start} force={force} onReady={onReady} onCancel={cancel} />
     </Modal>
   );
 }
 
-function SsmLoginStep({ replaced, name, start, force, onReady, onCancel }: Required<SsmLoginModalProps> & { replaced: boolean }) {
+function SsmLoginStep({ focusTaken, name, start, force, onReady, onCancel }: Required<SsmLoginModalProps> & { focusTaken: MutableRefObject<boolean> }) {
   const body = useRef<HTMLDivElement>(null);
+  const footer = useRef<HTMLElement>(null);
   const [phase, setPhase] = useState("pending");
   const [url, setUrl] = useState("");
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
   const tr = useT();
 
-  // A step that took another's place removed whatever of it had the focus. The dialog gets it, so
-  // the next sign-in is announced and keys start from it. Focus elsewhere (a dialog on top) stays. A
-  // panel summons no soft keyboard, so touch devices need no exception.
-  useEffect(() => {
-    if (replaced && document.activeElement === document.body) body.current?.closest<HTMLElement>(".ui-modal")?.focus();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  // A step that took another's place may have removed the control that had the focus. The dialog
+  // gets it then, so the next sign-in is announced and keys start from it. Only then: with the focus
+  // on the body, a dialog on top may be the one in use (a touch device focuses nothing by itself).
+  // A layout effect, because its cleanup still sees the focus before the contents leave the DOM.
+  useLayoutEffect(() => {
+    const own = [body.current, footer.current];
+    if (focusTaken.current) body.current?.closest<HTMLElement>(".ui-modal")?.focus();
+    return () => {
+      focusTaken.current = own.some((el) => el?.contains(document.activeElement));
+    };
+  }, [focusTaken]);
 
   useEffect(() => {
     let alive = true;
@@ -133,7 +140,7 @@ function SsmLoginStep({ replaced, name, start, force, onReady, onCancel }: Requi
           <p className="ui-field-hint">{tr("sx.ssm_connecting")}</p>
         )}
       </div>
-      <footer className="ui-modal-foot">
+      <footer className="ui-modal-foot" ref={footer}>
         <Button variant="ghost" onClick={onCancel}>
           {tr("sx.cancel")}
         </Button>
