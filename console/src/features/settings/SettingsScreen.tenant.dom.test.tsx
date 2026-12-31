@@ -178,7 +178,8 @@ describe("the Tenant scope", () => {
   it.each([
     ["the tenants as they were", { tenants: [{ slug: "acme", name: "Old Corp" }], super_admin: true }],
     ["a refusal", { error: { code: "forbidden" } }],
-    ["no answer at all", null],
+    ["an answer that cannot be read", null],
+    ["a failure", new Error("offline")],
   ])("keeps what was typed when a read from before it was left brings %s", async (_what, late) => {
     held = [];
     await open(() => ui.getState().openTenantSettings("limits"));
@@ -188,7 +189,7 @@ describe("the Tenant scope", () => {
     await run(() => second({ tenants: [{ slug: "acme", name: "Acme Corp" }], super_admin: true }));
     const field = () => q<HTMLInputElement>('.settings-content input[type="number"]')!;
     await type(field(), "77");
-    await run(() => first(late));
+    await run(() => first(late instanceof Error ? Promise.reject(late) : late));
     expect(field()?.value).toBe("77");
     expect(q(".settings-tenant-name")!.textContent).toBe("Acme Corp");
   });
