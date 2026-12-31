@@ -148,6 +148,25 @@ describe("the settings search", () => {
     expect(chosen()).toBe("sessions.budget");
   });
 
+  it.each(["tap", "Enter"])("shows the page last open before it scrolls to a result on it (%s)", async (how) => {
+    const shown: boolean[] = [];
+    Element.prototype.scrollIntoView = function (this: HTMLElement) {
+      if (this.dataset.settingsItem === "display.terminal-font") shown.push(!!this.closest(".settings-layout.entered"));
+    };
+    await open();
+    expect(q(".settings-layout.entered")).toBeNull();
+    await type("font");
+    if (how === "tap") {
+      act(() => q('[data-hit="display.terminal-font"]')!.click());
+      await settle();
+    } else {
+      while (chosen() !== "display.terminal-font" && chosen() !== hits().at(-1)) await press("ArrowDown");
+      await press("Enter");
+    }
+    expect(shown.length).toBeGreaterThan(0);
+    expect(shown).not.toContain(false);
+  });
+
   it("opens a page from its result", async () => {
     await open();
     await type("読み上げ");
