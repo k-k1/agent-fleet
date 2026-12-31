@@ -190,17 +190,21 @@ const storedLimits = (tenant: Tenant | null | undefined) => ({
   patMaxDays: (tenant?.pat_max_days || 0) as number | string,
 });
 
+/** A number as a save sends it. Blank stays blank although a save makes it zero: it is also what a
+ *  number field reads as while it holds something unfinished ("1e"), which is unsaved input. */
+const sentNumber = (v: number | string) => (v === "" ? "" : +v || 0);
+const sentWhole = (v: number | string) => (v === "" ? "" : Math.round(+v || 0));
+
 /** Those fields the way a save sends them. What is unsaved is judged on this too: a space or a
  *  leading zero that a save drops is no change. */
 const sentLimits = (f: ReturnType<typeof storedLimits>): ReturnType<typeof storedLimits> => ({
   ...f,
-  maxWs: +f.maxWs || 0,
-  maxSs: +f.maxSs || 0,
-  // Blank is refused, or means "not read yet"; it is not zero.
-  memoRunLimit: f.memoRunLimit === "" ? "" : Number(f.memoRunLimit),
-  maxRepos: +f.maxRepos || 0,
-  maxLfsMb: Math.round(+f.maxLfsMb || 0),
-  maxWsMemMb: Math.round(+f.maxWsMemMb || 0),
+  maxWs: sentNumber(f.maxWs),
+  maxSs: sentNumber(f.maxSs),
+  memoRunLimit: sentNumber(f.memoRunLimit),
+  maxRepos: sentNumber(f.maxRepos),
+  maxLfsMb: sentWhole(f.maxLfsMb),
+  maxWsMemMb: sentWhole(f.maxWsMemMb),
   sessIdle: f.sessIdle.trim(),
   wsIdle: f.wsIdle.trim(),
   refreshQuiet: f.refreshQuiet.trim(),
@@ -208,7 +212,7 @@ const sentLimits = (f: ReturnType<typeof storedLimits>): ReturnType<typeof store
   bgHold: f.bgHold.trim(),
   homeHib: f.homeHib.trim(),
   homeBackup: f.homeBackup.trim(),
-  patMaxDays: Math.round(+f.patMaxDays || 0),
+  patMaxDays: sentWhole(f.patMaxDays),
 });
 
 // TenantLimits — the tenant-wide limits and idle auto-stop (super_admin only).

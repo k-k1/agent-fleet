@@ -200,6 +200,17 @@ describe("a field that was changed is not saved", () => {
     }
   });
 
+  // jsdom, like a browser, reads "" from a number field that holds "1e".
+  it.each(["workspaces", "sessions", "repositories", "lfs", "workspace-memory", "token-days"])("an unfinished number in the limits, where zero is stored: %s", async (item) => {
+    await act(async () => root.render(<DirtyScope onChange={onChange}><TenantLimits slug="acme" tenant={{ slug: "acme", name: "Acme" } as never} hasPool onChanged={none} /></DirtyScope>));
+    const field = () => document.querySelector<HTMLInputElement>(`[data-settings-item="tenant.limits.${item}"] input`)!;
+    expect([field().value, dirty]).toEqual(["0", false]);
+    await set(field(), "1e");
+    expect([field().value, dirty]).toEqual(["", true]);
+    await set(field(), "0");
+    expect(dirty).toBe(false);
+  });
+
   it("a member to add, but not the role left chosen after one was added", async () => {
     await act(async () => root.render(<DirtyScope onChange={onChange}><MembersPanel slug="acme" isSuper onOpenMember={none} /></DirtyScope>));
     await settle();
