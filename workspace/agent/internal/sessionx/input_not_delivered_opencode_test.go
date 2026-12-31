@@ -294,16 +294,21 @@ func TestConfirmedSendToOpencodePane(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// The cases that see the row return at once; the others wait this out.
 			prev := sourceConfirmWindow
 			t.Cleanup(func() { sourceConfirmWindow = prev })
 			sourceConfirmWindow = 2 * time.Second
-			if c.takes == "reply OK" {
-				// The send returns at the first poll that sees the row, so this costs nothing. A
-				// window that can end first answers 502 or "unjudged" on a loaded host; it has to
-				// outlast the writer below.
-				sourceConfirmWindow = time.Minute
-			}
 			done := make(chan struct{})
+			// No probe reads the store before the writer below is finished with it. Otherwise a
+			// slow host ends the window first, and "input overtaken" passes without the other
+			// prompt ever being judged, or reads a store mid-commit and answers "unjudged".
+			editLiveStateTraits(t, m.Kind, func(tr *agents.LiveStateTraits) {
+				seenBy := tr.PromptSeen
+				tr.PromptSeen = func(meta session.Meta, since time.Time, prompt string) (bool, bool) {
+					<-done
+					return seenBy(meta, since, prompt)
+				}
+			})
 			go func() {
 				defer close(done)
 				if c.takes == "" {
