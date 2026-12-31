@@ -98,7 +98,9 @@ export const isNamed = (kind: CardKind, catalog: Pick<MemberCatalog, "kinds" | "
 
 export type AgentState = "usable" | "attention" | "used-up" | "none" | "off" | "unknown";
 
-/** The route of the agent's own login, which is what `expired` of its connection is about. */
+/** The route of the agent's own login, which is what `expired` of its connection is about. Pi has none
+ *  here: GET /connections does not know its login, and the Agent checks it before it counts the route
+ *  as usable. */
 const loginRoute = (kind: CardKind) => CARD_ROUTES[kind]?.find((r) => /-(login|subscription)$/.test(r));
 const connOf = (kind: CardKind, conns: ConnectionsStatus | null) => conns?.[kind as keyof ConnectionsStatus] as ProviderConn | undefined;
 
@@ -109,9 +111,8 @@ export function routeState(kind: CardKind, route: string, access: Pick<AgentAcce
   const login = route === loginRoute(kind);
   if (login && connOf(kind, access.conns)?.expired) return "attention";
   if (exhaustedRoutes(live).some((p) => p.route === route)) return "used-up";
-  if (!live?.usableRoutes) return "unknown";
-  if (!live.usableRoutes.includes(route)) return "none";
-  return login && !access.conns ? "unknown" : "usable";
+  if (!live?.usableRoutes || (login && !access.conns)) return "unknown";
+  return live.usableRoutes.includes(route) ? "usable" : "none";
 }
 
 /** Whether the rail lists the agent apart from those in use. The connections do not have to be in for

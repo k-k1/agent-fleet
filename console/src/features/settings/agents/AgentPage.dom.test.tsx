@@ -134,8 +134,18 @@ describe("an agent's page", () => {
     conns = { error: { code: "http_502" } };
     await mount();
     expect(rows("claude").map((r) => r[1] ?? "")).toEqual(["", t("agentpage.state_none")]);
+    // Codex has no usable route: its login may have expired as well as never been there.
+    expect(rows("codex").map((r) => r[1] ?? "")).toEqual(["", t("agentpage.state_none")]);
     expect(page("claude").querySelector(".agent-page-name .agent-state")?.textContent ?? "").toBe("");
     expect(page("agents").querySelector('tr[data-agent="claude"] td:last-child')!.textContent).toBe("");
+  });
+
+  it("takes the Agent's word for Pi's login, which the connections do not hold", async () => {
+    kinds = catalogOf([{ kind: "pi", routes: ["chatgpt-subscription"], usableRoutes: ["chatgpt-subscription"] }]);
+    conns = { error: { code: "http_502" } };
+    await mount();
+    expect(rows("pi").map((r) => r[1])).toEqual([t("agentpage.state_usable")]);
+    expect(overview()).toEqual([["pi", t("agentpage.state_usable")]]);
   });
 
   it("gives no state of a provider the Agent could not tell in time", async () => {
