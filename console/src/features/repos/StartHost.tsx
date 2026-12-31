@@ -124,27 +124,33 @@ export function StartHost() {
   // new scope, and a late answer from the previous one must not close or empty it.
   const switches = useScopeSwitches((s) => s.n);
   const isCurrent = () => openedRef.current === opened && useScopeSwitches.getState().n === switches;
-  // The SSO handshake of an SSM session created in the hub. Held here and not in the hub: a
+  // The SSO handshakes of SSM sessions created in the hub. Held here and not in the hub: a
   // space-seeded opening unlocks the hub, which can then be closed with the older create still
-  // out. `close` is the onClose of the opening the session was created in, which does nothing once
-  // a newer one has the hub. Shown only in the scope it was created in: in another one it would
-  // poll, and delete on cancel, a session name that means something else there.
+  // out, or connected again. `close` is the onClose of the opening the session was created in,
+  // which does nothing once a newer one has the hub. Shown only in the scope it was created in: in
+  // another one it would poll, and delete on cancel, a session name that means something else there.
   const refreshSessions = useSessionsStore((s) => s.refresh);
-  const [ssmLogin, setSsmLogin] = useState<{ run: number; name: string; close: () => void } | null>(null);
-  const login = ssmLogin?.run === switches ? ssmLogin : null;
+  const [ssmLogins, setSsmLogins] = useState<{ run: number; chain: number; name: string; close: () => void }[]>([]);
+  // One at a time, in the order the creates answered: the one shown is never replaced mid sign-in,
+  // and the next shows when it ends. A chain is one dialog whose contents change, so the next does
+  // not jump above a dialog opened over the one before it.
+  const chains = useRef(0);
+  const login = ssmLogins.find((l) => l.run === switches) ?? null;
   // Dialogs stack in mount order, so a hub opened while a login shows alone would cover it: the
-  // hub waits for that login to end. Not mounted again above it, which would restart its poll.
-  const [hubWaitsFor, setHubWaitsFor] = useState<object | null>(null);
-  const hubWaits = !!login && hubWaitsFor === login;
-  // A login already shown stays: a second create still out must not replace it mid sign-in.
+  // hub waits for the chain to end. Not mounted again above it, which would restart its poll.
+  const [hubWaitsFor, setHubWaitsFor] = useState<number | null>(null);
+  const hubWaits = !!login && hubWaitsFor === login.chain;
   const onSsmStarted = (name: string, close: () => void) => {
     const run = useScopeSwitches.getState().n;
-    setSsmLogin((cur) => (cur?.run === run ? cur : { run, name, close }));
+    const fresh = ++chains.current; // used only when this one starts a chain
+    setSsmLogins((cur) => {
+      const live = cur.filter((l) => l.run === run);
+      return [...live, { run, chain: live[0]?.chain ?? fresh, name, close }];
+    });
   };
-  // Only this one: a cancel answers after its session's delete, when a login of the next scope can
-  // be showing.
+  // Only this one: a cancel answers after its session's delete, when another login can be showing.
   const endLogin = () => {
-    setSsmLogin((cur) => (cur === login ? null : cur));
+    setSsmLogins((cur) => cur.filter((l) => l !== login));
     login?.close();
   };
   // The draft as this opening of the hub hands it to its forms. A form keeps the object it was
@@ -192,7 +198,7 @@ export function StartHost() {
       setProjects(false);
       setCarry(false);
       draft.reset({ prompt: seed.prompt, attachments: seed.attachments });
-      if (!show) setHubWaitsFor(login);
+      if (!show) setHubWaitsFor(login?.chain ?? null);
       setShow(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- draft.reset is a fresh closure each render
@@ -301,6 +307,7 @@ export function StartHost() {
           login goes would come up over a dialog opened on top of the login meanwhile. */}
       {login && (
         <SsmLoginModal
+          key={login.chain}
           name={login.name}
           onReady={(n) => {
             void refreshSessions();
