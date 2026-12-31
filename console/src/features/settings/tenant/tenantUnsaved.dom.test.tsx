@@ -42,10 +42,17 @@ const answer = (path: string): unknown => {
   if (path.includes("/sessions")) return { sessions: [] };
   return {};
 };
+/** From a save on, no read is answered: the page has the answer of the save alone. */
+let mute = false;
 vi.mock("../../../core/api/client.ts", async (importActual) => ({
   ...(await importActual<typeof import("../../../core/api/client.ts")>()),
-  api: (path: string) => Promise.resolve(answer(path)),
-  apiJSON: () => Promise.resolve({}),
+  api: (path: string) => (mute ? new Promise(() => {}) : Promise.resolve(answer(path))),
+  apiJSON: (path: string, _method: string, body: object) => {
+    mute = true;
+    const app = [jira, teams].find((a) => path.endsWith("/git-oauth/" + a.provider));
+    const defaults = path.endsWith("/member-defaults") && { defaults: body };
+    return Promise.resolve({ ...(app ?? (answer(path) as object)), ...body, ...defaults });
+  },
 }));
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 vi.mock("../../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => async () => true }));
@@ -114,7 +121,7 @@ async function change(within: string, at: number): Promise<() => Promise<unknown
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  dirty = false;
+  dirty = mute = false;
   sizing = {};
   github = { source: "custom", client_id: "gh", install_url: "" };
   host = document.body.appendChild(document.createElement("div"));
@@ -202,5 +209,32 @@ describe("a field that was changed is not saved", () => {
       await restore();
       expect(dirty).toBe(false);
     }
+  });
+});
+
+// The forms that stay on the page after a save; the others close.
+describe("a form that was saved has nothing unsaved, before anything is read again", () => {
+  const stays = ["the limits", "the login rules", "the network", "MCP sign-in", "SSH", "the machine", "the branch rules", "the member defaults", "an integration app with an expiry day", "an integration app with scope groups", "the GitHub app"];
+  it.each(stays)("%s", async (page) => {
+    const [, , node, within = "body"] = forms.find(([p]) => p === page)!;
+    await act(async () => root.render(<DirtyScope onChange={onChange}>{node}</DirtyScope>));
+    await settle();
+    const restore = page === "the branch rules" ? null : await change(within, 0);
+    if (!restore) await set(fields(within)[0], '[{"name":"x"}]');
+    expect(dirty).toBe(true);
+    await click(`${within} button.primary`);
+    expect([mute, dirty]).toEqual([true, false]);
+    // The value from before the save is no longer the stored one.
+    if (!restore) return;
+    await restore();
+    expect(dirty).toBe(true);
+  });
+
+  it("an integration app, for a space around its id", async () => {
+    await act(async () => root.render(<DirtyScope onChange={onChange}><TenantGitOAuthView slug="acme" /></DirtyScope>));
+    await settle();
+    const id = () => fields('[data-settings-target="teams"]')[0];
+    await set(id(), "app ");
+    expect(dirty).toBe(false);
   });
 });

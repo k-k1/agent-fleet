@@ -89,6 +89,28 @@ describe("a scope inside another", () => {
   });
 });
 
+describe("a form that was saved", () => {
+  let save: () => void;
+  const Form = ({ draft, stored }: { draft: string; stored: string }) => ((save = useReportEdited(draft, stored)), null);
+  const at = async (draft: string, stored: string) => {
+    await show(<Form draft={draft} stored={stored} />);
+    return dirty;
+  };
+
+  it("is compared with what was sent until the stored values are read again", async () => {
+    expect(await at("b", "a")).toBe(true);
+    await act(async () => save());
+    expect(dirty).toBe(false);
+    expect(await at("c", "a")).toBe(true);
+    expect(await at("a", "a")).toBe(true); // what is stored is "b" by now
+    expect(await at("b", "a")).toBe(false);
+    expect(await at("b", "b")).toBe(false);
+    expect(await at("a", "b")).toBe(true);
+    // Someone else set it back: what was sent then counts no more.
+    expect(await at("a", "a")).toBe(false);
+  });
+});
+
 describe("the forms", () => {
   it("a form that stays after its save is clean again", async () => {
     await show(<IdentityFields host="github.com" name0="Aoi" email0="aoi@example.test" />);

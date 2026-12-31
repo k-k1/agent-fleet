@@ -265,7 +265,7 @@ export function TenantLimits({
   }, [slug, tenant]);
   const typed: typeof stored = { maxWs, maxSs, memoRunLimit, maxRepos, maxLfsMb, maxWsMemMb, sessIdle, wsIdle, refreshQuiet, interIdle, bgHold, homeHib, homeBackup, allowUpd, signinStart, allowIngest, allowLlm, allowImage, termRetention, patMaxDays };
   // A number field holds text once it is typed in.
-  useReportEdited(Object.values(typed).map(String), Object.values(stored).map(String));
+  const markSaved = useReportEdited(Object.values(typed).map(String), Object.values(stored).map(String));
 
   const saveLimits = async () => {
     // The server always reports the effective default, so a blank field is an error (as 0 is).
@@ -310,6 +310,7 @@ export function TenantLimits({
     // on the server side in setTenantLimits). Keep the note about the numbers just entered
     // alongside the saved indicator; a toast would disappear and simply go unread.
     setBudget((isOk(res) && res.pool_budget) || null);
+    markSaved();
     setSaved(true);
     setTimeout(() => setSaved(false), 1500);
     onChanged();

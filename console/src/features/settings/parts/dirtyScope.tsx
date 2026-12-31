@@ -21,11 +21,18 @@ export function useReportDirty(dirty: boolean) {
 
 /** useReportEdited reports a form as edited while its input differs from what it opened with. `draft`
  *  is that input, as anything JSON can hold; `saved` is what to compare with where the form stays on
- *  the page after a save, or fills in what it has read only later. */
-export function useReportEdited(draft: unknown, saved?: unknown) {
+ *  the page after a save, or fills in what it has read only later.
+ *
+ *  It answers what a save calls once it went through. A form whose stored values come back only with
+ *  a later read, which can be slow or fail, is compared with what that save sent until they do. */
+export function useReportEdited(draft: unknown, saved?: unknown): () => void {
   const now = JSON.stringify(draft);
   const [opened] = useState(now);
-  useReportDirty(now !== (saved === undefined ? opened : JSON.stringify(saved)));
+  const stored = saved === undefined ? opened : JSON.stringify(saved);
+  const [sent, setSent] = useState<{ draft: string; over: string } | null>(null);
+  if (sent && sent.over !== stored) setSent(null);
+  useReportDirty(now !== (sent?.over === stored ? sent.draft : stored));
+  return () => setSent({ draft: now, over: stored });
 }
 
 /** DirtyScope calls onChange with whether any editor inside it is dirty, each time that changes. */

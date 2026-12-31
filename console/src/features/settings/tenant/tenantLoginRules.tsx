@@ -186,7 +186,7 @@ export function TenantLoginRules({
     setAutoJoin(tenant?.auto_join_domains || "");
     setDomains(tenant?.allowed_domains || "");
   }, [slug, tenant]);
-  useReportEdited([autoJoin, domains], [tenant?.auto_join_domains || "", tenant?.allowed_domains || ""]);
+  const markSaved = useReportEdited([autoJoin, domains], [tenant?.auto_join_domains || "", tenant?.allowed_domains || ""]);
 
   const save = async () => {
     const res = await putTenantLogin(slug, {
@@ -202,6 +202,7 @@ export function TenantLoginRules({
       toast(errText(res.error));
       return;
     }
+    markSaved();
     setSaved(true);
     setTimeout(() => setSaved(false), 1500);
     onChanged();

@@ -26,7 +26,7 @@ import { useLocale, useT } from "../../../lib/i18n/index.ts";
 import { guideLinkProps } from "../../../lib/guideDocs.ts";
 import { flashSettingsTarget } from "../parts/useSettingsTarget.ts";
 import { useSettingsUI } from "../store.ts";
-import { useReportDirty } from "../parts/dirtyScope.tsx";
+import { useReportDirty, useReportEdited } from "../parts/dirtyScope.tsx";
 
 export interface GitOAuthApp {
   provider: string;
@@ -316,10 +316,11 @@ function GitOAuthCard({
     setGroups(storedGroups ? storedGroups.split(",") : []);
   }, [storedGroups]);
   useReportDirty(
-    clientID !== (app.client_id || "") ||
+    // Trimmed as the save does it: storing the same id again gives nothing to fill the field in with.
+    clientID.trim() !== (app.client_id || "") ||
       secret !== "" ||
       (storedExpires !== null && storedExpires.day !== (app.secret_expires_on || "")) ||
-      directoryID !== (app.directory_id || "") ||
+      directoryID.trim() !== (app.directory_id || "") ||
       [...groups].sort().join(",") !== [...(app.scope_groups || [])].sort().join(","),
   );
 
@@ -557,9 +558,11 @@ function GitHubOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuth
     // is_default too: resetting an explicit row that named the default's own source changes
     // nothing else, and the form would keep an unsaved choice that the next save writes back.
   }, [app.source, app.client_id, app.install_url, app.is_default]);
-  useReportDirty(
-    source !== current ||
-      (source === "custom" && (clientID !== (app.client_id || "") || installURL !== (app.install_url ? appPage(app.install_url) : ""))),
+  // The other fields are drawn, and saved, only for the tenant's own app.
+  const own = (s: GitHubSource, id: string, url: string) => (s === "custom" ? [s, id, url] : [s]);
+  const markSaved = useReportEdited(
+    own(source, clientID, installURL),
+    own(current, app.client_id || "", app.install_url ? appPage(app.install_url) : ""),
   );
 
   const base = `api/admin/tenants/${encodeURIComponent(slug)}/git-oauth/github`;
@@ -584,6 +587,7 @@ function GitHubOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuth
         toast(errText(res.error), { kind: "warn" });
         return;
       }
+      markSaved();
       setSaved(true);
       setTimeout(() => setSaved(false), 1500);
       onChanged();
