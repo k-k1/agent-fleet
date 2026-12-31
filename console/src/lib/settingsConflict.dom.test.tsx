@@ -342,6 +342,89 @@ describe("what a tab may take for its own", { timeout: 60_000 }, () => {
     expect(localStorage.getItem("af-display-settings-owner")).toBe("mixed"); // no longer t|a's
   });
 
+  it.each([false, true])("does not mix a recorded owner's copy into what the server holds while the user is not known (older Agent: %s)", async (old) => {
+    const m = await import("./settings/repoMap.ts");
+    start({ workItemRepoMap: m.withRepoEntry({}, "jira:A", "a-repo", 100), ttsUserDict: "a-word=x", readerFont: "a-font" });
+    await openTab("t|a");
+    const own = m.withRepoEntry({}, "jira:B", "b-repo", 50);
+    const agentB = start({ workItemRepoMap: own, ttsUserDict: "" });
+    agentB.old = old;
+    const s = await openTab("", true);
+    await settle();
+    expect(agentB.requests.filter((r) => r.method !== "GET")).toEqual([]); // nothing goes out by itself
+    expect(m.liveRepoMap(s.getSettings().workItemRepoMap as never)).toEqual({ "jira:B": "b-repo" });
+    s.setSettings({ iconSet: "seti", ttsUserDict: s.getSettings().ttsUserDict + "b-word=y" });
+    await settle();
+    await s.refreshUIPrefs();
+    await settle();
+    expect(agentB.stored).toMatchObject({ iconSet: "seti", workItemRepoMap: own, ttsUserDict: "" });
+    expect(JSON.stringify(agentB.requests)).not.toMatch(/a-repo|a-word|a-font/);
+    expect(s.prefsSyncState()).toBe("pending");
+  });
+
+  it("keeps back a map changed on a recorded owner's copy before the read", async () => {
+    start({ agentLaunchDefaults: { claude: row("a-model") } });
+    await openTab("t|a");
+    const agentB = start({ agentLaunchDefaults: { claude: row("b-model") } });
+    vi.resetModules();
+    const s = await import("./settings.ts");
+    s.setPrefsOwnerSource(() => "");
+    const cur = s.getSettings().agentLaunchDefaults;
+    s.setSettings({ iconSet: "seti", agentLaunchDefaults: { ...cur, claude: { ...cur.claude, startMode: "plan" } } });
+    await s.hydrateUIPrefs();
+    await settle();
+    expect(agentB.stored).toMatchObject({ iconSet: "seti", agentLaunchDefaults: { claude: { model: "b-model", startMode: "normal" } } });
+    expect(JSON.stringify(agentB.requests)).not.toContain("a-model");
+  });
+
+  it("keeps the local copy, and what was changed on it, when the user turns out to be its owner", async () => {
+    start({ quickRepliesPinned: ["OK"], ttsUserDict: "a-word=x" });
+    await openTab("t|a");
+    agent.stored = { chatSize: 15 }; // the server lost them
+    let owner = "";
+    const s = await openTab("", true);
+    s.setPrefsOwnerSource(() => owner);
+    s.setSetting("ttsUserDict", s.getSettings().ttsUserDict + "\nmore=y");
+    await settle();
+    expect(s.prefsSyncState()).toBe("pending");
+    owner = "t|a"; // whoami answered
+    await s.resyncAccumulatedForIdentitySwitch();
+    await settle();
+    expect(agent.stored).toMatchObject({ quickRepliesPinned: ["OK"], ttsUserDict: "a-word=x\nmore=y", chatSize: 15 });
+    expect(s.prefsSyncState()).toBe("synced");
+    expect(localStorage.getItem("af-display-settings-owner")).toBe("t|a");
+  });
+
+  it("drops the local copy when the user turns out to be another one", async () => {
+    start({ quickRepliesPinned: ["a-pin"], readerFont: "a-font" });
+    await openTab("t|a");
+    const agentB = start({ chatSize: 15 });
+    let owner = "";
+    const s = await openTab("", true);
+    s.setPrefsOwnerSource(() => owner);
+    owner = "t|b";
+    const resync = s.resyncAccumulatedForIdentitySwitch();
+    expect(s.getSettings().quickRepliesPinned).toEqual([]); // at once, not only with the read
+    await resync;
+    s.setSetting("iconSet", "seti");
+    await settle();
+    expect(agentB.stored.iconSet).toBe("seti");
+    expect(JSON.stringify(agentB.requests)).not.toMatch(/a-pin|a-font/);
+  });
+
+  it("keeps the model of the older key when a new browser changes another field before its first read", async () => {
+    start({ defaultModel: "opus" });
+    localStorage.clear();
+    vi.resetModules();
+    const s = await import("./settings.ts");
+    s.setPrefsOwnerSource(() => "t|a");
+    const cur = s.getSettings().agentLaunchDefaults;
+    s.setSetting("agentLaunchDefaults", { ...cur, claude: { ...cur.claude, startMode: "plan" } });
+    await s.hydrateUIPrefs();
+    await settle();
+    expect(agent.stored.agentLaunchDefaults).toMatchObject({ claude: { model: "opus", startMode: "plan" } });
+  });
+
   it("counts a copy without what the Agent drops from it", async () => {
     start({ memoryReview: "z".repeat(30_000), ttsUserDict: "x".repeat(20_000) });
     const a = await openTab();
