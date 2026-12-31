@@ -1,9 +1,12 @@
 package main
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -425,4 +428,76 @@ func TestPruneKeepsCopilotWhenPackageUnreadable(t *testing.T) {
 		t.Fatalf("pruned %+v, want nothing", got)
 	}
 	assertVersions(t, copilotRoot(home), "1.0.73", "1.0.88")
+}
+
+// A process that exits during the scan answers ENOENT or ESRCH, whichever read hits it, and
+// is ignored; any other failure of the same read still fails the pass closed.
+func TestPruneIgnoresAProcessThatExitsDuringTheScan(t *testing.T) {
+	// cmdline is read only after a denied read, so its case denies exe first.
+	for _, read := range []string{"exe", "cwd", "maps", "fd", "fd/3", "cmdline"} {
+		for _, c := range []struct {
+			name  string
+			errno syscall.Errno
+			gone  bool
+		}{
+			{"ESRCH", syscall.ESRCH, true},
+			{"ENOENT", syscall.ENOENT, true},
+			{"EIO", syscall.EIO, false},
+		} {
+			t.Run(read+" "+c.name, func(t *testing.T) {
+				home, proc := isolateCLIVersions(t)
+				installCursor(t, home, "2026.07.20-8cc9c0b")
+				installCursor(t, home, "2026.09.23-86fc751")
+				fakeProcFiles(t, proc, "100", "/usr/bin/bash", nil, []string{"/dev/null"})
+				mustSymlink(t, "/", filepath.Join(proc, "100/cwd"))
+
+				pd := filepath.Join(proc, "100") + string(filepath.Separator)
+				hits := 0
+				fail := func(op, path string) error {
+					rel, ok := strings.CutPrefix(path, pd)
+					switch {
+					case !ok:
+						return nil
+					case rel == read:
+						hits++
+						return &fs.PathError{Op: op, Path: path, Err: c.errno}
+					case read == "cmdline" && rel == "exe":
+						return &fs.PathError{Op: op, Path: path, Err: syscall.EACCES}
+					}
+					return nil
+				}
+				oldLink, oldFile, oldDir := procReadlink, procReadFile, procReadDir
+				t.Cleanup(func() { procReadlink, procReadFile, procReadDir = oldLink, oldFile, oldDir })
+				procReadlink = func(p string) (string, error) {
+					if err := fail("readlink", p); err != nil {
+						return "", err
+					}
+					return oldLink(p)
+				}
+				procReadFile = func(p string) ([]byte, error) {
+					if err := fail("read", p); err != nil {
+						return nil, err
+					}
+					return oldFile(p)
+				}
+				procReadDir = func(p string) ([]os.DirEntry, error) {
+					if err := fail("readdir", p); err != nil {
+						return nil, err
+					}
+					return oldDir(p)
+				}
+
+				pruneOldCLIVersions(home, map[string]string{})
+
+				if hits == 0 {
+					t.Fatalf("the scan never read %s", read)
+				}
+				if c.gone {
+					assertVersions(t, cursorRoot(home), "2026.09.23-86fc751")
+				} else {
+					assertVersions(t, cursorRoot(home), "2026.07.20-8cc9c0b", "2026.09.23-86fc751")
+				}
+			})
+		}
+	}
 }

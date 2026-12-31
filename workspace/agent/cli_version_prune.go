@@ -26,7 +26,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"os/exec"
@@ -34,8 +36,23 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
+
+// The /proc reads of the in-use scan. Vars so tests can inject the kernel's errors: a fake
+// tree of plain files cannot make a readlink answer ESRCH.
+var (
+	procReadlink = os.Readlink
+	procReadFile = os.ReadFile
+	procReadDir  = os.ReadDir
+)
+
+// procGone says a /proc read failed because the process exited: ENOENT when it was reaped
+// before the open, ESRCH when between the open and the read.
+func procGone(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH)
+}
 
 // npmGlobalRoots are the node_modules trees a copilot install can live in (the lean
 // boot-install and the self-update shadow use ~/.local, a baked image /usr/local). A var
@@ -335,7 +352,7 @@ func (s cliVersionStore) versionsInUse() (map[string]bool, error) {
 			}
 		}
 	}
-	ents, err := os.ReadDir(procRoot)
+	ents, err := procReadDir(procRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -350,7 +367,7 @@ func (s cliVersionStore) versionsInUse() (map[string]bool, error) {
 			}
 			return fmt.Errorf("pid %s: %w", e.Name(), err)
 		}
-		exe, err := os.Readlink(filepath.Join(pd, "exe"))
+		exe, err := procReadlink(filepath.Join(pd, "exe"))
 		switch {
 		case err == nil:
 			note(exe)
@@ -361,24 +378,24 @@ func (s cliVersionStore) versionsInUse() (map[string]bool, error) {
 			if is {
 				used[v] = true
 			}
-		case !os.IsNotExist(err): // ENOENT: exited, a zombie or a kernel thread
+		case !procGone(err): // gone also covers a zombie and a kernel thread (ENOENT)
 			if err := unreadable(err); err != nil {
 				return nil, err
 			}
 			continue
 		}
-		cwd, err := os.Readlink(filepath.Join(pd, "cwd"))
+		cwd, err := procReadlink(filepath.Join(pd, "cwd"))
 		switch {
 		case err == nil:
 			note(cwd)
-		case !os.IsNotExist(err):
+		case !procGone(err):
 			if err := unreadable(err); err != nil {
 				return nil, err
 			}
 			continue
 		}
-		b, err := os.ReadFile(filepath.Join(pd, "maps"))
-		if err != nil && !os.IsNotExist(err) {
+		b, err := procReadFile(filepath.Join(pd, "maps"))
+		if err != nil && !procGone(err) {
 			if err := unreadable(err); err != nil {
 				return nil, err
 			}
@@ -389,16 +406,16 @@ func (s cliVersionStore) versionsInUse() (map[string]bool, error) {
 				note(line[i:])
 			}
 		}
-		fds, err := os.ReadDir(filepath.Join(pd, "fd"))
-		if err != nil && !os.IsNotExist(err) {
+		fds, err := procReadDir(filepath.Join(pd, "fd"))
+		if err != nil && !procGone(err) {
 			if err := unreadable(err); err != nil {
 				return nil, err
 			}
 			continue
 		}
 		for _, fd := range fds {
-			t, err := os.Readlink(filepath.Join(pd, "fd", fd.Name()))
-			if err != nil && !os.IsNotExist(err) {
+			t, err := procReadlink(filepath.Join(pd, "fd", fd.Name()))
+			if err != nil && !procGone(err) {
 				if err := unreadable(err); err != nil {
 					return nil, err
 				}
@@ -413,9 +430,9 @@ func (s cliVersionStore) versionsInUse() (map[string]bool, error) {
 // cmdlineMentions says whether a process's argv names this CLI anywhere; unreadable counts
 // as yes.
 func (s cliVersionStore) cmdlineMentions(pd string) bool {
-	b, err := os.ReadFile(filepath.Join(pd, "cmdline"))
+	b, err := procReadFile(filepath.Join(pd, "cmdline"))
 	if err != nil {
-		return !os.IsNotExist(err)
+		return !procGone(err)
 	}
 	m := s.mention
 	if m == "" {
