@@ -344,6 +344,7 @@ func (out *InterruptOutcome) noteCancellation(c inputCancellation) {
 
 // cancelInput separates a durable cancellation from a failure to clean it up.
 func (q *TurnQueue) cancelInput(in TurnInput, reason string) inputCancellation {
+	forgetRun(q.name, in.RunAt)
 	c := q.cancelStored(in, reason)
 	if c.removed || c.marked {
 		Withdrawn.Add(q.name, in.ClientMessageID)
@@ -389,6 +390,7 @@ func (q *TurnQueue) cancelStored(in TurnInput, reason string) inputCancellation 
 func (q *TurnQueue) AcceptRecorded(in TurnInput) string {
 	in.ClientMessageID = NormalizeMsgID(in.ClientMessageID)
 	q.queue = append(q.queue, in)
+	NotePrompt(q.name, in.RunAt)
 	q.holdInput(&q.queue[len(q.queue)-1])
 	return in.ClientMessageID
 }
@@ -408,6 +410,7 @@ func (q *TurnQueue) AcceptOutside(in TurnInput) (id string, dup bool) {
 	if q.ledger != nil && q.ledger.SeenOrRecord(q.name, in.ClientMessageID) {
 		return in.ClientMessageID, true
 	}
+	NotePrompt(q.name, in.RunAt)
 	q.noteAccepted(in)
 	return in.ClientMessageID, false
 }
@@ -947,6 +950,7 @@ func (q *TurnQueue) DropAll() {
 // noteDropped records in as lost without running. An input with a file waits for the next start;
 // the file is looked for as well, since a write reported as failed can have left one.
 func (q *TurnQueue) noteDropped(in TurnInput) {
+	forgetRun(q.name, in.RunAt)
 	if !in.onDisk && !heldExists(q.name, in.ClientMessageID) {
 		Withdrawn.Add(q.name, in.ClientMessageID)
 		NoteInputNotTaken(q.name, in, true)

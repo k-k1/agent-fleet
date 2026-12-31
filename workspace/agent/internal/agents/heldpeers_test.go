@@ -684,3 +684,85 @@ func TestAnOverRunBeingHandedOverStays(t *testing.T) {
 		t.Errorf("left %+v", held)
 	}
 }
+
+// The run's prompt is the last one until another is accepted by any way, or it goes without a turn.
+func TestLastPromptOfARun(t *testing.T) {
+	newQ(t, LedgerAtAccept)
+	began := time.Now()
+	member := TurnInput{Prompt: "m", ClientMessageID: "m", Origin: Origin{Kind: OriginMember}}
+	for name, c := range map[string]struct {
+		do   func(q *TurnQueue)
+		last bool
+	}{
+		"waits":           {func(*TurnQueue) {}, true},
+		"becomes a turn":  {func(q *TurnQueue) { q.Commit(q.Take()) }, true},
+		"steered over":    {func(q *TurnQueue) { q.AcceptOutside(member) }, false},
+		"recorded over":   {func(q *TurnQueue) { q.AcceptRecorded(member) }, false},
+		"removed":         {func(q *TurnQueue) { _, _ = q.Remove("run") }, false},
+		"lost":            {func(q *TurnQueue) { q.Drop(q.Take()) }, false},
+		"dropped on disk": {func(q *TurnQueue) { DropHeldOrigin(q.name, OriginSchedule, DropWithdrawn) }, false},
+		"another's drop":  {func(q *TurnQueue) { forgetRun(q.name, began.Add(-time.Minute)) }, true},
+	} {
+		q := NewTurnQueue("last", nil, LedgerAtAccept)
+		q.Accept(TurnInput{Prompt: "x", ClientMessageID: "run", Origin: Origin{Kind: OriginSchedule}, RunAt: began})
+		c.do(q)
+		if got := LastPromptOfRun("last", began); got != c.last {
+			t.Errorf("%s: %v", name, got)
+		}
+		DropHeld("last", DropTrashed)
+		NotePrompt("last", time.Time{})
+	}
+}
+
+func TestDropOverRunsSaysWhatMayBeLeft(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	newQ(t, LedgerAtAccept)
+	prev := RunOver
+	t.Cleanup(func() { RunOver = prev })
+	RunOver = func(string, time.Time) bool { return true }
+	if err := DropOverRuns("none"); err != nil {
+		t.Errorf("nothing held: %v", err)
+	}
+	NewTurnQueue("left", nil, LedgerAtAccept).Accept(TurnInput{Prompt: "x", ClientMessageID: "a", Origin: Origin{Kind: OriginSchedule}})
+	for _, c := range []struct {
+		what, path string
+		mode, then os.FileMode
+	}{
+		{"the directory", heldDir("left"), 0, 0o700},
+		{"the file", heldFile("left", "a"), 0, 0o600},
+		{"the removal", heldDir("left"), 0o500, 0o700},
+	} {
+		if err := os.Chmod(c.path, c.mode); err != nil {
+			t.Fatal(err)
+		}
+		err := DropOverRuns("left")
+		if e := os.Chmod(c.path, c.then); e != nil {
+			t.Fatal(e)
+		}
+		if err == nil || HeldCount("left") != 1 {
+			t.Errorf("%s: %v, %d left", c.what, err, HeldCount("left"))
+		}
+	}
+	if err := DropOverRuns("left"); err != nil || HeldCount("left") != 0 {
+		t.Errorf("%v, %d left", err, HeldCount("left"))
+	}
+}
+
+// A cancelled prompt whose file cannot be removed yet does not run either.
+func TestACancelledRunIsNotTheLastPrompt(t *testing.T) {
+	q := newQ(t, LedgerAtTake)
+	q.PersistAllInputs()
+	prev := removeCancelledHeldFile
+	t.Cleanup(func() { removeCancelledHeldFile = prev })
+	removeCancelledHeldFile = func(string) error { return os.ErrPermission }
+	began := time.Now()
+	q.Accept(TurnInput{Prompt: "x", ClientMessageID: "run", Origin: Origin{Kind: OriginSchedule}, RunAt: began})
+	if _, err := q.Remove("run"); err == nil {
+		t.Error("removed")
+	}
+	if LastPromptOfRun("tq", began) {
+		t.Error("still the last prompt")
+	}
+}

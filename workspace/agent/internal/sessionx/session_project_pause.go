@@ -504,8 +504,7 @@ func stopPaused(project string) {
 	}
 	if !p.InForce() { // lifted before this pass: the runs that waited are over all the same
 		if metas, unreadable, err := session.ListMetasChecked(); p != nil && err == nil {
-			dropPausedRuns(project, metas)
-			if len(unreadable) == 0 {
+			if dropPausedRuns(project, metas) && len(unreadable) == 0 {
 				runsDropped.Store(project, p.ID)
 			}
 		}
@@ -666,20 +665,17 @@ func notePause(write func(context.Context) error) error {
 }
 
 // SweepProjectPauses stops what still runs in a paused project (the reconciler's tick): a session
-// that could not be stopped, or a stop that an Agent's end cut short. A pause that has ended gets one pass
-// per process, for the runs it ended.
+// that could not be stopped, or a stop that an Agent's end cut short. A pause that has ended gets one
+// complete pass per process, for the runs it ended.
 func SweepProjectPauses() {
-	ps, err := projectx.List()
+	ps, err := projectx.Pauses()
 	if err != nil {
 		return // the member is told by every request about a project
 	}
 	var wg sync.WaitGroup
-	for _, p := range ps {
-		if p.Pause == nil {
-			continue
-		}
-		if done, _ := runsDropped.Load(p.ID); p.Pause.InForce() || done != p.Pause.ID {
-			wg.Go(func() { stopPaused(p.ID) })
+	for id, p := range ps {
+		if done, _ := runsDropped.Load(id); p.InForce() || done != p.ID {
+			wg.Go(func() { stopPaused(id) })
 		}
 	}
 	wg.Wait()

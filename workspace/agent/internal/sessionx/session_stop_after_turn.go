@@ -79,42 +79,38 @@ func HandleSessionStopAfterTurn(w http.ResponseWriter, r *http.Request) {
 // serializing, a list that started before this call would put the old meta back and the arm
 // would vanish with no error anywhere.
 func setStopArm(name string, on bool) (session.Meta, bool) {
-	m, ok := UpdateSessionMeta(name, func(m *session.Meta) bool {
-		if on {
-			m.StopAfterTurnAt = time.Now().Format(time.RFC3339)
-		} else {
-			m.StopAfterTurnAt = ""
-		}
-		// Whatever the user does to the arm now is theirs: the budget no longer owns it, and an
-		// arm it had displaced is superseded.
-		m.SpendCapArmAt, m.SpendCapArmPrev = "", ""
-		return true
-	})
+	m, ok := UpdateSessionMeta(name, func(m *session.Meta) bool { applyStopArm(m, on); return true })
 	if !ok {
 		return session.Meta{}, false
 	}
 	return m, true
 }
 
-// setRunStopArm is setStopArm for the stop that belongs to the turn of a scheduled run.
-func setRunStopArm(name string, run arrival) (session.Meta, bool, error) {
-	superseded := &sendRefused{status: http.StatusConflict, code: "run_superseded",
-		msg: "that run's prompt is not the last one the session was given, or the session was stopped since, so its stop was not armed"}
-	if !agents.LastPromptOfRun(name, run.Time) {
-		return session.Meta{}, false, superseded
+func applyStopArm(m *session.Meta, on bool) {
+	if on {
+		m.StopAfterTurnAt = time.Now().Format(time.RFC3339)
+	} else {
+		m.StopAfterTurnAt = ""
 	}
-	m, ok := setStopArm(name, true)
-	// A prompt or a halt that came in between has released the arm before it was set. No lock spans
-	// both: a queue notes its prompts under its driver's lock.
-	if ok && !agents.LastPromptOfRun(name, run.Time) {
-		UpdateSessionMeta(name, func(cur *session.Meta) bool {
-			if cur.StopAfterTurnAt != m.StopAfterTurnAt {
-				return false
-			}
-			cur.StopAfterTurnAt = ""
-			return true
-		})
-		return session.Meta{}, false, superseded
+	// Whatever the user does to the arm now is theirs: the budget no longer owns it, and an
+	// arm it had displaced is superseded.
+	m.SpendCapArmAt, m.SpendCapArmPrev = "", ""
+}
+
+// setRunStopArm is setStopArm for the stop that belongs to the turn of a scheduled run. A later prompt
+// or halt is noted before it changes the arm, so the look under the meta's lock misses none.
+func setRunStopArm(name string, run arrival) (session.Meta, bool, error) {
+	superseded := false
+	m, ok := UpdateSessionMeta(name, func(m *session.Meta) bool {
+		if superseded = !agents.LastPromptOfRun(name, run.Time); superseded {
+			return false
+		}
+		applyStopArm(m, true)
+		return true
+	})
+	if superseded {
+		return session.Meta{}, false, &sendRefused{status: http.StatusConflict, code: "run_superseded",
+			msg: "that run's prompt is not the last one the session was given, or the session was stopped since, so its stop was not armed"}
 	}
 	return m, ok, nil
 }

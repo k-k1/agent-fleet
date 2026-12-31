@@ -123,11 +123,17 @@ func admitRunHalt(m session.Meta, run arrival) (done func(), ref *SpawnRefusal) 
 }
 
 // dropPausedRuns takes out the scheduled prompts that wait in the sessions of a paused project. Their
-// runs are over, and their histories say so.
-func dropPausedRuns(project string, metas []session.Meta) {
+// runs are over, and their histories say so. all is false when some may be left.
+func dropPausedRuns(project string, metas []session.Meta) (all bool) {
+	all = true
 	for _, m := range metas {
-		if slices.Contains(projectsOver(m), project) {
-			agents.DropOverRuns(m.Name)
+		if !slices.Contains(projectsOver(m), project) {
+			continue
+		}
+		if err := agents.DropOverRuns(m.Name); err != nil {
+			log.Printf("project %s: scheduled prompts of its pause may be left in %s: %v", project, m.Name, err)
+			all = false
 		}
 	}
+	return all
 }

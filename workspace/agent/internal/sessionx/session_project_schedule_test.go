@@ -3,9 +3,12 @@ package sessionx
 import (
 	"context"
 	"encoding/json"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -254,7 +257,23 @@ func TestALiftedAtOncePauseDropsQueuedRuns(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	SweepProjectPauses() // of an Agent that has started since, too
+	dir := filepath.Join(paths.AgentStateDir(), "held-peer", "own")
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	SweepProjectPauses()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Tried again after a pass that could not read it, and for a project that is deleted by then.
+	now, err := projectx.Get(p.project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := projectx.Delete(context.Background(), now.ID, now.Revision); err != nil {
+		t.Fatal(err)
+	}
+	SweepProjectPauses()
 	if n := agents.HeldCount("own"); n != 0 {
 		t.Errorf("%d wait", n)
 	}
@@ -272,5 +291,29 @@ func TestATypedPromptIsKnownAsItsRuns(t *testing.T) {
 	}
 	if status, out := post(HandleSessionInput, name, "", `{"prompt":"go on"}`); status != http.StatusOK || ours() {
 		t.Errorf("the member's: %d %s", status, out)
+	}
+}
+
+// The arm of a run that is superseded while it waits for the record leaves the newer arm as it is.
+func TestALateStopOfARunKeepsANewerArm(t *testing.T) {
+	newArrivalProbe(t)
+	run := arrival{Time: time.Now(), run: true}
+	agents.NotePrompt("other", run.Time)
+	done := make(chan error, 1)
+	UpdateSessionMeta("other", func(m *session.Meta) bool {
+		go func() {
+			_, _, err := setRunStopArm("other", run)
+			done <- err
+		}()
+		time.Sleep(50 * time.Millisecond) // it waits for this record
+		agents.NotePrompt("other", time.Time{})
+		m.StopAfterTurnAt, m.SpendCapArmAt, m.SpendCapArmPrev = "a", "a", "b"
+		return true
+	})
+	if err := <-done; err == nil {
+		t.Error("armed")
+	}
+	if m := readBack(t, "other"); m.StopAfterTurnAt != "a" || m.SpendCapArmAt != "a" || m.SpendCapArmPrev != "b" {
+		t.Errorf("the newer arm is %q %q %q", m.StopAfterTurnAt, m.SpendCapArmAt, m.SpendCapArmPrev)
 	}
 }

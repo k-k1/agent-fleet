@@ -6,7 +6,7 @@ import (
 )
 
 // lastRuns has the sessions whose last prompt came from a scheduled run, with the beginning of that
-// run. An Agent that restarts forgets it.
+// run. An Agent that restarts forgets it. Nothing else is locked under its lock.
 var lastRuns = struct {
 	sync.Mutex
 	at map[string]time.Time
@@ -22,6 +22,15 @@ func NotePrompt(session string, runAt time.Time) {
 		delete(lastRuns.at, session)
 	} else {
 		lastRuns.at[session] = runAt
+	}
+}
+
+// forgetRun is for a prompt that is given up before its turn: the run then has no turn to stop.
+func forgetRun(session string, runAt time.Time) {
+	lastRuns.Lock()
+	defer lastRuns.Unlock()
+	if at, ok := lastRuns.at[session]; ok && at.Equal(runAt) {
+		delete(lastRuns.at, session)
 	}
 }
 
