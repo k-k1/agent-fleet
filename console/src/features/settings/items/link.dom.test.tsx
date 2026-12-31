@@ -13,7 +13,6 @@ const VIEWS: Record<string, readonly string[]> = { [MEMORY_SECTION]: MEMORY_VIEW
 beforeEach(() => {
   localStorage.clear();
   useSettingsUI.getState().closeSettings();
-  useSettingsUI.getState().closeTenantSettings();
   useSettingsUI.getState().closeAdmin();
 });
 
@@ -63,17 +62,17 @@ describe("openSettingsItem", () => {
 
 describe("openSettingsItem for tenant settings and Admin", () => {
   const state = () => useSettingsUI.getState();
-  const open = () => ({ personal: state().settingsOpen, tenant: state().tenantOpen, admin: state().adminOpen });
+  const open = () => ({ screen: state().settingsOpen && state().settingsArea, admin: state().adminOpen });
 
-  it("opens each item in the dialog that draws it, on its page and view", () => {
+  it("opens each item in the place that draws it, on its page and view", () => {
     for (const i of [...TENANT_ITEMS, ...DEPLOYMENT_ITEMS]) {
       openSettingsItem(i.id, "sales");
       const admin = i.scope === "deployment" || !!i.adminOnly;
-      expect(open(), i.id).toEqual({ personal: false, tenant: !admin, admin });
+      expect(open(), i.id).toEqual({ screen: !admin && "tenant", admin });
       expect(state().orgItem, i.id).toEqual({
         id: i.id, scope: i.scope, dialog: admin ? "admin" : "tenant", section: i.section, view: i.view, slug: i.scope === "tenant" ? "sales" : "",
       });
-      state().closeTenantSettings();
+      state().closeSettings();
       state().closeAdmin();
       expect(state().orgItem).toBeNull();
     }
@@ -94,20 +93,24 @@ describe("openSettingsItem for tenant settings and Admin", () => {
 
   it("opens the page an unknown id names, and the last one for an id that names none", () => {
     openSettingsItem("tenant.mcp.gone");
-    expect(state()).toMatchObject({ tenantOpen: true, tenantSection: "mcp", orgItem: { section: "mcp", slug: "" } });
+    expect(state()).toMatchObject({ settingsArea: "tenant", tenantSection: "mcp", orgItem: { section: "mcp", slug: "" } });
     openSettingsItem("deployment.nonsense");
     expect(state()).toMatchObject({ adminOpen: true, orgItem: { section: "" } });
   });
 
-  it("is dropped by a later open of the same dialog, and by no other", () => {
+  it("is dropped by a later open of the same place, and by no other", () => {
     openSettingsItem("tenant.mcp.servers");
-    state().openSettings("chat");
     state().openAdmin();
     expect(state().orgItem?.id).toBe("tenant.mcp.servers");
+    state().closeAdmin();
+    state().openSettings("chat");
+    expect(state().orgItem).toBeNull();
+    openSettingsItem("tenant.mcp.servers");
     state().openTenantSettings("signin");
     expect(state().orgItem).toBeNull();
     openSettingsItem("deployment.tts.engine");
     state().openTenantSettings("signin");
+    state().openSettings("chat");
     expect(state().orgItem?.id).toBe("deployment.tts.engine");
     state().openAdmin();
     expect(state().orgItem).toBeNull();

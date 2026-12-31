@@ -38,7 +38,7 @@ import { lastAdminPlace, lastTenantSlug, rememberAdminPlace, useSettingsUI } fro
 //   root   … tenant list / sign-in registry, deployment-wide (egress, TTS, slots), and
 //            cross-cutting views (sessions, uptime, cost, audit, MCP distribution)
 //   tenant … opening a tenant from the list swaps the whole rail for that tenant's quota /
-//            login / operations sections, in the same order as the tenant settings modal.
+//            login / operations sections, in the same order as tenant settings.
 //            Members drill one more level inside the body.
 //
 // A rail rather than a row of segmented tabs: a single row does not survive past ~6 tabs, and

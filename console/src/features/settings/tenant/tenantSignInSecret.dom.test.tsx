@@ -65,7 +65,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root?.unmount());
   host.remove();
-  act(() => useSettingsUI.getState().closeTenantSettings());
+  act(() => useSettingsUI.getState().closeSettings());
 });
 
 describe("the expiry date on a sign-in method's form", () => {

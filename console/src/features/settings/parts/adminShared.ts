@@ -1,6 +1,6 @@
 // What both admin modals need, and nothing else.
 //
-// AdminTab (deployment admin) and TenantDialog (tenant admin) read the same CP admin API, so
+// AdminTab (deployment admin) and useTenantPages (tenant admin) read the same CP admin API, so
 // the API shapes (Tenant / Member) and the way their numbers are rendered (GiB, %) have to
 // exist once: copied into two places, they drift the moment only one of them is fixed.
 //

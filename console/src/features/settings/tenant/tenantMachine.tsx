@@ -23,6 +23,7 @@ import { useT } from "../../../lib/i18n/index.ts";
 import { fmtGbHint } from "../parts/adminShared.ts";
 import { MachineRows } from "./MachineRows.tsx";
 import type { WsSlotClass } from "../parts/adminShared.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 export interface MachineView {
   slot_class?: string;
@@ -53,6 +54,7 @@ export function TenantMachineView({ slug }: { slug: string }) {
   useEffect(() => {
     load();
   }, [load]);
+  useReportDirty(!!view && pick !== (view.slot_class || ""));
 
   // Nothing to show at all until the first read answers, and nothing to show ever on a
   // deployment with no classes — the whole panel is absent rather than empty.

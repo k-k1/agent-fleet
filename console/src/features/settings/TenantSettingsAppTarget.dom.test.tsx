@@ -1,12 +1,13 @@
 // A notice about an integration app's client secret (#6966) scrolls to that app's card in the real
-// tenant dialog: with the personal settings open, with another tenant's cards on screen, and with
+// tenant settings: with the personal settings open, with another tenant's cards on screen, and with
 // the card itself on screen but read before what the notice is about.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
-const api = vi.fn();
-vi.mock("../../core/api/client.ts", () => ({
+const api = vi.hoisted(() => vi.fn().mockResolvedValue({}));
+vi.mock("../../core/api/client.ts", async (importActual) => ({
+  ...(await importActual<typeof import("../../core/api/client.ts")>()),
   api: (...args: unknown[]) => api(...args),
   apiJSON: () => Promise.resolve({}),
   raw: () => Promise.resolve(new Response("")),
@@ -21,7 +22,7 @@ vi.mock("../../core/api/client.ts", () => ({
 }));
 vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 
-import { TenantDialog } from "./TenantDialog.tsx";
+import { SettingsScreen } from "./SettingsScreen.tsx";
 import { useSettingsTarget } from "./parts/useSettingsTarget.ts";
 import { ConfirmProvider } from "../../ui/ConfirmProvider.tsx";
 import { useSettingsUI } from "./store.ts";
@@ -57,7 +58,7 @@ const mount = async () => {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
-  await act(async () => root!.render(<ConfirmProvider><PersonalSettings /><TenantDialog /></ConfirmProvider>));
+  await act(async () => root!.render(<ConfirmProvider><PersonalSettings /><SettingsScreen /></ConfirmProvider>));
   await flush();
 };
 
@@ -89,10 +90,10 @@ afterEach(() => {
   host?.remove();
   root = null;
   host = null;
-  useSettingsUI.getState().closeTenantSettings();
+  useSettingsUI.getState().closeSettings();
 });
 
-describe("TenantDialog opened from a client secret notice", () => {
+describe("tenant settings opened from a client secret notice", () => {
   it("scrolls to the card, which the personal settings leave alone", async () => {
     useSettingsUI.getState().openTenantSettings("git-oauth", { slug: "beta", app: "teams" });
     await mount();

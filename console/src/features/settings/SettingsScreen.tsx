@@ -1,6 +1,7 @@
 // SettingsScreen — the full-screen settings (ADR 0162). Its scopes stand in a bar at the top (Me,
 // Agents, Connections, Tenant, Deployment, Reports); each has a rail of pages beside the page shown.
-// The personal pages are here. Tenant and Deployment still open TenantDialog and AdminDialog on top.
+// The personal pages are here and the tenant's in tenant/useTenantPages.tsx. Deployment still opens
+// AdminDialog on top.
 //
 // It is a ui/Modal the size of the window: the work screen stays mounted behind it, so terminals,
 // streams and unsent input go on, and Back, Esc and the way the focus returns are the ones every
@@ -8,7 +9,8 @@
 //
 // A section key is a deep link (openSettings(section)) and is stored in browsers, so it stays when a
 // page moves to another scope or group. The scope is never stored or asked for: it follows from the
-// section, and every link lands in the right one.
+// section, and every link lands in the right one. The tenant's pages have keys of their own, some of
+// them the same words, so the store says whose pages are shown (settingsArea).
 //
 // Phone (≤760px): the scopes and the rail are shown first, then tapping a page shows it. The back
 // control and device/browser back return to the list; one more back closes the screen. Wider, both
@@ -22,6 +24,7 @@ import {
   rememberScopeSection,
   rememberSettingsSection,
   useSettingsUI,
+  type SettingsPlace,
 } from "./store.ts";
 import { useTenantStore } from "../../core/store/tenant.ts";
 import { mobileMatches } from "../../lib/device.ts";
@@ -37,6 +40,7 @@ import { SettingsLinkMiss } from "./parts/SettingsLinkMiss.tsx";
 import { useRevealActiveRailItem } from "./parts/useRevealActiveRailItem.ts";
 import { SettingsSearch } from "./search/SettingsSearch.tsx";
 import { openSettingsItem } from "./items/link.ts";
+import { useTenantPages } from "./tenant/useTenantPages.tsx";
 import { DisplayTab } from "./personal/DisplayTab.tsx";
 import { AccountTab } from "./personal/AccountTab.tsx";
 import { KeysTab } from "./personal/KeysTab.tsx";
@@ -90,7 +94,7 @@ import { MyCloudCostView, useCostProfile } from "../cost/CloudCostView.tsx";
 import { MyUptimeView } from "../usage/UptimeHeatmap.tsx";
 import { MyMcpCallsView } from "../usage/McpCallsView.tsx";
 
-/** What a scope is about. Tenant and Deployment have no pages here yet: they open a dialog. */
+/** What a scope is about. Deployment has no pages here yet: it opens a dialog. */
 type Scope = "me" | "agents" | "connections" | "tenant" | "deployment" | "reports";
 
 const SCOPES: [Scope, MsgKey][] = [
@@ -230,6 +234,10 @@ const ALL_SECTIONS = GROUPS.flatMap((g) => g.items.map(([k]) => k));
 /** The first page of a scope, which every deployment has. */
 const firstPage = (scope: Scope): string => GROUPS.find((g) => g.scope === scope)!.items[0][0];
 const scopeOf = (section: string): Scope => GROUPS.find((g) => g.items.some(([k]) => k === section))?.scope ?? "me";
+/** Whether going from `here` to `to` leaves what the member typed where it is. */
+const stays = (here: SettingsPlace, to: SettingsPlace): boolean =>
+  here.section === to.section &&
+  (here.area === "tenant" ? to.area === "tenant" && (to.slug ?? here.slug) === here.slug && to.userKey === here.userKey : to.area === "personal");
 
 export function SettingsScreen() {
   const tr = useT();
@@ -244,6 +252,7 @@ export function SettingsScreen() {
   const whoamiKnown = useTenantStore((s) => !!s.whoami);
   const closeSettings = useSettingsUI((s) => s.closeSettings);
   const settingsSection = useSettingsUI((s) => s.settingsSection);
+  const onTenant = useSettingsUI((s) => s.settingsArea === "tenant");
   // Initial section comes from the store (a requested deep-link, else the restored
   // last-opened one, else Display). Guard against a stale stored key from an older build.
   const [asked, setAsked] = useState(
@@ -264,21 +273,17 @@ export function SettingsScreen() {
           ? sshServed === false
           : asked === "danger" && whoamiKnown && !homeWipe;
   const section = missing && !settingsItem ? firstPage(scopeOf(asked)) : asked;
-  // Mobile drill-down: `entered` = viewing a section's content. Settings always opens
-  // to the rail on a phone; the selected/remembered section only marks the active item.
-  // Ignored by the desktop two-pane layout (CSS).
-  const scope = scopeOf(section);
+  const scope: Scope = onTenant ? "tenant" : scopeOf(section);
   // Whether a form on the page holds input that is not saved.
   const dirty = useRef(false);
   const onDirty = useCallback((d: boolean) => {
     dirty.current = d;
   }, []);
-  const shown = useRef(section);
-  shown.current = section;
+  const here = useRef<SettingsPlace>({ area: "personal", section });
   useEffect(
     () =>
       guardSettingsLeave((to) =>
-        dirty.current && to !== shown.current
+        dirty.current && !(to && stays(here.current, to))
           ? askConfirm({ title: t("set.leave_title"), body: t("set.leave_body"), confirmLabel: t("set.leave_discard"), safeFocus: true })
           : null,
       ),
@@ -290,62 +295,42 @@ export function SettingsScreen() {
     closeSettings();
     return useSettingsUI.getState().settingsOpen ? ("hold" as const) : undefined;
   };
-  // A request with a scroll target opens straight into its section: the target lives inside
+  // Mobile drill-down: `entered` = viewing a section's content. Settings always opens to the rail on a
+  // phone; the selected/remembered section only marks the active item. Ignored by the desktop two-pane
+  // layout (CSS). A request that names more than a page opens straight into it: the target lives inside
   // the detail view, and scrolling to an element under display:none does nothing.
   const [entered, setEntered] = useState(() => {
     const st = useSettingsUI.getState();
-    return st.settingsTarget !== null || st.settingsView !== null || st.settingsItem !== null;
+    return st.settingsArea === "tenant"
+      ? st.orgItem?.dialog === "tenant" || st.tenantMemberTarget !== null || st.tenantSlugTarget !== null
+      : st.settingsTarget !== null || st.settingsView !== null || st.settingsItem !== null;
   });
-  // A detail view gets its own history layer above Modal's close layer. Therefore the
-  // first device/browser back returns to this list and the second closes the modal.
-  useBackClose(() => setEntered(false), mobileMatches() && entered);
-
-  // The page `go` below has shown already; the change of the store it makes asks for nothing more.
-  const placed = useRef<string | null>(null);
-  // Follow programmatic section requests (openSettings(section) called while the screen
-  // is already open) — e.g. a cross-tab pointer like Copilot → Git hosting or
-  // CloudWatch → AWS SSM jumps the rail to the target and drills in on mobile. Skip
-  // the mount pass so a newly opened phone screen still begins at the list.
-  const mountedSettingsSection = useRef(false);
-  useEffect(() => {
-    if (!mountedSettingsSection.current) {
-      mountedSettingsSection.current = true;
-      return;
-    }
-    const own = placed.current === settingsSection;
-    placed.current = null;
-    if (!own && ALL_SECTIONS.includes(settingsSection)) {
-      setAsked(settingsSection);
-      setEntered(true);
-    }
-  }, [settingsSection]);
-
-  // A request naming a view of a section ("memory:settings") opens that section's detail on a
-  // phone even when the section is already the current one, where the effect above sees no change.
-  const settingsView = useSettingsUI((s) => s.settingsView);
-  const mountedSettingsView = useRef(false);
-  useEffect(() => {
-    if (!mountedSettingsView.current) {
-      mountedSettingsView.current = true;
-      return;
-    }
-    if (settingsView) setEntered(true);
-  }, [settingsView]);
-
-  // The same for a link to an item. The page is set here too: it can be the one asked for last while
-  // another is showing (the fallback from "ssh" above). Taken while rendering, not in an effect: on a
-  // phone the page is display:none until `entered`, and useSettingsItemLink scrolls in an effect of
-  // the same commit, so entering from an effect would leave the scroll on a page not yet shown.
-  const [takenItem, setTakenItem] = useState(settingsItem);
-  if (settingsItem !== takenItem) {
-    setTakenItem(settingsItem);
-    if (settingsItem) {
-      const page = useSettingsUI.getState().settingsSection;
-      if (ALL_SECTIONS.includes(page)) setAsked(page);
-      setEntered(true);
-    }
+  // Any request while the screen is open (a pointer from another page, a notice, a link) shows its page,
+  // also when it is the page asked for last while another is showing. Taken while rendering, not in an
+  // effect: on a phone the page is display:none until `entered`, and useSettingsItemLink scrolls in an
+  // effect of the same commit, so entering from an effect would leave the scroll on a page not yet shown.
+  const ask = useSettingsUI((s) => s.settingsAsk);
+  const [takenAsk, setTakenAsk] = useState(ask);
+  if (ask !== takenAsk) {
+    setTakenAsk(ask);
+    setEntered(true);
+    if (!onTenant && ALL_SECTIONS.includes(settingsSection)) setAsked(settingsSection);
   }
   const contentRef = useRef<HTMLDivElement>(null);
+  const tenant = useTenantPages(onTenant, costProfile, contentRef, () => setEntered(true));
+  here.current = onTenant ? tenant.place : { area: "personal", section };
+  const toRail = () => {
+    if (onTenant) tenant.dropLink();
+    setEntered(false);
+  };
+  // A detail view gets its own history layer above Modal's close layer. Therefore the
+  // first device/browser back returns to this list and the second closes the modal.
+  const phone = mobileMatches();
+  useBackClose(toRail, phone && entered);
+  // The page of one member lies on the roster, so its layer comes after the rail's and goes first. Not
+  // on the list of a phone, where the press would close a page nobody sees.
+  useBackClose(() => (tenant.closeMember() ? undefined : "hold"), tenant.onMember && (entered || !phone));
+
   // Preview and ssh draw their tab when the answer could not be read, and it says so itself.
   const offered =
     section === "cost"
@@ -384,12 +369,10 @@ export function SettingsScreen() {
             ? homeWipe
             : true;
   const go = (key: string, enter: boolean) =>
-    leaveSettingsPage(key, () => {
-      // Mirror the rail choice into the store: the follow-effect above only fires when the
-      // requested section changes, so a stale store value would swallow a later
-      // openSettings() back to the section the rail just left (cross-tab links).
-      placed.current = key;
-      useSettingsUI.setState({ settingsSection: key, settingsItem: null });
+    leaveSettingsPage({ area: "personal", section: key }, () => {
+      // The store's section is the one shown: a view asked for (settingsView) is meant for it.
+      if (onTenant) tenant.dropLink();
+      useSettingsUI.setState({ settingsArea: "personal", settingsSection: key, settingsItem: null });
       setAsked(key);
       setEntered(enter);
     });
@@ -399,19 +382,26 @@ export function SettingsScreen() {
   // The same rule as the account menu's. Hiding a scope protects nothing: the Control Plane does.
   const tenantAdmin = useTenantStore((s) => s.superAdmin || !!s.tenants?.some((x) => x.role === "tenant_admin"));
   const scopes = SCOPES.filter(([k]) => (k === "tenant" ? tenantAdmin : k === "deployment" ? superAdmin : true));
-  const isDialog = (k: Scope) => k === "tenant" || k === "deployment";
   // The results of a search stand where the pages do; another scope starts with its pages.
   const [searchRun, setSearchRun] = useState(0);
   const pickScope = (k: Scope) => {
-    if (k === "tenant") return useSettingsUI.getState().openTenantSettings();
     if (k === "deployment") return useSettingsUI.getState().openAdmin();
     setSearchRun((n) => n + 1);
     if (k === scope) return;
+    if (k === "tenant") {
+      // At the tenant and page last open.
+      leaveSettingsPage(tenant.place, () => {
+        useSettingsUI.setState({ settingsArea: "tenant", settingsItem: null });
+        setEntered(false);
+      });
+      return;
+    }
     const last = lastScopeSection(k);
     // A phone stays on the list, which now has this scope's pages.
     go(ALL_SECTIONS.includes(last) && scopeOf(last) === k ? last : firstPage(k), false);
   };
-  const groups = GROUPS.filter((g) => g.scope === scope);
+  const groups = onTenant ? tenant.groups : GROUPS.filter((g) => g.scope === scope);
+  const current = onTenant ? tenant.shown : section;
   // A phone's bar does not hold every scope: bring the one shown into it. Only the bar is scrolled,
   // which scrollIntoView does not promise.
   const scopesRef = useRef<HTMLElement>(null);
@@ -424,9 +414,9 @@ export function SettingsScreen() {
   // The current section's rail label — shown as a heading in the mobile drill-down,
   // where the rail (and its .active highlight) is hidden, so the user can still tell
   // which tab they're viewing. Falls back to the modal title if a stale key slips in.
-  const currentLabel = tr(
-    (GROUPS.flatMap((g) => g.items).find(([k]) => k === section)?.[1] ?? "set.title") as Parameters<typeof tr>[0],
-  );
+  const currentLabel = onTenant
+    ? tenant.label
+    : tr((GROUPS.flatMap((g) => g.items).find(([k]) => k === section)?.[1] ?? "set.title") as MsgKey);
 
   return (
     <Modal
@@ -444,18 +434,19 @@ export function SettingsScreen() {
                 className={"settings-scope" + (scope === k ? " settings-scope--active" : "")}
                 data-scope={k}
                 aria-current={scope === k ? "true" : undefined}
-                aria-haspopup={isDialog(k) ? "dialog" : undefined}
+                aria-haspopup={k === "deployment" ? "dialog" : undefined}
                 onClick={() => pickScope(k)}
               >
                 {tr(label)}
               </button>
             ))}
           </nav>
+          {tenant.name}
         </header>
       }
       onClose={closeSettings}
       onBack={back}
-      className="settings-modal settings-screen ui-bare-btns ui-bare-btns--settings"
+      className={"settings-modal settings-screen ui-bare-btns ui-bare-btns--settings" + (onTenant ? " settings-screen--tenant" : "")}
     >
       <div className="ui-modal-body settings-modal-body">
         <div className={"settings-layout" + (entered ? " entered" : "")}>
@@ -472,15 +463,15 @@ export function SettingsScreen() {
                   {/* A group alone in its scope is named by the scope. */}
                   {groups.length > 1 && <div className="settings-rail-head">{tr(g.label as MsgKey)}</div>}
                   {g.items
-                    .filter(([key]) => inRail(key))
+                    .filter(([key]) => onTenant || inRail(key))
                     .map(([key, label]) => (
                       <button
                         key={key}
                         type="button"
-                        className={"settings-rail-item" + (section === key ? " settings-rail-item--active" : "")}
-                        data-section={key}
-                        aria-current={section === key ? "page" : undefined}
-                        onClick={() => pick(key)}
+                        className={"settings-rail-item" + (current === key ? " settings-rail-item--active" : "")}
+                        data-section={onTenant ? `tenant.${key}` : key}
+                        aria-current={current === key ? "page" : undefined}
+                        onClick={() => (onTenant ? tenant.pick(key) : pick(key))}
                       >
                         {tr(label as Parameters<typeof tr>[0])}
                       </button>
@@ -491,60 +482,66 @@ export function SettingsScreen() {
           </nav>
           <div className="settings-content" ref={contentRef}>
             <div className="settings-crumb">
-              <button type="button" className="settings-back" onClick={() => setEntered(false)}>
-                ‹ {tr("set.back")}
+              <button type="button" className="settings-back" onClick={toRail}>
+                ‹ {tr(onTenant ? "tenant.back" : "set.back")}
               </button>
               <span className="settings-current" aria-current="page">
                 {currentLabel}
               </span>
             </div>
             <PrefsSyncBanner />
-            <SettingsLinkMiss miss={linkMiss} />
+            <SettingsLinkMiss miss={onTenant ? tenant.miss : linkMiss} />
             <DirtyScope onChange={onDirty}>
-              <SectionBoundary resetKey={section}>
-                {section === "credentials" && <CredentialsTab />}
-                {section === "agents" && <AgentsTab />}
-                {section === "sessions" && <SessionsTab />}
-                {section === "imagegen" && <ImagegenTab />}
-                {section === "assistant" && <AssistantTab />}
-                {section === "aiassist" && <AiAssistTab />}
-                {section === "instructions" && <InstructionsTab />}
-                {section === "skills" && <SkillsTab />}
-                {section === "tts" && <TtsTab />}
-                {section === "notifications" && <NotificationsTab />}
-                {section === "limits" && <LimitBoardView />}
-                {section === "git" && <GitTab />}
-                {section === "usage" && <UsageView />}
-                {section === "subscription" && <LimitHistoryView />}
-                {section === "cost" && costProfile?.available && <MyCloudCostView />}
-                {/* Unlike cost, this needs no capability check: occupancy is recorded on every
-                    runtime, so even a deployment with no AWS bill knows when it was running. */}
-                {section === "uptime" && <MyUptimeView />}
-                {section === "mcpcalls" && <MyMcpCallsView />}
-                {section === "memory" && <MemoryTab />}
-                {section === "memorysnapshots" && <MemorySnapshotsTab />}
-                {section === "machine" && <MachineTab />}
-                {section === "env" && <EnvTab />}
-                {section === "database" && <DatabaseTab />}
-                {/* Hidden from the rail, the section can still survive in the remembered last-opened
-                    tab. PreviewTab itself checks previewDomain and says the deployment has none, so
-                    the capability check is not repeated here — unlike cost, it never goes blank. */}
-                {section === "preview" && <PreviewTab />}
-                {section === "ssm" && <SsmTab />}
-                {section === "gcp" && <GcpTab />}
-                {section === "ops" && <OpsTab />}
-                {section === "tracker" && <TrackerTab />}
-                {section === "chat" && <ChatTab />}
-                {section === "mcp" && <McpTabForMember />}
-                {section === "tokens" && <TokensTab />}
-                {section === "ssh" && <SshDevices />}
-                {section === "internalrepos" && <InternalReposTab />}
-                {section === "backup" && <BackupTab />}
-                {section === "danger" && <DangerTab />}
-                {section === "display" && <DisplayTab />}
-                {section === "keys" && <KeysTab />}
-                {section === "account" && <AccountTab />}
-                {section === "about" && <AboutTab />}
+              <SectionBoundary resetKey={onTenant ? `tenant/${tenant.bodyKey}` : section}>
+                {onTenant ? (
+                  tenant.body
+                ) : (
+                  <>
+                    {section === "credentials" && <CredentialsTab />}
+                    {section === "agents" && <AgentsTab />}
+                    {section === "sessions" && <SessionsTab />}
+                    {section === "imagegen" && <ImagegenTab />}
+                    {section === "assistant" && <AssistantTab />}
+                    {section === "aiassist" && <AiAssistTab />}
+                    {section === "instructions" && <InstructionsTab />}
+                    {section === "skills" && <SkillsTab />}
+                    {section === "tts" && <TtsTab />}
+                    {section === "notifications" && <NotificationsTab />}
+                    {section === "limits" && <LimitBoardView />}
+                    {section === "git" && <GitTab />}
+                    {section === "usage" && <UsageView />}
+                    {section === "subscription" && <LimitHistoryView />}
+                    {section === "cost" && costProfile?.available && <MyCloudCostView />}
+                    {/* Unlike cost, this needs no capability check: occupancy is recorded on every
+                        runtime, so even a deployment with no AWS bill knows when it was running. */}
+                    {section === "uptime" && <MyUptimeView />}
+                    {section === "mcpcalls" && <MyMcpCallsView />}
+                    {section === "memory" && <MemoryTab />}
+                    {section === "memorysnapshots" && <MemorySnapshotsTab />}
+                    {section === "machine" && <MachineTab />}
+                    {section === "env" && <EnvTab />}
+                    {section === "database" && <DatabaseTab />}
+                    {/* Hidden from the rail, the section can still survive in the remembered last-opened
+                        tab. PreviewTab itself checks previewDomain and says the deployment has none, so
+                        the capability check is not repeated here — unlike cost, it never goes blank. */}
+                    {section === "preview" && <PreviewTab />}
+                    {section === "ssm" && <SsmTab />}
+                    {section === "gcp" && <GcpTab />}
+                    {section === "ops" && <OpsTab />}
+                    {section === "tracker" && <TrackerTab />}
+                    {section === "chat" && <ChatTab />}
+                    {section === "mcp" && <McpTabForMember />}
+                    {section === "tokens" && <TokensTab />}
+                    {section === "ssh" && <SshDevices />}
+                    {section === "internalrepos" && <InternalReposTab />}
+                    {section === "backup" && <BackupTab />}
+                    {section === "danger" && <DangerTab />}
+                    {section === "display" && <DisplayTab />}
+                    {section === "keys" && <KeysTab />}
+                    {section === "account" && <AccountTab />}
+                    {section === "about" && <AboutTab />}
+                  </>
+                )}
               </SectionBoundary>
             </DirtyScope>
           </div>

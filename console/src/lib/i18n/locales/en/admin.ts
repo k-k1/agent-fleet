@@ -798,7 +798,7 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "admin.remove_keeps": "The workspace, its home and stored credentials are kept (use \"Clean home\" first to erase them).",
   "admin.remove_undo": "To restore access, add the same email address as a member again.",
 
-  // --- tenant settings modal (the tenant administrator's surface). The admin modal is
+  // --- tenant settings (the tenant administrator's surface). The admin modal is
   // the whole deployment, personal settings are yourself; this one is "the tenant you
   // administer". Panels moved here keep their admin.* keys (renaming is a separate
   // change from moving). ---

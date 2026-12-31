@@ -50,6 +50,7 @@ import { FeaturedCard } from "./mcpFeaturedAdmin.tsx";
 import { McpCatalog, useCatalogInfo } from "./McpCatalog.tsx";
 import { DistributeDialog, IssuerConfirmDialog, TenantCatalogRow, useTenantCatalogStatus } from "./mcpTenantCatalog.tsx";
 import type { DistributeSource } from "./mcpTenantCatalog.tsx";
+import { useReportEdited } from "../parts/dirtyScope.tsx";
 
 // --- Tenant-distributed MCP servers (docs/log/48 P4 + ADR0031) -------------------------
 //
@@ -157,7 +158,7 @@ export function McpAdminView({ tenants }: { tenants: Tenant[] }) {
     <div className="admin-stage mcp-admin">
       <section className="admin-panel">
         <div className="usage-toolbar">
-          {/* Where only one tenant is passed in (the tenant settings modal) there is nothing to
+          {/* Where only one tenant is passed in (the settings screen) there is nothing to
               choose. A single-option select is decoration wearing the face of a control, so
               don't render it. */}
           {tenants.length > 1 && (
@@ -492,6 +493,7 @@ export function McpAdminForm({
   const tr = useT();
   // Opens once, at mount: an existing distribution whose advanced values are not the defaults.
   const [advOpen] = useState(() => form.id !== "" && !advancedIsDefault(form, false));
+  useReportEdited({ ...form, nameEdited: false }); // not input: it stays set once the ID was typed
   const patch = (part: Partial<TenantForm>) => setForm(withDerivedId({ ...form, ...part }));
   const valid = tenantFormValid(form);
   const kinds = useMcpKinds();

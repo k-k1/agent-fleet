@@ -1,4 +1,5 @@
-// UI store of the settings screen and of the tenant settings and Admin dialogs (zustand).
+// UI store of the settings screen, which holds the personal and the tenant's pages, and of the Admin
+// dialog (zustand).
 //
 // No modal here owns a history entry: close-on-back is handled by the shared ui/Modal
 // (useBackClose). Stacking one more guard on top of Modal's own doubles it, and then ✕/Esc
@@ -6,7 +7,7 @@
 // are pushed by AdminTab as layers of useBackClose.
 import { create } from "zustand";
 
-// Each modal (personal / tenant / admin) remembers where it was left in localStorage, so
+// Each of the three (personal / tenant / admin) remembers where it was left in localStorage, so
 // reopening lands there. First-ever open (nothing stored) uses the modal's entrance: display for
 // personal settings, sign-in for tenant settings, the tenant list for admin. Device-local UI
 // state — deliberately NOT server-synced. Readers validate what comes back: a key from an older
@@ -77,7 +78,7 @@ const lastTenantSection = (): string => readKey(TENANT_SECTION_KEY);
 export function rememberTenantSection(section: string): void {
   writeKey(TENANT_SECTION_KEY, section);
 }
-/** The tenant last picked in the tenant settings modal ("" = none stored). */
+/** The tenant last picked in tenant settings ("" = none stored). */
 export const lastTenantSlug = (): string => readKey(TENANT_SLUG_KEY);
 export function rememberTenantSlug(slug: string): void {
   writeKey(TENANT_SLUG_KEY, slug);
@@ -121,9 +122,17 @@ export interface OrgItemAsk {
   slug: string;
 }
 
+/** Whose settings the screen shows. Their page keys overlap ("mcp", "usage"), so a page is named by both. */
+export type SettingsArea = "personal" | "tenant";
+/** A place in the settings screen. Without `slug` it is in the tenant shown; without `userKey` it is
+ *  the page itself, not one member's. */
+export type SettingsPlace =
+  | { area: "personal"; section: string }
+  | { area: "tenant"; section: string; slug?: string; userKey?: string };
+
 /** Asked before the settings screen leaves the page it shows, for `to` or, with null, to close.
  *  Answers null when there is nothing to lose, so that the caller goes on in the same tick. */
-type LeaveAsk = (to: string | null) => Promise<boolean> | null;
+type LeaveAsk = (to: SettingsPlace | null) => Promise<boolean> | null;
 let askLeave: LeaveAsk | null = null;
 
 /** Set by the settings screen while it is mounted; returns what takes it off again. */
@@ -134,9 +143,10 @@ export function guardSettingsLeave(ask: LeaveAsk): () => void {
   };
 }
 
-/** Runs `go` once the page the settings screen shows may be left. Every way to another page or out
- *  of the screen comes through here: the rail, a link on a page, a toast, Back and Esc. */
-export function leaveSettingsPage(to: string | null, go: () => void): void {
+/** Runs `go` once the page the settings screen shows may be left. Every way to another page, tenant
+ *  or member, or out of the screen comes through here: the rail, a link on a page, a toast, Back and
+ *  Esc. */
+export function leaveSettingsPage(to: SettingsPlace | null, go: () => void): void {
   const answer = askLeave?.(to);
   if (answer) void answer.then((ok) => ok && go());
   else go();
@@ -144,18 +154,22 @@ export function leaveSettingsPage(to: string | null, go: () => void): void {
 
 interface SettingsUIStore {
   settingsOpen: boolean;
+  /** Whose pages the screen shows. */
+  settingsArea: SettingsArea;
+  /** Counts the requests for a place in the screen, so that one for the place already asked for last
+   *  is seen too. The member's own steps in the screen do not count. */
+  settingsAsk: number;
+  /** The key the screen is mounted under. Asking for a page while Admin covers the screen mounts it
+   *  anew, on top: dialogs, and their Esc and Back layers, lie in the order they were mounted. */
+  settingsRun: number;
   /** Section to open: the caller's requested section, else the last-opened one
    * (localStorage), else "display". */
   settingsSection: string;
   adminOpen: boolean;
-  /** Tenant settings modal (the tenant administrator's surface). The admin modal covers the
-   *  whole deployment and personal settings cover yourself; this covers the tenant you
-   *  administer. */
-  tenantOpen: boolean;
-  /** Section to open: the caller's requested section (deep-link), else the last-opened one
+  /** Section of tenant settings to open: the caller's requested section (deep-link), else the last-opened one
    *  (localStorage), else "signin". */
   tenantSection: string;
-  /** A member the tenant dialog should open on (an admin notification's link). The roster
+  /** A member tenant settings should open on (an admin notification's link). The roster
    *  consumes it once the member list is loaded, then clears it. */
   tenantMemberTarget: { slug: string; userKey: string } | null;
   // A notification that links to a tenant's section without a member (the MCP catalog's deleted
@@ -185,9 +199,9 @@ interface SettingsUIStore {
    *  this stays set, so that it is still found when it appears. A new object per open, so the same
    *  link works twice. */
   settingsItem: { id: string } | null;
-  /** As settingsItem, for tenant settings and Admin. Apart from it, because the personal settings may
-   *  be open too, and only the dialog it names may take it. Any other way of opening that dialog, and
-   *  the member going to another page in it, drops it. */
+  /** As settingsItem, for tenant settings and Admin. Apart from it, because Admin may lie over the
+   *  screen, and only the one `dialog` names may take it. Any other way of opening that one, and the
+   *  member going to another page in it, drops it. */
   orgItem: OrgItemAsk | null;
   openOrgItem(ask: OrgItemAsk): void;
   clearOrgItem(): void;
@@ -207,7 +221,6 @@ interface SettingsUIStore {
   openAdmin(): void;
   closeAdmin(): void;
   openTenantSettings(section?: string, opts?: { slug?: string; userKey?: string; app?: string }): void;
-  closeTenantSettings(): void;
   openGuide(): void;
   closeGuide(): void;
   /** Connections change tick (old connKey): bump after a connect/disconnect so
@@ -218,21 +231,46 @@ interface SettingsUIStore {
 
 const without = (ask: OrgItemAsk | null, dialog: OrgItemAsk["dialog"]) => (ask?.dialog === dialog ? null : ask);
 
-export const useSettingsUI = create<SettingsUIStore>((set, get) => ({
-  settingsOpen: false,
-  settingsSection: lastSection() || "display",
-  adminOpen: false,
-  tenantOpen: false,
-  tenantSection: lastTenantSection() || "signin",
-  tenantMemberTarget: null,
-  tenantSlugTarget: null,
-  tenantAppTarget: null,
-  clearTenantMemberTarget: () => set({ tenantMemberTarget: null }),
-  guideOpen: false,
+/** What a request may ask of the page it opens. Every request replaces all of it, and closing drops it. */
+const NOTHING_ASKED = {
   previewAddPort: null,
   settingsTarget: null,
   settingsView: null,
   settingsItem: null,
+  tenantMemberTarget: null,
+  tenantSlugTarget: null,
+  tenantAppTarget: null,
+} satisfies Partial<SettingsUIStore>;
+
+/** Shows `to` in the settings screen, once the page it shows now may be left. */
+function show(to: SettingsPlace, ask: Partial<SettingsUIStore>): void {
+  const { settingsOpen, adminOpen } = useSettingsUI.getState();
+  const covered = settingsOpen && adminOpen;
+  leaveSettingsPage(covered ? null : to, () =>
+    useSettingsUI.setState((s) => ({
+      ...NOTHING_ASKED,
+      orgItem: without(s.orgItem, "tenant"),
+      ...(to.area === "personal" ? { settingsSection: to.section } : { tenantSection: to.section }),
+      ...ask,
+      settingsArea: to.area,
+      settingsOpen: true,
+      settingsAsk: s.settingsAsk + 1,
+      settingsRun: s.settingsRun + (covered ? 1 : 0),
+    })),
+  );
+}
+
+export const useSettingsUI = create<SettingsUIStore>((set, get) => ({
+  settingsOpen: false,
+  settingsArea: "personal",
+  settingsAsk: 0,
+  settingsRun: 0,
+  settingsSection: lastSection() || "display",
+  adminOpen: false,
+  tenantSection: lastTenantSection() || "signin",
+  ...NOTHING_ASKED,
+  clearTenantMemberTarget: () => set({ tenantMemberTarget: null }),
+  guideOpen: false,
   orgItem: null,
 
   openSettings(section?: string, opts?: { addPort?: number; target?: string; item?: string }) {
@@ -243,15 +281,14 @@ export const useSettingsUI = create<SettingsUIStore>((set, get) => ({
     // tab was folded into it), so any caller asking for connections lands there.
     // No explicit section → restore the last-opened one (localStorage), else display.
     const to = section === "connections" ? "agents" : section || lastSection() || "display";
-    leaveSettingsPage(to, () =>
-      set({
-        settingsSection: to,
-        settingsOpen: true,
+    show(
+      { area: "personal", section: to },
+      {
         previewAddPort: opts?.addPort ?? null,
         settingsTarget: opts?.target ?? null,
         settingsView: view || null,
         settingsItem: opts?.item ? { id: opts.item } : null,
-      }),
+      },
     );
   },
   openReports() {
@@ -271,14 +308,7 @@ export const useSettingsUI = create<SettingsUIStore>((set, get) => ({
       set({ adminOpen: true, orgItem: ask });
       return;
     }
-    set({
-      tenantSection: ask.section || lastTenantSection() || "signin",
-      tenantOpen: true,
-      tenantMemberTarget: null,
-      tenantSlugTarget: null,
-      tenantAppTarget: null,
-      orgItem: ask,
-    });
+    show({ area: "tenant", section: ask.section || lastTenantSection() || "signin", slug: ask.slug || undefined }, { orgItem: ask });
   },
   clearOrgItem() {
     set({ orgItem: null });
@@ -295,7 +325,7 @@ export const useSettingsUI = create<SettingsUIStore>((set, get) => ({
   closeSettingsThen(go, opts) {
     // Close-on-back is handled by ui/Modal (useBackClose); just drop the flag.
     const close = () => {
-      set({ settingsOpen: false, previewAddPort: null, settingsTarget: null, settingsView: null, settingsItem: null });
+      set((s) => ({ ...NOTHING_ASKED, settingsOpen: false, orgItem: without(s.orgItem, "tenant") }));
       go();
     };
     if (opts?.asked) close();
@@ -312,21 +342,18 @@ export const useSettingsUI = create<SettingsUIStore>((set, get) => ({
     set((s) => ({ adminOpen: false, orgItem: without(s.orgItem, "admin") }));
   },
 
-  // Tenant settings ride on the same ui/Modal as the personal settings, so close-on-back is
-  // handled by useBackClose. Like personal settings, no explicit section → restore the
-  // last-opened one (localStorage), else sign-in (#1100).
+  // Like personal settings, no explicit section → restore the last-opened one (localStorage), else
+  // sign-in (#1100).
   openTenantSettings(section?: string, opts?: { slug?: string; userKey?: string; app?: string }) {
-    set((s) => ({
-      tenantSection: section || lastTenantSection() || "signin",
-      tenantOpen: true,
-      orgItem: without(s.orgItem, "tenant"),
-      tenantMemberTarget: opts?.slug && opts.userKey ? { slug: opts.slug, userKey: opts.userKey } : null,
-      tenantSlugTarget: opts?.slug && !opts.userKey ? { slug: opts.slug } : null,
-      tenantAppTarget: opts?.slug && opts.app ? { slug: opts.slug, provider: opts.app } : null,
-    }));
-  },
-  closeTenantSettings() {
-    set((s) => ({ tenantOpen: false, tenantMemberTarget: null, tenantSlugTarget: null, tenantAppTarget: null, orgItem: without(s.orgItem, "tenant") }));
+    const { slug, userKey, app } = opts ?? {};
+    show(
+      { area: "tenant", section: section || lastTenantSection() || "signin", slug, userKey: slug && userKey },
+      {
+        tenantMemberTarget: slug && userKey ? { slug, userKey } : null,
+        tenantSlugTarget: slug && !userKey ? { slug } : null,
+        tenantAppTarget: slug && app ? { slug, provider: app } : null,
+      },
+    );
   },
 
   // Close-on-back comes from ui/Modal (useBackClose), like the settings dialog.

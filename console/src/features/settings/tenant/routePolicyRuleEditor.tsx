@@ -446,6 +446,7 @@ function ServerRows({
 }) {
   const tr = useT();
   const [adding, setAdding] = useState("");
+  useReportDirty(adding !== "");
   // One row per distinct entry: a stored list with a repeat reads, and saves, as a set anyway.
   const rows = [...new Set(endpointLines(text))];
   const add = () => {

@@ -6,6 +6,7 @@ import { getDeploymentProviders, putTenantLogin } from "./tenantApi.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
+import { useReportEdited } from "../parts/dirtyScope.tsx";
 import type { TenantLoginFields } from "./tenantLoginTypes.ts";
 
 // The sign-in methods this deployment enables through env (GET /api/admin/providers).
@@ -185,6 +186,7 @@ export function TenantLoginRules({
     setAutoJoin(tenant?.auto_join_domains || "");
     setDomains(tenant?.allowed_domains || "");
   }, [slug, tenant]);
+  const markSaved = useReportEdited([autoJoin.trim(), domains.trim()], [tenant?.auto_join_domains || "", tenant?.allowed_domains || ""]);
 
   const save = async () => {
     const res = await putTenantLogin(slug, {
@@ -200,6 +202,7 @@ export function TenantLoginRules({
       toast(errText(res.error));
       return;
     }
+    markSaved();
     setSaved(true);
     setTimeout(() => setSaved(false), 1500);
     onChanged();
@@ -244,8 +247,8 @@ export function TenantLoginRules({
   );
 }
 
-// TenantLoginRulesView — read-only version of the same three columns, for the tenant settings
-// modal.
+// TenantLoginRulesView — read-only version of the same three columns, for the settings
+// screen.
 //
 // Withholding the edit form is not the implementation of the permission, only a reflection of
 // it: the PUT is fixed to withSuperAdmin (decision 19), and two of the three reach outside this

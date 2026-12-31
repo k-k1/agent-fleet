@@ -1,4 +1,4 @@
-// A link to one item of tenant settings or Admin (ADR 0162 decision 2), in the real dialogs: which
+// A link to one item of tenant settings or Admin (ADR 0162 decision 2), where it really opens: which
 // tenant it opens, what it says when the item or the tenant is not there, and that none of it writes.
 import { readFileSync } from "node:fs";
 import { act } from "react";
@@ -48,7 +48,7 @@ vi.mock("../../lib/backClose.ts", async (importActual) => {
 vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 vi.mock("../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => async () => false }));
 
-const { TenantDialog } = await import("./TenantDialog.tsx");
+const { SettingsScreen } = await import("./SettingsScreen.tsx");
 const { AdminDialog } = await import("./AdminDialog.tsx");
 const { useSettingsUI, lastTenantSlug, lastAdminPlace, rememberAdminPlace, rememberTenantSlug } = await import("./store.ts");
 const { openSettingsItem } = await import("./items/link.ts");
@@ -91,12 +91,13 @@ const standard = (path: string): unknown => {
 };
 
 function Dialogs() {
-  const tenant = useSettingsUI((s) => s.tenantOpen);
+  const settings = useSettingsUI((s) => s.settingsOpen);
+  const run = useSettingsUI((s) => s.settingsRun);
   const admin = useSettingsUI((s) => s.adminOpen);
   return (
     <>
       {admin && <AdminDialog />}
-      {tenant && <TenantDialog />}
+      {settings && <SettingsScreen key={run} />}
     </>
   );
 }
@@ -154,7 +155,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   act(() => {
-    useSettingsUI.getState().closeTenantSettings();
+    useSettingsUI.getState().closeSettings();
     useSettingsUI.getState().closeAdmin();
   });
   act(() => root?.unmount());
@@ -183,7 +184,7 @@ describe("a link to a tenant's item", () => {
     rememberTenantSlug("sales");
     await open("tenant.network.addresses");
     expect(picker()!.value).toBe("sales");
-    act(() => useSettingsUI.getState().closeTenantSettings());
+    act(() => useSettingsUI.getState().closeSettings());
     rememberTenantSlug("gone");
     await open("tenant.network.addresses");
     expect(picker()!.value).toBe("acme");
@@ -302,7 +303,7 @@ describe("a tenant's item that is not on the page", () => {
     await open("tenant.limits.workspaces", "sales");
     expect(miss()).toContain(t("set.link_role"));
     expect(q('[data-settings-item="tenant.limits.workspaces"]')).toBeNull();
-    act(() => useSettingsUI.getState().closeTenantSettings());
+    act(() => useSettingsUI.getState().closeSettings());
     isSuper = true;
     await open("tenant.limits.workspaces", "sales");
     expect(flashed()).toEqual(["tenant.limits.workspaces"]);
@@ -404,7 +405,7 @@ describe("going elsewhere in the dialog", () => {
       () => open("tenant.members.gone", "sales"),
       async () => {
         rememberAdminPlace({ root: "tenants", scope: "sales", scopeSection: "members" });
-        act(() => useSettingsUI.getState().closeTenantSettings());
+        act(() => useSettingsUI.getState().closeSettings());
         act(() => useSettingsUI.getState().openOrgItem({ id: "tenant.members.gone", scope: "tenant", dialog: "admin", section: "members", view: undefined, slug: "sales" }));
         await settle();
       },

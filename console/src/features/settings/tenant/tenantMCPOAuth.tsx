@@ -5,6 +5,7 @@ import { assertBody, getTenantMcpOAuth, putTenantMcpOAuth, type McpOAuthView } f
 import { useT } from "../../../lib/i18n/index.ts";
 import { useConfirm } from "../../../ui/ConfirmProvider.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 export function TenantMCPOAuthView({ slug }: { slug: string }) {
   const tr = useT();
@@ -30,6 +31,7 @@ export function TenantMCPOAuthView({ slug }: { slug: string }) {
     });
     return () => { current = false; };
   }, [slug, tr]);
+  useReportDirty(!!view && enabled !== view.enabled);
   const save = async () => {
     if (!enabled) {
       const ok = await confirm({

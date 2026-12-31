@@ -1,4 +1,4 @@
-// The tenant settings modal (docs/log/61). What it guards is that the screen never shows more
+// Tenant settings (docs/log/61). What it guards is that the screen never shows more
 // than the permission the server holds, so only that is pinned in jsdom:
 //   1. By default — a tenant admin (super_admin: false) — "approve and enable" is not rendered.
 //      The flag always comes from the GET /api/admin/tenants response, the same path as
@@ -9,9 +9,10 @@ import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
-const api = vi.fn();
-const apiJSON = vi.fn();
-vi.mock("../../core/api/client.ts", () => ({
+const api = vi.hoisted(() => vi.fn().mockResolvedValue({}));
+const apiJSON = vi.hoisted(() => vi.fn().mockResolvedValue({}));
+vi.mock("../../core/api/client.ts", async (importActual) => ({
+  ...(await importActual<typeof import("../../core/api/client.ts")>()),
   api: (...args: unknown[]) => api(...args),
   apiJSON: (...args: unknown[]) => apiJSON(...args),
   rawJSON: () => Promise.resolve(new Response("")),
@@ -27,7 +28,7 @@ vi.mock("../../core/api/client.ts", () => ({
 }));
 vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 
-import { TenantDialog } from "./TenantDialog.tsx";
+import { SettingsScreen } from "./SettingsScreen.tsx";
 import { ConfirmProvider } from "../../ui/ConfirmProvider.tsx";
 import { useSettingsUI } from "./store.ts";
 import { setLocale } from "../../lib/i18n/index.ts";
@@ -79,7 +80,7 @@ async function mount(section: string) {
   document.body.append(host);
   root = createRoot(host);
   await act(async () => {
-    root!.render(<ConfirmProvider><TenantDialog /></ConfirmProvider>);
+    root!.render(<ConfirmProvider><SettingsScreen /></ConfirmProvider>);
   });
   // Flush the two stages: fetch the tenants, then fetch the IdPs for that slug.
   await act(async () => {
@@ -107,10 +108,10 @@ afterEach(() => {
   host?.remove();
   root = null;
   host = null;
-  useSettingsUI.getState().closeTenantSettings();
+  useSettingsUI.getState().closeSettings();
 });
 
-describe("TenantDialog", () => {
+describe("tenant settings", () => {
   it("hides approval from a tenant admin (the default, super_admin: false)", async () => {
     respond(false);
     await mount("signin");
@@ -149,7 +150,7 @@ describe("TenantDialog", () => {
     expect(content.textContent).toContain("login/acme");
   });
 
-  // Network restrictions (docs/log/66) lived only in the tenant settings modal, whose entry
+  // Network restrictions (docs/log/66) lived only in tenant settings, whose entry
   // point appears solely for members holding tenant_admin, so a super_admin with no membership
   // could never reach them. This pins the item into the rail; AdminTab pins the admin-modal copy.
   it("lists network restrictions in the rail and can open them", async () => {
@@ -162,7 +163,7 @@ describe("TenantDialog", () => {
     expect(rail.textContent).toContain("接続元の制限");
   });
 
-  // A super_admin entering through this modal must not get the read-only rules, or the
+  // A super_admin entering through this screen must not get the read-only rules, or the
   // deployment administrator ends up staring at a screen saying only a deployment administrator
   // can change this. The split follows the server's super_admin flag.
   it("renders the rules editable for a super_admin", async () => {
@@ -218,7 +219,7 @@ describe("TenantDialog", () => {
     expect(document.querySelector(".settings-content .usage-toolbar select")).toBeNull();
   });
 
-  // #1100: a plain open (the TopBar entry passes no section) lands where the modal was left —
+  // #1100: a plain open (the TopBar entry passes no section) lands where the pages were left —
   // section and tenant — instead of always on sign-in / the first tenant.
   it("restores the last section and tenant on a plain reopen", async () => {
     const BETA = { ...TENANT, slug: "beta", name: "Beta" };
@@ -243,7 +244,7 @@ describe("TenantDialog", () => {
 
     act(() => root?.unmount());
     host?.remove();
-    useSettingsUI.getState().closeTenantSettings();
+    useSettingsUI.getState().closeSettings();
     api.mockClear();
     await mount("");
     expect(document.querySelector(".settings-rail-item.settings-rail-item--active")?.textContent).toBe("メンバー");

@@ -33,6 +33,7 @@ import type {
   EgressProposal,
   IssuerConfirmAnswer,
 } from "./mcpCatalogWire.ts";
+import { useReportEdited } from "../parts/dirtyScope.tsx";
 
 type T = ReturnType<typeof useT>;
 
@@ -250,6 +251,7 @@ export function DistributeDialog({
   const [asked, setAsked] = useState<{ req: DistributeRequest; refusal: CatalogConfirmRefusal } | null>(null);
   const [refusal, setRefusal] = useState<CatalogConfirmRefusal | null>(null);
   const [problem, setProblem] = useState("");
+  useReportEdited([defName, label, assistant, session]);
   const nameOk = NAME_RE.test(defName);
   const token = asked?.refusal.confirm?.token;
   const locked = busy || !!token;
@@ -422,6 +424,7 @@ export function IssuerConfirmDialog({
   const toast = useToast();
   const pendingHint = s.catalog_issuer_pending ?? "";
   const [issuer, setIssuer] = useState(pendingHint);
+  useReportEdited(issuer);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
   // The issuer a confirmation is about: the confirm repeats it with the token, whatever the field holds.

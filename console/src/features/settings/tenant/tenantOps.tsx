@@ -129,7 +129,7 @@ export function AllSessionsView({ tenants, isSuper }: { tenants: Tenant[]; isSup
                 .sort((a, b) => compareText(tName(a[0]), tName(b[0])))
                 .map(([tslug, list]) => (
                   <div key={tslug || "_"} className="asx-group">
-                    {/* With a single tenant in view (the tenant settings modal, or an active
+                    {/* With a single tenant in view (tenant settings, or an active
                         filter) the header would just repeat the same name above every row. */}
                     {by.size > 1 && (
                       <div className="asx-group-head">

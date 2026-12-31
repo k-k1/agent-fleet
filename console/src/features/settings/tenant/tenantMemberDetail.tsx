@@ -57,6 +57,7 @@ import { MemberEngineAccessPanel } from "./tenantEngineAccess.tsx";
 import { useReadGuard } from "../../../lib/readGuard.ts";
 import { useInterval } from "../../../lib/useInterval.ts";
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
+import { useReportDirty } from "../parts/dirtyScope.tsx";
 
 // Whether a poll answer lands its lane: a real answer or a definitive refusal. Anything else is a
 // transient fault that must leave an older good answer free to land.
@@ -124,7 +125,7 @@ export function MemberView({
   const [cpuUnits, setCpuUnits] = useState<number | string>(member.cpu_limit ?? 0);
   const [diskGb, setDiskGb] = useState<number | string>(member.disk_gb ?? 0);
   // `member` is a SNAPSHOT taken when its row was clicked. The parent
-  // (TenantDialog / AdminTab) holds it in useState and `onChanged` reloads the tenant
+  // (useTenantPages / AdminTab) holds it in useState and `onChanged` reloads the tenant
   // LIST, not the selection — so the prop never reflects anything saved from here.
   // Re-seeding the editor from it after a save therefore shows the values from BEFORE
   // the save. It is least visible on the numbers (an old figure looks like a typo) and
@@ -136,6 +137,16 @@ export function MemberView({
   // input (an unknown class is refused, a number is clamped).
   const [savedLimits, setSavedLimits] = useState<Partial<Member> | null>(null);
   const cur = { ...member, ...(savedLimits ?? {}) };
+  /** What the editor opens with. */
+  const storedLimits = {
+    limit: cur.max_sessions ?? 0,
+    memoRunLimit: cur.memo_run_limit ?? 0,
+    memMb: cur.mem_limit ? Math.round(cur.mem_limit / 1048576) : 0,
+    cpuUnits: cur.cpu_limit ?? 0,
+    diskGb: cur.disk_gb ?? 0,
+  };
+  // A number field holds text once it is typed in.
+  useReportDirty(limitOpen && [limit, memoRunLimit, memMb, cpuUnits, diskGb].join() !== Object.values(storedLimits).join());
   // What the last save DID to the home that already exists. Kept until the editor is
   // opened again rather than shown as a toast: three of the five outcomes are things the
   // admin has to act on later (wait for it, ask for a restart, save again in six hours),
@@ -680,11 +691,11 @@ export function MemberView({
               <button
                 className="ws-size-edit"
                 onClick={() => {
-                  setLimit(cur.max_sessions ?? 0);
-                  setMemoRunLimit(cur.memo_run_limit ?? 0);
-                  setMemMb(cur.mem_limit ? Math.round(cur.mem_limit / 1048576) : 0);
-                  setCpuUnits(cur.cpu_limit ?? 0);
-                  setDiskGb(cur.disk_gb ?? 0);
+                  setLimit(storedLimits.limit);
+                  setMemoRunLimit(storedLimits.memoRunLimit);
+                  setMemMb(storedLimits.memMb);
+                  setCpuUnits(storedLimits.cpuUnits);
+                  setDiskGb(storedLimits.diskGb);
                   setResize(null); // the last save's outcome is about the values being replaced
                   setLimitOpen(true);
                 }}

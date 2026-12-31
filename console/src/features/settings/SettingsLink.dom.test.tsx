@@ -50,7 +50,6 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   act(() => state().closeSettings());
-  act(() => state().closeTenantSettings());
   host.remove();
   toast.mockClear();
   setTeamsSameTab(false);
@@ -67,7 +66,7 @@ describe("SettingsLink", () => {
 
   it("opens an item of the tenant it names, and takes the tenant out of the URL too", async () => {
     await load("/?settings=tenant.mcp.servers&tenant=a&x=1");
-    expect(state()).toMatchObject({ settingsOpen: false, tenantOpen: true, tenantSection: "mcp", orgItem: { id: "tenant.mcp.servers", slug: "a" } });
+    expect(state()).toMatchObject({ settingsOpen: true, settingsArea: "tenant", tenantSection: "mcp", orgItem: { id: "tenant.mcp.servers", slug: "a" } });
     expect(url()).toBe("/?x=1");
   });
 

@@ -9,6 +9,7 @@ import type { WorkspaceMcpPreset, WorkspaceMcpService, WorkspaceScopeBundle } fr
 import { ProbeView } from "./mcpServerRow.tsx";
 import { MASKED, probeOfAnswer } from "./mcpWire.ts";
 import type { ProbeResult, TenantServer } from "./mcpWire.ts";
+import { useReportEdited } from "../parts/dirtyScope.tsx";
 
 export function WorkspaceMcpForm({ slug, preset, rows, onSaved, onCancel, onConflict }: {
   slug: string;
@@ -27,6 +28,7 @@ export function WorkspaceMcpForm({ slug, preset, rows, onSaved, onCancel, onConf
   const [testing, setTesting] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  useReportEdited([clientId, secret, bundle, selected]);
 
   const existing = new Set(rows.map((row) => row.name.toLowerCase()));
   const services = preset.services.filter((service) => selected.includes(service.id) && !existing.has(service.name));

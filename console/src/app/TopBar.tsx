@@ -418,7 +418,7 @@ export function TopBar({ toggleNav, toggleLeft, toggleLeftMode }: TopBarProps) {
                     (`tenantAdminFor`), so hiding the item hid only the door, and that door was
                     the sole way into surfaces that exist nowhere else (source-address
                     restriction, docs/log/66) for a super_admin with no membership. With more
-                    than one tenant the modal shows its own picker (TenantDialog). */}
+                    than one tenant the screen shows its own picker (useTenantPages). */}
                 {(superAdmin || tenants?.some((t) => t.role === "tenant_admin")) && (
                   <Button className="acct-item" role="menuitem" onClick={() => run(() => openTenantSettings())}>
                     <Icon name="organization" /> {tr("topbar.tenant_settings")}

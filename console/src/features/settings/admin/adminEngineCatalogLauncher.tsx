@@ -11,15 +11,16 @@ export function EngineCatalogLauncher() {
   const tr = useT();
   const { rows, sources, err } = useEngineRows();
   const closeAdmin = useSettingsUI((state) => state.closeAdmin);
-  const closeTenant = useSettingsUI((state) => state.closeTenantSettings);
+  const closeSettingsThen = useSettingsUI((state) => state.closeSettingsThen);
   const opened = useRef(false);
   useEffect(() => {
     if (opened.current || !rows?.length) return;
     opened.current = true;
-    openEngineAdd(rows[0].key, false, "registered");
-    closeAdmin();
-    closeTenant();
-  }, [closeAdmin, closeTenant, rows]);
+    closeSettingsThen(() => {
+      openEngineAdd(rows[0].key, false, "registered");
+      closeAdmin();
+    });
+  }, [closeAdmin, closeSettingsThen, rows]);
   if (err) return <p className="form-err pad">{err}</p>;
   if (rows === null) return <p className="muted pad">{tr("common.loading")}</p>;
   // With no engine there is no pane target; retain the engine-less upstream browser.

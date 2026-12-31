@@ -32,7 +32,8 @@ const coverOf = (id: RegExp) => {
   return hit.some((i) => i.values.type === "list") ? "list" : "value";
 };
 // The dialogs and toasts a page opens: their buttons answer the control that opened them.
-const SKIP = new Set(["ui/Modal.tsx", "ui/ToastProvider.tsx", "ui/ConfirmProvider.tsx", "ui/ConfirmDialog.tsx"]);
+// The tenant's pages, which the same screen shows, are orgItems.test.ts's.
+const SKIP = new Set(["ui/Modal.tsx", "ui/ToastProvider.tsx", "ui/ConfirmProvider.tsx", "ui/ConfirmDialog.tsx", "features/settings/tenant/useTenantPages.tsx"]);
 // The one model of an agent: a list for claude, a combo for the others, in two branches.
 const SINGLE = new Set(["ui/ModelPicker.tsx#ModelPicker"]);
 // What a keyboard command runs.
@@ -76,7 +77,7 @@ const NOT_ITEMS: NotItem[] = [
   { at: S + "search/SettingsSearch.tsx#SettingsSearch", source: "open(h)", why: "goes to a page or item" },
   { at: DIALOG + "#SettingsScreen", source: "pickScope(k)", why: "goes to another scope" },
   { at: DIALOG + "#SettingsScreen", source: "onClick={closeSettings}", why: "goes back to the work" },
-  { at: DIALOG + "#SettingsScreen", source: "setEntered(false)", why: "goes back to the list of pages" },
+  { at: DIALOG + "#SettingsScreen", source: "onClick={toRail}", why: "goes back to the list of pages" },
   { at: DIALOG + "#SettingsScreen", source: "<SectionBoundary", why: "draws a retry when a page fails" },
   { at: S + "PrefsSyncBanner.tsx#PrefsSyncBanner", source: "retryPrefsSync", why: "sends the changes again" },
   { at: S + "agents/AgentCardParts.tsx#CardSettings", source: "<SettingsDisclosure", why: "folds the card's rows" },

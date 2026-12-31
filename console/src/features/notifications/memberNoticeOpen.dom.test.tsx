@@ -8,7 +8,7 @@ describe("openTenantSettings with a member target", () => {
     useSettingsUI.getState().openTenantSettings("members", { slug: "sales", userKey: "w-acme-co-jp" });
     expect(useSettingsUI.getState().tenantSection).toBe("members");
     expect(useSettingsUI.getState().tenantMemberTarget).toEqual({ slug: "sales", userKey: "w-acme-co-jp" });
-    useSettingsUI.getState().closeTenantSettings();
+    useSettingsUI.getState().closeSettings();
     expect(useSettingsUI.getState().tenantMemberTarget).toBeNull();
   });
 
@@ -26,10 +26,10 @@ describe("clicking a member notice", () => {
     payload: { tenantSlug: "sales", userKey: "w-acme-co-jp" }, createdAt: "2026-11-01T00:00:00Z", seen: false,
   });
   it.each(["member-home-full", "member-boot-install"])("%s opens the member's detail", async (kind) => {
-    useSettingsUI.getState().closeTenantSettings();
+    useSettingsUI.getState().closeSettings();
     const r = await openNotificationTarget(notice(kind), false);
     expect(r.opened).toBe(true);
-    expect(useSettingsUI.getState().tenantOpen).toBe(true);
+    expect([useSettingsUI.getState().settingsOpen, useSettingsUI.getState().settingsArea]).toEqual([true, "tenant"]);
     expect(useSettingsUI.getState().tenantMemberTarget).toEqual({ slug: "sales", userKey: "w-acme-co-jp" });
   });
 });

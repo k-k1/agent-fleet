@@ -85,7 +85,7 @@ describe("settings modal — section:view requests", () => {
   });
 });
 
-describe("tenant settings modal — last-opened section persistence (#1100)", () => {
+describe("tenant settings — last-opened section persistence (#1100)", () => {
   it("first-ever open (nothing stored) defaults to sign-in", () => {
     store.useSettingsUI.getState().openTenantSettings();
     expect(store.useSettingsUI.getState().tenantSection).toBe("signin");
