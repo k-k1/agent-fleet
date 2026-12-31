@@ -1,6 +1,7 @@
 package sessionx
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -943,9 +944,15 @@ func (c *createRun) publish(m session.Meta) bool {
 	}
 	// Held until the first prompt is on its way (launch): a pause recorded before this is seen here,
 	// and one recorded after it finds the session and stops what the prompt has started.
-	pauseMu.RLock()
-	c.endAdmission = pauseMu.RUnlock
-	if ref := pauseRefusal(m); ref != nil {
+	admission, cancel := context.WithTimeout(c.r.Context(), pauseWrite)
+	defer cancel()
+	release, err := holdPauses(admission, projectsOver(m), false)
+	c.endAdmission = release
+	ref := refusedByPause(nil, err)
+	if ref == nil {
+		ref = pauseRefusal(m)
+	}
+	if ref != nil {
 		abandonLaunch(m)
 		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
 		return false

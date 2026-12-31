@@ -64,13 +64,13 @@ var afterStartGate func()
 // SSO handshake runs before the pane is shown (resume flow). ?force=1 forces re-login
 // (logout + login) for ssm sessions. Idempotent: a live session is left as-is.
 func HandleStartSession(w http.ResponseWriter, r *http.Request) {
-	if startSession(w, r, r.PathValue("name")) {
+	if startSession(w, r, r.PathValue("name"), toStart) {
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}
 }
 
 // startSession is the start itself. It says whether the session runs, and has answered when it does not.
-func startSession(w http.ResponseWriter, r *http.Request, name string) (started bool) {
+func startSession(w http.ResponseWriter, r *http.Request, name string, purpose reserveFor) (started bool) {
 	if !session.ValidName(name) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_name", "invalid session name")
 		return false
@@ -144,7 +144,7 @@ func startSession(w http.ResponseWriter, r *http.Request, name string) (started 
 			return false
 		}
 	}
-	if err := ensureSessionTmuxFrom(lease, name, force, &cur); err != nil {
+	if err := ensureSessionTmuxUnder(lease, name, force, &cur, purpose); err != nil {
 		if writeStartRefusal(w, err) {
 			return false
 		}

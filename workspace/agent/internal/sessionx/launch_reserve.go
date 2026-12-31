@@ -48,16 +48,26 @@ func reserveLaunch(m session.Meta, src *session.Meta) (release func(), ref *Spaw
 // launch gate before the folder is reserved, and its refusal is the answer. Nothing can start
 // between that answer and the reservation. It must not run git or tmux (gitx.WithLaunchGate).
 func reserveLaunchIf(m session.Meta, src *session.Meta, refuse func() *SpawnRefusal) (release func(), ref *SpawnRefusal) {
-	return reserveFolder(m, src, refuse, false)
+	return reserveFolder(m, src, refuse, toStart)
 }
 
 // reserveInput is reserveLaunch for input to a session that runs. A paused project takes it only
 // for a session the member has resumed.
 func reserveInput(m session.Meta) (release func(), ref *SpawnRefusal) {
-	return reserveFolder(m, &m, nil, true)
+	return reserveFolder(m, &m, nil, toSend)
 }
 
-func reserveFolder(m session.Meta, src *session.Meta, refuse func() *SpawnRefusal, runs bool) (release func(), ref *SpawnRefusal) {
+// reserveFor is what a folder is reserved for, which decides what the pause of a project lets
+// through.
+type reserveFor int
+
+const (
+	toStart         reserveFor = iota // nothing while the project is paused
+	toStartByMember                   // a session the member has resumed, for that very request (HandleProjectResume)
+	toSend                            // input to a running session the member has resumed
+)
+
+func reserveFolder(m session.Meta, src *session.Meta, refuse func() *SpawnRefusal, purpose reserveFor) (release func(), ref *SpawnRefusal) {
 	started := func() {}
 	cwd := ""
 	if m.Subdir != "" {
@@ -69,10 +79,10 @@ func reserveFolder(m session.Meta, src *session.Meta, refuse func() *SpawnRefusa
 				return
 			}
 		}
-		if runs {
-			ref = pausedInputRefusal(m)
-		} else {
+		if purpose == toStart {
 			ref = pauseRefusal(m)
+		} else {
+			ref = pausedInputRefusal(m)
 		}
 		if ref != nil {
 			return
@@ -117,7 +127,7 @@ func reserveFolder(m session.Meta, src *session.Meta, refuse func() *SpawnRefusa
 			}
 		}
 		release = rel
-		if !runs {
+		if purpose != toSend {
 			started = noteLaunch(m)
 		}
 	})

@@ -6,6 +6,7 @@ package sessionx
 // sent again only on the member's word, as for a moved session (session_move_deliver.go).
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -410,8 +411,14 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Held to the end, as in a create (createRun.publish).
-	pauseMu.RLock()
-	defer pauseMu.RUnlock()
+	admission, cancel := context.WithTimeout(r.Context(), pauseWrite)
+	defer cancel()
+	release, err := holdPauses(admission, projectsOver(m), false)
+	if err != nil {
+		writeProjectLaunchErr(w, err)
+		return
+	}
+	defer release()
 	if ref := pausedInputRefusal(m); ref != nil {
 		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
 		return

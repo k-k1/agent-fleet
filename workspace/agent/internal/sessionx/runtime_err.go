@@ -187,10 +187,22 @@ func resumeManagedAs(d agents.Driver, m session.Meta, input, deliberate bool) (a
 		return nil, &StartRefusalError{ref}
 	}
 	defer release()
+	if alive {
+		// Read as running above, but it can have stopped since, and Resume would start it again.
+		if ref := pauseRefusal(m); ref != nil {
+			if lh, ok := d.(agents.LiveHandles); ok {
+				if h, ok := lh.LiveHandle(m); ok && h != nil {
+					return h, nil
+				}
+			}
+			return nil, &StartRefusalError{ref}
+		}
+	}
 	h, err := d.Resume(m)
 	if err != nil {
 		return nil, err
 	}
+	stopIfPaused(m)
 	if !alive {
 		recordProcessStarted(m) // an input to a live runtime starts nothing, and records nothing
 	}

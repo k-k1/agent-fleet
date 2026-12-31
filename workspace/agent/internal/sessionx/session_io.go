@@ -1046,14 +1046,16 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 		if metaOK {
 			before = status.ReadSendBaseline(sid)
 		}
-		last := guard
-		if again {
-			last = func() error {
-				if err := guard(); err != nil {
+		last := func() error {
+			if err := guard(); err != nil {
+				return err
+			}
+			if again {
+				if err := retype(until); err != nil {
 					return err
 				}
-				return retype(until)
 			}
+			return pausedSend(name)
 		}
 		// Skip the stored dialog check here: a freshly booted or resumed CLI can still have a plan
 		// in the store that was just rejected. The connector check reads the live pane.
@@ -1112,6 +1114,9 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 			return errSubmitLeft
 		case !time.Now().Before(until):
 			return &heldInBox{draft: draft}
+		}
+		if pausedSend(name) != nil {
+			return errSubmitLeft
 		}
 		// The Enter goes now, on the draft just read, and the watch starts from that sight.
 		if pressKeys(pane, keyTimeout, "Enter") != nil {

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -46,8 +47,9 @@ func newPauseProbe(t *testing.T) *pauseProbe {
 		return p.alive[m.Name]
 	}
 	t.Cleanup(func() {
-		pausePass.Lock() // a stop still going reads the seam
-		defer pausePass.Unlock()
+		pass := &lockOf(p.project.ID).pass
+		pass.Lock() // a stop still going reads the seam
+		defer pass.Unlock()
 		haltPaused, lostPanes, endLostPane = prev, prevLost, prevEnd
 	})
 	return p
@@ -288,7 +290,7 @@ func TestAFailedResumeIsNoExemption(t *testing.T) {
 	}
 	status, _ := p.signed(HandleProjectResume, map[string]any{"session": own.Name})
 	KindStartRefusal = prev
-	if got := p.stored(); status/100 == 2 || len(got.Resumed) != 0 || memberStarting(own.Name) {
+	if got := p.stored(); status/100 == 2 || len(got.Resumed) != 0 {
 		t.Errorf("%d, and the record is %+v", status, got)
 	}
 }
@@ -302,7 +304,7 @@ func TestPauseWaitsForAFirstPrompt(t *testing.T) {
 	managedDrivers["codex"] = promptProbeDriver{h: promptProbeHandle{sent: &p.sent}}
 	persistedFirst = func(m session.Meta) {
 		go func() {
-			_, err := setPaused(context.Background(), p.project.ID)
+			_, err := changePause(context.Background(), p.project.ID, projectx.SetPaused)
 			recorded <- err
 		}()
 		select {
@@ -399,5 +401,148 @@ func TestPauseReachesPastTheParent(t *testing.T) {
 	run := &createRun{req: &req, w: httptest.NewRecorder()}
 	if run.refuseStart() {
 		t.Error("a move's target was let through")
+	}
+}
+
+// resumeDriver is a Managed driver whose Resume does something first.
+type resumeDriver struct {
+	promptProbeDriver
+	onResume func()
+}
+
+func (d resumeDriver) Resume(m session.Meta) (agents.ThreadHandle, error) {
+	d.onResume()
+	return d.promptProbeDriver.Resume(m)
+}
+
+// While the member's resume boots, nobody else's start rides on it.
+func TestAResumeIsLeaveForItsOwnStartOnly(t *testing.T) {
+	p := newPauseProbe(t)
+	own := p.launch(map[string]any{"kind": "codex", "driver": "managed"})
+	p.ask(HandleProjectPause)
+	booted := false
+	managedDrivers["codex"] = resumeDriver{promptProbeDriver{h: promptProbeHandle{sent: &p.sent}}, func() {
+		booted = true
+		if release, ref := reserveLaunch(own, &own); ref == nil {
+			release()
+			t.Error("another start was let through")
+		}
+	}}
+	if status, out := p.signed(HandleProjectResume, map[string]any{"session": own.Name}); status != http.StatusOK || !booted {
+		t.Fatalf("the resume: %d %v", status, out)
+	}
+}
+
+// A resumed session whose runtime stops under an input is not started again by it.
+func TestInputDoesNotReopenAPausedRuntime(t *testing.T) {
+	p := newPauseProbe(t)
+	own := p.launch(map[string]any{"kind": "codex", "driver": "managed"})
+	p.ask(HandleProjectPause)
+	if err := noteResumed(context.Background(), own); err != nil {
+		t.Fatal(err)
+	}
+	prev := managedAlive
+	managedAlive = func(session.Meta) bool { return true } // what was read before it stopped
+	t.Cleanup(func() { managedAlive = prev })
+	d := resumeDriver{promptProbeDriver{h: promptProbeHandle{sent: &p.sent}}, func() { t.Error("the runtime was opened again") }}
+	var refused *StartRefusalError
+	if _, err := resumeManagedAs(d, own, true, true); !errors.As(err, &refused) || refused.Ref.Code != errCodeProjectPaused {
+		t.Errorf("answered %v", err)
+	}
+}
+
+// A Terminal delivery waits for the CLI long after its request: it looks at the pause as it types,
+// and again before it types a second time.
+func TestPauseStopsADetachedDelivery(t *testing.T) {
+	for _, typed := range []int{0, 1} {
+		m, _, keys, _ := rejectedPlanReply(t, false)
+		enterBlocker = storedDialog
+		ctx := context.Background()
+		project, err := projectx.Create(ctx, projectx.Draft{Name: "Checkout"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		UpdateSessionMeta(m.Name, func(cur *session.Meta) bool { cur.ProjectID = project.ID; return true })
+		pause := func() {
+			if _, err := projectx.SetPaused(ctx, project.ID); err != nil {
+				t.Error(err)
+			}
+		}
+		n := 0
+		prevPause, prevConfirm, prevRetry := submitPause, deliveryConfirmWindow, deliveryRetryWindow
+		deliveryConfirmWindow, deliveryRetryWindow = 150*time.Millisecond, 150*time.Millisecond
+		submitPause = func(time.Duration) {
+			if n++; n == 1 {
+				pause()
+			}
+		}
+		t.Cleanup(func() { submitPause, deliveryConfirmWindow, deliveryRetryWindow = prevPause, prevConfirm, prevRetry })
+		if typed == 0 {
+			pause()
+		}
+		if got := typeInitialPrompt(m.Name, "use tabs instead"); got == session.InitialPromptDelivered || n != typed {
+			t.Errorf("%s after %d typings, want %d; keys %q", got, n, typed, keys())
+		}
+	}
+}
+
+// A pane whose start is under way is its owner's: a lift can let that start finish.
+func TestPauseLeavesAPaneThatIsStarting(t *testing.T) {
+	p := newPauseProbe(t)
+	m := session.Meta{Name: "new", ProjectID: p.project.ID, Kind: session.KindClaude, Dir: p.repo}
+	release, ref := reserveLaunch(m, nil)
+	if ref != nil {
+		t.Fatal(ref)
+	}
+	lostPanes = func() (map[string][]string, error) { return map[string][]string{"new": {p.project.ID}}, nil }
+	ended := 0
+	endLostPane = func(string) error { ended++; return nil }
+	if out := p.ask(HandleProjectPause); ended != 0 || out["stopping"] != true {
+		t.Errorf("stopped %d, answered %v", ended, out)
+	}
+	pause := p.stored().ID
+	release()
+	p.ask(HandleProjectLift)
+	if stopLostPanes(p.project.ID, pause); ended != 0 {
+		t.Error("a pane was stopped for a pause that is over")
+	}
+	p.ask(HandleProjectPause)
+	if ended != 1 {
+		t.Errorf("stopped %d, want 1", ended)
+	}
+}
+
+// Work outside the project does not wait for it, and inside it a waiting change keeps nobody out.
+func TestPauseLocksStayWithTheirProject(t *testing.T) {
+	p := newPauseProbe(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	stopping, err := holdPauses(ctx, []string{p.project.ID}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waited := make(chan error, 1)
+	go func() {
+		_, err := holdPauses(ctx, []string{p.project.ID}, true)
+		waited <- err
+	}()
+	time.Sleep(20 * time.Millisecond)
+	if release, err := holdPauses(ctx, []string{p.project.ID}, false); err != nil {
+		t.Errorf("a reader behind a waiting change: %v", err)
+	} else {
+		release()
+	}
+	if err := <-waited; !errors.Is(err, projectx.ErrBusy) {
+		t.Errorf("the change ended with %v", err)
+	}
+	stopping()
+	changing, err := holdPauses(context.Background(), []string{p.project.ID}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer changing()
+	at := time.Now()
+	if rec := p.post(map[string]any{"kind": "claude", "dir": p.repo}, ""); rec.Code/100 != 2 || time.Since(at) > pauseWrite/2 {
+		t.Errorf("a create outside: %d after %s", rec.Code, time.Since(at))
 	}
 }

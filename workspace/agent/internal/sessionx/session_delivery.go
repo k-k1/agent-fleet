@@ -248,6 +248,9 @@ func confirmPromptDelivery(m session.Meta, pane, prompt string, base deliverySna
 		return false, fmt.Errorf("prompt was delivered to a background agent, not the session " +
 			"(the pane's input box was bound to an agent); return the pane to the main conversation and resend")
 	}
+	if err := pausedSend(m.Name); err != nil {
+		return false, err
+	}
 	// Self-healing. The draft still in the composer means only the submit was lost, so
 	// resend Enter (safe: if it was submitted after all, Enter on an empty composer is a
 	// no-op). The draft gone as well means the whole line was swallowed, so retype and submit

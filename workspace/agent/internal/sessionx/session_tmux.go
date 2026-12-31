@@ -142,6 +142,11 @@ func ensureSessionTmux(lease *lifegate.Lease, name string, ssmForce bool) error 
 // request (snap): a delete that settled the session since is judged against that read, not
 // against the one made here, which may already be the delete's result (reserveLaunch).
 func ensureSessionTmuxFrom(lease *lifegate.Lease, name string, ssmForce bool, snap *session.Meta) error {
+	return ensureSessionTmuxUnder(lease, name, ssmForce, snap, toStart)
+}
+
+// ensureSessionTmuxUnder is ensureSessionTmuxFrom with what a pause lets through (reserveFor).
+func ensureSessionTmuxUnder(lease *lifegate.Lease, name string, ssmForce bool, snap *session.Meta, purpose reserveFor) error {
 	if err := lease.Check(name); err != nil {
 		return err
 	}
@@ -163,7 +168,7 @@ func ensureSessionTmuxFrom(lease *lifegate.Lease, name string, ssmForce bool, sn
 		if ref := startRefusalOf(m); ref != nil {
 			return &StartRefusalError{ref}
 		}
-		release, ref := reserveLaunch(m, src)
+		release, ref := reserveFolder(m, src, nil, purpose)
 		if ref != nil {
 			return &StartRefusalError{ref}
 		}
@@ -197,7 +202,7 @@ func ensureSessionTmuxFrom(lease *lifegate.Lease, name string, ssmForce bool, sn
 	if ref := recallAndRefuse(&m); ref != nil {
 		return &StartRefusalError{ref}
 	}
-	release, ref := reserveLaunch(m, src)
+	release, ref := reserveFolder(m, src, nil, purpose)
 	if ref != nil {
 		return &StartRefusalError{ref}
 	}
