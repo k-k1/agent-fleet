@@ -624,37 +624,70 @@ var idleWatch, eventMonitors serveLoops
 
 type serveLoops struct {
 	mu     sync.Mutex
+	ended  *sync.Cond // on mu; signalled as each loop returns
 	ctx    context.Context
 	cancel context.CancelFunc
-	wg     sync.WaitGroup
-	live   atomic.Int32 // loops that have not returned
+	live   int // loops that have not returned
+}
+
+// initLocked sets up the current context. The caller holds l.mu.
+func (l *serveLoops) initLocked() {
+	if l.ended == nil {
+		l.ended = sync.NewCond(&l.mu)
+	}
+	if l.cancel == nil {
+		l.ctx, l.cancel = context.WithCancel(context.Background())
+	}
 }
 
 func (l *serveLoops) start(run func(ctx context.Context)) {
 	l.mu.Lock()
-	if l.cancel == nil {
-		l.ctx, l.cancel = context.WithCancel(context.Background())
-	}
+	l.initLocked()
 	ctx := l.ctx
-	l.wg.Add(1)
-	l.live.Add(1)
+	l.live++
 	l.mu.Unlock()
 	go func() {
-		defer l.wg.Done()
-		defer l.live.Add(-1)
+		defer func() {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			l.live--
+			l.ended.Broadcast()
+		}()
 		run(ctx)
 	}()
 }
 
-// stop ends every loop started so far and waits for them to return.
-func (l *serveLoops) stop() {
+func (l *serveLoops) running() int {
 	l.mu.Lock()
-	if l.cancel != nil {
-		l.cancel()
-		l.ctx, l.cancel = nil, nil
-	}
+	defer l.mu.Unlock()
+	return l.live
+}
+
+// stop ends every loop and waits for them to return.
+func (l *serveLoops) stop() { l.stopAround(func() {}) }
+
+// stopAround ends every loop, waits for them, runs during and waits again. A loop started before
+// it returns gets the canceled context, so nothing started meanwhile can hold up the wait.
+func (l *serveLoops) stopAround(during func()) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.initLocked()
+	l.cancel()
+	l.waitLocked()
 	l.mu.Unlock()
-	l.wg.Wait()
+	func() {
+		defer l.mu.Lock()
+		during()
+	}()
+	l.waitLocked()
+	l.ctx, l.cancel = nil, nil
+}
+
+// waitLocked waits, releasing l.mu, until no loop is running.
+func (l *serveLoops) waitLocked() {
+	for l.live > 0 {
+		l.ended.Wait()
+	}
 }
 
 // StopServeLoopsForTest ends the event monitors and zero-demand watchers and waits for them and for
@@ -662,9 +695,8 @@ func (l *serveLoops) stop() {
 // loop left behind reads globals that a later test replaces, and a monitor that then sees its fake
 // daemon gone starts a reconcile while that test is waiting on reconcileInflight.
 func StopServeLoopsForTest() {
-	eventMonitors.stop()
-	reconcileInflight.Wait()
-	eventMonitors.stop() // a reconcile may have adopted a daemon
+	// The monitors first: one can still start a reconcile. A reconcile can start a monitor.
+	eventMonitors.stopAround(reconcileInflight.Wait)
 	idleWatch.stop()
 }
 

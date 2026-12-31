@@ -1,6 +1,7 @@
 package opencode
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -70,11 +71,15 @@ func TestStopServeLoopsForTestEndsTheEventMonitor(t *testing.T) {
 			case <-time.After(10 * time.Second):
 				t.Fatal("the monitor never subscribed")
 			}
-			if !tc.open {
-				time.Sleep(200 * time.Millisecond) // the refusal is read and the wait has begun
+			if tc.open {
+				// A stop is not a loss even when the daemon would no longer answer the probe.
+				// Nothing probes while the stream is held, so only the stop can reach this.
+				gone.Store(true)
+			} else {
+				// Lets the monitor reach its resubscribe wait. The result does not depend on it:
+				// a stop that lands earlier ends the monitor too.
+				time.Sleep(200 * time.Millisecond)
 			}
-			// A stop is not a loss even when the daemon would no longer answer the probe.
-			gone.Store(true)
 			stopped := make(chan struct{})
 			go func() { StopServeLoopsForTest(); close(stopped) }()
 			select {
@@ -82,7 +87,7 @@ func TestStopServeLoopsForTestEndsTheEventMonitor(t *testing.T) {
 			case <-time.After(10 * time.Second):
 				t.Fatal("the monitor did not end")
 			}
-			if n := eventMonitors.live.Load(); n != 0 {
+			if n := eventMonitors.running(); n != 0 {
 				t.Errorf("%d monitor(s) still running after the stop", n)
 			}
 			s.mu.Lock()
@@ -92,4 +97,56 @@ func TestStopServeLoopsForTestEndsTheEventMonitor(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A reconcile can adopt a daemon while the monitors are being stopped: the loop it starts must not
+// hold up the stop, whether an older loop is still returning or all of them have ended.
+func TestServeLoopsStartedDuringAStopAreCanceled(t *testing.T) {
+	var loops serveLoops
+	canceled := make(chan struct{})
+	release := make(chan struct{})
+	free := sync.OnceFunc(func() { close(release) })
+	defer free()
+	loops.start(func(ctx context.Context) {
+		<-ctx.Done()
+		close(canceled)
+		<-release // still returning
+	})
+	var late atomic.Int32
+	lateLoop := func(ctx context.Context) {
+		if ctx.Err() != nil {
+			late.Add(1)
+		}
+		<-ctx.Done()
+	}
+	stopped := make(chan struct{})
+	go func() {
+		loops.stopAround(func() { loops.start(lateLoop) })
+		close(stopped)
+	}()
+	wait := func(c chan struct{}, what string) {
+		t.Helper()
+		select {
+		case <-c:
+		case <-time.After(10 * time.Second):
+			t.Fatal(what)
+		}
+	}
+	wait(canceled, "the running loop was not canceled")
+	loops.start(lateLoop) // the stop is waiting for the first loop
+	free()
+	wait(stopped, "the stop did not return")
+	if n := late.Load(); n != 2 {
+		t.Errorf("%d of 2 loops started during the stop got a canceled context", n)
+	}
+	if n := loops.running(); n != 0 {
+		t.Errorf("%d loop(s) still running", n)
+	}
+	// The next generation runs again.
+	ran := make(chan error, 1)
+	loops.start(func(ctx context.Context) { ran <- ctx.Err() })
+	if err := <-ran; err != nil {
+		t.Errorf("a loop started after the stop was canceled: %v", err)
+	}
+	loops.stop()
 }

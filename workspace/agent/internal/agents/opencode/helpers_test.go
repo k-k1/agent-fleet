@@ -29,7 +29,7 @@ func isolatedHome(t *testing.T) string {
 func assertMonitorsEnded(t *testing.T) {
 	t.Helper()
 	t.Cleanup(func() {
-		if n := eventMonitors.live.Load(); n != 0 {
+		if n := eventMonitors.running(); n != 0 {
 			t.Errorf("%d event monitor(s) outlived the test: defer StopServeLoopsForTest()", n)
 			StopServeLoopsForTest()
 		}
