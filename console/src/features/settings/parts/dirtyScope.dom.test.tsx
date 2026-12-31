@@ -5,9 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const signIn = { id: "s1", name: "acme-sso", startUrl: "https://acme.awsapps.example/start", ssoRegion: "us-east-1" };
 const profile = { id: "p1", label: "acme", name: "acme", startUrl: "https://acme.awsapps.example/start", ssoRegion: "us-east-1", accountId: "1", roleName: "Dev", region: "us-east-1", signIn: "acme-sso" };
+let maxTtlDays = 365;
 vi.mock("../../../core/api/client.ts", async (importActual) => ({
   ...(await importActual<typeof import("../../../core/api/client.ts")>()),
-  api: (path: string) => Promise.resolve(path === "api/ssm/profiles" ? [profile] : path === "api/ssm/sign-ins" ? [signIn] : path.startsWith("api/ssm/") ? [] : {}),
+  api: (path: string) => Promise.resolve(path === "api/ssm/profiles" ? [profile] : path === "api/ssm/sign-ins" ? [signIn] : path.startsWith("api/ssm/") ? [] : path === "api/pat" ? { tokens: [], max_ttl_days: maxTtlDays } : {}),
   apiJSON: () => Promise.resolve({}),
 }));
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
@@ -48,6 +49,7 @@ async function type(field: HTMLInputElement, text: string) {
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   dirty = false;
+  maxTtlDays = 365;
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
 });
@@ -124,7 +126,12 @@ describe("the forms", () => {
       { id: "a", label: "A", env: "A_KEY", route: "a" },
       { id: "custom", label: "Custom", env: "", route: "custom" },
     ];
+    // The providers the policy allows can arrive after the card.
+    await show(<ProviderKeyCard id="other" name="Other" presets={[]} stored={[]} reload={() => {}} />);
     await show(<ProviderKeyCard id="other" name="Other" presets={presets} stored={[]} reload={() => {}} />);
+    expect(dirty).toBe(false);
+    await choose(host.querySelector("select")!, "custom");
+    await choose(host.querySelector("select")!, "a");
     expect(dirty).toBe(false);
     await choose(host.querySelector("select")!, "custom");
     expect(dirty).toBe(true);
@@ -150,6 +157,22 @@ describe("the forms", () => {
     await type(host.querySelector("input")!, "ci");
     await click(button("Issue token"));
     expect(endpoint.value).toBe("memory");
+    expect(dirty).toBe(false);
+  });
+
+  it("a token's lifetime is compared as it shows, under a deployment's own cap", async () => {
+    maxTtlDays = 60;
+    await show(<TokensTab />);
+    const ttl = [...host.querySelectorAll("select")].find((s) => s.value === "60")!;
+    expect(dirty).toBe(false);
+    await choose(ttl, "30");
+    expect(dirty).toBe(true);
+    await choose(ttl, "60");
+    expect(dirty).toBe(false);
+    await choose(ttl, "30");
+    await type(host.querySelector("input")!, "ci");
+    await click(button("Issue token"));
+    expect(ttl.value).toBe("30");
     expect(dirty).toBe(false);
   });
 

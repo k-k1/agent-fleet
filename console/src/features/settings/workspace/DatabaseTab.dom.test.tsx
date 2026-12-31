@@ -51,12 +51,9 @@ const openSessionTerminal = vi.fn();
 vi.mock("../../sessions/open.ts", () => ({
   openSessionTerminal: (...a: unknown[]) => openSessionTerminal(...a),
 }));
-const closeSettingsThen = vi.fn();
-vi.mock("../store.ts", () => ({
-  useSettingsUI: { getState: () => ({ closeSettingsThen }) },
-}));
 
 import { DatabaseTab } from "./DatabaseTab.tsx";
+import { guardSettingsLeave, useSettingsUI } from "../store.ts";
 
 const pgRunning = {
   engine: "postgres",
@@ -136,7 +133,8 @@ beforeEach(() => {
   api.mockReset();
   apiJSON.mockReset();
   openSessionTerminal.mockReset();
-  closeSettingsThen.mockReset().mockImplementation((go: () => void) => go());
+  openSessionTerminal.mockReset();
+  useSettingsUI.setState({ settingsOpen: true });
   vi.useFakeTimers();
 });
 
@@ -304,8 +302,32 @@ describe("DatabaseTab", () => {
     expect(body.dir).toBeUndefined();
     expect(body.initial_prompt).toBe("af-db connect postgres --db=af_agent_fleet_9af42b");
     // The modal covers the pane the session opens in, so it has to get out of the way.
-    expect(closeSettingsThen).toHaveBeenCalled();
+    expect(useSettingsUI.getState().settingsOpen).toBe(false);
     expect(openSessionTerminal).toHaveBeenCalledWith("sh-abc123");
+  });
+
+  it("Connect makes no session when the member stays with input that is not saved, and asks once", async () => {
+    api.mockResolvedValue({ engines: [pgRunning] });
+    apiJSON.mockResolvedValue({ name: "sh-abc123" });
+    let leave = false;
+    const ask = vi.fn(() => Promise.resolve(leave));
+    const off = guardSettingsLeave(ask);
+    await mount();
+    const connect = document.querySelector<HTMLButtonElement>(".db-database .db-btn-connect")!;
+    const sessions = () => apiJSON.mock.calls.filter((c) => c[0] === "api/sessions").length;
+
+    await act(async () => connect.click());
+    expect([ask.mock.calls.length, sessions(), useSettingsUI.getState().settingsOpen]).toEqual([1, 0, true]);
+    expect(openSessionTerminal).not.toHaveBeenCalled();
+
+    leave = true;
+    await act(async () => connect.click());
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect([ask.mock.calls.length, sessions(), useSettingsUI.getState().settingsOpen]).toEqual([2, 1, false]);
+    expect(openSessionTerminal).toHaveBeenCalledWith("sh-abc123");
+    off();
   });
 
   it("autostart POSTs on=1/on=0 and is hidden until the engine has run", async () => {

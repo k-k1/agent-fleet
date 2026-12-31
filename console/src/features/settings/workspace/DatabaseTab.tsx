@@ -4,7 +4,7 @@ import { useConfirm } from "../../../ui/ConfirmProvider.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { assertBody, createShellSession, getDatabases, postDatabaseAction } from "./workspaceApi.ts";
 import { useWorkspaceStore } from "../../../core/store/workspace.ts";
-import { useSettingsUI } from "../store.ts";
+import { leaveSettingsPage, useSettingsUI } from "../store.ts";
 import { openSessionTerminal } from "../../sessions/open.ts";
 import { useSessionsStore } from "../../sessions/store.ts";
 import { useT } from "../../../lib/i18n/index.ts";
@@ -137,7 +137,10 @@ function EngineRow({ eng, onRefresh }: { eng: DBEngine; onRefresh: () => void })
   // client leaves a usable shell instead of killing the session. `af-db connect`
   // resolves the socket, password and user itself, so it works even though this
   // brand-new session's environment predates nothing.
-  const handleConnect = async (db: DBDatabase) => {
+  //
+  // The page is left for it, so whether it may be is asked before there is a session.
+  const handleConnect = (db: DBDatabase) => leaveSettingsPage(null, () => void connect(db));
+  const connect = async (db: DBDatabase) => {
     setBusy(true);
     // No dir: a home session. The database is not tied to the working copy the
     // member happens to have open, and the Connect button names it explicitly.
@@ -154,7 +157,7 @@ function EngineRow({ eng, onRefresh }: { eng: DBEngine; onRefresh: () => void })
     void useSessionsStore.getState().refresh();
     assertBody(res);
     // The settings screen covers the pane the session opens in.
-    useSettingsUI.getState().closeSettingsThen(() => openSessionTerminal(res.name));
+    useSettingsUI.getState().closeSettingsThen(() => openSessionTerminal(res.name), { asked: true });
   };
 
   const handleDrop = async (db: DBDatabase) => {
