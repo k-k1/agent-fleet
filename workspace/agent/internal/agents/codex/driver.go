@@ -259,6 +259,7 @@ func (managedDriver) resumeThread(m session.Meta, cl *appClient, gen int) (agent
 		log.Printf("codex managed: policy re-assert %s: %v", m.Name, err)
 	}
 
+	h.project.reconnected() // before the handle takes input again
 	h.mu.Lock()
 	h.client, h.gen, h.tid, h.alive = cl, gen, tid, true
 	if st.model != "" {
@@ -302,8 +303,6 @@ func (managedDriver) resumeThread(m session.Meta, cl *appClient, gen int) (agent
 		}
 	}
 
-	// The thread can have been compacted while no Agent was listening.
-	h.project.note(blockUnsure)
 	_ = h.settleProject(cl)
 
 	// After a daemon death ends the pump, already-sent input can still sit in the queue
@@ -1269,6 +1268,7 @@ func (h *threadHandle) Respond(reply agents.InteractionReply) error {
 		if cl == nil || !cl.alive() {
 			return agents.ReplyNotTaken(errors.New("質問の要求元接続が失われています（再開で再配送されます）"))
 		}
+		_ = h.settleProject(cl)
 		// Two callers can have read the same request above, and codex would get both replies. A stop
 		// lets go of the handle and leaves its question and the shared connection as they are.
 		h.mu.Lock()
@@ -1796,7 +1796,7 @@ func dispatchNotification(cl *appClient, msg rpcMsg) {
 			if h := handleByTid(p.ThreadID); h != nil && msg.Method == "item/completed" {
 				// Noted here, before the turn's end can be read, and presented elsewhere: this loop
 				// reads the answer to the call.
-				h.project.note(blockGone)
+				h.project.compacted()
 				go h.presentProject(cl)
 			}
 		case "agentMessage", "userMessage":
