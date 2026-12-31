@@ -182,7 +182,7 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool, arm 
 	// this look still stops the next send. The lock is held until then, so no stop runs between.
 	lift := noLift
 	plan := ""
-	marks := &promptMarks{name: name, prompt: prompt, arrived: arrived} // from the text going out until the working mark is written
+	marks := &promptMarks{name: name, prompt: prompt, arrived: arrived, within: agentNotice(origin)} // from the text going out until the working mark is written
 	defer marks.release()
 	guard := func() error {
 		// The plan pending as the looks start, and again after them when there was none: a
@@ -263,7 +263,6 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool, arm 
 		if agentNotice(origin) {
 			rearmAfterNotice(name)
 		} else {
-			noteTypedPrompt(name, arrival{})
 			cancelStopArmOnNewPrompt(name)
 		}
 	}

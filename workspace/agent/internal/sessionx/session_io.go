@@ -433,7 +433,6 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		sent = typedSend{workingRev: markSessionWorkingFrom(name, pre), turn: pre, prompt: shapedPrompt(name, prompt), at: at, plan: plan}
 		// The same predicate decides that a stop-after-turn arm is superseded (docs/log/85):
 		// what releases the arm is new WORK arriving, and a slash command starts none.
-		noteTypedPrompt(name, marks.arrived)
 		cancelStopArmOnNewPrompt(name)
 	}
 	marks.submitted()
@@ -654,7 +653,13 @@ func typeAndEnter(marks *promptMarks, pane string, guard, beforeEnter func() err
 			mine = &sp
 		}
 	}
-	enter := func() error { return pressEnter(pane) }
+	enter := func() error {
+		// Before the Enter: one that a person presses right after it is then noted later (NoteTerminalSent).
+		if marks.startsTurn() && !marks.within {
+			agents.NotePrompt(name, marks.arrived.runAt())
+		}
+		return pressEnter(pane)
+	}
 	press := func(keys func() error) error {
 		return pressUnlessPausedFor(name, marks.unattended, marks.arrived, keys)
 	}

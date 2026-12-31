@@ -134,15 +134,6 @@ func setRunStopArm(name string, run arrival) (session.Meta, bool, error) {
 	return m, ok, nil
 }
 
-// noteTypedPrompt is agents.NotePrompt for a prompt typed into a terminal, under its lock.
-func noteTypedPrompt(name string, arrived arrival) {
-	if arrived.run {
-		agents.NotePrompt(name, arrived.Time)
-	} else {
-		agents.NotePrompt(name, time.Time{})
-	}
-}
-
 // clearStopArm drops the arm from the meta on disk and returns the meta as written. Used by
 // every path that consumes or invalidates it (the halt itself, a new instruction).
 func clearStopArm(m session.Meta) session.Meta {

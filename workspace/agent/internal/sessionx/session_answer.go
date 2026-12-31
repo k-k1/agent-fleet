@@ -978,7 +978,7 @@ func HandleSessionPlanRespond(w http.ResponseWriter, r *http.Request) {
 		for i := 0; i < 20; i++ { // ~5s: the dialog closes fast; boot-like stalls don't apply
 			time.Sleep(250 * time.Millisecond)
 			if tmuxx.AtIdlePrompt(name) {
-				delivered = typeLineAndSubmitGuarded(&promptMarks{name: name, prompt: req.Feedback, arrived: arrived}, pane, nil, nil) == nil
+				delivered = typeLineAndSubmitGuarded(&promptMarks{name: name, prompt: req.Feedback, arrived: arrived, within: true}, pane, nil, nil) == nil
 				break
 			}
 		}

@@ -30,6 +30,14 @@ type arrival struct {
 	run bool
 }
 
+// runAt is TurnInput.RunAt of the input.
+func (a arrival) runAt() time.Time {
+	if a.run {
+		return a.Time
+	}
+	return time.Time{}
+}
+
 // peerBlockedPaused is the blocked_on of a message that waits behind those a pause holds back.
 const peerBlockedPaused = "paused"
 

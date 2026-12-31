@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -138,7 +139,7 @@ func TestALaterTurnIsNotTheRunsToStop(t *testing.T) {
 	if status, armed := arm(run); status != http.StatusOK || !armed {
 		t.Errorf("after its prompt: %d, armed %v", status, armed)
 	}
-	NoteTerminalInput("other", []byte("a draft"))
+	NoteTerminalSent("other", []byte("a draft"))
 	if !agents.LastPromptOfRun("other", run.Time) {
 		t.Error("superseded by keys that submit nothing")
 	}
@@ -148,7 +149,7 @@ func TestALaterTurnIsNotTheRunsToStop(t *testing.T) {
 	for what, ends := range map[string]func(){
 		"the member's prompt": func() { agents.NotePrompt("other", time.Time{}); cancelStopArmOnNewPrompt("other") },
 		"an Enter in the terminal": func() {
-			NoteTerminalInput("other", []byte("x\r"))
+			NoteTerminalSent("other", []byte("x\r"))
 			setStopArm("other", false)
 		},
 		"an archive": func() {
@@ -448,5 +449,55 @@ func TestARunsStopKeepsTheMembers(t *testing.T) {
 	m := readBack(t, "other")
 	if _, live := session.StopArmedAt(m, time.Now()); !live || m.StopAfterTurnAt != member.Format(time.RFC3339) {
 		t.Errorf("the member's stop is gone: %+v", m)
+	}
+}
+
+// The Enter of a person that follows the Enter of a run is the later one, although the run's request
+// still goes on. The notice of an agent belongs to the run's turn.
+func TestAnEnterAfterTheRunsIsLater(t *testing.T) {
+	const name = "cxq_later"
+	askingPane(t, name, false)
+	path, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, _ := os.ReadFile(path)
+	dir := t.TempDir()
+	hold := "case \"$*\" in send-keys*Enter) : > '" + dir + "/pressed'; while [ ! -e '" + dir + "/go' ]; do /bin/sleep 0.02; done ;; esac\n"
+	if err := os.WriteFile(path, append(script, hold...), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := arrival{Time: time.Now(), run: true}
+	query := "?" + scheduledRunQuery + "=" + url.QueryEscape(run.Format(time.RFC3339Nano))
+	sent := make(chan int, 1)
+	go func() {
+		status, _ := post(HandleSessionInput, name, query, scheduledInput)
+		sent <- status
+	}()
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if _, err := os.Stat(dir + "/pressed"); err == nil {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("no Enter")
+		}
+	}
+	if !agents.LastPromptOfRun(name, run.Time) {
+		t.Error("the run is not known at its Enter")
+	}
+	NoteTerminalSent(name, []byte("\r"))
+	writeFile(t, dir+"/go", "")
+	if status := <-sent; status != http.StatusOK || agents.LastPromptOfRun(name, run.Time) {
+		t.Errorf("%d: the run took the place of what came after it", status)
+	}
+
+	if status, out := post(HandleSessionInput, name, query, scheduledInput); status != http.StatusOK {
+		t.Fatal(status, out)
+	}
+	if err := injectSessionPrompt(name, "a notice", agents.Origin{Kind: agents.OriginNotice}); err != nil {
+		t.Fatal(err)
+	}
+	if !agents.LastPromptOfRun(name, run.Time) {
+		t.Error("a notice counts as a newer prompt")
 	}
 }

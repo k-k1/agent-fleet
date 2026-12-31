@@ -313,6 +313,7 @@ func gatedInput(name string, done *atomic.Bool, write func(), b []byte) bool {
 	}
 	sessionx.NoteTerminalInput(name, b)
 	write()
+	sessionx.NoteTerminalSent(name, b)
 	return true
 }
 

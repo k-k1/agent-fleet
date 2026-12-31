@@ -187,6 +187,7 @@ type promptMarks struct {
 	unattended   bool     // typed by a delivery nobody waits for
 	arrived      arrival  // when an input that is not the member's came, zero for the member's (arrivalRefusal)
 	box          *boxMark // the caller's, which releases it after its further Enters; nil for one of its own
+	within       bool     // belongs to the turn that runs: the session's last prompt stays the one it was
 	forStop      bool     // typed as a part of stopping the session, which a pause of its project does
 }
 
