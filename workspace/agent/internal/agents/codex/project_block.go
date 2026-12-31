@@ -46,6 +46,7 @@ type projectDebt struct {
 	inflight *blockRequest
 
 	mu      sync.Mutex
+	cl      *appClient    // the thread's connection, nil until the first reconnected
 	attempt chan struct{} // holds one value while an attempt runs; see slot
 	state   blockState
 	seq     int // grows with every event: a request settles only what was known when it was sent
@@ -62,9 +63,21 @@ type blockRequest struct {
 // compacted notes a compaction that was seen to complete.
 func (d *projectDebt) compacted() { d.note(blockGone) }
 
-// reconnected notes that compactions, and the answer to a request, can have been missed. The log
-// decides whatever was known before.
-func (d *projectDebt) reconnected() { d.note(blockUnsure) }
+// reconnected notes that compactions, and the answer to a request, can have been missed before cl.
+// The log decides whatever was known, and a request still waiting to be written elsewhere is void.
+func (d *projectDebt) reconnected(cl *appClient) {
+	d.mu.Lock()
+	d.cl = cl
+	d.mu.Unlock()
+	d.note(blockUnsure)
+}
+
+// current reports whether cl is still the thread's connection, and up to where the debt is known.
+func (d *projectDebt) current(cl *appClient) (seq int, ok bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.seq, d.cl == nil || d.cl == cl
+}
 
 func (d *projectDebt) note(s blockState) {
 	d.mu.Lock()
@@ -174,11 +187,11 @@ func (h *threadHandle) stepProject(ctx context.Context, cl *appClient) error {
 	d := &h.project
 	if d.inflight == nil {
 		state, seq := d.read()
-		params, err := h.blockToSend(state)
+		block, err := h.blockToSend(ctx, state)
 		if err != nil {
 			return err
 		}
-		if params == nil {
+		if block == "" {
 			d.settle(seq, blockThere)
 			return nil
 		}
@@ -187,7 +200,15 @@ func (h *threadHandle) stepProject(ctx context.Context, cl *appClient) error {
 		go func() {
 			// It ends with the connection at the latest. What was noted up to the write is behind the
 			// block, so the block settles that too.
-			_, r.err = cl.callIf("thread/inject_items", params, 0, func() bool { _, r.seq = d.read(); return true })
+			// The role can have ended while the block waited to be written.
+			_, r.err = cl.callIf("thread/inject_items", h.injection(block), 0, func() bool {
+				if now, err := agents.ProjectBlock(h.name); now != block || err != nil {
+					return false
+				}
+				var ok bool
+				r.seq, ok = d.current(cl)
+				return ok
+			})
 			close(r.done)
 		}()
 	}
@@ -198,6 +219,12 @@ func (h *threadHandle) stepProject(ctx context.Context, cl *appClient) error {
 		return errBlockUnanswered
 	}
 	d.inflight = nil
+	if errors.Is(r.err, errNotAdmitted) {
+		if _, ok := d.current(cl); !ok {
+			return errWriterClosed
+		}
+		return nil // looked up again
+	}
 	var refused *rpcError
 	switch {
 	case r.err == nil:
@@ -214,33 +241,41 @@ func (h *threadHandle) stepProject(ctx context.Context, cl *appClient) error {
 	return r.err
 }
 
-// blockToSend is the request that puts the block into the thread, nil when there is nothing to put in.
-func (h *threadHandle) blockToSend(state blockState) (map[string]any, error) {
+// blockToSend is the block the thread lacks, "" when it lacks none.
+func (h *threadHandle) blockToSend(ctx context.Context, state blockState) (string, error) {
 	if agents.ProjectBlock == nil {
-		return nil, nil
+		return "", nil
 	}
 	block, err := agents.ProjectBlock(h.name)
 	if block == "" || err != nil {
-		return nil, err
+		return "", err
 	}
+	if state == blockUnsure {
+		h.mu.Lock()
+		tid := h.tid
+		h.mu.Unlock()
+		if gone, err := blockGoneInLog(ctx, tid); !gone || err != nil {
+			return "", err
+		}
+	}
+	return block, nil
+}
+
+// injection is the request that puts the block into the thread.
+func (h *threadHandle) injection(block string) map[string]any {
 	h.mu.Lock()
 	tid := h.tid
 	h.mu.Unlock()
-	if state == blockUnsure {
-		if gone, err := blockGoneInLog(tid); !gone || err != nil {
-			return nil, err
-		}
-	}
 	// The member's text must not end the wrapper early: the rest would read as a message.
 	block = strings.ReplaceAll(block, projectClose, "(/agent_fleet_project_context>")
 	return map[string]any{"threadId": tid, "items": []any{map[string]any{
 		// As "developer" it would rank above the member's own messages.
 		"type": "message", "role": "user",
 		"content": []any{map[string]any{"type": "input_text", "text": projectOpen + "\n" + block + "\n" + projectClose}},
-	}}}, nil
+	}}}
 }
 
-func blockGoneInLog(tid string) (bool, error) {
+func blockGoneInLog(ctx context.Context, tid string) (bool, error) {
 	path := rolloutPath(tid)
 	if path == "" {
 		if noRollout(tid) {
@@ -248,17 +283,20 @@ func blockGoneInLog(tid string) (bool, error) {
 		}
 		return false, errors.New("the log of the thread could not be found")
 	}
-	return compactedSinceProject(path)
+	return compactedSinceProject(ctx, path)
 }
 
 // compactedSinceProject reports whether the thread's last compaction has no project block after it.
-func compactedSinceProject(path string) (missing bool, err error) {
+func compactedSinceProject(ctx context.Context, path string) (missing bool, err error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return false, err
 	}
 	defer f.Close()
 	for r := bufio.NewReader(f); ; {
+		if ctx.Err() != nil {
+			return false, ctx.Err() // a log can be large, and input waits
+		}
 		line, err := r.ReadBytes('\n')
 		// A compaction's own line can quote an earlier block, so the type decides.
 		if compacted := bytes.Contains(line, []byte(`"compacted"`)); compacted || bytes.Contains(line, []byte("agent_fleet_project_context")) {

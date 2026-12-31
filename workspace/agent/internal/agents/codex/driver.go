@@ -259,7 +259,7 @@ func (managedDriver) resumeThread(m session.Meta, cl *appClient, gen int) (agent
 		log.Printf("codex managed: policy re-assert %s: %v", m.Name, err)
 	}
 
-	h.project.reconnected() // before the handle takes input again
+	h.project.reconnected(cl) // before the handle takes input again
 	h.mu.Lock()
 	h.client, h.gen, h.tid, h.alive = cl, gen, tid, true
 	if st.model != "" {

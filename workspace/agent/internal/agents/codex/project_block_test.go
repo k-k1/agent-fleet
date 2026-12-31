@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -252,13 +253,25 @@ func TestTheBlockIsNotSentBesideOneThatIsOut(t *testing.T) {
 	<-ids
 	write(compactedLine, injectedLine)
 	mock2, cl2 := newMockCodexServer(t)
-	h.project.reconnected() // before the old request is known to have failed
+	h.project.reconnected(cl2) // before the old request is known to have failed
 	cl.close()
 	if err := <-lost; err == nil {
 		t.Error("the lost request counts as done")
 	}
 	if err := h.settleProject(cl2); err != nil || mock2.sent() != "" {
 		t.Errorf("on the new connection: %v, %s", err, mock2.sent())
+	}
+}
+
+func TestALogIsNotReadPastTheLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	if err := os.WriteFile(path, []byte(compactedLine+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := compactedSinceProject(ctx, path); !errors.Is(err, context.Canceled) {
+		t.Errorf("read on: %v", err)
 	}
 }
 
@@ -271,7 +284,7 @@ func TestALogThatCannotBeReadIsReadAgain(t *testing.T) {
 	if err := os.Mkdir(path, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	h.project.reconnected()
+	h.project.reconnected(cl)
 	if err := h.settleProject(cl); err == nil {
 		t.Error("a directory was read as the log")
 	}
@@ -322,7 +335,7 @@ func TestInputAtTheWriterIsHeldBack(t *testing.T) {
 	cl.wmu.Lock()
 	done := make(chan error, 1)
 	go func() { done <- h.Steer(memberInput("more", "af_more")) }()
-	time.Sleep(50 * time.Millisecond) // until it waits to write
+	waitAtTheWriter(t, cl)
 	h.project.compacted()
 	cl.wmu.Unlock()
 	if err := <-done; err != nil {
@@ -333,6 +346,58 @@ func TestInputAtTheWriterIsHeldBack(t *testing.T) {
 	}
 	completeTurn(t, mock, h, 1)
 	waitPumpDone(t, h)
+}
+
+// waitAtTheWriter waits until one call is registered, which is right before it waits for wmu.
+func waitAtTheWriter(t *testing.T, cl *appClient) {
+	t.Helper()
+	for deadline := time.Now().Add(waitBackstop); ; time.Sleep(time.Millisecond) {
+		cl.mu.Lock()
+		n := len(cl.pending)
+		cl.mu.Unlock()
+		if n == 1 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d calls wait", n)
+		}
+	}
+}
+
+// Between the lookup and the write the session can lose the role, or the thread its connection.
+func TestABlockAtTheWriterCanBecomeVoid(t *testing.T) {
+	for _, what := range []string{"role", "connection"} {
+		t.Run(what, func(t *testing.T) {
+			mock, cl := newMockCodexServer(t)
+			h := newCodexTestHandle(t, cl, "sblock13")
+			var mu sync.Mutex
+			block := "[block]"
+			withProjectBlock(t, func(string) (string, error) { mu.Lock(); defer mu.Unlock(); return block, nil })
+			h.project.reconnected(cl)
+			h.project.compacted()
+			cl.wmu.Lock()
+			done := make(chan error, 1)
+			go func() { done <- h.settleProject(cl) }()
+			waitAtTheWriter(t, cl)
+			if what == "role" {
+				mu.Lock()
+				block = ""
+				mu.Unlock()
+			} else {
+				h.project.reconnected(new(appClient))
+			}
+			h.project.compacted()
+			cl.wmu.Unlock()
+			err := <-done
+			if n := mock.callCount("thread/inject_items"); n != 0 {
+				t.Errorf("sent %d times", n)
+			}
+			if state, _ := h.project.read(); what == "role" && (err != nil || state != blockThere) ||
+				what == "connection" && (err == nil || state != blockGone) {
+				t.Errorf("the state is %v, %v", state, err)
+			}
+		})
+	}
 }
 
 // A compaction before the block is written needs no second block.
@@ -456,7 +521,7 @@ func TestACompactionWithoutTheProjectIsFoundInTheLog(t *testing.T) {
 		if err := os.WriteFile(path, []byte(strings.Join(c.lines, "\n")+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := compactedSinceProject(path); got != c.want || err != nil {
+		if got, err := compactedSinceProject(t.Context(), path); got != c.want || err != nil {
 			t.Errorf("%s: %v, %v", name, got, err)
 		}
 	}
