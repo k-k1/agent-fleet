@@ -128,9 +128,22 @@ export function rebase(v: KeyVersions, mineWins = false): { value: unknown; kept
     kept = true;
     if (!perEntry) value = v.mine;
     else if (mine === undefined) delete (value as PrefsCopy)[p[0]];
-    else (value as PrefsCopy)[p[0]] = mine;
+    else (value as PrefsCopy)[p[0]] = v.known ? mine : fieldsChanged(valueAt(before, p), mine, valueAt(v.server, p));
   }
   return { value, kept, lost };
+}
+
+// An entry changed before the server copy was read: the fields the member did not touch are not a
+// choice of theirs, so they come from the server.
+function fieldsChanged(before: unknown, mine: unknown, server: unknown): unknown {
+  if (!isMap(before) || !isMap(mine) || !isMap(server)) return mine;
+  const out = { ...server };
+  for (const name of new Set([...Object.keys(before), ...Object.keys(mine)])) {
+    if (sameJSON(before[name], mine[name])) continue;
+    if (mine[name] === undefined) delete out[name];
+    else out[name] = mine[name];
+  }
+  return out;
 }
 
 // The names of the entries an unanswered change touched.

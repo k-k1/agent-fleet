@@ -13,7 +13,7 @@ const bytes = (text: string): number => new TextEncoder().encode(text.replace(/[
 function applyEdit(copy: PrefsCopy, body: any): { copy: PrefsCopy } | { error: { code: string; status: number } } {
   const bad = { error: { code: "bad_edit", status: 400 } };
   const text = JSON.stringify(body);
-  if (bytes(text) > 4 * MAX_BYTES) return { error: { code: "too_large", status: 413 } };
+  if (new TextEncoder().encode(text).length > 4 * MAX_BYTES) return { error: { code: "too_large", status: 413 } };
   const changes = JSON.parse(text).changes as PrefsChange[];
   if (!Array.isArray(changes) || !changes.length || changes.length > 512) return bad;
   const paths = changes.map((c) => c.path);

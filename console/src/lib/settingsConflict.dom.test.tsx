@@ -262,9 +262,36 @@ describe("what a tab may take for its own", { timeout: 60_000 }, () => {
     expect(agentA.requests.filter((r) => r.method !== "GET")).toEqual([]);
   });
 
-  it("does not take the previous owner's settings for the new one's after a reload before the read", async () => {
+  it("sends only the field changed before the new owner's copy was read", async () => {
     let owner = "t|a";
-    start({ workItemBranchTemplate: "secret/{key}" });
+    start({ agentLaunchDefaults: { claude: { ...row("a-model"), effort: "high" }, codex: row("a-codex") }, usageChipsPinned: ["a-chip"] });
+    const s = await openTab(owner);
+    s.setPrefsOwnerSource(() => owner);
+    owner = "t|b";
+    const agentB = start({ agentLaunchDefaults: { claude: row("b-model") } });
+    const resync = s.resyncAccumulatedForIdentitySwitch();
+    const cur = s.getSettings().agentLaunchDefaults;
+    s.setSetting("agentLaunchDefaults", { ...cur, claude: { ...cur.claude, startMode: "plan" }, codex: { ...cur.codex, startMode: "plan" } });
+    s.setSetting("usageChipsPinned", [...s.getSettings().usageChipsPinned, "b-chip"]);
+    await resync;
+    await settle();
+    expect(agentB.stored.agentLaunchDefaults).toMatchObject({ claude: { model: "b-model", effort: "", startMode: "plan" }, codex: { startMode: "plan" } });
+    expect(JSON.stringify(agentB.requests)).not.toMatch(/a-model|a-codex|a-chip|"high"/);
+    expect(agentB.stored.usageChipsPinned).toEqual(["b-chip"]);
+  });
+
+  it("counts a copy without what the Agent drops from it", async () => {
+    start({ memoryReview: "z".repeat(30_000), ttsUserDict: "x".repeat(20_000) });
+    const a = await openTab();
+    a.setSettings({ readerFont: "y".repeat(30_000), chatSize: 17 });
+    await settle();
+    expect(String(agent.stored.readerFont)).toHaveLength(30_000);
+    expect(a.prefsSyncState()).toBe("synced");
+  });
+
+  it.each(["t|b", ""])("does not take the previous owner's settings for the new one's after a reload before the read (owner %j)", async (known) => {
+    let owner = "t|a";
+    start({ readerFont: "a-font" });
     const s = await openTab(owner);
     s.setPrefsOwnerSource(() => owner);
     owner = "t|b";
@@ -274,13 +301,13 @@ describe("what a tab may take for its own", { timeout: 60_000 }, () => {
     s.setSetting("theme", "light"); // writes the whole local copy
     s.cancelPrefsTimersForTest();
     agentB.down = false;
-    const again = await openTab(owner, true);
+    const again = await openTab(known, true); // "" while whoami fails
     again.setSetting("iconSet", "seti");
     await settle();
     expect(agentB.stored.iconSet).toBe("seti");
-    expect(JSON.stringify(agentB.requests)).not.toContain("secret");
+    expect(JSON.stringify(agentB.requests)).not.toContain("a-font");
     expect(again.getSettings().theme).toBe("light");
-    expect(localStorage.getItem("af-display-settings-owner")).toBe("t|b");
+    expect(localStorage.getItem("af-display-settings-owner")).toBe(known || "mixed");
   });
 
   it("follows a setting that another device took away, but restores a copy that was lost whole", async () => {
@@ -436,7 +463,11 @@ describe("a save that failed", { timeout: 60_000 }, () => {
     expect(agent.stored.chatSize).toBe(next);
     expect(a.getSettings().chatSize).toBe(next);
     expect(a.told).toEqual([]);
+    // Set back to the first value, the unanswered edit would fit again if it was not that one.
+    expect(a.prefsSyncState()).toBe(next === 15 ? "pending" : "synced");
+    await vi.advanceTimersByTimeAsync(95_000);
     expect(a.prefsSyncState()).toBe("synced");
+    expect(agent.stored.chatSize).toBe(next);
   });
 
   /** The next edit is not answered; `store` decides when it reaches the Agent. */
@@ -524,6 +555,45 @@ describe("a save that failed", { timeout: 60_000 }, () => {
     await vi.advanceTimersByTimeAsync(95_000);
     expect(agent.stored.chatSize).toBe(15);
     expect(a.told).toEqual([]);
+    expect(a.prefsSyncState()).toBe("synced");
+  });
+
+  it("does not win after another device stored the same value", async () => {
+    start({ chatSize: 15 });
+    const a = await openTab();
+    a.setSetting("iconSet", "seti");
+    await settle();
+    const store = hang();
+    a.setSetting("chatSize", 17);
+    await vi.advanceTimersByTimeAsync(31_000);
+    agent.stored = { ...agent.stored, chatSize: 17 };
+    await a.refreshUIPrefs();
+    a.setSetting("chatSize", 15);
+    await settle();
+    await store();
+    expect(agent.stored.chatSize).toBe(17);
+    await vi.advanceTimersByTimeAsync(95_000);
+    expect(agent.stored.chatSize).toBe(15);
+    expect(a.getSettings().chatSize).toBe(15);
+  });
+
+  it("does not win for any of its settings when a later change makes it fit again", async () => {
+    start({ chatSize: 15, tabSize: 4 });
+    const a = await openTab();
+    a.setSetting("iconSet", "seti");
+    await settle();
+    const store = hang();
+    a.setSettings({ chatSize: 17, tabSize: 8 });
+    await vi.advanceTimersByTimeAsync(31_000);
+    a.setSettings({ chatSize: 15, tabSize: 2 });
+    await settle();
+    a.setSetting("tabSize", 4);
+    await settle();
+    await store();
+    expect(agent.stored).toMatchObject({ chatSize: 17, tabSize: 8 });
+    await vi.advanceTimersByTimeAsync(95_000);
+    expect(agent.stored).toMatchObject({ chatSize: 15, tabSize: 4 });
+    expect(a.getSettings()).toMatchObject({ chatSize: 15, tabSize: 4 });
     expect(a.prefsSyncState()).toBe("synced");
   });
 

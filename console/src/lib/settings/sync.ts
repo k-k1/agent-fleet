@@ -408,6 +408,9 @@ function lookAgainLater(): void {
   }, Math.max(wait, 1_000));
 }
 
+// Keys the Agent removes from what it stores (retiredPrefKeys in ui_prefs.go).
+const AGENT_DROPS = ["memoryReview", "memoryReviewAuto"];
+
 // The bytes the Agent stores for a value: Go writes U+2028 and U+2029 as six-byte escapes.
 function storedSize(v: unknown): number {
   if (v === undefined) return 0;
@@ -420,6 +423,8 @@ function storedSize(v: unknown): number {
 // other setting from being saved.
 function withinCap(copy: PrefsCopy, changes: PrefsChange[], cap: number): { changes: PrefsChange[]; over: PrefsChange[] } {
   const size = storedSize;
+  copy = { ...copy };
+  for (const k of AGENT_DROPS) delete copy[k];
   if (size(withChanges(copy, changes)) <= cap) return { changes, over: [] };
   const grows = (c: PrefsChange): number => size(c.now) - size(c.was);
   const left = [...changes].sort((a, b) => grows(a) - grows(b));
@@ -453,9 +458,6 @@ function landed(carried: Map<keyof Settings, number>, sent: Settings, changes: P
   // Only the owner now signed in counts: a previous owner's save landing after an identity switch
   // says nothing about the new owner's keys.
   const mine = ownerSource() === sentFor;
-  // A key that an unanswered edit would still change stays unsaved although the server holds this
-  // tab's value: the edit may arrive after this, and the member's later choice has to win.
-  let atRisk = new Set<string>();
   if (mine) {
     const seq = ++landedSeq;
     for (const c of changes) {
@@ -463,10 +465,7 @@ function landed(carried: Map<keyof Settings, number>, sent: Settings, changes: P
       if (c.path.length > 1 || c.was !== undefined || carried.has(k)) landedAt.set(k, seq);
       else filledAt.set(k, seq);
     }
-    if (known?.owner === sentFor) {
-      known = { owner: sentFor, copy: withChanges(known.copy, changes) };
-      atRisk = new Set(canStillLand(known.copy).flatMap((u) => u.changes.map((c) => c.path[0])));
-    }
+    if (known?.owner === sentFor) known = { owner: sentFor, copy: withChanges(known.copy, changes) };
     // An entry that went without the rest of its key (see withinCap) is no longer a change of this tab.
     for (const { path: [k, name], now } of changes) {
       const key = k as keyof Settings;
@@ -479,13 +478,25 @@ function landed(carried: Map<keyof Settings, number>, sent: Settings, changes: P
     }
   }
   for (const [k, seq] of carried) {
-    if (unsaved.get(k) === seq) {
-      if (mine && atRisk.has(k)) {
-        before.set(k, sent[k]);
-        lookAgainLater();
-      } else dropUnsaved(k);
-    } else if (mine && unsaved.has(k)) before.set(k, sent[k]); // changed again since
+    if (unsaved.get(k) === seq) dropUnsaved(k);
+    else if (mine && unsaved.has(k)) before.set(k, sent[k]); // changed again since
   }
+  if (mine) guardAgainstLateEdits();
+}
+
+// A setting that an unanswered edit would still change counts as unsaved although the server holds
+// this tab's value: the edit may arrive after this, and what the tab shows now has to win. Every
+// setting of such an edit, whichever of them was saved last: it is stored whole or not at all.
+function guardAgainstLateEdits(): void {
+  if (!known) return;
+  const shown = JSON.parse(JSON.stringify(getSettings()));
+  const late = canStillLand(known.copy).flatMap((u) => u.changes).filter((c) => !sameJSON(valueAt(shown, c.path), c.now));
+  for (const k of new Set(late.map((c) => c.path[0] as keyof Settings))) {
+    if (!(k in DEFAULTS) || unsaved.has(k)) continue;
+    before.set(k, getSettings()[k]);
+    unsaved.set(k, ++changeSeq);
+  }
+  if (late.length) lookAgainLater();
 }
 
 // The save of an Agent without the edit route: the whole object, where the last writer wins.
@@ -807,7 +818,7 @@ async function hydrateUIPrefsOnce(out: { held: boolean }, save?: { error?: unkno
   // tab of this browser may have put its own owner there.
   const recorded = readStoredOwner();
   const storedOwner = owner && stateOwner === owner ? owner : recorded;
-  const foreign = leftover || (!!owner && !!storedOwner && storedOwner !== owner);
+  const foreign = leftover || recorded === MIXED_OWNER || (!!owner && !!storedOwner && storedOwner !== owner);
   // With no record (a copy written before the record existed, or by a browser that never finished
   // a hydrate) only the keys the server has never held are dropped: recording this owner over
   // them would make the next boot push them as this account's, while the empty-server self-heal
@@ -827,7 +838,6 @@ async function hydrateUIPrefsOnce(out: { held: boolean }, save?: { error?: unkno
   // If the server lost accumulated data that this device still has, push it back instead of
   // taking the server's value (self-repair).
   let restore = false;
-  const pendingEdits = canStillLand(raw);
   // Only an edit that fitted the last known copy can have brought about what differs from it now.
   const ownEdits = fits(wasKnown ?? {});
   const sentFor = (k: string): PrefsChange[] => ownEdits.flatMap((u) => u.changes).filter((c) => c.path[0] === k);
@@ -881,9 +891,7 @@ async function hydrateUIPrefsOnce(out: { held: boolean }, save?: { error?: unkno
       continue;
     }
     if (sameValue(srv[k], (merged as any)[k])) {
-      // The server already holds it (a save that landed but answered an error), unless an edit still
-      // on its way would change it.
-      if (!pendingEdits.some((u) => u.changes.some((c) => c.path[0] === k))) dropUnsaved(key);
+      dropUnsaved(key); // the server already holds it (a save that landed but answered an error)
       continue;
     }
     // A key merged per entry: the union goes on screen and, when the server lacks part of it, out.
@@ -993,9 +1001,8 @@ async function hydrateUIPrefsOnce(out: { held: boolean }, save?: { error?: unkno
   // `merged` was built from the state as it stood here; the write hooks below may take another
   // tab's changes into the state, and those must not be undone by writing or setting `merged`.
   const builtFrom = getSettings();
-  // One that fitted the last known copy and shows now has been stored. Without that fit its values
-  // may be a later save's, and it may still be on its way.
-  unanswered = unanswered.filter((u) => young(u) && !(ownEdits.includes(u) && u.changes.every((c) => sameJSON(valueAt(raw, c.path), c.now))));
+  // Seeing an edit's values there does not settle it: another device may have set the same ones.
+  unanswered = unanswered.filter(young);
   if (owner && recorded !== owner) {
     writeRecord(() => (changed ? withCaughtUp(merged, builtFrom) : getSettings()));
     recordOwner(owner);
@@ -1006,10 +1013,12 @@ async function hydrateUIPrefsOnce(out: { held: boolean }, save?: { error?: unkno
   // false = the read landed but did not confirm every key (see `held`).
   out.held = held;
   if (!changed) {
+    guardAgainstLateEdits();
     tellConflict(lost);
     return !held;
   }
   setState(withCaughtUp(merged, builtFrom));
+  guardAgainstLateEdits();
   persist();
   // persist() may have taken another tab's changes over `merged`; show what is now the state.
   applyToPage(getSettings());
@@ -1093,13 +1102,16 @@ export function resyncAccumulatedForIdentitySwitch(): Promise<boolean> {
   unanswered = [];
   setSyncState("synced");
   const cleared: Partial<Settings> = {};
+  // What is edited in place goes as well: a change to one part of it would take the rest along. The
+  // single choices (fonts, language) stay on screen until the read; changing one replaces it whole.
+  const inPlace = (k: keyof Settings): boolean =>
+    !isDeviceLocalSetting(k) && (typeof DEFAULTS[k] === "object" || k === "workItemBranchTemplate" || k === "defaultModel");
   for (const k of Object.keys(DEFAULTS) as (keyof Settings)[]) {
-    if (isAccumulatedSetting(k)) (cleared as any)[k] = DEFAULTS[k];
+    if (isAccumulatedSetting(k) || inPlace(k)) (cleared as any)[k] = DEFAULTS[k];
   }
-  // The previous owner's unknown keys go too, top-level and inside the launch defaults (a default
-  // route names their connection): the new owner's hydrate brings theirs.
+  // The previous owner's unknown keys go too: the new owner's hydrate brings theirs.
   const cur = getSettings();
-  setState(withoutExtras({ ...cur, ...cleared, agentLaunchDefaults: knownLaunchDefaults(cur.agentLaunchDefaults) }));
+  setState(withoutExtras({ ...cur, ...cleared }));
   recordOwner(MIXED_OWNER);
   persist();
   notify();
