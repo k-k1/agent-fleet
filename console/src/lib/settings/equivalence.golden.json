@@ -6104,26 +6104,9 @@
   "state": {
    "order": "defaults",
    "set": {
-    "termFont": "Source Code Pro-x",
-    "termSize": 14,
-    "termCtrlCV": false,
-    "cjkFont": "Meiryo",
-    "viewerFont": "JetBrains Mono-x",
-    "viewerSize": 14,
-    "chatFont": "システム-x",
-    "chatSize": 15,
-    "lineNumbers": false,
-    "nyanSpinner": false,
-    "wrap": true,
-    "tabSize": 5,
-    "minimap": false,
-    "markdownCodeWrap": false,
-    "iconSet": "vscode-x",
     "theme": "light",
     "textContrast": "strong",
     "paneLayout": "split",
-    "locale": "ja",
-    "timeZone": "auto-x",
     "browserTimeZone": "x",
     "mirrorTheme": "dark",
     "sharedTheme": "light",
@@ -6135,205 +6118,14 @@
     "sharedColor": "teal",
     "assistantColor": "mono",
     "appearancePerTenant": true,
-    "mirrorSend": "enter",
-    "defaultModel": "opus",
-    "agentLaunchDefaults": {
-     "claude": {
-      "model": "opus",
-      "effort": "high",
-      "startMode": "plan",
-      "skipPermissions": false
-     },
-     "codex": {
-      "model": "",
-      "effort": "",
-      "startMode": "normal",
-      "skipPermissions": true
-     },
-     "cursor": {
-      "model": "",
-      "effort": "",
-      "startMode": "normal",
-      "skipPermissions": true
-     },
-     "copilot": {
-      "model": "",
-      "effort": "",
-      "startMode": "normal",
-      "skipPermissions": true
-     },
-     "kiro": {
-      "model": "",
-      "effort": "",
-      "startMode": "normal",
-      "skipPermissions": true
-     },
-     "agy": {
-      "model": "",
-      "effort": "",
-      "startMode": "normal",
-      "skipPermissions": true
-     },
-     "opencode": {
-      "model": "",
-      "effort": "",
-      "startMode": "normal",
-      "skipPermissions": true
-     },
-     "lcpp": {
-      "model": "",
-      "effort": "",
-      "startMode": "normal",
-      "skipPermissions": true
-     },
-     "muse": {
-      "model": "",
-      "effort": "",
-      "startMode": "normal",
-      "skipPermissions": true
-     },
-     "pi": {
-      "model": "",
-      "effort": "",
-      "startMode": "normal",
-      "skipPermissions": true
-     }
-    },
-    "autoTitleSuggest": false,
-    "peerMessaging": true,
-    "imageGeneration": true,
-    "prFeedback": true,
-    "sessionFleetSpawn": true,
-    "sessionSpawnChildLimit": 4,
-    "sessionStoppedArchiveDays": 1,
-    "sessionSpendCapUsd": 1,
-    "imageProviderOrder": [
-     "agy",
-     "codex",
-     "comfy",
-     "openai-compat"
-    ],
-    "opencodeCatalog": "go",
-    "lcppEnabled": false,
-    "streamReplies": {
-     "claude": "lines",
-     "codex": false
-    },
-    "assistantTitleSuggest": false,
-    "branchSuggestEnabled": false,
-    "editSuggestEnabled": false,
-    "mirrorTranslateEnabled": false,
-    "mirrorAutoTranslate": true,
-    "planUpdateEnabled": false,
-    "outputLanguage": "ja",
-    "assistantAgentOrder": [
-     "muse",
-     "agy",
-     "cursor",
-     "opencode",
-     "codex",
-     "claude"
-    ],
-    "aiAssistOrder": [
-     "codex",
-     "claude"
-    ],
-    "aiFeatureAgents": {
-     "x": "y"
-    },
-    "aiFeatureModels": {
-     "x": "y"
-    },
-    "assistantModels": {
-     "x": "y",
-     "claude": "recommended",
-     "codex": "recommended",
-     "opencode": "recommended",
-     "cursor": "recommended",
-     "agy": "recommended",
-     "muse": "recommended"
-    },
-    "aiShortModels": {
-     "x": "y",
-     "claude": "recommended",
-     "codex": "recommended",
-     "opencode": "recommended",
-     "cursor": "recommended",
-     "agy": "recommended",
-     "muse": "recommended"
-    },
-    "aiProseModels": {
-     "x": "y",
-     "claude": "recommended",
-     "codex": "recommended",
-     "opencode": "recommended",
-     "cursor": "recommended",
-     "agy": "recommended",
-     "muse": "recommended"
-    },
-    "assistantAutoTurn": false,
-    "assistantAutoTurnLimit": 11,
-    "assistantAutoTurnModel": "x",
-    "assistantAutoTurnDelay": 61,
-    "assistantQuietCompletion": true,
-    "assistantAutoPilot": true,
-    "assistantAutoResume": false,
-    "claudeAbortAutoResume": false,
-    "assistantAutoCompact": false,
-    "assistantAutoCompactTokens": 150001,
-    "assistantOutputTailKiB": 33,
     "ttsEnabled": true,
-    "ttsProvider": "polly",
-    "ttsLang": "en",
-    "ttsVoiceVoicevox": "3-x",
-    "ttsVoicePolly": "Takumi-x",
-    "ttsSpeed": 2.25,
-    "ttsZundamonVolume": 1.85,
-    "ttsBackgroundPlayback": "mute",
-    "ttsBackgroundVolume": 1.35,
-    "ttsStereoByPane": false,
     "ttsSessionNotify": true,
     "usageResetNotify": false,
-    "childIdleNotify": false,
-    "notifyUnread": {
-     "turn-child": false
-    },
     "notifyDevice": {
      "turn-child.os": false,
      "turn-child.voice": true
     },
-    "ttsEnglishKana": false,
-    "ttsCacheSec": 901,
-    "ttsAutoReadMirror": false,
-    "ttsAutoReadAllPanes": false,
-    "ttsWorkRead": "whisper",
-    "ttsWorkVolume": 1.5,
-    "ttsVoicePerSession": false,
-    "ttsEmotion": true,
-    "ttsReadPending": false,
-    "ttsSummaryRead": true,
-    "ttsAbbrevCode": false,
-    "ttsParticlePause": false,
-    "readerVertical": true,
-    "readerVoice": "x",
-    "readerFont": "ゴシック",
-    "readerSize": 18,
-    "terminalPriority": true,
-    "shellTermPassthrough": true,
-    "quickRepliesEnabled": false,
-    "replySuggestEnabled": false,
-    "assistantReplySuggestEnabled": false,
-    "usageChipsPinned": [
-     "x"
-    ],
-    "usageChipsFolded": [
-     "x"
-    ],
-    "workItemBranchTemplate": "x",
-    "workingSetActive": "x",
-    "railViewsOff": [
-     "x"
-    ]
+    "workingSetActive": "x"
    },
    "absent": []
   },
@@ -12670,7 +12462,6 @@
     "order": "defaults",
     "set": {
      "chatSize": 11,
-     "iconSet": "seti",
      "theme": "light",
      "hiddenModels": {
       "claude": []

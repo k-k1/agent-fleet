@@ -16,11 +16,11 @@ const start = (stored: Record<string, unknown> = {}) => (link.agent = agent = ne
 type Tab = typeof import("./settings.ts") & { told: string[][] };
 
 /** A tab that has read the server copy. Its module, and so its state, is its own. */
-async function openTab(local: Record<string, unknown> = {}): Promise<Tab> {
+async function openTab(owner = ""): Promise<Tab> {
   localStorage.clear();
-  localStorage.setItem("af-display-settings", JSON.stringify(local));
   vi.resetModules();
   const s = await import("./settings.ts");
+  s.setPrefsOwnerSource(() => owner);
   const told: string[][] = [];
   s.subscribePrefsConflict((keys) => told.push(keys));
   await s.hydrateUIPrefs();
@@ -173,6 +173,24 @@ describe("two tabs over one server copy", { timeout: 60_000 }, () => {
     expect(agent.stored).not.toHaveProperty("assistantAgent");
   });
 
+  it("is not failed when the last read shows that nothing is left to send", async () => {
+    start({ chatSize: 15 });
+    const a = await openTab();
+    a.setSetting("iconSet", "seti");
+    await settle();
+    let n = 0;
+    const real = agent.apiJSON;
+    agent.apiJSON = async (p, m, b) => {
+      const last = ++n === 4;
+      agent.stored = { ...agent.stored, quickReplies: { ok: { text: "OK", count: last ? 50 : 10 + n, at: 1 } } };
+      return real(p, m, b);
+    };
+    a.setSetting("quickReplies", { ok: { text: "OK", count: 50, at: 1 } });
+    await settle();
+    expect(n).toBe(4);
+    expect(a.prefsSyncState()).toBe("synced");
+  });
+
   it("gives up as failed when every try finds another change", async () => {
     const reply = (count: number) => ({ text: "OK", count, at: count });
     start({ quickReplies: { ok: reply(1) } });
@@ -192,6 +210,100 @@ describe("two tabs over one server copy", { timeout: 60_000 }, () => {
     await settle();
     expect(agent.stored.quickReplies).toEqual({ ok: reply(50) });
     expect(a.prefsSyncState()).toBe("synced");
+  });
+});
+
+describe("what a tab may take for its own", { timeout: 60_000 }, () => {
+  // The client hands out one object for an unchanged copy, and the hydrate adds display defaults.
+  it("compares with what is stored, not with what it filled in for display", async () => {
+    start({ assistantModels: { claude: "opus" }, chatSize: 15 });
+    const a = await openTab();
+    await a.refreshUIPrefs(); // a second read of the unchanged copy
+    a.setSetting("assistantModels", { ...a.getSettings().assistantModels, codex: "gpt-x" });
+    await settle();
+    expect(agent.stored.assistantModels).toMatchObject({ claude: "opus", codex: "gpt-x" });
+    expect(agent.edits()).toHaveLength(1);
+    expect(a.prefsSyncState()).toBe("synced");
+  });
+
+  it("keeps its unsaved changes when a tab of another tenant wrote the shared record", async () => {
+    start({ chatSize: 15, iconSet: "vscode" });
+    const a = await openTab("t|a");
+    agent.stored = { ...agent.stored, chatSize: 17 }; // another device
+    localStorage.setItem("af-display-settings-owner", "t2|a");
+    a.setSettings({ chatSize: 12, iconSet: "seti" });
+    localStorage.setItem("af-display-settings-owner", "t2|a");
+    await settle();
+    expect(agent.stored).toMatchObject({ chatSize: 17, iconSet: "seti" });
+    expect(a.told).toEqual([["chatSize"]]);
+    expect(localStorage.getItem("af-display-settings-owner")).toBe("t|a"); // the record is its copy again
+  });
+
+  it("never sends the previous owner's settings, and keeps what the new one changed", async () => {
+    let owner = "t|a";
+    const agentA = start({
+      workItemBranchTemplate: "secret/{key}",
+      agentLaunchDefaults: { claude: { ...row("opus"), route: { route: "r", connection: "OF_A" } }, codex: row("a-model") },
+    });
+    const s = await openTab(owner);
+    s.setPrefsOwnerSource(() => owner);
+    expect(s.getSettings().workItemBranchTemplate).toBe("secret/{key}");
+    owner = "t|b";
+    const agentB = start({});
+    const resync = s.resyncAccumulatedForIdentitySwitch();
+    const cur = s.getSettings().agentLaunchDefaults;
+    s.setSettings({ iconSet: "seti", agentLaunchDefaults: { ...cur, muse: { ...cur.muse, model: "b-model" } } });
+    await resync;
+    await settle();
+    expect(agentB.stored.iconSet).toBe("seti");
+    expect((agentB.stored.agentLaunchDefaults as any).muse.model).toBe("b-model");
+    expect(JSON.stringify(agentB.requests)).not.toMatch(/secret|OF_A|a-model/);
+    expect(s.getSettings().workItemBranchTemplate).toBe(s.settingsDefaults().workItemBranchTemplate);
+    expect(agentA.requests.filter((r) => r.method !== "GET")).toEqual([]);
+  });
+
+  it("follows a list that another tab emptied, and does not put it back with an entry of its own", async () => {
+    start({ quickRepliesPinned: ["OK"], keybindings: { "app.palette": "Ctrl+P" } });
+    const a = await openTab();
+    const b = await openTab();
+    a.setSettings({ quickRepliesPinned: [], keybindings: {} });
+    await settle();
+    b.setSettings({ quickRepliesPinned: ["OK", "go"], keybindings: { "app.palette": "Ctrl+P", "app.settings": "Ctrl+," } });
+    await settle();
+    expect(agent.stored.quickRepliesPinned).toEqual([]);
+    expect(agent.stored.keybindings).toEqual({ "app.settings": "Ctrl+," });
+    expect(b.told).toEqual([["quickRepliesPinned"]]);
+  });
+
+  it("stores the changes that fit when all together do not", async () => {
+    start({ ttsUserDict: "x".repeat(40_000), termSize: 13 });
+    const a = await openTab();
+    a.setSetting("iconSet", "seti");
+    await settle();
+    a.setSettings({ readerFont: "y".repeat(30_000), termSize: 14 });
+    await settle();
+    expect(agent.stored.termSize).toBe(14);
+    expect(a.prefsSyncState()).toBe("failed"); // the large one is on this tab only
+    a.setSetting("tabSize", 2);
+    await settle();
+    expect(agent.stored.tabSize).toBe(2);
+    expect(a.prefsSyncState()).toBe("failed");
+    a.setSetting("ttsUserDict", "");
+    await settle();
+    expect(String(agent.stored.readerFont)).toHaveLength(30_000);
+    expect(a.prefsSyncState()).toBe("synced");
+  });
+
+  it("does not tell a waiting caller that its change was saved when the user or tenant changed", async () => {
+    let owner = "t|a";
+    start({ chatSize: 15 });
+    const s = await openTab(owner);
+    s.setPrefsOwnerSource(() => owner);
+    s.setSetting("chatSize", 17);
+    const saved = s.waitPrefsSaved();
+    owner = "t|b";
+    await s.resyncAccumulatedForIdentitySwitch();
+    expect(await saved).toBe(false);
   });
 });
 
@@ -234,17 +346,25 @@ describe("a save that failed", { timeout: 60_000 }, () => {
     expect(a.prefsSyncState()).toBe("synced");
   });
 
-  it("does not hold back the next one for good when it never ends", async () => {
-    start({ chatSize: 15 });
-    const a = await openTab();
+  /** The next edit is not answered; `store` decides when it reaches the Agent. */
+  const hang = () => {
     const real = agent.apiJSON;
-    agent.apiJSON = async (p, m, b) => {
+    let store = async (): Promise<unknown> => undefined;
+    agent.apiJSON = (p, m, b) => {
       agent.apiJSON = real;
-      await real(p, m, b); // stored, and never answered
+      store = () => real(p, m, b);
       return new Promise(() => {});
     };
+    return () => store();
+  };
+
+  it("ends by itself, and a change made meanwhile goes out after it", async () => {
+    start({ chatSize: 15 });
+    const a = await openTab();
+    const store = hang();
     a.setSetting("chatSize", 17);
     await settle();
+    await store(); // stored, and never answered
     a.setSetting("chatSize", 19);
     await vi.advanceTimersByTimeAsync(20_000);
     expect(agent.stored.chatSize).toBe(17);
@@ -253,6 +373,56 @@ describe("a save that failed", { timeout: 60_000 }, () => {
     expect(a.told).toEqual([]);
     expect(a.prefsSyncState()).toBe("synced");
   });
+
+  it("is shown as failed when nothing answers, and can be sent again", async () => {
+    start({ chatSize: 15 });
+    const a = await openTab();
+    hang();
+    a.setSetting("chatSize", 17);
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(a.prefsSyncState()).toBe("failed");
+    a.retryPrefsSync();
+    await settle();
+    expect(agent.stored.chatSize).toBe(17);
+    expect(a.prefsSyncState()).toBe("synced");
+  });
+
+  it("does not win over the member's later change when it arrives late", async () => {
+    start({ chatSize: 15 });
+    const a = await openTab();
+    a.setSetting("iconSet", "seti");
+    await settle();
+    const store = hang();
+    a.setSetting("chatSize", 17);
+    await settle();
+    a.setSetting("chatSize", 15); // back again; the server still holds 15
+    await vi.advanceTimersByTimeAsync(35_000);
+    expect(a.prefsSyncState()).toBe("pending"); // the first edit may still arrive
+    await store();
+    expect(agent.stored.chatSize).toBe(17);
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(agent.stored.chatSize).toBe(15);
+    expect(a.getSettings().chatSize).toBe(15);
+    expect(a.told).toEqual([]);
+    expect(a.prefsSyncState()).toBe("synced");
+  });
+
+  it("is over once it is too old to arrive", async () => {
+    start({ chatSize: 15 });
+    const a = await openTab();
+    a.setSetting("iconSet", "seti");
+    await settle();
+    hang();
+    a.setSetting("chatSize", 17);
+    await settle();
+    a.setSetting("chatSize", 15);
+    await vi.advanceTimersByTimeAsync(125_000);
+    expect(a.prefsSyncState()).toBe("synced");
+    const n = agent.requests.length;
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(agent.requests).toHaveLength(n);
+  });
+
 });
 
 describe("an Agent from before the edit route", { timeout: 60_000 }, () => {

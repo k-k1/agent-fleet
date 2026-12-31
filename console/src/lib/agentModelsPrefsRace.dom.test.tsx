@@ -195,7 +195,7 @@ describe("useOpencodeAppliedRoute", () => {
   it("answers per tenant, never showing the previous tenant's route", async () => {
     const { settings, models } = await fresh();
     apiMock.mockImplementation(async (p: string) => {
-      if (p === "api/env/ui-prefs") return {};
+      if (p === "api/env/ui-prefs") return { opencodeCatalog: "go" }; // the same choice in both tenants
       if (!p.startsWith("api/agents/opencode/models")) return null;
       log.push(`GET ${tenant}`);
       // t2's account has no Go contract, so the Agent's empty-menu rescue lists Zen instead.
