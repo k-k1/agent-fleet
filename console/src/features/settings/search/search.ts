@@ -21,6 +21,8 @@ interface Entry {
   hit: SearchHit;
   /** Its own name: the label, with the heading it sits under. */
   name: string;
+  /** Its label alone, one per language, for a query that is exactly it. */
+  own: readonly string[];
   /** Everything it can be found by. */
   all: string;
 }
@@ -28,6 +30,8 @@ interface Entry {
 const texts = (x: ItemText | undefined): string[] => (x === undefined ? [] : typeof x === "string" ? tLocales(x) : [x.name]);
 /** A line per text, so a word cannot match across two of them. */
 const fold = (xs: readonly string[]) => foldText(xs.join("\n"));
+/** A name or a query as compared for equality: folded, with single spaces. */
+const asTyped = (s: string) => queryWords(s).join(" ");
 const words = (keys: readonly MsgKey[]) => keys.flatMap((k) => tLocales(k));
 
 const LISTS: { scope?: OrgItem["scope"]; sections: readonly SettingsSection[]; items: readonly AnyItem[] }[] = [
@@ -51,10 +55,10 @@ function entries(): { pages: Entry[]; items: Entry[] } {
       const pageWords = tLocales(section.words);
       // An item that stands for a whole page is found as that page, not beside it.
       const whole = words(own.filter((i) => i.page).flatMap((i) => i.words));
-      pages.push({ hit: { kind: "page", ...at }, name: fold(pageName), all: fold([...pageName, ...pageWords, ...whole]) });
+      pages.push({ hit: { kind: "page", ...at }, name: fold(pageName), own: pageName.map(asTyped), all: fold([...pageName, ...pageWords, ...whole]) });
       for (const item of own.filter((i) => !i.page)) {
         const name = [...texts(item.under), ...texts(item.label)];
-        items.push({ hit: { kind: "item", item, ...at }, name: fold(name), all: fold([...name, ...words(item.words), ...pageName, ...pageWords]) });
+        items.push({ hit: { kind: "item", item, ...at }, name: fold(name), own: texts(item.label).map(asTyped), all: fold([...name, ...words(item.words), ...pageName, ...pageWords]) });
       }
     }
   }
@@ -63,21 +67,23 @@ function entries(): { pages: Entry[]; items: Entry[] } {
 
 const every = (hay: string, qs: readonly string[]) => qs.every((q) => hay.includes(q));
 
-/** The pages and items every word of the query is found in, among those `offered` has. A name that
- *  matches comes before a match by search words or page name; otherwise the member's own settings
- *  come first, and the order is the rail's. */
+/** The pages and items every word of the query is found in, among those `offered` has. A page or
+ *  item whose own name is the query comes first, then a name that matches comes before a match by
+ *  search words or page name; otherwise the member's own settings come first, and the order is the
+ *  rail's. */
 export function searchSettings(query: string, offered: Offered): SearchHit[] {
   const qs = queryWords(query);
   if (!qs.length) return [];
   const { pages, items } = entries();
-  const rank: SearchHit[][] = [[], [], [], [], []];
+  const typed = qs.join(" ");
+  const rank: SearchHit[][] = [[], [], [], [], [], []];
   for (const e of pages) {
     if (!every(e.all, qs) || !offered.page(e.hit.section, e.hit.scope)) continue;
-    rank[every(e.name, qs) ? 0 : 2].push(e.hit);
+    rank[e.own.includes(typed) ? 0 : every(e.name, qs) ? 1 : 3].push(e.hit);
   }
   for (const e of items) {
     if (e.hit.kind !== "item" || !every(e.all, qs) || !offered.page(e.hit.section, e.hit.scope) || !offered.item(e.hit.item)) continue;
-    rank[every(e.name, qs) ? 1 : qs.some((q) => e.name.includes(q)) ? 3 : 4].push(e.hit);
+    rank[e.own.includes(typed) ? 0 : every(e.name, qs) ? 2 : qs.some((q) => e.name.includes(q)) ? 4 : 5].push(e.hit);
   }
   return rank.flat();
 }

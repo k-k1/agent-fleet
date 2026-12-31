@@ -59,6 +59,8 @@ const standard = (path: string) =>
 let root: Root | null = null;
 let host: HTMLDivElement;
 const scrolled: string[] = [];
+/** Items scrolled to while the page was still behind the list: a phone would not move. */
+const hidden: string[] = [];
 
 const settle = (ms = 50) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
 async function open(id: string) {
@@ -79,12 +81,14 @@ beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
   Element.prototype.scrollIntoView = function (this: HTMLElement) {
-    if (this.dataset.settingsItem) scrolled.push(this.dataset.settingsItem);
+    if (!this.dataset.settingsItem) return;
+    scrolled.push(this.dataset.settingsItem);
+    if (!this.closest(".settings-layout.entered")) hidden.push(this.dataset.settingsItem);
   };
   host = document.body.appendChild(document.createElement("div"));
   answers = standard;
   wsState = "running";
-  writes.length = scrolled.length = 0;
+  writes.length = scrolled.length = hidden.length = 0;
   useTenantStore.setState({ whoami: { home_wipe: true } as never });
 });
 afterEach(() => {
@@ -106,6 +110,18 @@ describe("a link to an item", () => {
     expect(useSettingsUI.getState().settingsItem).toBeNull();
     expect(flashed()).toEqual([]);
     expect(miss()).toBe("");
+  });
+
+  it("shows the page before it scrolls, when the list is over the page of the item", async () => {
+    await open("display.theme");
+    await settle(4000);
+    act(() => q(".settings-back")!.click());
+    expect(q(".settings-layout.entered")).toBeNull();
+    scrolled.length = 0;
+    await open("display.terminal-font");
+    expect(scrolled).toContain("display.terminal-font");
+    expect(hidden).toEqual([]);
+    expect(flashed()).toEqual(["display.terminal-font"]);
   });
 
   it("unfolds the card that hides it, and no other", async () => {

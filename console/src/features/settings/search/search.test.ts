@@ -59,6 +59,24 @@ describe("searchSettings", () => {
     expect(ids("ﾃｰﾏ")).toEqual(ids("テーマ"));
   });
 
+  it("puts a name that is exactly the query first, and leaves the rest in order", () => {
+    for (const locale of ["ja", "en"]) {
+      setLocale(locale);
+      const found = ids("GitHub");
+      // The connection is named so; the items of GitHub Copilot, earlier in the rail, only contain it.
+      expect(found.slice(0, 2)).toEqual(["git.github", "credentials.copilot"]);
+      expect(found.filter((x) => x !== "git.github")).toEqual(ids("GitHu").filter((x) => x !== "git.github"));
+      expect(ids("　ｇｉｔｈｕｂ ")).toEqual(found);
+    }
+  });
+
+  it("takes the label alone for the name of an item under a heading, in either language", () => {
+    for (const query of ["font", "フォント", "ふぉんと"]) {
+      expect(ids(query).slice(0, 4)).toEqual(["display.terminal-font", "display.viewer-font", "display.session-font", "display.reader-font"]);
+      expect(ids(query)).toContain("display.cjk-font");
+    }
+  });
+
   it("asks for every word", () => {
     const both = ids("font terminal");
     expect(both).toContain("display.terminal-font");
@@ -143,9 +161,14 @@ describe("tenant settings and Admin in the search", () => {
   });
 
   it("come after the member's own settings where both match equally well", () => {
-    const found = ids("MCP", ALL).filter((x) => x.startsWith("page:"));
+    const found = ids("MC", ALL).filter((x) => x.startsWith("page:"));
     expect(found.indexOf("page:mcp")).toBeLessThan(found.indexOf("page:tenant.mcp"));
     expect(found.indexOf("page:tenant.mcp")).toBeLessThan(found.indexOf("page:deployment.mcp"));
+  });
+
+  it("come first where the name is exactly the query and the member's own only contains it", () => {
+    // Admin's page is named "MCP" in English; the member's is "MCP servers (used by sessions)".
+    expect(ids("MCP", ALL)[0]).toBe("page:deployment.mcp");
   });
 
   it("are found by nobody who administers nothing", () => {

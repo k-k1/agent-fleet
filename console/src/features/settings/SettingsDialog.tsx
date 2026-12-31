@@ -256,18 +256,18 @@ export function SettingsDialog() {
   }, [settingsView]);
 
   // The same for a link to an item. The page is set here too: it can be the one asked for last while
-  // another is showing (the fallback from "ssh" above).
-  const mountedSettingsItem = useRef(false);
-  useEffect(() => {
-    if (!mountedSettingsItem.current) {
-      mountedSettingsItem.current = true;
-      return;
+  // another is showing (the fallback from "ssh" above). Taken while rendering, not in an effect: on a
+  // phone the page is display:none until `entered`, and useSettingsItemLink scrolls in an effect of
+  // the same commit, so entering from an effect would leave the scroll on a page not yet shown.
+  const [takenItem, setTakenItem] = useState(settingsItem);
+  if (settingsItem !== takenItem) {
+    setTakenItem(settingsItem);
+    if (settingsItem) {
+      const asked = useSettingsUI.getState().settingsSection;
+      if (ALL_SECTIONS.includes(asked)) setSection(asked);
+      setEntered(true);
     }
-    if (!settingsItem) return;
-    const asked = useSettingsUI.getState().settingsSection;
-    if (ALL_SECTIONS.includes(asked)) setSection(asked);
-    setEntered(true);
-  }, [settingsItem]);
+  }
   const contentRef = useRef<HTMLDivElement>(null);
   // Preview and ssh draw their tab when the answer could not be read, and it says so itself.
   const offered =
