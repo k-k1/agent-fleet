@@ -19,7 +19,8 @@ import type { MutableRefObject } from "react";
 //     chosen before it, and a later press then leaves the Console.
 //   - For the same reason a layer that comes while a step back is under way gets its entry after it.
 //     A press before the step has landed counts from where the step was going, not from that entry, so
-//     it lands one too deep; what the layers that stay lack is added again.
+//     it lands one too deep; what the layers that stay lack is added again. Another's entry between two
+//     layers (a change of the layout) looks the same from where the press lands, hence `onLayer`.
 //
 // The guard entry carries { afModal: true, depth: its place among the layers }; App's drawer popstate logic keys off
 // { drawer: true }, so the two histories don't collide.
@@ -38,9 +39,12 @@ let suppress = 0;
 let spare = 0;
 /** Layers that wait for their entry until a step back has landed. */
 let waiting = 0;
+/** By depth: whether the entry of that layer was put right on the one of the layer below. */
+const onLayer: boolean[] = [];
 let wired = false;
 
 function pushEntry(depth: number): void {
+  onLayer[depth] = !!history.state?.afModal;
   try {
     history.pushState({ __af: true, afModal: true, depth }, "");
   } catch {}
@@ -74,6 +78,8 @@ function wire(): void {
     const below = stack.length - 1;
     const landed: number = history.state?.afModal ? (history.state.depth ?? below) : 0;
     top.closedByBack = true; // the browser already popped this layer's entry
+    let from = stack.length;
+    while (from > landed + 1 && onLayer[from]) from--;
     let need = below;
     if (top.cb.current?.() === "hold") {
       // The press is refused: restore the entry it consumed, or the next one would fall through to
@@ -82,7 +88,7 @@ function wire(): void {
       need++;
     }
     // A layer that closed others with it leaves fewer to restore.
-    for (let depth = landed + 1; depth <= Math.min(need, stack.length); depth++) pushEntry(depth);
+    for (let depth = from; depth <= Math.min(need, stack.length); depth++) pushEntry(depth);
   });
 }
 

@@ -2,7 +2,7 @@
 // layers came and went, so a back press closes one of them and the press after the last leaves.
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { useBackClose } from "./backClose.ts";
 
 let root: Root;
@@ -198,4 +198,39 @@ it("adds no entry where a held press lands right", async () => {
   expect([up, history.length - entries]).toEqual([["a", "b"], 0]);
   locked = "";
   expect(await pressAll()).toEqual([[["a"], []], "work"]);
+});
+
+describe("another entry between those of two layers", () => {
+  const layout = () => history.pushState({ at: "a new layout" }, "");
+
+  it.each([0, 2])("is not taken for a missing one, also after %i held presses", async (holds) => {
+    await show("a");
+    layout();
+    await show("a", "b");
+    locked = "b";
+    for (let i = 0; i < holds; i++) await back();
+    locked = "";
+    await back();
+    expect([up, at()]).toEqual([["a"], "a new layout"]);
+    await back();
+    expect(up).toEqual([]);
+    await back();
+    expect(at()).toBe("work");
+  });
+
+  it("bounds what a press during a step back restores", async () => {
+    await show("a");
+    layout();
+    await show("a", "b", "x");
+    await show("a", "b");
+    await show("a", "b", "c");
+    await pressDuringStep(1);
+    expect(up).toEqual(["a", "b"]);
+    await back();
+    expect([up, at()]).toEqual([["a"], "a new layout"]);
+    await back();
+    expect(up).toEqual([]);
+    await back();
+    expect(at()).toBe("work");
+  });
 });
