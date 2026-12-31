@@ -130,17 +130,21 @@ export function StartHost() {
   // which does nothing once a newer one has the hub. Shown only in the scope it was created in: in
   // another one it would poll, and delete on cancel, a session name that means something else there.
   const refreshSessions = useSessionsStore((s) => s.refresh);
-  const [ssmLogins, setSsmLogins] = useState<{ run: number; name: string; close: () => void }[]>([]);
+  const [ssmLogins, setSsmLogins] = useState<{ run: number; chain: string; name: string; close: () => void }[]>([]);
   // One at a time, in the order the creates answered: the one shown is never replaced mid sign-in,
-  // and the next shows when it ends.
+  // and the next shows when it ends. A chain (named after its first) is one dialog whose contents
+  // change, so the next does not jump above a dialog opened over the one before it.
   const login = ssmLogins.find((l) => l.run === switches) ?? null;
   // Dialogs stack in mount order, so a hub opened while a login shows alone would cover it: the
-  // hub waits for that login to end. Not mounted again above it, which would restart its poll.
-  const [hubWaitsFor, setHubWaitsFor] = useState<object | null>(null);
-  const hubWaits = !!login && hubWaitsFor === login;
+  // hub waits for the chain to end. Not mounted again above it, which would restart its poll.
+  const [hubWaitsFor, setHubWaitsFor] = useState<string | null>(null);
+  const hubWaits = !!login && hubWaitsFor === login.chain;
   const onSsmStarted = (name: string, close: () => void) => {
     const run = useScopeSwitches.getState().n;
-    setSsmLogins((cur) => [...cur.filter((l) => l.run === run), { run, name, close }]);
+    setSsmLogins((cur) => {
+      const live = cur.filter((l) => l.run === run);
+      return [...live, { run, chain: live[0]?.chain ?? name, name, close }];
+    });
   };
   // Only this one: a cancel answers after its session's delete, when another login can be showing.
   const endLogin = () => {
@@ -192,7 +196,7 @@ export function StartHost() {
       setProjects(false);
       setCarry(false);
       draft.reset({ prompt: seed.prompt, attachments: seed.attachments });
-      if (!show) setHubWaitsFor(login);
+      if (!show) setHubWaitsFor(login?.chain ?? null);
       setShow(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- draft.reset is a fresh closure each render
@@ -300,9 +304,8 @@ export function StartHost() {
       {/* The SSO handshake, stacked on the hub rather than swapped in: a hub mounted again when the
           login goes would come up over a dialog opened on top of the login meanwhile. */}
       {login && (
-        // Keyed: the next login must not start from the ended one's device code, error or poll.
         <SsmLoginModal
-          key={login.name}
+          key={login.chain}
           name={login.name}
           onReady={(n) => {
             void refreshSessions();

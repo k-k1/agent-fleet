@@ -38,8 +38,8 @@ vi.mock("../memo/launchStash.ts", () => ({
   stashLaunchDraft: async () => ({ ok: true }),
 }));
 
-// The login dialog as a real Modal with two buttons that answer with the handlers of its FIRST
-// render, as the real one's poll does for onReady. A cancel (the button, Escape, back) waits for
+// The login dialog as a real Modal with two buttons. Ready answers with the handler of the FIRST
+// render for the name shown, as the real one's poll does for onReady. A cancel (the button, Escape, back) waits for
 // `cancelling`, as the real one does for the delete of its session.
 let cancelling: Promise<unknown> | null = null;
 vi.mock("../sessions/SsmLoginModal.tsx", async () => {
@@ -47,12 +47,13 @@ vi.mock("../sessions/SsmLoginModal.tsx", async () => {
   const { Modal } = await import("../../ui/Modal.tsx");
   return {
     SsmLoginModal: ({ name, onReady, onCancel }: { name: string; onReady: (n: string) => void; onCancel: () => void }) => {
-      const ready = useRef(onReady);
+      const ready = useRef({ name, onReady });
+      if (ready.current.name !== name) ready.current = { name, onReady };
       const cancel = () => (cancelling ? void cancelling.then(onCancel) : onCancel());
       return (
         <Modal onClose={cancel}>
           <div className="ui-modal-body" data-testid="ssm-login" data-name={name}>
-            <button type="button" data-testid="ssm-ready" onClick={() => ready.current(name)} />
+            <button type="button" data-testid="ssm-ready" onClick={() => ready.current.onReady(name)} />
             <button type="button" data-testid="ssm-cancel" onClick={cancel} />
           </div>
         </Modal>
@@ -756,7 +757,7 @@ describe("an SSM login", () => {
     expect(shown()).toBeNull();
   });
 
-  it("puts the waiting sign-in in front of the hub that waited for the one before it", async () => {
+  it.each([["first", false], ["second", true]])("keeps a hub asked for while the %s sign-in shows alone until the last one has ended", async (_, afterFirst) => {
     const older = answer;
     await secondConnect();
     const newer = answer;
@@ -765,15 +766,31 @@ describe("an SSM login", () => {
     await answerWith(older, "ssm-1");
     await answerWith(newer, "ssm-2");
     await act(async () => await new Promise((r) => setTimeout(r, 30)));
+    if (afterFirst) await click(byTest("ssm-ready"));
     await seededOpening();
     expect(hubBox()).toBeNull();
-    await click(byTest("ssm-ready"));
+    if (!afterFirst) await click(byTest("ssm-ready"));
     expect(shown()).toBe("ssm-2");
-    expect(hubBox()).not.toBeNull();
-    expect(topPanel().querySelector("[data-testid=ssm-login]")).not.toBeNull();
+    expect(hubBox()).toBeNull();
     await act(async () => void peel.Escape());
     await settle();
     expect(shown()).toBeNull();
     expect(hubBox()).not.toBeNull();
+  });
+
+  // Opened from outside the hub (a clone's toast) over the first sign-in: the next one takes the
+  // first's place under it, or what is typed there and its Escape would go to the new sign-in.
+  it.each([["finished", "ssm-ready"], ["cancelled", "ssm-cancel"]])("leaves a dialog opened over a sign-in in front when that one is %s", async (_, id) => {
+    await bothCreated();
+    await act(async () => useLaunchTarget.getState().open({ name: "app", path: "/home/dev/repos/app", branch: "main" } as never));
+    await settle();
+    const dialog = topPanel();
+    await click(byTest(id));
+    expect(shown()).toBe("ssm-2");
+    expect(topPanel()).toBe(dialog);
+    await act(async () => void peel.Escape());
+    await settle();
+    expect(useLaunchTarget.getState().target).toBeNull();
+    expect(shown()).toBe("ssm-2");
   });
 });

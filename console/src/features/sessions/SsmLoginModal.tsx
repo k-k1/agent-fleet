@@ -23,6 +23,43 @@ interface SsmLoginModalProps {
 }
 
 export function SsmLoginModal({ name, start = false, force = false, onReady, onCancel }: SsmLoginModalProps) {
+  const tr = useT();
+
+  const cancel = async () => {
+    // Fresh create (New Session): delete the just-created session (it goes to the trash like
+    // every delete, ADR 0101 — a meta-only entry). Resume (`start`): the session already
+    // existed — /halt stops it but KEEPS the meta/row, so aborting the login doesn't delete
+    // the user's session.
+    try {
+      await (start
+        ? raw(`api/sessions/${encodeURIComponent(name)}/halt`, { method: "POST" })
+        : sessionDelete(name, { stop: true }));
+    } catch {
+      /* best effort */
+    }
+    onCancel();
+  };
+
+  return (
+    // A host may change `name` while the dialog is up (the Start hub's queue of sign-ins): the
+    // dialog stays, so it keeps its place under whatever was opened over it.
+    <Modal
+      title={tr("sx.ssm_title", { name })}
+      onClose={cancel}
+      // Back is held until the cancel has answered. Taken, it would use up the dialog's history
+      // entry, and the next sign-in shown here would have none: its back would leave the page.
+      onBack={() => {
+        void cancel();
+        return "hold";
+      }}
+    >
+      {/* Keyed: nothing read or polled for one session, and no focus on its Cancel, reaches the next. */}
+      <SsmLoginStep key={name} name={name} start={start} force={force} onReady={onReady} onCancel={cancel} />
+    </Modal>
+  );
+}
+
+function SsmLoginStep({ name, start, force, onReady, onCancel }: Required<SsmLoginModalProps>) {
   const [phase, setPhase] = useState("pending");
   const [url, setUrl] = useState("");
   const [code, setCode] = useState("");
@@ -71,26 +108,12 @@ export function SsmLoginModal({ name, start = false, force = false, onReady, onC
     return () => {
       alive = false;
     };
+    // Once per mount: the parent keys this step by name.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [name]);
-
-  const cancel = async () => {
-    // Fresh create (New Session): delete the just-created session (it goes to the trash like
-    // every delete, ADR 0101 — a meta-only entry). Resume (`start`): the session already
-    // existed — /halt stops it but KEEPS the meta/row, so aborting the login doesn't delete
-    // the user's session.
-    try {
-      await (start
-        ? raw(`api/sessions/${encodeURIComponent(name)}/halt`, { method: "POST" })
-        : sessionDelete(name, { stop: true }));
-    } catch {
-      /* best effort */
-    }
-    onCancel();
-  };
+  }, []);
 
   return (
-    <Modal title={tr("sx.ssm_title", { name })} onClose={cancel}>
+    <>
       <div className="ui-modal-body">
         {phase === "error" ? (
           <p className="ssm-error">{tr("sx.ssm_login_failed")}{error ? " " + error : ""}</p>
@@ -101,10 +124,10 @@ export function SsmLoginModal({ name, start = false, force = false, onReady, onC
         )}
       </div>
       <footer className="ui-modal-foot">
-        <Button variant="ghost" onClick={cancel}>
+        <Button variant="ghost" onClick={onCancel}>
           {tr("sx.cancel")}
         </Button>
       </footer>
-    </Modal>
+    </>
   );
 }
