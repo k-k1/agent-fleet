@@ -1,6 +1,6 @@
 // Display settings (theme / fonts / file-viewer options / icon set). Persisted in
 // localStorage for instant load + offline, AND mirrored to the server per-user
-// (GET/PUT /api/env/ui-prefs) so they follow the user across browsers/devices.
+// (/api/env/ui-prefs) so they follow the user across browsers/devices.
 // Shared across React (useSettings) and non-React code (term.js via getSettings +
 // subscribe). Terminal and viewer fonts are independent — they default to different
 // families so they're visibly distinct out of the box.
@@ -13,6 +13,7 @@
 //   appearance.ts     what settings do to the page (theme, fonts, locale)
 //   store.ts          the in-memory state and its localStorage copy
 //   sync.ts           the ui-prefs server sync and owner switching
+//   edits.ts          what a save sends, and how two tabs' changes come together
 // Import from here, not from those files.
 import { useSyncExternalStore } from "react";
 import { pinSyncedFallbacks } from "../features/notifications/prefs.ts";
@@ -32,7 +33,6 @@ import {
 import {
   currentPrefsOwner,
   markUnsaved,
-  recordOwnerAfterLocalWrite,
   scheduleServerSave,
   setNotifyFallbackPinner,
 } from "./settings/sync.ts";
@@ -135,11 +135,13 @@ export {
   hydrateUIPrefs,
   isEmptyPref,
   prefsSyncState,
+  readForKnownOwner,
   refreshUIPrefs,
   resyncAccumulatedForIdentitySwitch,
   retryPrefsSync,
   serverPrefsFit,
   setPrefsOwnerSource,
+  subscribePrefsConflict,
   subscribePrefsSync,
   uiPrefsLoaded,
   useUIPrefsLoading,
@@ -403,16 +405,16 @@ export function setSettings(patch: Partial<Settings>): void {
   } else {
     syncAppearanceOwner(owner);
   }
-  const state = { ...getSettings(), ...patch };
+  const was = getSettings();
+  const state = { ...was, ...patch };
   setState(state);
   if (state.appearancePerTenant && owner && (
     "appearancePerTenant" in patch || APPEARANCE_KEYS.some((k) => k in patch)
   )) {
     writeAppearanceSnapshot(owner);
   }
-  markUnsaved(Object.keys(patch) as (keyof Settings)[]);
+  markUnsaved(Object.keys(patch) as (keyof Settings)[], was);
   persist();
-  recordOwnerAfterLocalWrite();
   applyToPage(getSettings());
   scheduleServerSave();
   notify();

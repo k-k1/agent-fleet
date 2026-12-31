@@ -1,7 +1,7 @@
 // The per-member "tracker project -> base repository" memory (the workItemRepoMap preference).
 //
-// ui-prefs saves are last-writer-wins per key, so a plain `scope -> repo` map loses whatever a
-// stale tab or another device learned in between, and a deletion cannot be told from "never
+// Two copies of a plain `scope -> repo` map cannot say which entry is newer (a save to an Agent without
+// the edit route still replaces the whole map), and a deletion cannot be told from "never
 // learned" and comes back from the server copy. Every entry therefore carries the time of its
 // last change, an empty `repo` is a tombstone (forgotten), and two copies merge per entry with the
 // newer change winning. The merge needs nothing but the two maps, so it never reads the shared

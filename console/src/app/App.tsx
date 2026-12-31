@@ -8,12 +8,13 @@
 import { useEffect, useRef, useState } from "react";
 import { useRetryLoad } from "../lib/retryLoad.ts";
 import { reloadCloudLogins, reloadCloudProfiles } from "./cloudProfilesReload.ts";
-import { useTenantStore } from "../core/store/tenant.ts";
+import { onPrefsOwnerKnown, prefsOwner, useTenantStore } from "../core/store/tenant.ts";
 import { useT } from "../lib/i18n/index.ts";
 import { startPushChannel, restartPush } from "../core/push/events.ts";
 import { forgetProvidedRev } from "../features/settings/tenant/providedRevision.ts";
 import { wirePushApply } from "../core/push/wire.ts";
 import { wireWriteRefusedToast } from "../features/auth/writeRefusedToast.ts";
+import { wirePrefsConflictToast } from "../features/settings/prefsConflictToast.ts";
 import { PushPausedNote } from "./PushPausedNote.tsx";
 import { useWorkspaceStore, startWorkspacePolling } from "../core/store/workspace.ts";
 import { useLayoutStore, wireLayoutHistory } from "../layout/store.ts";
@@ -50,8 +51,7 @@ import { wireFilesSessionRefresh } from "../features/files/sessionRefresh.ts";
 import { startChatPolling } from "../features/chat/store.ts";
 import { publishBrowserTimeZone } from "../lib/browserTimeZone.ts";
 import { startAppearanceShuffle } from "../lib/appearanceShuffle.ts";
-import { applyTenantAppearance, watchOtherTabs, getSettings, hydrateUIPrefs, refreshUIPrefs, resyncAccumulatedForIdentitySwitch, setPrefsOwnerSource, useSettings } from "../lib/settings.ts";
-import { getTenant, getUser } from "../core/api/client.ts";
+import { applyTenantAppearance, watchOtherTabs, getSettings, hydrateUIPrefs, readForKnownOwner, refreshUIPrefs, resyncAccumulatedForIdentitySwitch, setPrefsOwnerSource, useSettings } from "../lib/settings.ts";
 import { MOBILE_QUERY, coarsePointer, useIsMobile } from "../lib/device.ts";
 import { PaneHost } from "../features/panes/PaneHost.tsx";
 import { ActivityBar } from "./ActivityBar.tsx";
@@ -265,6 +265,7 @@ export function App() {
     // and skip their tick while pushHealthy.
     const unPushApply = wirePushApply();
     const unWriteRefused = wireWriteRefusedToast();
+    const unPrefsConflict = wirePrefsConflictToast();
     const stopPush = startPushChannel();
     const stopWsPoll = startWorkspacePolling();
     const stopSessPoll = startSessionsPolling();
@@ -281,8 +282,8 @@ export function App() {
       // static fallback answers until it lands, and a failure retries itself.
       await loadKindCatalogAfter(useTenantStore.getState().init(), () => alive);
       // The local settings copy records whose server copy it was merged with; until whoami has
-      // answered the user is "", which ui-prefs treats as an unknown owner.
-      setPrefsOwnerSource(() => (getUser() ? `${getTenant()}|${getUser()}` : ""));
+      // answered the owner is "", which ui-prefs treats as unknown.
+      setPrefsOwnerSource(prefsOwner);
       applyTenantAppearance();
       await hydrateUIPrefs();
       if (!alive) return;
@@ -305,6 +306,7 @@ export function App() {
       unHistory();
       unKeys();
       unWriteRefused();
+      unPrefsConflict();
       unRailReveals();
       unReconcile();
       unBrowserReconcile();
@@ -437,6 +439,14 @@ export function App() {
     browserAttachmentActionHandledRef.current = true;
     void openBrowserAttachment(attachmentId, { fromActionURL: true });
   }, [booted, tenant]);
+
+  // Settings read or saved while the user was not known wait for this. Asked at once as well: whoami
+  // may have answered during the boot's own read.
+  useEffect(() => {
+    if (!booted) return;
+    readForKnownOwner();
+    return onPrefsOwnerKnown(readForKnownOwner);
+  }, [booted]);
 
   // Layout re-load ONLY — deliberately narrower than the per-tenant sync above.
   // A DELAYED whoami resolution (CP transient 5xx at boot, a retry landed later)

@@ -871,6 +871,9 @@ export const settings = {
   "set.section_retry": "再試行",
   "set.prefs_unsynced": "設定をサーバーに保存できていません。変更はこのブラウザにだけあり、エージェントは前の設定のまま動きます。",
   "set.prefs_retry": "再送",
+  "set.prefs_conflict": "別の画面で先に変更されていたので、ここでの変更は保存していません（{names}）。今の値を表示しています。変えるときは、もう一度設定してください。",
+  "set.prefs_conflict_more": "{names} ほか{n}件",
+  "set.prefs_conflict_other": "設定",
 
   // === アカウント（サインイン方法の紐づけ・docs/log/61 §61.16 + 決定 37） ===
   "set.tab_account": "アカウント",

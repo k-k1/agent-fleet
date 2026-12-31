@@ -828,6 +828,16 @@ export const isDeviceLocalSetting = (key: keyof Settings): boolean => DEVICE_LOC
 const MACHINE_WRITTEN: ReadonlySet<string> = new Set<Key>(["browserTimeZone"]);
 export const isMachineWrittenSetting = (key: string): boolean => MACHINE_WRITTEN.has(key);
 
+/** Keys that grow as the member works and that nobody sets by hand. Written from two tabs at once, the
+ *  later value goes in without a word: there is nothing to press again. */
+const LEARNED: ReadonlySet<string> = new Set<Key>(["quickReplies", "ssmHostUsage", "launchHistory"]);
+export const isLearnedSetting = (key: string): boolean => LEARNED.has(key) || MACHINE_WRITTEN.has(key);
+
+/** Accumulated keys whose stores write a list without entries as { v, items: [] } when the member
+ *  deletes the last one (lib/launchTemplates.ts, lib/promptHistory.ts). A bare empty value is a loss. */
+const MARKS_DELETION: ReadonlySet<string> = new Set<Key>(["launchTemplates", "launchHistory"]);
+export const marksDeletion = (key: string): boolean => MARKS_DELETION.has(key);
+
 export const isAgentDefaultedSetting = (key: keyof Settings): boolean => AGENT_DEFAULTED.has(key);
 
 /** The per-entry merge of a key that declares one (see Pref.merge), else undefined. */

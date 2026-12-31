@@ -7,10 +7,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const apiMock = vi.fn();
 const apiJSONMock = vi.fn();
-vi.mock("../core/api/client.ts", () => ({
-  api: (...a: unknown[]) => apiMock(...a),
-  apiJSON: (...a: unknown[]) => apiJSONMock(...a),
-}));
+// A save reaches the mock as the PUT of the copy it leaves stored (test/prefsServer.ts).
+vi.mock("../core/api/client.ts", async () => {
+  const { api, apiJSON } = (await import("../test/prefsServer.ts")).editsAsPut(apiMock, apiJSONMock);
+  return { api, apiJSON };
+});
 
 // settings.ts is one global state read at import time, so every case loads the modules afresh.
 async function fresh() {

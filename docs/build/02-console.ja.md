@@ -273,11 +273,17 @@ CSS を持つ。一覧は `ls console/src/features`。製品が画面ごとに�
   （`console/scripts/kindcolor/`）。
 - **アイコンは役割で分ける**: クロームは `currentColor` に従う単色の codicon、ファイル種別は拡張子で
   引くカラー SVG（`lib/fileicons.ts`・`ui/FileIcon.tsx`）。
-- **UI 設定は利用者ごとにサーバへ保存する**（`GET/PUT /api/env/ui-prefs`、`lib/settings.ts`）。
-  `localStorage` を即時のキャッシュにし、debounce した `PUT` で永続化する。起動時に
+- **UI 設定は利用者ごとにサーバへ保存する**（`GET /api/env/ui-prefs`、
+  `POST /api/env/ui-prefs/edit`、`lib/settings.ts`）。
+  `localStorage` を即時のキャッシュにし、debounce した保存で永続化する。起動時に
   `hydrateUIPrefs()` がサーバの写しを優先してマージする。ただしまだ保存していないローカルの変更は
-  残り、次の保存で送られる。読み取りの失敗を「サーバが空」と取り違えることはしない。いくつかの
-  キーは**端末ローカル**でブラウザの外へ出ない — 例えばテーマ・面の色・レイアウトのプロファイル・
+  残り、次の保存で送られる。読み取りの失敗を「サーバが空」と取り違えることはしない。
+  保存で送るのは、サーバの写しと違う場所だけで、それぞれに最後に読んだ値を添える
+  （`lib/settings/edits.ts`）。そのどれかを別のタブや端末が先に変えていたら、Agent は何も保存しない
+  （409）。タブは写しを読み直し、同じ設定は相手の値を残して利用者に知らせ
+  （`prefsConflictToast.ts`）、残りを送る。学習した返信のように自然に増えるデータは、知らせずに
+  送り直す。この経路が無い古い Agent には、ワークスペースが再起動するまで `PUT` で全体を送る。
+  いくつかのキーは**端末ローカル**でブラウザの外へ出ない — 例えばテーマ・面の色・レイアウトのプロファイル・
   読み上げのスイッチ（`DEVICE_LOCAL`）。保存に失敗すると Console がそう表示する（`PrefsSyncBanner`）。
 - **スマホは監視と軽い操作のため。** スマホの境目は 760 px（`lib/device.ts` の `MOBILE_QUERY`、CSS の
   メディアクエリでも同じ値）。スマホだけの振る舞いはその分岐の中に留め、デスクトップの DOM と CSS

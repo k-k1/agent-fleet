@@ -12,14 +12,15 @@
 //   2. Never let an empty server value flatten non-empty local accumulated data (push it back
 //      instead).
 //   3. Ordinary cross-device settings sync still works (the guard did not break syncing).
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vitest";
 
 const apiMock = vi.fn();
 const apiJSONMock = vi.fn();
-vi.mock("../core/api/client.ts", () => ({
-  api: (...a: unknown[]) => apiMock(...a),
-  apiJSON: (...a: unknown[]) => apiJSONMock(...a),
-}));
+// A save reaches the mock as the PUT of the copy it leaves stored (test/prefsServer.ts).
+vi.mock("../core/api/client.ts", async () => {
+  const { api, apiJSON } = (await import("../test/prefsServer.ts")).editsAsPut(apiMock, apiJSONMock);
+  return { api, apiJSON };
+});
 
 const SETTINGS_KEY = "af-display-settings";
 const learned = { "ok": { text: "OK", count: 9, at: 1 }, "commit して": { text: "commit して", count: 4, at: 2 } };
@@ -31,6 +32,11 @@ async function freshSettings(local: Record<string, unknown> = {}) {
   vi.resetModules();
   return await import("./settings.ts");
 }
+
+// The first import in a worker pays the cold transform, which under load is over one test's 5 s.
+beforeAll(async () => {
+  await import("./settings.ts");
+}, 60_000);
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -124,6 +130,7 @@ describe("ui-prefs: an owner switch never leaks the previous owner's accumulated
   it("clears every accumulated key locally instead of showing the previous owner's data", async () => {
     const s = await freshSettings({ workingSets: [{ id: "g1", name: "旧アカウントのグループ", repos: [], convs: [], sessions: [], schedules: [] }] });
     apiMock.mockResolvedValueOnce({}); // the new owner's server value is still empty, as it should be
+    s.setPrefsOwnerSource(() => "t2|u1");
     void s.resyncAccumulatedForIdentitySwitch();
     // Local state is already empty before the hydrate response arrives: the previous owner's
     // working sets must never appear on the new owner's screen, not even for a frame.
@@ -133,6 +140,7 @@ describe("ui-prefs: an owner switch never leaks the previous owner's accumulated
   it("does not restore the previous owner's data via the empty-server self-heal path", async () => {
     const s = await freshSettings({ workingSets: [{ id: "g1", name: "旧アカウントのグループ", repos: [], convs: [], sessions: [], schedules: [] }] });
     apiMock.mockResolvedValueOnce({}); // the new owner really is empty
+    s.setPrefsOwnerSource(() => "t2|u1");
     await s.resyncAccumulatedForIdentitySwitch();
     expect(s.getSettings().workingSets).toEqual([]);
     await vi.advanceTimersByTimeAsync(1_000);
@@ -143,6 +151,7 @@ describe("ui-prefs: an owner switch never leaks the previous owner's accumulated
   it("adopts the new owner's own accumulated data, not the previous owner's", async () => {
     const s = await freshSettings({ workingSets: [{ id: "g1", name: "旧アカウントのグループ", repos: [], convs: [], sessions: [], schedules: [] }] });
     apiMock.mockResolvedValueOnce({ workingSets: [{ id: "g2", name: "新アカウントのグループ", repos: [], convs: [], sessions: [], schedules: [] }] });
+    s.setPrefsOwnerSource(() => "t2|u1");
     await s.resyncAccumulatedForIdentitySwitch();
     expect(s.getSettings().workingSets).toEqual([{ id: "g2", name: "新アカウントのグループ", repos: [], convs: [], sessions: [], schedules: [] }]);
   });
@@ -153,6 +162,7 @@ describe("ui-prefs: an owner switch never leaks the previous owner's accumulated
     await s.hydrateUIPrefs();
     s.setSetting("workingSets", [{ id: "g1", name: "旧アカウントのグループ", repos: [], convs: [], sessions: [], schedules: [] }]); // scheduled to save in 600ms
     apiMock.mockResolvedValueOnce({});
+    s.setPrefsOwnerSource(() => "t2|u1");
     await s.resyncAccumulatedForIdentitySwitch(); // the pending save must be discarded here
     await vi.advanceTimersByTimeAsync(1_000);
     expect(apiJSONMock).not.toHaveBeenCalled();
@@ -174,6 +184,7 @@ describe("ui-prefs: an owner switch never leaks the previous owner's accumulated
       expandThinking: { claude: true },
     });
     apiMock.mockResolvedValueOnce({});
+    s.setPrefsOwnerSource(() => "t2|u1");
     await s.resyncAccumulatedForIdentitySwitch();
     const after = s.getSettings();
     for (const key of [
@@ -316,7 +327,7 @@ describe("ui-prefs: a save that does not land is shown", () => {
   // The next save is only debounced when the read answers: the other device's edit must still be
   // taken, and must be in the next PUT.
   it("takes another device's edit from a read that overlapped a save, and sends it on", async () => {
-    apiMock.mockResolvedValueOnce({});
+    apiMock.mockResolvedValueOnce({ chatSize: 12, iconSet: "vscode" });
     const s = await freshSettings({});
     await s.hydrateUIPrefs();
     let answer!: (v: unknown) => void;
@@ -353,7 +364,8 @@ describe("ui-prefs: a save that does not land is shown", () => {
     expect(s.getSettings().chatSize).toBe(17); // the unsaved key still stands over the server copy
   });
 
-  it("keeps a read that answers after a save that failed", async () => {
+  // 17 was set over nothing, and the read shows that another device has set 12 since.
+  it("takes a read that answers after a save that failed, and says what it did not save", async () => {
     apiMock.mockResolvedValueOnce({});
     const s = await freshSettings({});
     const sync = await import("./settings/sync.ts");
@@ -365,10 +377,14 @@ describe("ui-prefs: a save that does not land is shown", () => {
     s.setSetting("chatSize", 17);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(s.prefsSyncState()).toBe("failed");
+    const told: string[][] = [];
+    s.subscribePrefsConflict((keys) => told.push(keys));
     answer({ chatSize: 12, iconSet: "seti" });
     expect(await read).toBe(true);
     expect(s.getSettings().iconSet).toBe("seti"); // the other device's edit is taken
-    expect(s.getSettings().chatSize).toBe(17); // the unsaved edit stays, to be sent again
+    expect(s.getSettings().chatSize).toBe(12);
+    expect(told).toEqual([["chatSize"]]);
+    expect(s.prefsSyncState()).toBe("synced"); // nothing waits any more
   });
 
   it("does not let a previous owner's landed save drop the new owner's read", async () => {
@@ -393,7 +409,7 @@ describe("ui-prefs: a save that does not land is shown", () => {
     expect(s.getSettings().chatSize).toBe(19);
   });
 
-  it("takes the new owner's first read whole when that owner saved something meanwhile", async () => {
+  it("reads the new owner's copy before saving an edit they made meanwhile", async () => {
     apiMock.mockResolvedValueOnce({ chatSize: 12 });
     const s = await freshSettings({});
     const sync = await import("./settings/sync.ts");
@@ -404,12 +420,15 @@ describe("ui-prefs: a save that does not land is shown", () => {
     let answer!: (v: unknown) => void;
     apiMock.mockImplementationOnce(() => new Promise((r) => { answer = r; }));
     const resync = sync.resyncAccumulatedForIdentitySwitch();
-    s.setSetting("iconSet", "seti"); // B's edit, saved before B's first read answers
+    s.setSetting("iconSet", "seti"); // B's edit, due before B's first read answers
+    apiMock.mockResolvedValueOnce({ chatSize: 19 }); // so the save reads for itself
     await vi.advanceTimersByTimeAsync(1_000);
-    answer({ chatSize: 19 });
-    expect(await resync).toBe(true);
+    answer({ chatSize: 18 }); // superseded
+    expect(await resync).toBe(false);
     expect(s.getSettings().chatSize).toBe(19);
     expect(s.getSettings().iconSet).toBe("seti");
+    expect(apiJSONMock).toHaveBeenCalledTimes(1);
+    expect(apiJSONMock.mock.calls[0][2]).toMatchObject({ chatSize: 19, iconSet: "seti" });
   });
 
   // A newer edit of the same key that has not been saved wins over the record of the earlier save.
@@ -429,6 +448,7 @@ describe("ui-prefs: a save that does not land is shown", () => {
     answer({ chatSize: 12 });
     await refresh;
     expect(s.getSettings().chatSize).toBe(19);
+    apiMock.mockResolvedValueOnce({ chatSize: 17 }); // that read began before the failure: read again
     await vi.advanceTimersByTimeAsync(1_000); // sent again
     expect(apiJSONMock).toHaveBeenCalledTimes(3);
     expect((apiJSONMock.mock.calls[2] as [string, string, Record<string, any>])[2].chatSize).toBe(19);
@@ -495,7 +515,7 @@ describe("ui-prefs: a save that does not land is shown", () => {
     expect(body.agentLaunchDefaults.codex.model).toBe("gpt-6-sol");
   });
 
-  it("lets only the newest save speak for the state", async () => {
+  it("sends one save at a time, and lets only the newest speak for the state", async () => {
     apiMock.mockResolvedValueOnce({});
     const s = await freshSettings({});
     await s.hydrateUIPrefs();
@@ -507,13 +527,15 @@ describe("ui-prefs: a save that does not land is shown", () => {
     await vi.advanceTimersByTimeAsync(700);
     s.setSetting("chatSize", 18);
     await vi.advanceTimersByTimeAsync(700);
-    expect(s.prefsSyncState()).toBe("failed");
+    expect(apiJSONMock).toHaveBeenCalledTimes(1); // 18 names the value it replaces, so 17 lands first
+    expect(s.prefsSyncState()).toBe("pending");
     landFirst({});
     await vi.advanceTimersByTimeAsync(0);
+    expect(apiJSONMock).toHaveBeenCalledTimes(2);
     expect(s.prefsSyncState()).toBe("failed"); // the older save carried 17, not 18
   });
 
-  it("does not go failed when an older save errors after the newest one landed", async () => {
+  it("does not go failed when an older save errors and the newest one lands", async () => {
     apiMock.mockResolvedValueOnce({});
     const s = await freshSettings({});
     await s.hydrateUIPrefs();
@@ -525,6 +547,7 @@ describe("ui-prefs: a save that does not land is shown", () => {
     await vi.advanceTimersByTimeAsync(700);
     s.setSetting("chatSize", 18);
     await vi.advanceTimersByTimeAsync(700);
+    apiMock.mockResolvedValueOnce({}); // nothing said whether 17 was stored
     errFirst({ error: { code: "http_502" } });
     await vi.advanceTimersByTimeAsync(0);
     expect(s.prefsSyncState()).toBe("synced"); // 18, the newest, is on the server
@@ -539,6 +562,7 @@ describe("ui-prefs: a save that does not land is shown", () => {
     s.setSetting("chatSize", 17);
     await vi.advanceTimersByTimeAsync(700);
     apiMock.mockResolvedValueOnce({});
+    s.setPrefsOwnerSource(() => "t2|u1");
     await s.resyncAccumulatedForIdentitySwitch();
     fail(new Error("network"));
     await vi.advanceTimersByTimeAsync(0);
@@ -555,8 +579,8 @@ describe("ui-prefs: the owner of the local copy", () => {
   const hidden = { claude: ["fable", "opus"] };
 
   it("pushes back a key the server never held, for the recorded owner", async () => {
-    const s = await freshSettings({ hiddenModels: hidden });
     localStorage.setItem(OWNER_KEY, "t1|u1");
+    const s = await freshSettings({ hiddenModels: hidden });
     s.setPrefsOwnerSource(() => "t1|u1");
     apiMock.mockResolvedValueOnce({ chatSize: 14 }); // no hiddenModels key at all
     await s.hydrateUIPrefs();
@@ -566,8 +590,8 @@ describe("ui-prefs: the owner of the local copy", () => {
   });
 
   it("drops another owner's accumulated data at the first hydrate and sends nothing of it", async () => {
-    const s = await freshSettings({ hiddenModels: hidden, workingSets: [{ id: "g1", name: "旧", repos: [], convs: [], sessions: [], schedules: [] }] });
     localStorage.setItem(OWNER_KEY, "t1|u1");
+    const s = await freshSettings({ hiddenModels: hidden, workingSets: [{ id: "g1", name: "旧", repos: [], convs: [], sessions: [], schedules: [] }] });
     s.setPrefsOwnerSource(() => "t1|u2");
     apiMock.mockResolvedValueOnce({ workingSets: [] }); // empty on the server: the old self-heal path
     await s.hydrateUIPrefs();
@@ -584,8 +608,8 @@ describe("ui-prefs: the owner of the local copy", () => {
   // ADR 0110: the Agent reads a missing sessionSearch as ON. A server copy that lost the key (an
   // old tab's whole-body PUT) must not leave this device showing OFF while the Agent searches.
   it("pushes a lost Agent-defaulted OFF back for the recorded owner", async () => {
-    const s = await freshSettings({ sessionSearch: false });
     localStorage.setItem(OWNER_KEY, "t1|u1");
+    const s = await freshSettings({ sessionSearch: false });
     s.setPrefsOwnerSource(() => "t1|u1");
     apiMock.mockResolvedValueOnce({ chatSize: 14 }); // the key is gone from the server
     await s.hydrateUIPrefs();
@@ -596,8 +620,8 @@ describe("ui-prefs: the owner of the local copy", () => {
   });
 
   it("takes the Agent's default for an Agent-defaulted key another owner left OFF", async () => {
-    const s = await freshSettings({ sessionSearch: false });
     localStorage.setItem(OWNER_KEY, "t1|u1");
+    const s = await freshSettings({ sessionSearch: false });
     s.setPrefsOwnerSource(() => "t1|u2");
     apiMock.mockResolvedValueOnce({ chatSize: 14 });
     await s.hydrateUIPrefs();
@@ -605,8 +629,8 @@ describe("ui-prefs: the owner of the local copy", () => {
   });
 
   it("adopts a server OFF and an unchanged server ON for an Agent-defaulted key", async () => {
-    const s = await freshSettings({});
     localStorage.setItem(OWNER_KEY, "t1|u1");
+    const s = await freshSettings({});
     s.setPrefsOwnerSource(() => "t1|u1");
     apiMock.mockResolvedValueOnce({ sessionSearch: false });
     await s.hydrateUIPrefs();
@@ -620,8 +644,8 @@ describe("ui-prefs: the owner of the local copy", () => {
   // another account whose server copy lacks the key, or the next save of anything would switch
   // AF memory on there.
   it("turns AF memory off when another owner left it on and the server lacks the key", async () => {
-    const s = await freshSettings({ agentMemory: true });
     localStorage.setItem(OWNER_KEY, "t1|u1");
+    const s = await freshSettings({ agentMemory: true });
     s.setPrefsOwnerSource(() => "t1|u2");
     apiMock.mockResolvedValueOnce({ chatSize: 14 });
     await s.hydrateUIPrefs();
@@ -634,8 +658,8 @@ describe("ui-prefs: the owner of the local copy", () => {
   });
 
   it("pushes the recorded owner's AF memory ON back when the server lost the key", async () => {
-    const s = await freshSettings({ agentMemory: true });
     localStorage.setItem(OWNER_KEY, "t1|u1");
+    const s = await freshSettings({ agentMemory: true });
     s.setPrefsOwnerSource(() => "t1|u1");
     apiMock.mockResolvedValueOnce({ chatSize: 14 });
     await s.hydrateUIPrefs();
@@ -664,8 +688,8 @@ describe("ui-prefs: the owner of the local copy", () => {
   // conversations. One account's ON must not survive into another account whose server copy lacks
   // the key, where the next save of anything would switch it on.
   it("turns Muse contributor mode off when another owner left it on and the server lacks the key", async () => {
-    const s = await freshSettings({ museContributorMode: true });
     localStorage.setItem(OWNER_KEY, "t1|u1");
+    const s = await freshSettings({ museContributorMode: true });
     s.setPrefsOwnerSource(() => "t1|u2");
     apiMock.mockResolvedValueOnce({ chatSize: 14 });
     await s.hydrateUIPrefs();
@@ -707,8 +731,8 @@ describe("ui-prefs: the owner of the local copy", () => {
   });
 
   it("does not push a never-held key while the owner is unknown", async () => {
-    const s = await freshSettings({ hiddenModels: hidden });
     localStorage.setItem(OWNER_KEY, "t1|u1");
+    const s = await freshSettings({ hiddenModels: hidden });
     s.setPrefsOwnerSource(() => ""); // whoami has not answered yet
     apiMock.mockResolvedValueOnce({});
     await s.hydrateUIPrefs();
@@ -754,8 +778,8 @@ describe("ui-prefs: the owner of the local copy", () => {
   // Review of #1023, round 2: a refresh with nothing to merge moved the record to this tab while
   // the shared copy still held another tenant's tab's values.
   it("writes the copy along with the record on a hydrate that changes nothing", async () => {
-    const s = await freshSettings({});
     localStorage.setItem(OWNER_KEY, "t1|u1");
+    const s = await freshSettings({});
     s.setPrefsOwnerSource(() => "t1|u1");
     apiMock.mockResolvedValueOnce({});
     await s.hydrateUIPrefs();
@@ -771,9 +795,9 @@ describe("ui-prefs: the owner of the local copy", () => {
   // Review of #1023, round 3: a hydrate asked before an identity switch answered after the
   // switch's resync and was merged — and could be sent — as the new owner's settings.
   it("drops a hydrate answer asked as the previous owner", async () => {
-    const s = await freshSettings({});
     let who = "t1|u1";
     localStorage.setItem(OWNER_KEY, who);
+    const s = await freshSettings({});
     s.setPrefsOwnerSource(() => who);
     apiMock.mockResolvedValueOnce({});
     await s.hydrateUIPrefs();
@@ -795,8 +819,8 @@ describe("ui-prefs: the owner of the local copy", () => {
   // Review of #1023, round 3: a no-op hydrate rewrote the shared copy even when it was already
   // recorded as this owner's, losing another same-owner tab's newer unsaved edit.
   it("leaves a copy already recorded as this owner's alone on a no-op hydrate", async () => {
-    const s = await freshSettings({});
     localStorage.setItem(OWNER_KEY, "t1|u1");
+    const s = await freshSettings({});
     s.setPrefsOwnerSource(() => "t1|u1");
     apiMock.mockResolvedValueOnce({});
     await s.hydrateUIPrefs();
@@ -810,8 +834,8 @@ describe("ui-prefs: the owner of the local copy", () => {
   // Review of #1023: localStorage is shared by tabs on different tenants; a write must move the
   // record to the writer, or another tenant's tab vouches for it at its next boot.
   it("moves the record to whichever owner last wrote the shared copy", async () => {
-    const s = await freshSettings({});
     localStorage.setItem(OWNER_KEY, "t1|u1");
+    const s = await freshSettings({});
     s.setPrefsOwnerSource(() => "t1|u1");
     apiMock.mockResolvedValueOnce({});
     await s.hydrateUIPrefs();
@@ -845,7 +869,8 @@ describe("ui-prefs: a null server value is read as a missing key", () => {
       ok,
       state: s.getSettings(),
       stored: localStorage.getItem(SETTINGS_KEY),
-      puts: apiJSONMock.mock.calls.map((c) => c[2]),
+      // A null left in place reads as absent to everyone.
+      puts: apiJSONMock.mock.calls.map((c) => Object.fromEntries(Object.entries(c[2]).filter(([, v]) => v !== null))),
     };
   }
 
@@ -858,7 +883,7 @@ describe("ui-prefs: a null server value is read as a missing key", () => {
   });
 
   // Every key at once, against the same server with the keys left out: identical in result,
-  // stored copy and PUTs, for a fresh device and one holding its own values, owner known or not.
+  // stored copy and saves, for a fresh device and one holding its own values, owner known or not.
   it("behaves for every key exactly as if the server did not hold it", async () => {
     const s0 = await freshSettings({});
     const keys = Object.keys(s0.settingsDefaults());
