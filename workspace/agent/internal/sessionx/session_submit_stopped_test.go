@@ -147,7 +147,11 @@ func linesHeldUntil(t *testing.T, taken int, swapped func() bool) func(string) s
 // that finally takes it comes from the retry.
 func TestHeldInitialPromptOfSeveralLinesIsEnteredAgain(t *testing.T) {
 	p := retried(t, "lines-initial", linesHeldUntil(t, 6, nil), func(*heldPane) {})
-	submitCheckWindow, heldEnterEvery = 400*time.Millisecond, 100*time.Millisecond
+	// Each watch enters the prompt at most once more, so the 6th Enter is the retry's however fast
+	// the host is. A slow one needs more than retried's budget to get there, and the budget is not
+	// what this test is about.
+	endWatchOnAFurtherEnter()
+	initialHeldBudget = time.Minute
 	deliverInitialPrompt(p.name, linesPrompt, raiseInitialPrompt(p.name))
 	if state, reason := initialState(t, p.name); state == session.InitialPromptFailed {
 		t.Errorf("initial prompt = %q / %q, want it delivered", state, reason)

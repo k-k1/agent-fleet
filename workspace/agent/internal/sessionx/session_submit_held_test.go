@@ -378,6 +378,20 @@ func roomForASlowHost() {
 	heldEnterEvery = time.Hour
 }
 
+// endWatchOnAFurtherEnter lets a watch run until it has entered the held prompt again, however long
+// its reads take, and ends it on a later screen: behind a window of a few hundred milliseconds one
+// slow read left no time for that Enter. An empty composer, which the pane shows until it has read
+// the first Enter, is never taken for a submit. Call it after newHeldPane or retried.
+func endWatchOnAFurtherEnter() {
+	submitCheckWindow, submitSettle, heldEnterEvery = time.Minute, time.Minute, 100*time.Millisecond
+	eraseBudget, keyTimeout = 10*time.Second, 10*time.Second
+	press := pressKeys
+	pressKeys = func(pane string, d time.Duration, keys ...string) error {
+		submitCheckWindow = 0
+		return press(pane, d, keys...)
+	}
+}
+
 // entersSinceErase counts the Enters after the last erase. With no erase there was no second attempt
 // of this one-line prompt to judge, which fails the test here.
 func entersSinceErase(t *testing.T, keys string) int {
@@ -995,29 +1009,45 @@ func atDefaultTiming(t *testing.T, name string, screen func(keys string) string)
 
 // A further Enter that is slow to go out leaves no room to erase within the time the next send
 // waits for the pane, with a stop asked for meanwhile as without: no erase starts, and the text
-// is reported as left.
+// is reported as left. The default timings are part of what is checked, so the watch runs on
+// synctest's clock over a pane held in memory: against a real pane and the wall clock, slow reads
+// used up the window before the further Enter could go.
 func TestHeldSubmitWithASlowEnterDoesNotHoldThePaneToErase(t *testing.T) {
+	held := startupFrame(t, "held")
+	gate, ok := submitGate(session.KindCopilot)
+	if !ok {
+		t.Fatal("no gate")
+	}
 	for name, stopped := range map[string]bool{"window": false, "stop": true} {
 		t.Run(name, func(t *testing.T) {
-			p := atDefaultTiming(t, "held-slow-enter-"+name, heldUntil(t, 0))
-			press := pressKeys
-			pressKeys = func(pane string, d time.Duration, keys ...string) error {
-				time.Sleep(950 * time.Millisecond)
-				if stopped {
-					noteStopAsked(p.name)
+			synctest.Test(t, func(t *testing.T) {
+				restoreSubmitSeams(t)
+				sn := "held-slow-enter-" + name
+				captureBootPane = func(context.Context, string) (string, error) { return held, nil }
+				var pressed []string
+				pressKeys = func(_ string, _ time.Duration, keys ...string) error {
+					time.Sleep(950 * time.Millisecond)
+					if stopped {
+						noteStopAsked(sn)
+					}
+					pressed = append(pressed, keys...)
+					return nil
 				}
-				return press(pane, d, keys...)
-			}
-			start := time.Now()
-			if err := typeLineAndSubmit(p.name, p.pane, heldPrompt); !errors.Is(err, errSubmitLeft) {
-				t.Errorf("err = %v, want the text reported as left", err)
-			}
-			if took := time.Since(start); took >= sendLockWait {
-				t.Errorf("held the pane for %v, want under %v", took, sendLockWait)
-			}
-			if got := p.keys(); strings.Contains(got, keyErase) {
-				t.Errorf("keys = %q: an erase started with no room for it", got)
-			}
+				entered := time.Now()
+				look := submitLook{emptyBox: true, refused: true}
+				result, draft := watchSubmit(gate, sn, "%1", heldPrompt, look, stopMark(sn))
+				err := unsubmitted(gate, sn, "%1", heldPrompt, entered, result, draft)
+				if !errors.Is(err, errSubmitLeft) {
+					t.Errorf("err = %v, want the text reported as left", err)
+				}
+				// The send has the pane from before its Enter: the submit delay counts too.
+				if took := inputSubmitDelay(sn) + time.Since(entered); took >= sendLockWait {
+					t.Errorf("held the pane for %v, want under %v", took, sendLockWait)
+				}
+				if got := strings.Join(pressed, ","); got != "Enter" {
+					t.Errorf("keys = %q, want the further Enter and no erase started with no room for it", got)
+				}
+			})
 		})
 	}
 }
@@ -1072,7 +1102,7 @@ func TestHeldSubmitDoesNotEraseSeveralLines(t *testing.T) {
 				}
 				return before
 			})
-			submitCheckWindow = 300 * time.Millisecond
+			endWatchOnAFurtherEnter()
 			if err := typeLineAndSubmit(p.name, p.pane, c.prompt); !errors.Is(err, errSubmitLeft) {
 				t.Errorf("err = %v, want the text reported as left", err)
 			}
