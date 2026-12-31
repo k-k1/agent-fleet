@@ -1295,3 +1295,47 @@ func appendUserLine(t *testing.T, sid, text string) {
 		t.Fatal(err)
 	}
 }
+
+// A stop outlives the lift of its pause. No input goes to the process that it is about to end.
+func TestNoInputBesideAStopThatIsUnderWay(t *testing.T) {
+	for _, change := range []string{"lift", "resume"} {
+		t.Run(change, func(t *testing.T) {
+			p := newPauseProbe(t)
+			own := session.Meta{Name: "own", ProjectID: p.project.ID, Kind: session.KindClaude, Dir: p.repo}
+			p.has(own)
+			ctx := context.Background()
+			if _, err := changePause(ctx, p.project.ID, projectx.SetPaused); err != nil {
+				t.Fatal(err)
+			}
+			_, done := admitStop(p.project.ID, p.stored().ID, own.Name)
+			if change == "lift" {
+				p.ask(HandleProjectLift)
+			} else if _, err := noteResumed(ctx, own); err != nil {
+				t.Fatal(err)
+			}
+			pressed := 0
+			press := func() error { pressed++; return nil }
+			for _, unattended := range []bool{true, false} {
+				var refused *sendRefused
+				if err := pressUnlessPausedFor(own.Name, unattended, press); !errors.As(err, &refused) || refused.code != "projects_busy" {
+					t.Errorf("unattended %v: answered %v", unattended, err)
+				}
+			}
+			if _, ref := reserveInput(own); ref == nil || ref.Code != "projects_busy" {
+				t.Errorf("a live runtime: %+v", ref)
+			}
+			if pressed != 0 {
+				t.Errorf("%d Enters beside the stop", pressed)
+			}
+			done()
+			if err := pressUnlessPaused(own.Name, press); err != nil || pressed != 1 {
+				t.Errorf("after the stop: %v, %d Enters", err, pressed)
+			}
+			release, ref := reserveInput(own)
+			if ref != nil {
+				t.Fatal(ref)
+			}
+			release()
+		})
+	}
+}

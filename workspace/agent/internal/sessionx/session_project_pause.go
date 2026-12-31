@@ -95,8 +95,17 @@ func pauseRefusal(m session.Meta) *SpawnRefusal {
 }
 
 // pausedInputRefusal refuses what the member's resume allows: that very start, and input while the
-// session runs.
-func pausedInputRefusal(m session.Meta) *SpawnRefusal { return refusedByPause(pausesHolding(m)) }
+// session runs. A stop that the pause has begun goes on after a lift or a resume, and would end the
+// process that took the input.
+func pausedInputRefusal(m session.Meta) *SpawnRefusal {
+	if ref := refusedByPause(pausesHolding(m)); ref != nil {
+		return ref
+	}
+	if stopUnderWay(m.Name) {
+		return refusedByPause(nil, projectx.ErrBusy)
+	}
+	return nil
+}
 
 // pausedSend looks at the pause before a prompt is typed by a delivery that nobody waits for: its
 // session can have been paused during its waits.
