@@ -100,13 +100,13 @@ describe("the menu before the saved choice has been read", () => {
     await act(async () => void host!.querySelector(".actbar")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 30, clientY: 80 })));
     expect(row("memory").getAttribute("aria-disabled")).toBeNull();
 
-    // Switch to tenant B; its read fails once. The copy in memory is still A's.
+    // Switch to tenant B; its read fails once. A's list is gone and B's is not known yet.
     owner = "tenant-b|u";
     failing = true;
     await act(async () => void (await resyncAccumulatedForIdentitySwitch()));
     expect(row("memory").getAttribute("aria-disabled")).toBe("true");
     await act(async () => row("memory").click());
-    expect(getSettings().railViewsOff).toEqual(["shared", "future-view"]);
+    expect(getSettings().railViewsOff).toEqual([]);
 
     // The read that succeeds brings B's list, and an edit then builds on it.
     failing = false;

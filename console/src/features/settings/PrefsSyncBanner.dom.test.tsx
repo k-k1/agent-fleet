@@ -40,7 +40,7 @@ describe("PrefsSyncBanner", () => {
     await act(async () => root!.render(<PrefsSyncBanner />));
     expect(host.textContent).toBe("");
 
-    apiJSONMock.mockResolvedValueOnce({ error: { code: "http_413" } });
+    apiJSONMock.mockResolvedValueOnce({ error: { code: "http_400" } });
     await act(async () => {
       settings.setSetting("chatSize", 17);
       await vi.advanceTimersByTimeAsync(1_000);

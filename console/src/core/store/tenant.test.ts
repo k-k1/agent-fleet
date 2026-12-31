@@ -34,10 +34,13 @@ let useTenantStore: (typeof import("./tenant.ts"))["useTenantStore"];
 let useScopeSwitches: (typeof import("./tenant.ts"))["useScopeSwitches"];
 let getTenant: (typeof import("../api/client.ts"))["getTenant"];
 let setTenant: (typeof import("../api/client.ts"))["setTenant"];
+let prefsOwner: (typeof import("./tenant.ts"))["prefsOwner"];
+let onPrefsOwnerKnown: (typeof import("./tenant.ts"))["onPrefsOwnerKnown"];
+let setUser: (typeof import("../api/client.ts"))["setUser"];
 let setLandingTenantHint: (typeof import("./tenant.ts"))["setLandingTenantHint"];
 beforeAll(async () => {
-  ({ useTenantStore, useScopeSwitches, setLandingTenantHint } = await import("./tenant.ts"));
-  ({ getTenant, setTenant } = await import("../api/client.ts"));
+  ({ useTenantStore, useScopeSwitches, setLandingTenantHint, prefsOwner, onPrefsOwnerKnown } = await import("./tenant.ts"));
+  ({ getTenant, setTenant, setUser } = await import("../api/client.ts"));
 });
 
 const jsonRes = (body: unknown) =>
@@ -122,6 +125,52 @@ describe("tenant store refreshWhoami", () => {
 // link lands in that department rather than in whichever tenant this browser last
 // used. It is a PRESELECTION only: it is honoured just when the server already
 // listed that tenant among the person's memberships (ADR0043 decision 14).
+describe("prefsOwner", () => {
+  beforeEach(() => {
+    setTenant("dev");
+    setUser("");
+    useTenantStore.setState({ whoami: null });
+  });
+
+  it("is empty while whoami has not said who this is", () => {
+    expect(prefsOwner()).toBe("");
+    // Named, but the request side does not know it yet.
+    useTenantStore.setState({ whoami: { user: "u1" } });
+    expect(prefsOwner()).toBe("");
+    setUser("u1");
+    expect(prefsOwner()).toBe("dev|u1");
+  });
+
+  it("names the fixed user of a deployment without a login, and nobody for an incomplete answer", () => {
+    useTenantStore.setState({ whoami: { auth_mode: "dev", resolved_user: "local", email: "" } });
+    expect(prefsOwner()).toBe("dev|local");
+    for (const whoami of [{}, { auth_mode: "oauth", resolved_user: "x" }, { auth_mode: "dev" }]) {
+      useTenantStore.setState({ whoami });
+      expect(prefsOwner()).toBe("");
+    }
+  });
+
+  it.each([
+    ["with a login", { user: "u1" }],
+    ["without one", { auth_mode: "dev", resolved_user: "local" }],
+  ])("tells once when a later whoami answers (%s)", async (_, who) => {
+    const known = vi.fn();
+    const stop = onPrefsOwnerKnown(known);
+    fetchMock.mockReset().mockRejectedValue(new Error("down"));
+    advance(60_000);
+    await useTenantStore.getState().refreshWhoami();
+    expect(known).not.toHaveBeenCalled();
+    fetchMock.mockImplementation((...args: unknown[]) =>
+      Promise.resolve(jsonRes(String(args[0]).includes("whoami") ? who : { tenants: [{ slug: "dev" }] })));
+    for (let i = 0; i < 2; i++) {
+      advance(60_000);
+      await useTenantStore.getState().refreshWhoami();
+    }
+    expect(known).toHaveBeenCalledTimes(1);
+    stop();
+  });
+});
+
 describe("tenant store boot hint", () => {
   const boot = async (search: string, slugs: string[], persisted: string) => {
     vi.stubGlobal("location", { search, pathname: "/" });
