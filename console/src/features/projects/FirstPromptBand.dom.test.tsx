@@ -39,7 +39,7 @@ const sent = () => apiJSONStatus.mock.calls.map((c) => c[2]);
 beforeEach(() => {
   apiJSONStatus.mockReset().mockResolvedValue({ status: 200, res: { session: "s1", state: "unknown" } });
   pasteImage.mockReset().mockResolvedValue({ status: 200, path: "/up/a.png" });
-  useSessionsStore.setState({ refresh: async () => true } as never);
+  useSessionsStore.setState({ refresh: async () => true, sessions: [] } as never);
   useFirstPrompts.setState({ sending: {}, unkept: {} });
   setFirstPromptFiles("pp_1", []);
   host = document.body.appendChild(document.createElement("div"));
@@ -60,6 +60,25 @@ describe("the first task of a session started from a project", () => {
     expect(band()).toBeNull();
     await show({ projectPrompt: { id: "pp_1" }, initialPromptState: "failed" });
     expect(band()!.textContent).toContain(t("pjx.first_failed"));
+  });
+
+  it("names the coordinator that took the role meanwhile, and replaces it only when told to", async () => {
+    const other = { name: "s2", title: "Second", kind: "claude", projectId: "prj_1", coordinator: true };
+    useSessionsStore.setState({ sessions: [other] } as never);
+    const mine = { projectPrompt: { id: "pp_1", replaces: "s0" }, initialPromptState: "failed" };
+    await show(mine);
+    expect(band()!.textContent).toContain(t("pjx.first_other", { name: "Second" }));
+    await press(t("pjx.first_replace"));
+    expect(sent()).toEqual([]);
+    await press(t("pjx.first_replace")); // in the question
+    expect(sent()).toEqual([{ session: "s1", prompt: "pp_1", again: true, mayDuplicate: false, replaces: "s2" }]);
+    // The one of the launch, one of another project, and a prompt that takes no role ask nothing.
+    for (const [row, prompt] of [[{ ...other, name: "s0" }, mine.projectPrompt], [{ ...other, projectId: "prj_2" }, mine.projectPrompt], [other, { id: "pp_1" }]]) {
+      useSessionsStore.setState({ sessions: [row] } as never);
+      await show({ ...mine, projectPrompt: prompt });
+      expect(band()!.textContent).toContain(t("pjx.first_again"));
+      expect(band()!.textContent).not.toContain(t("pjx.first_replace"));
+    }
   });
 
   it("is sent with the files kept from the launch", async () => {

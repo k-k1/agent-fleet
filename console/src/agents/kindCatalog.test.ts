@@ -9,7 +9,7 @@ vi.mock("../core/api/client.ts", () => ({ apiJSON: async () => ({}), api: (...a:
 
 const { AGENTS, agentOf, availableKinds, repoLaunchKinds } = await import("./registry.ts");
 const { FALLBACK_KIND_FACTS, catalogKinds, kindFacts, kindRoutes, coordinatorDriver, parseKindCatalog, setKindCatalog } = await import("./kindCatalog.ts");
-const { loadKindCatalog, loadKindCatalogAfter, resetKindCatalog, syncKindCatalogTenant } = await import("./kindCatalogLoad.ts");
+const { loadKindCatalog, loadKindCatalogAfter, refreshKindCatalog, resetKindCatalog, syncKindCatalogTenant } = await import("./kindCatalogLoad.ts");
 const { MCP_KINDS, mcpKinds } = await import("../features/settings/mcp/mcpWire.ts");
 const { SESSION_KINDS } = await import("../types/session.ts");
 
@@ -192,6 +192,21 @@ describe("loadKindCatalog", () => {
     expect(apiMock).toHaveBeenCalledWith("api/agents/kinds");
     expect(new URL("api/agents/kinds", "https://example.invalid/agent-fleet/").pathname).toBe("/agent-fleet/api/agents/kinds");
     expect(AGENTS.claude.managedDriver).toBe(true);
+  });
+
+  it("asks again for a workspace that came back, keeping its answer until the new one", async () => {
+    vi.useFakeTimers();
+    refreshKindCatalog();
+    expect(apiMock).not.toHaveBeenCalled(); // nothing was loaded yet
+    apiMock.mockResolvedValueOnce(body([row("claude", { managedDefault: true })]));
+    await loadKindCatalog();
+    apiMock.mockRejectedValueOnce(new Error("502")).mockResolvedValue(body([row("claude")]));
+    refreshKindCatalog();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(AGENTS.claude.managedDriver).toBe(true);
+    await vi.advanceTimersByTimeAsync(3_100); // the Agent was still starting
+    expect(apiMock).toHaveBeenCalledTimes(3);
+    expect(AGENTS.claude.managedDriver).toBe(false);
   });
 
   it("keeps the fallback on a failure and retries later with a growing delay", async () => {

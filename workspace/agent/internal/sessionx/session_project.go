@@ -316,7 +316,11 @@ func projectPromptWire(m session.Meta) *session.ProjectPrompt {
 	if !ok || p.arrived(m) {
 		return nil
 	}
-	return &session.ProjectPrompt{ID: p.ID, Waiting: p.Attempts == 0}
+	w := &session.ProjectPrompt{ID: p.ID, Waiting: p.Attempts == 0}
+	if m.CoordinatorKey != "" {
+		w.Replaces = &p.Replaces
+	}
+	return w
 }
 
 // promptStateWire is m's InitialPromptState as the list shows it. The Console offers a project's
@@ -341,6 +345,9 @@ type projectDeliverReq struct {
 	// MayDuplicate is the member's word that a second copy is acceptable. Only a prompt that failed
 	// is sent again without it: a screen can still show "failed" after a retry with no known end.
 	MayDuplicate bool `json:"mayDuplicate"`
+	// Replaces is the coordinator the member now agrees to replace, for a prompt whose launch named
+	// one that has been replaced since. Absent: the one of the launch stands.
+	Replaces *string `json:"replaces"`
 }
 
 type projectDeliverWire struct {
@@ -370,6 +377,10 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 	name := q.Session
 	if !session.ValidName(name) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_name", "invalid session name")
+		return
+	}
+	if q.Replaces != nil && *q.Replaces != "" && !session.ValidName(*q.Replaces) {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_name", "invalid name of the coordinator to replace")
 		return
 	}
 	unlock, ok := moveOpLock(name)
@@ -419,6 +430,9 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 	}
 	if beforeProjectRaise != nil {
 		beforeProjectRaise()
+	}
+	if q.Replaces != nil {
+		p.Replaces = *q.Replaces
 	}
 	mayDuplicate := p.Attempts > 0
 	p.Attempts++

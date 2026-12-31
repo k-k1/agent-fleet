@@ -799,6 +799,10 @@ type ProjectPrompt struct {
 	// Waiting: it was never sent, because its attachments were to follow. Otherwise
 	// InitialPromptState says how the last delivery ended.
 	Waiting bool `json:"waiting,omitempty"`
+	// Replaces is set for a prompt that makes its session the project's coordinator: the one the
+	// member agreed to replace, "" for none. With another one there now, a delivery is refused until
+	// the member names that one.
+	Replaces *string `json:"replaces,omitempty"`
 }
 
 type Meta struct {

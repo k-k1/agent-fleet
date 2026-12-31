@@ -198,6 +198,8 @@ An injection with the role `developer` worked as well and is not used: it would 
 A kind can be chosen as the coordinator only when this has been shown for it in a real session. The candidates are Claude and Codex as a Managed session. The tests above drove the CLIs directly. Still to be shown in Agent Fleet
 itself, before each is offered (#7059): the delivery through the Agent, for Claude at an automatic compaction and at a second one, and for Codex at an automatic compaction in the middle of a turn. Codex in a terminal and every other kind are not candidates until they are measured.
 
+*Note, 2026-12-31:* shown for both candidates in Agent Fleet itself, in the cases named above (the result is on #7059). The Console offers these two.
+
 Set aside: the tool alone, for the result above; and a button in the Console, because the coordinator works while the member is away.
 
 ### What waking the coordinator costs

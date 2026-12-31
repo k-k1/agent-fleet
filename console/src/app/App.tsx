@@ -36,6 +36,7 @@ import { useAwsConfirmStore } from "../features/awsconfirm/store.ts";
 import { AwsConfirmHost } from "../features/awsconfirm/AwsConfirmHost.tsx";
 import { McpElicitHost } from "../features/mcpelicit/McpElicitHost.tsx";
 import { clearCachedConns } from "../features/repos/connsCache.ts";
+import { wireKindCatalogFollow } from "./kindCatalogFollow.ts";
 import { loadKindCatalogAfter, resetKindCatalog, syncKindCatalogTenant } from "../agents/kindCatalogLoad.ts";
 import { GcpLoginHost } from "../features/gcplogin/GcpLoginHost.tsx";
 import { AuthExpiredModal } from "../features/auth/AuthExpiredModal.tsx";
@@ -331,6 +332,8 @@ export function App() {
   useEffect(() => {
     if (booted) syncKindCatalogTenant();
   }, [booted, tenant]);
+
+  useEffect(() => wireKindCatalogFollow(), []);
 
   // Appearance changes made in the other tabs of this browser (lib/settings.ts watchOtherTabs).
   useEffect(() => watchOtherTabs(), []);

@@ -5,8 +5,8 @@ import { isAuthExpired } from "../core/auth/authExpired.ts";
 import { hasKindCatalog, parseKindCatalog, setKindCatalog } from "./kindCatalog.ts";
 
 // ── loading ──────────────────────────────────────────────────────────────────────────
-// The answer is fixed per Agent build, so a success lives for the page. It is dropped on a
-// tenant switch (a different workspace may run a different Agent build). A failure is not
+// The answer is fixed per Agent build, so a success lives until the Agent may be another one: it
+// is dropped on a tenant switch, and asked again when the workspace comes back. A failure is not
 // cached: the fallback answers meanwhile and the request is retried with a growing delay,
 // because the usual cause is a workspace that is still starting.
 const RETRY_MS = [3_000, 10_000, 30_000, 60_000];
@@ -30,6 +30,18 @@ export function loadKindCatalog(): Promise<void> {
   if (hasKindCatalog()) return Promise.resolve();
   if (inflight) return inflight;
   if (retryTimer) return Promise.resolve(); // a backoff is already pending: a second chain would double every retry
+  return ask();
+}
+
+/** Asks again and keeps the present answer meanwhile, for a workspace that came back: its Agent can
+ *  be a newer build. Does nothing before the first load. */
+export function refreshKindCatalog(): void {
+  if (owner === null) return;
+  dropRequest();
+  void ask();
+}
+
+function ask(): Promise<void> {
   const mine = epoch;
   const tenant = getTenant();
   owner = tenant;
@@ -41,7 +53,7 @@ export function loadKindCatalog(): Promise<void> {
       inflight = null;
       if (getTenant() !== tenant) {
         // The tenant moved without a reset (boot picks it after the first request could start).
-        void loadKindCatalog();
+        void ask();
         return;
       }
       const cat = parseKindCatalog(raw);
@@ -54,7 +66,7 @@ export function loadKindCatalog(): Promise<void> {
       const delay = RETRY_MS[Math.min(attempt++, RETRY_MS.length - 1)];
       retryTimer = setTimeout(() => {
         retryTimer = null;
-        if (!isAuthExpired()) void loadKindCatalog();
+        if (!isAuthExpired()) void ask();
       }, delay);
     });
   inflight = p;
@@ -80,11 +92,15 @@ export async function loadKindCatalogAfter(ready: Promise<unknown>, alive: () =>
 
 /** Forgets the catalog and any pending retry; the next loadKindCatalog() asks again. */
 export function resetKindCatalog(): void {
-  epoch++;
+  dropRequest();
   owner = null;
+  setKindCatalog(null);
+}
+
+function dropRequest(): void {
+  epoch++;
   inflight = null;
   attempt = 0;
   if (retryTimer) clearTimeout(retryTimer);
   retryTimer = null;
-  setKindCatalog(null);
 }

@@ -1015,6 +1015,17 @@ describe("a launch from a project", () => {
       expect(apiJSON.mock.calls.at(-1)![2]).not.toHaveProperty("coordinator_replaces");
     });
 
+    it("shows the conversation in a pane that was on its list of sessions", async () => {
+      const project = { kind: "project" as const, projectId: "prj_1" };
+      useLayoutStore.getState().openTarget({ content: project });
+      const { layout, setPaneTarget } = useLayoutStore.getState();
+      const pane = layout.cols.flatMap((x) => x.cells.flatMap((y) => y.views)).find((v) => v.content.kind === "project")!;
+      setPaneTarget(pane.id, { content: { ...project, showList: true } });
+      expect(panes()).toContainEqual({ ...project, showList: true });
+      await act(async () => void (await lead("old")));
+      expect(panes().filter((c) => c.kind === "project")).toEqual([{ kind: "project", projectId: "prj_1" }]);
+    });
+
     it("says a refusal in the Console's words, and never tries another execution method", async () => {
       apiJSON.mockResolvedValue({ error: { code: "coordinator_changed", message: "raw" } });
       let r: unknown;

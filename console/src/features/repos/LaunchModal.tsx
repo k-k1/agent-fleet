@@ -217,8 +217,9 @@ interface LaunchModalProps {
    *  this one is stacked on. A new-space dialog always does. */
   holdKeys?: boolean;
   /** A launch of a project's coordinator (ADR 0158): repo-less like `home`, with which it is passed,
-   *  in a folder the Agent keeps, with the execution method given by the kind and a first task. */
-  coordinator?: { title: string; place: string; driverOf: (kind: string) => string };
+   *  in a folder the Agent keeps, with the execution method given by the kind and a first task.
+   *  `blocked`: `notice` says what has to be done first. */
+  coordinator?: { title: string; place: string; driverOf: (kind: string) => string; blocked?: boolean };
   /** What the opener has to say about this launch, above the form. */
   notice?: ReactNode;
   onClose: () => void;
@@ -1305,7 +1306,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // A kind that requires a concrete model (lcpp) with none resolved yet — the catalog is
   // still loading, or came back empty — must not launch with an empty model (docs/log/109).
   const modelPending = hasModel && requiresConcreteModel(kind) && !model;
-  const canLaunch = !(coordinator && !prompt.trim() && !images.length) && kinds.includes(kind) && !!access.kinds && !routeMissing && !pickedExhausted && (!existingMode || !!existingBranch) && !modelPending && !budgetInvalid && !seedLoading && !bedrockBlocked && !routeModelBlocked && !oldCatalogConnection && !prefsLoading && !choiceSettling && !launchBlocked && !filesStuck && !spaceGone;
+  const canLaunch = !(coordinator && (coordinator.blocked || (!prompt.trim() && !images.length))) && kinds.includes(kind) && !!access.kinds && !routeMissing && !pickedExhausted && (!existingMode || !!existingBranch) && !modelPending && !budgetInvalid && !seedLoading && !bedrockBlocked && !routeModelBlocked && !oldCatalogConnection && !prefsLoading && !choiceSettling && !launchBlocked && !filesStuck && !spaceGone;
   // Updated in the commit that changes the gate, not after it: a composer's send key pressed
   // between that commit and a passive effect would otherwise run the previous render's closure,
   // whose gate was still open.

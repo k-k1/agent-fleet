@@ -78,7 +78,7 @@ afterEach(() => {
 
 describe("the coordinator dialog (ADR 0158)", () => {
   let method: string;
-  const coordinator = { title: "Lead of Shop", place: "In its own folder", driverOf: () => method };
+  const coordinator = { title: "Lead of Shop", place: "In its own folder", driverOf: () => method, blocked: false };
   const show = (initialPrompt: string) =>
     act(async () =>
       root!.render(
@@ -108,6 +108,15 @@ describe("the coordinator dialog (ADR 0158)", () => {
   it("waits for a first task", async () => {
     await show("");
     await settle();
+    expect(goButton().disabled).toBe(true);
+  });
+
+  it("waits for what the opener needs first", async () => {
+    await show("divide the work");
+    await settle();
+    expect(goButton().disabled).toBe(false);
+    coordinator.blocked = true;
+    await show("divide the work");
     expect(goButton().disabled).toBe(true);
   });
 });

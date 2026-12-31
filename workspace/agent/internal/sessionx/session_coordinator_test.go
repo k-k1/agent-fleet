@@ -287,6 +287,27 @@ func TestACoordinatorWaitsForItsFiles(t *testing.T) {
 		t.Error("its prompt was sent")
 	}
 	p.wantCoordinator(next.Name)
+
+	// The member is asked about the one that is there now. Only naming it helps.
+	if w := projectPromptWire(mustMeta(t, late.Name)); w == nil || w.Replaces == nil || *w.Replaces != m.Name {
+		t.Errorf("the row does not say whom it replaces: %+v", w)
+	}
+	again := map[string]any{"session": late.Name, "prompt": stored.ID, "again": true}
+	if status, out := p.signed(HandleProjectDeliver, again); status != http.StatusConflict || errCode(out) != "coordinator_changed" {
+		t.Errorf("deliver again without a choice: %d %v", status, out)
+	}
+	again["replaces"] = "no/name"
+	if status, _ := p.signed(HandleProjectDeliver, again); status != http.StatusBadRequest {
+		t.Errorf("deliver with a bad name: %d", status)
+	}
+	again["replaces"] = next.Name
+	if status, out := p.signed(HandleProjectDeliver, again); status != http.StatusAccepted {
+		t.Fatalf("deliver in place of the new one: %d %v", status, out)
+	}
+	p.wantCoordinator(late.Name)
+	if len(p.typed) != typed+1 || !strings.Contains(p.typed[typed], filepath.Base(deliver["files"].([]string)[0])) {
+		t.Errorf("sent without its file: %q", p.typed[typed:])
+	}
 }
 
 // The session is listed before the project names it. What would strip it of its block is refused

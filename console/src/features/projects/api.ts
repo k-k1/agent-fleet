@@ -62,8 +62,9 @@ const write = (path: string, body: unknown): Promise<Written> =>
   post<{ id: string; revision: number }>(path, body, (r) => typeof r.id === "string" && typeof r.revision === "number");
 
 /** Sends a session's stored first prompt: once its files are uploaded, or `again` on the member's
- *  word. `mayDuplicate`: they accept a second copy, without which only one that failed is sent again. */
-export const deliverProjectPrompt = (session: string, prompt: string, opts: { files?: string[]; again?: boolean; mayDuplicate?: boolean }) =>
+ *  word. `mayDuplicate`: they accept a second copy, without which only one that failed is sent again.
+ *  `replaces`: the coordinator they agree to replace, when it is not the one of the launch. */
+export const deliverProjectPrompt = (session: string, prompt: string, opts: { files?: string[]; again?: boolean; mayDuplicate?: boolean; replaces?: string }) =>
   post<{ session: string; state: string; mayDuplicate?: boolean; held?: boolean }>(
     "api/projects/deliver",
     { session, prompt, ...opts },

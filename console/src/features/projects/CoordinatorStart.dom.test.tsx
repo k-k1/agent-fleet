@@ -6,7 +6,7 @@ import type { Session } from "../../types/session.ts";
 
 const startWork = vi.fn();
 vi.mock("../repos/useStartWork.ts", () => ({ useStartWork: () => startWork }));
-interface LaunchProps { kinds: string[]; initialTitle: string; notice: ReactNode; coordinator: { title: string; driverOf: (k: string) => string }; onClose: () => void; onLaunch: (o: unknown) => Promise<{ ok: boolean }> }
+interface LaunchProps { kinds: string[]; initialTitle: string; notice: ReactNode; coordinator: { title: string; driverOf: (k: string) => string; blocked?: boolean }; onClose: () => void; onLaunch: (o: unknown) => Promise<{ ok: boolean }> }
 let launch: LaunchProps | null;
 vi.mock("../repos/LaunchModal.tsx", () => ({
   LaunchModal: (p: LaunchProps) => {
@@ -16,7 +16,10 @@ vi.mock("../repos/LaunchModal.tsx", () => ({
 }));
 vi.mock("../repos/useRepoRail.ts", () => ({ useRepoRailContext: () => ({ launchKinds: ["claude", "codex", "cursor"], access: {}, claudeExpired: false, connsSettling: false }) }));
 let saved: () => Promise<boolean>;
-vi.mock("../../lib/settings.ts", async (orig) => ({ ...((await orig()) as object), waitPrefsSaved: () => saved() }));
+const retry = vi.fn();
+let sharing: { shared: Set<string>; sharing: string; checkSharing: () => void };
+vi.mock("./useSharing.ts", () => ({ useSharing: () => sharing }));
+vi.mock("../../lib/settings.ts", async (orig) => ({ ...((await orig()) as object), waitPrefsSaved: () => saved(), retryPrefsSync: () => retry() }));
 
 const { CoordinatorStart } = await import("./CoordinatorStart.tsx");
 const { parseKindCatalog, setKindCatalog } = await import("../../agents/kindCatalog.ts");
@@ -24,7 +27,7 @@ const { getSettings, setSetting } = await import("../../lib/settings.ts");
 const { setUser } = await import("../../core/api/client.ts");
 const { t } = await import("../../lib/i18n/index.ts");
 
-const project = { id: "prj_1", name: "Shop", instructions: "", repos: [], revision: 1, createdAt: "", updatedAt: "" };
+const project = { id: "prj_1", name: "Shop", instructions: "", repos: [{ folder: "api", state: "ok" as const }, { folder: "web", state: "ok" as const }], revision: 1, createdAt: "", updatedAt: "" };
 const row = (kind: string, coordinatorDrivers?: string[]) => ({ kind, managedOnly: false, managedDefault: false, mcpClient: "yes", coordinatorDrivers });
 let root: Root;
 let host: HTMLDivElement;
@@ -35,6 +38,8 @@ const click = (label: string) => act(async () => button(label).click());
 beforeEach(() => {
   launch = null;
   saved = async () => true;
+  retry.mockReset();
+  sharing = { shared: new Set(), sharing: "known", checkSharing: vi.fn() };
   startWork.mockReset().mockResolvedValue({ ok: true });
   setUser("me");
   setSetting("sessionFleetSpawn", true);
@@ -77,7 +82,9 @@ it("turns session steering on, and launches only once the Agent has it", async (
   setSetting("sessionFleetSpawn", false);
   await show();
   await click(t("pjx.coord_start"));
+  expect(launch!.coordinator.blocked).toBe(true);
   await click(t("pjx.coord_steering_on"));
+  expect(launch!.coordinator.blocked).toBe(false);
   expect(getSettings().sessionFleetSpawn).toBe(true);
   expect(host.textContent).not.toContain(t("pjx.coord_steering"));
   let done!: (ok: boolean) => void;
@@ -92,7 +99,44 @@ it("turns session steering on, and launches only once the Agent has it", async (
 it("does not launch under a member who came on screen meanwhile", async () => {
   await show();
   await click(t("pjx.coord_start"));
-  saved = async () => (setUser("other"), false);
+  saved = async () => (setUser("other"), setUser("me"), true); // left and came back
   expect(await launch!.onLaunch({})).toEqual({ ok: false });
   expect(startWork).not.toHaveBeenCalled();
+});
+
+it("does not launch when steering is turned off meanwhile", async () => {
+  await show();
+  await click(t("pjx.coord_start"));
+  saved = async () => (setSetting("sessionFleetSpawn", false), true);
+  await act(async () => void (await launch!.onLaunch({})));
+  expect(startWork).not.toHaveBeenCalled();
+});
+
+it("does not launch when the settings may not have been saved, and saves them again", async () => {
+  await show();
+  await click(t("pjx.coord_start"));
+  saved = async () => false;
+  await act(async () => void (await launch!.onLaunch({})));
+  expect(startWork).not.toHaveBeenCalled();
+  expect(host.textContent).toContain(t("pjx.coord_unsaved"));
+  expect(retry).toHaveBeenCalledTimes(1);
+  saved = async () => true;
+  await act(async () => void (await launch!.onLaunch({})));
+  expect(startWork).toHaveBeenCalledTimes(1);
+  expect(host.textContent).not.toContain(t("pjx.coord_unsaved"));
+});
+
+it("says which repositories of the project are shared, or that it is not known", async () => {
+  sharing = { ...sharing, shared: new Set(["web", "other"]) };
+  await show();
+  await click(t("pjx.coord_start"));
+  expect(host.textContent).toContain(t("pjx.shared_warning", { folders: "web" }));
+  sharing = { ...sharing, shared: new Set(), sharing: "checking" };
+  await show();
+  expect(host.textContent).toContain(t("pjx.sharing_checking"));
+  sharing = { ...sharing, sharing: "failed" };
+  await show();
+  expect(host.textContent).toContain(t("pjx.sharing_failed"));
+  await click(t("pjx.retry"));
+  expect(sharing.checkSharing).toHaveBeenCalled();
 });

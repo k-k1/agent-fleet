@@ -6,6 +6,7 @@ import { Button } from "../../ui/Button.tsx";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { useT } from "../../lib/i18n/index.ts";
+import { displayName } from "../../lib/sessionview.ts";
 import { getTenant, getUser } from "../../core/api/client.ts";
 import { isManagedSession, type Session } from "../../types/session.ts";
 import { useSessionsStore } from "../sessions/store.ts";
@@ -27,6 +28,10 @@ export function FirstPromptBand({ session }: { session?: Session | null }) {
   const files = held ?? NONE;
   const sending = useFirstPrompts((s) => !!s.sending[id]);
   const unkept = useFirstPrompts((s) => !!s.unkept[id]);
+  // Another session took the role since the launch: the Agent refuses this prompt until the member
+  // says that it replaces that one.
+  const lead = useSessionsStore((s) => (first?.replaces === undefined ? undefined : s.sessions.find((x) => x.coordinator && x.projectId === session?.projectId)));
+  const other = lead && lead.name !== name && lead.name !== first?.replaces ? lead : undefined;
   const load = !!first?.waiting && !held;
   useEffect(() => {
     if (load) void loadFirstPromptFiles(id);
@@ -43,6 +48,10 @@ export function FirstPromptBand({ session }: { session?: Session | null }) {
   const send = async () => {
     const scope = getTenant() + "\n" + getUser();
     const current = () => getTenant() + "\n" + getUser() === scope;
+    if (other) {
+      const ok = await askConfirm({ title: tr("pjx.first_replace_title"), body: tr("pjx.first_replace_body", { name: displayName(other) }), confirmLabel: tr("pjx.first_replace") });
+      if (!ok || !current()) return;
+    }
     if (unknown) {
       const ok = await askConfirm({ title: tr("pjx.first_again_title"), body: tr("pjx.first_again_body"), confirmLabel: tr("pjx.first_again") });
       if (!ok || !current()) return;
@@ -51,7 +60,7 @@ export function FirstPromptBand({ session }: { session?: Session | null }) {
       const ok = await askConfirm({ title: tr("pjx.first_nofiles_title"), body: tr("pjx.first_nofiles_body"), confirmLabel: tr("pjx.first_nofiles") });
       if (!ok || !current()) return;
     }
-    await sendFirstPrompt(name, first.id, waiting ? files : [], { again: !waiting, mayDuplicate: unknown, toast, current });
+    await sendFirstPrompt(name, first.id, waiting ? files : [], { again: !waiting, mayDuplicate: unknown, replaces: other?.name, toast, current });
     if (current()) void useSessionsStore.getState().refresh();
   };
 
@@ -61,6 +70,7 @@ export function FirstPromptBand({ session }: { session?: Session | null }) {
       <span className="pjx-band-txt">
         {tr(sending ? "pjx.first_sending" : waiting ? "pjx.first_waiting" : unknown ? "pjx.first_unknown" : "pjx.first_failed")}
         {waiting && files.length > 0 && <span className="muted"> {files.map((f) => f.file.name).join(", ")}</span>}
+        {other && !sending && <div>{tr("pjx.first_other", { name: displayName(other) })}</div>}
         {waiting && files.length > 0 && unkept && <div>{tr("pjx.first_not_kept")}</div>}
       </span>
       {waiting && (
@@ -81,7 +91,7 @@ export function FirstPromptBand({ session }: { session?: Session | null }) {
         </>
       )}
       <Button small variant="primary" disabled={sending || load || !reachable} onClick={() => void send()}>
-        {tr(waiting ? "pjx.first_send" : "pjx.first_again")}
+        {tr(other ? "pjx.first_replace" : waiting ? "pjx.first_send" : "pjx.first_again")}
       </Button>
     </div>
   );
