@@ -13165,7 +13165,7 @@
     "absent": []
    },
    "stored": "same as state",
-   "storedOwner": "u|a"
+   "storedOwner": "t|a"
   },
   "snaps": {
    "af-appearance-tenant:t|a": {

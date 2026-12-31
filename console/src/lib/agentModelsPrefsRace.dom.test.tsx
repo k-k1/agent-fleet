@@ -212,6 +212,7 @@ describe("useOpencodeAppliedRoute", () => {
     // The settings card stays mounted across a switch; what re-renders it is the new owner's
     // ui-prefs landing (App's resyncAccumulatedForIdentitySwitch), not a route change.
     tenant = "t2";
+    settings.setPrefsOwnerSource(() => "t2|u1");
     await act(async () => void (await settings.resyncAccumulatedForIdentitySwitch()));
     expect(host.textContent).not.toBe("go"); // t1's answer is not t2's
     await flush();

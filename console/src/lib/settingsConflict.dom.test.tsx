@@ -422,6 +422,108 @@ describe("what a tab may take for its own", { timeout: 60_000 }, () => {
     expect(localStorage.getItem("af-display-settings-owner")).toBe("t|a");
   });
 
+  const OWNER = "af-display-settings-owner";
+  const COPY = "af-display-settings";
+
+  it.each(["before the first read", "while it waits"])("knows whose settings it started from when another tab replaces the record %s", async (when) => {
+    start({ quickRepliesPinned: ["a-pin"], ttsUserDict: "a-word=x" });
+    await openTab("t|a");
+    const agentB = start({ chatSize: 15 });
+    let owner = "";
+    const replace = () => {
+      localStorage.setItem(COPY, JSON.stringify({ chatSize: 15 }));
+      localStorage.setItem(OWNER, "t|b");
+    };
+    vi.resetModules();
+    const s = await import("./settings.ts");
+    s.setPrefsOwnerSource(() => owner);
+    if (when === "before the first read") replace();
+    await s.hydrateUIPrefs();
+    replace();
+    owner = "t|b";
+    await s.resyncAccumulatedForIdentitySwitch();
+    s.setSetting("iconSet", "seti");
+    await settle();
+    expect(agentB.stored.iconSet).toBe("seti");
+    expect(JSON.stringify(agentB.requests)).not.toMatch(/a-pin|a-word/);
+  });
+
+  it("goes on waiting when another tab removes the record, and over a tenant switch", async () => {
+    start({ quickRepliesPinned: ["a-pin"] });
+    await openTab("t|a");
+    const agentB = start({ chatSize: 15 });
+    const s = await openTab("", true);
+    localStorage.removeItem(OWNER);
+    await s.refreshUIPrefs();
+    await s.resyncAccumulatedForIdentitySwitch(); // another tenant, the user still not known
+    s.setSetting("iconSet", "seti");
+    await settle();
+    await s.refreshUIPrefs();
+    expect(agentB.requests).toEqual([]);
+    expect(s.prefsSyncState()).not.toBe("synced");
+    expect(localStorage.getItem(OWNER)).toBe("mixed");
+    s.cancelPrefsTimersForTest();
+  });
+
+  it("keeps what was changed when a read sees the user before the switch does", async () => {
+    start({ ttsUserDict: "a-word=x" });
+    await openTab("t|a");
+    let owner = "";
+    const s = await openTab("", true);
+    s.setPrefsOwnerSource(() => owner);
+    s.setSetting("ttsUserDict", "a-word=x\nmore=y");
+    owner = "t|a";
+    const read = s.refreshUIPrefs(); // not answered yet
+    const resync = s.resyncAccumulatedForIdentitySwitch();
+    expect(s.getSettings().ttsUserDict).toContain("more=y");
+    await Promise.all([read, resync]);
+    await s.resyncAccumulatedForIdentitySwitch(); // nor after the read
+    await settle();
+    expect(agent.stored.ttsUserDict).toBe("a-word=x\nmore=y");
+    owner = "t|b"; // a real switch afterwards
+    const agentB = start({ chatSize: 15 });
+    const switched = s.resyncAccumulatedForIdentitySwitch();
+    expect(s.getSettings().ttsUserDict).toBe(""); // at once, not only with the read
+    await switched;
+    s.setSetting("iconSet", "seti");
+    await settle();
+    expect(JSON.stringify(agentB.requests)).not.toContain("a-word");
+  });
+
+  it.each([COPY, OWNER])("does not put its name on another owner's copy when the browser refuses to store %s", async (refused) => {
+    start({ readerFont: "a-font" });
+    const s = await openTab("t|a");
+    localStorage.setItem(COPY, JSON.stringify({ ttsUserDict: "b-word=x" }));
+    localStorage.setItem(OWNER, "t|b");
+    const real = Storage.prototype.setItem;
+    const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k, v) {
+      if (k === refused) throw new DOMException("full", "QuotaExceededError");
+      real.call(this, k, v);
+    });
+    s.setSetting("iconSet", "seti");
+    await settle();
+    await s.refreshUIPrefs();
+    spy.mockRestore();
+    expect(localStorage.getItem(COPY)).toContain("b-word");
+    expect(localStorage.getItem(OWNER)).not.toBe("t|a");
+  });
+
+  it("reads after a reload in a deployment that names no user, also once the tenant was switched", async () => {
+    let owner = "t1|";
+    start({ chatSize: 15 });
+    const s = await openTab(owner);
+    s.setPrefsOwnerSource(() => owner);
+    owner = "t2|";
+    agent.down = true;
+    await s.resyncAccumulatedForIdentitySwitch();
+    expect(localStorage.getItem(OWNER)).toBe("mixed");
+    s.cancelPrefsTimersForTest();
+    start({ chatSize: 19 });
+    const again = await openTab(owner, true);
+    expect(again.getSettings().chatSize).toBe(19);
+    expect(localStorage.getItem(OWNER)).toBe("t2|");
+  });
+
   it("drops the local copy when the user turns out to be another one", async () => {
     start({ quickRepliesPinned: ["a-pin"], readerFont: "a-font" });
     await openTab("t|a");

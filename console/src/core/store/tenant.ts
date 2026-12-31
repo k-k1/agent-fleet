@@ -285,6 +285,14 @@ export function memberName(): string {
   return getUser() || (who?.auth_mode === "dev" && typeof who.resolved_user === "string" ? who.resolved_user : "");
 }
 
+/** Whose settings the prefs sync works on, as "tenant|user"; "" while whoami has not answered. A
+ *  deployment that names no user has one member per tenant: "tenant|". */
+export function prefsOwner(): string {
+  const who = useTenantStore.getState().whoami;
+  const nameless = !!who && !who.email && !who.user;
+  return getUser() || nameless ? `${getTenant()}|${getUser()}` : "";
+}
+
 function storeHas(named: (s: TenantStore) => boolean, withinMs?: number): Promise<boolean> {
   if (named(useTenantStore.getState())) return Promise.resolve(true);
   return new Promise((done) => {

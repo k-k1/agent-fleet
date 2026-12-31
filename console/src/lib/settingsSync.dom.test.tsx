@@ -130,6 +130,7 @@ describe("ui-prefs: an owner switch never leaks the previous owner's accumulated
   it("clears every accumulated key locally instead of showing the previous owner's data", async () => {
     const s = await freshSettings({ workingSets: [{ id: "g1", name: "旧アカウントのグループ", repos: [], convs: [], sessions: [], schedules: [] }] });
     apiMock.mockResolvedValueOnce({}); // the new owner's server value is still empty, as it should be
+    s.setPrefsOwnerSource(() => "t2|u1");
     void s.resyncAccumulatedForIdentitySwitch();
     // Local state is already empty before the hydrate response arrives: the previous owner's
     // working sets must never appear on the new owner's screen, not even for a frame.
@@ -139,6 +140,7 @@ describe("ui-prefs: an owner switch never leaks the previous owner's accumulated
   it("does not restore the previous owner's data via the empty-server self-heal path", async () => {
     const s = await freshSettings({ workingSets: [{ id: "g1", name: "旧アカウントのグループ", repos: [], convs: [], sessions: [], schedules: [] }] });
     apiMock.mockResolvedValueOnce({}); // the new owner really is empty
+    s.setPrefsOwnerSource(() => "t2|u1");
     await s.resyncAccumulatedForIdentitySwitch();
     expect(s.getSettings().workingSets).toEqual([]);
     await vi.advanceTimersByTimeAsync(1_000);
@@ -149,6 +151,7 @@ describe("ui-prefs: an owner switch never leaks the previous owner's accumulated
   it("adopts the new owner's own accumulated data, not the previous owner's", async () => {
     const s = await freshSettings({ workingSets: [{ id: "g1", name: "旧アカウントのグループ", repos: [], convs: [], sessions: [], schedules: [] }] });
     apiMock.mockResolvedValueOnce({ workingSets: [{ id: "g2", name: "新アカウントのグループ", repos: [], convs: [], sessions: [], schedules: [] }] });
+    s.setPrefsOwnerSource(() => "t2|u1");
     await s.resyncAccumulatedForIdentitySwitch();
     expect(s.getSettings().workingSets).toEqual([{ id: "g2", name: "新アカウントのグループ", repos: [], convs: [], sessions: [], schedules: [] }]);
   });
@@ -159,6 +162,7 @@ describe("ui-prefs: an owner switch never leaks the previous owner's accumulated
     await s.hydrateUIPrefs();
     s.setSetting("workingSets", [{ id: "g1", name: "旧アカウントのグループ", repos: [], convs: [], sessions: [], schedules: [] }]); // scheduled to save in 600ms
     apiMock.mockResolvedValueOnce({});
+    s.setPrefsOwnerSource(() => "t2|u1");
     await s.resyncAccumulatedForIdentitySwitch(); // the pending save must be discarded here
     await vi.advanceTimersByTimeAsync(1_000);
     expect(apiJSONMock).not.toHaveBeenCalled();
@@ -180,6 +184,7 @@ describe("ui-prefs: an owner switch never leaks the previous owner's accumulated
       expandThinking: { claude: true },
     });
     apiMock.mockResolvedValueOnce({});
+    s.setPrefsOwnerSource(() => "t2|u1");
     await s.resyncAccumulatedForIdentitySwitch();
     const after = s.getSettings();
     for (const key of [
@@ -557,6 +562,7 @@ describe("ui-prefs: a save that does not land is shown", () => {
     s.setSetting("chatSize", 17);
     await vi.advanceTimersByTimeAsync(700);
     apiMock.mockResolvedValueOnce({});
+    s.setPrefsOwnerSource(() => "t2|u1");
     await s.resyncAccumulatedForIdentitySwitch();
     fail(new Error("network"));
     await vi.advanceTimersByTimeAsync(0);
@@ -573,8 +579,8 @@ describe("ui-prefs: the owner of the local copy", () => {
   const hidden = { claude: ["fable", "opus"] };
 
   it("pushes back a key the server never held, for the recorded owner", async () => {
-    const s = await freshSettings({ hiddenModels: hidden });
     localStorage.setItem(OWNER_KEY, "t1|u1");
+    const s = await freshSettings({ hiddenModels: hidden });
     s.setPrefsOwnerSource(() => "t1|u1");
     apiMock.mockResolvedValueOnce({ chatSize: 14 }); // no hiddenModels key at all
     await s.hydrateUIPrefs();
@@ -584,8 +590,8 @@ describe("ui-prefs: the owner of the local copy", () => {
   });
 
   it("drops another owner's accumulated data at the first hydrate and sends nothing of it", async () => {
-    const s = await freshSettings({ hiddenModels: hidden, workingSets: [{ id: "g1", name: "旧", repos: [], convs: [], sessions: [], schedules: [] }] });
     localStorage.setItem(OWNER_KEY, "t1|u1");
+    const s = await freshSettings({ hiddenModels: hidden, workingSets: [{ id: "g1", name: "旧", repos: [], convs: [], sessions: [], schedules: [] }] });
     s.setPrefsOwnerSource(() => "t1|u2");
     apiMock.mockResolvedValueOnce({ workingSets: [] }); // empty on the server: the old self-heal path
     await s.hydrateUIPrefs();
@@ -602,8 +608,8 @@ describe("ui-prefs: the owner of the local copy", () => {
   // ADR 0110: the Agent reads a missing sessionSearch as ON. A server copy that lost the key (an
   // old tab's whole-body PUT) must not leave this device showing OFF while the Agent searches.
   it("pushes a lost Agent-defaulted OFF back for the recorded owner", async () => {
-    const s = await freshSettings({ sessionSearch: false });
     localStorage.setItem(OWNER_KEY, "t1|u1");
+    const s = await freshSettings({ sessionSearch: false });
     s.setPrefsOwnerSource(() => "t1|u1");
     apiMock.mockResolvedValueOnce({ chatSize: 14 }); // the key is gone from the server
     await s.hydrateUIPrefs();
@@ -614,8 +620,8 @@ describe("ui-prefs: the owner of the local copy", () => {
   });
 
   it("takes the Agent's default for an Agent-defaulted key another owner left OFF", async () => {
-    const s = await freshSettings({ sessionSearch: false });
     localStorage.setItem(OWNER_KEY, "t1|u1");
+    const s = await freshSettings({ sessionSearch: false });
     s.setPrefsOwnerSource(() => "t1|u2");
     apiMock.mockResolvedValueOnce({ chatSize: 14 });
     await s.hydrateUIPrefs();
@@ -623,8 +629,8 @@ describe("ui-prefs: the owner of the local copy", () => {
   });
 
   it("adopts a server OFF and an unchanged server ON for an Agent-defaulted key", async () => {
-    const s = await freshSettings({});
     localStorage.setItem(OWNER_KEY, "t1|u1");
+    const s = await freshSettings({});
     s.setPrefsOwnerSource(() => "t1|u1");
     apiMock.mockResolvedValueOnce({ sessionSearch: false });
     await s.hydrateUIPrefs();
@@ -638,8 +644,8 @@ describe("ui-prefs: the owner of the local copy", () => {
   // another account whose server copy lacks the key, or the next save of anything would switch
   // AF memory on there.
   it("turns AF memory off when another owner left it on and the server lacks the key", async () => {
-    const s = await freshSettings({ agentMemory: true });
     localStorage.setItem(OWNER_KEY, "t1|u1");
+    const s = await freshSettings({ agentMemory: true });
     s.setPrefsOwnerSource(() => "t1|u2");
     apiMock.mockResolvedValueOnce({ chatSize: 14 });
     await s.hydrateUIPrefs();
@@ -652,8 +658,8 @@ describe("ui-prefs: the owner of the local copy", () => {
   });
 
   it("pushes the recorded owner's AF memory ON back when the server lost the key", async () => {
-    const s = await freshSettings({ agentMemory: true });
     localStorage.setItem(OWNER_KEY, "t1|u1");
+    const s = await freshSettings({ agentMemory: true });
     s.setPrefsOwnerSource(() => "t1|u1");
     apiMock.mockResolvedValueOnce({ chatSize: 14 });
     await s.hydrateUIPrefs();
@@ -682,8 +688,8 @@ describe("ui-prefs: the owner of the local copy", () => {
   // conversations. One account's ON must not survive into another account whose server copy lacks
   // the key, where the next save of anything would switch it on.
   it("turns Muse contributor mode off when another owner left it on and the server lacks the key", async () => {
-    const s = await freshSettings({ museContributorMode: true });
     localStorage.setItem(OWNER_KEY, "t1|u1");
+    const s = await freshSettings({ museContributorMode: true });
     s.setPrefsOwnerSource(() => "t1|u2");
     apiMock.mockResolvedValueOnce({ chatSize: 14 });
     await s.hydrateUIPrefs();
@@ -725,8 +731,8 @@ describe("ui-prefs: the owner of the local copy", () => {
   });
 
   it("does not push a never-held key while the owner is unknown", async () => {
-    const s = await freshSettings({ hiddenModels: hidden });
     localStorage.setItem(OWNER_KEY, "t1|u1");
+    const s = await freshSettings({ hiddenModels: hidden });
     s.setPrefsOwnerSource(() => ""); // whoami has not answered yet
     apiMock.mockResolvedValueOnce({});
     await s.hydrateUIPrefs();
@@ -772,8 +778,8 @@ describe("ui-prefs: the owner of the local copy", () => {
   // Review of #1023, round 2: a refresh with nothing to merge moved the record to this tab while
   // the shared copy still held another tenant's tab's values.
   it("writes the copy along with the record on a hydrate that changes nothing", async () => {
-    const s = await freshSettings({});
     localStorage.setItem(OWNER_KEY, "t1|u1");
+    const s = await freshSettings({});
     s.setPrefsOwnerSource(() => "t1|u1");
     apiMock.mockResolvedValueOnce({});
     await s.hydrateUIPrefs();
@@ -789,9 +795,9 @@ describe("ui-prefs: the owner of the local copy", () => {
   // Review of #1023, round 3: a hydrate asked before an identity switch answered after the
   // switch's resync and was merged — and could be sent — as the new owner's settings.
   it("drops a hydrate answer asked as the previous owner", async () => {
-    const s = await freshSettings({});
     let who = "t1|u1";
     localStorage.setItem(OWNER_KEY, who);
+    const s = await freshSettings({});
     s.setPrefsOwnerSource(() => who);
     apiMock.mockResolvedValueOnce({});
     await s.hydrateUIPrefs();
@@ -813,8 +819,8 @@ describe("ui-prefs: the owner of the local copy", () => {
   // Review of #1023, round 3: a no-op hydrate rewrote the shared copy even when it was already
   // recorded as this owner's, losing another same-owner tab's newer unsaved edit.
   it("leaves a copy already recorded as this owner's alone on a no-op hydrate", async () => {
-    const s = await freshSettings({});
     localStorage.setItem(OWNER_KEY, "t1|u1");
+    const s = await freshSettings({});
     s.setPrefsOwnerSource(() => "t1|u1");
     apiMock.mockResolvedValueOnce({});
     await s.hydrateUIPrefs();
@@ -828,8 +834,8 @@ describe("ui-prefs: the owner of the local copy", () => {
   // Review of #1023: localStorage is shared by tabs on different tenants; a write must move the
   // record to the writer, or another tenant's tab vouches for it at its next boot.
   it("moves the record to whichever owner last wrote the shared copy", async () => {
-    const s = await freshSettings({});
     localStorage.setItem(OWNER_KEY, "t1|u1");
+    const s = await freshSettings({});
     s.setPrefsOwnerSource(() => "t1|u1");
     apiMock.mockResolvedValueOnce({});
     await s.hydrateUIPrefs();

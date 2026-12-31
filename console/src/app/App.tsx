@@ -8,7 +8,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useRetryLoad } from "../lib/retryLoad.ts";
 import { reloadCloudLogins, reloadCloudProfiles } from "./cloudProfilesReload.ts";
-import { useTenantStore } from "../core/store/tenant.ts";
+import { prefsOwner, useTenantStore } from "../core/store/tenant.ts";
 import { useT } from "../lib/i18n/index.ts";
 import { startPushChannel, restartPush } from "../core/push/events.ts";
 import { forgetProvidedRev } from "../features/settings/tenant/providedRevision.ts";
@@ -52,7 +52,6 @@ import { startChatPolling } from "../features/chat/store.ts";
 import { publishBrowserTimeZone } from "../lib/browserTimeZone.ts";
 import { startAppearanceShuffle } from "../lib/appearanceShuffle.ts";
 import { applyTenantAppearance, watchOtherTabs, getSettings, hydrateUIPrefs, refreshUIPrefs, resyncAccumulatedForIdentitySwitch, setPrefsOwnerSource, useSettings } from "../lib/settings.ts";
-import { getTenant, getUser } from "../core/api/client.ts";
 import { MOBILE_QUERY, coarsePointer, useIsMobile } from "../lib/device.ts";
 import { PaneHost } from "../features/panes/PaneHost.tsx";
 import { ActivityBar } from "./ActivityBar.tsx";
@@ -283,8 +282,8 @@ export function App() {
       // static fallback answers until it lands, and a failure retries itself.
       await loadKindCatalogAfter(useTenantStore.getState().init(), () => alive);
       // The local settings copy records whose server copy it was merged with; until whoami has
-      // answered the user is "", which ui-prefs treats as an unknown owner.
-      setPrefsOwnerSource(() => (getUser() ? `${getTenant()}|${getUser()}` : ""));
+      // answered the owner is "", which ui-prefs treats as unknown.
+      setPrefsOwnerSource(prefsOwner);
       applyTenantAppearance();
       await hydrateUIPrefs();
       if (!alive) return;

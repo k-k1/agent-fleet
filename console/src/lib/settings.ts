@@ -33,7 +33,6 @@ import {
 import {
   currentPrefsOwner,
   markUnsaved,
-  recordOwnerAfterLocalWrite,
   scheduleServerSave,
   setNotifyFallbackPinner,
 } from "./settings/sync.ts";
@@ -415,7 +414,6 @@ export function setSettings(patch: Partial<Settings>): void {
   }
   markUnsaved(Object.keys(patch) as (keyof Settings)[], was);
   persist();
-  recordOwnerAfterLocalWrite();
   applyToPage(getSettings());
   scheduleServerSave();
   notify();

@@ -173,6 +173,7 @@ describe("ui-prefs: an owner switch never carries unknown keys across", () => {
     const s = await freshSettings({});
     await s.hydrateUIPrefs();
     apiMock.mockResolvedValueOnce({ chatSize: 13 }); // the new owner holds no unknown key
+    s.setPrefsOwnerSource(() => "t2|u1");
     await s.resyncAccumulatedForIdentitySwitch();
     s.setSetting("iconSet", "seti");
     const body = await savedBody();

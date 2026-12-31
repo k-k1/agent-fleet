@@ -30,7 +30,7 @@ import {
   normalizeAgentLaunchDefaults,
   normalizeAssistantOrder,
 } from "./normalize.ts";
-import { applyToPage, getSettings, notify, persist, setState, writeRecord } from "./store.ts";
+import { applyToPage, getSettings, loadedOwner, MIXED_OWNER, notify, persist, readStoredOwner, setOwnerOfState, setState } from "./store.ts";
 
 // The notification table pins its device-local cells off a synced key on every hydrate
 // (features/notifications/prefs.ts pinSyncedFallbacks). lib/ may not import features/ (ADR 0124),
@@ -100,16 +100,20 @@ const young = (u: { at: number }): boolean => Date.now() - u.at < LATE_MS;
 const fits = (copy: PrefsCopy) => unanswered.filter((u) => u.changes.every((c) => sameJSON(valueAt(copy, c.path), c.was)));
 const canStillLand = (copy: PrefsCopy) => fits(copy).filter(young);
 
-// Whose settings are in memory; null until a read or an identity switch has settled it. Another tab
-// may write its own owner into the shared record (OWNER_KEY) at any time, which says nothing here.
-let stateOwner: string | null = null;
+// Whose settings are in memory: the owner of the copy this page started from, then of the last read
+// or identity switch. "" = a copy without a record, read by a member who is not known. The shared
+// record says nothing here: another tab may write its own owner there at any time.
+let stateOwner = loadedOwner;
 // After an identity switch: the settings on screen are still the previous owner's, apart from what
 // was changed since (`unsaved`). They stay for the eye until the new owner's copy is read.
 let leftover = false;
-// The recorded owner of the local copy while the member is not known (whoami failed at boot). The
-// server answers for whoever is signed in, so until whoami names them its copy is not read, and with
-// that nothing is merged or sent (see `prefsLoaded`): this copy may be another member's.
-let waitingFor = "";
+// The member is not known (whoami failed at boot) and the settings in memory are a recorded owner's.
+// The server answers for whoever is signed in, so until whoami names them its copy is not read, and
+// with that nothing is merged or sent (see `prefsLoaded`).
+let waiting = false;
+// The owner that ended the wait: whoami named the member whose settings these are. The shell reports
+// that as an identity change too, before or after a read has seen it.
+let confirmed = "";
 // Counts identity switches.
 let ownerEpoch = 0;
 
@@ -197,36 +201,19 @@ export function retryPrefsSync(): void {
   void hydrateUIPrefs();
 }
 
-// Whose server copy this browser's localStorage was last merged with, as "tenant|user". Read at
-// the first hydrate: localStorage outlives a sign-out, so without it a previous account's
-// accumulated data (working sets, hidden models, …) cannot be told from this account's
-// unsynced data. The source is set by the app shell; unset, or with the user not yet resolved,
-// the owner is unknown and every owner-dependent step takes its conservative branch.
-const OWNER_KEY = "af-display-settings-owner";
+// The signed-in member as "tenant|user", from the app shell. "" while the user is not known: every
+// owner-dependent step then takes its conservative branch.
 let ownerSource: () => string = () => "";
 
 export function setPrefsOwnerSource(fn: () => string): void {
   ownerSource = fn;
 }
 
-// Recorded while the stored settings are one owner's with another's changes on them: nobody's, so
-// that a reload in between takes none of them for its own. No owner looks like this (tenant|user).
-const MIXED_OWNER = "mixed";
-
-function readStoredOwner(): string {
-  try {
-    return localStorage.getItem(OWNER_KEY) || "";
-  } catch {
-    return "";
-  }
-}
-
-function recordOwner(owner: string): void {
-  if (!owner) return;
-  try {
-    localStorage.setItem(OWNER_KEY, owner);
-  } catch {}
-}
+setOwnerOfState(() => {
+  if (stateOwner && stateOwner === ownerSource() && !leftover) return stateOwner;
+  // Changed by somebody else than the owner, or by a member who is not known.
+  return stateOwner || readStoredOwner() ? MIXED_OWNER : "";
+});
 
 // Has the server's ui-prefs been read even once? Nothing may be sent before that read succeeds: an
 // unhydrated state is only this browser's localStorage or DEFAULTS, not necessarily the user's
@@ -564,7 +551,6 @@ async function mergeServerCopiesBeforeSave(): Promise<void> {
   if (!Object.keys(patch).length) return;
   setState({ ...getSettings(), ...patch });
   persist();
-  recordOwnerAfterLocalWrite();
   notify();
 }
 
@@ -731,29 +717,31 @@ export async function hydrateUIPrefs(): Promise<boolean> {
   }
 }
 
+// The member is known now. When the settings in memory are theirs, the stored copy is written again:
+// another tab may have replaced it, or a change made meanwhile has marked it as nobody's.
+function endWait(): void {
+  const owner = ownerSource();
+  if (!waiting || !owner) return;
+  waiting = false;
+  if (stateOwner !== owner) return;
+  confirmed = owner;
+  if (readStoredOwner() !== owner) persist();
+}
+
 // `save` is given by a save that reads the copy it is to go over: the changes left go out with it, so
 // none is scheduled, and it is told what the read failed with.
 async function hydrateUIPrefsOnce(out: { held: boolean }, save?: { error?: unknown }): Promise<boolean> {
   out.held = false;
   const gen = ++hydrateGen;
   const owner = ownerSource();
-  if (!owner && stateOwner !== "" && readStoredOwner()) {
-    waitingFor ||= readStoredOwner();
+  if (!owner && stateOwner) {
+    waiting = true;
     if (save) save.error = new Error("the signed-in user is not known yet");
     // The shell reads again when whoami answers, except when that falls into the end of the boot.
     scheduleHydrateRetry();
     return false;
   }
-  if (owner && waitingFor) {
-    if (waitingFor === owner) {
-      // The copy in memory is this member's. Written with the record, as another tab may have stored
-      // its owner's since.
-      stateOwner = owner;
-      writeRecord(getSettings);
-      recordOwner(owner);
-    }
-    waitingFor = "";
-  }
+  endWait();
   const startedAt = landedSeq;
   const unclearAtStart = unclear;
   let answer: any;
@@ -842,19 +830,15 @@ async function hydrateUIPrefsOnce(out: { held: boolean }, save?: { error?: unkno
   // so neither restore path below can send it to this account (the identity-switch resync does
   // the same within one page load; this covers a boot after a sign-out). Only a known,
   // matching owner may push back a key the server has never held.
-  // Once the settings in memory are known to be this owner's, the record no longer counts: another
-  // tab of this browser may have put its own owner there.
-  const recorded = readStoredOwner();
-  const storedOwner = stateOwner === owner ? owner : recorded;
-  const foreign = leftover || (!!owner && !!storedOwner && storedOwner !== owner);
+  const foreign = leftover || (!!owner && !!stateOwner && stateOwner !== owner);
   // With no record (a copy written before the record existed, or by a browser that never finished
   // a hydrate) only the keys the server has never held are dropped: recording this owner over
   // them would make the next boot push them as this account's, while the empty-server self-heal
   // below keeps working as it did before the record.
-  if (owner && storedOwner !== owner) {
-    if (storedOwner) dropAllUnsaved();
+  if (owner && stateOwner !== owner) {
+    if (stateOwner) dropAllUnsaved();
     for (const k of Object.keys(DEFAULTS) as (keyof Settings)[]) {
-      if (!isAccumulatedSetting(k) || (!storedOwner && k in srv)) continue;
+      if (!isAccumulatedSetting(k) || (!stateOwner && k in srv)) continue;
       dropUnsaved(k);
       if (!sameValue(merged[k], DEFAULTS[k])) {
         (merged as any)[k] = DEFAULTS[k];
@@ -862,7 +846,7 @@ async function hydrateUIPrefsOnce(out: { held: boolean }, save?: { error?: unkno
       }
     }
   }
-  const sameOwner = !!owner && storedOwner === owner;
+  const sameOwner = !!owner && stateOwner === owner;
   // If the server lost accumulated data that this device still has, push it back instead of
   // taking the server's value (self-repair).
   let restore = false;
@@ -1036,33 +1020,23 @@ async function hydrateUIPrefsOnce(out: { held: boolean }, save?: { error?: unkno
   // Reaching here means the server's current values really were read. A pending save flows after
   // this: markPrefsLoaded → scheduleServerSave reads state 600ms later, so the `state = merged`
   // below takes effect first.
-  // The record and the copy are written together: another tab may have written the shared copy
-  // since this one last did, and recording this owner over that copy would vouch for its values.
-  // When the copy is recorded as this owner's already it is left alone: another tab of the same
-  // owner may hold a newer unsaved edit there.
-  // `merged` was built from the state as it stood here; the write hooks below may take another
-  // tab's changes into the state, and those must not be undone by writing or setting `merged`.
-  const builtFrom = getSettings();
   // Seeing an edit's values there does not settle it: another device may have set the same ones.
   unanswered = unanswered.filter(young);
-  if (owner && recorded !== owner) {
-    writeRecord(() => (changed ? withCaughtUp(merged, builtFrom) : getSettings()));
-    recordOwner(owner);
-  }
   markPrefsLoaded();
   // Accumulated data the server did not have is written back from here to restore it.
   if (restore && !save) scheduleServerSave();
   // false = the read landed but did not confirm every key (see `held`).
   out.held = held;
   if (!changed) {
+    // Already this owner's, the copy is left alone: another tab of theirs may hold a newer unsaved
+    // edit there.
+    if (owner && readStoredOwner() !== owner) persist();
     guardAgainstLateEdits();
     tellConflict(lost);
     return !held;
   }
-  setState(withCaughtUp(merged, builtFrom));
+  setState(merged);
   guardAgainstLateEdits();
-  // Values read for a member not known must not stand under the owner another tab recorded.
-  if (!owner && recorded) recordOwner(MIXED_OWNER);
   persist();
   // persist() may have taken another tab's changes over `merged`; show what is now the state.
   applyToPage(getSettings());
@@ -1102,18 +1076,6 @@ function withoutExtras(s: Settings): Settings {
   return out as unknown as Settings;
 }
 
-// `merged` with the keys the state has changed since `builtFrom` (another tab's change caught up
-// with by a write hook) taken from the state.
-function withCaughtUp(merged: Settings, builtFrom: Settings): Settings {
-  const cur = getSettings();
-  if (cur === builtFrom) return merged;
-  const out = { ...merged } as Record<string, unknown>;
-  const now = cur as unknown as Record<string, unknown>;
-  const was = builtFrom as unknown as Record<string, unknown>;
-  for (const k of Object.keys(now)) if (!sameValue(now[k], was[k])) out[k] = now[k];
-  return out as unknown as Settings;
-}
-
 // Resync across an identity boundary (a tenant switch, or a user switch inside one tenant).
 // ACCUMULATED is designed to protect a non-empty local copy against an empty server value, but
 // that premise is about one user's several devices; it must NOT apply just after the owner
@@ -1124,9 +1086,10 @@ function withCaughtUp(merged: Settings, builtFrom: Settings): Settings {
 // with no per-key fix. The returned Promise is fire-and-forget for the caller (App.tsx), but is
 // awaitable so tests can wait for completion.
 export function resyncAccumulatedForIdentitySwitch(): Promise<boolean> {
-  // Not a switch: whoami only now named the member whose local copy this is. What they changed
+  // Not a switch: whoami only now named the member whose settings these are. What they changed
   // meanwhile is still to be saved.
-  if (waitingFor && waitingFor === ownerSource()) return hydrateUIPrefs();
+  endWait();
+  if (confirmed && confirmed === ownerSource() && stateOwner === confirmed) return hydrateUIPrefs();
   // A pending save (the 600ms debounce) may be carrying the previous owner's values, so drop it
   // rather than send it under the new owner.
   if (saveTimer) {
@@ -1138,7 +1101,7 @@ export function resyncAccumulatedForIdentitySwitch(): Promise<boolean> {
   // and an answer to the previous owner's PUT still in flight no longer speaks for it.
   saveGen++;
   ownerEpoch++;
-  stateOwner = ownerSource();
+  stateOwner = ownerSource() || MIXED_OWNER;
   leftover = true;
   if (lateTimer) clearTimeout(lateTimer);
   lateTimer = null;
@@ -1146,7 +1109,8 @@ export function resyncAccumulatedForIdentitySwitch(): Promise<boolean> {
   landedAt.clear();
   filledAt.clear();
   known = null;
-  waitingFor = "";
+  waiting = false;
+  confirmed = "";
   unanswered = [];
   setSyncState("synced");
   const cleared: Partial<Settings> = {};
@@ -1158,7 +1122,6 @@ export function resyncAccumulatedForIdentitySwitch(): Promise<boolean> {
   // The previous owner's unknown keys go too: the new owner's hydrate brings theirs.
   const cur = getSettings();
   setState(withoutExtras({ ...cur, ...cleared }));
-  recordOwner(MIXED_OWNER);
   persist();
   notify();
   // Local is already empty, so the restore guard above does not fire and the new owner's server
@@ -1178,12 +1141,3 @@ export function markUnsaved(keys: (keyof Settings)[], was: Settings): void {
 
 /** The owner the app shell reports right now ("" while unknown). */
 export const currentPrefsOwner = (): string => ownerSource();
-
-// localStorage is shared by every tab, whatever tenant each shows: after a local write the copy
-// holds this tab's owner's values, so the record has to say so, or a tab on another tenant would
-// later vouch for them as its own. Only once this tab has read its server copy — before that,
-// what it holds is not known to be this owner's.
-export function recordOwnerAfterLocalWrite(): void {
-  if (leftover || waitingFor) recordOwner(MIXED_OWNER);
-  else if (prefsLoaded) recordOwner(ownerSource() || (readStoredOwner() && MIXED_OWNER));
-}

@@ -34,10 +34,12 @@ let useTenantStore: (typeof import("./tenant.ts"))["useTenantStore"];
 let useScopeSwitches: (typeof import("./tenant.ts"))["useScopeSwitches"];
 let getTenant: (typeof import("../api/client.ts"))["getTenant"];
 let setTenant: (typeof import("../api/client.ts"))["setTenant"];
+let prefsOwner: (typeof import("./tenant.ts"))["prefsOwner"];
+let setUser: (typeof import("../api/client.ts"))["setUser"];
 let setLandingTenantHint: (typeof import("./tenant.ts"))["setLandingTenantHint"];
 beforeAll(async () => {
-  ({ useTenantStore, useScopeSwitches, setLandingTenantHint } = await import("./tenant.ts"));
-  ({ getTenant, setTenant } = await import("../api/client.ts"));
+  ({ useTenantStore, useScopeSwitches, setLandingTenantHint, prefsOwner } = await import("./tenant.ts"));
+  ({ getTenant, setTenant, setUser } = await import("../api/client.ts"));
 });
 
 const jsonRes = (body: unknown) =>
@@ -122,6 +124,23 @@ describe("tenant store refreshWhoami", () => {
 // link lands in that department rather than in whichever tenant this browser last
 // used. It is a PRESELECTION only: it is honoured just when the server already
 // listed that tenant among the person's memberships (ADR0043 decision 14).
+describe("prefsOwner", () => {
+  it("is empty only while whoami has not said who this is", () => {
+    setTenant("dev");
+    setUser("");
+    useTenantStore.setState({ whoami: null });
+    expect(prefsOwner()).toBe("");
+    // Named, but the request side does not know it yet.
+    useTenantStore.setState({ whoami: { user: "u1" } });
+    expect(prefsOwner()).toBe("");
+    setUser("u1");
+    expect(prefsOwner()).toBe("dev|u1");
+    setUser("");
+    useTenantStore.setState({ whoami: { auth_mode: "dev", resolved_user: "local" } });
+    expect(prefsOwner()).toBe("dev|");
+  });
+});
+
 describe("tenant store boot hint", () => {
   const boot = async (search: string, slugs: string[], persisted: string) => {
     vi.stubGlobal("location", { search, pathname: "/" });

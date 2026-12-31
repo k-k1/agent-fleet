@@ -41,7 +41,26 @@ function load(): Settings {
   }
 }
 
+// Whose values the stored copy holds, as "tenant|user": localStorage outlives a sign-out, and every
+// tab writes the one copy, whatever tenant it shows.
+export const OWNER_KEY = "af-display-settings-owner";
+// The stored settings are one owner's with another's changes on them, or being replaced: nobody's,
+// so that no later start takes them for its own. No owner looks like this.
+export const MIXED_OWNER = "mixed";
+
+export function readStoredOwner(): string {
+  try {
+    return localStorage.getItem(OWNER_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+const ownerBeforeLoad = readStoredOwner();
 let state = load();
+/** The owner of the copy this page started from. Taken with it: another tab may replace both later.
+ *  "" = the copy has no record. */
+export const loadedOwner = readStoredOwner() === ownerBeforeLoad ? ownerBeforeLoad : MIXED_OWNER;
 const subs = new Set<() => void>();
 
 export function getSettings(): Settings {
@@ -63,6 +82,23 @@ export function setRecordWriteHooks(before: () => void, after: () => void): void
   afterWrite = after;
 }
 
+// Who the state belongs to right now, for the record ("" = write none); sync.ts installs it.
+let ownerOfState = (): string => "";
+
+export function setOwnerOfState(fn: () => string): void {
+  ownerOfState = fn;
+}
+
+// The copy and its owner. A write that fails half way (quota, a closed tab) must not leave one
+// owner's settings under another's name, so the copy is nobody's while it is being replaced.
+function store(value: Settings): void {
+  const owner = ownerOfState();
+  const moves = owner !== readStoredOwner();
+  if (moves) localStorage.setItem(OWNER_KEY, MIXED_OWNER);
+  localStorage.setItem(KEY, JSON.stringify(value));
+  if (moves && owner !== MIXED_OWNER) localStorage.setItem(OWNER_KEY, owner);
+}
+
 /** Write `value` (default: the current state) as the record, between the two hooks. A caller
  *  that built `value` from an earlier state passes `build` instead, called after `before`. */
 export function writeRecord(build: () => Settings = () => state): void {
@@ -71,7 +107,7 @@ export function writeRecord(build: () => Settings = () => state): void {
     beforeWrite();
   } finally {
     try {
-      localStorage.setItem(KEY, JSON.stringify(build()));
+      store(build());
     } catch {}
     afterWrite();
   }
