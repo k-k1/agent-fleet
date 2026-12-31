@@ -2,7 +2,7 @@
 
 English | [日本語](0158-projects.ja.md)
 
-- Status: **accepted** (2026-12-26). Decided with the owner; the two open questions were measured and settled on 2026-12-31 ("Measured before the coordinator"). Step 1 is implemented (`internal/projectx`, `internal/sessionx/session_project*.go`, `console/src/features/projects`). Of step 2 the coordinator and the project's view are implemented (`internal/sessionx/session_coordinator.go`, `console/src/features/projects`); pausing is not built yet
+- Status: **accepted** (2026-12-26). Decided with the owner; the two open questions were measured and settled on 2026-12-31 ("Measured before the coordinator"). Step 1 is implemented (`internal/projectx`, `internal/sessionx/session_project*.go`, `console/src/features/projects`). Of step 2 the coordinator and the project's view are implemented (`internal/sessionx/session_coordinator.go`, `console/src/features/projects`). Pausing: the stop and the refusal of starts are implemented (`internal/projectx/pause.go`, `internal/sessionx/session_project_pause.go`); what arrives for a paused session, schedules and the Console are not built yet
 - Follow-ups: #7059 (step 2)
 - Tracking: #7059
 - Related: [0036](0036-working-sets.md) (working sets) / [0073](0073-session-spawned-sessions.md) (child sessions) /
@@ -108,6 +108,7 @@ Work across repositories needs the first. The second is [0159](0159-assistant-re
       conversation, so the warning of decision 11 covers memory too.
 15. **The member can pause a project**, from step 2 on, because a coordinator starts work without the member at hand.
     - Pausing stops every session recorded in the project and every child of one, wherever it runs, at once and resumably, as a stop does today. The pause is recorded first and checked where a session is created, so a child being started at that moment is refused or stopped too.
+      *Note (2026-12-31):* a child is found through the session that started it, so one outside the project whose parent has been deleted is not reached. While the store of the projects cannot be read, no session of a project is started.
     - While it is paused, new launches into the project are refused, by the member too. The member can resume an existing session by hand. It then takes the member's input only, and cannot start, resume or message other sessions.
     - The Agent checks the pause wherever a session is started, given input or handed something stored:
 

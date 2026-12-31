@@ -687,6 +687,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.project_repo_no_id": "Nothing would identify this repository later. Commit something and set its remote first.",
   "err.projects_unavailable": "The saved projects could not be read. Nothing was changed.",
   "err.projects_busy": "Another save took too long. Nothing was changed. Try again.",
+  "err.project_paused": "This project is paused. Lift the pause, then try again.",
   "err.project_launch_only": "Start a session of a project from the project itself.",
   "err.project_kind_refused": "A shell cannot be started from a project.",
   "err.project_repo_not_listed": "The project does not list this repository.",

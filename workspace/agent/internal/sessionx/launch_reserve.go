@@ -36,6 +36,8 @@ const errCodeDeleteUnfinished = "delete_unfinished"
 // when a delete has settled it since (trashed, or shelved after its folder was moved away), or took
 // its folder and could not settle it yet (gitx.LaunchHeldByDelete).
 //
+// A session of a paused project is refused too (pauseRefusal).
+//
 // It answers a refusal, with nothing held, or a release to call once the process and the meta are
 // published (more than once is safe, and only the first waits for the launch gate).
 func reserveLaunch(m session.Meta, src *session.Meta) (release func(), ref *SpawnRefusal) {
@@ -55,6 +57,9 @@ func reserveLaunchIf(m session.Meta, src *session.Meta, refuse func() *SpawnRefu
 			if ref = refuse(); ref != nil {
 				return
 			}
+		}
+		if ref = pauseRefusal(m); ref != nil {
+			return
 		}
 		reserve := func() (func(), bool) { return gitx.ReserveLaunch(m.Name, m.Dir, cwd) }
 		if m.SubdirOwned && cwd != "" {
@@ -144,6 +149,7 @@ func persistLaunchedMeta(m session.Meta, write func(session.Meta) error) error {
 		discardUnpublishedLaunchOf(m)
 		return writeErr
 	}
+	stopIfPaused(m)
 	return nil
 }
 

@@ -53,6 +53,7 @@ func stampLaunchRoot(m *session.Meta) {
 // start that found it running does not call this. It is what covers a relaunch of a running
 // session too (a switch stops it first, then starts it).
 func recordProcessStarted(m session.Meta) {
+	stopIfPaused(m)
 	if _, ok := registeredCap[agents.NonblockingLiveContextReader](m.Kind); ok {
 		invalidateOverviewFacts(m.Name)
 	}

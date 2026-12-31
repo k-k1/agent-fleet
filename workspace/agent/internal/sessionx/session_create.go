@@ -228,6 +228,15 @@ func (c *createRun) writeCreated(m session.Meta) {
 // the claim and before any side effect.
 func (c *createRun) refuseStart() bool {
 	c.slot = &spawnSlot{}
+	// Before a working copy is made. The launch asks again (reserveLaunch).
+	joins := session.Meta{ProjectID: c.req.ProjectID}
+	if c.spawnParent != "" {
+		joins.Origin, joins.OriginSession = session.OriginSession, c.spawnParent
+	}
+	if ref := pauseRefusal(joins); ref != nil {
+		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
+		return false
+	}
 	// A kind whose CLI failed to install at start and is still absent cannot launch: say why
 	// (typically a full home) instead of the generic launch failure further down. After the
 	// idempotency claim, like the spawn refusals below and for the same reason: the answer
@@ -920,6 +929,13 @@ func (c *createRun) publish(m session.Meta) bool {
 			return false
 		}
 		defer unlock()
+	}
+	// Paused since the reservation: stopped here, a first prompt is not sent. A pause recorded after
+	// this finds the meta, or is found by persistLaunchedMeta.
+	if ref := pauseRefusal(m); ref != nil {
+		abandonLaunch(m)
+		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
+		return false
 	}
 	if !c.storeProjectPrompt(m) {
 		return false

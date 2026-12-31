@@ -409,6 +409,10 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusNotFound, "project_prompt_not_found", "this session has no such first prompt")
 		return
 	}
+	if ref := pauseRefusal(m); ref != nil {
+		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
+		return
+	}
 	if p.Attempts == 0 {
 		if err := p.attach(m, q.Files); err != nil {
 			httpx.WriteErr(w, http.StatusBadRequest, "project_prompt_bad_file", err.Error())

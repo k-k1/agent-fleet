@@ -28,6 +28,25 @@ type View struct {
 	Revision     int64      `json:"revision"`
 	CreatedAt    string     `json:"createdAt"`
 	UpdatedAt    string     `json:"updatedAt"`
+	// Pause is the last pause, left out when there was none.
+	Pause *PauseView `json:"pause,omitempty"`
+}
+
+// PauseView is a pause as the routes answer it.
+type PauseView struct {
+	At string `json:"at"`
+	// Lifted is when it ended, "" while the project is paused.
+	Lifted string `json:"lifted"`
+	// Stopping says that some of its sessions may still run.
+	Stopping bool     `json:"stopping"`
+	Stopped  []string `json:"stopped"`
+}
+
+func pauseView(p *Pause) *PauseView {
+	if p == nil {
+		return nil
+	}
+	return &PauseView{At: p.At, Lifted: p.Lifted, Stopping: p.Stopping, Stopped: append([]string{}, p.Stopped...)}
 }
 
 // RepoView is one entry of the list.
@@ -108,7 +127,7 @@ func views(caller context.Context, ps []Project) []View {
 	var where [][]int
 	for _, p := range ps {
 		v := View{ID: p.ID, Name: p.Name, Instructions: p.Instructions, Repos: []RepoView{},
-			Revision: p.Revision, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt}
+			Revision: p.Revision, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt, Pause: pauseView(p.Pause)}
 		var is []int
 		for _, r := range p.Repos {
 			v.Repos = append(v.Repos, RepoView{Folder: r.Folder})
@@ -198,6 +217,26 @@ func HandleDelete(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), writeTimeout)
 	defer cancel()
 	answer(w, http.StatusOK, Project{ID: q.ID}, Delete(ctx, q.ID, q.Revision))
+}
+
+// PauseResponse is the answer to a pause and to its end.
+type PauseResponse struct {
+	ID       string    `json:"id"`
+	Revision int64     `json:"revision"`
+	Pause    PauseView `json:"pause"`
+}
+
+// AnswerPause answers a request that paused the project or lifted its pause.
+func AnswerPause(w http.ResponseWriter, p Project, err error) {
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	out := PauseResponse{ID: p.ID, Revision: p.Revision}
+	if v := pauseView(p.Pause); v != nil {
+		out.Pause = *v
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
 func answer(w http.ResponseWriter, status int, p Project, err error) {
