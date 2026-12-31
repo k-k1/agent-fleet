@@ -815,6 +815,7 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
     "The first prompt for {name} was not submitted and may still be in the terminal's input box. Check the terminal and submit or clear it there.",
   "start.initial_prompt_left_model_load_failed":
     "The first prompt for {name} was not submitted and may still be in the terminal's input box, because Copilot cannot load its models. First copy any text there. Then check the GitHub connection and your Copilot plan, and stop and resume the session. Check the conversation before you send the task again, so it does not run twice.",
+  "start.initial_prompt_maybe": "An earlier one may have arrived, though: look at the conversation before you send it again.",
   "start.initial_prompt_failed": "The first prompt for {name} was not sent. Send the task again.",
   "start.claude_expired": "This workspace's Claude login has expired, so a prompt sent now would not start a turn. You can still launch and run /login in the pane, or ",
   "start.ssm_search_ph": "Search by host name / instance ID…",

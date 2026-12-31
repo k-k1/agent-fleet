@@ -3,13 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const apiMock = vi.fn();
 let tenant = "";
+let user = "";
 let expired = false; // the real latch cannot be reset, so stand it in
 vi.mock("../core/auth/authExpired.ts", () => ({ isAuthExpired: () => expired }));
-vi.mock("../core/api/client.ts", () => ({ apiJSON: async () => ({}), api: (...a: unknown[]) => apiMock(...a), getTenant: () => tenant }));
+vi.mock("../core/api/client.ts", () => ({ apiJSON: async () => ({}), api: (...a: unknown[]) => apiMock(...a), getTenant: () => tenant, getUser: () => user }));
 
 const { AGENTS, agentOf, availableKinds, repoLaunchKinds } = await import("./registry.ts");
 const { FALLBACK_KIND_FACTS, catalogKinds, kindFacts, kindRoutes, coordinatorDriver, parseKindCatalog, setKindCatalog } = await import("./kindCatalog.ts");
-const { loadKindCatalog, loadKindCatalogAfter, refreshKindCatalog, resetKindCatalog, syncKindCatalogTenant } = await import("./kindCatalogLoad.ts");
+const { loadKindCatalog, loadKindCatalogAfter, refreshKindCatalog, resetKindCatalog, syncKindCatalogScope } = await import("./kindCatalogLoad.ts");
 const { MCP_KINDS, mcpKinds } = await import("../features/settings/mcp/mcpWire.ts");
 const { SESSION_KINDS } = await import("../types/session.ts");
 
@@ -49,6 +50,7 @@ describe.skipIf(!haveSnapshot)("static kind lists against the catalog snapshot",
 
 beforeEach(() => {
   tenant = "";
+  user = "";
   expired = false;
   apiMock.mockReset();
   resetKindCatalog();
@@ -316,9 +318,20 @@ describe("loadKindCatalog", () => {
     expect(AGENTS.claude.managedDriver).toBe(true);
     tenant = "b";
     apiMock.mockResolvedValueOnce(body([row("claude", { managedDefault: false })]));
-    syncKindCatalogTenant();
+    syncKindCatalogScope();
     await vi.waitFor(() => expect(apiMock).toHaveBeenCalledTimes(2));
     await vi.waitFor(() => expect(AGENTS.claude.managedDriver).toBe(false));
+  });
+
+  it("replaces another member's catalog in the same tenant", async () => {
+    user = "one";
+    apiMock.mockResolvedValueOnce(body([row("claude", { managedDefault: true })]));
+    await loadKindCatalog();
+    user = "two";
+    apiMock.mockReturnValue(new Promise(() => {}));
+    syncKindCatalogScope();
+    await vi.waitFor(() => expect(apiMock).toHaveBeenCalledTimes(2));
+    expect(AGENTS.claude.managedDriver).toBe(false);
   });
 
   it("drops the retry backoff of tenant A when the tenant becomes B, and B starts again at 3 s", async () => {
@@ -328,7 +341,7 @@ describe("loadKindCatalog", () => {
     await loadKindCatalog(); // A fails: a 3 s retry is pending
     expect(apiMock).toHaveBeenCalledTimes(1);
     tenant = "b";
-    syncKindCatalogTenant();
+    syncKindCatalogScope();
     await vi.advanceTimersByTimeAsync(0);
     expect(apiMock).toHaveBeenCalledTimes(2); // B asked at once; A's timer was cancelled
     await vi.advanceTimersByTimeAsync(2_900);
@@ -344,7 +357,7 @@ describe("loadKindCatalog", () => {
     vi.useFakeTimers();
     apiMock.mockResolvedValue({ error: { code: "http_502", status: 502 } });
     await loadKindCatalog(); // fails: 3 s backoff pending
-    syncKindCatalogTenant(); // e.g. booted flips while waiting
+    syncKindCatalogScope(); // e.g. booted flips while waiting
     await loadKindCatalog();
     await vi.advanceTimersByTimeAsync(2_900);
     expect(apiMock).toHaveBeenCalledTimes(1);
@@ -368,7 +381,7 @@ describe("loadKindCatalog", () => {
     tenant = "b";
     apiMock.mockResolvedValue({ error: { code: "forbidden", status: 403 } });
     await cross();
-    syncKindCatalogTenant();
+    syncKindCatalogScope();
     await vi.advanceTimersByTimeAsync(0);
     expect(AGENTS.claude.managedDriver).toBe(false);
   });
@@ -377,7 +390,7 @@ describe("loadKindCatalog", () => {
     tenant = "a";
     apiMock.mockResolvedValue(body([row("claude", { managedDefault: true })]));
     await loadKindCatalog();
-    syncKindCatalogTenant();
+    syncKindCatalogScope();
     expect(apiMock).toHaveBeenCalledTimes(1);
     expect(AGENTS.claude.managedDriver).toBe(true);
   });

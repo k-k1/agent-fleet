@@ -37,7 +37,7 @@ import { AwsConfirmHost } from "../features/awsconfirm/AwsConfirmHost.tsx";
 import { McpElicitHost } from "../features/mcpelicit/McpElicitHost.tsx";
 import { clearCachedConns } from "../features/repos/connsCache.ts";
 import { wireKindCatalogFollow } from "./kindCatalogFollow.ts";
-import { loadKindCatalogAfter, resetKindCatalog, syncKindCatalogTenant } from "../agents/kindCatalogLoad.ts";
+import { loadKindCatalogAfter, resetKindCatalog, syncKindCatalogScope } from "../agents/kindCatalogLoad.ts";
 import { GcpLoginHost } from "../features/gcplogin/GcpLoginHost.tsx";
 import { AuthExpiredModal } from "../features/auth/AuthExpiredModal.tsx";
 import { ProviderRequiredModal } from "../features/auth/ProviderRequiredModal.tsx";
@@ -327,11 +327,11 @@ export function App() {
     };
   }, []);
 
-  // The kind catalog follows the tenant on its own: this must not share the effect below, which
+  // The kind catalog follows the tenant and the member on its own: this must not share the effect below, which
   // skips its first run after boot and so misses a tenant that settled late during boot.
   useEffect(() => {
-    if (booted) syncKindCatalogTenant();
-  }, [booted, tenant]);
+    if (booted) syncKindCatalogScope();
+  }, [booted, tenant, identityRev]);
 
   useEffect(() => wireKindCatalogFollow(), []);
 

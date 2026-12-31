@@ -824,3 +824,38 @@ func TestARefusedRepeatKeepsTheDoubtAboutTheFirst(t *testing.T) {
 	}
 	p.wantCoordinator(m.Name)
 }
+
+// The state of a prompt that was repeated tells of the last attempt only.
+func TestARepeatStoredWithoutItsDoubtIsDoubted(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	m := p.coordinator(nil)
+	UpdateSessionMeta(m.Name, func(m *session.Meta) bool {
+		m.InitialPromptState = session.InitialPromptFailed
+		return true
+	})
+	deliver := func() (int, map[string]any) {
+		stored, _ := projectPrompts.Read(m.Name)
+		return p.signed(HandleProjectDeliver, map[string]any{"session": m.Name, "prompt": stored.ID, "again": true})
+	}
+	// Every attempt so far certainly sent nothing: no question, however many there are.
+	for range 2 {
+		if status, out := deliver(); status != http.StatusAccepted || out["mayDuplicate"] == true {
+			t.Fatalf("after a failure: %d %v", status, out)
+		}
+		settleInitialPrompt(m.Name, p.raises[len(p.raises)-1], session.InitialPromptFailed)
+		if w := projectPromptWire(mustMeta(t, m.Name)); w == nil || w.MayHaveArrived {
+			t.Fatalf("doubted without a reason: %+v", w)
+		}
+	}
+	stored, _ := projectPrompts.Read(m.Name)
+	stored.Doubt = nil // as an earlier build stored it
+	if err := projectPrompts.Write(m.Name, stored); err != nil {
+		t.Fatal(err)
+	}
+	if w := projectPromptWire(mustMeta(t, m.Name)); w == nil || !w.MayHaveArrived {
+		t.Errorf("the row says nothing: %+v", w)
+	}
+	if status, out := deliver(); status != http.StatusConflict || errCode(out) != "project_prompt_sent" {
+		t.Errorf("without a word about a second copy: %d %v", status, out)
+	}
+}
