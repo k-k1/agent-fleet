@@ -129,6 +129,7 @@ export const notifications = {
   "notif.schedule.reason_target_archived": "送信先のセッションがアーカイブされています（復元するか、スケジュールの送信先を変更してください）",
   "notif.schedule.reason_gate": "ゲートの確認に失敗しました: {detail}",
   "notif.schedule.reason_gate_not_delivered": "ゲートは実行すると判定しましたが、実行は開始されませんでした（再試行はされません）",
+  "notif.schedule.reason_project_paused": "送信先のセッションのプロジェクトが一時停止中です",
   "notif.schedule.reason_overlap": "送信先が前のターンを実行中でした",
   "notif.submodules_ready.title": "submodule の取得が完了しました",
   "notif.submodules_ready.speech": "{repo} の submodule の取得が完了しました。",

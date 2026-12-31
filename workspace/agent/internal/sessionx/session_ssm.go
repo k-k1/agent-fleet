@@ -128,6 +128,9 @@ func startSession(w http.ResponseWriter, r *http.Request, name string, purpose r
 		httpx.WriteErr(w, http.StatusConflict, "session_retired", errSessionRetired.Error())
 		return false
 	}
+	if refusedArrival(w, name, scheduledRunAt(r)) {
+		return false
+	}
 	// The retire gate's read side is already held, so the act is recorded without taking it again.
 	// Before the launch, and refused when it cannot be written: a person's start that goes
 	// unrecorded is one a retire decided on an older list would stop.

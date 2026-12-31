@@ -488,7 +488,7 @@ func NotifyStatus(status string) bool {
 	}
 	switch status {
 	case "skipped_quota", "skipped_rate_limited", StatusMembershipInactive,
-		"skipped_target_missing", statusTargetArchived, "skipped_overlap":
+		"skipped_target_missing", statusTargetArchived, statusProjectPaused, "skipped_overlap":
 		return true
 	}
 	return false

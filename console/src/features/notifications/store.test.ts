@@ -196,6 +196,13 @@ describe("scheduled-run notification wording (docs/log/38)", () => {
     expect(ja.body).toContain("アーカイブ");
   });
 
+  it("a paused project is named as the reason", () => {
+    setLocale("en");
+    expect(notificationWording(sched("schedule-skipped", "skipped_project_paused")).body).toContain("paused");
+    setLocale("ja");
+    expect(notificationWording(sched("schedule-skipped", "skipped_project_paused")).body).toContain("一時停止中");
+  });
+
   // #1560: a scheduled run's result names the schedule and opens with its answer; a failure says
   // so, and a chat connection that could not take the post is named instead of skipped quietly.
   const result = (payload: Record<string, unknown>) => ({

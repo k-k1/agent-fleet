@@ -161,6 +161,7 @@ func trashSessionIn(m session.Meta, stop bool, belongs func(session.Meta) bool) 
 	// takes a while, and in that time the session may have been locked, resumed (it is running
 	// again, or its transcript grew), or deleted by something else. In each case nothing is
 	// removed, and the archive just written goes — it would be a stale duplicate.
+	sessionx.NoteDeletedOfProject(m)
 	abort, left, code, why := false, false, "", ""
 	var releaseMeta func()
 	sessionx.WithSessionMetaLock(func() {

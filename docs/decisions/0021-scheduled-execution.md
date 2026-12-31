@@ -315,3 +315,12 @@ goes on. The row then goes only while it is not paused and is still that session
 statement. A row a person has made into another schedule is kept with 409 `not_limit_resume`, paused or not. This is a
 parameter and not a third route: a CP that has the route but not the parameter ignores it and checks the pause alone, which
 is what the Agent would fall back to anyway. Without the parameter the route answers as before, for older Agents.
+
+**Note (2027-01-01, #7059):** a session of a project ([0158](0158-projects.md) decision 15) gets no replacement, whatever `missing_target_policy`
+says, and is not rotated. Before a reuse fire the scheduler asks the Agent, `GET /sessions/{name}/scheduled-run`, which
+answers for an archived or deleted session too: `{at, paused, of_project}`. While the project is paused nothing is sent and
+the run is recorded as `skipped_project_paused`. A session of a project that is gone is recorded as `skipped_target_archived`
+or `skipped_target_missing`. Both notify like the other skips. The halt, start, input and stop after the run carry
+`scheduled_run=<at>`, and the Agent refuses each of them with 409 `project_paused` when a pause has come since, also one that
+is lifted again. An Agent from before the route answers 404, and the fire goes on as before; one that cannot tell answers an
+error, and the run fails.

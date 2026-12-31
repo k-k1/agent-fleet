@@ -1,0 +1,43 @@
+package projectx
+
+import (
+	"context"
+	"slices"
+)
+
+// DeletedSession is what stays of a deleted session that counted under projects. A schedule that
+// reuses it must not replace it with a session outside of them (ADR 0158 decision 15), and the
+// session's own record is gone.
+type DeletedSession struct {
+	Session  string   `json:"session"`
+	Projects []string `json:"projects"`
+}
+
+// deletedKept bounds the list. The oldest go first.
+const deletedKept = 2000
+
+// NoteDeleted records that a session that counted under the projects is being deleted.
+func NoteDeleted(ctx context.Context, session string, projects []string) error {
+	return change(ctx, func(f *file) error {
+		f.Deleted = append(slices.DeleteFunc(f.Deleted, func(d DeletedSession) bool { return d.Session == session }),
+			DeletedSession{Session: session, Projects: projects})
+		if over := len(f.Deleted) - deletedKept; over > 0 {
+			f.Deleted = slices.Delete(f.Deleted, 0, over)
+		}
+		return nil
+	})
+}
+
+// ProjectsOfDeleted lists the projects a deleted session counted under, none when it is not known.
+func ProjectsOfDeleted(session string) ([]string, error) {
+	f, err := load()
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range f.Deleted {
+		if d.Session == session {
+			return d.Projects, nil
+		}
+	}
+	return nil, nil
+}

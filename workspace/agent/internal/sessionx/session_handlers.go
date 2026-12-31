@@ -1611,6 +1611,9 @@ func HandleHaltSession(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session: "+name)
 		return
 	}
+	if refusedArrival(w, name, scheduledRunAt(r)) {
+		return
+	}
 	var body struct {
 		DisarmReport bool `json:"disarm_report"`
 	}

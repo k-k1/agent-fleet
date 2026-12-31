@@ -164,7 +164,10 @@ func (c *inputRun) refusePaused() bool {
 	if c.byMember() && !c.isAuto() && !byAssistant(c.r) {
 		return true
 	}
-	arrived := time.Now()
+	arrived := scheduledRunAt(c.r)
+	if arrived.IsZero() {
+		arrived = time.Now()
+	}
 	if queued {
 		arrived = delivery.queuedAt
 	}

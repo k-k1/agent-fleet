@@ -135,6 +135,9 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /sessions/{name}/route-switch", sessionx.HandleSessionRouteSwitch)
 	mux.HandleFunc("POST /sessions/{name}/stop", sessionx.HandleStopSession)
 	mux.HandleFunc("POST /sessions/{name}/halt", sessionx.HandleHaltSession)
+	// Asked by the Control Plane's scheduler alone, so it is absent from the Control Plane's
+	// agent-proxy allowlist.
+	mux.HandleFunc("GET /sessions/{name}/scheduled-run", sessionx.HandleScheduledRun)
 	// Retire (ADR 0137 §6): end what would start the session again and everything it started, then
 	// stop them all. Called by the Control Plane, which needs the same path registered; there is
 	// no MCP tool, so a session cannot retire another.

@@ -61,6 +61,7 @@ describe("runStatusLabelKey", () => {
     // An archived target is told apart from a deleted one, in the same soft-skip tone.
     expect(runStatusLabelKey("skipped_target_archived")).toBe("sched.status_skip_archived");
     expect(statusTone("skipped_target_archived")).toBe("warn");
+    expect(runStatusLabelKey("skipped_project_paused")).toBe("sched.status_skip_paused");
     expect(runStatusLabelKey("error:boom")).toBe("sched.status_fail");
     expect(runStatusLabelKey("")).toBe("sched.status_pending");
     expect(runStatusLabelKey(undefined)).toBe("sched.status_pending");

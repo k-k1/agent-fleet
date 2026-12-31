@@ -1,0 +1,90 @@
+package sessionx
+
+// A schedule that reuses a session of a project (ADR 0158 decision 15). The Control Plane asks first
+// (HandleScheduledRun), and names the instant of that answer on every request of the run. A pause
+// that came since refuses them, also one that is lifted again.
+
+import (
+	"context"
+	"log"
+	"net/http"
+	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+)
+
+// scheduledRunQuery names the instant a scheduled run began, by this Agent's clock.
+const scheduledRunQuery = "scheduled_run"
+
+// scheduledRun answers GET /sessions/{name}/scheduled-run.
+type scheduledRun struct {
+	At string `json:"at"`
+	// Paused: a project of the session is paused, so the run is not to go on.
+	Paused bool `json:"paused"`
+	// OfProject: the session counts, or counted until it was deleted, under a project. It is not
+	// replaced by a new one.
+	OfProject bool `json:"of_project"`
+}
+
+// HandleScheduledRun is GET /sessions/{name}/scheduled-run. A session that is archived, deleted or
+// unknown gets an answer too, never a 404: that is an Agent from before this route.
+func HandleScheduledRun(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if !session.ValidName(name) {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_name", "invalid session name")
+		return
+	}
+	at := time.Now() // before the look: a pause that comes after it is then found by the run's requests
+	m, st := readMetaDecide(name)
+	var ids []string
+	var err error
+	switch st {
+	case session.MetaUnreadable:
+		httpx.WriteErr(w, http.StatusInternalServerError, "meta_unreadable", "the session's record could not be read")
+		return
+	case session.MetaAbsent:
+		ids, err = projectx.ProjectsOfDeleted(name)
+	default:
+		ids = projectsOver(m)
+	}
+	paused := false
+	for _, id := range ids {
+		var p *projectx.Pause
+		if p, err = projectx.PauseOf(id); err != nil {
+			break
+		}
+		paused = paused || p.InForce()
+	}
+	if ref := refusedByPause(nil, err); ref != nil {
+		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, scheduledRun{At: at.Format(time.RFC3339Nano), Paused: paused, OfProject: len(ids) > 0})
+}
+
+// scheduledRunAt is when the scheduled run began that the request belongs to, zero for any other
+// request. An instant that cannot be read is now.
+func scheduledRunAt(r *http.Request) time.Time {
+	if r.URL == nil || !r.URL.Query().Has(scheduledRunQuery) {
+		return time.Time{}
+	}
+	at, err := time.Parse(time.RFC3339Nano, r.URL.Query().Get(scheduledRunQuery))
+	if err != nil {
+		return time.Now()
+	}
+	return at
+}
+
+// NoteDeletedOfProject keeps the projects of a session that is about to be deleted. It is called
+// before the session's record goes; for a session that then stays the note has no effect.
+func NoteDeletedOfProject(m session.Meta) {
+	ids := projectsOver(m)
+	if len(ids) == 0 {
+		return
+	}
+	if err := notePause(func(ctx context.Context) error { return projectx.NoteDeleted(ctx, m.Name, ids) }); err != nil {
+		log.Printf("delete %s: its projects were not noted, so a schedule that reuses it may replace it: %v", m.Name, err)
+	}
+}

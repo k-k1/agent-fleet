@@ -267,3 +267,11 @@ Agent は従来どおり普通の DELETE を送る。
 行は、`paused` かどうかに関わらず 409 `not_limit_resume` で残す。3 つ目の経路でなく引数にしたのは、経路はあるが引数を知らない CP が
 引数を無視して `paused` だけを確かめるからで、別の経路にしても Agent はそこへ戻ることになる。引数が無ければ、古い Agent のために
 従来どおり答える。
+
+**補足（2027-01-01、#7059）**: プロジェクトのセッション（[0158](0158-projects.ja.md) 決定 15）には、`missing_target_policy` の値にかかわらず
+代わりを作らず、ローテーションもしない。reuse の発火の前に、スケジューラーは Agent に `GET /sessions/{name}/scheduled-run` で尋ねる。
+Agent は、アーカイブ済みや削除済みのセッションについても `{at, paused, of_project}` を返す。プロジェクトが一時停止中なら何も送らず、
+実行を `skipped_project_paused` として記録する。プロジェクトのセッションが見つからなければ、`skipped_target_archived` か
+`skipped_target_missing` として記録する。どちらも、ほかの見送りと同じく通知する。停止、起動、入力、実行後の停止には
+`scheduled_run=<at>` を付ける。その時刻よりあとに一時停止があれば、すでに解除されていても、Agent はどれも 409 `project_paused` で断る。
+この経路より前の Agent は 404 を返し、発火は従来どおり進む。Agent が判断できないときはエラーを返し、実行は失敗になる。

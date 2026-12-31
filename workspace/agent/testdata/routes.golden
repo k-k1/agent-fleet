@@ -1,7 +1,7 @@
 # Every (method, path) buildMux() registers. Generated - do not edit by hand.
 # Update: cd workspace/agent && go test -run TestRouteTableGolden -update-routes-golden .
 # ANY = registered without a method.
-# count: 564
+# count: 569
 GET /agents/cpu-profile
 GET /agents/kinds
 GET /agents/memory-consolidation
@@ -512,6 +512,7 @@ POST /sessions/{name}/restore
 POST /sessions/{name}/retire
 GET /sessions/{name}/route-switch
 POST /sessions/{name}/route-switch
+GET /sessions/{name}/scheduled-run
 GET /sessions/{name}/settings
 POST /sessions/{name}/settings
 GET /sessions/{name}/skills

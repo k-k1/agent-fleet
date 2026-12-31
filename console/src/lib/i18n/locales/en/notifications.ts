@@ -131,6 +131,7 @@ export const notifications: Record<keyof typeof jaNotifications, string> = {
   "notif.schedule.reason_target_archived": "the session it sends to is archived (restore it, or point the schedule at another session)",
   "notif.schedule.reason_gate": "the gate check failed: {detail}",
   "notif.schedule.reason_gate_not_delivered": "the gate decided to fire, but the run did not start (it is not retried)",
+  "notif.schedule.reason_project_paused": "the project of the session it sends to is paused",
   "notif.schedule.reason_overlap": "the target was still busy with its previous turn",
   "notif.submodules_ready.title": "Submodules are now checked out",
   "notif.submodules_ready.speech": "The submodules of {repo} finished fetching.",

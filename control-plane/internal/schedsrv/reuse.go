@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -57,10 +58,17 @@ func (f *WakeFirer) fireReuse(ctx context.Context, res *Workspace, sch store.Sch
 		curName = sch.ReuseTarget
 	}
 	cur := findSessionByName(sessions, curName)
+	run, err := f.beginReuseRun(ctx, res.RT, curName)
+	if err != nil {
+		return "", "", err
+	}
+	if run.Paused {
+		return statusProjectPaused, nameOf(cur), nil
+	}
 
 	// Rotation is managed-only: never retire a user-owned pinned session.
 	rotated := false
-	if cur != nil && !pinned && rotationDue(sch, slot, loc) {
+	if cur != nil && !pinned && !run.OfProject && rotationDue(sch, slot, loc) {
 		f.retireSession(ctx, res.RT, cur.Name)
 		cur = nil
 		rotated = true
@@ -68,8 +76,9 @@ func (f *WakeFirer) fireReuse(ctx context.Context, res *Workspace, sch store.Sch
 
 	if cur == nil {
 		// (Re)create is required. A pinned schedule whose target is absent honors the
-		// missing-target policy before creating a replacement.
-		if pinned && reuseMissingPolicy(sch) == "fail" {
+		// missing-target policy before creating a replacement. A session of a project never gets
+		// one: it would work outside of the project, where a pause does not reach it (ADR 0158).
+		if run.OfProject || pinned && reuseMissingPolicy(sch) == "fail" {
 			// GET /sessions omits the shelf, so an archived target and a deleted one look the
 			// same here; the member's next step differs (restore it, or point the schedule
 			// elsewhere), so the skip says which.
@@ -100,7 +109,10 @@ func (f *WakeFirer) fireReuse(ctx context.Context, res *Workspace, sch store.Sch
 	if err := reuseRouteMismatch(sch, cur); err != nil {
 		return "", "", err
 	}
-	skip, derr := f.deliverReuse(ctx, res.RT, sch, cur, slot)
+	skip, derr := f.deliverReuse(ctx, res.RT, sch, cur, slot, run)
+	if errors.Is(derr, errProjectPaused) {
+		return statusProjectPaused, cur.Name, nil
+	}
 	if derr != nil {
 		return "", "", derr
 	}
@@ -182,7 +194,7 @@ func (f *WakeFirer) sessionArchived(ctx context.Context, rt runtime.Runtime, nam
 // deliverReuse resolves the overlap policy against the target's live state, then sends
 // the prompt (resuming the session if it is stopped). A non-empty skipStatus means the
 // overlap policy declined to deliver this fire (recorded, not an error).
-func (f *WakeFirer) deliverReuse(ctx context.Context, rt runtime.Runtime, sch store.Schedule, target *agentsession.Session, slot time.Time) (skipStatus string, err error) {
+func (f *WakeFirer) deliverReuse(ctx context.Context, rt runtime.Runtime, sch store.Schedule, target *agentsession.Session, slot time.Time, run reuseRun) (skipStatus string, err error) {
 	body := reuseSendBody(sch, slot)
 	alive := target.Alive
 	if target.Alive && sessionBusy(target.State) {
@@ -193,19 +205,23 @@ func (f *WakeFirer) deliverReuse(ctx context.Context, rt runtime.Runtime, sch st
 			// Interrupt the running turn (disarm its now-superseded report), which leaves
 			// the session stopped; the send below resumes it fresh.
 			halt, _ := json.Marshal(map[string]bool{"disarm_report": true})
-			if _, _, herr := f.agentReq(ctx, rt, http.MethodPost, "/sessions/"+url.PathEscape(target.Name)+"/halt", halt); herr != nil {
+			hbody, hstatus, herr := f.agentReq(ctx, rt, http.MethodPost, run.on("/sessions/"+url.PathEscape(target.Name)+"/halt"), halt)
+			if herr != nil {
 				return "", fmt.Errorf("restart halt: %w", herr)
+			}
+			if pausedAnswer(hstatus, hbody) {
+				return "", errProjectPaused
 			}
 			alive = false
 		case "queue":
 			// Fall through: POST /input to a working session queues it as steering.
 		}
 	}
-	if serr := f.sendToSession(ctx, rt, target.Name, alive, body); serr != nil {
+	if serr := f.sendToSession(ctx, rt, target.Name, alive, body, run); serr != nil {
 		return "", serr
 	}
 	if sch.StopAfterRun {
-		f.armStopAfterRun(ctx, rt, target.Name)
+		f.armStopAfterRun(ctx, rt, target.Name, run)
 	}
 	return "", nil
 }
@@ -222,10 +238,10 @@ func (f *WakeFirer) deliverReuse(ctx context.Context, rt runtime.Runtime, sch st
 // Best-effort by design. The prompt is already delivered, so failing the fire here would
 // invite a retry that delivers it twice; the cost of the miss is a session that stays up
 // until the ordinary idle timeout, which is the behaviour without the option at all.
-func (f *WakeFirer) armStopAfterRun(ctx context.Context, rt runtime.Runtime, name string) {
+func (f *WakeFirer) armStopAfterRun(ctx context.Context, rt runtime.Runtime, name string, run reuseRun) {
 	body, _ := json.Marshal(map[string]bool{"on": true})
 	_, status, err := f.agentReq(ctx, rt, http.MethodPost,
-		"/sessions/"+url.PathEscape(name)+"/stop-after-turn", body)
+		run.on("/sessions/"+url.PathEscape(name)+"/stop-after-turn"), body)
 	if err != nil || status >= 300 {
 		log.Printf("scheduler: %s: could not arm stop_after_run (status %d): %v", name, status, err)
 	}
@@ -239,10 +255,10 @@ func (f *WakeFirer) armStopAfterRun(ctx context.Context, rt runtime.Runtime, nam
 // path too: /input types keystrokes into the pane and returns 200 regardless of whether
 // the CLI can accept them, and the unattended cron has no human to notice a swallowed
 // prompt. This is the sbk7oej silent-drop fix (docs/log/38 + ADR0021).
-func (f *WakeFirer) sendToSession(ctx context.Context, rt runtime.Runtime, name string, alive bool, body []byte) error {
-	inputPath := "/sessions/" + url.PathEscape(name) + "/input"
+func (f *WakeFirer) sendToSession(ctx context.Context, rt runtime.Runtime, name string, alive bool, body []byte, run reuseRun) error {
+	inputPath := run.on("/sessions/" + url.PathEscape(name) + "/input")
 	if !alive {
-		return f.resumeAndSend(ctx, rt, name, inputPath, body)
+		return f.resumeAndSend(ctx, rt, name, inputPath, body, run)
 	}
 	if err := f.awaitSessionReady(ctx, rt, name); err != nil {
 		return err
@@ -254,7 +270,10 @@ func (f *WakeFirer) sendToSession(ctx context.Context, rt runtime.Runtime, name 
 	if status == http.StatusConflict && respHasCode(respBody, "not_running") {
 		// Stopped between the readiness check and this POST — resume and retry. Other
 		// conflicts (e.g. question_pending) are real errors, not a reason to resend.
-		return f.resumeAndSend(ctx, rt, name, inputPath, body)
+		return f.resumeAndSend(ctx, rt, name, inputPath, body, run)
+	}
+	if pausedAnswer(status, respBody) {
+		return errProjectPaused
 	}
 	if status >= 300 {
 		return fmt.Errorf("send_to_session %d: %s", status, strings.TrimSpace(string(respBody)))
@@ -268,12 +287,14 @@ func (f *WakeFirer) sendToSession(ctx context.Context, rt runtime.Runtime, name 
 // Console's relay of the Start button must stay, and an older Agent ignores the parameter.
 const startOriginAutomaticQuery = "?origin=automatic"
 
-func (f *WakeFirer) resumeAndSend(ctx context.Context, rt runtime.Runtime, name, inputPath string, body []byte) error {
+func (f *WakeFirer) resumeAndSend(ctx context.Context, rt runtime.Runtime, name, inputPath string, body []byte, run reuseRun) error {
 	// The schedule fired by itself, so its start is automatic: a retired session stays stopped,
 	// and the refusal (with its reason) is the run's recorded failure.
-	startBody, status, err := f.agentReq(ctx, rt, http.MethodPost, "/sessions/"+url.PathEscape(name)+"/start"+startOriginAutomaticQuery, nil)
+	startBody, status, err := f.agentReq(ctx, rt, http.MethodPost, run.on("/sessions/"+url.PathEscape(name)+"/start"+startOriginAutomaticQuery), nil)
 	if err != nil {
 		return fmt.Errorf("resume: %w", err)
+	} else if pausedAnswer(status, startBody) {
+		return errProjectPaused
 	} else if status >= 300 {
 		return startRefusalError(status, startBody)
 	}
@@ -288,6 +309,9 @@ func (f *WakeFirer) resumeAndSend(ctx context.Context, rt runtime.Runtime, name,
 	if err != nil {
 		return err
 	}
+	if pausedAnswer(status, respBody) {
+		return errProjectPaused
+	}
 	if status >= 300 {
 		return fmt.Errorf("send after resume %d: %s", status, strings.TrimSpace(string(respBody)))
 	}
@@ -298,6 +322,18 @@ func (f *WakeFirer) resumeAndSend(ctx context.Context, rt runtime.Runtime, name,
 // message when the body carries them, so a run's recorded outcome (cut to 120 characters) says
 // why, e.g. "resume 409 session_retired: this session was retired; ...".
 func startRefusalError(status int, body []byte) error {
+	code, message := agentError(body)
+	switch {
+	case code != "" && message != "":
+		return fmt.Errorf("resume %d %s: %s", status, code, strings.TrimPrefix(message, code+": "))
+	case code != "":
+		return fmt.Errorf("resume %d %s", status, code)
+	}
+	return fmt.Errorf("resume %d", status)
+}
+
+// agentError reads the code and message of an Agent's refusal, "" for what the body does not carry.
+func agentError(body []byte) (code, message string) {
 	var b struct {
 		Code  string `json:"code"`
 		Error struct {
@@ -306,19 +342,12 @@ func startRefusalError(status int, body []byte) error {
 		} `json:"error"`
 	}
 	if json.Unmarshal(body, &b) != nil {
-		return fmt.Errorf("resume %d", status)
+		return "", ""
 	}
-	code := b.Error.Code
-	if code == "" {
-		code = b.Code
+	if b.Error.Code != "" {
+		return b.Error.Code, b.Error.Message
 	}
-	switch {
-	case code != "" && b.Error.Message != "":
-		return fmt.Errorf("resume %d %s: %s", status, code, strings.TrimPrefix(b.Error.Message, code+": "))
-	case code != "":
-		return fmt.Errorf("resume %d %s", status, code)
-	}
-	return fmt.Errorf("resume %d", status)
+	return b.Code, b.Error.Message
 }
 
 // createReuseSession creates the long-lived session for reuse and returns the Agent's

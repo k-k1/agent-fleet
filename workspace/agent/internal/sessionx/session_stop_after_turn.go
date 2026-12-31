@@ -55,7 +55,16 @@ func HandleSessionStopAfterTurn(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeJSON(w, r, &req) {
 		return
 	}
-	m, ok := setStopArm(name, req.On)
+	var m session.Meta
+	ok := false
+	set := func() error { m, ok = setStopArm(name, req.On); return nil }
+	if at := scheduledRunAt(r); at.IsZero() {
+		_ = set()
+	} else if err := pressUnlessPausedFor(name, true, at, set); err != nil {
+		// The turn of the run ended with the pause. The arm would end a later one.
+		writeAnswerRefusal(w, err)
+		return
+	}
 	if !ok {
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session: "+name)
 		return
