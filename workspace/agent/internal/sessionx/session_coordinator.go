@@ -19,6 +19,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -97,7 +98,8 @@ func wiredCoordinator(m session.Meta) bool {
 }
 
 // startingCoordinator reports whether m was started as a coordinator and its first prompt can still
-// make it one: not sent yet, on its way, or failed and offered again.
+// make it one: the prompt has not arrived as far as the Agent knows, and appoint would not refuse it
+// for another coordinator. What cannot be read counts as yes.
 func startingCoordinator(m session.Meta) bool {
 	if m.CoordinatorKey == "" || m.Archived {
 		return false
@@ -106,7 +108,23 @@ func startingCoordinator(m session.Meta) bool {
 		return false
 	}
 	p, ok := projectPrompts.Read(m.Name)
-	return ok && (p.Attempts == 0 || m.InitialPromptState == session.InitialPromptPending || m.InitialPromptState == session.InitialPromptFailed)
+	if !ok || p.arrived(m) {
+		return false
+	}
+	now, err := coordinatorOf(m.ProjectID)
+	return err != nil || now == "" || now == m.Name || now == p.Replaces
+}
+
+// appointing holds the Managed coordinators whose first prompt was given to the runtime's queue and
+// has no outcome yet, as session name to the attempt's messageID. Until there is one the role can
+// still go back, so nobody replaces the session and the prompt is not sent again. The queue does not
+// outlive the Agent, and neither does this.
+var appointing sync.Map
+
+func awaitOutcome(m session.Meta, p projectPrompt) {
+	if m.CoordinatorKey != "" {
+		appointing.Store(m.Name, p.messageID())
+	}
 }
 
 // settleListedCoordinators keeps one coordinator for each project in a list whose rows were read one
@@ -218,7 +236,8 @@ func replaceable(now, seen string) error {
 	if now != seen {
 		return fmt.Errorf("%w: %s", errCoordinatorChanged, now)
 	}
-	if m, _ := session.ReadMeta(now); m.InitialPromptState == session.InitialPromptPending {
+	_, waiting := appointing.Load(now)
+	if m, _ := session.ReadMeta(now); waiting || m.InitialPromptState == session.InitialPromptPending {
 		return fmt.Errorf("%w: %s", errCoordinatorStarting, now)
 	}
 	return nil
@@ -279,13 +298,10 @@ func appoint(ctx context.Context, name string, p projectPrompt) error {
 }
 
 // unappoint gives the role back when the attempt that took it certainly sent nothing. It runs before
-// that attempt is settled as failed. messageID names the attempt, "" for the last one. A role taken
-// by an earlier attempt stays: that one may have arrived.
-func unappoint(name, messageID string) {
+// that attempt is settled, so no other one has begun and nobody has replaced the session. A role
+// taken by an earlier attempt stays: that one may have arrived.
+func unappoint(name string) {
 	p, ok := projectPrompts.Read(name)
-	if messageID != "" && p.messageID() != messageID {
-		return
-	}
 	if m, found := session.ReadMeta(name); !ok || !found || m.CoordinatorKey == "" {
 		return
 	}
@@ -296,12 +312,7 @@ func unappoint(name, messageID string) {
 		if err != nil || ref.Session != name || ref.Attempt != p.Attempts {
 			return err
 		}
-		// The one before can have been refused its own prompt after it was replaced.
-		var before session.Meta
-		if ref.Prev != nil {
-			before, _ = session.ReadMeta(ref.Prev.Session)
-		}
-		if ref.Prev == nil || before.InitialPromptState == session.InitialPromptFailed {
+		if ref.Prev == nil {
 			return coordinatorRefs.Delete(p.Project)
 		}
 		return writeCoordinatorRef(p.Project, *ref.Prev)

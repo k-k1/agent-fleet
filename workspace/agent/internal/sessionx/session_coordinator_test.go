@@ -47,6 +47,7 @@ func (p *projectProbe) coordinate(extra map[string]any) (int, map[string]any) {
 func (p *projectProbe) coordinator(extra map[string]any) session.Meta {
 	p.t.Helper()
 	m := p.starting(extra)
+	appointing.Delete(m.Name)
 	settled, ok := UpdateSessionMeta(m.Name, func(m *session.Meta) bool {
 		m.InitialPromptState = session.InitialPromptDelivered
 		return true
@@ -333,35 +334,69 @@ func TestACoordinatorKeepsAnExecutionMethodThatCanCoordinate(t *testing.T) {
 	p.wantCoordinator(m.Name)
 }
 
-// The runtime's queue takes the prompt, and the runtime then refuses it.
-func TestARefusalAfterTheQueueGivesTheRoleBack(t *testing.T) {
+// The runtime's queue takes the prompt, and the runtime then refuses it or a stop drops it.
+func TestAPromptDroppedAfterTheQueueGivesTheRoleBack(t *testing.T) {
 	p := newCoordinatorProbe(t)
 	managed := map[string]any{"kind": "codex", "driver": "managed"}
 	old := p.coordinator(managed)
 	managed["coordinator_replaces"] = old.Name
 	m := p.starting(managed)
 	p.wantCoordinator(m.Name)
-	id := p.sent[len(p.sent)-1].ClientMessageID
-	noteProjectPromptRefused(m.Name, id+"0") // another attempt's
-	p.wantCoordinator(m.Name)
+	id := func() string { return p.sent[len(p.sent)-1].ClientMessageID }
 
-	// Replaced before the refusal came: a role given back later passes over it.
-	managed["coordinator_replaces"] = m.Name
-	next := p.starting(managed)
-	noteProjectPromptRefused(m.Name, id)
-	p.wantCoordinator(next.Name)
-	if m, _ = session.ReadMeta(m.Name); m.InitialPromptState != session.InitialPromptFailed {
-		t.Errorf("the refused prompt is %q", m.InitialPromptState)
+	// Until the outcome is known, it is neither replaced nor sent its prompt again.
+	stored, _ := projectPrompts.Read(m.Name)
+	again := map[string]any{"session": m.Name, "prompt": stored.ID, "again": true, "mayDuplicate": true}
+	if status, out := p.coordinate(map[string]any{"coordinator_replaces": m.Name}); status != http.StatusConflict || errCode(out) != "coordinator_launching" {
+		t.Errorf("replaced meanwhile: %d %v", status, out)
 	}
-	noteProjectPromptRefused(next.Name, p.sent[len(p.sent)-1].ClientMessageID)
-	p.wantCoordinator("")
+	if status, out := p.signed(HandleProjectDeliver, again); status != http.StatusConflict || errCode(out) != "project_prompt_busy" {
+		t.Errorf("sent again meanwhile: %d %v", status, out)
+	}
+	noteProjectPromptNotTaken(m.Name, id()+"0", true) // another attempt's
+	p.wantCoordinator(m.Name)
+	noteProjectPromptNotTaken(m.Name, id(), true)
+	p.wantCoordinator(old.Name)
+	if m, _ = session.ReadMeta(m.Name); m.InitialPromptState != session.InitialPromptFailed {
+		t.Errorf("the dropped prompt is %q", m.InitialPromptState)
+	}
 
-	delete(managed, "coordinator_replaces")
-	last := p.coordinator(managed)
-	managed["coordinator_replaces"] = last.Name
-	m = p.starting(managed)
-	noteProjectPromptRefused(m.Name, p.sent[len(p.sent)-1].ClientMessageID)
-	p.wantCoordinator(last.Name)
+	// The next attempt has no known end, so it keeps the role whatever becomes of the one after.
+	for _, unsent := range []bool{false, true} {
+		if status, out := p.signed(HandleProjectDeliver, again); status != http.StatusOK {
+			t.Fatalf("deliver: %d %v", status, out)
+		}
+		noteProjectPromptNotTaken(m.Name, id(), unsent)
+		p.wantCoordinator(m.Name)
+	}
+	p.coordinator(map[string]any{"coordinator_replaces": m.Name}) // and it can be replaced again
+}
+
+// The Agent restarts between the session's record and the appointment: the prompt is unknown, and
+// sending it again can still make the session the coordinator.
+func TestACandidateStaysProtectedUntilItIsSuperseded(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	old := p.coordinator(nil)
+	m := p.starting(map[string]any{"coordinator_replaces": old.Name})
+	before, _ := coordinatorRefs.Read(p.project.ID)
+	if err := coordinatorRefs.Write(p.project.ID, *before.Prev); err != nil {
+		t.Fatal(err)
+	}
+	RecoverPendingInitialPrompts()
+	m, _ = session.ReadMeta(m.Name)
+	if m.InitialPromptState != session.InitialPromptUnknown || refuseForCoordinator(m) == nil {
+		t.Errorf("a prompt that is %q does not protect its session", m.InitialPromptState)
+	}
+	if _, err := beginSessionMove(t.Context(), m.Name, "target1"); err == nil || asMoveError(err).Code != "project_coordinator" {
+		t.Errorf("a move past its first check: %v", err)
+	}
+	if code, _ := post(HandleArchiveSession, m.Name, "?unless_coordinator=1", ""); code != http.StatusConflict {
+		t.Errorf("an assistant's archive: %d", code)
+	}
+	p.coordinator(map[string]any{"coordinator_replaces": old.Name})
+	if ref := refuseForCoordinator(m); ref != nil {
+		t.Errorf("superseded, and still refused: %+v", ref)
+	}
 }
 
 // The reference moves between two rows of one list. The rows come in no fixed order, so the list is

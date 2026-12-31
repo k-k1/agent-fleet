@@ -20,9 +20,13 @@ func TestOnlyAnAnsweredStartIsTaken(t *testing.T) {
 		defer mu.Unlock()
 		got = append(got, name+"/"+id)
 	}
-	prevRefused := agents.OnInputRefused
-	agents.OnInputRefused = func(name, id string) { agents.OnInputTaken(name, "refused:"+id) }
-	t.Cleanup(func() { agents.OnInputTaken, agents.OnInputRefused = prev, prevRefused })
+	prevNot := agents.OnInputNotTaken
+	agents.OnInputNotTaken = func(name, id string, unsent bool) {
+		if unsent {
+			agents.OnInputTaken(name, "refused:"+id)
+		}
+	}
+	t.Cleanup(func() { agents.OnInputTaken, agents.OnInputNotTaken = prev, prevNot })
 	had := func(id string) bool {
 		mu.Lock()
 		defer mu.Unlock()

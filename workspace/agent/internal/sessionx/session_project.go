@@ -94,24 +94,26 @@ func WireProjectPrompts() {
 			go noteProjectPromptTaken(name, id) // the caller can hold a driver's lock
 		}
 	}
-	agents.OnInputRefused = func(name, id string) {
+	agents.OnInputNotTaken = func(name, id string, unsent bool) {
 		if strings.HasPrefix(id, projectPromptIDPrefix) {
-			go noteProjectPromptRefused(name, id)
+			go noteProjectPromptNotTaken(name, id, unsent)
 		}
 	}
 }
 
-// noteProjectPromptRefused settles the session name as failed when id is the last attempt at its
-// first prompt: a Managed runtime can refuse what its queue accepted.
-func noteProjectPromptRefused(name, id string) {
+// noteProjectPromptNotTaken settles the session name as failed when id is the last attempt at its
+// first prompt and certainly did not arrive: a Managed queue accepts what the runtime can still
+// refuse, and what a stop can drop.
+func noteProjectPromptNotTaken(name, id string, unsent bool) {
+	defer appointing.CompareAndDelete(name, id) // last: until then nothing else moves the role
 	last := func() bool {
 		p, ok := projectPrompts.Read(name)
 		return ok && p.messageID() == id
 	}
-	if !last() {
+	if !unsent || !last() {
 		return
 	}
-	unappoint(name, id)
+	unappoint(name)
 	UpdateSessionMeta(name, func(m *session.Meta) bool {
 		if m.ProjectID == "" || !last() || m.InitialPromptState != session.InitialPromptPending && m.InitialPromptState != session.InitialPromptUnknown {
 			return false
@@ -125,6 +127,7 @@ func noteProjectPromptRefused(name, id string) {
 // noteProjectPromptTaken settles the session name when id is an attempt at its own first prompt.
 // Any attempt counts: the task arrived, also when a later one is on its way.
 func noteProjectPromptTaken(name, id string) {
+	defer appointing.CompareAndDelete(name, id)
 	if p, ok := projectPrompts.Read(name); !ok || !p.sentAs(id) {
 		return
 	}
@@ -359,6 +362,10 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if _, busy := appointing.Load(name); busy {
+		httpx.WriteErr(w, http.StatusConflict, "project_prompt_busy", "this session's first prompt is still on its way")
+		return
+	}
 	mayDuplicate := p.Attempts > 0
 	p.Attempts++
 	prev, raised, err := raiseProjectPrompt(name, p, q.Again, q.MayDuplicate)
@@ -407,6 +414,7 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 	}
 	defer lease.Release()
 	// The id names this attempt, so the driver drops a repeat of it and not one the member asks for.
+	awaitOutcome(m, p)
 	held, refuse := sendProjectPrompt(m, agents.TurnInput{Prompt: text, Attachments: p.Files,
 		ClientMessageID: p.messageID(), Origin: turnOrigin("", "")})
 	if refuse != nil {

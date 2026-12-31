@@ -344,6 +344,7 @@ func (q *TurnQueue) cancelInput(in TurnInput, reason string) inputCancellation {
 	c := q.cancelStored(in, reason)
 	if c.removed || c.marked {
 		Withdrawn.Add(q.name, in.ClientMessageID)
+		NoteInputNotTaken(q.name, in, reason != DropDeliveryUnconfirmed)
 	}
 	return c
 }
@@ -897,6 +898,7 @@ func (q *TurnQueue) DropAll() {
 func (q *TurnQueue) noteDropped(in TurnInput) {
 	if !in.onDisk && !heldExists(q.name, in.ClientMessageID) {
 		Withdrawn.Add(q.name, in.ClientMessageID)
+		NoteInputNotTaken(q.name, in, true)
 	}
 }
 

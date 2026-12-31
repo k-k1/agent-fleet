@@ -152,15 +152,16 @@ func NoteInputTaken(name string, in TurnInput) {
 	}
 }
 
-// OnInputRefused is told that the runtime of the session name answered that it will not take the
-// input with the ClientMessageID id. Set once at boot, under OnInputTaken's rules.
-var OnInputRefused func(name, id string)
+// OnInputNotTaken is told that the input with the ClientMessageID id left the queue of the session
+// name and its runtime is not known to have it. unsent: it certainly has not, because it refused it
+// or the input was dropped before it went out. Set once at boot, under OnInputTaken's rules.
+var OnInputNotTaken func(name, id string, unsent bool)
 
-// NoteInputRefused is called by a driver for an answer that leaves no doubt. A call that timed out
-// or lost its connection is none.
-func NoteInputRefused(name string, in TurnInput) {
-	if f := OnInputRefused; f != nil && in.ClientMessageID != "" {
-		f(name, in.ClientMessageID)
+// NoteInputNotTaken is called by a driver or its queue. A call that timed out or lost its connection
+// is not unsent.
+func NoteInputNotTaken(name string, in TurnInput, unsent bool) {
+	if f := OnInputNotTaken; f != nil && in.ClientMessageID != "" {
+		f(name, in.ClientMessageID, unsent)
 	}
 }
 

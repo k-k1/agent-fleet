@@ -972,9 +972,8 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 	}, 30*time.Second)
 	lease.Release()
 	if err != nil {
-		if _, answered := codexErrorFromRPC(err); answered {
-			agents.NoteInputRefused(h.name, in)
-		}
+		_, refused := codexErrorFromRPC(err)
+		agents.NoteInputNotTaken(h.name, in, refused)
 		h.mu.Lock()
 		sameGen := h.gen == gen
 		if h.turnEnd == end {
@@ -1020,6 +1019,8 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 	if tr.Turn.ID != "" {
 		// Only the answer names the input: a turn/started of the thread can be another one's.
 		agents.NoteInputTaken(h.name, in)
+	} else {
+		agents.NoteInputNotTaken(h.name, in, false)
 	}
 	// Ahead of the generation check: a turn that started runs on after a reconnect, and its
 	// completion looks for the baseline.

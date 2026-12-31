@@ -1,7 +1,9 @@
 package agents
 
 import (
+	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -335,5 +337,23 @@ func TestFailedUnlinkIsNoClaim(t *testing.T) {
 	}
 	if !HeldWaiting("tq", "o1") {
 		t.Fatal("the input is gone from disk")
+	}
+}
+
+// Whoever waits for the outcome of an input hears of one that a teardown dropped, and not of one
+// that comes back with the session's next start.
+func TestADroppedInputIsReportedUnsent(t *testing.T) {
+	var got []string
+	prev := OnInputNotTaken
+	OnInputNotTaken = func(name, id string, unsent bool) { got = append(got, fmt.Sprint(name, " ", id, " ", unsent)) }
+	t.Cleanup(func() { OnInputNotTaken = prev })
+	q := newQ(t, LedgerAtAccept)
+	q.Accept(member("m0"))
+	running(t, q)
+	q.Accept(member("m1"))
+	q.Accept(peer("p1"))
+	q.DropAll()
+	if want := []string{"tq m1 true"}; !slices.Equal(got, want) {
+		t.Errorf("reported %v, want %v", got, want)
 	}
 }
