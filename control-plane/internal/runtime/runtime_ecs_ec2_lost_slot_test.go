@@ -110,6 +110,12 @@ func (w detachRefused) DetachVolume(ctx context.Context, in *ec2.DetachVolumeInp
 	return nil, errors.New("IncorrectState")
 }
 
+// homeOff is a detach that has finished.
+func homeOff(h *ec2Harness) {
+	h.ec2.volumes["vol-1"].Attachments = nil
+	h.ec2.volumes["vol-1"].State = ec2types.VolumeStateAvailable
+}
+
 // lostSlotStart runs a Start on a lost slot with a healthy spare beside it.
 func lostSlotStart(t *testing.T, h *ec2Harness) {
 	t.Helper()
@@ -224,11 +230,11 @@ func TestECSEC2LostSlotTearsDownOnlyItsOwn(t *testing.T) {
 		kept  bool
 		role  string
 	}{
-		{"the home left before the re-tag", func(h *ec2Harness) { h.ec2.volumes["vol-1"].Attachments = nil }, false, ec2RoleSlot},
+		{"the home left before the re-tag", func(h *ec2Harness) { homeOff(h) }, false, ec2RoleSlot},
 		{"the home left beside the re-tag", func(h *ec2Harness) {
 			h.ec2.onCreateTags = func(_ context.Context, in *ec2.CreateTagsInput) {
 				if in.Resources[0] == want {
-					h.ec2.volumes["vol-1"].Attachments = nil
+					homeOff(h)
 				}
 			}
 		}, false, ec2RoleQuarantined},
@@ -326,7 +332,7 @@ func TestECSEC2LostSlotLooksAgainBeforeEachStep(t *testing.T) {
 		want    error
 		stopped bool
 	}{
-		{"the home left before the stop", true, func(_ *testing.T, h *ec2Harness) { h.ec2.volumes["vol-1"].Attachments = nil }, nil, false},
+		{"the home left before the stop", true, func(_ *testing.T, h *ec2Harness) { homeOff(h) }, nil, false},
 		{"a newer start before the stop", true, newStart, errStartSuperseded, false},
 		{"a newer start before the detach", false, newStart, errStartSuperseded, true},
 	} {
@@ -382,8 +388,12 @@ func TestECSEC2LostSlotWaitsForAReleaseToFinish(t *testing.T) {
 	h.ec2.volumes["vol-1"].Attachments[0].State = ec2types.VolumeAttachmentStateDetaching
 	sleeps := 0
 	h.rt.sleep = func(context.Context, time.Duration) error {
-		if sleeps++; sleeps == 3 {
+		switch sleeps++; sleeps {
+		case 3:
 			h.ec2.volumes["vol-1"].Attachments = nil
+			h.ec2.volumes["vol-1"].State = ec2types.VolumeStateInUse
+		case 4:
+			homeOff(h)
 		}
 		return nil
 	}
@@ -393,6 +403,9 @@ func TestECSEC2LostSlotWaitsForAReleaseToFinish(t *testing.T) {
 	}
 	if left := h.ec2.volumes["vol-1"].Attachments; len(left) != 0 {
 		t.Errorf("answered that the home is off while it is %s", left[0].State)
+	}
+	if state := h.ec2.volumes["vol-1"].State; state != ec2types.VolumeStateAvailable {
+		t.Errorf("answered that the home is off while the volume is %s", state)
 	}
 	if callIndex(h, "StopInstances") >= 0 {
 		t.Errorf("stopped a slot the home was leaving: %q", h.ec2.calls)
@@ -593,5 +606,83 @@ func TestECSEC2LostSlotReplacementKeepsItsReason(t *testing.T) {
 	}
 	if phase := h.rt.BootPhase(); !strings.HasPrefix(phase, blockedPhasePrefix+homeKeptWhy) {
 		t.Errorf("phase = %q, want the reason", phase)
+	}
+}
+
+// A start count that cannot be read may hide a Stop. The replacement then places nothing: the
+// claim it would write back shows the stopped workspace as starting.
+func TestECSEC2LostSlotPlacesNothingOnAnUnreadCount(t *testing.T) {
+	for _, inline := range []bool{true, false} {
+		t.Run(map[bool]string{true: "found by the request", false: "found in the background"}[inline], func(t *testing.T) {
+			ctx := context.Background()
+			h := wedgedSlotHarness(t)
+			st := &countUnread{fakeLeaseStore: newFakeLeaseStore()}
+			h.rt.leases = st
+			h.ec2.addSlot("i-good", "ap-northeast-1a", "m7i.large", true, false)
+			h.ci.registered["i-good"] = true
+			t.Cleanup(func() { h.rt.setPhase("") })
+			calls := 0
+			if inline {
+				h.ci.registered["i-dead"] = true
+				h.ci.onDescribeCI = func() {
+					if calls++; calls > 1 {
+						h.ci.registered["i-dead"] = false
+					}
+				}
+			}
+			h.rt.ec2 = &slowDetach{ec2API: h.ec2, h: h}
+			h.rt.sleep = func(context.Context, time.Duration) error {
+				if !st.broken && callIndex(h, "StopInstances i-dead") >= 0 {
+					if err := h.rt.Stop(ctx); err != nil {
+						t.Error(err)
+					}
+					st.broken = true
+				}
+				return nil
+			}
+			if err := h.rt.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			h.runDeferred(ctx)
+			if !st.broken {
+				t.Fatal("positive control: the Stop never came")
+			}
+			if callIndex(h, "AttachVolume") >= 0 || callIndex(h, "RunInstances") >= 0 {
+				t.Errorf("placed the home after a Stop: %q", h.ec2.calls)
+			}
+			if got := ec2TagValue(h.ec2.volumes["vol-1"].Tags, EC2TagClaim); got != "" {
+				t.Errorf("the claim is back on %s after a Stop", got)
+			}
+			if phase := h.rt.BootPhase(); phase == "slot: replacing" {
+				t.Errorf("phase = %q after a Stop", phase)
+			}
+		})
+	}
+}
+
+// The owner tags come off in a second write, which a lease that ran out during the first one
+// no longer covers.
+func TestECSEC2LostSlotLeavesTheOwnerTagsOnALapsedLease(t *testing.T) {
+	ctx := context.Background()
+	h := wedgedSlotHarness(t)
+	h.rt.leases = newFakeLeaseStore()
+	var skew atomic.Int64
+	h.rt.now = func() time.Time { return time.Now().Add(time.Duration(skew.Load())) }
+	h.ec2.setInstanceTag("i-dead", EC2TagMembership, "M-2")
+	gen, err := h.rt.beginStart(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.ec2.onCreateTags = func(_ context.Context, in *ec2.CreateTagsInput) {
+		if in.Resources[0] == "i-dead" {
+			skew.Store(int64(time.Hour))
+		}
+	}
+	err = h.rt.abandonLostSlot(ctx, ec2Placement{gen: gen, volumeID: "vol-1", instanceID: "i-dead"}, errSlotLost)
+	if skew.Load() == 0 || !errors.Is(err, errHomeKept) {
+		t.Errorf("err = %v (skew %d), want errHomeKept on a lapsed lease", err, skew.Load())
+	}
+	if got := ec2TagValue(h.ec2.instances["i-dead"].Tags, EC2TagMembership); got != "M-2" {
+		t.Errorf("the owner tag = %q, want it left alone", got)
 	}
 }

@@ -640,10 +640,11 @@ func (e *ecsEC2Runtime) converge(ctx context.Context, p ec2Placement, prep ec2Pr
 		// pool, so placeHome now sees an ordinary homeless home and puts it somewhere
 		// healthy — including growing the pool if that is what it takes.
 		log.Printf("ecs-ec2 start: slot %s is not coming back; re-placing %s", p.instanceID, e.base.name)
-		if e.startSuperseded(ctx, p) {
+		// Not startSuperseded: a count that cannot be read may hide a Stop, and placing the
+		// home would write back the claim that Stop has dropped.
+		if e.superseded(ctx, p) || !e.ifCurrentStart(ctx, p.gen, func() { e.setPhase("slot: replacing") }) {
 			return
 		}
-		e.setPhase("slot: replacing")
 		next, perr := e.placeHome(ctx)
 		next.gen = p.gen
 		if perr == nil {
@@ -998,6 +999,13 @@ func (e *ecsEC2Runtime) leaveSlotRunning(ctx context.Context, p ec2Placement, wh
 //
 // false: the re-tag failed and the box still reads af-role=slot.
 func (e *ecsEC2Runtime) markQuarantined(ctx context.Context, instanceID string, cause error) bool {
+	return e.markQuarantinedChecked(ctx, instanceID, cause, nil)
+}
+
+// markQuarantinedChecked is markQuarantined with a last word: pre, when set, is asked between
+// the two writes, because a lease can run out while the first one waits for its answer. An
+// error from it leaves the owner tags alone, which by then may be a newer owner's.
+func (e *ecsEC2Runtime) markQuarantinedChecked(ctx context.Context, instanceID string, cause error, pre func() error) bool {
 	ok := true
 	reason := cause.Error()
 	if len(reason) > 200 {
@@ -1020,6 +1028,9 @@ func (e *ecsEC2Runtime) markQuarantined(ctx context.Context, instanceID string, 
 	// launch stamps the owner, so normally there is nothing to remove — but a previous
 	// tenancy whose release failed would otherwise keep billing a person for a box they
 	// can no longer use.
+	if pre != nil && pre() != nil {
+		return ok
+	}
 	e.untagSlotOwner(ctx, instanceID)
 	return ok
 }
@@ -1124,7 +1135,7 @@ func (e *ecsEC2Runtime) abandonLostSlot(ctx context.Context, p ec2Placement, cau
 		if err := held(); err != nil {
 			return err
 		}
-		if !e.markQuarantined(c, p.instanceID, cause) {
+		if !e.markQuarantinedChecked(c, p.instanceID, cause, held) {
 			return errSlotNotRetagged
 		}
 		// For a release another Control Plane finished on a lost lease.
@@ -1204,6 +1215,9 @@ func (e *ecsEC2Runtime) waitHomeOff(ctx context.Context, volumeID, instanceID st
 				if aws.ToString(a.InstanceId) == instanceID || a.State == ec2types.VolumeAttachmentStateDetaching {
 					last = fmt.Errorf("it is still %s on %s", a.State, aws.ToString(a.InstanceId))
 				}
+			}
+			if last == nil && len(out.Volumes[0].Attachments) == 0 && out.Volumes[0].State != ec2types.VolumeStateAvailable {
+				last = fmt.Errorf("it is attached nowhere and still %s", out.Volumes[0].State)
 			}
 			if last == nil {
 				return nil

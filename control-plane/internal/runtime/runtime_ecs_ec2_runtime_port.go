@@ -402,7 +402,9 @@ func (e *ecsEC2Runtime) startFrom(ctx context.Context, gen int64) error {
 				// Keeps a blocked phase (the second slot can end the Start with a reason) and a
 				// newer Start's phase.
 				defer e.clearProgressPhase(c, place.gen)
-				if e.startSuperseded(c, place) {
+				// Not startSuperseded: a count that cannot be read may hide a Stop, and
+				// placing the home would write back the claim that Stop has dropped.
+				if e.superseded(c, place) {
 					return
 				}
 				next, perr := e.placeHome(c)
