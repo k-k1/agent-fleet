@@ -649,43 +649,58 @@ func testPlanButtonWithAHangingRecord(t *testing.T, ext string) {
 // Nothing from the Console is typed between a click's look at the dialog and its key, and a click
 // waits for a key of the Console that is on its way and then types nothing.
 func TestPlanButtonAndConsoleKeysDoNotInterleave(t *testing.T) {
+	// The order is set by holding one side's key at the fake tmux, never by how fast either side is,
+	// so the click must not run out of time on its own while a key is held.
+	old := planKeyTimeout
+	t.Cleanup(func() { planKeyTimeout = old })
+	planKeyTimeout = time.Minute
 	console := map[string]func(t *testing.T) int{
 		"Escape": func(t *testing.T) int { return postTurn(t, "planner", `{"op":"interrupt"}`).Code },
 		"Down":   func(t *testing.T) int { return postInput(t, "planner", `{"keys":["Down"]}`).Code },
 	}
-	waitKeys := func(sent func() []string, n int) {
+	// hold installs a fake tmux that holds key back just before it is typed. held returns once the
+	// key is there, and release lets it go. The two sides run in calls: however the test ends, the
+	// key is let go and both are waited for, so that neither runs on into the next test.
+	hold := func(t *testing.T, key string) (sent func() []string, calls *sync.WaitGroup, held, release func()) {
 		t.Helper()
-		for i := 0; len(sent()) < n; i++ {
-			if i > 400 {
-				t.Fatalf("keys %q, want %d", sent(), n)
+		sent = tmuxScreen{screen: livePlanDialog(t), send: `[ "$key" != ` + key + ` ] || { touch held; while [ -e held ] && [ ! -e go ]; do sleep 0.01; done; }`}.install(t)
+		bin := strings.SplitN(os.Getenv("PATH"), ":", 2)[0]
+		calls = new(sync.WaitGroup)
+		t.Cleanup(func() { // before the removal of the fake and of the test's home
+			_ = os.WriteFile(filepath.Join(bin, "go"), nil, 0o600)
+			calls.Wait()
+		})
+		held = func() {
+			t.Helper()
+			for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+				if _, err := os.Stat(filepath.Join(bin, "held")); err == nil {
+					return
+				} else if time.Now().After(deadline) {
+					t.Fatalf("%s never reached tmux", key)
+				}
 			}
-			time.Sleep(5 * time.Millisecond)
 		}
+		release = func() {
+			t.Helper()
+			if err := os.WriteFile(filepath.Join(bin, "go"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return sent, calls, held, release
 	}
 	for key, press := range console {
 		t.Run("click first, "+key, func(t *testing.T) {
 			_, button, tok := overwrittenPlan(t, "permission")
-			// The chat's key is held back just before it is typed.
-			sent := tmuxScreen{screen: livePlanDialog(t), send: `[ "$key" != Enter ] || { touch held; while [ -e held ] && [ ! -e go ]; do sleep 0.01; done; }`}.install(t)
-			bin := strings.SplitN(os.Getenv("PATH"), ":", 2)[0]
+			sent, calls, held, release := hold(t, "Enter")
 			out, code := make(chan string, 1), make(chan int, 1)
-			go func() { out <- clickPlanAsync(planButton(button, "approve", tok)) }()
-			for i := 0; ; i++ {
-				if _, err := os.Stat(filepath.Join(bin, "held")); err == nil {
-					break
-				} else if i > 400 {
-					t.Fatal("the click never reached its key")
-				}
-				time.Sleep(5 * time.Millisecond)
-			}
-			go func() { code <- press(t) }()
+			calls.Go(func() { out <- clickPlanAsync(planButton(button, "approve", tok)) })
+			held()
+			calls.Go(func() { code <- press(t) })
 			time.Sleep(200 * time.Millisecond)
 			if got := sent(); len(got) != 0 {
 				t.Fatalf("typed before the click's key: %q", got)
 			}
-			if err := os.WriteFile(filepath.Join(bin, "go"), nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			release()
 			if o, c := <-out, <-code; o != planSent["approve"] || c != 200 {
 				t.Errorf("click %q, Console %d", o, c)
 			}
@@ -694,21 +709,52 @@ func TestPlanButtonAndConsoleKeysDoNotInterleave(t *testing.T) {
 			}
 		})
 		t.Run(key+" first", func(t *testing.T) {
-			_, button, tok := overwrittenPlan(t, "permission")
-			sent := tmuxScreen{screen: livePlanDialog(t), send: `[ "$key" != ` + key + ` ] || sleep 0.3`}.install(t)
-			code := make(chan int, 1)
-			go func() { code <- press(t) }()
-			time.Sleep(100 * time.Millisecond)
-			out := clickPlan(t, planButton(button, "approve", tok))
-			if c := <-code; c != 200 || out != planNothingSent {
-				t.Errorf("Console %d, click %q", c, out)
+			sid, button, tok := overwrittenPlan(t, "permission")
+			sent, calls, held, release := hold(t, key)
+			out, code := make(chan string, 1), make(chan int, 1)
+			calls.Go(func() { code <- press(t) })
+			held()
+			// The record of the key is forgotten, so that only the locks keep the click out: /input
+			// notes a key before it types it, and the note alone would refuse the click.
+			setPlanKeys(t.Context(), sid, func(k *status.PlanKeys) { *k = status.PlanKeys{} })
+			calls.Go(func() { out <- clickPlanAsync(planButton(button, "approve", tok)) })
+			// The key is let go only once the click has met it, however long the click takes to get
+			// there: once it is out, its record refuses the click with or without the locks. A click
+			// behind a stop queues for the terminal; behind a raw key it returns at once.
+			clicked, returned := "", false
+			for deadline := time.Now().Add(30 * time.Second); !returned && !terminalQueued("planner"); {
+				select {
+				case clicked = <-out:
+					returned = true
+				case <-time.After(5 * time.Millisecond):
+					if time.Now().After(deadline) {
+						t.Fatal("the click neither returned nor waited for the terminal")
+					}
+				}
 			}
-			waitKeys(sent, 1)
+			if got := sent(); len(got) != 0 {
+				t.Fatalf("typed while the Console's key was on its way: %q", got)
+			}
+			release()
+			if !returned {
+				clicked = <-out
+			}
+			if c := <-code; c != 200 || clicked != planNothingSent {
+				t.Errorf("Console %d, click %q", c, clicked)
+			}
 			if got := sent(); len(got) != 1 || got[0] != "%3 "+key {
 				t.Errorf("keys %q", got)
 			}
 		})
 	}
+}
+
+// terminalQueued reports whether somebody waits for the session's terminal lock behind its holder.
+func terminalQueued(name string) bool {
+	terminalLocks.mu.Lock()
+	defer terminalLocks.mu.Unlock()
+	l := terminalLocks.m[name]
+	return l != nil && l.refs > 1
 }
 
 // Console keys on their way keep a click out even when they started before the plan came, and they
