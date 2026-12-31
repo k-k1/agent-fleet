@@ -484,6 +484,15 @@ func promptStateLocked(m session.Meta) string {
 	return m.InitialPromptState
 }
 
+// dropInitialRaise takes back a raise whose "pending" could not be saved.
+func dropInitialRaise(name string, by initialRaise) {
+	sessionLockMu.Lock()
+	defer sessionLockMu.Unlock()
+	if initialRaises[name] == by {
+		delete(initialRaises, name)
+	}
+}
+
 func holdsInitialRaise(name string, by initialRaise) bool {
 	sessionLockMu.Lock()
 	defer sessionLockMu.Unlock()

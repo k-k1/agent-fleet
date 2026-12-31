@@ -780,8 +780,6 @@ func (h *threadHandle) Steer(in agents.TurnInput) error {
 	}
 	if err := steerTurn(cl, tid, turnID, in); err != nil {
 		// The turn just ended, or similar: keep the intent (the follow-up input) as the next turn.
-		_, refused := codexErrorFromRPC(err)
-		in.MaybeSent = !refused
 		h.mu.Lock()
 		h.tq().AcceptRecorded(in)
 		start := !h.pumping

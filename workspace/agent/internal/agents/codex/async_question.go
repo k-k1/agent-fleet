@@ -335,7 +335,7 @@ func (h *threadHandle) restoreAsks(cl *appClient, open []*asyncAsk) {
 // The turn may be asleep waiting for the answer that the member is not going to give, and the
 // queue would hold their message until the sleep ends. Caller holds h.mu.
 func (h *threadHandle) memberSteersPastAsk(in agents.TurnInput) bool {
-	return h.inter == nil && len(h.asks) > 0 && in.Origin.IsMember() && h.running && h.turnID != ""
+	return !in.OwnTurn && h.inter == nil && len(h.asks) > 0 && in.Origin.IsMember() && h.running && h.turnID != ""
 }
 
 // refusesInput reports that in has to wait for an answer first. Only the member may write past an

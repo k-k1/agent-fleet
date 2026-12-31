@@ -274,6 +274,16 @@ func hasProjectPrompt(m session.Meta) bool {
 	return !errors.Is(err, os.ErrNotExist)
 }
 
+// readFirstPrompt is the stored first prompt of m. An attempt is counted before the session's state
+// says "pending", and begins after both: with no state yet, a first one was not begun.
+func readFirstPrompt(m session.Meta) (projectPrompt, bool) {
+	p, ok := projectPrompts.Read(m.Name)
+	if p.Attempts == 1 && m.InitialPromptState == "" {
+		p.Attempts = 0
+	}
+	return p, ok
+}
+
 // arrived reports whether m's runtime has the prompt. Nothing that was not attempted has arrived,
 // whatever the session's state says.
 func (p projectPrompt) arrived(m session.Meta) bool {
@@ -286,11 +296,20 @@ func projectPromptWire(m session.Meta) *session.ProjectPrompt {
 	if m.ProjectID == "" {
 		return nil
 	}
-	p, ok := projectPrompts.Read(m.Name)
+	p, ok := readFirstPrompt(m)
 	if !ok || p.arrived(m) {
 		return nil
 	}
 	return &session.ProjectPrompt{ID: p.ID, Waiting: p.Attempts == 0}
+}
+
+// promptStateWire is m's InitialPromptState as the list shows it. The Console offers a project's
+// first prompt again only when it is not "pending", so one that nobody will settle is not shown so.
+func promptStateWire(m session.Meta) string {
+	if m.ProjectID == "" {
+		return m.InitialPromptState
+	}
+	return promptState(m)
 }
 
 type projectDeliverReq struct {
@@ -343,9 +362,9 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer unlock()
-	p, ok := projectPrompts.Read(name)
 	m, found := session.ReadMeta(name)
 	m.InitialPromptState = promptState(m)
+	p, ok := readFirstPrompt(m)
 	if !ok || !found || p.ID != q.Prompt {
 		httpx.WriteErr(w, http.StatusNotFound, "project_prompt_not_found", "this session has no such first prompt")
 		return
@@ -439,7 +458,7 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 	// The id names this attempt, so the driver drops a repeat of it and not one the member asks for.
 	awaitOutcome(m, p)
 	held, refuse := sendProjectPrompt(m, agents.TurnInput{Prompt: text, Attachments: p.Files,
-		ClientMessageID: p.messageID(), Origin: turnOrigin("", "")})
+		ClientMessageID: p.messageID(), OwnTurn: true, Origin: turnOrigin("", "")})
 	if refuse != nil {
 		settleInitialPrompt(name, raised, session.InitialPromptFailed)
 		refuse(w)
@@ -541,10 +560,7 @@ func raiseProjectPrompt(name string, p projectPrompt, seen string, again, duplic
 	})
 	if werr != nil {
 		err = werr
-		p.Attempts-- // it was not begun: a first delivery stays one
-		if back := projectPrompts.Write(name, p); back != nil {
-			log.Printf("session %s: an attempt at its first prompt that was not begun stays counted: %v", name, back)
-		}
+		dropInitialRaise(name, raised)
 	}
 	if !wrote {
 		raised = 0

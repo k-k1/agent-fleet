@@ -501,6 +501,9 @@ func TestAFirstDeliveryThatCouldNotBeginStaysTheFirst(t *testing.T) {
 	if status, out := p.signed(HandleProjectDeliver, deliver); status != http.StatusInternalServerError || len(p.sent) != 0 {
 		t.Errorf("sent: %d %v", status, out)
 	}
+	if got := projectPromptWire(m); got == nil || !got.Waiting {
+		t.Errorf("the list says %+v, want one that waits for its files", got)
+	}
 	beforeProjectRaise = nil
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -520,7 +523,22 @@ func TestAPendingThatNobodyWillSettle(t *testing.T) {
 		m.InitialPromptState = session.InitialPromptPending
 		return true
 	})
+	m, _ = session.ReadMeta(m.Name)
+	if got := wireSession(m, true).InitialPromptState; got != session.InitialPromptUnknown {
+		t.Errorf("the list says %q", got)
+	}
+	// A repeat that could not be saved either leaves it as it was.
 	stored, _ := projectPrompts.Read(m.Name)
+	dir := filepath.Dir(session.MetaPath(m.Name))
+	beforeProjectRaise = func() { _ = os.Chmod(dir, 0o500) }
+	t.Cleanup(func() { beforeProjectRaise = nil; _ = os.Chmod(dir, 0o700) })
+	if status, out := p.signed(HandleProjectDeliver, map[string]any{"session": m.Name, "prompt": stored.ID, "again": true, "mayDuplicate": true}); status != http.StatusInternalServerError {
+		t.Errorf("a repeat that was not saved: %d %v", status, out)
+	}
+	beforeProjectRaise = nil
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	again := map[string]any{"session": m.Name, "prompt": stored.ID, "again": true}
 	if status, out := p.signed(HandleProjectDeliver, again); status != http.StatusConflict || errCode(out) != "project_prompt_sent" {
 		t.Errorf("sent again without a word about a duplicate: %d %v", status, out)

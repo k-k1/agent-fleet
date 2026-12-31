@@ -158,10 +158,10 @@ func NoteInputTaken(name string, in TurnInput) {
 var OnInputNotTaken func(name, id string, unsent bool)
 
 // NoteInputNotTaken is called by a driver or its queue. A call that timed out or lost its connection
-// is not unsent, and neither is an input that such a call left MaybeSent.
+// is not unsent.
 func NoteInputNotTaken(name string, in TurnInput, unsent bool) {
 	if f := OnInputNotTaken; f != nil && in.ClientMessageID != "" {
-		f(name, in.ClientMessageID, unsent && !in.MaybeSent)
+		f(name, in.ClientMessageID, unsent)
 	}
 }
 
