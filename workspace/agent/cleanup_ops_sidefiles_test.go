@@ -399,3 +399,49 @@ func TestBootSweepWaitsForADeleteUnderWay(t *testing.T) {
 		t.Fatal("the record of a session whose delete failed was removed")
 	}
 }
+
+// A restore goes by the manifest in the tarball. A sidecar that names another session must not
+// cost the archived one its record, and neither may a tarball that cannot be read right now.
+func TestBootKeepsTheInjectedPromptsTheTarballNames(t *testing.T) {
+	cacheTestHome(t)
+	file := orphanRecord(t, "sorph6")
+	man := writeSessionArchive(t, session.Meta{Name: "sorph6", Dir: t.TempDir(), Kind: session.KindClaude}, 0)
+	sidecar := filepath.Join(cleanupStoreDir(), man.ID+".json")
+	b, err := os.ReadFile(sidecar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := bytes.ReplaceAll(b, []byte(`"name":"sorph6"`), []byte(`"name":"sother"`))
+	other = bytes.ReplaceAll(other, []byte(`"name": "sorph6"`), []byte(`"name": "sother"`))
+	other = bytes.ReplaceAll(other, []byte(`\"name\":\"sorph6\"`), []byte(`\"name\":\"sother\"`))
+	if bytes.Contains(bytes.ReplaceAll(other, []byte(man.ID), nil), []byte("sorph6")) {
+		t.Fatalf("the sidecar still names the session: %s", other)
+	}
+	if err := os.WriteFile(sidecar, other, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sweepOrphanInjections()
+	if !onDisk(t, file) {
+		t.Fatal("the record of a session the tarball can restore was removed")
+	}
+
+	if os.Geteuid() != 0 { // root reads it anyway
+		tarball := filepath.Join(cleanupStoreDir(), man.ID+".tar.gz")
+		if err := os.Chmod(tarball, 0); err != nil {
+			t.Fatal(err)
+		}
+		sweepOrphanInjections()
+		if err := os.Chmod(tarball, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !onDisk(t, file) {
+			t.Fatal("a record was removed although a tarball could not be read")
+		}
+	}
+	if _, err := restoreCleanupArchive(man.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := session.ReadMeta("sorph6"); !ok || !onDisk(t, file) {
+		t.Fatal("the session did not come back with its record")
+	}
+}
