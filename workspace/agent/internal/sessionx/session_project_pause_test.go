@@ -1028,3 +1028,94 @@ func TestAStopTypesNothingBehindAPrompt(t *testing.T) {
 		t.Error("an empty box got no command")
 	}
 }
+
+// The other way round: a send waits until the stop's command is through, however the box looks.
+func TestASendWaitsForTheStopsCommand(t *testing.T) {
+	m, _, keys, show := rejectedPlanReply(t, false)
+	show(composerFrame)
+	const pane = "%3"
+	prev := submitPause
+	t.Cleanup(func() { submitPause = prev })
+	sent := make(chan error, 1)
+	var once sync.Once
+	var during []string
+	submitPause = func(time.Duration) {
+		once.Do(func() { // the command is typed, its Enter is not
+			go func() { sent <- typeLineAndSubmit(m.Name, pane, "use tabs instead") }()
+			time.Sleep(100 * time.Millisecond)
+			during = keys()
+		})
+	}
+	typeRemoteControl(m.Name, pane)
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(during, "\n"), "use tabs instead") {
+		t.Errorf("typed behind the command: %q", during)
+	}
+	if !strings.Contains(strings.Join(keys(), "\n"), "use tabs instead") {
+		t.Errorf("never typed: %q", keys())
+	}
+}
+
+// A launch that has no word of its turn leaves the mark while the box does not read empty: its CLI may
+// have swallowed each Enter, or refuse it only now.
+func TestALaunchKeepsTheMarkWithItsPrompt(t *testing.T) {
+	quiet := strings.Replace(startupFrame(t, "held"), "! Managed account policy is still loading.", "● Ready.", 1)
+	for name, c := range map[string]struct {
+		later  string // the screen from the nudge on
+		fail   bool   // tmux sends no further Enter
+		marked bool
+	}{
+		"refused late":    {startupFrame(t, "held"), false, true},
+		"no second Enter": {quiet, true, true},
+		"taken":           {startupFrame(t, "erased-after-refusal"), false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var nudged atomic.Bool
+			empty := startupFrame(t, "erased-after-refusal")
+			p := newHeldPane(t, "launch-marks", func(keys string) string {
+				switch {
+				case nudged.Load():
+					return c.later
+				case strings.Contains(keys, keyEnter):
+					return quiet
+				}
+				return empty
+			})
+			prevNudge, prevPress := initialNudgePause, pressKeys
+			t.Cleanup(func() { initialNudgePause, pressKeys = prevNudge, prevPress })
+			initialNudgePause = func() {
+				nudged.Store(true)
+				if c.fail {
+					pressKeys = func(string, time.Duration, ...string) error { return errors.New("probe: no key") }
+				}
+			}
+			state := typeInitialPrompt(p.name, heldPrompt)
+			if !nudged.Load() || isMarked(t, p.pane) != c.marked {
+				t.Errorf("%s, nudged %v, marked %v, want %v", state, nudged.Load(), !c.marked, c.marked)
+			}
+		})
+	}
+}
+
+// The repair of a delivery that shows no turn leaves the mark too.
+func TestAnUnconfirmedResendKeepsTheMark(t *testing.T) {
+	m, _, keys, show := rejectedPlanReply(t, false)
+	enterBlocker = storedDialog
+	prevConfirm, prevRetry := deliveryConfirmWindow, deliveryRetryWindow
+	t.Cleanup(func() { deliveryConfirmWindow, deliveryRetryWindow = prevConfirm, prevRetry })
+	deliveryConfirmWindow, deliveryRetryWindow = 50*time.Millisecond, 50*time.Millisecond
+	bin, _, _ := strings.Cut(os.Getenv("PATH"), ":")
+	for _, frame := range []string{strings.Replace(composerFrame, "❯", "❯ use tabs instead", 1), composerFrame} {
+		show(frame)
+		before := enterCount(keys())
+		if _, err := confirmPromptDelivery(m, "%3", "use tabs instead", deliveryBaseline(m), pendingPlanOf(m.Name)); err == nil || enterCount(keys()) != before+1 {
+			t.Fatalf("%v; keys %q", err, keys())
+		}
+		if _, err := os.Stat(filepath.Join(bin, "left")); err != nil {
+			t.Errorf("the mark is gone: %v", err)
+		}
+		_ = os.Remove(filepath.Join(bin, "left"))
+	}
+}

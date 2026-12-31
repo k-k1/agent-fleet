@@ -172,7 +172,7 @@ func (b *boxMark) set(alone bool) error {
 	}
 	b.on, b.stays = true, err != nil
 	if b.stays && alone {
-		if !boxEmpty(b.name, b.pane) {
+		if empty, _ := boxEmpty(b.name, b.pane); !empty {
 			return errSubmitLeft
 		}
 		b.stays = false
@@ -191,21 +191,35 @@ func (b *boxMark) remove() {
 	}
 }
 
-// boxEmpty says whether the input box is seen to hold nothing. A kind whose box cannot be read answers
-// false.
-func boxEmpty(name, pane string) bool {
+// boxWriters has a lock for each session, held from before a text goes into its input box until its
+// Enter is settled, by a send and by the command a stop types. The mark cannot serve for that: it says
+// that a text may be left, not that somebody is at work.
+var boxWriters sync.Map
+
+func boxWriter(name string) *sync.Mutex {
+	l, _ := boxWriters.LoadOrStore(name, &sync.Mutex{})
+	return l.(*sync.Mutex)
+}
+
+// boxEmpty says whether the input box is seen to hold nothing, and whether the kind's box can be read
+// at all.
+func boxEmpty(name, pane string) (empty, reads bool) {
+	a, _ := RegisteredAgent(promptKind(name))
+	composer, ok := a.(agents.EmptyComposerReader)
+	_, confirms := a.(agents.DeliveryBaseliner) // confirmPromptDelivery reads the same box
+	if !ok && !confirms {
+		return false, false
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), enterTimeout)
 	defer cancel()
 	frame, err := captureStyledPane(ctx, pane)
-	if err != nil {
-		return false
+	switch {
+	case err != nil:
+		return false, true
+	case ok:
+		return composer.ComposerEmpty(frame), true
 	}
-	a, _ := RegisteredAgent(promptKind(name))
-	if composer, ok := a.(agents.EmptyComposerReader); ok {
-		return composer.ComposerEmpty(frame)
-	}
-	_, reads := a.(agents.DeliveryBaseliner) // confirmPromptDelivery reads the same box
-	return reads && composerEmpty(withoutComposerHint(frame))
+	return composerEmpty(withoutComposerHint(frame)), true
 }
 
 func inProject(name string) bool {

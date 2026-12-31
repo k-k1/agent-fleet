@@ -552,6 +552,11 @@ var submitPause = time.Sleep
 // whose guard refuses on a pending dialog passes dialogBeforeEnter). Its error skips the Enter and
 // is returned as it is, without errPromptNotTyped: the text may be in the composer.
 func typeLineAndSubmitGuarded(marks *promptMarks, pane string, guard, beforeEnter func() error) error {
+	if !marks.forStop {
+		l := boxWriter(marks.name)
+		l.Lock()
+		defer l.Unlock()
+	}
 	box := &boxMark{name: marks.name, pane: pane}
 	err := typeAndEnter(marks, pane, guard, beforeEnter, box)
 	if err == nil && !marks.keepsMark || errors.Is(err, errPromptNotTyped) && !box.stays {
@@ -1233,9 +1238,12 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 	if err != nil {
 		return notDelivered(err)
 	}
-	mayBeInBox := false
+	// Every Enter can have been swallowed. Without word of the turn the mark goes only when the box is
+	// seen empty, or cannot be read and took the Enters.
+	arrived, enterFailed := false, false
 	defer func() {
-		if !mayBeInBox {
+		empty, reads := boxEmpty(name, pane)
+		if arrived || empty || !reads && !enterFailed {
 			(&boxMark{name: name, pane: pane, on: true}).remove()
 		}
 	}()
@@ -1247,13 +1255,12 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 		// Such a CLI's dialogs reach no status record, so the composer itself is read.
 		shaped := shapedPrompt(name, prompt)
 		if err := nudgeDraft(gate, name, pane, shaped, boot.launch, mark, initialPromptTaken(meta, metaOK, typedAt, sourceMark, shaped)); err != nil {
-			mayBeInBox = errors.Is(err, errSubmitLeft)
 			return notDelivered(err)
 		}
 	} else if st, ok := status.Read(sid); !ok || st.Rev == before.Rev || !status.ModalState(st.State) {
 		// A dialog recorded since proves the first Enter submitted, and a second one would answer it.
 		if !connectorSignInOnPane(kind, pane) {
-			mayBeInBox = pressUnlessPaused(name, func() error { return pressEnter(pane) }) != nil
+			enterFailed = pressUnlessPaused(name, func() error { return pressEnter(pane) }) != nil
 		}
 	}
 	// A real task starts a turn — mark working so the chip reacts before the agent's hook,
@@ -1270,13 +1277,13 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 		// A queued initial prompt (held) still counts: the CLI has it and runs it next.
 		if _, err := confirmPromptDelivery(meta, pane, prompt, base, plan); err != nil {
 			log.Printf("initial prompt delivery UNCONFIRMED for %s: %v", name, err)
-			mayBeInBox = true
 			if errors.Is(err, errSubmitLeft) { // seen in the box, so it has not arrived
 				noteInitialPromptReason(name, raised, errSubmitLeft.code, "")
 				return session.InitialPromptFailed
 			}
 			return session.InitialPromptUnknown
 		}
+		arrived = true
 		return session.InitialPromptDelivered
 	}
 	// No conversation log to diff: the kind's own source may still say whether a turn started.
@@ -1330,12 +1337,17 @@ func disconnectRemoteControl(name string, m session.Meta) {
 
 func typeRemoteControl(name, pane string) {
 	// A prompt that waits in the input box, or is on its way there, would go in with the command.
+	l := boxWriter(name)
+	if !l.TryLock() {
+		return
+	}
+	defer l.Unlock()
 	box := &boxMark{name: name, pane: pane}
 	if box.set(false) != nil || box.stays {
 		return
 	}
 	defer box.remove()
-	if !boxEmpty(name, pane) {
+	if empty, _ := boxEmpty(name, pane); !empty {
 		return
 	}
 	if typeLineAndSubmitGuarded(&promptMarks{name: name, prompt: "/remote-control", forStop: true}, pane, nil, nil) != nil {

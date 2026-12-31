@@ -269,16 +269,14 @@ func confirmPromptDelivery(m session.Meta, pane, prompt string, base deliverySna
 		}); err != nil {
 			return false, leftByPause()
 		}
-		if !box.stays {
-			box.remove()
-		}
 	} else {
 		log.Printf("delivery: %s prompt vanished without a turn — retyping", m.Name)
-		if err := typeLineAndSubmitGuarded(&promptMarks{name: m.Name, prompt: prompt, unattended: true}, pane, func() error { return pausedSend(m.Name) }, func() error { return dialogBeforeEnter(m.Name, pane, plan) }); err != nil {
+		if err := typeLineAndSubmitGuarded(&promptMarks{name: m.Name, prompt: prompt, unattended: true, keepsMark: true}, pane, func() error { return pausedSend(m.Name) }, func() error { return dialogBeforeEnter(m.Name, pane, plan) }); err != nil {
 			return false, fmt.Errorf("delivery retry: %w", err)
 		}
 	}
 	if st := awaitDeliveryEvidence(m, base, prompt, deliveryRetryWindow); st != claude.PromptAbsent {
+		(&boxMark{name: m.Name, pane: pane, on: true}).remove() // the turn took all that was in the box
 		return st == claude.PromptQueued, nil
 	}
 	return false, fmt.Errorf("prompt did not become a turn (no user turn appended, pane not working)")
