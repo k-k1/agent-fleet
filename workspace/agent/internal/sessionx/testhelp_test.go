@@ -386,14 +386,17 @@ func consoleCatalogHasKey(catalog, key string) bool {
 // moment the report card appears the row can still be pending: wait before asserting it.
 func awaitReported(t *testing.T, name string) {
 	t.Helper()
-	for i := 0; i < 150; i++ {
-		if !chatx.SessionReportPending(name) {
-			return
+	for deadline := time.Now().Add(reportHangBound); chatx.SessionReportPending(name); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("a delivered report must move the instruction row to reported (one instruction = one report): %s", name)
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("a delivered report must move the instruction row to reported (one instruction = one report): %s", name)
 }
+
+// reportHangBound bounds the waits for a report's card and for its row. Both sit behind disk
+// writes, some of them fsynced, and a busy host has overrun a 3s wait (#7535). A green run
+// returns as soon as the state is there, so the bound only separates slow from never.
+const reportHangBound = 60 * time.Second
 
 // --- withTestReconciler: copy of workspace/agent/chat_main_test.go ---
 // withTestReconciler installs the real reconciler at a short interval. The implementation is

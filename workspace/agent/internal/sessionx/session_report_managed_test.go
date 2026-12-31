@@ -71,7 +71,7 @@ func managedReportFixture(t *testing.T) (session.Meta, string, string) {
 // conversation lock like every real reader does (an unlocked poll catches mid-truncate).
 func awaitReportCard(t *testing.T, convID string) *chatx.ChatMessage {
 	t.Helper()
-	for i := 0; i < 100; i++ {
+	for deadline := time.Now().Add(reportHangBound); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		unlock := chatx.LockConv(convID)
 		c, err := chatx.LoadConv(convID)
 		unlock()
@@ -82,7 +82,6 @@ func awaitReportCard(t *testing.T, convID string) *chatx.ChatMessage {
 				}
 			}
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
 	return nil
 }

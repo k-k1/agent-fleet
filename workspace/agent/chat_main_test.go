@@ -65,11 +65,11 @@ func withTestReconciler(t *testing.T, interval time.Duration) {
 // awaitReported waits until the instruction line turns reported by a delivered report.
 func awaitReported(t *testing.T, name string) {
 	t.Helper()
-	for i := 0; i < 150; i++ {
-		if !chatx.SessionReportPending(name) {
-			return
+	// A hang bound, not a speed budget: the row closes after disk writes, and a busy host has
+	// overrun a 3s wait (#7535).
+	for deadline := time.Now().Add(60 * time.Second); chatx.SessionReportPending(name); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("instruction line should become reported by a delivered report (1 instruction = 1 report): %s", name)
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("instruction line should become reported by a delivered report (1 instruction = 1 report): %s", name)
 }

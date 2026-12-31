@@ -53,7 +53,7 @@ func withTestReconciler(t *testing.T, interval time.Duration) *reportReconciler 
 	return installReconciler(t, newReportReconciler(interval))
 }
 
-// sweepHangBound bounds the wait for a sweep or a tick the test has already triggered. The
+// sweepHangBound bounds the wait for a sweep, a tick or a delivery already triggered. The
 // wait returns the moment the signal arrives, so the bound costs nothing when green; it only
 // has to separate "slow under load" from "never finishes". A few seconds does not: a sweep
 // reads transcripts and markers from disk and failed a 3s bound on a loaded host (#4126).
@@ -123,13 +123,11 @@ func (f *fakeReportClock) waitSweep(t *testing.T, rc *reportReconciler) {
 // moment the report card appears the row can still be pending: wait before asserting it.
 func awaitReported(t *testing.T, name string) {
 	t.Helper()
-	for i := 0; i < 150; i++ {
-		if !SessionReportPending(name) {
-			return
+	for deadline := time.Now().Add(sweepHangBound); SessionReportPending(name); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("a delivered report must move the instruction row to reported (one instruction = one report): %s", name)
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("a delivered report must move the instruction row to reported (one instruction = one report): %s", name)
 }
 
 // newFakeReconciler wires a fake clock + a counting sink and starts the loop.
