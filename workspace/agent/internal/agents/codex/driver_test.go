@@ -42,6 +42,7 @@ type mockCodexServer struct {
 	nextTurn       int
 	autoComplete   bool
 	failNextSteer  bool
+	vagueSteer     bool // failNextSteer answers with an error that says nothing, like a lost reply
 	steerReplyGate <-chan struct{}
 	failNextStart  json.RawMessage // when set, turn/start answers with this JSON-RPC error instead of starting a turn
 	// holdInterrupt answers turn/interrupt without completing the turn, so a test can read the
@@ -185,14 +186,16 @@ func (m *mockCodexServer) serve(conn *websocket.Conn) {
 			}
 		case "turn/steer":
 			m.mu.Lock()
-			fail := m.failNextSteer
+			fail, vague := m.failNextSteer, m.vagueSteer
 			m.failNextSteer = false
 			gate := m.steerReplyGate
 			m.mu.Unlock()
 			if gate != nil {
 				<-gate
 			}
-			if fail {
+			if fail && vague {
+				m.write(map[string]any{"id": json.RawMessage(msg.ID), "error": map[string]any{}})
+			} else if fail {
 				m.write(map[string]any{"id": json.RawMessage(msg.ID), "error": map[string]any{"code": -32600, "message": "turn ended"}})
 			} else {
 				m.result(msg.ID, map[string]any{})

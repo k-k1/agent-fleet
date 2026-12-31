@@ -469,6 +469,21 @@ func settleInitialPrompt(name string, by initialRaise, state string) {
 	session.WriteMeta(m)
 }
 
+// promptState is m's InitialPromptState, with a "pending" that no delivery of this process will
+// settle read as unknown: the delivery ended, and its outcome could not be saved.
+func promptState(m session.Meta) string {
+	sessionLockMu.Lock()
+	defer sessionLockMu.Unlock()
+	return promptStateLocked(m)
+}
+
+func promptStateLocked(m session.Meta) string {
+	if _, raised := initialRaises[m.Name]; m.InitialPromptState == session.InitialPromptPending && !raised {
+		return session.InitialPromptUnknown
+	}
+	return m.InitialPromptState
+}
+
 func holdsInitialRaise(name string, by initialRaise) bool {
 	sessionLockMu.Lock()
 	defer sessionLockMu.Unlock()

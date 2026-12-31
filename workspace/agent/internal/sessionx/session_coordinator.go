@@ -280,7 +280,7 @@ func replaceable(now, seen string) error {
 		return fmt.Errorf("%w: %s", errCoordinatorChanged, now)
 	}
 	_, waiting := appointing.Load(now)
-	if m, _ := session.ReadMeta(now); waiting || m.InitialPromptState == session.InitialPromptPending {
+	if m, _ := session.ReadMeta(now); waiting || promptState(m) == session.InitialPromptPending {
 		return fmt.Errorf("%w: %s", errCoordinatorStarting, now)
 	}
 	return nil

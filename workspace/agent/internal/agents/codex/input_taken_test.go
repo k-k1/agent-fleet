@@ -2,6 +2,7 @@ package codex
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -77,5 +78,34 @@ func TestOnlyAnAnsweredStartIsTaken(t *testing.T) {
 	}
 	if had("m1") {
 		t.Error("the refused input was reported as taken")
+	}
+}
+
+// A steer that got no clear answer falls back to the queue. The runtime can have the input, so a
+// stop that drops the queued copy does not make it unsent.
+func TestADroppedFallbackOfAnUnclearSteer(t *testing.T) {
+	for _, vague := range []bool{false, true} {
+		var mu sync.Mutex
+		got := map[string]bool{}
+		prev := agents.OnInputNotTaken
+		agents.OnInputNotTaken = func(_, id string, unsent bool) {
+			mu.Lock()
+			defer mu.Unlock()
+			got[id] = unsent
+		}
+		t.Cleanup(func() { agents.OnInputNotTaken = prev })
+		m, h := startAsking(t, fmt.Sprint("codex-vague-", vague))
+		m.mu.Lock()
+		m.failNextSteer, m.vagueSteer = true, vague
+		m.mu.Unlock()
+		if err := h.Steer(agents.TurnInput{Prompt: "task", ClientMessageID: "p1", Origin: agents.Origin{Kind: agents.OriginMember}}); err != nil {
+			t.Fatal(err)
+		}
+		DropHandle(h.name)
+		mu.Lock()
+		if unsent, told := got["p1"]; !told || unsent == vague {
+			t.Errorf("vague answer %v: told %v, unsent %v", vague, told, unsent)
+		}
+		mu.Unlock()
 	}
 }

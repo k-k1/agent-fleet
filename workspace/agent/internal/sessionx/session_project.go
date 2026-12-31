@@ -345,6 +345,7 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 	defer unlock()
 	p, ok := projectPrompts.Read(name)
 	m, found := session.ReadMeta(name)
+	m.InitialPromptState = promptState(m)
 	if !ok || !found || p.ID != q.Prompt {
 		httpx.WriteErr(w, http.StatusNotFound, "project_prompt_not_found", "this session has no such first prompt")
 		return
@@ -526,7 +527,7 @@ func raiseProjectPrompt(name string, p projectPrompt, seen string, again, duplic
 	// Checked: an attempt sent over a state that still says "failed" would be sent again later
 	// without a word about a duplicate.
 	_, wrote, werr := updateSessionMetaChecked(name, func(m *session.Meta) bool {
-		prev = m.InitialPromptState
+		prev = promptStateLocked(*m)
 		if prev == session.InitialPromptPending || p.Attempts > 1 && (prev != seen || prev == session.InitialPromptDelivered || !again || prev != session.InitialPromptFailed && !duplicate) {
 			return false
 		}
@@ -538,8 +539,12 @@ func raiseProjectPrompt(name string, p projectPrompt, seen string, again, duplic
 		raised = raiseInitialPromptLocked(name)
 		return true
 	})
-	if err == nil {
+	if werr != nil {
 		err = werr
+		p.Attempts-- // it was not begun: a first delivery stays one
+		if back := projectPrompts.Write(name, p); back != nil {
+			log.Printf("session %s: an attempt at its first prompt that was not begun stays counted: %v", name, back)
+		}
 	}
 	if !wrote {
 		raised = 0

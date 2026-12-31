@@ -490,6 +490,45 @@ func TestAnUnrecordedAttemptIsNotSent(t *testing.T) {
 	p.wantCoordinator(m.Name)
 }
 
+func TestAFirstDeliveryThatCouldNotBeginStaysTheFirst(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	m := p.starting(map[string]any{"kind": "codex", "driver": "managed", "project_files": true})
+	stored, _ := projectPrompts.Read(m.Name)
+	deliver := map[string]any{"session": m.Name, "prompt": stored.ID, "files": []string{p.upload(m)}}
+	dir := filepath.Dir(session.MetaPath(m.Name))
+	beforeProjectRaise = func() { _ = os.Chmod(dir, 0o500) }
+	t.Cleanup(func() { beforeProjectRaise = nil; _ = os.Chmod(dir, 0o700) })
+	if status, out := p.signed(HandleProjectDeliver, deliver); status != http.StatusInternalServerError || len(p.sent) != 0 {
+		t.Errorf("sent: %d %v", status, out)
+	}
+	beforeProjectRaise = nil
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if status, out := p.signed(HandleProjectDeliver, deliver); status != http.StatusOK || len(p.sent) != 1 {
+		t.Errorf("the same request once there was room: %d %v", status, out)
+	}
+	p.wantCoordinator(m.Name)
+}
+
+// The task arrived, and neither its receipt nor the end of its delivery could be saved.
+func TestAPendingThatNobodyWillSettle(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	m := p.starting(map[string]any{"kind": "codex", "driver": "managed"})
+	noteProjectPromptTaken(m.Name, p.sent[0].ClientMessageID)
+	UpdateSessionMeta(m.Name, func(m *session.Meta) bool {
+		m.InitialPromptState = session.InitialPromptPending
+		return true
+	})
+	stored, _ := projectPrompts.Read(m.Name)
+	again := map[string]any{"session": m.Name, "prompt": stored.ID, "again": true}
+	if status, out := p.signed(HandleProjectDeliver, again); status != http.StatusConflict || errCode(out) != "project_prompt_sent" {
+		t.Errorf("sent again without a word about a duplicate: %d %v", status, out)
+	}
+	p.wantCoordinator(m.Name)
+	p.coordinator(map[string]any{"coordinator_replaces": m.Name})
+}
+
 // The list can show a starting session by its pane before it has a record.
 func TestALaunchGivesWayToWhoeverHoldsItsSession(t *testing.T) {
 	p := newCoordinatorProbe(t)

@@ -41,6 +41,9 @@ type TurnInput struct {
 	// held input is found by its row whatever id the driver gives it, and a drop names the row.
 	// Empty for input that owes no report.
 	Instr string
+	// MaybeSent marks an input that is queued after a call whose outcome is unknown: the runtime can
+	// have it already, whatever becomes of it in the queue.
+	MaybeSent bool
 
 	// queuedAt is when a held input was first queued, kept across a restart (heldpeers.go).
 	queuedAt time.Time
