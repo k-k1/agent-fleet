@@ -117,6 +117,27 @@ describe("an agent's page", () => {
     expect(rows("opencode").find(([r]) => r === "openai-api")?.[2]).toBe(t("agentpage.open", { name: t("cred.card_openai_key") }));
   });
 
+  it("asks for attention to an expired login the Agent still counts as usable", async () => {
+    kinds = catalogOf([{ ...CLAUDE, usableRoutes: ["anthropic-subscription", "anthropic-api"] }]);
+    conns = { claude: { connected: true, expired: true } };
+    await mount();
+    expect(rows("claude").map((r) => r.slice(0, 2))).toEqual([
+      ["anthropic-subscription", t("agentpage.state_attention")],
+      ["anthropic-api", t("agentpage.state_usable")],
+    ]);
+    expect(overview()).toEqual([["claude", t("agentpage.state_attention")]]);
+    const runsOn = page("agents").querySelector('tr[data-agent="claude"] td:last-child')!.textContent;
+    expect(runsOn).toBe(t("cred.route.anthropic-api"));
+  });
+
+  it("does not call a login ready before the connections are in", async () => {
+    conns = { error: { code: "http_502" } };
+    await mount();
+    expect(rows("claude").map((r) => r[1] ?? "")).toEqual(["", t("agentpage.state_none")]);
+    expect(page("claude").querySelector(".agent-page-name .agent-state")?.textContent ?? "").toBe("");
+    expect(page("agents").querySelector('tr[data-agent="claude"] td:last-child')!.textContent).toBe("");
+  });
+
   it("gives no state of a provider the Agent could not tell in time", async () => {
     kinds = catalogOf([{ ...CLAUDE, usableRoutes: undefined }]);
     await mount();

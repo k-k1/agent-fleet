@@ -133,7 +133,7 @@ describe("the rail of the Agents scope", () => {
     answers["api/connections"] = { error: { code: "http_502" } };
     await open("agents");
     expect(rail().slice(1, 3)).toEqual([
-      [t("set.group_agents_used"), `claude ${t("agentpage.state_usable")}`, `copilot ${t("agentpage.state_usable")}`],
+      [t("set.group_agents_used"), "claude", "copilot"],
       [t("set.group_agents_other"), "codex", `kiro ${t("common.off")}`],
     ]);
     const content = document.querySelector<HTMLElement>(".settings-content")!;

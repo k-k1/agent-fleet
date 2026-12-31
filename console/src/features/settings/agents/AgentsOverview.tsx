@@ -3,7 +3,7 @@ import { kindDisplayName } from "../../../lib/sessionkind.ts";
 import { OwnSettingsLine, UnusableLine } from "../credentials/MemberLines.tsx";
 import { useSettingsUI } from "../store.ts";
 import { AccessNotice } from "./AccessNotice.tsx";
-import { agentState, isNamed, type AgentAccess } from "./agentAccess.ts";
+import { agentState, isNamed, routeState, type AgentAccess } from "./agentAccess.ts";
 import { CARD_KINDS } from "./agentPages.ts";
 import { AgentStateLabel } from "./AgentStateLabel.tsx";
 
@@ -41,7 +41,7 @@ export function AgentsOverview({ access }: { access: AgentAccess }) {
                 <td>
                   <AgentStateLabel state={agentState(k, access)} />
                 </td>
-                <td>{(catalog.kinds?.get(k)?.usableRoutes ?? []).map((r) => tr(("cred.route." + r) as MsgKey)).join(", ")}</td>
+                <td>{(catalog.kinds?.get(k)?.usableRoutes ?? []).filter((r) => routeState(k, r, access) === "usable").map((r) => tr(("cred.route." + r) as MsgKey)).join(", ")}</td>
               </tr>
             ))}
           </tbody>

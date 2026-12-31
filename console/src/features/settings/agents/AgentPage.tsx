@@ -117,7 +117,7 @@ export function AgentPage({ kind, access }: { kind: CardKind; access: AgentAcces
               {keys}
             </section>
           )}
-          <AgentProviders kind={kind} live={live} />
+          <AgentProviders kind={kind} access={access} />
           {live && (
             <Behavior
               {...cli}

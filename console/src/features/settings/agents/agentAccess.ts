@@ -98,6 +98,22 @@ export const isNamed = (kind: CardKind, catalog: Pick<MemberCatalog, "kinds" | "
 
 export type AgentState = "usable" | "attention" | "used-up" | "none" | "off" | "unknown";
 
+/** The route of the agent's own login, which is what `expired` of its connection is about. */
+const loginRoute = (kind: CardKind) => CARD_ROUTES[kind]?.find((r) => /-(login|subscription)$/.test(r));
+const connOf = (kind: CardKind, conns: ConnectionsStatus | null) => conns?.[kind as keyof ConnectionsStatus] as ProviderConn | undefined;
+
+/** The state of one route of an agent. The Agent counts a login as usable while its file is there, so
+ *  whether it has expired is only in the connections, and the login says nothing before they are in. */
+export function routeState(kind: CardKind, route: string, access: Pick<AgentAccess, "catalog" | "conns">): AgentState {
+  const live = access.catalog.kinds?.get(kind);
+  const login = route === loginRoute(kind);
+  if (login && connOf(kind, access.conns)?.expired) return "attention";
+  if (exhaustedRoutes(live).some((p) => p.route === route)) return "used-up";
+  if (!live?.usableRoutes) return "unknown";
+  if (!live.usableRoutes.includes(route)) return "none";
+  return login && !access.conns ? "unknown" : "usable";
+}
+
 /** Whether the rail lists the agent apart from those in use. The connections do not have to be in for
  *  it, or most agents would move from one group to the other as they arrive. */
 export function isIdle(kind: CardKind, access: Pick<AgentAccess, "catalog" | "conns">): boolean {
@@ -110,11 +126,12 @@ export function agentState(kind: CardKind, access: Pick<AgentAccess, "catalog" |
   const offer = pageOffer(kind, access.catalog);
   if (offer === "off") return "off";
   if (offer !== "on") return "unknown";
-  const conn = access.conns?.[kind as keyof ConnectionsStatus] as ProviderConn | undefined;
+  const conn = connOf(kind, access.conns);
   if (conn?.expired) return "attention";
   const live = access.catalog.kinds?.get(kind);
   const usable = live?.usableRoutes;
-  if (usable?.length) return "usable";
+  // A login that may have expired leaves the agent's state open, whatever else it can run on.
+  if (usable?.length) return usable.some((r) => routeState(kind, r, access) === "unknown") ? "unknown" : "usable";
   // A budget that resets by itself is nothing the member can connect.
   if (usable && exhaustedRoutes(live).length > 0) return "used-up";
   // A sign-in that has expired leaves no usable route either, and only the connections tell the two apart.

@@ -3,9 +3,11 @@ import { exhaustedRoutes } from "../../../agents/launchAccess.ts";
 import { Button } from "../../../ui/Button.tsx";
 import { UsedUpKindHints } from "../../repos/UsedUpKindHints.tsx";
 import { KEY_CARDS, SHARED_CARDS } from "../credentials/cardTables.ts";
-import { allowedRoutesOf, type LiveKind } from "../credentials/memberCatalog.ts";
+import { allowedRoutesOf } from "../credentials/memberCatalog.ts";
 import { CREDENTIAL_USE } from "../credentials/usableBy.ts";
 import { useSettingsUI } from "../store.ts";
+import { routeState, type AgentAccess } from "./agentAccess.ts";
+import type { CardKind } from "./agentPages.ts";
 import { AgentStateLabel } from "./AgentStateLabel.tsx";
 
 type Payer = "subscription" | "metered" | "aws" | "own-server" | "provided";
@@ -52,8 +54,9 @@ const sharedCardOf = (kind: string, route: string) =>
 
 /** The providers an agent can run on, out of the live catalogue: one the policy forbids is not named
  *  (ADR 0138 D10a). A single one is listed too: nothing else on the page says who is paid for it. */
-export function AgentProviders({ kind, live }: { kind: string; live: LiveKind | undefined }) {
+export function AgentProviders({ kind, access }: { kind: CardKind; access: AgentAccess }) {
   const tr = useT();
+  const live = access.catalog.kinds?.get(kind);
   const usedUp = exhaustedRoutes(live);
   const usable = live?.usableRoutes;
   const rows = [...new Set([...allowedRoutesOf(live), ...usedUp.map((p) => p.route)])]
@@ -75,11 +78,7 @@ export function AgentProviders({ kind, live }: { kind: string; live: LiveKind | 
               {tr(("cred.route." + route) as MsgKey)}
               {PAYER[route] && <span className={`agent-payer agent-payer--${PAYER[route]}`}>{tr(PAYER_LABEL[PAYER[route]])}</span>}
             </span>
-            {usedUp.some((p) => p.route === route) ? (
-              <AgentStateLabel state="used-up" />
-            ) : (
-              usable && <AgentStateLabel state={usable.includes(route) ? "usable" : "none"} />
-            )}
+            <AgentStateLabel state={routeState(kind, route, access)} />
             {shared && (
               <Button onClick={() => useSettingsUI.getState().openSettings("credentials", { target: shared })}>
                 {tr("agentpage.open", { name: nameOf(shared) })}
