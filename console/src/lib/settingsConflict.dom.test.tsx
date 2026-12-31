@@ -1096,6 +1096,24 @@ describe("a save that failed", { timeout: 60_000 }, () => {
 });
 
 describe("an Agent from before the edit route", { timeout: 60_000 }, () => {
+  it("is saved to by an edit when the workspace restarts between the two requests", async () => {
+    start({ chatSize: 15, tabSize: 4 });
+    agent.old = true;
+    const a = await openTab();
+    const send = agent.apiJSON;
+    agent.apiJSON = async (...args) => {
+      const answer = await send(...args);
+      if (agent.old) agent.stored = { ...agent.stored, tabSize: 8 }; // another device, too
+      agent.old = false;
+      return answer;
+    };
+    a.setSetting("chatSize", 17);
+    await settle();
+    expect(agent.requests.map((r) => r.method).slice(-4)).toEqual(["POST", "PUT", "GET", "POST"]);
+    expect(agent.stored).toMatchObject({ chatSize: 17, tabSize: 8 });
+    expect(a.prefsSyncState()).toBe("synced");
+  });
+
   it("is saved to as before, until the workspace restarts", async () => {
     start({ chatSize: 15, futureKey: 1 });
     agent.old = true;

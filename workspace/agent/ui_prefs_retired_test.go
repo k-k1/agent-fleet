@@ -2,7 +2,6 @@ package main
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -20,10 +19,7 @@ func TestRetiredMemoryReviewPrefsAreIgnoredOnReadAndDroppedOnSave(t *testing.T) 
 	}
 
 	body := `{"agentMemory":true,"memoryReview":"propose","memoryReviewAuto":true,"iconSet":"x"}`
-	req := httptest.NewRequest(http.MethodPut, "/env/ui-prefs", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	handlePutUIPrefs(rec, req)
+	rec := putPrefs(t, body, false)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("an unmarked write of the retired keys: %d %s", rec.Code, rec.Body)
 	}

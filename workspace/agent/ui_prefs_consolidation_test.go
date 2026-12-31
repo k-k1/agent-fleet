@@ -1,25 +1,36 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin/memberorigintest"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
 )
 
+// putPrefs makes body the whole preferences, by an edit of every key it holds or lacks.
 func putPrefs(t *testing.T, body string, sign bool) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPut, "/env/ui-prefs", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	if sign {
-		memberorigintest.Install(t).Sign(req, []byte(body))
+	var next map[string]any
+	if err := json.Unmarshal([]byte(body), &next); err != nil {
+		t.Fatal(err)
 	}
-	rec := httptest.NewRecorder()
-	handlePutUIPrefs(rec, req)
-	return rec
+	prev := uiprefs.Read()
+	changes := []map[string]any{}
+	for k, v := range next {
+		changes = append(changes, map[string]any{"path": []string{k}, "was": prev[k], "now": v})
+	}
+	for k, v := range prev {
+		if _, ok := next[k]; !ok {
+			changes = append(changes, map[string]any{"path": []string{k}, "was": v})
+		}
+	}
+	b, err := json.Marshal(changes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return editPrefs(t, string(b), sign)
 }
 
 // The consolidator sends memory text to a model and spends tokens unattended, so switching it on is

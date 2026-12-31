@@ -121,7 +121,7 @@ func TestSmokeUIPrefsRoundTrip(t *testing.T) {
 	if w := smokeDo(t, h, "GET", "/env/ui-prefs", "smoke-token", ""); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != "{}" {
 		t.Fatalf("initial prefs: %d %q", w.Code, w.Body.String())
 	}
-	if w := smokeDo(t, h, "PUT", "/env/ui-prefs", "smoke-token", `{"theme":"dark"}`); w.Code != http.StatusOK {
+	if w := smokeDo(t, h, "POST", "/env/ui-prefs/edit", "smoke-token", `{"changes":[{"path":["theme"],"now":"dark"}]}`); w.Code != http.StatusOK {
 		t.Fatalf("put prefs: %d %s", w.Code, w.Body.String())
 	}
 	w := smokeDo(t, h, "GET", "/env/ui-prefs", "smoke-token", "")
