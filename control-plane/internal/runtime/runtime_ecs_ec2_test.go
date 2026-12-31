@@ -1882,6 +1882,9 @@ func TestECSEC2LostSlotIsStoppedThoughItHoldsATaskENI(t *testing.T) {
 	if stop, detach := callIndex(h, "StopInstances i-dead"), callIndex(h, "DetachVolume vol-1"); stop < 0 || detach < stop {
 		t.Errorf("want the stop before the detach: %q", h.ec2.calls)
 	}
+	if len(h.ec2.stopForce) == 0 || !h.ec2.stopForce[0] {
+		t.Errorf("stopForce = %v, want a forced stop: the OS may not answer", h.ec2.stopForce)
+	}
 	if callIndex(h, "DetachVolume vol-1 force") >= 0 {
 		t.Errorf("the home was forced off: %q", h.ec2.calls)
 	}

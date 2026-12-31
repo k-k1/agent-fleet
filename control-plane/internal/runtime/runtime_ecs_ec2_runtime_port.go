@@ -397,7 +397,9 @@ func (e *ecsEC2Runtime) startFrom(ctx context.Context, gen int64) error {
 			// let State() keep saying `starting` off the claim.
 			e.setPhase("slot: replacing")
 			e.bg(ctx, func(c context.Context) {
-				defer e.setPhase("")
+				// Keeps a blocked phase (the second slot can end the Start with a reason) and a
+				// newer Start's phase.
+				defer e.clearProgressPhase(c, place.gen)
 				if e.startSuperseded(c, place) {
 					return
 				}
@@ -408,12 +410,15 @@ func (e *ecsEC2Runtime) startFrom(ctx context.Context, gen int64) error {
 				}
 				if perr != nil {
 					log.Printf("ecs-ec2 start: re-placing %s after losing slot %s: %v", e.base.name, place.instanceID, perr)
-					e.unclaim(c, place.volumeID)
+					e.unclaimUnlessSuperseded(c, place)
 					return
 				}
 				e.converge(c, next, prep, 0)
 			})
 			return nil
+		}
+		if errors.Is(err, errStartSuperseded) {
+			return err // the phase is the Stop's or the newer Start's by now
 		}
 		e.setPhase("")
 		return err

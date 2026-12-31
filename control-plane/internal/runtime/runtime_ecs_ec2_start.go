@@ -1072,76 +1072,121 @@ func (e *ecsEC2Runtime) abandonLostSlot(ctx context.Context, p ec2Placement, cau
 		log.Printf("ecs-ec2: leaving %s attached to the lost slot %s: %v", p.volumeID, p.instanceID, why)
 		return fmt.Errorf("%w (slot %s): %w", errHomeKept, p.instanceID, why)
 	}
-	// Each step that acts on the slot or its home runs through ifOwned (the waits between
+	// Each step that acts on the slot or its home runs through underStart (the waits between
 	// them do not): a Stop and a new Start can land during the minutes this takes, and the
-	// new Start may be using this very slot.
+	// new Start may be using this very slot. Not ifOwned: that one acts unguarded when the
+	// lock cannot be had, and answers "overtaken" for a count it could not read, which would
+	// end this Start without a reason.
 	//
 	// The Start count does not show an eviction, and the claim that keeps one away can expire
-	// during the wait for the registration: the box may be another member's by now. With the
-	// home still on it after the re-tag, whoever takes the home off later reads the tag.
-	var notOurs error
-	if !e.ifOwned(ctx, p, func(c context.Context) {
-		if notOurs = e.homeShownOn(c, p.volumeID, p.instanceID); notOurs != nil {
-			return
+	// during the wait for the registration: the box may be another member's by now. The mount
+	// lock keeps a release of this home out while the box is re-tagged, so no other member can
+	// be given the box between the look and the tag. The second look is for a release another
+	// Control Plane finished on a lost lease.
+	lctx, unlock, err := e.lockBounded(ctx, homeLockMount, e.base.name, quarantineLockBudget)
+	if err != nil {
+		return kept(err)
+	}
+	err = e.underStart(lctx, p, func(c context.Context) error {
+		if err := e.homeShownOn(c, p.volumeID, p.instanceID); err != nil {
+			return err
+		}
+		if err := homeGuardOf(lctx).check(); err != nil {
+			return err
 		}
 		if !e.markQuarantined(c, p.instanceID, cause) {
-			notOurs = errSlotNotRetagged
-			return
+			return errSlotNotRetagged
 		}
-		if notOurs = e.homeShownOn(c, p.volumeID, p.instanceID); notOurs != nil {
-			return
+		if err := e.homeShownOn(c, p.volumeID, p.instanceID); err != nil {
+			return err
 		}
 		e.deregisterSlot(c, p.instanceID)
-	}) {
-		return errStartSuperseded
-	}
-	if errors.Is(notOurs, errHomeLeftSlot) {
-		log.Printf("ecs-ec2: NOT stopping the lost slot %s: %v", p.instanceID, notOurs)
 		return nil
+	})
+	unlock()
+	// ended maps a step's error to abandonLostSlot's own answer.
+	ended := func(err error) error {
+		switch {
+		case errors.Is(err, errStartSuperseded):
+			return errStartSuperseded
+		case errors.Is(err, errHomeLeftSlot):
+			log.Printf("ecs-ec2: NOT stopping the lost slot %s: %v", p.instanceID, err)
+			return nil
+		}
+		return kept(err)
 	}
-	if notOurs != nil {
-		return kept(notOurs)
+	if err != nil {
+		return ended(err)
 	}
 	if err := e.waitTaskENIsGoneWithin(ctx, p.instanceID, lostSlotENIPolls); err != nil {
 		log.Printf("ecs-ec2: lost slot %s still holds a task ENI (%v); stopping it all the same", p.instanceID, err)
 	}
-	if !e.ifOwned(ctx, p, func(c context.Context) {
+	if err := e.underStart(ctx, p, func(c context.Context) error {
+		// The wait above is long enough for a release to have taken the home.
+		if err := e.homeShownOn(c, p.volumeID, p.instanceID); err != nil {
+			return err
+		}
+		// A refused stop ends it here: nothing below may take a `stopped` it did not cause.
 		if _, err := e.ec2.StopInstances(c, &ec2.StopInstancesInput{
 			InstanceIds: []string{p.instanceID},
 			// A graceful stop asks the OS to shut down; that is precisely what is broken.
 			Force: aws.Bool(true),
 		}); err != nil {
-			log.Printf("ecs-ec2: force-stopping the lost slot %s: %v", p.instanceID, err)
+			return fmt.Errorf("force-stop the slot: %w", err)
 		}
-	}) {
-		return errStartSuperseded
+		return nil
+	}); err != nil {
+		return ended(err)
 	}
 	if err := e.waitInstanceStopped(ctx, p.instanceID); err != nil {
 		return kept(err)
 	}
-	var detachErr error
-	if !e.ifOwned(ctx, p, func(c context.Context) {
-		if _, detachErr = e.ec2.DetachVolume(c, &ec2.DetachVolumeInput{
+	if err := e.underStart(ctx, p, func(c context.Context) error {
+		if _, err := e.ec2.DetachVolume(c, &ec2.DetachVolumeInput{
 			VolumeId:   aws.String(p.volumeID),
 			InstanceId: aws.String(p.instanceID),
-		}); detachErr != nil && errors.Is(e.homeShownOn(c, p.volumeID, p.instanceID), errHomeLeftSlot) {
-			detachErr = nil
+		}); err != nil && !errors.Is(e.homeShownOn(c, p.volumeID, p.instanceID), errHomeLeftSlot) {
+			return fmt.Errorf("detach the home from the stopped slot: %w", err)
 		}
-	}) {
-		return errStartSuperseded
+		return nil
+	}); err != nil {
+		if errors.Is(err, errStartSuperseded) {
+			return errStartSuperseded
+		}
+		return kept(err)
 	}
-	if detachErr != nil {
-		return kept(detachErr)
+	if err := e.waitHomeDetached(ctx, p.volumeID); err != nil {
+		return kept(err)
 	}
 	return nil
 }
 
-// errHomeKept is a lost slot the home could not be taken off, because the slot was not shown
-// to have stopped.
+// waitHomeDetached returns once the volume is attached nowhere. DetachVolume only accepts the
+// request: placed at once, the home still reads as on the old slot, or is refused by the next
+// one, and the Start fails or grows the pool for nothing.
+func (e *ecsEC2Runtime) waitHomeDetached(ctx context.Context, volumeID string) error {
+	for i := 0; i < homeDetachedPolls; i++ {
+		out, err := e.ec2.DescribeVolumes(ctx, &ec2.DescribeVolumesInput{VolumeIds: []string{volumeID}})
+		if err == nil && len(out.Volumes) == 1 && len(out.Volumes[0].Attachments) == 0 &&
+			out.Volumes[0].State == ec2types.VolumeStateAvailable {
+			return nil
+		}
+		if err := e.sleep(ctx, 2*time.Second); err != nil {
+			return err
+		}
+	}
+	return fmt.Errorf("%s is still being detached", volumeID)
+}
+
+// homeDetachedPolls x 2 s bounds waitHomeDetached. A stopped box lets go in seconds.
+const homeDetachedPolls = 30
+
+// errHomeKept is a lost slot the home could not be taken off: the slot was not re-tagged, was
+// not shown to have stopped, or did not let go of the volume. The wrapped error says which.
 var errHomeKept = errors.New("the home is still attached to the slot that stopped answering")
 
 // homeKeptWhy is what the member reads for it.
-const homeKeptWhy = "the slot this workspace was on stopped answering and has not been shut down yet; start again in a few minutes"
+const homeKeptWhy = "the slot this workspace was on stopped answering, and its home could not be moved yet; start again in a few minutes"
 
 // lostSlotENIPolls x 2 s is how long abandonLostSlot waits for the task ENI. Short: the wait
 // for the registration has used half the background budget (waitBudget) by then, and the rest
