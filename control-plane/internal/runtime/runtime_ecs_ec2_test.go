@@ -1736,6 +1736,7 @@ func TestECSEC2FailedMountLeavesTheServiceStopped(t *testing.T) {
 	// Start surfaces the mount failure on this (hot-slot) path; what matters here is
 	// what it left behind.
 	_ = h.rt.Start(ctx)
+	h.runDeferred(ctx)
 	pointed := false
 	for i, c := range h.ecs.updateCalls {
 		if aws.ToInt32(c.DesiredCount) == 1 {
@@ -4497,10 +4498,7 @@ func TestECSEC2QuarantinesASlotThatCannotMount(t *testing.T) {
 	h.ci.registered["i-bad"] = true
 	h.ssmc.fail["af-mount"] = true
 
-	err := h.rt.Start(ctx)
-	if err == nil {
-		t.Fatal("Start returned nil although the home could not be mounted")
-	}
+	startFailsToMount(t, ctx, h)
 	bad := h.ec2.instances["i-bad"]
 	if got := ec2TagValue(bad.Tags, EC2TagRole); got != ec2RoleQuarantined {
 		t.Errorf("slot af-role = %q, want %q — a slot left tagged `slot` is offered again", got, ec2RoleQuarantined)
@@ -4544,9 +4542,7 @@ func TestECSEC2QuarantineUnmountsBeforeItRetagsTheSlot(t *testing.T) {
 	h.ci.registered["i-bad"] = true
 	h.ssmc.fail["af-mount"] = true
 
-	if err := h.rt.Start(ctx); err == nil {
-		t.Fatal("Start returned nil although the home could not be mounted")
-	}
+	startFailsToMount(t, ctx, h)
 	if len(h.ssmc.denied) > 0 {
 		t.Fatalf("SSM commands sent to a box that was no longer af-role=slot: %q", h.ssmc.denied)
 	}
@@ -4633,9 +4629,7 @@ func TestECSEC2StartAfterQuarantineGrowsAFreshSlot(t *testing.T) {
 	h.ec2.addSlot("i-bad", "ap-northeast-1a", "m7i.large", true, false)
 	h.ci.registered["i-bad"] = true
 	h.ssmc.fail["af-mount"] = true
-	if err := h.rt.Start(ctx); err == nil {
-		t.Fatal("the first Start must fail; the mount does")
-	}
+	startFailsToMount(t, ctx, h)
 
 	// The box is repaired for nobody: the mount still fails on it. The second Start has
 	// to create a slot instead of reusing the quarantined one.
@@ -4670,9 +4664,7 @@ func TestECSEC2PoolStatusShowsQuarantinedSlots(t *testing.T) {
 	h.ec2.addSlot("i-bad", "ap-northeast-1a", "m7i.large", true, false)
 	h.ci.registered["i-bad"] = true
 	h.ssmc.fail["af-mount"] = true
-	if err := h.rt.Start(ctx); err == nil {
-		t.Fatal("the mount fails, so Start must")
-	}
+	startFailsToMount(t, ctx, h)
 
 	st, err := h.factory().PoolStatus(ctx)
 	if err != nil {
@@ -4708,9 +4700,7 @@ func quarantined(t *testing.T, ctx context.Context, h *ec2Harness) {
 	h.ec2.addSlot("i-bad", "ap-northeast-1a", "m7i.large", true, false)
 	h.ci.registered["i-bad"] = true
 	h.ssmc.fail["af-mount"] = true
-	if err := h.rt.Start(ctx); err == nil {
-		t.Fatal("the mount fails, so Start must")
-	}
+	startFailsToMount(t, ctx, h)
 }
 
 func TestECSEC2TerminatesAQuarantinedSlotWhenAnOperatorAsks(t *testing.T) {
@@ -5011,6 +5001,10 @@ func TestECSEC2ClearsThePhaseWhenTheStartFails(t *testing.T) {
 	}
 	if got := h.rt.BootPhase(); got != "" {
 		t.Errorf("phase %q survived a failed start", got)
+	}
+	h.runDeferred(ctx)
+	if got := h.rt.BootPhase(); got != "" {
+		t.Errorf("phase %q after the slot was quarantined", got)
 	}
 }
 
