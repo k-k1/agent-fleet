@@ -529,3 +529,150 @@ func TestECSEC2ReleaseDoesNotStopAQuarantinedSlotItMayNotTake(t *testing.T) {
 		})
 	}
 }
+
+// R1 read A's home on the slot, then paused. Meanwhile the home left, the slot went to B, and
+// A's late quarantine re-tagged it. R1's stop must not reach B's box, from either place.
+func TestECSEC2ReleaseDoesNotStopASlotItsHomeLeft(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		look int // the read of the box before which it changes hands
+	}{{"before the wait for the tasks", 1}, {"under the mount lock", 2}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := quarantineHarness(t)
+			h.ec2.addHomeVolume("vol-2", "M-2", "af-ws-acme-bob", "ap-northeast-1a")
+			looks := 0
+			h.rt.ec2 = describeWrap{ec2API: h.ec2, describe: func(_ context.Context, in *ec2.DescribeInstancesInput) (*ec2.DescribeInstancesOutput, error, bool) {
+				if len(in.InstanceIds) != 1 {
+					return nil, nil, false
+				}
+				if looks++; looks == tc.look {
+					h.ec2.volumes["vol-1"].Attachments = nil
+					h.ec2.attach("vol-2", "i-bad", time.Now())
+					h.ec2.setInstanceTag("i-bad", EC2TagRole, ec2RoleQuarantined)
+				}
+				return nil, nil, false
+			}}
+			if err := h.rt.releaseSlot(context.Background()); !errors.Is(err, errHomeLeftSlot) {
+				t.Errorf("err = %v, want errHomeLeftSlot", err)
+			}
+			if callIndex(h, "StopInstances") >= 0 {
+				t.Errorf("B's slot was stopped: %q", h.ec2.calls)
+			}
+		})
+	}
+}
+
+// volumeReads fails the reads of one volume by id that fail names, by their number.
+type volumeReads struct {
+	ec2API
+	n    *int
+	fail func(n int) bool
+}
+
+func (w volumeReads) DescribeVolumes(ctx context.Context, in *ec2.DescribeVolumesInput, o ...func(*ec2.Options)) (*ec2.DescribeVolumesOutput, error) {
+	if len(in.VolumeIds) == 1 {
+		if *w.n++; w.fail(*w.n) {
+			return nil, errors.New("throttled")
+		}
+	}
+	return w.ec2API.DescribeVolumes(ctx, in, o...)
+}
+
+// A quarantine that cannot read where the home is, or cannot re-tag the slot, cannot tell
+// whose box it is and leaves it running. The claim goes all the same.
+func TestECSEC2QuarantineStopsNothingItCannotShowIsItsOwn(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		locked   bool
+		fail     func(int) bool
+		retagErr bool
+		stopped  bool
+	}{
+		{"one throttled read is read again", true, func(n int) bool { return n == 1 }, false, true},
+		{"with the lock, the home cannot be read", true, func(int) bool { return true }, false, false},
+		{"without the lock, it cannot be read before the re-tag", false, func(int) bool { return true }, false, false},
+		{"without the lock, it cannot be read after the re-tag", false, func(n int) bool { return n > 1 }, false, false},
+		{"with the lock, the re-tag fails", true, func(int) bool { return false }, true, false},
+		{"without the lock, the re-tag fails", false, func(int) bool { return false }, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			h, a, _, st := twoReplicas(t)
+			homeOnSlot(h)
+			gen, err := a.beginStart(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := a.claim(ctx, "vol-1", "i-hot"); err != nil {
+				t.Fatal(err)
+			}
+			if tc.retagErr {
+				h.ec2.createTagsErr = map[string]error{ec2TagQuarantineReason: errors.New("throttled")}
+			}
+			if !tc.locked {
+				defer func(d time.Duration) { quarantineLockBudget = d }(quarantineLockBudget)
+				quarantineLockBudget = 50 * time.Millisecond
+				if ok, _ := st.AcquireCPLease(ctx, homeLockMount+a.base.name, "other-cp", time.Hour); !ok {
+					t.Fatal("seed lease")
+				}
+			}
+			reads := 0
+			a.ec2 = volumeReads{ec2API: h.ec2, n: &reads, fail: tc.fail}
+			a.quarantineSlot(ctx, ec2Placement{gen: gen, volumeID: "vol-1", instanceID: "i-hot"}, errors.New("mount failed"))
+			if reads == 0 {
+				t.Fatal("positive control: the home was never read")
+			}
+			if got := callIndex(h, "StopInstances") >= 0; got != tc.stopped {
+				t.Errorf("stopped = %v, want %v: %q", got, tc.stopped, ec2Calls(h))
+			}
+			if got := ec2TagValue(h.ec2.volumes["vol-1"].Tags, EC2TagClaim); got != "" {
+				t.Errorf("the claim on %s was kept", got)
+			}
+		})
+	}
+}
+
+// hangStop never answers a stop until its caller gives up.
+type hangStop struct{ ec2API }
+
+func (hangStop) StopInstances(ctx context.Context, _ *ec2.StopInstancesInput, _ ...func(*ec2.Options)) (*ec2.StopInstancesOutput, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestECSEC2OneLookReleaseGivesUpOnAStopNobodyAnswers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := inBubble(t, quarantineHarness(t))
+		h.ec2.setInstanceTag("i-bad", EC2TagRole, ec2RoleQuarantined)
+		h.rt.ec2 = hangStop{ec2API: h.ec2}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+		defer cancel()
+		start := time.Now()
+		err := h.rt.releaseSlot(withTasksGonePolls(ctx, tasksGoneOneLook))
+		if !errors.Is(err, errSlotNotReady) {
+			t.Errorf("err = %v, want errSlotNotReady", err)
+		}
+		if took := time.Since(start); took > 2*oneLookBudget {
+			t.Errorf("took %s", took)
+		}
+	})
+}
+
+// The one-look bounds are for a quarantined slot. An ordinary one that is on its way to
+// `stopped` is waited for, or the only slot an eviction could take would fail the Start.
+func TestECSEC2OneLookReleaseWaitsForAnOrdinaryStoppingSlot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := inBubble(t, quarantineHarness(t))
+		h.rt.sleep = sleepCtx
+		h.ec2.instances["i-bad"].State = &ec2types.InstanceState{Name: ec2types.InstanceStateNameStopping}
+		time.AfterFunc(time.Minute, func() {
+			h.ec2.mu.Lock()
+			defer h.ec2.mu.Unlock()
+			h.ec2.instances["i-bad"].State = &ec2types.InstanceState{Name: ec2types.InstanceStateNameStopped}
+		})
+		if err := h.rt.releaseSlot(withTasksGonePolls(context.Background(), tasksGoneOneLook)); err != nil {
+			t.Fatal(err)
+		}
+		wantReleased(t, h)
+	})
+}

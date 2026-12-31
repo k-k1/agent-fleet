@@ -861,8 +861,8 @@ func (e *ecsEC2Runtime) quarantineSlot(ctx context.Context, p ec2Placement, caus
 }
 
 // quarantineHome is quarantineSlot's steps 1-3 for a slot a home was attached to. false
-// means the slot is no longer this Start's to touch (superseded, or ownership could not be
-// shown, or the home has left it), and nothing more is to be done to it.
+// means the slot must not be stopped: it is no longer this Start's (superseded, or ownership
+// could not be shown), or the home was not shown to be on it, or it could not be re-tagged.
 //
 // The Start count alone does not show that the slot is still this Start's: an eviction takes
 // a home off without raising it, and the box is then another member's.
@@ -887,26 +887,29 @@ func (e *ecsEC2Runtime) quarantineHome(ctx context.Context, p ec2Placement, caus
 	lctx, unlock, err := e.lockBounded(ctx, homeLockMount, e.base.name, quarantineLockBudget)
 	if err != nil {
 		log.Printf("ecs-ec2: no mount lock for %s, so it stays attached to %s; quarantining the slot without the unmount if it is still this Start's: %v", p.volumeID, p.instanceID, err)
-		left := false
+		var keep error
 		if !e.ifOwned(ctx, p, func(c context.Context) {
-			if left = !e.homeStillOn(c, p); left {
+			if keep = e.homeShownOn(c, p.volumeID, p.instanceID); keep != nil {
 				return
 			}
-			e.markQuarantined(c, p.instanceID, cause)
+			if !e.markQuarantined(c, p.instanceID, cause) {
+				keep = errSlotNotRetagged
+				return
+			}
 			// Without the lock a release can have run beside the re-tag. With the home still on
 			// the box after it, whoever takes the home off later reads the tag.
-			left = !e.homeStillOn(c, p)
+			keep = e.homeShownOn(c, p.volumeID, p.instanceID)
 		}) {
 			log.Printf("ecs-ec2: NOT quarantining slot %s: it is no longer this Start's (a Stop or a newer Start took over)", p.instanceID)
 			return false
 		}
-		if left {
-			return e.quarantineHomeLeft(ctx, p)
+		if keep != nil {
+			return e.leaveSlotRunning(ctx, p, keep)
 		}
 	} else {
-		if !e.homeStillOn(lctx, p) {
+		if err := e.homeShownOn(lctx, p.volumeID, p.instanceID); err != nil {
 			unlock()
-			return e.quarantineHomeLeft(ctx, p)
+			return e.leaveSlotRunning(ctx, p, err)
 		}
 		// The unmounts run under the mount lock alone. A command not seen ending keeps the
 		// lock it was sent under for minutes (settleSlotCommands); on the claim lock that
@@ -922,12 +925,14 @@ func (e *ecsEC2Runtime) quarantineHome(ctx context.Context, p ec2Placement, caus
 				e.umountMemberEFS(lctx, p.instanceID)
 			}
 		}
+		retagged := false
 		owned = owned && e.ifOwned(lctx, p, func(c context.Context) {
-			if !e.markQuarantined(c, p.instanceID, cause) {
+			if retagged = e.markQuarantined(c, p.instanceID, cause); !retagged {
 				// Left attached, the home keeps the still af-role=slot box out of freeSlots;
 				// detached, the box would be offered to the next Start at once. Whoever
 				// releases it later gets the box again, and its next failed mount retries
-				// the quarantine.
+				// the quarantine. It is not stopped either: once the lock is given back an
+				// eviction may hand the box, by its tag an ordinary one, to another member.
 				log.Printf("ecs-ec2: leaving %s attached to %s: the slot could not be re-tagged", p.volumeID, p.instanceID)
 				return
 			}
@@ -954,15 +959,22 @@ func (e *ecsEC2Runtime) quarantineHome(ctx context.Context, p ec2Placement, caus
 			log.Printf("ecs-ec2: NOT quarantining slot %s: it is no longer this Start's (a Stop or a newer Start took over)", p.instanceID)
 			return false
 		}
+		if !retagged {
+			return e.leaveSlotRunning(ctx, p, errSlotNotRetagged)
+		}
 	}
 	return true
 }
 
-// quarantineHomeLeft ends a quarantine whose home is no longer on the slot: the box may be
-// another member's by now, so it is neither stopped nor unmounted from.
-func (e *ecsEC2Runtime) quarantineHomeLeft(ctx context.Context, p ec2Placement) bool {
-	log.Printf("ecs-ec2: NOT quarantining slot %s: %s is no longer on it", p.instanceID, p.volumeID)
-	e.unclaimIfOurs(ctx, p)
+var errSlotNotRetagged = errors.New("the slot could not be re-tagged")
+
+// leaveSlotRunning ends a quarantine that may not stop the box, which may be another member's
+// by now. The claim goes, so this member can start again.
+func (e *ecsEC2Runtime) leaveSlotRunning(ctx context.Context, p ec2Placement, why error) bool {
+	log.Printf("ecs-ec2: NOT stopping slot %s: %v", p.instanceID, why)
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), quarantineStopBudget)
+	defer cancel()
+	e.unclaimIfOurs(cctx, p)
 	return false
 }
 
