@@ -6,17 +6,27 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 )
 
+// presenting counts the attempts the reader started. One left behind by a test would read what the
+// next one sets.
+var presenting sync.WaitGroup
+
+func init() { goPresent = func(f func()) { presenting.Go(f) } }
+
 func withProjectBlock(t *testing.T, f func(string) (string, error)) {
 	t.Helper()
 	prev, pause := agents.ProjectBlock, projectRetry
 	agents.ProjectBlock, projectRetry = f, time.Millisecond
-	t.Cleanup(func() { agents.ProjectBlock, projectRetry = prev, pause })
+	t.Cleanup(func() {
+		presenting.Wait()
+		agents.ProjectBlock, projectRetry = prev, pause
+	})
 }
 
 func (m *mockCodexServer) methods() (out []string) {
@@ -297,6 +307,98 @@ func TestASecondCompactionGoesAheadOfTheInputToo(t *testing.T) {
 	}
 	if got := mock.sent(); got != "turn/start thread/inject_items thread/inject_items turn/steer" {
 		t.Errorf("the order is %s", got)
+	}
+	completeTurn(t, mock, h, 1)
+	waitPumpDone(t, h)
+}
+
+// Input that waits for the connection's other writers can be overtaken by a compaction.
+func TestInputAtTheWriterIsHeldBack(t *testing.T) {
+	mock, cl := newMockCodexServer(t)
+	h := newCodexTestHandle(t, cl, "sblock9")
+	registerCodexTestHandle(t, h)
+	withProjectBlock(t, func(string) (string, error) { return "[block]", nil })
+	startLong(t, mock, h)
+	cl.wmu.Lock()
+	done := make(chan error, 1)
+	go func() { done <- h.Steer(memberInput("more", "af_more")) }()
+	time.Sleep(50 * time.Millisecond) // until it waits to write
+	h.project.compacted()
+	cl.wmu.Unlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := mock.sent(); got != "turn/start thread/inject_items turn/steer" {
+		t.Errorf("the order is %s", got)
+	}
+	completeTurn(t, mock, h, 1)
+	waitPumpDone(t, h)
+}
+
+// A compaction before the block is written needs no second block.
+func TestABlockSettlesWhatWasNotedBeforeIt(t *testing.T) {
+	mock, cl := newMockCodexServer(t)
+	h := newCodexTestHandle(t, cl, "sblock10")
+	asked := 0
+	withProjectBlock(t, func(string) (string, error) {
+		if asked++; asked == 1 {
+			h.project.compacted()
+		}
+		return "[block]", nil
+	})
+	h.project.compacted()
+	if err := h.settleProject(cl); err != nil || mock.callCount("thread/inject_items") != 1 {
+		t.Errorf("%v, %s", err, mock.sent())
+	}
+}
+
+// Codex can take the item and fail afterwards. Only a refused request certainly did nothing.
+func TestAFailedRequestIsLookedUpUnlessItWasRefused(t *testing.T) {
+	for code, want := range map[int]int{-32603: 1, -32600: 2} {
+		mock, cl := newMockCodexServer(t)
+		h := newCodexTestHandle(t, cl, "sblock11")
+		withProjectBlock(t, func(string) (string, error) { return "[block]", nil })
+		_, write := logOf(t, h.tid)
+		first := true
+		mock.mu.Lock()
+		mock.onInject = func(id json.RawMessage) {
+			if !first {
+				mock.result(id, map[string]any{})
+				return
+			}
+			first = false
+			write(compactedLine, injectedLine)
+			mock.write(map[string]any{"id": id, "error": map[string]any{"code": code, "message": "failed"}})
+		}
+		mock.mu.Unlock()
+		h.project.compacted()
+		h.presentProject(cl)
+		if n := mock.callCount("thread/inject_items"); n != want || !h.project.paid() {
+			t.Errorf("after %d: sent %d times, want %d", code, n, want)
+		}
+	}
+}
+
+// The limit holds for the whole wait, that for another attempt included.
+func TestInputDoesNotWaitLongerThanTheLimit(t *testing.T) {
+	mock, cl := newMockCodexServer(t)
+	h := newCodexTestHandle(t, cl, "sblock12")
+	registerCodexTestHandle(t, h)
+	withProjectBlock(t, func(string) (string, error) { return "[block]", nil })
+	startLong(t, mock, h)
+	mock.mu.Lock()
+	mock.onInject = func(json.RawMessage) {}
+	mock.mu.Unlock()
+	wait := projectTimeout
+	t.Cleanup(func() { projectTimeout = wait })
+	h.project.compacted()
+	h.project.slot() <- struct{}{} // an attempt that does not end
+	projectTimeout = 100 * time.Millisecond
+	if err := h.Steer(memberInput("more", "af_more")); err != nil {
+		t.Fatal(err)
+	}
+	if got := mock.sent(); got != "turn/start turn/steer" || h.project.paid() {
+		t.Errorf("sent %s", got)
 	}
 	completeTurn(t, mock, h, 1)
 	waitPumpDone(t, h)

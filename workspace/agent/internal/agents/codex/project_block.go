@@ -3,6 +3,7 @@ package codex
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -25,6 +26,9 @@ const (
 // projectRetry is the pause between two attempts to present the block.
 var projectRetry = 2 * time.Second
 
+// goPresent is a seam: a test waits for what it starts.
+var goPresent = func(f func()) { go f() }
+
 type blockState int
 
 const (
@@ -34,24 +38,25 @@ const (
 )
 
 // projectDebt says whether the thread still has to get the project's block. mu is held only for the
-// fields, as the reader of the connection takes it; sending is held for a whole attempt, so that
-// input waits for one under way. sending is never taken with the handle's mu held.
+// fields, as the reader of the connection and its writers take it. One attempt runs at a time, and
+// input waits for it, never with the handle's mu held.
 type projectDebt struct {
-	sending sync.Mutex
 	// inflight is the request whose answer is still out, also after an attempt stopped waiting for
-	// it: the server can carry it out at any time, so no second one is sent before it. Held by sending.
+	// it: the server can carry it out at any time, so no second one is sent before it. The attempt's own.
 	inflight *blockRequest
 
-	mu    sync.Mutex
-	state blockState
-	seq   int // grows with every event: a request settles only what was known when it was sent
+	mu      sync.Mutex
+	attempt chan struct{} // holds one value while an attempt runs; see slot
+	state   blockState
+	seq     int // grows with every event: a request settles only what was known when it was sent
 }
 
 type blockRequest struct {
 	cl   *appClient
-	seq  int
 	done chan struct{}
-	err  error // once done is closed
+	// Once done is closed.
+	seq int
+	err error
 }
 
 // compacted notes a compaction that was seen to complete.
@@ -72,6 +77,22 @@ func (d *projectDebt) read() (blockState, int) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.state, d.seq
+}
+
+// slot is what an attempt puts a value into. Not a mutex: the wait for it has a limit.
+func (d *projectDebt) slot() chan struct{} {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.attempt == nil {
+		d.attempt = make(chan struct{}, 1)
+	}
+	return d.attempt
+}
+
+// paid reports that nothing is owed.
+func (d *projectDebt) paid() bool {
+	state, _ := d.read()
+	return state == blockThere
 }
 
 // settle records what was found out about the state at seq.
@@ -101,34 +122,55 @@ var projectTimeout = 10 * time.Second
 
 var errBlockUnanswered = errors.New("no answer yet")
 
-// settleProject gives the thread the block it lacks. Everything that sends input calls it first, so
-// that the input does not get ahead of the block; the input goes out also when this fails, and the
-// next one tries again.
-func (h *threadHandle) settleProject(cl *appClient) error {
-	d := &h.project
-	if state, _ := d.read(); state == blockThere {
-		return nil
-	}
-	d.sending.Lock()
-	defer d.sending.Unlock()
-	late := time.NewTimer(projectTimeout)
-	defer late.Stop()
-	// Again while there is something newer than what the last round settled, such as a compaction
-	// that took the block just put in.
+// afterProject sends input that must not get ahead of the block. send passes admit on to the write
+// (appClient.writeIf), and is called again when a compaction was noted while it waited there. The
+// input goes out also when the block cannot be put in; the next one tries again.
+func (h *threadHandle) afterProject(cl *appClient, send func(admit func() bool) error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), projectTimeout)
+	defer cancel()
 	for {
-		if state, _ := d.read(); state == blockThere {
-			return nil
+		admit := h.project.paid
+		if h.settleWithin(ctx, cl) != nil {
+			admit = nil
 		}
-		if err := h.stepProject(cl, late.C); err != nil {
-			log.Printf("codex managed: present the project again to %s: %v", h.name, err)
+		if err := send(admit); !errors.Is(err, errNotAdmitted) {
 			return err
 		}
 	}
 }
 
+// settleProject gives the thread the block it lacks.
+func (h *threadHandle) settleProject(cl *appClient) error {
+	ctx, cancel := context.WithTimeout(context.Background(), projectTimeout)
+	defer cancel()
+	return h.settleWithin(ctx, cl)
+}
+
+func (h *threadHandle) settleWithin(ctx context.Context, cl *appClient) error {
+	d := &h.project
+	if d.paid() {
+		return nil
+	}
+	select {
+	case d.slot() <- struct{}{}:
+	case <-ctx.Done():
+		return errBlockUnanswered
+	}
+	defer func() { <-d.slot() }()
+	// Again while there is something newer than what the last round settled, such as a compaction
+	// that took the block just put in.
+	for !d.paid() {
+		if err := h.stepProject(ctx, cl); err != nil {
+			log.Printf("codex managed: present the project again to %s: %v", h.name, err)
+			return err
+		}
+	}
+	return nil
+}
+
 // stepProject finds out that nothing is owed, or sends the block and waits for the answer. Caller
-// holds project.sending.
-func (h *threadHandle) stepProject(cl *appClient, late <-chan time.Time) error {
+// runs the attempt.
+func (h *threadHandle) stepProject(ctx context.Context, cl *appClient) error {
 	d := &h.project
 	if d.inflight == nil {
 		state, seq := d.read()
@@ -140,17 +182,19 @@ func (h *threadHandle) stepProject(cl *appClient, late <-chan time.Time) error {
 			d.settle(seq, blockThere)
 			return nil
 		}
-		r := &blockRequest{cl: cl, seq: seq, done: make(chan struct{})}
+		r := &blockRequest{cl: cl, done: make(chan struct{})}
 		d.inflight = r
 		go func() {
-			_, r.err = cl.call("thread/inject_items", params, 0) // ends with the connection at the latest
+			// It ends with the connection at the latest. What was noted up to the write is behind the
+			// block, so the block settles that too.
+			_, r.err = cl.callIf("thread/inject_items", params, 0, func() bool { _, r.seq = d.read(); return true })
 			close(r.done)
 		}()
 	}
 	r := d.inflight
 	select {
 	case <-r.done:
-	case <-late:
+	case <-ctx.Done():
 		return errBlockUnanswered
 	}
 	d.inflight = nil
@@ -159,8 +203,8 @@ func (h *threadHandle) stepProject(cl *appClient, late <-chan time.Time) error {
 	case r.err == nil:
 		d.settle(r.seq, blockThere)
 		return nil
-	case errors.As(r.err, &refused):
-		d.settle(r.seq, blockGone)
+	case errors.As(r.err, &refused) && refused.Code <= -32600 && refused.Code >= -32602:
+		d.settle(r.seq, blockGone) // refused as a request; any other error can come after the item was taken
 	default:
 		d.settle(r.seq, blockUnsure) // it can have got in without the answer
 	}
