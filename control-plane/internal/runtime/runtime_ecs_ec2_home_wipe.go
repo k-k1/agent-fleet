@@ -156,10 +156,14 @@ func (e *ecsEC2Runtime) wipeMountedHome(ctx context.Context, p ec2Placement) err
 	}
 	// Stop only set the desired count to 0; the old task may still be draining, and it
 	// holds the home as its bind mount.
-	if err := e.waitTasksGone(ctx); err != nil {
+	if err := e.waitTasksGone(ctx, p.instanceID); err != nil {
 		return fmt.Errorf("wait for the old task: %w", err)
 	}
-	if err := e.runOnSlot(ctx, p.instanceID, cmd); err != nil {
+	// The wait can outlast a Stop and a newer Start, whose task this would delete under.
+	if e.superseded(ctx, p) {
+		return errStartSuperseded
+	}
+	if err := e.runOnSlot(ctx, p.instanceID, guardedWipeCommand(e.homeMountPoint(), slotProc, cmd)); err != nil {
 		return err
 	}
 	// Every mark this wipe covered: a Clean home removes ~/repos too, so a Recreate

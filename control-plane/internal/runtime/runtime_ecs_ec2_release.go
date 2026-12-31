@@ -44,7 +44,7 @@ func (e *ecsEC2Runtime) releaseSlotSince(ctx context.Context, gen int64) error {
 	if instanceID == "" {
 		return nil
 	}
-	if err := e.waitTasksGone(ctx); err != nil {
+	if err := e.waitTasksGone(ctx, instanceID); err != nil {
 		return err
 	}
 	if moved, err := e.startedSince(ctx, gen); err != nil {
@@ -87,7 +87,7 @@ func (e *ecsEC2Runtime) releaseSlotSince(ctx context.Context, gen int64) error {
 		return err
 	}
 	if running {
-		if err := e.umountHome(ctx, instanceID); err != nil {
+		if err := e.umountHomeForDetach(ctx, aws.ToString(vol.VolumeId), instanceID); err != nil {
 			return fmt.Errorf("umount %s on %s: %w", e.homeMountPoint(), instanceID, err)
 		}
 	}
@@ -244,26 +244,6 @@ func (e *ecsEC2Runtime) waitDetached(ctx context.Context, volumeID string) error
 			return nil
 		}
 		if err := e.sleep(ctx, 2*time.Second); err != nil {
-			return err
-		}
-	}
-}
-
-// waitTasksGone waits until the service actually has no task left. Detaching while the
-// container still holds the mount is the failure mode this exists to prevent.
-func (e *ecsEC2Runtime) waitTasksGone(ctx context.Context) error {
-	for {
-		s, ok, err := e.base.describeService(ctx)
-		if err != nil {
-			return err
-		}
-		if !ok || (s.RunningCount == 0 && s.PendingCount == 0) {
-			return nil
-		}
-		if s.DesiredCount > 0 {
-			return fmt.Errorf("service %s is at desired %d; not releasing its slot", e.base.name, s.DesiredCount)
-		}
-		if err := e.sleep(ctx, 3*time.Second); err != nil {
 			return err
 		}
 	}
