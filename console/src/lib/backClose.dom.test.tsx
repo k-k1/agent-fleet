@@ -9,12 +9,14 @@ let root: Root;
 let up: string[] = [];
 const Layer = ({ name }: { name: string }) => {
   useBackClose(() => {
+    if (name === locked) return "hold";
     up = up.filter((n) => n !== name);
     draw();
   });
   return null;
 };
 let strict = false;
+let locked = "";
 const draw = () => {
   const layers = up.map((n) => <Layer key={n} name={n} />);
   root.render(strict ? <StrictMode>{layers}</StrictMode> : layers);
@@ -41,6 +43,7 @@ beforeEach(() => {
   history.pushState({ at: "work" }, "");
   root = createRoot(document.createElement("div"));
   strict = false;
+  locked = "";
 });
 afterEach(async () => {
   await show();
@@ -161,4 +164,38 @@ it.each([
   await pressDuringStep(then.length - left.length);
   expect(up).toEqual(then.slice(0, -1));
   expect(await pressAll()).toEqual([then.slice(1).map((_, i) => then.slice(0, then.length - 2 - i)), "work"]);
+});
+
+it("restores the entries below a layer that holds on such a press", async () => {
+  await show("a", "x");
+  await show("a");
+  await show("a", "c");
+  locked = "c";
+  await pressDuringStep(1);
+  expect(up).toEqual(["a", "c"]);
+  await show("a");
+  await settle();
+  expect(await pressAll()).toEqual([[[]], "work"]);
+});
+
+it("restores them below a layer that took the entry of another before such a press landed", async () => {
+  await show("a", "x");
+  await show("a");
+  await show("a", "c");
+  await settle();
+  await show("a", "d");
+  await pressDuringStep(1);
+  expect(up).toEqual(["a"]);
+  expect(await pressAll()).toEqual([[[]], "work"]);
+});
+
+it("adds no entry where a held press lands right", async () => {
+  await show("a", "b");
+  const entries = history.length;
+  locked = "b";
+  await back();
+  await back();
+  expect([up, history.length - entries]).toEqual([["a", "b"], 0]);
+  locked = "";
+  expect(await pressAll()).toEqual([[["a"], []], "work"]);
 });

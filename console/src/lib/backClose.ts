@@ -30,8 +30,6 @@ type BackAnswer = void | "hold";
 interface Layer {
   cb: MutableRefObject<(() => BackAnswer) | undefined>;
   closedByBack: boolean;
-  /** Its entry came after a step back that was under way. */
-  late?: boolean;
 }
 
 const stack: Layer[] = [];
@@ -67,26 +65,24 @@ function wire(): void {
   window.addEventListener("popstate", () => {
     if (suppress > 0) {
       suppress--; // our own step back, not a user back-press
-      for (; waiting > 0; waiting--) {
-        stack[stack.length - waiting].late = true;
-        pushEntry(stack.length - waiting + 1);
-      }
+      for (; waiting > 0; waiting--) pushEntry(stack.length - waiting + 1);
       dropSpare();
       return;
     }
     const top = stack[stack.length - 1];
     if (!top) return;
     const below = stack.length - 1;
+    const landed: number = history.state?.afModal ? (history.state.depth ?? below) : 0;
     top.closedByBack = true; // the browser already popped this layer's entry
+    let need = below;
     if (top.cb.current?.() === "hold") {
       // The press is refused: restore the entry it consumed, or the next one would fall through to
       // the layer below, and then to the page behind the Console.
       top.closedByBack = false;
-      pushEntry(stack.length);
-    } else if (top.late) {
-      const landed: number = history.state?.afModal ? history.state.depth : 0;
-      for (let depth = landed + 1; depth <= Math.min(below, stack.length); depth++) pushEntry(depth);
+      need++;
     }
+    // A layer that closed others with it leaves fewer to restore.
+    for (let depth = landed + 1; depth <= Math.min(need, stack.length); depth++) pushEntry(depth);
   });
 }
 
