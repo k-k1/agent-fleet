@@ -464,6 +464,21 @@ describe("a launch that finishes late", () => {
     });
   });
 
+  it("starts the space form over for a space-seeded opening, and does not lock it", async () => {
+    await openAt("space");
+    await click(spaceGo());
+    await act(async () => {
+      useLaunchSeed.getState().set("newer text");
+      useLaunchSeed.getState().setSpace("old-aaa");
+    });
+    await openAt();
+    expect(document.querySelector<HTMLButtonElement>(".start-place-chip--btn")!.disabled).toBe(true); // the seeded space
+    expect(spaceGo().disabled).toBe(false);
+    await finish();
+    expect(hubBox()?.value).toBe("newer text");
+    expect(useLaunchSeed.getState()).toMatchObject({ prompt: "newer text", space: "old-aaa" });
+  });
+
   it("leaves a newer ordinary opening with its draft, and not locked", async () => {
     await openAt("space");
     await click(spaceGo());
@@ -545,5 +560,85 @@ describe("an SSM login", () => {
     await switchTo({ tenant: "other" });
     expect(byTest("ssm-login")).toBeNull();
     expect(hubBox()).not.toBeNull();
+  });
+
+  // A space-seeded opening starts the hub's contents over (#7474); the login is not one of them.
+  const seededOpening = async () => {
+    await act(async () => {
+      useLaunchSeed.getState().set("newer text", "newer title", "src", "p-1");
+      useLaunchSeed.getState().setSpace("old-aaa");
+    });
+    await openAt();
+  };
+  const otherSection = () => [...document.querySelectorAll<HTMLButtonElement>(".start-sec-head")].find((b) => b.textContent?.includes(t("start.sec_other")))!;
+
+  describe.each([["before its session was created", true], ["while the login was shown", false]])("with a space-seeded opening that arrived %s", (_name, before) => {
+    it.each(ends)("leaves the space's hub with its draft and seed when %s", async (_, id) => {
+      if (before) await seededOpening();
+      await created();
+      if (!before) await seededOpening();
+      expect(byTest("ssm-login")).not.toBeNull();
+      await click(byTest(id));
+      expect(byTest("ssm-login")).toBeNull();
+      expect(openSec()).toBe(t("start.sec_space"));
+      expect(otherSection().disabled).toBe(true); // the form is the seeded one
+      expect(hubBox()?.value).toBe("newer text");
+      expect(useLaunchSeed.getState()).toMatchObject({ prompt: "newer text", handoffId: "p-1", space: "old-aaa" });
+      expect(openSessionTerminal).toHaveBeenCalledTimes(id === "ssm-ready" ? 1 : 0);
+      expect(spaceGo().disabled).toBe(false);
+    });
+  });
+
+  it("does not lock the space-seeded hub while the older create is out", async () => {
+    const dialog = document.querySelector(".ui-modal");
+    await seededOpening();
+    expect(spaceGo().disabled).toBe(false);
+    // Mounted again it would come up over the login once that shows.
+    expect(document.querySelector(".ui-modal")).toBe(dialog);
+  });
+
+  it("neither locks nor unlocks an ordinary opening that came after the seeded one", async () => {
+    await seededOpening();
+    await act(async () => useLaunchSeed.getState().clear());
+    await openAt();
+    expect(spaceGo().disabled).toBe(false);
+  });
+
+  it("leaves the space-seeded hub's own launch locked when the older create answers", async () => {
+    const older = answer;
+    await seededOpening();
+    await click(spaceGo());
+    expect(createCalls()).toHaveLength(2);
+    const locked = () => document.querySelector(".ui-modal-lock")!.hasAttribute("inert");
+    expect(locked()).toBe(true);
+    await act(async () => older({ name: "ssm-1" }));
+    await settle();
+    expect(byTest("ssm-login")).not.toBeNull();
+    expect(locked()).toBe(true);
+  });
+
+  it("is still shown when the space-seeded hub was closed while its create was out", async () => {
+    await seededOpening();
+    await click(document.querySelector(`button[aria-label="${t("ui.close")}"]`));
+    expect(hubBox()).toBeNull();
+    await created();
+    await click(byTest("ssm-ready"));
+    expect(openSessionTerminal).toHaveBeenCalledWith("ssm-1");
+    expect(byTest("ssm-login")).toBeNull();
+  });
+
+  it("is not replaced by that of a second create while it is shown", async () => {
+    const first = answer;
+    await seededOpening();
+    await act(async () => useLaunchSeed.getState().clear());
+    await openAt("ssm");
+    await click(button("web"));
+    expect(createCalls()).toHaveLength(2);
+    await act(async () => first({ name: "ssm-1" }));
+    await settle();
+    await act(async () => answer({ name: "ssm-2" }));
+    await settle();
+    await click(byTest("ssm-ready"));
+    expect(openSessionTerminal).toHaveBeenCalledWith("ssm-1");
   });
 });
