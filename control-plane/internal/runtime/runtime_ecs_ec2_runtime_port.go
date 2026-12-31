@@ -395,7 +395,9 @@ func (e *ecsEC2Runtime) startFrom(ctx context.Context, gen int64) error {
 			// abandonLostSlot has freed the home; finding it another box is minutes of
 			// work, which is exactly what may not happen on this thread — so hand off and
 			// let State() keep saying `starting` off the claim.
-			e.setPhase("slot: replacing")
+			// A Stop can have come since: the phase would then outlive this Start, because
+			// the background half leaves a phase it does not own alone.
+			e.ifCurrentStart(ctx, place.gen, func() { e.setPhase("slot: replacing") })
 			e.bg(ctx, func(c context.Context) {
 				// Keeps a blocked phase (the second slot can end the Start with a reason) and a
 				// newer Start's phase.

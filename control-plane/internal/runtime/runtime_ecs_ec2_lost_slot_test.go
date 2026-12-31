@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -366,6 +367,170 @@ func TestECSEC2LostSlotLooksAgainBeforeEachStep(t *testing.T) {
 				t.Errorf("detached: %q", h.ec2.calls)
 			}
 		})
+	}
+}
+
+// A release that is taking the home off beside this Start has it read as gone from the slot
+// before it is. The home is placed only once it is off.
+func TestECSEC2LostSlotWaitsForAReleaseToFinish(t *testing.T) {
+	ctx := context.Background()
+	h := wedgedSlotHarness(t)
+	gen, err := h.rt.beginStart(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.ec2.volumes["vol-1"].Attachments[0].State = ec2types.VolumeAttachmentStateDetaching
+	sleeps := 0
+	h.rt.sleep = func(context.Context, time.Duration) error {
+		if sleeps++; sleeps == 3 {
+			h.ec2.volumes["vol-1"].Attachments = nil
+		}
+		return nil
+	}
+	p := ec2Placement{gen: gen, volumeID: "vol-1", instanceID: "i-dead"}
+	if err := h.rt.abandonLostSlot(ctx, p, errSlotLost); err != nil {
+		t.Fatal(err)
+	}
+	if left := h.ec2.volumes["vol-1"].Attachments; len(left) != 0 {
+		t.Errorf("answered that the home is off while it is %s", left[0].State)
+	}
+	if callIndex(h, "StopInstances") >= 0 {
+		t.Errorf("stopped a slot the home was leaving: %q", h.ec2.calls)
+	}
+
+	// Never read again: the answer says so, not that the detach is still running.
+	h.rt.ec2 = volumeReads{ec2API: h.ec2, n: new(int), fail: func(int) bool { return true }}
+	if err := h.rt.waitHomeOff(ctx, "vol-1", "i-dead"); err == nil || !strings.Contains(err.Error(), "throttled") {
+		t.Errorf("err = %v, want the failed read", err)
+	}
+}
+
+// slowReads runs after once the n-th read of the volume has its answer.
+type slowReads struct {
+	ec2API
+	n     int
+	after func()
+}
+
+func (w *slowReads) DescribeVolumes(ctx context.Context, in *ec2.DescribeVolumesInput, o ...func(*ec2.Options)) (*ec2.DescribeVolumesOutput, error) {
+	out, err := w.ec2API.DescribeVolumes(ctx, in, o...)
+	if w.n--; w.n == 0 {
+		w.after()
+	}
+	return out, err
+}
+
+// A lease can run out while AWS answers a read, before the timer that cancels the context has
+// run. Another Control Plane may own the home by then, so the write after the read is not sent.
+func TestECSEC2LostSlotSendsNothingOnALapsedLease(t *testing.T) {
+	const retag, deregister, stop = "the re-tag", "the deregistration", "the stop"
+	for _, tc := range []struct {
+		name string
+		read int // the read of the volume the lease runs out in; 0: the one of the cluster
+	}{{retag, 1}, {deregister, 0}, {stop, 3}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			h := wedgedSlotHarness(t)
+			h.rt.leases = newFakeLeaseStore()
+			var skew atomic.Int64
+			h.rt.now = func() time.Time { return time.Now().Add(time.Duration(skew.Load())) }
+			gen, err := h.rt.beginStart(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lapse := func() { skew.Store(int64(time.Hour)) }
+			if tc.read > 0 {
+				h.rt.ec2 = &slowReads{ec2API: h.ec2, n: tc.read, after: lapse}
+			} else {
+				h.ci.onDescribeCI = lapse
+			}
+			err = h.rt.abandonLostSlot(ctx, ec2Placement{gen: gen, volumeID: "vol-1", instanceID: "i-dead"}, errSlotLost)
+			if skew.Load() == 0 {
+				t.Fatal("positive control: the lease never ran out")
+			}
+			if !errors.Is(err, errHomeKept) {
+				t.Errorf("err = %v, want errHomeKept", err)
+			}
+			if role := ec2TagValue(h.ec2.instances["i-dead"].Tags, EC2TagRole); (role == ec2RoleSlot) != (tc.name == retag) {
+				t.Errorf("af-role = %q", role)
+			}
+			if got := len(h.ci.deregistered); (got > 0) != (tc.name == stop) {
+				t.Errorf("deregistered %v", h.ci.deregistered)
+			}
+			if callIndex(h, "StopInstances") >= 0 || callIndex(h, "DetachVolume") >= 0 {
+				t.Errorf("went on without the lease: %q", h.ec2.calls)
+			}
+		})
+	}
+}
+
+// The look before the stop and the stop are one step under the mount lock: a release between
+// them could hand the slot to another member.
+func TestECSEC2LostSlotStopsUnderTheMountLock(t *testing.T) {
+	ctx := context.Background()
+	h := wedgedSlotHarness(t)
+	st := newFakeLeaseStore()
+	h.rt.leases = st
+	gen, err := h.rt.beginStart(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &stopSeen{ec2API: h.ec2, free: func() bool {
+		ok, _ := st.AcquireCPLease(ctx, homeLockMount+h.rt.base.name, "a-release", time.Hour)
+		return ok
+	}}
+	h.rt.ec2 = w
+	if err := h.rt.abandonLostSlot(ctx, ec2Placement{gen: gen, volumeID: "vol-1", instanceID: "i-dead"}, errSlotLost); err != nil {
+		t.Fatal(err)
+	}
+	if !w.seen || w.wasFree {
+		t.Errorf("stop sent = %v with the mount lock free = %v, want it sent under the lock", w.seen, w.wasFree)
+	}
+}
+
+type stopSeen struct {
+	ec2API
+	free          func() bool
+	seen, wasFree bool
+}
+
+func (w *stopSeen) StopInstances(ctx context.Context, in *ec2.StopInstancesInput, o ...func(*ec2.Options)) (*ec2.StopInstancesOutput, error) {
+	w.seen, w.wasFree = true, w.free()
+	return w.ec2API.StopInstances(ctx, in, o...)
+}
+
+// A Stop that lands while a request waits for the home to come off owns the phase from then on.
+func TestECSEC2LostSlotLeavesNoPhaseAfterAStop(t *testing.T) {
+	ctx := context.Background()
+	h := wedgedSlotHarness(t)
+	h.ci.registered["i-dead"] = true
+	t.Cleanup(func() { h.rt.setPhase("") })
+	calls := 0
+	h.ci.onDescribeCI = func() {
+		if calls++; calls > 1 {
+			h.ci.registered["i-dead"] = false
+		}
+	}
+	h.rt.ec2 = &slowDetach{ec2API: h.ec2, h: h}
+	stopped := false
+	h.rt.sleep = func(context.Context, time.Duration) error {
+		if !stopped && callIndex(h, "StopInstances i-dead") >= 0 {
+			stopped = true
+			if err := h.rt.Stop(ctx); err != nil {
+				t.Error(err)
+			}
+		}
+		return nil
+	}
+	if err := h.rt.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h.runDeferred(ctx)
+	if !stopped {
+		t.Fatal("positive control: the Stop never came")
+	}
+	if phase := h.rt.BootPhase(); phase != "" {
+		t.Errorf("phase = %q after a Stop, want none", phase)
 	}
 }
 
