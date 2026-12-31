@@ -325,8 +325,9 @@ or `skipped_target_missing`. Both notify like the other skips. The halt, start, 
 is lifted again. An Agent from before the route answers 404, and the fire goes on as before; one that cannot tell answers an
 error, and the run fails. No take-up of what a pause left waiting brings a run back: its prompt that still waits in a Managed
 session's queue is dropped, and the Agent reports it as not executed with the reason `project_paused`, which the history
-shows as `skipped_project_paused` as well. It repeats the report for some minutes while the history has no such run yet. A
+shows as `skipped_project_paused` as well. It repeats the report for some minutes while the history has no such run yet. A prompt that a CLI in a
+Terminal session holds in its own queue is lost with any stop, as before, and its run stays recorded as fired. A
 restart (overlap) whose halt is refused sends nothing. When the session does not become ready, the scheduler asks the Agent about the
 run again, with `scheduled_run`. The stop after the run is armed only while the run's prompt is the session's last one and the session has not been stopped since. An Enter that a person types in the
-terminal counts as a prompt here. The arm names the run, and an Agent that restarts meanwhile no longer honours it: the session then stays up until it is idle. A
+terminal, or a line break in what they paste there, counts as a prompt here. The arm names the run, and an Agent that restarts meanwhile no longer honours it: the session then stays up until it is idle. A
 session of a project is deleted only once the Agent has noted its project.

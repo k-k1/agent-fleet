@@ -115,9 +115,10 @@ func setRunStopArm(name string, run arrival) (session.Meta, bool, error) {
 		}
 		now := time.Now()
 		_, live := session.StopArmedAt(*m, now)
-		if budget := m.StopAfterTurnAt; live && session.SpendCapOwnsArm(*m) {
-			// The budget's stop is kept, as it outlasts the run. This one comes back if the cap is raised.
-			if at := now.Format(time.RFC3339); at != budget {
+		if held := m.StopAfterTurnAt; live && m.StopRunArmAt != held {
+			// The budget's stop or the member's is kept, as it outlasts the run; the member's can stand for
+			// the budget's too (armForCrossing). Behind the budget's, this one comes back if the cap is raised.
+			if at := now.Format(time.RFC3339); session.SpendCapOwnsArm(*m) && at != held {
 				m.SpendCapArmPrev, m.StopRunArmAt, m.StopRunAt = at, at, run.Format(time.RFC3339Nano)
 			}
 			return true

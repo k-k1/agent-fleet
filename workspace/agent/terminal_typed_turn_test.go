@@ -71,7 +71,7 @@ func testTypedPrompt(t *testing.T, name string, emptyFirst bool) {
 	var done atomic.Bool
 	typed := func(b string, write func()) {
 		t.Helper()
-		if !gatedInput(name, &done, write, []byte(b), false) {
+		if !gatedInput(name, &done, write, []byte(b)) {
 			t.Fatal("the input was refused")
 		}
 	}

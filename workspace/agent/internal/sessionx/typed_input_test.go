@@ -67,13 +67,13 @@ func ageTypedInput(name string, by time.Duration) {
 // Only an Enter whose input the source shows is a turn start, dated by the Enter.
 func TestTypedInputNeedsTheSourceToShowIt(t *testing.T) {
 	m, a := newTypedAgent(t, "typed-shown")
-	NoteTerminalInput(m.Name, []byte("text"), false)
+	NoteTerminalInput(m.Name, []byte("text"))
 	*a.rows += "u"
 	if at := typedStart(t, m); !at.IsZero() {
 		t.Fatalf("a start with no Enter typed: %s", at)
 	}
 	before := time.Now()
-	NoteTerminalInput(m.Name, []byte("\r"), false)
+	NoteTerminalInput(m.Name, []byte("\r"))
 	entered := time.Now()
 	if at := typedStart(t, m); !at.IsZero() {
 		t.Fatalf("a start before the source shows the input: %s", at)
@@ -90,7 +90,7 @@ func TestTypedInputNeedsTheSourceToShowIt(t *testing.T) {
 
 func TestTypedInputTheListSettles(t *testing.T) {
 	m, a := newTypedAgent(t, "typed-listed")
-	NoteTerminalInput(m.Name, []byte("go\r"), false)
+	NoteTerminalInput(m.Name, []byte("go\r"))
 	*a.rows += "u"
 	if s := wireSession(m, false); s.LastTurnStartAt == "" {
 		t.Fatal("the list shows no start for an input the source holds")
@@ -103,7 +103,7 @@ func TestTypedInputIntoARunningTurnIsNoStart(t *testing.T) {
 	for _, state := range []string{"working", "question", "permission", "plan"} {
 		m, a := newTypedAgent(t, "typed-running-"+state)
 		*a.state = state
-		NoteTerminalInput(m.Name, []byte("steer\r"), false)
+		NoteTerminalInput(m.Name, []byte("steer\r"))
 		*a.rows += "u"
 		if at := typedStart(t, m); !at.IsZero() {
 			t.Fatalf("%s: start %s", state, at)
@@ -114,14 +114,14 @@ func TestTypedInputIntoARunningTurnIsNoStart(t *testing.T) {
 // The first Enter's input can reach the source after a second Enter: a mark taken anew would count it.
 func TestTypedInputKeepsTheOlderMark(t *testing.T) {
 	m, a := newTypedAgent(t, "typed-twice")
-	NoteTerminalInput(m.Name, []byte("one\r"), false)
+	NoteTerminalInput(m.Name, []byte("one\r"))
 	ageTypedInput(m.Name, 10*time.Second)
 	// The first input lands right before the second look. A send under way keeps that look from
 	// settling it, as an input landing just after the settle would.
 	done := beginSubmit(m.Name)
 	*a.rows += "u"
 	second := time.Now()
-	NoteTerminalInput(m.Name, []byte("\r"), false)
+	NoteTerminalInput(m.Name, []byte("\r"))
 	done()
 	typedMu.Lock()
 	mark := typedInputs[m.Name].mark
@@ -134,7 +134,7 @@ func TestTypedInputKeepsTheOlderMark(t *testing.T) {
 // Past the input window the Enter submitted nothing; a late read still finds an input that did land.
 func TestTypedInputExpires(t *testing.T) {
 	m, a := newTypedAgent(t, "typed-old")
-	NoteTerminalInput(m.Name, []byte("\r"), false)
+	NoteTerminalInput(m.Name, []byte("\r"))
 	ageTypedInput(m.Name, time.Minute)
 	if at := typedStart(t, m); !at.IsZero() {
 		t.Fatalf("start %s", at)
@@ -143,7 +143,7 @@ func TestTypedInputExpires(t *testing.T) {
 	if at := typedStart(t, m); !at.IsZero() {
 		t.Fatalf("an Enter given up on took a later input: %s", at)
 	}
-	NoteTerminalInput(m.Name, []byte("\r"), false)
+	NoteTerminalInput(m.Name, []byte("\r"))
 	ageTypedInput(m.Name, time.Minute)
 	*a.rows += "u"
 	if typedStart(t, m).IsZero() {
@@ -155,7 +155,7 @@ func TestTypedInputExpires(t *testing.T) {
 func TestTypedInputGivesWayToASend(t *testing.T) {
 	m, a := newTypedAgent(t, "typed-send")
 	sid := session.UUID(m.Dir, m.Name)
-	NoteTerminalInput(m.Name, []byte("\r"), false)
+	NoteTerminalInput(m.Name, []byte("\r"))
 	done := beginSubmit(m.Name)
 	*a.rows += "u"
 	if start, sending := latestTurnStart(m); start != "" || !sending {
@@ -176,13 +176,13 @@ func TestTypedInputBehindASendOnItsWay(t *testing.T) {
 	sid := session.UUID(m.Dir, m.Name)
 	status.RecordTurnMark(sid, status.PersistInput(sid), *a.rows)
 	own := status.LastTurnStart(sid)
-	NoteTerminalInput(m.Name, []byte("\r"), false)
+	NoteTerminalInput(m.Name, []byte("\r"))
 	*a.rows += "u"
 	if start, _ := latestTurnStart(m); start != own || own == "" {
 		t.Fatalf("start %q, want the send's %q", start, own)
 	}
 	// Its input shown and its turn over, the record still says working: a typed prompt is a turn.
-	NoteTerminalInput(m.Name, []byte("next\r"), false)
+	NoteTerminalInput(m.Name, []byte("next\r"))
 	*a.rows += "u"
 	if start, _ := latestTurnStart(m); start == own || start == "" {
 		t.Fatalf("start %q after a typed prompt, want a new one", start)
@@ -201,7 +201,7 @@ func TestTypedInputOverAWorkingRecordThatTellsNothing(t *testing.T) {
 				t.Fatalf("control: mark %q %v", got, ok)
 			}
 			own := status.LastTurnStart(sid)
-			NoteTerminalInput(m.Name, []byte("next\r"), false)
+			NoteTerminalInput(m.Name, []byte("next\r"))
 			*a.rows += "u"
 			if start, _ := latestTurnStart(m); start == own || start == "" {
 				t.Fatalf("start %q after a typed prompt, want a new one", start)
@@ -219,7 +219,7 @@ func TestTypedInputDoesNotWaitForASlowSource(t *testing.T) {
 	t.Cleanup(func() { typedLookWait = prev })
 	slow := slowTyped{a, release}
 	t.Cleanup(agentreg.SwapForTest(session.KindCursor, slow))
-	NoteTerminalInput(m.Name, []byte("\r"), false) // returns although the source answers only below
+	NoteTerminalInput(m.Name, []byte("\r")) // returns although the source answers only below
 	close(release)
 	typedMu.Lock()
 	defer typedMu.Unlock()

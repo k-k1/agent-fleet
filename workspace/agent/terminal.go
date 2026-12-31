@@ -203,7 +203,7 @@ func handlePTY(w http.ResponseWriter, r *http.Request) {
 	// dropped, never replayed to the session that replaced it.
 	var ptyDone atomic.Bool
 	writeInput := func(b []byte) bool {
-		return gatedInput(name, &ptyDone, func() { _, _ = ptmx.Write(b) }, b, false)
+		return gatedInput(name, &ptyDone, func() { _, _ = ptmx.Write(b) }, b)
 	}
 
 	// A tmux attach client's own device queries are dropped before the Console can answer
@@ -290,7 +290,7 @@ loop:
 // every other input path (ADR 0115 decision 11.1, ADR 0128 decision 10): while a switch or a move
 // holds the gate the bytes wait here, and a closed session takes none. A plain shell (name "") has
 // no gate. false means the socket should be closed.
-func gatedInput(name string, done *atomic.Bool, write func(), b []byte, pasted bool) bool {
+func gatedInput(name string, done *atomic.Bool, write func(), b []byte) bool {
 	if name == "" {
 		write()
 		return true
@@ -311,7 +311,7 @@ func gatedInput(name string, done *atomic.Bool, write func(), b []byte, pasted b
 	if done.Load() {
 		return false
 	}
-	sessionx.NoteTerminalInput(name, b, pasted)
+	sessionx.NoteTerminalInput(name, b)
 	write()
 	return true
 }
@@ -437,9 +437,9 @@ func attachControl(w http.ResponseWriter, r *http.Request, name string, writeWai
 		}
 		switch m.Type {
 		case "input":
-			open = gatedInput(name, &done, func() { _ = client.Input(m.Pane, b) }, b, false)
+			open = gatedInput(name, &done, func() { _ = client.Input(m.Pane, b) }, b)
 		case "paste":
-			open = gatedInput(name, &done, func() { _ = client.Paste(m.Pane, b) }, b, true)
+			open = gatedInput(name, &done, func() { _ = client.Paste(m.Pane, b) }, b)
 		case "resize":
 			if m.Cols > 0 && m.Rows > 0 && !begin(m.Cols, m.Rows) {
 				_ = client.Resize(m.Cols, m.Rows)

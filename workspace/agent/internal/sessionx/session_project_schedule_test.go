@@ -138,9 +138,7 @@ func TestALaterTurnIsNotTheRunsToStop(t *testing.T) {
 	if status, armed := arm(run); status != http.StatusOK || !armed {
 		t.Errorf("after its prompt: %d, armed %v", status, armed)
 	}
-	NoteTerminalInput("other", []byte("a draft"), false)
-	NoteTerminalInput("other", []byte("two\r\nlines"), true)
-	NoteTerminalInput("other", []byte("\x1b[200~two\r\nlines\x1b[201~"), false)
+	NoteTerminalInput("other", []byte("a draft"))
 	if !agents.LastPromptOfRun("other", run.Time) {
 		t.Error("superseded by keys that submit nothing")
 	}
@@ -150,7 +148,7 @@ func TestALaterTurnIsNotTheRunsToStop(t *testing.T) {
 	for what, ends := range map[string]func(){
 		"the member's prompt": func() { agents.NotePrompt("other", time.Time{}); cancelStopArmOnNewPrompt("other") },
 		"an Enter in the terminal": func() {
-			NoteTerminalInput("other", []byte("\x1b[200~a\x1b[201~\r"), false)
+			NoteTerminalInput("other", []byte("x\r"))
 			setStopArm("other", false)
 		},
 		"an archive": func() {
@@ -429,5 +427,26 @@ func TestARunsStopKeepsTheBudgets(t *testing.T) {
 	agents.NotePrompt("other", time.Time{})
 	if live() {
 		t.Error("what came back is not the run's")
+	}
+}
+
+// Nor does it take the place of the member's, which is all the budget has when it covers the crossing.
+func TestARunsStopKeepsTheMembers(t *testing.T) {
+	newArrivalProbe(t)
+	run := arrival{Time: time.Now(), run: true}
+	agents.NotePrompt("other", run.Time)
+	member := run.Add(-time.Minute)
+	UpdateSessionMeta("other", func(m *session.Meta) bool {
+		m.StopAfterTurnAt = member.Format(time.RFC3339)
+		armForCrossing(m, run.Time, run.Time)
+		return m.SpendCapArmAt == ""
+	})
+	if _, ok, err := setRunStopArm("other", run); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	agents.NotePrompt("other", time.Time{})
+	m := readBack(t, "other")
+	if _, live := session.StopArmedAt(m, time.Now()); !live || m.StopAfterTurnAt != member.Format(time.RFC3339) {
+		t.Errorf("the member's stop is gone: %+v", m)
 	}
 }
