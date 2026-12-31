@@ -1,7 +1,7 @@
-// The context menu of an Active repository heading (#5354). Three ways in, one menu: a right
-// click, the Menu key / Shift+F10 on the heading's fold button, and a long press on touch (iOS
-// never sends `contextmenu` for one). Today it holds one entry, the bulk archive of stopped
-// sessions in the repository's worktrees.
+// The context menu of an Active repository or space heading (#5354, #7522). Three ways in, one
+// menu: a right click, the Menu key / Shift+F10 on the heading's fold button, and a long press on
+// touch (iOS never sends `contextmenu` for one). A repository's holds the bulk archive of stopped
+// sessions in its worktrees; a space's holds the folder entries of the Sessions view's space row.
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { KeyboardEvent as RKeyboardEvent, MouseEvent as RMouseEvent, PointerEvent as RPointerEvent, TouchEvent as RTouchEvent } from "react";
 import { createPortal } from "react-dom";
@@ -14,11 +14,18 @@ import { useMenuRoving } from "../../lib/useMenuRoving.ts";
 import { useLongPressMenu } from "../../lib/useLongPressMenu.ts";
 import { isContextMenuKey, menuAnchor } from "../project/contextMenuKey.ts";
 import { getFoldScopeRev, subscribeFoldScope } from "../../lib/foldStore.ts";
+import { copyText } from "../../lib/clipboard.ts";
+import { useToast } from "../../ui/ToastProvider.tsx";
+import { useFilesStore } from "../files/store.ts";
+import { spacesOwner, type Space } from "../spaces/store.ts";
 import { useArchiveStoppedTarget } from "./archiveStoppedStore.ts";
-import type { ActiveGroup } from "./active.ts";
+import type { ActiveGroup, ActiveGroupKind } from "./active.ts";
 
 interface OpenMenu {
   groupKey: string;
+  kind: ActiveGroupKind;
+  /** The group's `hint`: for a space, its folder under ~/spaces. */
+  hint: string;
   label: string;
   x: number;
   y: number;
@@ -35,10 +42,16 @@ const PRESS_GRACE_MS = 300;
  *  500 ms, so an older record is another press's. */
 const PRESS_MAX_MS = 3000;
 
-/** What the heading element needs to open the menu. `enabled` is false for a heading that has
- *  none (not a repository, or a stopped workspace, where nothing can be archived). */
-export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label: (g: ActiveGroup) => string, usable: boolean) {
+/** What the heading element needs to open the menu. `usable` says whether a heading of that kind
+ *  has one now; `space` reads the listed space of a folder, and `running` whether the workspace
+ *  can show its files. */
+export function useActiveHeadingMenu({ usable, space, running }: {
+  usable: (kind: ActiveGroupKind) => boolean;
+  space: (folder: string) => Space | undefined;
+  running: boolean;
+}) {
   const tr = useT();
+  const toast = useToast();
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const menuRef = useRef<HTMLUListElement>(null);
   const press = useLongPressMenu();
@@ -99,7 +112,7 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
   };
   const sameId = (seen: number | undefined, now: number | undefined) => (seen === undefined || now === undefined ? undefined : seen === now);
   const openArchive = useArchiveStoppedTarget((s) => s.open);
-  const open = (g: ActiveGroup, x: number, y: number, from: HTMLElement | null) => setMenu({ groupKey: g.key, label: label(g), x, y, rev: getFoldScopeRev(), from });
+  const open = (g: ActiveGroup, x: number, y: number, from: HTMLElement | null) => setMenu({ groupKey: g.key, kind: g.kind, hint: g.hint, label: g.label, x, y, rev: getFoldScopeRev(), from });
   // The heading's fold button, where focus belongs after the menu: the group is found by key, so a
   // touch or mouse open (which has no focused opener) returns there too.
   const foldOf = (m: OpenMenu) =>
@@ -117,9 +130,10 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
   // An open menu belongs to the scope and the conditions it was opened in: binding no longer
   // being offered does not remove it, so it is dropped here.
   const revNow = useSyncExternalStore(subscribeFoldScope, getFoldScopeRev);
+  const menuUsable = !!menu && usable(menu.kind);
   useEffect(() => {
-    if (menu && (!usable || revNow !== menu.rev)) setMenu(null);
-  }, [menu, usable, revNow]);
+    if (menu && (!menuUsable || revNow !== menu.rev)) setMenu(null);
+  }, [menu, menuUsable, revNow]);
   useDismiss([menuRef], !!menu, () => close());
   // Set before the hook's own layout effect measures it. The fold button moves with the heading.
   const anchorRef = useRef<HTMLElement | null>(null);
@@ -134,7 +148,7 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
 
   /** Props for the heading's title row. */
   const bind = (g: ActiveGroup) => {
-    if (!usable || !enabled(g)) return {};
+    if (!usable(g.kind)) return {};
     const touch = press.props((x, y) => {
       // The timer fires 500 ms after the press began.
       if (startRev.current === getFoldScopeRev()) open(g, x, y, null);
@@ -197,33 +211,50 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
     };
   };
 
+  /** Closes the menu and runs `fn`, unless the scope or the conditions moved on since it opened. */
+  const run = (m: OpenMenu, fn: () => void) => {
+    if (m.rev !== getFoldScopeRev() || !usable(m.kind)) {
+      setMenu(null);
+      return;
+    }
+    // A dialog's focus trap returns focus to whatever holds it now: the heading, not the menu item
+    // that is about to unmount.
+    foldOf(m)?.focus({ preventScroll: true });
+    setMenu(null);
+    fn();
+  };
+  const copy = (value: string, copied: string) => {
+    const owner = spacesOwner();
+    void copyText(value).then((ok) => {
+      if (spacesOwner() === owner) toast(ok ? copied : tr("common.copy_failed"), ok ? { kind: "success" } : { kind: "error" });
+    });
+  };
+  const item = (m: OpenMenu, icon: string, text: string, fn: () => void, disabled = false) => (
+    <li role="none">
+      <button type="button" className="ui-menu-item" role="menuitem" tabIndex={-1} disabled={disabled} onClick={() => run(m, fn)}>
+        <Icon name={icon} /> {text}
+      </button>
+    </li>
+  );
+  const spaceItems = (m: OpenMenu) => {
+    const sp = space(m.hint);
+    return (
+      <>
+        {item(m, "folder-opened", tr("repo.open_folder"), () => useFilesStore.getState().revealInFiles("spaces/" + m.hint, { focus: true }), !running || !sp)}
+        {item(m, "copy", tr("view.copy_path"), () => { if (sp?.dir) copy(sp.dir, tr("gallery.copied_path")); }, !sp?.dir)}
+        {item(m, "copy", tr("repo.copy_dir"), () => copy(m.hint, tr("repo.dir_copied", { dir: m.hint })))}
+      </>
+    );
+  };
+
   const element =
     menu &&
     createPortal(
-      <ul className="ui-menu act-gmenu" ref={menuRef} role="menu" aria-label={tr("active.menu_label", { repo: menu.label })} onMouseDown={(e) => e.stopPropagation()}
+      <ul className="ui-menu act-gmenu" ref={menuRef} role="menu" aria-label={menu.kind === "space" ? tr("pj.space_actions", { name: menu.label }) : tr("active.menu_label", { repo: menu.label })} onMouseDown={(e) => e.stopPropagation()}
         onKeyDown={(e) => { if (e.key === "Tab") close(); }}>
-        <li role="none">
-          <button
-            type="button"
-            className="ui-menu-item"
-            role="menuitem"
-            tabIndex={-1}
-            onClick={() => {
-              const m = menu;
-              if (m.rev !== getFoldScopeRev() || !usable) {
-                setMenu(null);
-                return;
-              }
-              // The dialog's focus trap returns focus to whatever holds it now: the heading, not the
-              // menu item that is about to unmount.
-              foldOf(m)?.focus({ preventScroll: true });
-              setMenu(null);
-              openArchive({ groupKey: m.groupKey, label: m.label });
-            }}
-          >
-            <Icon name="archive" /> {tr("active.menu_archive_worktrees")}
-          </button>
-        </li>
+        {menu.kind === "space"
+          ? spaceItems(menu)
+          : item(menu, "archive", tr("active.menu_archive_worktrees"), () => openArchive({ groupKey: menu.groupKey, label: menu.label }))}
       </ul>,
       document.body,
     );

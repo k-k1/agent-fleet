@@ -46,6 +46,7 @@ const { useSessionsStore } = await import("../sessions/store.ts");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { useLaunchSeed, useLaunchTarget, useReposStore } = await import("../repos/store.ts");
 const { spacesOwner, useSpacesStore } = await import("../spaces/store.ts");
+const { useFilesStore } = await import("../files/store.ts");
 const { setSettings } = await import("../../lib/settings.ts");
 
 let root: Root | null = null;
@@ -1528,5 +1529,69 @@ describe("ActiveSection", () => {
       await render(list);
       expect(host.querySelector(".ui-section-count")?.textContent).toBe("1");
     });
+  });
+});
+
+// #7522: a space heading has its own menu, with the folder entries of the Sessions view's row.
+describe("Active space heading menu", () => {
+  const writeText = vi.fn(async (_text: string) => {});
+  beforeEach(() => {
+    writeText.mockClear();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    useFilesStore.setState({ reveal: { path: null, n: 0, focus: false } });
+  });
+  const inSpace = () => render([sess("sp", { space: "q3-abcdef" })]);
+  const menu = () => document.body.querySelector(".act-gmenu");
+  const items = () => [...document.body.querySelectorAll<HTMLButtonElement>(".act-gmenu [role=menuitem]")];
+  const item = (label: string) => items().find((b) => b.textContent?.trim() === label)!;
+  const rightClick = () =>
+    act(async () => {
+      host.querySelector(".act-gtitle")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+    });
+  const click = async (label: string) => {
+    await act(async () => item(label).click());
+    await flush();
+  };
+
+  it("copies the space's path and its folder name, and opens the folder", async () => {
+    await inSpace();
+    await rightClick();
+    expect(items().map((b) => b.textContent?.trim())).toEqual(["Open the folder", "Copy the path", "Copy the directory name"]);
+    expect(menu()?.getAttribute("aria-label")).toContain("Q3 report");
+    await click("Copy the path");
+    expect(writeText).toHaveBeenLastCalledWith("/home/dev/spaces/q3-abcdef");
+    expect(menu()).toBeNull();
+    await rightClick();
+    await click("Copy the directory name");
+    expect(writeText).toHaveBeenLastCalledWith("q3-abcdef");
+    await rightClick();
+    await click("Open the folder");
+    expect(useFilesStore.getState().reveal.path).toBe("spaces/q3-abcdef");
+  });
+
+  it("opens from the Menu key on the heading", async () => {
+    await inSpace();
+    await act(async () => {
+      host.querySelector(".act-gfold")!.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true, cancelable: true }));
+    });
+    expect(item("Copy the path")).toBeTruthy();
+  });
+
+  it("still copies while the workspace is stopped, but does not open the folder", async () => {
+    useWorkspaceStore.setState({ state: "stopped" });
+    await render([sess("sp", { space: "q3-abcdef", alive: false, stoppedAt: new Date().toISOString() })]);
+    await rightClick();
+    expect(item("Open the folder").disabled).toBe(true);
+    await click("Copy the path");
+    expect(writeText).toHaveBeenLastCalledWith("/home/dev/spaces/q3-abcdef");
+  });
+
+  it("offers only the folder name for a space the list does not name", async () => {
+    useSpacesStore.setState({ spaces: [] });
+    await inSpace();
+    await rightClick();
+    expect(item("Open the folder").disabled).toBe(true);
+    expect(item("Copy the path").disabled).toBe(true);
+    expect(item("Copy the directory name").disabled).toBe(false);
   });
 });

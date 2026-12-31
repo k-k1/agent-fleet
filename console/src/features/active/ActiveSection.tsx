@@ -150,8 +150,13 @@ export const ActiveSection = memo(function ActiveSection() {
   // The unattended groups are left out of the section's count: it says how many sessions of
   // the member's own are running, and a queue's runs would bury it.
   const alive = groups.reduce((n, g) => n + (isUnattendedKind(g.kind) ? 0 : g.alive), 0);
-  // A repository heading's menu: its linked worktrees' stopped sessions, archived together.
-  const headingMenu = useActiveHeadingMenu((g) => g.kind === "repo", (g) => g.label, running && listCurrent);
+  // A repository heading's menu archives its linked worktrees' stopped sessions, so it needs a
+  // running workspace. A space's copies its path, which a stopped one can still answer.
+  const headingMenu = useActiveHeadingMenu({
+    usable: (kind) => listCurrent && (kind === "space" || (kind === "repo" && running)),
+    space: (folder) => spaces.find((x) => x.folder === folder),
+    running,
+  });
 
   // "Waiting since", composed as the overview composes it. Shown, never ordered by.
   const notifications = useNotificationStore((st) => st.items);

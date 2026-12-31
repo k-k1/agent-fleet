@@ -241,6 +241,17 @@ The session's **⋯**, right-click, the session tab, and cards in the sessions o
 
 - A session with a missing working folder cannot be resumed, handed off, or recreated.
 
+### Headings in the Active view
+
+A repository or space heading in the **Active** view has its own menu. A long press opens it on touch.
+
+| Heading | Items |
+|---|---|
+| Repository | Archive stopped sessions in worktrees… (only while the workspace is running) |
+| Space | Open the folder, Copy the path, Copy the directory name |
+
+While the workspace is stopped, **Open the folder** cannot be selected. **Copy the path** is available only when the Console has the space's details.
+
 ### Repositories and worktrees
 
 See [Launch a session from a repository](../user/code/launch-from-repo.md#right-click-menu).
