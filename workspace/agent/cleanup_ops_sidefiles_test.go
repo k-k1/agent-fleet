@@ -445,3 +445,46 @@ func TestBootKeepsTheInjectedPromptsTheTarballNames(t *testing.T) {
 		t.Fatal("the session did not come back with its record")
 	}
 }
+
+// An archive without a sidecar that is replaced while it is opened was not read: it can still be
+// restored, so its session keeps the record.
+func TestBootKeepsTheInjectedPromptsOfAnArchiveBeingReplaced(t *testing.T) {
+	cacheTestHome(t)
+	file := orphanRecord(t, "sorph7")
+	man := writeSessionArchive(t, session.Meta{Name: "sorph7", Dir: t.TempDir(), Kind: session.KindClaude}, 0)
+	if err := os.Remove(filepath.Join(cleanupStoreDir(), man.ID+".json")); err != nil {
+		t.Fatal(err)
+	}
+	tarball := filepath.Join(cleanupStoreDir(), man.ID+".tar.gz")
+	replaced := false
+	archiveBeforeOpen = func(name string) {
+		if name != filepath.Base(tarball) || replaced {
+			return
+		}
+		replaced = true
+		b, err := os.ReadFile(tarball)
+		if err == nil {
+			err = os.WriteFile(tarball+".new", b, 0o600)
+		}
+		if err == nil {
+			err = os.Rename(tarball+".new", tarball)
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { archiveBeforeOpen = nil })
+	sweepOrphanInjections()
+	if !replaced {
+		t.Fatal("the tarball was not opened")
+	}
+	if !onDisk(t, file) {
+		t.Fatal("the record of a session that can be restored was removed")
+	}
+	if _, err := restoreCleanupArchive(man.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := session.ReadMeta("sorph7"); !ok || !onDisk(t, file) {
+		t.Fatal("the session did not come back with its record")
+	}
+}

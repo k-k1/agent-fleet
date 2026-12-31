@@ -348,6 +348,12 @@ func decodeArchiveManifest(data []byte, id string) (cleanupManifest, error) {
 	return m, nil
 }
 
+var errArchiveChanged = errors.New("trash file changed while opening")
+
+// archiveBeforeOpen is a test seam between openArchiveFile's check of a file and its opening, where
+// another file can take its place. Nil in production.
+var archiveBeforeOpen func(name string)
+
 // openArchiveFile verifies the identity after OpenFile because os.Root can resolve a symlink
 // within the root even with O_NOFOLLOW. NONBLOCK keeps a raced-in FIFO from blocking.
 func openArchiveFile(root *os.Root, name string) (*os.File, os.FileInfo, error) {
@@ -357,6 +363,9 @@ func openArchiveFile(root *os.Root, name string) (*os.File, os.FileInfo, error) 
 	}
 	if !want.Mode().IsRegular() {
 		return nil, nil, fmt.Errorf("trash file %s is not a regular file", name)
+	}
+	if archiveBeforeOpen != nil {
+		archiveBeforeOpen(name)
 	}
 	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -369,7 +378,8 @@ func openArchiveFile(root *os.Root, name string) (*os.File, os.FileInfo, error) 
 	}
 	if !os.SameFile(want, got) {
 		_ = f.Close()
-		return nil, nil, fmt.Errorf("trash file %s changed while opening", name)
+		// A PathError for archivedSessions: what is there now was not read, so it is unknown.
+		return nil, nil, &fs.PathError{Op: "open", Path: name, Err: errArchiveChanged}
 	}
 	return f, got, nil
 }
