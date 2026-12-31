@@ -2,6 +2,7 @@ package afdb
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -147,6 +148,22 @@ func TestPostgresFsyncFirstStartAfterUpgrade(t *testing.T) {
 	}
 	if err := os.WriteFile(filepath.Join(datadir, "postmaster.opts"),
 		[]byte(`/pg/bin/postgres "-D" "`+datadir+`" "-c" "fsync=off"`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// An older agent's entry, as it wrote it: neither durability key.
+	if err := withLock(func() error {
+		r, err := readRegistry()
+		if err != nil {
+			return err
+		}
+		old := &Instance{}
+		if err := json.Unmarshal([]byte(`{"engine":"postgres","major":"17","root":"`+os.Getenv("AF_DB_POSTGRES_ROOT")+
+			`","datadir":"`+datadir+`","sockdir":"","port":0,"preferredPort":5432}`), old); err != nil {
+			return err
+		}
+		r.Instances[instanceKey("postgres", "17")] = old
+		return writeRegistry(r)
+	}); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"sync " + datadir + ",start fsync=on", "start fsync=on"} {
