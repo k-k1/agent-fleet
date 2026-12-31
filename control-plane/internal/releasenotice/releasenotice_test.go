@@ -106,8 +106,21 @@ func newFakeDist(t *testing.T, location string) *fakeDist {
 	return f
 }
 
-func (f *fakeDist) cache() *Cache {
-	c := New(f.srv.URL, DefaultRepo)
+// newTestCache is New with a transport of its own. On http.DefaultTransport every
+// httptest.Server.Close closes the idle connections, so one test's cleanup could fail
+// another parallel test's lookup with "CloseIdleConnections called".
+func newTestCache(t *testing.T, base string) *Cache {
+	t.Helper()
+	tr := &http.Transport{}
+	t.Cleanup(tr.CloseIdleConnections)
+	c := New(base, DefaultRepo)
+	c.http.Transport = tr
+	return c
+}
+
+func (f *fakeDist) cache(t *testing.T) *Cache {
+	t.Helper()
+	c := newTestCache(t, f.srv.URL)
 	c.Spawn = func(fn func()) { fn() }
 	return c
 }
@@ -115,7 +128,7 @@ func (f *fakeDist) cache() *Cache {
 func TestCacheReadsTheRedirectOnceAndDoesNotFollowIt(t *testing.T) {
 	t.Parallel()
 	f := newFakeDist(t, "/k-k1/agent-fleet-dist/releases/tag/v0.55.0")
-	c := f.cache()
+	c := f.cache(t)
 	if got := c.Snapshot(nil); got != "0.55.0" {
 		t.Fatalf("snapshot = %q, want 0.55.0", got)
 	}
@@ -141,7 +154,7 @@ func TestCacheReadsTheRedirectOnceAndDoesNotFollowIt(t *testing.T) {
 func TestStillOnVetoStopsTheDialAndKeepsTheCacheStale(t *testing.T) {
 	t.Parallel()
 	f := newFakeDist(t, "/k-k1/agent-fleet-dist/releases/tag/v0.55.0")
-	c := f.cache()
+	c := f.cache(t)
 	if got := c.Snapshot(func(context.Context) bool { return false }); got != "" {
 		t.Fatalf("vetoed snapshot = %q, want empty", got)
 	}
@@ -162,7 +175,7 @@ func TestFailureIsQuietAndNotRetriedInALoop(t *testing.T) {
 	t.Parallel()
 	f := newFakeDist(t, "")
 	f.status = http.StatusServiceUnavailable
-	c := f.cache()
+	c := f.cache(t)
 	for i := 0; i < 20; i++ {
 		if got := c.Snapshot(nil); got != "" {
 			t.Fatalf("snapshot = %q after a failed lookup, want nothing", got)
@@ -174,7 +187,7 @@ func TestFailureIsQuietAndNotRetriedInALoop(t *testing.T) {
 
 	// A previous answer survives a failed refresh.
 	g := newFakeDist(t, "/k-k1/agent-fleet-dist/releases/tag/v0.55.0")
-	c2 := g.cache()
+	c2 := g.cache(t)
 	_ = c2.Snapshot(nil)
 	g.status = http.StatusBadGateway
 	c2.Expire()
@@ -185,7 +198,7 @@ func TestFailureIsQuietAndNotRetriedInALoop(t *testing.T) {
 
 func TestRefusedConnectionIsQuiet(t *testing.T) {
 	t.Parallel()
-	c := New("http://127.0.0.1:1", DefaultRepo)
+	c := newTestCache(t, "http://127.0.0.1:1")
 	c.Spawn = func(fn func()) { fn() }
 	if got := c.Snapshot(nil); got != "" {
 		t.Fatalf("snapshot = %q with no route out", got)
@@ -221,7 +234,7 @@ func TestRelativeLocationIsResolved(t *testing.T) {
 	t.Parallel()
 	f := newFakeDist(t, "tag/v0.55.0")
 	// Relative to /k-k1/agent-fleet-dist/releases/latest this is .../releases/tag/v0.55.0.
-	if got := f.cache().Snapshot(nil); got != "0.55.0" {
+	if got := f.cache(t).Snapshot(nil); got != "0.55.0" {
 		t.Fatalf("snapshot = %q, want 0.55.0", got)
 	}
 }
@@ -244,7 +257,7 @@ func TestSnapshotNeverWaitsOnGitHubAndSharesOneLookup(t *testing.T) {
 	defer srv.Close()
 	defer unblock() // runs before srv.Close, which waits for handlers
 
-	c := New(srv.URL, DefaultRepo) // Spawn is the real goroutine
+	c := newTestCache(t, srv.URL) // Spawn is the real goroutine
 	const readers = 8
 	results := make(chan string, readers)
 	start := make(chan struct{})
