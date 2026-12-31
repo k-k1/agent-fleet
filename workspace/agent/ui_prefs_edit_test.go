@@ -268,39 +268,84 @@ func TestEditUIPrefsPutsABrokenFileAsideOnlyWhenItWrites(t *testing.T) {
 	}
 }
 
-// A copy's name may be a link to the preferences themselves (left by an old restore), or be taken by
-// something that cannot be replaced. The save stands either way, and what it replaced is kept.
+// The preferences and a copy's name may lead to each other (left by an old restore), or the name may
+// be taken by something that cannot be replaced. The save stands either way, and what it replaced is
+// kept: under the name when it is free to take, else beside it.
 func TestThePrefsCopyNeverUndoesTheSave(t *testing.T) {
-	for name, c := range map[string]struct{ stored, changes, want, copy string }{
+	link := func(t *testing.T, to, at string) {
+		t.Helper()
+		if err := os.Symlink(to, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	move := func(t *testing.T, from, to string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(from, to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	layouts := map[string]struct {
+		set    func(t *testing.T, prefs, name string)
+		beside bool
+	}{
+		"free":                              {func(*testing.T, string, string) {}, false},
+		"the name links to the preferences": {func(t *testing.T, prefs, name string) { link(t, prefs, name) }, false},
+		"the preferences are linked elsewhere": {func(t *testing.T, prefs, name string) {
+			move(t, prefs, prefs+".real")
+			link(t, prefs+".real", prefs)
+		}, false},
+		"the name is a directory": {func(t *testing.T, prefs, name string) {
+			if err := os.MkdirAll(filepath.Join(name, "x"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		"the preferences link to the name": {func(t *testing.T, prefs, name string) {
+			move(t, prefs, name)
+			link(t, filepath.Base(name), prefs)
+		}, true},
+		"the name is a link on the way": {func(t *testing.T, prefs, name string) {
+			move(t, prefs, prefs+".real")
+			link(t, prefs+".real", name)
+			link(t, name, prefs)
+		}, true},
+		"the name is a linked directory on the way": {func(t *testing.T, prefs, name string) {
+			real := filepath.Join(filepath.Dir(prefs), "real")
+			move(t, prefs, filepath.Join(real, "p.json"))
+			link(t, real, name)
+			link(t, filepath.Join(name, "p.json"), prefs)
+		}, true},
+	}
+	for kind, c := range map[string]struct{ stored, changes, want, copy string }{
 		"broken": {`{"wrap":tr`, `[{"path":["wrap"],"now":true}]`, `{"wrap":true}`, ".broken"},
 		"shrunk": {`{"quickReplies":{"ok":1}}`, `[{"path":["quickReplies"],"was":{"ok":1}}]`, `{}`, ".prev"},
 	} {
-		for _, blocked := range []bool{false, true} {
-			writeUIPrefs(t, c.stored)
-			at := uiprefs.Path() + c.copy
-			if blocked {
-				if err := os.MkdirAll(filepath.Join(at, "x"), 0o700); err != nil {
-					t.Fatal(err)
+		for name, l := range layouts {
+			t.Run(kind+"/"+name, func(t *testing.T) {
+				writeUIPrefs(t, c.stored)
+				at := uiprefs.Path() + c.copy
+				l.set(t, uiprefs.Path(), at)
+				if rec := editPrefs(t, c.changes, false); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != c.want {
+					t.Fatalf("%d %s, want %s", rec.Code, rec.Body, c.want)
 				}
-			} else if err := os.Symlink(uiprefs.Path(), at); err != nil {
-				t.Fatal(err)
-			}
-			if rec := editPrefs(t, c.changes, false); rec.Code != http.StatusOK {
-				t.Fatalf("%s: %d %s", name, rec.Code, rec.Body)
-			}
-			if b, _ := os.ReadFile(uiprefs.Path()); string(b) != c.want {
-				t.Errorf("%s (blocked %v): the preferences hold %s, want %s", name, blocked, b, c.want)
-			}
-			if blocked {
+				if b, _ := os.ReadFile(uiprefs.Path()); string(b) != c.want {
+					t.Errorf("the preferences hold %s, want %s", b, c.want)
+				}
 				left, _ := filepath.Glob(filepath.Join(filepath.Dir(at), ".ui-prefs-*.tmp"))
-				if len(left) != 1 {
-					t.Fatalf("%s: copies left: %v", name, left)
+				if l.beside {
+					if len(left) != 1 {
+						t.Fatalf("copies beside the name: %v", left)
+					}
+					at = left[0]
+				} else if len(left) != 0 {
+					t.Errorf("left behind %v", left)
 				}
-				at = left[0]
-			}
-			if b, _ := os.ReadFile(at); string(b) != c.stored {
-				t.Errorf("%s (blocked %v): kept %s, want %s", name, blocked, b, c.stored)
-			}
+				if b, _ := os.ReadFile(at); string(b) != c.stored {
+					t.Errorf("kept %s, want %s", b, c.stored)
+				}
+			})
 		}
 	}
 }

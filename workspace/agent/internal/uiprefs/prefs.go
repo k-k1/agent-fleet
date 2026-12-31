@@ -722,10 +722,21 @@ func writeTemp(dir string, body []byte) (string, error) {
 	return f.Name(), nil
 }
 
-// resolveLink follows a chain of symlinks on the final path component and returns the file to
-// write (its parent directories resolved to physical paths), which may not exist yet (a dangling link is the first save after a restore). Relative
-// targets are taken from the link's directory. A loop fails rather than replacing the link.
+// resolveLink returns the file to write for path: the end of its linkChain, which may not exist yet
+// (a dangling link is the first save after a restore).
 func resolveLink(path string) (string, error) {
+	chain, err := linkChain(path)
+	if err != nil {
+		return "", err
+	}
+	return chain[len(chain)-1], nil
+}
+
+// linkChain follows the symlinks on the final path component and returns every name on the way,
+// path first and the file itself last, their parent directories resolved to physical paths. Relative
+// targets are taken from the link's directory. A loop fails rather than replacing the link.
+func linkChain(path string) ([]string, error) {
+	var chain []string
 	for i := 0; i < 40; i++ {
 		// Physical parent first: a relative target with ".." is resolved by the kernel from the
 		// link's real directory, which a lexical Join over a symlinked parent gets wrong.
@@ -733,23 +744,24 @@ func resolveLink(path string) (string, error) {
 		parent, name := filepath.Split(path)
 		dir, err := filepath.EvalSymlinks(parent)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		path = filepath.Join(dir, name)
+		chain = append(chain, path)
 		fi, err := os.Lstat(path)
 		if err != nil || fi.Mode()&os.ModeSymlink == 0 {
-			return path, nil
+			return chain, nil
 		}
 		dest, err := os.Readlink(path)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		if !filepath.IsAbs(dest) {
 			dest = dir + string(filepath.Separator) + dest
 		}
 		path = dest
 	}
-	return "", fmt.Errorf("ui-prefs: too many symlinks at %s", Path())
+	return nil, fmt.Errorf("ui-prefs: too many symlinks at %s", Path())
 }
 
 // RegionFormat returns the BCP 47 tag the member picked (Settings > Display > Region format,

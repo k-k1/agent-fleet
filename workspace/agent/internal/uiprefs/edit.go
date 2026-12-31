@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -233,10 +234,25 @@ func Keep(name string, b []byte) (*Kept, error) {
 // Commit gives the copy its name and answers where it is, which is the first name when the second
 // cannot be taken. A link at name is replaced, not followed: it may lead to the preferences.
 func (k *Kept) Commit() string {
-	if err := os.Rename(k.tmp, k.name); err != nil {
+	if leadsToPrefs(k.name) || os.Rename(k.tmp, k.name) != nil {
 		return k.tmp
 	}
 	return k.name
+}
+
+// leadsToPrefs reports whether the preferences are reached through name, so that a copy put there
+// would become the preferences. When in doubt, true.
+func leadsToPrefs(name string) bool {
+	// A directory, or a link to one, may be on the way to any name of the chain.
+	if fi, err := os.Stat(name); err == nil && fi.IsDir() {
+		return true
+	}
+	dir, err := filepath.EvalSymlinks(filepath.Dir(name))
+	if err != nil {
+		return true
+	}
+	chain, err := linkChain(Path())
+	return err != nil || slices.Contains(chain, filepath.Join(dir, filepath.Base(name)))
 }
 
 // Drop removes the copy again, after a save that failed.
