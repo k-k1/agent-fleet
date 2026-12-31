@@ -144,6 +144,9 @@ func HandleSessionAnswerQuestion(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session: "+name)
 		return
 	}
+	if byAssistant(r) && refusedArrival(w, name) {
+		return
+	}
 	notePersonAct(name) // a person's answer
 
 	if meta.DriverKind() == session.DriverManaged {
@@ -836,6 +839,9 @@ func HandleSessionPlanRespond(w http.ResponseWriter, r *http.Request) {
 	meta, ok := session.ReadMeta(name)
 	if !ok {
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session: "+name)
+		return
+	}
+	if (byAssistant(r) || req.ExpectPlan != "") && refusedArrival(w, name) {
 		return
 	}
 	if req.ExpectPlan == "" { // the automatic plan review sets it; a person's decision does not

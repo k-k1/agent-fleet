@@ -457,7 +457,9 @@ func TestEngineDoesNotHoldItsLockWhileTheSinkWorks(t *testing.T) {
 }
 
 func TestOnlyTheNewestUndeliveredStatePerTypeIsKept(t *testing.T) {
-	src := &fakeSource{events: []Event{ev("pr.checks.completed", "v1")}, hint: Hint{After: time.Minute}}
+	older := ev("pr.checks.completed", "v1")
+	older.At = time.Date(2026, 11, 8, 0, 0, 0, 0, time.UTC)
+	src := &fakeSource{events: []Event{older}, hint: Hint{After: time.Minute}}
 	sink := &fakeSink{answer: Wait}
 	e, _, c := newTestEngine(src, sink)
 	ctx := context.Background()
@@ -465,14 +467,23 @@ func TestOnlyTheNewestUndeliveredStatePerTypeIsKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.Tick(ctx)
-	src.events = []Event{ev("pr.checks.completed", "v2")}
+	first := older.At
+	newer := ev("pr.checks.completed", "v2")
+	newer.At = first.Add(2 * time.Minute)
+	src.events = []Event{newer}
 	c.add(2 * time.Minute)
 	e.Tick(ctx)
+	if at, ok := e.WaitsSince("a"); !ok || !at.Equal(first) {
+		t.Errorf("waits since %v %v, want %v: the newer state replaced one that waited", at, ok, first)
+	}
 	sink.answer = Ready
 	e.Tick(ctx)
 	e.Tick(ctx)
 	if strings.Join(sink.told, ",") != "a:pr.checks.completed:v2" {
 		t.Fatalf("told = %v, want only the newest state", sink.told)
+	}
+	if _, ok := e.WaitsSince("a"); ok {
+		t.Error("something waits after the delivery")
 	}
 	if p := e.state.Subs[0].Pending; len(p) != 0 {
 		t.Fatalf("pending left: %v", p)

@@ -1255,3 +1255,18 @@ func TestClosedSinceAllowsForAForgesClock(t *testing.T) {
 		}
 	}
 }
+
+// A newer state takes the place of the one that waited, not a later place in time.
+func TestBuiltinKeepsSinceWhenItWaits(t *testing.T) {
+	e, _, _ := newTestEngine(&fakeSource{}, &fakeSink{answer: Wait})
+	e.SyncBuiltins("ci", []BuiltinSpec{ciSpec("a")})
+	first := time.Date(2026, 11, 8, 0, 0, 0, 0, time.UTC)
+	for i, v := range []string{"h1", "h2", "h3"} {
+		next := ev("pr.checks.failed", v)
+		next.At = first.Add(time.Duration(i) * time.Minute)
+		observe(e, next)
+	}
+	if at, ok := e.WaitsSince("a"); !ok || !at.Equal(first) {
+		t.Errorf("waits since %v %v, want %v", at, ok, first)
+	}
+}

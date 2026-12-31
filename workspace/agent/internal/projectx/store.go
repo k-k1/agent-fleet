@@ -23,6 +23,9 @@ const fileVersion = 1
 type file struct {
 	Version  int       `json:"version"`
 	Projects []Project `json:"projects"`
+	// Ended has the pauses of deleted projects, by project. What one of them holds back would
+	// otherwise start sessions as soon as the project is gone.
+	Ended map[string]*Pause `json:"ended_pauses,omitempty"`
 }
 
 func storePath() string { return filepath.Join(paths.AgentConfigDir(), "projects.json") }

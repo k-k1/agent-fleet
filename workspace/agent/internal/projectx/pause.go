@@ -2,14 +2,13 @@ package projectx
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"time"
 )
 
 // Pause is what is recorded about a project being paused (ADR 0158 decision 15). It is not what the
 // member wrote, so it leaves Revision alone: an edit made from before a pause is still good.
-// Deleting the project takes it along.
+// Deleting the project ends it, and keeps it for what it holds back (file.Ended).
 type Pause struct {
 	// ID tells one pause from the next, so that what a stop found is not noted on a later pause.
 	ID string `json:"id"`
@@ -24,6 +23,9 @@ type Pause struct {
 	// Resumed names the sessions the member has resumed by hand since. They are left running; it is
 	// no leave to start one again.
 	Resumed []string `json:"resumed,omitempty"`
+	// TakenUp names the sessions whose held messages and watches the member has let go since the
+	// pause ended.
+	TakenUp []string `json:"taken_up,omitempty"`
 }
 
 // InForce says whether the project is paused.
@@ -33,6 +35,17 @@ func (p *Pause) InForce() bool { return p != nil && p.Lifted == "" }
 // resumed the session.
 func (p *Pause) Holds(session string) bool {
 	return p.InForce() && !slices.Contains(p.Resumed, session)
+}
+
+// HoldsBack says whether what has waited for the session since then must go on waiting: the pause is
+// in force, also for a session the member has resumed, or it waited when the pause ended and the
+// member has not taken it up (NoteTakenUp refuses that while it is in force).
+func (p *Pause) HoldsBack(session string, since time.Time) bool {
+	if p == nil || slices.Contains(p.TakenUp, session) {
+		return false
+	}
+	lifted, err := time.Parse(time.RFC3339, p.Lifted)
+	return err != nil || !since.After(lifted)
 }
 
 // SetPaused records that the project is paused. One that is paused already stays as it is, so a
@@ -53,8 +66,22 @@ func SetPaused(ctx context.Context, id string) (Project, error) {
 func LiftPause(ctx context.Context, id string) (Project, error) {
 	return changePause(ctx, id, func(p *Project) {
 		if p.Pause.InForce() {
-			p.Pause.Lifted, p.Pause.Stopping = now().UTC().Format(time.RFC3339), false
+			p.Pause.lift()
 		}
+	})
+}
+
+// lift notes the end to the nanosecond: what arrives next is not held back (HoldsBack).
+func (p *Pause) lift() { p.Lifted, p.Stopping = now().UTC().Format(time.RFC3339Nano), false }
+
+// NoteTakenUp records that the member lets go what the ended pause holds back for the session.
+func NoteTakenUp(ctx context.Context, id, session string) error {
+	return change(ctx, func(f *file) error {
+		p := f.pause(id)
+		if p != nil && !p.InForce() && !slices.Contains(p.TakenUp, session) {
+			p.TakenUp = append(p.TakenUp, session)
+		}
+		return nil
 	})
 }
 
@@ -120,12 +147,20 @@ func changePause(ctx context.Context, id string, fn func(*Project)) (Project, er
 	return p, err
 }
 
-// PauseOf returns the project's pause, nil for none. A project that is gone holds nothing. A store
+// PauseOf returns the project's pause, nil for none. That of a deleted project has ended. A store
 // that cannot be read is an error, which the caller must not take for "not paused".
 func PauseOf(id string) (*Pause, error) {
-	p, err := Get(id)
-	if errors.Is(err, ErrNotFound) {
-		return nil, nil
+	f, err := load()
+	if err != nil {
+		return nil, err
 	}
-	return p.Pause, err
+	return f.pause(id), nil
+}
+
+// pause is the project's pause in f, nil for none.
+func (f *file) pause(id string) *Pause {
+	if i := f.index(id); i >= 0 {
+		return f.Projects[i].Pause
+	}
+	return f.Ended[id]
 }

@@ -313,6 +313,15 @@ func Delete(ctx context.Context, id string, revision int64) error {
 		if f.Projects[i].Revision != revision {
 			return ErrChanged
 		}
+		if p := f.Projects[i].Pause; p != nil {
+			if p.InForce() {
+				p.lift()
+			}
+			if f.Ended == nil {
+				f.Ended = map[string]*Pause{}
+			}
+			f.Ended[id] = p
+		}
 		f.Projects = slices.Delete(f.Projects, i, i+1)
 		return nil
 	})

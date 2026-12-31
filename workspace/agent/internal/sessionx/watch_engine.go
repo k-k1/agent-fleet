@@ -357,6 +357,10 @@ func (s *watchSink) readyLocked(name string, now time.Time) (r watch.Readiness, 
 		s.forgetLocked(name)
 		return watch.Unreachable, ""
 	}
+	if watchHeldBack(m) {
+		s.forgetLocked(name)
+		return watch.Wait, ""
+	}
 	if !watchAlive(m) {
 		if s.wakeDue(m, now) {
 			start = m.Name

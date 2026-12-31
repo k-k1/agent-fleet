@@ -214,3 +214,8 @@ value large enough for the multipart body to pass 130 MiB was refused by the CP 
 Agent now clamps the setting to 128 MiB (the 130 MiB cap less the 1 MiB reserved for
 multipart framing, with another 1 MiB of headroom) and logs a warning once. The CP limit stays as it was. The modules cannot share the
 constant; each pins the pair in a test.
+
+## Note 2027-01-01: the routes of a project's pause ([0158](0158-projects.md) decision 15)
+
+`POST /projects/pause`, `/lift`, `/resume` and `/take-up` require the mark, signed by body hash: a session can neither end a pause nor
+start what one holds back. The list of routes is `workspace/agent/internal/memberorigin/signed_routes.txt`.

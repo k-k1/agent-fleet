@@ -280,6 +280,9 @@ func enqueueDecision(name string, dst session.Meta, from, intent, message string
 		if q := agents.PendingPeers(name); len(q) > 0 {
 			blockedOn = q[0].BlockedOn
 		}
+		if peersHeldBack(dst) {
+			blockedOn = peerBlockedPaused
+		}
 	}
 	if blockedOn == "" {
 		return "", 0, nil
@@ -366,6 +369,11 @@ func runPendingPeers(name string) {
 		meta, ok := session.ReadMeta(name)
 		if !ok || meta.Archived {
 			dropPendingPeers(name, "the session no longer exists or is archived")
+			continue
+		}
+		if peersHeldBack(meta) {
+			readyBefore = false
+			pendingPeerWait(pendingPeerIdlePoll)
 			continue
 		}
 		ready, alive := peerDeliveryReady(meta)

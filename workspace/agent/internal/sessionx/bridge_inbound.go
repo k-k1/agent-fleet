@@ -294,7 +294,7 @@ func unwrapRefusal(err error) error {
 	case errors.Is(err, errSubmitStopped):
 		return errInjectStopped
 	}
-	for _, r := range []error{errInjectQuestionPending, errInjectDecisionPending, errInjectStopArmed, errInjectPromptInBox, errStillBooting, errInjectStopped, errInjectNotRunning} {
+	for _, r := range []error{errInjectQuestionPending, errInjectDecisionPending, errInjectStopArmed, errInjectPromptInBox, errStillBooting, errInjectStopped, errInjectNotRunning, errInjectPaused} {
 		if errors.Is(err, r) {
 			return r
 		}
@@ -317,8 +317,14 @@ func injectRefusal(name string, origin agents.Origin) error {
 	return armRefusal(name, origin)
 }
 
-// askRefusal keeps an automatic text out of a pane that would take it as the member's answer.
+// askRefusal keeps an automatic text out of a pane that would take it as the member's answer, and out
+// of a session whose project is paused.
 func askRefusal(name string, origin agents.Origin) error {
+	if !origin.IsMember() {
+		if err := errOfArrival(arrivalRefusal(name)); err != nil {
+			return err
+		}
+	}
 	if !origin.IsMember() && holdsAutomaticText(name) {
 		return errInjectQuestionPending
 	}

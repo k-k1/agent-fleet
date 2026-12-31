@@ -2,7 +2,7 @@
 
 [English](0158-projects.md) | 日本語
 
-- Status: **承認**（2026-12-26）。オーナーと決めた。未決だった 2 点は、2026-12-31 に実測して決めた（「まとめ役を作る前の実測」）。第 1 段階は実装済み（`internal/projectx`、`internal/sessionx/session_project*.go`、`console/src/features/projects`）。第 2 段階は、まとめ役とプロジェクトの画面を実装済み（`internal/sessionx/session_coordinator.go`、`console/src/features/projects`）。一時停止は、停止と起動の拒否を実装済み（`internal/projectx/pause.go`、`internal/sessionx/session_project_pause.go`）。止まっているセッションに届くもの、スケジュール、Console はまだ作っていない
+- Status: **承認**（2026-12-26）。オーナーと決めた。未決だった 2 点は、2026-12-31 に実測して決めた（「まとめ役を作る前の実測」）。第 1 段階は実装済み（`internal/projectx`、`internal/sessionx/session_project*.go`、`console/src/features/projects`）。第 2 段階は、まとめ役とプロジェクトの画面を実装済み（`internal/sessionx/session_coordinator.go`、`console/src/features/projects`）。一時停止は、停止、起動の拒否、止まっているセッションに届くものの扱いを実装済み（`internal/projectx/pause.go`、`internal/sessionx/session_project_pause.go`、`session_project_arrivals.go`）。スケジュールの履歴と Console はまだ作っていない
 - Follow-ups: #7059（第 2 段階）
 - Tracking: #7059
 - 関連: [0036](0036-working-sets.ja.md)（作業グループ）／[0073](0073-session-spawned-sessions.ja.md)（子セッション）／

@@ -58,6 +58,25 @@ const unconfirmedSteerExt = ".steering"
 
 var heldSeq atomic.Uint64
 
+// HeldBack, when set, says that an input held for the session since then waits on: a pause of its
+// project holds it until the member takes it up (ADR 0158 decision 15). The member's own input is
+// not asked about. It runs under a driver's handle lock, so it must not block. Set once at boot.
+var HeldBack = func(session string, queuedAt time.Time) bool { return false }
+
+func heldBack(name string, hp heldPeer) bool {
+	return isHeldOrigin(hp.origin()) && HeldBack(name, hp.QueuedAt)
+}
+
+// HeldBackWaiting reports whether the session has an input that HeldBack holds.
+func HeldBackWaiting(name string) bool {
+	for _, hp := range loadHeld(name) {
+		if hp.Unconfirmed == nil && !hp.steering && heldBack(name, hp) {
+			return true
+		}
+	}
+	return false
+}
+
 // heldClaimMu serializes claims against in-place durable state changes.
 var heldClaimMu sync.Mutex
 
@@ -670,7 +689,7 @@ func heldDropOf(name string, hp heldPeer, reason string) HeldDrop {
 // turn like any failed start; the rest carry on, ahead of the caller's input.
 func DeliverHeld(name string, h ThreadHandle) {
 	for _, hp := range loadHeld(name) {
-		if hp.Unconfirmed != nil || hp.steering {
+		if hp.Unconfirmed != nil || hp.steering || heldBack(name, hp) {
 			continue
 		}
 		if err := h.Send(restoredInput(hp)); err != nil {

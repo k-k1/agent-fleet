@@ -612,6 +612,7 @@ POST /api/projects/launch
 POST /api/projects/lift
 POST /api/projects/pause
 POST /api/projects/resume
+POST /api/projects/take-up
 POST /api/projects/update
 GET /api/push/config
 GET /api/push/prefs

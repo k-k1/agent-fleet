@@ -130,7 +130,7 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 	}
 	defer c.lease.Release()
 	defer c.settlePeer()
-	if !c.refuseCancelledBooking() || !c.admitPeer() {
+	if !c.refuseCancelledBooking() || !c.refusePaused() || !c.admitPeer() {
 		return
 	}
 	c.noteOrigin()

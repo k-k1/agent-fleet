@@ -531,6 +531,8 @@ func classifyNoticeErr(err error, m session.Meta, st session.MetaState) noticeOu
 			return noticeDrop
 		}
 		return noticeRetry
+	case errors.Is(err, errInjectPaused):
+		return noticeDrop // the end of the pause starts no turn
 	case errors.Is(err, errInjectTargetForbidden) && st == session.MetaOK && !peerTargetAllowed(m.Kind):
 		return noticeDrop
 	}

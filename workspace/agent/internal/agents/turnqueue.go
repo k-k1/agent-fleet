@@ -291,7 +291,7 @@ func (q *TurnQueue) acceptRestored(in TurnInput) (string, bool) {
 // order to the queue rather than to how long a guard lasts.
 func (q *TurnQueue) adoptHeld() {
 	for _, hp := range loadHeld(q.name) {
-		if hp.Unconfirmed == nil && !hp.steering {
+		if hp.Unconfirmed == nil && !hp.steering && !heldBack(q.name, hp) {
 			q.acceptRestored(restoredInput(hp))
 		}
 	}

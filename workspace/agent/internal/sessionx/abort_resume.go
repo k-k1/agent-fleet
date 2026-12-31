@@ -31,6 +31,7 @@ package sessionx
 // AbortResumeHolds.
 
 import (
+	"errors"
 	"log"
 	"strings"
 	"time"
@@ -267,8 +268,8 @@ func abortResumeAttempt(m session.Meta, st abortResumeState, a claude.Abort, now
 	if err := abortResumeInject(m.Name, prompt, agents.Origin{Kind: agents.OriginAutoResume}); err != nil {
 		st.Attempts--
 		st.DeliverTries++
-		if st.DeliverTries >= abortResumeMaxDeliverTries {
-			st.GaveUp = abortGaveUpUndeliverable
+		if st.DeliverTries >= abortResumeMaxDeliverTries || errors.Is(err, errInjectPaused) {
+			st.GaveUp = abortGaveUpUndeliverable // of a paused project at once: the end of the pause starts no turn
 		}
 		_ = abortResumeStates.Write(m.Name, st)
 		if st.GaveUp != "" {

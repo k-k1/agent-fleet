@@ -218,6 +218,7 @@ var frozenMemberOriginRoutes = map[string]bool{
 	"POST /api/projects/pause":   true,
 	"POST /api/projects/lift":    true,
 	"POST /api/projects/resume":  true,
+	"POST /api/projects/take-up": true,
 	// Undoing a past review run (ADR 0117 decision 5): it writes into every kind's memory, so a
 	// session's own AGENT_TOKEN must not be able to do it.
 	"POST /api/agents/memory-review/runs/revert": true,
@@ -461,6 +462,7 @@ var auditedAfterTheFreeze = map[string]bool{
 	"POST /api/projects/pause":   true,
 	"POST /api/projects/lift":    true,
 	"POST /api/projects/resume":  true,
+	"POST /api/projects/take-up": true,
 	// ADR 0142 decision 3: renaming a space's display name.
 	"PATCH /api/spaces/{folder}": true,
 	// ADR 0142 decision 2: deleting a space through the trash.

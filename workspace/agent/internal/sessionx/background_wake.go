@@ -35,6 +35,7 @@ package sessionx
 // missing one is the status quo, nudging on a guess is not.
 
 import (
+	"errors"
 	"log"
 	"sync"
 	"time"
@@ -341,7 +342,7 @@ func backgroundWakeSend(m session.Meta, p bgWakePeriod, now time.Time) {
 		if cur := bgWakePeriods[m.Name]; cur != nil {
 			cur.attempts++
 			cur.retryAt = now.Add(backgroundWakeRetry)
-			if cur.attempts >= backgroundWakeAttempts {
+			if cur.attempts >= backgroundWakeAttempts || errors.Is(err, errInjectPaused) {
 				cur.done = true
 			}
 		}

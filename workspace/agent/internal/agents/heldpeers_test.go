@@ -485,3 +485,29 @@ func TestHeldQueueInputSurvivesTeardown(t *testing.T) {
 		t.Errorf("restored origin = %q, want %q", got, OriginQueue)
 	}
 }
+
+// What a pause holds back is not delivered, by a start nor ahead of the member's own input.
+func TestHeldBackInputWaits(t *testing.T) {
+	q := newQ(t, LedgerAtAccept)
+	q.Accept(member("m0"))
+	running(t, q) // so the message waits behind it
+	q.Accept(peer("p1"))
+	q.DropAll()
+	back := true
+	prev := HeldBack
+	HeldBack = func(string, time.Time) bool { return back }
+	t.Cleanup(func() { HeldBack = prev })
+	h := &queueHandle{q: NewTurnQueue("tq", q.ledger, LedgerAtAccept)}
+	DeliverHeld("tq", h)
+	h.q.Accept(member("m1"))
+	sameIDs(t, "held back", h.q.Items(), "m1")
+	if !HeldBackWaiting("tq") || len(heldFiles(t, "tq")) != 1 {
+		t.Error("the message is gone")
+	}
+	back = false
+	if HeldBackWaiting("tq") {
+		t.Error("still held back")
+	}
+	DeliverHeld("tq", h)
+	sameIDs(t, "taken up", h.q.Items(), "m1", "p1")
+}
