@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -474,26 +475,43 @@ func TestECSEC2LateLeaseAnswerIsAskedAgain(t *testing.T) {
 // A mount whose af-mount answers Success after the lease was lost reports the lost lease,
 // so the launch does not start a task on a home another holder may be taking away.
 func TestECSEC2MountSuccessAfterALostLeaseIsNoSuccess(t *testing.T) {
-	ctx := context.Background()
-	h, a, _, st := twoReplicas(t)
-	homeOnSlot(h)
-	a.leaseTTL = 60 * time.Millisecond
-	a.clockSkew = time.Millisecond // or no start would fit in the lease, and nothing be sent
-	lost := make(chan struct{})
-	var lose sync.Once
-	st.renewals = func(context.Context, string, string) (bool, error) {
-		lose.Do(func() { close(lost) })
-		return false, nil
-	}
-	h.ssmc.onSend = func(cmd string) {
-		if strings.HasPrefix(ssmHelperLine(cmd), "af-mount") {
-			<-lost
-			time.Sleep(10 * time.Millisecond)
+	// In a bubble the clock moves only once the renewal's goroutine has marked the lease
+	// lost and ended. On the real clock a busy host resumed it after the mount had answered.
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		h, a, _, st := twoReplicas(t)
+		homeOnSlot(h)
+		lost := make(chan struct{})
+		var lose sync.Once
+		st.renewals = func(context.Context, string, string) (bool, error) {
+			lose.Do(func() { close(lost) })
+			return false, nil
 		}
-	}
-	if err := a.mountHome(ctx, ec2Placement{volumeID: "vol-1", instanceID: "i-hot"}); !errors.Is(err, errHomeLockLost) {
-		t.Fatalf("mountHome = %v, want errHomeLockLost", err)
-	}
+		h.ssmc.onSend = func(cmd string) {
+			if strings.HasPrefix(ssmHelperLine(cmd), "af-mount") {
+				<-lost
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		var succeeded atomic.Bool
+		h.ssmc.status = func(cmd string) string {
+			if strings.HasPrefix(cmd, "af-mount ") {
+				succeeded.Store(true)
+			}
+			return "Success"
+		}
+		t0 := time.Now()
+		if err := a.mountHome(ctx, ec2Placement{volumeID: "vol-1", instanceID: "i-hot"}); !errors.Is(err, errHomeLockLost) {
+			t.Fatalf("mountHome = %v, want errHomeLockLost", err)
+		}
+		if !succeeded.Load() {
+			t.Error("mountHome ended without reading af-mount's Success")
+		}
+		// Past its deadline the lease is lost by the clock alone, whatever the renewal said.
+		if took := time.Since(t0); took >= homeLeaseTTL {
+			t.Errorf("mountHome took %s, want it to end within the lease (%s)", took, homeLeaseTTL)
+		}
+	})
 }
 
 // A waiter for the process-local lock gives up with its context, and unlock does not wait
