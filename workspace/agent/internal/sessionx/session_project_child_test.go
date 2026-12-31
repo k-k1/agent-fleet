@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"os/exec"
@@ -64,6 +65,15 @@ func TestAChildOfTheCoordinatorJoins(t *testing.T) {
 	}
 	if task, _ := envelopePayload(text); task != "Fix it." {
 		t.Errorf("the title is made from %q", task)
+	}
+	// Later input can push the record of it out.
+	if err := injectionStore.Delete(m.Name); err != nil {
+		t.Fatal(err)
+	}
+	bare := []transcript.Turn{{Role: "user", Text: text}, {Role: "user", Text: "See: " + text}}
+	tagInjectedTurns(m.Name, bare)
+	if bare[0].Source != TurnSourceSpawn || !bare[0].Project || bare[1].Project {
+		t.Errorf("without the record the mirror has %+v", bare)
 	}
 	// Sent again, it can come after other turns.
 	later := append([]transcript.Turn{{Role: "user", Text: "Hello?"}, {Role: "assistant", Text: "Hi."}}, turns[0], transcript.Turn{Role: "user", Text: text})
@@ -174,17 +184,56 @@ func TestTheFolderAChildWorksInDecides(t *testing.T) {
 	}
 }
 
-// The repository can have been listed for the coordinator that came after the parent.
+// The repository can have been listed after the parent's role ended.
 func TestTheRoleIsAskedAfterTheList(t *testing.T) {
+	for name, end := range map[string]func(p *projectProbe, boss string){
+		"replaced": func(p *projectProbe, boss string) {
+			p.coordinator(map[string]any{"coordinator_replaces": boss})
+		},
+		"archived": func(p *projectProbe, boss string) {
+			if status, body := post(HandleArchiveSession, boss, "", ""); status/100 != 2 {
+				p.t.Fatalf("archive: %d %s", status, body)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newCoordinatorProbe(t)
+			boss := p.coordinator(nil)
+			childJudged = func() {
+				childJudged = nil
+				end(p, boss.Name)
+			}
+			t.Cleanup(func() { childJudged = nil })
+			if m := p.child(boss.Name, nil); m.ProjectID != "" {
+				t.Errorf("the child is %+v", m)
+			}
+		})
+	}
+}
+
+// A link that leads elsewhere by the time of the start would put the project's text into another
+// repository.
+func TestALinkPointedElsewhereDuringTheStart(t *testing.T) {
 	p := newCoordinatorProbe(t)
 	boss := p.coordinator(nil)
+	other := filepath.Join(p.home, "repos", "other")
+	gitInit(t, other)
+	link := filepath.Join(p.repo, "link")
+	if err := os.Mkdir(filepath.Join(p.repo, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("src", link); err != nil {
+		t.Fatal(err)
+	}
 	childJudged = func() {
 		childJudged = nil
-		p.coordinator(map[string]any{"coordinator_replaces": boss.Name})
+		if err := errors.Join(os.Remove(link), os.Symlink(other, link)); err != nil {
+			t.Error(err)
+		}
 	}
 	t.Cleanup(func() { childJudged = nil })
-	if m := p.child(boss.Name, nil); m.ProjectID != "" {
-		t.Errorf("the child of the replaced coordinator is %+v", m)
+	if status, out := p.spawn(boss.Name, map[string]any{"subdir": "link", "worktree": false}); errCode(out) != "project_repo_not_usable" {
+		t.Errorf("answered %d %v", status, out)
 	}
 }
 

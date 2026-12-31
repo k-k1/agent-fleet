@@ -251,15 +251,20 @@ func newProjectPromptID() string {
 	return projectPromptIDPrefix + hex.EncodeToString(b[:])
 }
 
+// injection is the mirror's record of the prompt as text.
+func (p projectPrompt) injection(text string, managed bool) injectedPrompt {
+	in := injectedPrompt{Text: strings.TrimSpace(text), Block: p.Block, Source: p.source()}
+	if managed {
+		in.Files = p.Files
+	}
+	return in
+}
+
 // noteProjectPrompt records the composed text for the mirror, before it is sent. A Managed
 // driver takes the files beside the text; a Terminal prompt names them in it.
 func noteProjectPrompt(name string, p projectPrompt, text string, managed bool) {
 	if p.Block != "" {
-		in := injectedPrompt{Text: strings.TrimSpace(text), Block: p.Block, Source: p.source()}
-		if managed {
-			in.Files = p.Files
-		}
-		storeInjection(name, in)
+		storeInjection(name, p.injection(text, managed))
 	}
 	if p.Task != "" && p.Spawn == "" { // the edge from a parent is the birth itself (noteCreateOrigin)
 		fleetgraph.RecordInstruct("user", name, "", p.Task)

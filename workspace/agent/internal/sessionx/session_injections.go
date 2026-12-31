@@ -292,8 +292,8 @@ func tagInjectedTurns(name string, turns []transcript.Turn) {
 	if len(turns) == 0 {
 		return
 	}
-	list, ok := injectionStore.Read(name)
-	if !ok || len(list) == 0 {
+	list, _ := injectionStore.Read(name)
+	if list = withFirstPrompt(name, list); len(list) == 0 {
 		return
 	}
 	byText := make(map[string]injectedPrompt, len(list))
@@ -357,6 +357,21 @@ func tagInjectedTurns(name string, turns []transcript.Turn) {
 			turns[i].Source, turns[i].Notice, turns[i].Project = rec.Source, rec.Notice, rec.Block != ""
 		}
 	}
+}
+
+// withFirstPrompt adds a project's first prompt to the records of name when it is not among them:
+// later input can have pushed it out, or it could not be written.
+func withFirstPrompt(name string, list []injectedPrompt) []injectedPrompt {
+	p, ok := projectPrompts.Read(name)
+	if !ok || p.Block == "" {
+		return list
+	}
+	m, _ := session.ReadMeta(name)
+	in := p.injection(p.prompt(m.Kind, m.DriverKind() == session.DriverManaged), m.DriverKind() == session.DriverManaged)
+	if slices.ContainsFunc(list, func(e injectedPrompt) bool { return e.Text == in.Text }) {
+		return list
+	}
+	return append([]injectedPrompt{in}, list...)
 }
 
 // turnOrigin is the TurnInput origin for an injection whose badge is badge (badgeOriginOf's

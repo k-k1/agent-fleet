@@ -29,29 +29,26 @@ func (c *createRun) joinProject() bool {
 		httpx.WriteErr(c.w, http.StatusInternalServerError, "projects_unavailable", err.Error()+c.undoWorktree())
 		return false
 	}
-	parent, st := session.ReadMetaState(c.spawnParent)
-	if st == session.MetaUnreadable {
-		return refuse(errors.New("the record of the parent session could not be read"))
-	}
-	is, err := isCoordinator(parent)
+	project, err := coordinatedProject(c.spawnParent)
 	if err != nil {
 		return refuse(err)
 	}
-	if !is {
+	if project == "" {
 		return true
 	}
 	cwd := session.Meta{Dir: c.req.Dir, Subdir: c.subdir, SubdirOwned: c.req.subdirOwned}.CWD()
-	place := PlaceOf(workingCopyAbove(cwd))
+	root := workingCopyAbove(cwd)
+	place := PlaceOf(root)
 	folder := baseFolder(place)
 	if folder == "" {
 		return true
 	}
-	launch, err := projectx.ForLaunch(c.r.Context(), parent.ProjectID, folder)
+	launch, err := projectx.ForLaunch(c.r.Context(), project, folder)
 	switch {
 	case err == nil:
 	case errors.Is(err, projectx.ErrRepoNotUsable):
 		// What is in the folder is not known to be the repository of the list.
-		log.Printf("session %s: a child in %s does not join the project: %v", parent.Name, folder, err)
+		log.Printf("session %s: a child in %s does not join the project: %v", c.spawnParent, folder, err)
 		return true
 	case errors.Is(err, projectx.ErrNotListed), errors.Is(err, projectx.ErrNotFound):
 		return true
@@ -61,20 +58,32 @@ func (c *createRun) joinProject() bool {
 	if childJudged != nil {
 		childJudged()
 	}
-	// Asked again: the member can have named another coordinator before the list above was read, and
-	// the repository can have been added for that one.
-	if is, err = isCoordinator(parent); err != nil {
+	// Asked again, from the records: the member can have ended the parent's role before the list above
+	// was read, and the repository can have been added after that.
+	if now, err := coordinatedProject(c.spawnParent); err != nil {
 		return refuse(err)
-	} else if !is {
+	} else if now != project {
 		return true
 	}
-	c.req.projectID, c.childBlock = parent.ProjectID, launch.Block
-	if place.Kind == session.PlaceRepo {
-		// A child in a worktree does not run in the copy that was judged, so what becomes of that
+	c.req.projectID, c.childBlock = project, launch.Block
+	c.req.projectStill = func() bool {
+		// A child in a worktree does not run in the base copy that was judged, so what becomes of that
 		// one until the start does not concern it.
-		c.req.projectStill = launch.Still
+		return workingCopyAbove(cwd) == root && (place.Kind != session.PlaceRepo || launch.Still())
 	}
 	return true
+}
+
+// coordinatedProject is the project the session name coordinates now, "" for none.
+func coordinatedProject(name string) (string, error) {
+	m, st := session.ReadMetaState(name)
+	if st == session.MetaUnreadable {
+		return "", errors.New("the record of the parent session could not be read")
+	}
+	if is, err := isCoordinator(m); !is || err != nil {
+		return "", err
+	}
+	return m.ProjectID, nil
 }
 
 // childJudged is a test seam between reading the project and asking for the role again. Nil in
