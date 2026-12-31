@@ -113,6 +113,15 @@ func setRunStopArm(name string, run arrival) (session.Meta, bool, error) {
 		if superseded = m.Archived || !agents.LastPromptOfRun(name, run.Time); superseded {
 			return false
 		}
+		now := time.Now()
+		_, live := session.StopArmedAt(*m, now)
+		if budget := m.StopAfterTurnAt; live && session.SpendCapOwnsArm(*m) {
+			// The budget's stop is kept, as it outlasts the run. This one comes back if the cap is raised.
+			if at := now.Format(time.RFC3339); at != budget {
+				m.SpendCapArmPrev, m.StopRunArmAt, m.StopRunAt = at, at, run.Format(time.RFC3339Nano)
+			}
+			return true
+		}
 		applyStopArm(m, true)
 		m.StopRunArmAt, m.StopRunAt = m.StopAfterTurnAt, run.Format(time.RFC3339Nano)
 		return true

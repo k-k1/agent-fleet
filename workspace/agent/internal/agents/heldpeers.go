@@ -106,8 +106,9 @@ func isRun(kind string) bool { return kind == OriginSchedule || kind == OriginSc
 // heldBack says that hp must not be sent now. A scheduled prompt whose run is over is dropped, and one
 // of which that cannot be found out waits.
 func heldBack(name string, hp heldPeer) bool {
-	over, err := dropOverRun(name, hp)
-	return over || err != nil || isHeldOrigin(hp.origin()) && HeldBack(name, hp.QueuedAt)
+	held := isHeldOrigin(hp.origin()) && HeldBack(name, hp.QueuedAt)
+	over, err := dropOverRun(name, hp) // asked last, as in TurnQueue.heldBack
+	return held || over || err != nil
 }
 
 // dropOverRun says whether hp's run is over, and drops it then. An error means that it may still be there.

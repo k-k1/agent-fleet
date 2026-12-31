@@ -459,8 +459,12 @@ func (q *TurnQueue) heldBack(in TurnInput) bool {
 	if !isHeld(in) || at.IsZero() {
 		at = q.now()
 	}
+	if HeldBack(q.name, at) {
+		return true
+	}
+	// Asked last: a pause that comes and is taken up in between is then still seen.
 	over, err := q.runOver(in)
-	return over || err != nil || HeldBack(q.name, at)
+	return over || err != nil
 }
 
 // HeldBackNow is heldBack for a driver that has waited with an input it reserved. Under the lock.

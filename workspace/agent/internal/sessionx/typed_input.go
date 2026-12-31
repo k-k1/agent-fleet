@@ -42,14 +42,16 @@ func typedTraits(m session.Meta) (agents.LiveStateTraits, bool) {
 }
 
 // NoteTerminalInput is called with the bytes a person typed into name's terminal, before they are
-// written to it.
-func NoteTerminalInput(name string, b []byte) {
+// written to it. pasted: they came as a paste, whose line breaks are part of the text.
+func NoteTerminalInput(name string, b []byte, pasted bool) {
 	if !bytes.ContainsAny(b, "\r\n") {
 		return
 	}
-	// Taken as a prompt also when it answers a dialog: with somebody at the terminal, the stop of a
-	// scheduled run (setRunStopArm) is better left out than put on their turn.
-	agents.NotePrompt(name, time.Time{})
+	if !pasted && pressesEnter(b) {
+		// Taken as a prompt also when it answers a dialog: with somebody at the terminal, the stop of a
+		// scheduled run (setRunStopArm) is better left out than put on their turn.
+		agents.NotePrompt(name, time.Time{})
+	}
 	m, ok := session.ReadMeta(name)
 	if !ok {
 		return
@@ -70,6 +72,20 @@ func NoteTerminalInput(name string, b []byte) {
 			typedMu.Unlock()
 		}
 	case <-timer.C: // a mark taken from here on may already count the input
+	}
+}
+
+// pressesEnter says whether b has an Enter outside a bracketed paste.
+func pressesEnter(b []byte) bool {
+	for {
+		typed, rest, paste := bytes.Cut(b, []byte("\x1b[200~"))
+		if bytes.IndexByte(typed, '\r') >= 0 {
+			return true
+		}
+		if !paste {
+			return false
+		}
+		_, b, _ = bytes.Cut(rest, []byte("\x1b[201~"))
 	}
 }
 

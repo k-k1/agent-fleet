@@ -138,7 +138,9 @@ func TestALaterTurnIsNotTheRunsToStop(t *testing.T) {
 	if status, armed := arm(run); status != http.StatusOK || !armed {
 		t.Errorf("after its prompt: %d, armed %v", status, armed)
 	}
-	NoteTerminalInput("other", []byte("a draft"))
+	NoteTerminalInput("other", []byte("a draft"), false)
+	NoteTerminalInput("other", []byte("two\r\nlines"), true)
+	NoteTerminalInput("other", []byte("\x1b[200~two\r\nlines\x1b[201~"), false)
 	if !agents.LastPromptOfRun("other", run.Time) {
 		t.Error("superseded by keys that submit nothing")
 	}
@@ -148,7 +150,7 @@ func TestALaterTurnIsNotTheRunsToStop(t *testing.T) {
 	for what, ends := range map[string]func(){
 		"the member's prompt": func() { agents.NotePrompt("other", time.Time{}); cancelStopArmOnNewPrompt("other") },
 		"an Enter in the terminal": func() {
-			NoteTerminalInput("other", []byte("x\r"))
+			NoteTerminalInput("other", []byte("\x1b[200~a\x1b[201~\r"), false)
 			setStopArm("other", false)
 		},
 		"an archive": func() {
@@ -385,8 +387,47 @@ func TestTheBudgetsArmIsNotARuns(t *testing.T) {
 	agents.NotePrompt("nobody", now)
 	defer agents.NotePrompt("nobody", time.Time{})
 	m = session.Meta{Name: "nobody", StopAfterTurnAt: at, StopRunArmAt: at, StopRunAt: now.Format(time.RFC3339Nano)}
-	armForCrossing(&m, now.Add(-time.Minute), now)
-	if m.SpendCapArmPrev != at || m.StopRunArmAt != at {
-		t.Errorf("displaced: %+v", m)
+	for _, bound := range []time.Duration{-time.Minute, time.Minute} { // also one that covers the crossing
+		c := m
+		armForCrossing(&c, now.Add(bound), now)
+		if c.SpendCapArmPrev != at || c.StopRunArmAt != at || !session.SpendCapOwnsArm(c) {
+			t.Errorf("displaced by %v: %+v", bound, c)
+		}
+	}
+	armForCrossing(&m, now, now)
+	if m.SpendCapArmPrev != "" || !session.SpendCapOwnsArm(m) {
+		t.Errorf("of the same second: %+v", m)
+	}
+}
+
+// A run's stop that comes after the budget's does not take its place.
+func TestARunsStopKeepsTheBudgets(t *testing.T) {
+	newArrivalProbe(t)
+	run := arrival{Time: time.Now(), run: true}
+	agents.NotePrompt("other", run.Time)
+	budget := run.Add(-time.Minute).Format(time.RFC3339)
+	UpdateSessionMeta("other", func(m *session.Meta) bool {
+		m.SpendCapUSD, m.SpendCapHitAt = 1, budget
+		m.StopAfterTurnAt, m.SpendCapArmAt = budget, budget
+		return true
+	})
+	if _, ok, err := setRunStopArm("other", run); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	live := func() bool {
+		_, live := session.StopArmedAt(readBack(t, "other"), time.Now())
+		return live
+	}
+	agents.NotePrompt("other", time.Time{})
+	if m := readBack(t, "other"); m.StopAfterTurnAt != budget || !live() {
+		t.Errorf("the budget's stop is gone: %+v", m)
+	}
+	agents.NotePrompt("other", run.Time)
+	if _, ok := setSpendCap("other", 9, session.Spend{USD: 2}); !ok || !live() {
+		t.Error("the run's stop does not come back")
+	}
+	agents.NotePrompt("other", time.Time{})
+	if live() {
+		t.Error("what came back is not the run's")
 	}
 }

@@ -785,3 +785,25 @@ func TestARunInDoubtWaits(t *testing.T) {
 		t.Errorf("held %+v", held)
 	}
 }
+
+// A pause that is lifted and taken up between the two looks is still seen.
+func TestAPauseBetweenTheLooksEndsTheRun(t *testing.T) {
+	q := newQ(t, LedgerAtAccept)
+	prevOver, prevBack := RunOver, HeldBack
+	t.Cleanup(func() { RunOver, HeldBack = prevOver, prevBack })
+	q.Accept(TurnInput{Prompt: "x", Origin: Origin{Kind: OriginSchedule}})
+	for _, look := range []func() bool{
+		func() bool { return heldBack("tq", loadHeld("tq")[0]) },
+		func() bool { return q.Take() == nil },
+	} {
+		if n := HeldCount("tq"); n != 1 {
+			q.Accept(TurnInput{Prompt: "y", Origin: Origin{Kind: OriginSchedule}})
+		}
+		over := false
+		RunOver = func(string, time.Time) (bool, error) { now := over; over = true; return now, nil }
+		HeldBack = func(string, time.Time) bool { over = true; return false }
+		if !look() {
+			t.Error("sent")
+		}
+	}
+}
