@@ -169,6 +169,7 @@ const (
 	submitStuckHeld                     // held, then the model load failed: the text stays, the sign-in is why
 	submitHeld                          // still held by a CLI that is starting up
 	submitAbandoned                     // held, and a stop was asked for: no further Enter may go
+	submitPaused                        // held, and the project was paused: no further Enter may go
 	submitLeft                          // held once, and what the composer holds now cannot be told
 )
 
@@ -231,7 +232,11 @@ func watchSubmitFrom(g agents.SubmitGate, name, pane, text string, look submitLo
 				case last:
 					return submitHeld, held
 				case asked.Sub(entered) >= heldEnterEvery && submitCheckWindow-time.Since(start) >= enterObserve:
-					if pressUnlessPausedFor(name, look.unattended, func() error { return pressKeys(pane, keyTimeout, "Enter") }) != nil {
+					if err := pressUnlessPausedFor(name, look.unattended, func() error { return pressKeys(pane, keyTimeout, "Enter") }); err != nil {
+						var paused *sendRefused
+						if errors.As(err, &paused) {
+							return submitPaused, held
+						}
 						return submitLeft, ""
 					}
 					entered = time.Now()

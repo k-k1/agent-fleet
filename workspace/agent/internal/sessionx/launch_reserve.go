@@ -69,6 +69,15 @@ const (
 	toReopen                          // the same, by a call that starts the runtime again if it has ended
 )
 
+// replacedName is the session whose process a start takes the place of. A recreate reserves without a
+// name of its own.
+func replacedName(m session.Meta, src *session.Meta) string {
+	if m.Name == "" && src != nil {
+		return src.Name
+	}
+	return m.Name
+}
+
 func reserveFolder(m session.Meta, src *session.Meta, refuse func() *SpawnRefusal, purpose reserveFor) (release func(), ref *SpawnRefusal) {
 	started := func() {}
 	cwd := ""
@@ -86,7 +95,7 @@ func reserveFolder(m session.Meta, src *session.Meta, refuse func() *SpawnRefusa
 		} else {
 			ref = pausedInputRefusal(m)
 		}
-		if ref == nil && purpose != toSend && stopUnderWay(m.Name) {
+		if ref == nil && purpose != toSend && stopUnderWay(replacedName(m, src)) {
 			ref = refusedByPause(nil, projectx.ErrBusy)
 		}
 		if ref != nil {

@@ -570,7 +570,7 @@ func typeLineAndSubmitGuarded(marks *promptMarks, pane string, guard, beforeEnte
 			}
 			look.unattended = marks.unattended
 		}
-		if marks.unattended && promptStillLeft(name, pane, text) {
+		if marks.unattended && promptStillLeft(name, pane) {
 			return errSubmitLeft
 		}
 		if guard == nil {
@@ -662,7 +662,7 @@ func (*heldInBox) Unwrap() error { return errSubmitLeft }
 // submitWent): nil when erasing it showed a turn running after all.
 func unsubmitted(gate agents.SubmitGate, name, pane, typed string, entered time.Time, result submitResult, held string) error {
 	erased := false
-	if result == submitHeld || result == submitAbandoned {
+	if result == submitHeld || result == submitAbandoned || result == submitPaused {
 		var taken bool
 		if erased, taken = eraseComposer(gate, pane, typed, held, eraseBy(entered)); taken {
 			return nil
@@ -674,6 +674,10 @@ func unsubmitted(gate agents.SubmitGate, name, pane, typed string, entered time.
 	case result == submitStuckHeld:
 		log.Printf("send to %s: the held prompt stays in the composer: the model load failed", name)
 		return fmt.Errorf("%w: %w", errSubmitLeftModelFailed, errSubmitLeft)
+	case result == submitPaused && !erased:
+		return leftByPause(name, pane)
+	case result == submitPaused:
+		return fmt.Errorf("%w: %w", errPromptNotTyped, errErasedByPause)
 	case !erased:
 		log.Printf("send to %s: the unsubmitted prompt may still be in the composer", name)
 		if result == submitHeld && gate.EraseKeys(typed, held) == nil {
@@ -1204,6 +1208,9 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 	}
 	if err != nil {
 		log.Printf("initial prompt NOT delivered for %s: %v", name, err)
+		if errors.Is(err, errSubmitLeft) && !errors.Is(err, errLeftByPause) {
+			markPromptLeft(name, pane)
+		}
 		var refused *sendRefused
 		if errors.As(err, &refused) && refused.gate {
 			detail := ""

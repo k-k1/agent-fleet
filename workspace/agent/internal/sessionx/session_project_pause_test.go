@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -817,8 +818,109 @@ func TestPauseLeavesNoSecondCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	want("sent again after the lift", 1)
+	show(strings.Replace(composerFrame, "❯", "❯ something the member made of it", 1))
+	want("sent again over an edited draft", 1)
 	show(composerFrame)
 	want("sent again after the member cleared it, and paused again", 2)
+
+	// tmux takes no option: the mark is kept, and nothing is typed on an unreadable answer.
+	if _, err := changePause(ctx, project.ID, projectx.LiftPause); err != nil {
+		t.Fatal(err)
+	}
+	bin, _, _ := strings.Cut(os.Getenv("PATH"), ":")
+	broken := filepath.Join(bin, "left.broken")
+	if err := os.WriteFile(broken, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want("sent again while tmux answers no option", 2)
+	show(composerFrame)
+	want("paused while tmux takes no option", 3)
+	if err := os.Remove(broken); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(bin, "left")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := changePause(ctx, project.ID, projectx.LiftPause); err != nil {
+		t.Fatal(err)
+	}
+	want("sent again after that", 3)
+}
+
+// The watch presses Enter again while the CLI starts up. A pause met there takes the text out again,
+// or says that it is still in the box.
+func TestPauseMeetsTheWatch(t *testing.T) {
+	for _, c := range []struct {
+		prompt, code string
+		screen       func(string) string
+	}{
+		{heldPrompt, errCodeProjectPaused, heldUntil(t, 0)},
+		{linesPrompt, errSubmitLeft.code, linesHeldUntil(t, 100, nil)},
+	} {
+		var project atomic.Value // set once the pane is up
+		var once sync.Once
+		p := newHeldPane(t, "held-paused", func(keys string) string {
+			frame := c.screen(keys)
+			if id, _ := project.Load().(string); id != "" && strings.HasSuffix(keys, keyEnter) && frame != c.screen("") {
+				once.Do(func() {
+					if _, err := changePause(context.Background(), id, projectx.SetPaused); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			return frame
+		})
+		endWatchOnAFurtherEnter()
+		made, err := projectx.Create(context.Background(), projectx.Draft{Name: "Checkout"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		UpdateSessionMeta(p.name, func(cur *session.Meta) bool { cur.ProjectID = made.ID; return true })
+		project.Store(made.ID)
+		send := func() error {
+			return typeLineAndSubmitGuarded(&promptMarks{name: p.name, prompt: c.prompt, unattended: true}, p.pane, nil, nil)
+		}
+		err = send()
+		var refused *sendRefused
+		if !errors.As(err, &refused) || refused.code != c.code {
+			t.Errorf("%q: %v; want %s", c.prompt, err, c.code)
+		}
+		erased := !errors.Is(err, errSubmitLeft)
+		if left := promptStillLeft(p.name, p.pane); left == erased {
+			t.Errorf("%q: still left %v after %v", c.prompt, left, err)
+		}
+		if !erased {
+			if err := send(); !errors.Is(err, errPromptNotTyped) {
+				t.Errorf("sent again: %v", err)
+			}
+		}
+		if got := p.keys(); strings.Count(got, linesTail) > 1 || strings.Contains(got, keyErase) != erased {
+			t.Errorf("%q: keys %q", c.prompt, got)
+		}
+	}
+}
+
+// A recreate ends the old process itself, so it waits for a stop of it.
+func TestARecreateWaitsForThePausesStop(t *testing.T) {
+	p := newPauseProbe(t)
+	own := session.Meta{Name: "own", ProjectID: p.project.ID, Kind: session.KindClaude, Dir: p.repo}
+	p.has(own)
+	if _, err := changePause(context.Background(), p.project.ID, projectx.SetPaused); err != nil {
+		t.Fatal(err)
+	}
+	_, done := admitStop(p.project.ID, p.stored().ID, own.Name)
+	p.ask(HandleProjectLift)
+	next := own
+	next.Name = ""
+	if _, ref := reserveLaunch(next, &own); ref == nil || ref.Code != "projects_busy" {
+		t.Errorf("answered %+v", ref)
+	}
+	done()
+	release, ref := reserveLaunch(next, &own)
+	if ref != nil {
+		t.Fatal(ref)
+	}
+	release()
 }
 
 // A resume that failed gives no leave to a process from before the pause that will not stop.

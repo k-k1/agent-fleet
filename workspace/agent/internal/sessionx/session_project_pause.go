@@ -142,26 +142,40 @@ var errLeftByPause = &sendRefused{status: http.StatusConflict, code: errSubmitLe
 		"the project was paused, so this was not submitted; it is still in the terminal's input box, " +
 		"submit or clear it there"}
 
-// promptLeftOption marks a pane whose composer holds a prompt that a pause kept from being submitted.
-// It ends with the pane, and outlives the Agent as the text does.
+// errErasedByPause is the same with the text taken out again.
+var errErasedByPause = &sendRefused{status: http.StatusConflict, code: errCodeProjectPaused,
+	msg: "the project was paused, so this was not submitted"}
+
+// promptLeftOption marks a pane whose composer may hold a prompt that was not submitted. It ends with
+// the pane, and outlives the Agent as the text does.
 const promptLeftOption = "@af_prompt_left"
 
+// leftPanes are the marks tmux did not take, by session and pane.
+var leftPanes sync.Map
+
 func leftByPause(name, pane string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), enterTimeout)
-	defer cancel()
-	if err := tmuxx.RunContext(ctx, "set-option", "-p", "-t", pane, promptLeftOption, "1"); err != nil {
-		log.Printf("session %s: that a prompt was left in its input box is not recorded: %v", name, err)
-	}
+	markPromptLeft(name, pane)
 	return fmt.Errorf("%w: %w", errLeftByPause, errSubmitLeft)
 }
 
-// promptStillLeft says whether the composer may still hold a prompt left there by a pause. Text
-// typed now would be submitted together with it. When in doubt, true: a restart of the session still
-// clears the way.
-func promptStillLeft(name, pane, prompt string) bool {
+func markPromptLeft(name, pane string) {
 	ctx, cancel := context.WithTimeout(context.Background(), enterTimeout)
 	defer cancel()
-	if out, err := tmuxx.CombinedOutputContext(ctx, "show-options", "-pqv", "-t", pane, promptLeftOption); err != nil || strings.TrimSpace(string(out)) == "" {
+	if err := tmuxx.RunContext(ctx, "set-option", "-p", "-t", pane, promptLeftOption, "1"); err != nil {
+		leftPanes.Store(name+" "+pane, true)
+		log.Printf("session %s: the mark for the prompt left in its input box is kept in memory only: %v", name, err)
+	}
+}
+
+// promptStillLeft says whether the composer may still hold a prompt left there. Text
+// typed now would be submitted together with it. When in doubt, true: a restart of the session still
+// clears the way.
+func promptStillLeft(name, pane string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), enterTimeout)
+	defer cancel()
+	out, err := tmuxx.CombinedOutputContext(ctx, "show-options", "-pqv", "-t", pane, promptLeftOption)
+	_, kept := leftPanes.Load(name + " " + pane)
+	if !kept && (err == nil && strings.TrimSpace(string(out)) == "" || err != nil && tmuxPaneGone(err, out)) {
 		return false
 	}
 	frame, err := captureStyledPane(ctx, pane)
@@ -177,14 +191,14 @@ func promptStillLeft(name, pane, prompt string) bool {
 			return true
 		}
 	case confirms:
-		plain := tmuxx.AnsiRe.ReplaceAllString(frame, "")
-		if _, _, shown := claudeComposer(plain); !shown || promptDraftVisible(plain, shapedPrompt(name, prompt)) {
+		if !composerEmpty(withoutComposerHint(frame)) {
 			return true
 		}
 	default:
 		return true
 	}
 	_ = tmuxx.RunContext(ctx, "set-option", "-pu", "-t", pane, promptLeftOption)
+	leftPanes.Delete(name + " " + pane)
 	return false
 }
 
@@ -202,19 +216,15 @@ func refusedByPause(held []string, err error) *SpawnRefusal {
 }
 
 // launches are the sessions being started that count under a project, from the check of the pause to
-// the end of the reservation (reserveFolder). Both ends run inside the launch gate. The value is the
-// name whose process the start replaces: a recreate reserves without a name of its own.
+// the end of the reservation (reserveFolder). Both ends run inside the launch gate. The value is
+// replacedName.
 var launches = map[*session.Meta]string{}
 
 func noteLaunch(m session.Meta, src *session.Meta) (done func()) {
 	if len(projectsOver(m)) == 0 {
 		return func() {}
 	}
-	replaces := m.Name
-	if replaces == "" && src != nil {
-		replaces = src.Name
-	}
-	launches[&m] = replaces
+	launches[&m] = replacedName(m, src)
 	return func() { delete(launches, &m) }
 }
 
