@@ -41,7 +41,14 @@ const (
 
 // projectsOver lists the projects m counts under: its own, those noted when it was made, and those
 // of every session above it.
-func projectsOver(m session.Meta) []string {
+func projectsOver(m session.Meta) []string { return projectsOverBy(m, session.ReadMeta) }
+
+// projectsOverIn is projectsOver over records that the caller has read already.
+func projectsOverIn(m session.Meta, metas map[string]session.Meta) []string {
+	return projectsOverBy(m, func(name string) (session.Meta, bool) { above, ok := metas[name]; return above, ok })
+}
+
+func projectsOverBy(m session.Meta, read func(name string) (session.Meta, bool)) []string {
 	var ids []string
 	seen := map[string]bool{}
 	for {
@@ -54,7 +61,7 @@ func projectsOver(m session.Meta) []string {
 			return ids
 		}
 		seen[m.OriginSession] = true
-		above, ok := session.ReadMeta(m.OriginSession)
+		above, ok := read(m.OriginSession)
 		if !ok {
 			return ids
 		}

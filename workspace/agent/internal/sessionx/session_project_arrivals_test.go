@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -142,6 +143,109 @@ func TestMessagesWaitForTheMember(t *testing.T) {
 	if got := len(agents.PendingPeers("own")); got != 2 {
 		t.Errorf("%d messages, want both", got)
 	}
+}
+
+func heldRow(t *testing.T, name string) []string {
+	t.Helper()
+	metas := map[string]session.Meta{}
+	for _, m := range session.ListMetas() {
+		metas[m.Name] = m
+	}
+	for _, row := range sessionRows(context.Background(), metas, map[string]bool{}) {
+		if row.Name == name {
+			return row.HeldByPause
+		}
+	}
+	t.Fatalf("%s is not listed", name)
+	return nil
+}
+
+// The member's answer to a lost log starts afresh during the pause; anybody else's start does not.
+func TestAFreshStartDuringThePauseIsTheMembers(t *testing.T) {
+	p := newArrivalProbe(t)
+	p.set("own", false)
+	fresh := 0
+	prev, prevLaunch := startFreshFn, launchTmuxFn
+	t.Cleanup(func() { startFreshFn, launchTmuxFn = prev, prevLaunch })
+	launchTmuxFn = func(session.Meta, bool) error { return nil } // no real CLI
+	startFreshFn = func(string) error { fresh++; return nil }
+	if status, out := post(HandleStartSession, "own", "?fresh=1", ""); status != http.StatusConflict || fresh != 0 {
+		t.Errorf("an ordinary start: %d %s, prepared %d", status, out, fresh)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/projects/resume?fresh=1", strings.NewReader(`{"session":"own"}`))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	HandleProjectResume(w, r)
+	if w.Code != http.StatusOK || fresh != 1 {
+		t.Errorf("the member's: %d %s, prepared %d", w.Code, w.Body, fresh)
+	}
+}
+
+func TestTheArchivedRowIsUnderItsParentsProject(t *testing.T) {
+	p := newArrivalProbe(t)
+	p.has(session.Meta{Name: "child", Archived: true, Origin: session.OriginSession, OriginSession: "own"})
+	p.has(session.Meta{Name: "stranger", Archived: true})
+	rows, _ := archivedRows(archiveCursor{}, 0)
+	got := map[string]bool{}
+	for _, r := range rows {
+		got[r.Name] = r.UnderProject
+	}
+	if len(got) != 2 || !got["child"] || got["stranger"] {
+		t.Errorf("under a project: %v", got)
+	}
+}
+
+// The row says that something waits only while the member can take it up.
+func TestTheRowOffersTheTakeUp(t *testing.T) {
+	p := newArrivalProbe(t)
+	offered := func(when string, want bool) {
+		t.Helper()
+		for _, name := range []string{"own", "child"} {
+			if got := heldRow(t, name); slices.Equal(got, []string{p.project.ID}) != want || !want && got != nil {
+				t.Errorf("%s: %s offered %v", when, name, got)
+			}
+		}
+	}
+	ctx := context.Background()
+	second, err := projectx.Create(ctx, projectx.Draft{Name: "Second"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []func(context.Context, string) (projectx.Project, error){projectx.SetPaused, projectx.LiftPause} {
+		if _, err := change(ctx, second.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// It was stopped before the pause and is no member itself.
+	p.has(session.Meta{Name: "child", Origin: session.OriginSession, OriginSession: "own"})
+	p.events["own"], p.events["child"] = time.Now(), time.Now()
+	offered("paused", false)
+	// What an earlier pause of another project holds back cannot be taken up during this one either.
+	p.has(session.Meta{Name: "both", ProjectID: second.ID, UnderProjects: []string{p.project.ID}})
+	p.events["both"] = time.Now().Add(-time.Hour)
+	if got := heldRow(t, "both"); got != nil {
+		t.Errorf("under a second pause: %v", got)
+	}
+	p.ask(HandleProjectLift)
+	offered("lifted", true)
+	at := p.events["own"]
+	clear(p.events)
+	offered("nothing waits", false)
+	p.events["own"], p.events["child"] = at, at
+	if got := heldRow(t, "other"); got != nil {
+		t.Errorf("a session outside: %v", got)
+	}
+	// Under a second project, only the one whose pause holds the work is named.
+	UpdateSessionMeta("child", func(cur *session.Meta) bool { cur.ProjectID = second.ID; return true })
+	if got := heldRow(t, "child"); !slices.Equal(got, []string{p.project.ID}) {
+		t.Errorf("a member of another project: %v", got)
+	}
+	for _, name := range []string{"own", "child"} {
+		if status, out := p.signed(HandleProjectTakeUp, map[string]any{"session": name}); status != http.StatusOK {
+			t.Fatalf("taken up: %d %v", status, out)
+		}
+	}
+	offered("taken up", false)
 }
 
 func TestWatchesWaitForTheMember(t *testing.T) {

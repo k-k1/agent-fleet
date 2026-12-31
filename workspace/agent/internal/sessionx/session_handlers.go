@@ -325,6 +325,7 @@ func sessionRows(ctx context.Context, metas map[string]session.Meta, live map[st
 			projectQueueMove(&sessions[i], m, metas, queueGraph)
 		}
 	}
+	noteHeldBack(sessions, metas)
 	// Enrich rows from their working copy (worktree flag + branch-drift). One git call
 	// per unique dir.
 	dirBranch := map[string]string{}

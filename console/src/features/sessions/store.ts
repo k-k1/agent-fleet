@@ -5,12 +5,14 @@
 // repaint flickered the terminal cursor in the old console.
 import { createElement, useSyncExternalStore } from "react";
 import { create } from "zustand";
-import { api, errDetail, getTenant, getUser, isTransientErr } from "../../core/api/client.ts";
+import { api, apiJSON, errDetail, getTenant, getUser, isTransientErr } from "../../core/api/client.ts";
 import { WRITE_REFUSED_CODE } from "../../core/auth/writeRefused.ts";
 import { pushHealthy, pushStamp } from "../../core/push/events.ts";
 import { foldScopeKey, subscribeFoldScope } from "../../lib/foldStore.ts";
 import { useWorkspaceStore, wsRunning } from "../../core/store/workspace.ts";
+import { askConfirm } from "../../ui/confirmBridge.ts";
 import { dismissToast, toast } from "../../ui/toast.ts";
+import { displayName } from "../../lib/sessionview.ts";
 import { t as tr, tMaybe } from "../../lib/i18n/index.ts";
 import { noteInitialPromptFailures } from "./initialPromptFailure.ts";
 import { noteSessions } from "./waiting.ts";
@@ -174,13 +176,28 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
 
   async start(name: string, opts?: { fresh?: boolean }) {
     let ok = true;
+    const scope = scopeNow();
     try {
       // api() resolves an HTTP error as `{error}` rather than throwing: a refused start (codex
       // still letting go of its conversation, 409 codex_releasing) must be told apart from one
       // that happened.
       const q = opts?.fresh ? "?fresh=1" : "";
-      const scope = scopeNow();
-      const r = await api(`api/sessions/${encodeURIComponent(name)}/start${q}`, { method: "POST" });
+      let r = await api(`api/sessions/${encodeURIComponent(name)}/start${q}`, { method: "POST" });
+      if (r?.error?.code === "project_paused" && scopeNow() === scope) {
+        // The member alone may start one session while its project is paused, and has to mean it.
+        const row = get().sessions.find((s) => s.name === name);
+        const go = await askConfirm({
+          title: tr("pjx.resume_title", { name: row ? displayName(row) : name }),
+          body: tr("pjx.resume_body"),
+          confirmLabel: tr("pjx.resume"),
+          danger: false,
+        });
+        if (!go || scopeNow() !== scope) return false;
+        r = await apiJSON(`api/projects/resume${q}`, "POST", { session: name });
+        // A sign-in page served with a 200 resolves as {}, which has started nothing.
+        if (!r?.error && !(r?.ok === true && r.session === name)) throw new Error("no receipt for the resume");
+      }
+      if (scopeNow() !== scope) return false; // nothing of it concerns the workspace on screen now
       if (r?.error?.code === "transcript_lost") {
         // The conversation log was deleted (claude's retention sweep or by hand). Never start a
         // blank conversation under the old session on our own: say so, and let the user choose.
@@ -223,13 +240,14 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
         });
       }
     } catch {
+      if (scopeNow() !== scope) return false;
       // Never silent. Swallowing this left the caller to "resume" into a pane that
       // waits on a session nobody started, with no error and no way to retry.
       ok = false;
       toast(tr("srow.resume_failed"), { kind: "error" });
     }
     await useSessionsStore.getState().refresh();
-    return ok;
+    return ok && scopeNow() === scope;
   },
 }));
 

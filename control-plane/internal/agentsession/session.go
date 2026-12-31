@@ -317,6 +317,12 @@ type Session struct {
 	// Coordinator: the current coordinator of its project. Absent here the Console would offer a
 	// second one, and the acts the Agent refuses for it.
 	Coordinator bool `json:"coordinator,omitempty"`
+	// HeldByPause: the projects whose ended pause holds something back for the session. Absent here
+	// the Console could not offer to take it up, and it would wait for good.
+	HeldByPause []string `json:"heldByPause,omitempty"`
+	// UnderProject: no scheduled run replaces this archived session. Absent here the Console would
+	// announce a new session in its place.
+	UnderProject bool `json:"underProject,omitempty"`
 	// Origin: who raised the session (ADR 0073) — "session" marks a child another session
 	// spawned, the one thing originSession cannot say (a fork or a launched handoff proposal
 	// carries a lineage too). The Console's "don't notify when a child session is waiting for

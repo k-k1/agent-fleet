@@ -158,11 +158,26 @@ func DropOverRuns(name string) error {
 // count: the pause that holds it has ended its run.
 func HeldBackWaiting(name string) bool {
 	for _, hp := range loadHeld(name) {
-		if hp.Unconfirmed == nil && !hp.steering && !isRun(hp.origin()) && heldBack(name, hp) {
+		if waitsForMember(hp) && heldBack(name, hp) {
 			return true
 		}
 	}
 	return false
+}
+
+// OldestHoldable is when the oldest input came that HeldBackWaiting would ask HeldBack about, ok false
+// for none. It leaves the asking to a caller that knows the pauses already.
+func OldestHoldable(name string) (since time.Time, ok bool) {
+	for _, hp := range loadHeld(name) { // oldest first
+		if waitsForMember(hp) && isHeldOrigin(hp.origin()) {
+			return hp.QueuedAt, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func waitsForMember(hp heldPeer) bool {
+	return hp.Unconfirmed == nil && !hp.steering && !isRun(hp.origin())
 }
 
 // heldClaimMu serializes claims against in-place durable state changes.

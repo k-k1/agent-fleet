@@ -26,3 +26,5 @@ p.pjv-note { padding: 6px 12px; }
 /* The pane's controls lie over the project's own head, so the conversation's reserves nothing. */
 .pjv-talk { --pane-ctl-w: 0px; position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .pjv--both .pjv-sessions { flex: 0 0 340px; border-left: 1px solid var(--border2); }
+.pjv-pause { display: flex; flex-direction: column; gap: 8px; }
+.pjv-pause summary { cursor: pointer; }

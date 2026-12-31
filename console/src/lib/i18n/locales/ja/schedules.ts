@@ -94,6 +94,7 @@ export const schedules = {
   "sched.target_unknown": "ターゲットのセッションが今も存在するか確認できません。",
   "sched.target_archived": "ターゲットはアーカイブ済み",
   "sched.target_archived_fail": "セッション {name} はアーカイブされています。次回の実行はスキップされます。",
+  "sched.target_archived_project": "セッション {name} はアーカイブされています。プロジェクトのセッションなので、代わりの新しいセッションは始まりません。復元するか、別のターゲットを選んでください。",
   "sched.target_archived_recreate": "セッション {name} はアーカイブされています。次回の実行は代わりに新しいセッションを始めます。",
   "sched.target_handed": "引き継ぎ先",
   "sched.target_handed_hint": "{name} の会話は別のエージェントに移りました。",

@@ -64,6 +64,24 @@ When the conversation is compacted, the agent gets the project's instructions ag
 
 A project has one coordinator at a time. **"Replace the coordinator"** starts a new one with its own first task; the old one stays as an ordinary session of the project. The new one cannot steer the children that the old one started. If another session became the coordinator while the files of your first task were still being uploaded, nothing is sent: the new session names the present coordinator, and **"Replace and send"** puts yours in its place. Replace it when you changed the instructions: text you [insert](#change-the-instructions) in the conversation is not given again after a compaction.
 
+## Pause a project
+
+Pausing is a brake: from that moment nothing new starts in the project, and the sessions that run are being stopped. Nothing starts them again behind your back.
+
+1. Open the project's pane, press **"Pause"** and confirm.
+2. Every session of the project is stopped, and so are the sessions they started, in whichever repository. You can resume them later, as after any stop. Stopping can take a moment: until the pane no longer says that some sessions are still being stopped, one of them may still be working. A stop that fails is tried again.
+
+| While the project is paused | |
+|---|---|
+| Launching a session in the project, or a coordinator | Refused |
+| A message from another session, an instruction from the Assistant or over MCP | Refused, and the sender is told |
+| A schedule that sends to one of the sessions, a resume after a usage limit | Does not run. The history of the schedule says that the project was paused |
+| A message that waited already, a watch | Goes on waiting, until it expires: a message after 24 hours, a watch at its own end |
+
+Under **"Stopped by the pause"** the pane lists the sessions it stopped that do not run again. **"Resume"** starts one of them during the pause, after you confirm; the usual resume buttons elsewhere ask the same. That session takes your input only, and cannot start or message other sessions. A session that was archived since has **"Restore"** instead. Stopped sessions are archived for their age during a pause too, except the coordinator.
+
+To end the pause, press **"Lift the pause"**. Nothing starts by itself. Resume the sessions you want to go on. When messages or watches have waited for a session, the pane shows it under **"Something waits since the pause"**, and so does the top of its chat mirror. Press **"Take up"** to hand them over; that also starts the session if it is stopped. Until then they wait, and so does every later message to that session. What expires meanwhile is not delivered.
+
 ## Change the instructions
 
 A change reaches new sessions only. To give a running session the current ones, press the project button at the message box of its chat mirror, read what it put there, and send it. It inserts the instructions with the project's name, not the list of repositories. Use the same button in a session that started without a task, was recreated, or was moved to another agent.
@@ -78,7 +96,7 @@ If you share a listed repository, sessions started there are shared too. Those p
 
 ## Delete a project
 
-Deleting a project removes its name, instructions and list. The repositories and sessions stay.
+Deleting a project removes its name, instructions and list. The repositories and sessions stay. It also ends a pause; what waited for a session can still be taken up at the top of its chat mirror.
 
 ## Troubleshooting
 

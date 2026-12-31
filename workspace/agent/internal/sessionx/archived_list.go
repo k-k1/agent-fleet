@@ -89,8 +89,13 @@ func archivedRows(after archiveCursor, limit int) ([]session.Session, string) {
 	}
 	// Only check resumability for rows on this page.
 	sessions := make([]session.Session, len(matches))
+	byName := make(map[string]session.Meta, len(metas))
+	for _, m := range metas {
+		byName[m.Name] = m
+	}
 	for i, m := range matches {
 		sessions[i] = wireArchivedRow(*m)
+		sessions[i].UnderProject = len(projectsOverIn(*m, byName)) > 0
 	}
 	return sessions, next
 }

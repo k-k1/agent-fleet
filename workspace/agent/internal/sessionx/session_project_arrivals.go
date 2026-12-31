@@ -10,6 +10,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -238,6 +239,59 @@ func watchHeldBack(m session.Meta) bool {
 func hasHeldBack(m session.Meta) bool {
 	since, ok := watchWaitsSince(m.Name)
 	return ok && heldBackFor(m, since) || peersHeldBack(m)
+}
+
+// noteHeldBack tells the listed rows which pauses hold something back for them that the member can take
+// up. It reads the projects once for the whole list, and looks at what waits only for a session under a
+// pause that has ended and is not taken up.
+func noteHeldBack(rows []session.Session, metas map[string]session.Meta) {
+	pauses, err := projectx.Pauses()
+	if err != nil || len(pauses) == 0 {
+		return
+	}
+	for i := range rows {
+		if m, ok := metas[rows[i].Name]; ok {
+			rows[i].HeldByPause = pausesToTakeUp(m, projectsOverIn(m, metas), pauses)
+		}
+	}
+}
+
+func pausesToTakeUp(m session.Meta, over []string, pauses map[string]*projectx.Pause) (held []string) {
+	var ended []string
+	for _, id := range over {
+		p := pauses[id]
+		if p.InForce() {
+			return nil // a take-up is refused
+		}
+		if p.HoldsBack(m.Name, time.Time{}) {
+			ended = append(ended, id)
+		}
+	}
+	if len(ended) == 0 {
+		return nil
+	}
+	waits := waitingSince(m.Name)
+	for _, id := range ended {
+		if slices.ContainsFunc(waits, func(since time.Time) bool { return pauses[id].HoldsBack(m.Name, since) }) {
+			held = append(held, id)
+		}
+	}
+	return held
+}
+
+// waitingSince has when the oldest of each kind of thing that can wait for the member came. It reads no
+// project, since a list asks for many sessions.
+func waitingSince(name string) (at []time.Time) {
+	if since, ok := watchWaitsSince(name); ok {
+		at = append(at, since)
+	}
+	if q := agents.PendingPeers(name); len(q) > 0 {
+		at = append(at, q[0].QueuedAt)
+	}
+	if since, ok := agents.OldestHoldable(name); ok {
+		at = append(at, since)
+	}
+	return at
 }
 
 var takeUps sync.Map // session name -> *sync.Mutex

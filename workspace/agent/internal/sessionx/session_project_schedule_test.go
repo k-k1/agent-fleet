@@ -129,7 +129,10 @@ func TestALaterTurnIsNotTheRunsToStop(t *testing.T) {
 	newArrivalProbe(t)
 	window := agents.PersonEnterWindow
 	agents.PersonEnterWindow = 0 // the cases follow each other at once
-	t.Cleanup(func() { agents.PersonEnterWindow = window })
+	t.Cleanup(func() {
+		agents.NotePrompt("other", time.Time{}) // drops the Enter's note, which would count for the next test
+		agents.PersonEnterWindow = window
+	})
 	arm := func(run arrival) (status int, armed bool) {
 		status, _ = post(HandleSessionStopAfterTurn, "other", "?"+scheduledRunQuery+"="+url.QueryEscape(run.Format(time.RFC3339Nano)), `{"on":true}`)
 		return status, readBack(t, "other").StopAfterTurnAt != ""

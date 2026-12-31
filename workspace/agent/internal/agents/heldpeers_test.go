@@ -504,6 +504,14 @@ func TestHeldBackInputWaits(t *testing.T) {
 	if !HeldBackWaiting("tq") || len(heldFiles(t, "tq")) != 1 {
 		t.Error("the message is gone")
 	}
+	HeldBack = func(string, time.Time) bool { t.Error("a list asked about the pause"); return true }
+	if since, ok := OldestHoldable("tq"); !ok || !since.Equal(loadHeld("tq")[0].QueuedAt) {
+		t.Errorf("the oldest is of %v, %v", since, ok)
+	}
+	if _, ok := OldestHoldable("none"); ok {
+		t.Error("something waits for nobody")
+	}
+	HeldBack = func(string, time.Time) bool { return back }
 	back = false
 	if HeldBackWaiting("tq") {
 		t.Error("still held back")

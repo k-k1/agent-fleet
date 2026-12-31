@@ -175,6 +175,10 @@ export interface Session {
   };
   /** It is the project's current coordinator. */
   coordinator?: boolean;
+  /** The projects whose last pause, now over, still holds back messages or watches of it. */
+  heldByPause?: string[];
+  /** On an archived row: it, or a session above it, belongs to a project. */
+  underProject?: boolean;
   // The image studio this session is bound to (ADR 0100 decision 2); such a session opens in
   // the studio pane, not the mirror. Absent for an ordinary session.
   studio?: string;
