@@ -118,11 +118,15 @@ func (f *ecsEC2Factory) sweepSlotOwnerTags(ctx context.Context, homes []ec2types
 			id := aws.ToString(inst.InstanceId)
 			stamped := ec2TagValue(inst.Tags, EC2TagMembership)
 			want := owner[id]
+			if ec2TagValue(inst.Tags, EC2TagRole) == ec2RoleQuarantined {
+				// Nobody's cost (markQuarantined), even while a home waits on it for the stop.
+				want = ownerTags{}
+			}
 			switch {
 			case stamped == want.membership:
 				continue // already right (including "nobody on it, no tag")
 			case want.membership == "":
-				log.Printf("ecs-ec2 sweep: slot %s is billed to %q but holds no home; clearing", id, stamped)
+				log.Printf("ecs-ec2 sweep: slot %s is billed to %q but is not in use by them; clearing", id, stamped)
 				if _, err := f.ec2.DeleteTags(ctx, &ec2.DeleteTagsInput{
 					Resources: []string{id},
 					Tags:      []ec2types.Tag{{Key: aws.String(EC2TagMembership)}, {Key: aws.String(EC2TagTenant)}},

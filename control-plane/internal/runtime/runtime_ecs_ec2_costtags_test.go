@@ -119,6 +119,26 @@ func TestECSEC2QuarantineClearsTheSlotOwner(t *testing.T) {
 	}
 }
 
+// A home can wait on a quarantined box for its stop. The sweep must not bill the box to the
+// home's owner meanwhile, and clears a tag an earlier pass left.
+func TestECSEC2SweepBillsAQuarantinedSlotToNobody(t *testing.T) {
+	ctx := context.Background()
+	h := newEC2Harness(t)
+	h.ec2.addHomeVolume("vol-1", "M-1", "af-ws-acme-alice", "ap-northeast-1a")
+	h.ec2.addSlot("i-bad", "ap-northeast-1a", "m7i.large", true, false)
+	h.ec2.attach("vol-1", "i-bad", time.Now())
+	homes := []ec2types.Volume{*h.ec2.volumes["vol-1"]}
+	h.factory().sweepSlotOwnerTags(ctx, homes)
+	if got := instTag(h, "i-bad", EC2TagMembership); got != "M-1" {
+		t.Fatalf("positive control: a slot in use is billed to %q", got)
+	}
+	h.ec2.setInstanceTag("i-bad", EC2TagRole, ec2RoleQuarantined)
+	h.factory().sweepSlotOwnerTags(ctx, homes)
+	if got := instTag(h, "i-bad", EC2TagMembership); got != "" {
+		t.Errorf("the quarantined slot is billed to %q", got)
+	}
+}
+
 // The home volume is the other resource that bills per person, and it now has to carry
 // the tenant too so the invoice can be grouped without the Console.
 func TestECSEC2NewHomeVolumeCarriesTheTenantTag(t *testing.T) {

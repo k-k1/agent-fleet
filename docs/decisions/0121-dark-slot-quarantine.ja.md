@@ -25,7 +25,7 @@ CPU 35〜95 %）。ECS エージェントは切断し、SSM エージェント�
 |---|---|---|
 | `waitSlotRegistered`（Start） | `slotLostAfter`（300 秒。100 回のポーリング）のあいだ 3 秒ごとに `registeredSlots` を見て、最後に EC2 が `running` かを 1 回確かめ、`errSlotLost` を返す | *このスロットを待っている* Start だけが見る。メンバーが不在の間は誰も見ない。300 秒はポーリング回数で、連続して暗かったことの計測ではない |
 | `abandonLostSlot` | `quarantined` タグ、コンテナインスタンスの強制登録解除、タスク ENI が消えるのを待つ、Force 付き `StopInstances`、home の切り離し（フォールバックは強制切り離し）。どの手順も Start 自身の所有権チェック（`ifOwned`、#2462）の下 | その Start からしか届かない |
-| `quarantineSlot` | マウント失敗に対して：`quarantined` タグ、マウントロック、SSM で上限つきの umount、切り離し、claim を落とす、通常の `StopInstances`。登録解除は**しない**。SSM が要る | マウント失敗のみ。暗い箱には使えない |
+| `quarantineSlot` | マウント失敗に対して：マウントロック、SSM で上限つきの umount、`quarantined` タグ、切り離し（umount で未使用と確かめられたときだけ。それ以外は、箱が `stopped` になってから次の解放、ふつうは持ち主の Start が切り離す、#7504）、通常の `StopInstances`、claim を落とす。登録解除は**しない**。その場で切り離せるのは、SSM で確かめられたときだけ | マウント失敗のみ。暗い箱には使えない |
 | `sweepVolume` | `if live workspace: leave it alone`（`DesiredCount`・`RunningCount`・`PendingCount` のどれかが 0 超） | 暗いスロットで名目上動いているワークスペースが、まさにこれに飛ばされる |
 | `sweepVolume` の休眠側 | `slotSleepAfter` 後にスロットを止める。ただしタスク ENI を持つものは止めない（決定 3-3） | 暗いスロットはタスク ENI を持ち続けるので、「leaving it running for now」と永遠にログに出る |
 | `sweepGhostInstances` | EC2 インスタンスが**消えた**コンテナインスタンスを登録解除（`ghostAfter`、1 時間） | 動いている箱は対象外 |

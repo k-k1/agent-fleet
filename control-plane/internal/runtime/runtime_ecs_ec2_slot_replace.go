@@ -586,8 +586,13 @@ func (e *ecsEC2Runtime) clearReplacesHome(ctx context.Context, instanceID string
 // log, and it moves at its next Start. Either the placement sees the reservation, or the
 // reservation sees the placement. An unreadable answer counts as reserved: the cost is one
 // candidate skipped, the alternative a member placed on a box an operator wants gone.
+//
+// A box that is no longer af-role=slot counts too: its last tenant's Start can quarantine it
+// late, after an eviction took that tenant's home off it.
 func (e *ecsEC2Runtime) slotNowReserved(ctx context.Context, id string) bool {
-	return e.slotTagged(ctx, id, slotExcluded)
+	return e.slotTagged(ctx, id, func(inst ec2types.Instance) bool {
+		return slotExcluded(inst) || ec2TagValue(inst.Tags, EC2TagRole) != ec2RoleSlot
+	})
 }
 
 // slotNowReservedByOperator is slotNowReserved for an operator's reservation alone — the
