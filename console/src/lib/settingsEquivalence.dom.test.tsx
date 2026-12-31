@@ -1,7 +1,7 @@
 // Equivalence proof for settings.ts (ADR 0124 Phase 2, #2867): a golden of what the module does
 // per key and per sync scenario, so that moving it onto one descriptor per preference provably
 // changes nothing. The ui-prefs sync has lost user data before; a refactor of it is only safe
-// when every key's default, normalisation, scope and every PUT body are pinned byte for byte.
+// when every key's default, normalisation, scope and what every save stores are pinned.
 //
 // Regenerate (only when a behaviour change is intended, and say so in the commit):
 //   UPDATE_SETTINGS_GOLDEN=1 npx vitest run src/lib/settingsEquivalence.dom.test.tsx
@@ -11,10 +11,11 @@ import path from "node:path";
 
 const apiMock = vi.fn();
 const apiJSONMock = vi.fn();
-vi.mock("../core/api/client.ts", () => ({
-  api: (...a: unknown[]) => apiMock(...a),
-  apiJSON: (...a: unknown[]) => apiJSONMock(...a),
-}));
+// A save reaches the mock as the PUT of the copy it leaves stored (test/prefsServer.ts).
+vi.mock("../core/api/client.ts", async () => {
+  const { api, apiJSON } = (await import("../test/prefsServer.ts")).editsAsPut(apiMock, apiJSONMock);
+  return { api, apiJSON };
+});
 
 const SETTINGS_KEY = "af-display-settings";
 const OWNER_KEY = "af-display-settings-owner";
@@ -135,6 +136,10 @@ function delta(o: unknown): unknown {
   };
 }
 
+// A stored copy in the order of the defaults, unknown keys last: an edit adds what is new at the end,
+// and the Agent stores the names sorted, so the order says nothing.
+const inOrder = (o: Obj): Obj => Object.fromEntries([...KEYS.filter((k) => k in o), ...Object.keys(o).filter((k) => !KEYS.includes(k))].map((k) => [k, o[k]]));
+
 // What one scenario leaves behind: every call it made, the state, what localStorage holds.
 function trace(s: Mod, extra: Obj = {}): Obj {
   const st = s.getSettings() as unknown as Obj;
@@ -143,7 +148,7 @@ function trace(s: Mod, extra: Obj = {}): Obj {
   return {
     ...extra,
     gets: apiMock.mock.calls.map((c) => c[0]),
-    puts: apiJSONMock.mock.calls.map((c) => ({ path: c[0], method: c[1], body: delta(c[2]) })),
+    puts: apiJSONMock.mock.calls.map((c) => ({ path: c[0], method: c[1], body: delta(inOrder(c[2])) })),
     syncState: s.prefsSyncState(),
     loaded: s.uiPrefsLoaded(),
     state: delta(st),

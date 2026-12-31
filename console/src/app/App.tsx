@@ -14,6 +14,7 @@ import { startPushChannel, restartPush } from "../core/push/events.ts";
 import { forgetProvidedRev } from "../features/settings/tenant/providedRevision.ts";
 import { wirePushApply } from "../core/push/wire.ts";
 import { wireWriteRefusedToast } from "../features/auth/writeRefusedToast.ts";
+import { wirePrefsConflictToast } from "../features/settings/prefsConflictToast.ts";
 import { PushPausedNote } from "./PushPausedNote.tsx";
 import { useWorkspaceStore, startWorkspacePolling } from "../core/store/workspace.ts";
 import { useLayoutStore, wireLayoutHistory } from "../layout/store.ts";
@@ -265,6 +266,7 @@ export function App() {
     // and skip their tick while pushHealthy.
     const unPushApply = wirePushApply();
     const unWriteRefused = wireWriteRefusedToast();
+    const unPrefsConflict = wirePrefsConflictToast();
     const stopPush = startPushChannel();
     const stopWsPoll = startWorkspacePolling();
     const stopSessPoll = startSessionsPolling();
@@ -305,6 +307,7 @@ export function App() {
       unHistory();
       unKeys();
       unWriteRefused();
+      unPrefsConflict();
       unRailReveals();
       unReconcile();
       unBrowserReconcile();

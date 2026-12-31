@@ -12,14 +12,15 @@
 //   2. Never let an empty server value flatten non-empty local accumulated data (push it back
 //      instead).
 //   3. Ordinary cross-device settings sync still works (the guard did not break syncing).
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vitest";
 
 const apiMock = vi.fn();
 const apiJSONMock = vi.fn();
-vi.mock("../core/api/client.ts", () => ({
-  api: (...a: unknown[]) => apiMock(...a),
-  apiJSON: (...a: unknown[]) => apiJSONMock(...a),
-}));
+// A save reaches the mock as the PUT of the copy it leaves stored (test/prefsServer.ts).
+vi.mock("../core/api/client.ts", async () => {
+  const { api, apiJSON } = (await import("../test/prefsServer.ts")).editsAsPut(apiMock, apiJSONMock);
+  return { api, apiJSON };
+});
 
 const SETTINGS_KEY = "af-display-settings";
 const learned = { "ok": { text: "OK", count: 9, at: 1 }, "commit して": { text: "commit して", count: 4, at: 2 } };
@@ -31,6 +32,11 @@ async function freshSettings(local: Record<string, unknown> = {}) {
   vi.resetModules();
   return await import("./settings.ts");
 }
+
+// The first import in a worker pays the cold transform, which under load is over one test's 5 s.
+beforeAll(async () => {
+  await import("./settings.ts");
+}, 60_000);
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -316,7 +322,7 @@ describe("ui-prefs: a save that does not land is shown", () => {
   // The next save is only debounced when the read answers: the other device's edit must still be
   // taken, and must be in the next PUT.
   it("takes another device's edit from a read that overlapped a save, and sends it on", async () => {
-    apiMock.mockResolvedValueOnce({});
+    apiMock.mockResolvedValueOnce({ chatSize: 12, iconSet: "vscode" });
     const s = await freshSettings({});
     await s.hydrateUIPrefs();
     let answer!: (v: unknown) => void;
@@ -353,7 +359,8 @@ describe("ui-prefs: a save that does not land is shown", () => {
     expect(s.getSettings().chatSize).toBe(17); // the unsaved key still stands over the server copy
   });
 
-  it("keeps a read that answers after a save that failed", async () => {
+  // 17 was set over nothing, and the read shows that another device has set 12 since.
+  it("takes a read that answers after a save that failed, and says what it did not save", async () => {
     apiMock.mockResolvedValueOnce({});
     const s = await freshSettings({});
     const sync = await import("./settings/sync.ts");
@@ -365,10 +372,14 @@ describe("ui-prefs: a save that does not land is shown", () => {
     s.setSetting("chatSize", 17);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(s.prefsSyncState()).toBe("failed");
+    const told: string[][] = [];
+    s.subscribePrefsConflict((keys) => told.push(keys));
     answer({ chatSize: 12, iconSet: "seti" });
     expect(await read).toBe(true);
     expect(s.getSettings().iconSet).toBe("seti"); // the other device's edit is taken
-    expect(s.getSettings().chatSize).toBe(17); // the unsaved edit stays, to be sent again
+    expect(s.getSettings().chatSize).toBe(12);
+    expect(told).toEqual([["chatSize"]]);
+    expect(s.prefsSyncState()).toBe("synced"); // nothing waits any more
   });
 
   it("does not let a previous owner's landed save drop the new owner's read", async () => {
@@ -393,7 +404,7 @@ describe("ui-prefs: a save that does not land is shown", () => {
     expect(s.getSettings().chatSize).toBe(19);
   });
 
-  it("takes the new owner's first read whole when that owner saved something meanwhile", async () => {
+  it("reads the new owner's copy before saving an edit they made meanwhile", async () => {
     apiMock.mockResolvedValueOnce({ chatSize: 12 });
     const s = await freshSettings({});
     const sync = await import("./settings/sync.ts");
@@ -404,12 +415,15 @@ describe("ui-prefs: a save that does not land is shown", () => {
     let answer!: (v: unknown) => void;
     apiMock.mockImplementationOnce(() => new Promise((r) => { answer = r; }));
     const resync = sync.resyncAccumulatedForIdentitySwitch();
-    s.setSetting("iconSet", "seti"); // B's edit, saved before B's first read answers
+    s.setSetting("iconSet", "seti"); // B's edit, due before B's first read answers
+    apiMock.mockResolvedValueOnce({ chatSize: 19 }); // so the save reads for itself
     await vi.advanceTimersByTimeAsync(1_000);
-    answer({ chatSize: 19 });
-    expect(await resync).toBe(true);
+    answer({ chatSize: 18 }); // superseded
+    expect(await resync).toBe(false);
     expect(s.getSettings().chatSize).toBe(19);
     expect(s.getSettings().iconSet).toBe("seti");
+    expect(apiJSONMock).toHaveBeenCalledTimes(1);
+    expect(apiJSONMock.mock.calls[0][2]).toMatchObject({ chatSize: 19, iconSet: "seti" });
   });
 
   // A newer edit of the same key that has not been saved wins over the record of the earlier save.
@@ -429,6 +443,7 @@ describe("ui-prefs: a save that does not land is shown", () => {
     answer({ chatSize: 12 });
     await refresh;
     expect(s.getSettings().chatSize).toBe(19);
+    apiMock.mockResolvedValueOnce({ chatSize: 17 }); // that read began before the failure: read again
     await vi.advanceTimersByTimeAsync(1_000); // sent again
     expect(apiJSONMock).toHaveBeenCalledTimes(3);
     expect((apiJSONMock.mock.calls[2] as [string, string, Record<string, any>])[2].chatSize).toBe(19);
@@ -495,7 +510,7 @@ describe("ui-prefs: a save that does not land is shown", () => {
     expect(body.agentLaunchDefaults.codex.model).toBe("gpt-6-sol");
   });
 
-  it("lets only the newest save speak for the state", async () => {
+  it("sends one save at a time, and lets only the newest speak for the state", async () => {
     apiMock.mockResolvedValueOnce({});
     const s = await freshSettings({});
     await s.hydrateUIPrefs();
@@ -507,13 +522,15 @@ describe("ui-prefs: a save that does not land is shown", () => {
     await vi.advanceTimersByTimeAsync(700);
     s.setSetting("chatSize", 18);
     await vi.advanceTimersByTimeAsync(700);
-    expect(s.prefsSyncState()).toBe("failed");
+    expect(apiJSONMock).toHaveBeenCalledTimes(1); // 18 names the value it replaces, so 17 lands first
+    expect(s.prefsSyncState()).toBe("pending");
     landFirst({});
     await vi.advanceTimersByTimeAsync(0);
+    expect(apiJSONMock).toHaveBeenCalledTimes(2);
     expect(s.prefsSyncState()).toBe("failed"); // the older save carried 17, not 18
   });
 
-  it("does not go failed when an older save errors after the newest one landed", async () => {
+  it("does not go failed when an older save errors and the newest one lands", async () => {
     apiMock.mockResolvedValueOnce({});
     const s = await freshSettings({});
     await s.hydrateUIPrefs();
@@ -525,6 +542,7 @@ describe("ui-prefs: a save that does not land is shown", () => {
     await vi.advanceTimersByTimeAsync(700);
     s.setSetting("chatSize", 18);
     await vi.advanceTimersByTimeAsync(700);
+    apiMock.mockResolvedValueOnce({}); // nothing said whether 17 was stored
     errFirst({ error: { code: "http_502" } });
     await vi.advanceTimersByTimeAsync(0);
     expect(s.prefsSyncState()).toBe("synced"); // 18, the newest, is on the server
@@ -845,7 +863,8 @@ describe("ui-prefs: a null server value is read as a missing key", () => {
       ok,
       state: s.getSettings(),
       stored: localStorage.getItem(SETTINGS_KEY),
-      puts: apiJSONMock.mock.calls.map((c) => c[2]),
+      // A null left in place reads as absent to everyone.
+      puts: apiJSONMock.mock.calls.map((c) => Object.fromEntries(Object.entries(c[2]).filter(([, v]) => v !== null))),
     };
   }
 
@@ -858,7 +877,7 @@ describe("ui-prefs: a null server value is read as a missing key", () => {
   });
 
   // Every key at once, against the same server with the keys left out: identical in result,
-  // stored copy and PUTs, for a fresh device and one holding its own values, owner known or not.
+  // stored copy and saves, for a fresh device and one holding its own values, owner known or not.
   it("behaves for every key exactly as if the server did not hold it", async () => {
     const s0 = await freshSettings({});
     const keys = Object.keys(s0.settingsDefaults());

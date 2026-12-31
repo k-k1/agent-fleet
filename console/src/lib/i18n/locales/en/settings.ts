@@ -875,6 +875,9 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "set.section_retry": "Try again",
   "set.prefs_unsynced": "Your settings could not be saved to the server. The change exists on this device only, and the agents still act on the previous settings.",
   "set.prefs_retry": "Retry",
+  "set.prefs_conflict": "Changed on another screen first, so your change was not saved: {names}. The current value is shown. To change it, set it again.",
+  "set.prefs_conflict_more": "{names} and {n} more",
+  "set.prefs_conflict_other": "a setting",
 
   // === アカウント（サインイン方法の紐づけ・docs/log/61 §61.16 + 決定 37） ===
   "set.tab_account": "Account",

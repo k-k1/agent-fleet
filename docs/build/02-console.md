@@ -316,11 +316,17 @@ shape a change has to fit.
   (`console/scripts/kindcolor/`).
 - **Icons split by role**: chrome is monochrome codicons following `currentColor`; file
   types are coloured SVGs resolved by extension (`lib/fileicons.ts`, `ui/FileIcon.tsx`).
-- **UI preferences are stored per user on the server** (`GET/PUT /api/env/ui-prefs`,
-  `lib/settings.ts`). `localStorage` is the immediate cache and a debounced `PUT`
-  persists. At boot `hydrateUIPrefs()` merges with the server copy winning, except for a
-  local change not yet saved, which stands and goes out with the next save. A read that
-  failed is never taken for an empty server. Some keys are **device-local** and never leave
+- **UI preferences are stored per user on the server** (`GET /api/env/ui-prefs`,
+  `POST /api/env/ui-prefs/edit`, `lib/settings.ts`). `localStorage` is the immediate cache
+  and a debounced save persists. At boot `hydrateUIPrefs()` merges with the server copy
+  winning, except for a local change not yet saved, which stands and goes out with the next
+  save. A read that failed is never taken for an empty server. A save sends only the places
+  that differ from the server copy, each with the value last read there
+  (`lib/settings/edits.ts`). When another tab or device has changed one of them, the Agent
+  stores nothing (409); the tab reads the copy again, keeps the other's value for the same
+  setting and says so (`prefsConflictToast.ts`), and sends the rest. Data that grows by
+  itself, such as learned replies, is sent again without a word. An Agent from before the
+  route gets the whole object by `PUT` until the workspace restarts. Some keys are **device-local** and never leave
   the browser — the theme, the surface colours, the layout profile and the read-aloud
   switch, for example (`DEVICE_LOCAL`). When saving fails, the Console says so
   (`PrefsSyncBanner`).

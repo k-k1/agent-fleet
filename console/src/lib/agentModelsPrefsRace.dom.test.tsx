@@ -1,5 +1,5 @@
 // #972 review rounds 3–5: the Agent used to answer "recommended" (and shape the model list) from
-// the ui-prefs it holds, which a settings change reaches only with the debounced PUT 600 ms later
+// the ui-prefs it holds, which a settings change reaches only with the debounced save 600 ms later
 // — or never, before the first read of the server copy or when the save fails — so answers for
 // the old setting landed under the new setting's key. The Console now sends its current setting
 // with the question (?hidden=), making the answer a function of the question; these pin that, and
@@ -65,7 +65,7 @@ beforeEach(() => {
     return { models, recommended: { chat: "sonnet", prose: "sonnet", short } };
   });
   apiJSONMock.mockReset().mockImplementation(async (p: string) => {
-    if (p === "api/env/ui-prefs") log.push("PUT");
+    if (p.startsWith("api/env/ui-prefs")) log.push("save");
     return {};
   });
   host = document.createElement("div");
@@ -92,11 +92,11 @@ describe("useRecommendedModels and the ui-prefs save", () => {
     expect(host.textContent).toBe("haiku");
 
     await act(async () => settings.setSetting("hiddenModels", { claude: ["fable", "haiku"] }));
-    await flush(); // no time passes: the debounced PUT has not gone out
+    await flush(); // no time passes: the debounced save has not gone out
     expect(log).toEqual(["GET t1 hidden=", "GET t1 hidden=haiku"]);
     expect(host.textContent).toBe("sonnet");
     await flush(700);
-    expect(log).toContain("PUT");
+    expect(log).toContain("save");
   });
 
   it("brings an un-hidden model back into the list at once", async () => {
@@ -182,7 +182,7 @@ describe("useRecommendedModels and claude's registered models", () => {
     expect(host.textContent).toBe("haiku");
     log = [];
     await act(async () => settings.setSetting("claudeCustomModels", ["claude-mythos-1"]));
-    await flush(); // no time passes: the debounced PUT has not gone out
+    await flush(); // no time passes: the debounced save has not gone out
     expect(log).toEqual(["GET custom=claude-mythos-1"]);
     expect(host.textContent).toBe("claude-mythos-1");
   });

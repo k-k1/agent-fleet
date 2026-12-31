@@ -4,10 +4,11 @@ import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vite
 
 const apiMock = vi.fn();
 const apiJSONMock = vi.fn();
-vi.mock("../core/api/client.ts", () => ({
-  api: (...a: unknown[]) => apiMock(...a),
-  apiJSON: (...a: unknown[]) => apiJSONMock(...a),
-}));
+// A save reaches the mock as the PUT of the copy it leaves stored (test/prefsServer.ts).
+vi.mock("../core/api/client.ts", async () => {
+  const { api, apiJSON } = (await import("../test/prefsServer.ts")).editsAsPut(apiMock, apiJSONMock);
+  return { api, apiJSON };
+});
 
 const SETTINGS_KEY = "af-display-settings";
 
@@ -39,19 +40,6 @@ afterEach(() => vi.useRealTimers());
 // Every case rebuilds the settings module graph, which is slow on a loaded host (see
 // settingsEquivalence.dom.test.tsx).
 describe("workItemRepoMap merge", { timeout: 60_000 }, () => {
-  it("a stale tab's save keeps the entry another tab saved meanwhile", async () => {
-    apiMock.mockResolvedValueOnce({});
-    const { s, m } = await fresh();
-    await s.hydrateUIPrefs();
-    // Meanwhile tab A saved jira:CPAAS; this tab never saw it.
-    apiMock.mockResolvedValue({ workItemRepoMap: { "jira:CPAAS": { repo: "web", at: 100 } } });
-    s.setSetting("workItemRepoMap", m.withRepoEntry(s.getSettings().workItemRepoMap, "jira:OTHER", "sdk", 200));
-    await vi.advanceTimersByTimeAsync(1_000);
-    const sent = putBody().workItemRepoMap;
-    expect(m.liveRepoMap(sent)).toEqual({ "jira:CPAAS": "web", "jira:OTHER": "sdk" });
-    expect(m.liveRepoMap(s.getSettings().workItemRepoMap)).toEqual({ "jira:CPAAS": "web", "jira:OTHER": "sdk" });
-  });
-
   it("a forgotten entry is not resurrected by the server's older copy, on save or hydrate", async () => {
     const entry = { "jira:CPAAS": { repo: "web", at: 100 } };
     apiMock.mockResolvedValueOnce({ workItemRepoMap: entry });
@@ -76,24 +64,6 @@ describe("workItemRepoMap merge", { timeout: 60_000 }, () => {
     await s.hydrateUIPrefs();
     expect(m.liveRepoMap(s.getSettings().workItemRepoMap)).toEqual({ "jira:A": "web", "jira:B": "sdk" });
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(m.liveRepoMap(putBody().workItemRepoMap)).toEqual({ "jira:A": "web", "jira:B": "sdk" });
-  });
-
-  it("still sends the save when the pre-save read fails or hangs", async () => {
-    apiMock.mockResolvedValueOnce({});
-    const { s, m } = await fresh();
-    await s.hydrateUIPrefs();
-    apiMock.mockRejectedValueOnce(new Error("offline"));
-    s.setSetting("workItemRepoMap", m.withRepoEntry(s.getSettings().workItemRepoMap, "jira:A", "web", 200));
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(m.liveRepoMap(putBody().workItemRepoMap)).toEqual({ "jira:A": "web" });
-
-    apiJSONMock.mockClear();
-    apiMock.mockReturnValueOnce(new Promise(() => {})); // never answers
-    s.setSetting("workItemRepoMap", m.withRepoEntry(s.getSettings().workItemRepoMap, "jira:B", "sdk", 300));
-    await vi.advanceTimersByTimeAsync(700);
-    expect(apiJSONMock).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(5_000);
     expect(m.liveRepoMap(putBody().workItemRepoMap)).toEqual({ "jira:A": "web", "jira:B": "sdk" });
   });
 });
