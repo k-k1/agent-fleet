@@ -302,7 +302,9 @@ func (managedDriver) resumeThread(m session.Meta, cl *appClient, gen int) (agent
 		}
 	}
 
-	h.presentMissed(cl, st.threadID)
+	// The thread can have been compacted while no Agent was listening.
+	h.project.note(blockUnsure)
+	_ = h.settleProject(cl)
 
 	// After a daemon death ends the pump, already-sent input can still sit in the queue
 	// (§31). Unless Resume restarts it here, submitted prompts stay stranded.
@@ -655,10 +657,7 @@ type threadHandle struct {
 	act   agents.Activity
 	items agents.InFlight
 
-	// projectMu is held while the project's block is put into the thread (project_block.go), so that
-	// a turn does not start before it. Never taken with mu held.
-	projectMu   sync.Mutex
-	owesProject bool // a compaction has no block after it yet
+	project projectDebt // the project's block that a compaction took (project_block.go)
 }
 
 // tq returns the handle's queue, creating it on first use. Caller holds h.mu.
@@ -785,6 +784,7 @@ func (h *threadHandle) Steer(in agents.TurnInput) error {
 	if dup {
 		return nil // resend: the ledger makes it idempotent (§4)
 	}
+	_ = h.settleProject(cl)
 	if err := steerTurn(cl, tid, turnID, in); err != nil {
 		// The turn just ended, or similar: keep the intent (the follow-up input) as the next turn.
 		h.mu.Lock()
@@ -976,7 +976,7 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 	}
 	h.mu.Unlock()
 
-	h.presentOwed(cl)
+	_ = h.settleProject(cl)
 	res, err := cl.call("turn/start", map[string]any{
 		"threadId":            tid,
 		"input":               buildInput(in),
@@ -1794,7 +1794,10 @@ func dispatchNotification(cl *appClient, msg rpcMsg) {
 		case "contextCompaction":
 			SetCompacting(p.ThreadID, msg.Method == "item/started")
 			if h := handleByTid(p.ThreadID); h != nil && msg.Method == "item/completed" {
-				go h.presentProject(cl) // the answer to its call is read by this loop
+				// Noted here, before the turn's end can be read, and presented elsewhere: this loop
+				// reads the answer to the call.
+				h.project.note(blockGone)
+				go h.presentProject(cl)
 			}
 		case "agentMessage", "userMessage":
 			if h := handleByTid(p.ThreadID); h != nil {

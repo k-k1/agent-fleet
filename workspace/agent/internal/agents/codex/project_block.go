@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -24,92 +25,140 @@ const (
 // projectRetry is the pause between two attempts to present the block.
 var projectRetry = 2 * time.Second
 
+type blockState int
+
+const (
+	blockThere  blockState = iota
+	blockUnsure            // the log says whether a compaction took it
+	blockGone              // a compaction took it
+)
+
+// projectDebt says whether the thread still has to get the project's block. mu is held only for the
+// fields, as the reader of the connection takes it; sending is held for a whole attempt, so that
+// input waits for one under way. Neither is taken with the handle's mu held.
+type projectDebt struct {
+	sending sync.Mutex
+	mu      sync.Mutex
+	state   blockState
+	seq     int // grows with every note: an attempt settles only what was known when it began
+}
+
+func (d *projectDebt) note(s blockState) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.seq++
+	d.state = max(d.state, s)
+}
+
+func (d *projectDebt) read() (blockState, int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.state, d.seq
+}
+
+// settle records the outcome of the attempt that began at seq.
+func (d *projectDebt) settle(seq int, s blockState) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.seq == seq {
+		d.state = s
+	}
+}
+
 // presentProject puts the project's block back into the thread after a compaction, also while a turn
-// runs (ADR 0158, "Measured before the coordinator"). What does not succeed is owed to the next turn.
+// runs (ADR 0158, "Measured before the coordinator").
 func (h *threadHandle) presentProject(cl *appClient) {
-	h.projectMu.Lock()
-	defer h.projectMu.Unlock()
-	h.owesProject = true
 	for i := range 3 {
 		if i > 0 {
 			time.Sleep(projectRetry)
 		}
-		err := h.injectProject(cl)
-		if err == nil {
-			h.owesProject = false
-			return
-		}
-		log.Printf("codex managed: present the project again to %s: %v", h.name, err)
-		if errors.Is(err, errWriterClosed) {
+		if err := h.settleProject(cl); err == nil || errors.Is(err, errWriterClosed) {
 			return
 		}
 	}
 }
 
-// presentOwed makes one more attempt before a turn starts.
-func (h *threadHandle) presentOwed(cl *appClient) {
-	h.projectMu.Lock()
-	defer h.projectMu.Unlock()
-	if !h.owesProject {
-		return
-	}
-	if err := h.injectProject(cl); err != nil {
-		log.Printf("codex managed: present the project again to %s: %v", h.name, err)
-		return
-	}
-	h.owesProject = false
-}
-
-// presentMissed presents the block when the thread was compacted while no Agent was listening, or the
-// block did not get into it before the Agent ended.
-func (h *threadHandle) presentMissed(cl *appClient, tid string) {
-	if agents.ProjectBlock == nil {
-		return
-	}
-	if block, err := agents.ProjectBlock(h.name); block == "" && err == nil {
-		return
-	}
-	if !compactedSinceProject(rolloutPath(tid)) {
-		return
-	}
-	h.projectMu.Lock()
-	h.owesProject = true
-	h.projectMu.Unlock()
-	h.presentOwed(cl)
-}
-
-func (h *threadHandle) injectProject(cl *appClient) error {
-	if agents.ProjectBlock == nil {
+// settleProject makes one attempt to give the thread the block it lacks. Everything that sends input
+// calls it first, so that the input does not get ahead of the block; the input goes out also when the
+// attempt fails, and the next one tries again.
+func (h *threadHandle) settleProject(cl *appClient) error {
+	if state, _ := h.project.read(); state == blockThere {
 		return nil
 	}
+	h.project.sending.Lock()
+	defer h.project.sending.Unlock()
+	state, seq := h.project.read()
+	if state == blockThere {
+		return nil
+	}
+	next, err := h.giveProject(cl, state)
+	h.project.settle(seq, next)
+	if err != nil {
+		log.Printf("codex managed: present the project again to %s: %v", h.name, err)
+	}
+	return err
+}
+
+func (h *threadHandle) giveProject(cl *appClient, state blockState) (blockState, error) {
+	if agents.ProjectBlock == nil {
+		return blockThere, nil
+	}
 	block, err := agents.ProjectBlock(h.name)
-	if block == "" || err != nil {
-		return err
+	if err != nil {
+		return state, err
+	}
+	if block == "" {
+		return blockThere, nil
 	}
 	h.mu.Lock()
 	tid := h.tid
 	h.mu.Unlock()
+	if state == blockUnsure {
+		if gone, err := blockGoneInLog(tid); err != nil || !gone {
+			if err != nil {
+				return blockUnsure, err
+			}
+			return blockThere, nil
+		}
+	}
 	// The member's text must not end the wrapper early: the rest would read as a message.
 	block = strings.ReplaceAll(block, projectClose, "(/agent_fleet_project_context>")
 	_, err = cl.call("thread/inject_items", map[string]any{"threadId": tid, "items": []any{map[string]any{
 		// As "developer" it would rank above the member's own messages.
 		"type": "message", "role": "user",
 		"content": []any{map[string]any{"type": "input_text", "text": projectOpen + "\n" + block + "\n" + projectClose}},
-	}}}, 10*time.Second)
-	return err
+	}}}, projectTimeout)
+	var refused *rpcError
+	switch {
+	case err == nil:
+		return blockThere, nil
+	case errors.As(err, &refused):
+		return blockGone, err
+	}
+	return blockUnsure, err // it can have got in without the answer
+}
+
+// projectTimeout bounds one attempt, which input waits for.
+var projectTimeout = 10 * time.Second
+
+func blockGoneInLog(tid string) (bool, error) {
+	path := rolloutPath(tid)
+	if path == "" {
+		if noRollout(tid) {
+			return false, nil
+		}
+		return false, errors.New("the log of the thread could not be found")
+	}
+	return compactedSinceProject(path)
 }
 
 // compactedSinceProject reports whether the thread's last compaction has no project block after it.
-func compactedSinceProject(path string) bool {
-	if path == "" {
-		return false
-	}
+func compactedSinceProject(path string) (missing bool, err error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer f.Close()
-	missing := false
 	for r := bufio.NewReader(f); ; {
 		line, err := r.ReadBytes('\n')
 		// A compaction's own line can quote an earlier block, so the type decides.
@@ -133,11 +182,11 @@ func compactedSinceProject(path string) bool {
 				}
 			}
 		}
+		if err == io.EOF {
+			return missing, nil
+		}
 		if err != nil {
-			if err != io.EOF {
-				log.Printf("codex managed: read %s: %v", path, err)
-			}
-			return missing
+			return false, err
 		}
 	}
 }

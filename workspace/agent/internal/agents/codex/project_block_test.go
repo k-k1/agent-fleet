@@ -76,6 +76,18 @@ func TestACompactionPresentsTheProjectAgain(t *testing.T) {
 	waitInjected(t, mock, 2)
 }
 
+// sent is the order of what reached the thread.
+func (m *mockCodexServer) sent() string {
+	var out []string
+	for _, c := range m.methods() {
+		switch c {
+		case "turn/start", "turn/steer", "thread/inject_items":
+			out = append(out, c)
+		}
+	}
+	return strings.Join(out, " ")
+}
+
 // What did not get in is presented before the next turn, and the turn does not wait for ever.
 func TestAnOwedProjectGoesAheadOfTheNextTurn(t *testing.T) {
 	mock, cl := newMockCodexServer(t)
@@ -83,11 +95,12 @@ func TestAnOwedProjectGoesAheadOfTheNextTurn(t *testing.T) {
 	h := newCodexTestHandle(t, cl, "sblock2")
 	registerCodexTestHandle(t, h)
 	broken := errors.New("unreadable")
-	asked := make(chan struct{}, 8)
-	withProjectBlock(t, func(string) (string, error) { asked <- struct{}{}; return "[block]", broken })
+	asked := 0
+	withProjectBlock(t, func(string) (string, error) { asked++; return "[block]", broken })
+	h.project.note(blockGone)
 	h.presentProject(cl)
-	if len(asked) != 3 || len(mock.methods()) != 0 {
-		t.Fatalf("asked %d times, calls %v", len(asked), mock.methods())
+	if asked != 3 || mock.sent() != "" {
+		t.Fatalf("asked %d times, calls %v", asked, mock.methods())
 	}
 	send := func(id string) {
 		if err := h.Send(agents.TurnInput{Prompt: "go", ClientMessageID: id}); err != nil {
@@ -96,21 +109,145 @@ func TestAnOwedProjectGoesAheadOfTheNextTurn(t *testing.T) {
 		waitPumpDone(t, h)
 	}
 	send("m1")
-	if got := strings.Join(mock.methods(), " "); strings.Contains(got, "inject") || !strings.Contains(got, "turn/start") {
+	if got := mock.sent(); got != "turn/start" {
 		t.Fatalf("while it cannot be told: %s", got)
 	}
 	broken = nil
 	send("m2")
 	send("m3")
-	got := mock.methods()
-	var order []string
-	for _, c := range got {
-		if c == "turn/start" || c == "thread/inject_items" {
-			order = append(order, c)
+	if s := mock.sent(); s != "turn/start thread/inject_items turn/start turn/start" {
+		t.Errorf("the order is %s", s)
+	}
+}
+
+// The reader notes the compaction itself, so a turn's end read right after it finds the debt.
+func TestInputWaitsForTheProject(t *testing.T) {
+	for _, how := range []string{"queued", "steered"} {
+		t.Run(how, func(t *testing.T) {
+			mock, cl := newMockCodexServer(t)
+			h := newCodexTestHandle(t, cl, "sblock3")
+			registerCodexTestHandle(t, h)
+			withProjectBlock(t, func(string) (string, error) { return "[block]", nil })
+			answer := make(chan struct{})
+			mock.mu.Lock()
+			mock.onInject = func(id json.RawMessage) { <-answer; mock.result(id, map[string]any{}) }
+			mock.mu.Unlock()
+			startLong(t, mock, h)
+			want := "turn/start thread/inject_items turn/start"
+			done := make(chan error, 1)
+			if how == "queued" {
+				if err := h.Send(memberInput("next", "af_next")); err != nil {
+					t.Fatal(err)
+				}
+				mock.compacted("thr_test")
+				completeTurn(t, mock, h, 1)
+				done <- nil
+			} else {
+				want = "turn/start thread/inject_items turn/steer"
+				mock.compacted("thr_test")
+				waitInjected(t, mock, 1)
+				go func() { done <- h.Steer(memberInput("more", "af_more")) }()
+			}
+			waitInjected(t, mock, 1)
+			time.Sleep(50 * time.Millisecond) // for input that would not wait
+			if got := mock.sent(); got != "turn/start thread/inject_items" {
+				t.Errorf("before the block is in: %s", got)
+			}
+			close(answer)
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			for deadline := time.Now().Add(waitBackstop); mock.sent() != want; time.Sleep(5 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatalf("the order is %s", mock.sent())
+				}
+			}
+			completeTurn(t, mock, h, map[string]int{"queued": 2, "steered": 1}[how])
+			waitPumpDone(t, h)
+		})
+	}
+}
+
+func TestTheReaderNotesTheCompaction(t *testing.T) {
+	_, cl := newMockCodexServer(t)
+	h := newCodexTestHandle(t, cl, "sblock4")
+	registerCodexTestHandle(t, h)
+	hold := make(chan struct{})
+	withProjectBlock(t, func(string) (string, error) { <-hold; return "", nil })
+	params, _ := json.Marshal(map[string]any{"threadId": "thr_test", "item": map[string]any{"type": "contextCompaction"}})
+	dispatchNotification(cl, rpcMsg{Method: "item/completed", Params: params})
+	if state, _ := h.project.read(); state != blockGone {
+		t.Errorf("the state is %v", state)
+	}
+	close(hold)
+	if err := h.settleProject(cl); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An answer that got lost says nothing about the item, and neither does a log that cannot be read.
+func TestALostAnswerIsLookedUpInTheLog(t *testing.T) {
+	mock, cl := newMockCodexServer(t)
+	h := newCodexTestHandle(t, cl, "sblock5")
+	registerCodexTestHandle(t, h)
+	withProjectBlock(t, func(string) (string, error) { return "[block]", nil })
+	wait := projectTimeout
+	projectTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { projectTimeout = wait })
+	dir := filepath.Join(os.Getenv("HOME"), ".codex", "sessions", "2026", "12", "31")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(dir, "rollout-2026-12-31T00-00-00-thr_test.jsonl")
+	write := func(s string) {
+		if err := os.WriteFile(log, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if s := strings.Join(order, " "); s != "turn/start thread/inject_items turn/start turn/start" {
-		t.Errorf("the order is %s", s)
+	const compacted = `{"type":"compacted","payload":{}}` + "\n"
+	injected := `{"type":"response_item","payload":{"role":"user","content":[{"text":"` + projectOpen + `"}]}}` + "\n"
+
+	mock.mu.Lock()
+	mock.onInject = func(json.RawMessage) { write(compacted + injected) }
+	mock.mu.Unlock()
+	h.project.note(blockGone)
+	h.presentProject(cl)
+	if n := mock.callCount("thread/inject_items"); n != 1 {
+		t.Errorf("sent %d times", n)
+	}
+	if state, _ := h.project.read(); state != blockThere {
+		t.Errorf("the state is %v", state)
+	}
+
+	// Missed, and the log is not readable at first.
+	mock.mu.Lock()
+	mock.onInject = nil
+	mock.mu.Unlock()
+	if err := errors.Join(os.Remove(log), os.Mkdir(log, 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	h.project.note(blockUnsure)
+	if err := h.settleProject(cl); err == nil {
+		t.Error("a directory was read as the log")
+	}
+	if err := os.Remove(log); err != nil {
+		t.Fatal(err)
+	}
+	write(compacted + injected + compacted)
+	if err := h.settleProject(cl); err != nil || mock.callCount("thread/inject_items") != 2 {
+		t.Errorf("after the log came back: %v, %s", err, mock.sent())
+	}
+}
+
+// A compaction during an attempt can take what the attempt puts in.
+func TestACompactionDuringAnAttemptIsStillOwed(t *testing.T) {
+	var d projectDebt
+	d.note(blockGone)
+	_, seq := d.read()
+	d.note(blockGone)
+	d.settle(seq, blockThere)
+	if state, _ := d.read(); state != blockGone {
+		t.Errorf("the state is %v", state)
 	}
 }
 
@@ -131,11 +268,8 @@ func TestACompactionWithoutTheProjectIsFoundInTheLog(t *testing.T) {
 		if err := os.WriteFile(path, []byte(strings.Join(c.lines, "\n")+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got := compactedSinceProject(path); got != c.want {
-			t.Errorf("%s: %v", name, got)
+		if got, err := compactedSinceProject(path); got != c.want || err != nil {
+			t.Errorf("%s: %v, %v", name, got, err)
 		}
-	}
-	if compactedSinceProject("") || compactedSinceProject(filepath.Join(t.TempDir(), "none")) {
-		t.Error("a log that is not there was compacted")
 	}
 }

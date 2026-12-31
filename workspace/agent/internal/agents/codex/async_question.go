@@ -414,6 +414,7 @@ func (h *threadHandle) respondAsync(reply agents.InteractionReply) (handled bool
 		h.resumePump()
 		return true, nil
 	}
+	_ = h.settleProject(cl)
 	err = steerTurn(cl, tid, turnID, in)
 	var rejection *rpcError
 	switch {

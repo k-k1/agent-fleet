@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
 const (
@@ -29,7 +30,7 @@ func withProjectHooks(settings string) string {
 	var list []any
 	for i := range ProjectParts {
 		list = append(list, map[string]any{"type": "command",
-			"command": fmt.Sprintf("%s %s %d", paths.ConfigExePath(), ProjectHookSubcommand, i)})
+			"command": fmt.Sprintf("%s %s %d", session.ShellQuote(paths.ConfigExePath()), ProjectHookSubcommand, i)})
 	}
 	doc["hooks"] = map[string]any{"SessionStart": []any{map[string]any{"matcher": "compact", "hooks": list}}}
 	b, err := json.Marshal(doc)

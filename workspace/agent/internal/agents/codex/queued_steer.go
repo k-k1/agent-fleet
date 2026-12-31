@@ -61,6 +61,7 @@ func (h *threadHandle) SteerQueuedReport(id, turnID string) (bool, error) {
 		return false, err
 	}
 
+	_ = h.settleProject(cl)
 	err = steerTurn(cl, tid, turnID, in)
 	var rejection *rpcError
 	refused := errors.As(err, &rejection) || errors.Is(err, errWriterClosed)
