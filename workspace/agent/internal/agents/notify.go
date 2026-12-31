@@ -152,6 +152,18 @@ func NoteInputTaken(name string, in TurnInput) {
 	}
 }
 
+// OnInputRefused is told that the runtime of the session name answered that it will not take the
+// input with the ClientMessageID id. Set once at boot, under OnInputTaken's rules.
+var OnInputRefused func(name, id string)
+
+// NoteInputRefused is called by a driver for an answer that leaves no doubt. A call that timed out
+// or lost its connection is none.
+func NoteInputRefused(name string, in TurnInput) {
+	if f := OnInputRefused; f != nil && in.ClientMessageID != "" {
+		f(name, in.ClientMessageID)
+	}
+}
+
 // MarkTurnStartRun is MarkTurnStart for a turn whose input the driver has in hand: the turn's
 // end is then attributed to that input's run by identity rather than by timing.
 func MarkTurnStartRun(sid string, in TurnInput) {

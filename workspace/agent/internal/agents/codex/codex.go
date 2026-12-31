@@ -120,6 +120,10 @@ type agentImpl struct{}
 
 func (agentImpl) Kind() string { return session.KindCodex }
 
+// CanCoordinate implements agents.Coordinating: the app-server takes the block, a terminal has no
+// way in that was measured.
+func (agentImpl) CanCoordinate(driver string) bool { return driver == session.DriverManaged }
+
 // CanTranscript lights up the Console chat mirror for codex; its turns come from the
 // rollout JSONL via Transcript() (readTranscript), windowed by the generic /messages
 // handler. CanFork: the conversation forks via `codex fork <id>` (ForkSource /

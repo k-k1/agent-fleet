@@ -166,6 +166,8 @@ export interface Session {
   projectId?: string;
   /** Its first prompt while that has not arrived. `waiting`: never sent, its files were to follow. */
   projectPrompt?: { id: string; waiting?: boolean };
+  /** It is the project's current coordinator. */
+  coordinator?: boolean;
   // The image studio this session is bound to (ADR 0100 decision 2); such a session opens in
   // the studio pane, not the mirror. Absent for an ordinary session.
   studio?: string;

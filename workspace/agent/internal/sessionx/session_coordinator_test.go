@@ -43,8 +43,22 @@ func (p *projectProbe) coordinate(extra map[string]any) (int, map[string]any) {
 	return p.signed(HandleProjectLaunch, body)
 }
 
-// coordinator launches one and returns it.
+// coordinator launches one whose first prompt arrives, and returns it.
 func (p *projectProbe) coordinator(extra map[string]any) session.Meta {
+	p.t.Helper()
+	m := p.starting(extra)
+	settled, ok := UpdateSessionMeta(m.Name, func(m *session.Meta) bool {
+		m.InitialPromptState = session.InitialPromptDelivered
+		return true
+	})
+	if !ok {
+		p.t.Fatal("the coordinator was not settled")
+	}
+	return settled
+}
+
+// starting launches one and leaves its first prompt as the launch did.
+func (p *projectProbe) starting(extra map[string]any) session.Meta {
 	p.t.Helper()
 	status, out := p.coordinate(extra)
 	if status/100 != 2 { // 200 when a repeated request finds its session
@@ -201,11 +215,15 @@ func TestOneOfTwoLaunchesBecomesTheCoordinator(t *testing.T) {
 // A prompt that certainly was not sent gives the role back; one that may have arrived keeps it.
 func TestARoleFollowsTheFirstPrompt(t *testing.T) {
 	p := newCoordinatorProbe(t)
-	old := p.coordinator(nil)
 	raises := make(chan initialRaise, 1)
 	deliverInitialPromptFn = func(_, _ string, by initialRaise) { raises <- by }
-	m := p.coordinator(map[string]any{"coordinator_replaces": old.Name})
+	old := p.coordinator(nil)
+	<-raises
+	m := p.starting(map[string]any{"coordinator_replaces": old.Name})
 	p.wantCoordinator(m.Name)
+	if status, out := p.coordinate(map[string]any{"coordinator_replaces": m.Name}); status != http.StatusConflict || errCode(out) != "coordinator_launching" {
+		t.Errorf("replacing one that is still being started: %d %v", status, out)
+	}
 	settleInitialPrompt(m.Name, <-raises, session.InitialPromptFailed)
 	p.wantCoordinator(old.Name)
 	if code, _ := post(HandleRecreateSession, m.Name, "", ""); code != http.StatusConflict {
@@ -231,7 +249,7 @@ func TestAManagedCoordinatorThatRefusesItsPrompt(t *testing.T) {
 	p := newCoordinatorProbe(t)
 	old := p.coordinator(nil)
 	managedDrivers["codex"] = promptProbeDriver{h: promptProbeHandle{sent: &p.sent, sendErr: errors.New("refused")}}
-	m := p.coordinator(map[string]any{"kind": "codex", "driver": "managed", "coordinator_replaces": old.Name})
+	m := p.starting(map[string]any{"kind": "codex", "driver": "managed", "coordinator_replaces": old.Name})
 	if m.InitialPromptState != session.InitialPromptFailed {
 		t.Fatalf("the first prompt is %q", m.InitialPromptState)
 	}
@@ -241,7 +259,7 @@ func TestAManagedCoordinatorThatRefusesItsPrompt(t *testing.T) {
 func TestACoordinatorWaitsForItsFiles(t *testing.T) {
 	p := newCoordinatorProbe(t)
 	old := p.coordinator(nil)
-	m := p.coordinator(map[string]any{"coordinator_replaces": old.Name, "project_files": true})
+	m := p.starting(map[string]any{"coordinator_replaces": old.Name, "project_files": true})
 	p.wantCoordinator(old.Name)
 	if code, _ := post(HandleRecreateSession, m.Name, "", ""); code != http.StatusConflict {
 		t.Errorf("recreate meanwhile: %d", code)
@@ -253,8 +271,10 @@ func TestACoordinatorWaitsForItsFiles(t *testing.T) {
 	}
 	p.wantCoordinator(m.Name)
 
+	settleInitialPrompt(m.Name, p.raises[0], session.InitialPromptDelivered)
+
 	// Another one took the role while a third waited.
-	late := p.coordinator(map[string]any{"coordinator_replaces": m.Name, "project_files": true})
+	late := p.starting(map[string]any{"coordinator_replaces": m.Name, "project_files": true})
 	next := p.coordinator(map[string]any{"coordinator_replaces": m.Name})
 	typed := len(p.typed)
 	stored, _ = projectPrompts.Read(late.Name)
@@ -313,18 +333,79 @@ func TestACoordinatorKeepsAnExecutionMethodThatCanCoordinate(t *testing.T) {
 	p.wantCoordinator(m.Name)
 }
 
+// The runtime's queue takes the prompt, and the runtime then refuses it.
+func TestARefusalAfterTheQueueGivesTheRoleBack(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	managed := map[string]any{"kind": "codex", "driver": "managed"}
+	old := p.coordinator(managed)
+	managed["coordinator_replaces"] = old.Name
+	m := p.starting(managed)
+	p.wantCoordinator(m.Name)
+	id := p.sent[len(p.sent)-1].ClientMessageID
+	noteProjectPromptRefused(m.Name, id+"0") // another attempt's
+	p.wantCoordinator(m.Name)
+
+	// Replaced before the refusal came: a role given back later passes over it.
+	managed["coordinator_replaces"] = m.Name
+	next := p.starting(managed)
+	noteProjectPromptRefused(m.Name, id)
+	p.wantCoordinator(next.Name)
+	if m, _ = session.ReadMeta(m.Name); m.InitialPromptState != session.InitialPromptFailed {
+		t.Errorf("the refused prompt is %q", m.InitialPromptState)
+	}
+	noteProjectPromptRefused(next.Name, p.sent[len(p.sent)-1].ClientMessageID)
+	p.wantCoordinator("")
+
+	delete(managed, "coordinator_replaces")
+	last := p.coordinator(managed)
+	managed["coordinator_replaces"] = last.Name
+	m = p.starting(managed)
+	noteProjectPromptRefused(m.Name, p.sent[len(p.sent)-1].ClientMessageID)
+	p.wantCoordinator(last.Name)
+}
+
+// The reference moves between two rows of one list. The rows come in no fixed order, so the list is
+// read many times.
 func TestAListNamesOneCoordinator(t *testing.T) {
 	p := newCoordinatorProbe(t)
 	first := p.coordinator(nil)
-	rows := []session.Session{wireSession(first, true)}
+	before, _ := coordinatorRefs.Read(p.project.ID)
 	second := p.coordinator(map[string]any{"coordinator_replaces": first.Name})
-	rows = append(rows, wireSession(second, true))
-	if !rows[0].Coordinator || !rows[1].Coordinator {
-		t.Fatal("the rows were meant to be read around the change")
+	after, _ := coordinatorRefs.Read(p.project.ID)
+	reads := 0
+	loadCoordinatorRef = func(string) (coordinatorRef, bool, error) {
+		if reads++; reads == 1 {
+			return before, true, nil
+		}
+		return after, true, nil
 	}
-	settleListedCoordinators(rows)
-	if rows[0].Coordinator || !rows[1].Coordinator {
-		t.Errorf("the list names %v, %v", rows[0].Coordinator, rows[1].Coordinator)
+	t.Cleanup(func() { loadCoordinatorRef = coordinatorRefs.Load })
+	named := 0
+	for range 40 {
+		reads = 0
+		rec := httptest.NewRecorder()
+		HandleListSessions(rec, httptest.NewRequest(http.MethodGet, "/sessions", nil))
+		n := strings.Count(rec.Body.String(), `"coordinator":true`)
+		if n > 1 {
+			t.Fatalf("the list names %d coordinators: %s, %s", n, first.Name, second.Name)
+		}
+		named += n
+	}
+	if named == 0 {
+		t.Error("no list named one")
+	}
+}
+
+func TestAnAssistantDoesNotArchiveACoordinator(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	first := p.coordinator(nil)
+	second := p.coordinator(map[string]any{"coordinator_replaces": first.Name})
+	if code, body := post(HandleArchiveSession, second.Name, "?unless_coordinator=1", ""); code != http.StatusConflict || !strings.Contains(body, "project_coordinator") {
+		t.Errorf("archive: %d %s", code, body)
+	}
+	p.wantCoordinator(second.Name)
+	if code, body := post(HandleArchiveSession, first.Name, "?unless_coordinator=1", ""); code != http.StatusOK {
+		t.Errorf("archive of the one before: %d %s", code, body)
 	}
 }
 

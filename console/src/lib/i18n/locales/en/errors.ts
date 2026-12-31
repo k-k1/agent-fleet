@@ -701,6 +701,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.coordinator_task_required": "A coordinator starts with a first task. Write one.",
   "err.coordinator_task_command": "A coordinator cannot start with a slash command. Write the first task in words.",
   "err.coordinator_steering_off": "A coordinator starts sessions itself, and that is turned off in Settings.",
+  "err.coordinator_launching": "The project's coordinator is still being started. Wait until its first task has been sent.",
   "err.coordinator_changed": "The project has another coordinator now. Check the project, then try again.",
   "err.coordinator_not_recorded": "The new coordinator could not be recorded, so it was not given its task. The project's coordinator has not changed.",
 };

@@ -972,6 +972,9 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 	}, 30*time.Second)
 	lease.Release()
 	if err != nil {
+		if _, answered := codexErrorFromRPC(err); answered {
+			agents.NoteInputRefused(h.name, in)
+		}
 		h.mu.Lock()
 		sameGen := h.gen == gen
 		if h.turnEnd == end {

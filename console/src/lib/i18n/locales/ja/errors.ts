@@ -697,6 +697,7 @@ export const errors = {
   "err.coordinator_task_required": "まとめ役の起動には最初の依頼が必要です。入力してください。",
   "err.coordinator_task_command": "まとめ役は、スラッシュコマンドでは起動できません。最初の依頼を文章で書いてください。",
   "err.coordinator_steering_off": "まとめ役は自分でセッションを起動しますが、その機能が設定でオフになっています。",
+  "err.coordinator_launching": "このプロジェクトのまとめ役は起動の途中です。最初の依頼が送られるまで待ってください。",
   "err.coordinator_changed": "このプロジェクトのまとめ役は、別のセッションに替わっています。プロジェクトを確かめてから、もう一度試してください。",
   "err.coordinator_not_recorded": "新しいまとめ役を記録できなかったため、依頼は送っていません。プロジェクトのまとめ役は変わっていません。",
 };

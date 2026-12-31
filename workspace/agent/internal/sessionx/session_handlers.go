@@ -1758,6 +1758,15 @@ func HandleArchiveSession(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "unless_run_child takes the value 1")
 		return
 	}
+	if r.URL.Query().Get("unless_coordinator") == "1" {
+		others := guard
+		guard = func() error {
+			if err := refuseIfCoordinator(name); err != nil || others == nil {
+				return err
+			}
+			return others()
+		}
+	}
 	m, ok := session.ReadMeta(name)
 	if !ok {
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session: "+name)
@@ -1772,7 +1781,7 @@ func HandleArchiveSession(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := archiveSession(m, guard); err != nil {
-		if errors.Is(err, errRunChildListed) || errors.Is(err, errRunChildUnknown) {
+		if errors.Is(err, errRunChildListed) || errors.Is(err, errRunChildUnknown) || errors.Is(err, errCoordinatorKept) {
 			writeArchiveGuardErr(w, err)
 			return
 		}

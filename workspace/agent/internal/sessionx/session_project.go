@@ -94,6 +94,32 @@ func WireProjectPrompts() {
 			go noteProjectPromptTaken(name, id) // the caller can hold a driver's lock
 		}
 	}
+	agents.OnInputRefused = func(name, id string) {
+		if strings.HasPrefix(id, projectPromptIDPrefix) {
+			go noteProjectPromptRefused(name, id)
+		}
+	}
+}
+
+// noteProjectPromptRefused settles the session name as failed when id is the last attempt at its
+// first prompt: a Managed runtime can refuse what its queue accepted.
+func noteProjectPromptRefused(name, id string) {
+	last := func() bool {
+		p, ok := projectPrompts.Read(name)
+		return ok && p.messageID() == id
+	}
+	if !last() {
+		return
+	}
+	unappoint(name, id)
+	UpdateSessionMeta(name, func(m *session.Meta) bool {
+		if m.ProjectID == "" || !last() || m.InitialPromptState != session.InitialPromptPending && m.InitialPromptState != session.InitialPromptUnknown {
+			return false
+		}
+		m.InitialPromptState = session.InitialPromptFailed
+		m.InitialPromptReason, m.InitialPromptDetail = "", ""
+		return true
+	})
 }
 
 // noteProjectPromptTaken settles the session name when id is an attempt at its own first prompt.

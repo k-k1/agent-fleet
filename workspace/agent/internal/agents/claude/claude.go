@@ -27,6 +27,9 @@ type agentImpl struct{ agents.NoGenericTranscript }
 
 func (agentImpl) Kind() string { return session.KindClaude }
 
+// CanCoordinate implements agents.Coordinating.
+func (agentImpl) CanCoordinate(driver string) bool { return driver != session.DriverManaged }
+
 // Caps: claude is the only kind with no official API for branching at a past message
 // (docs/log/55), so CanForkAt is served by truncating the transcript jsonl (forkat.go). It
 // launches as a TUI only, so unlike the other kinds the capability carries no managed

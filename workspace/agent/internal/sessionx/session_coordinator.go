@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
@@ -44,22 +45,20 @@ var coordinatorRefs = fstore.JSON[coordinatorRef](paths.AgentStateDir, "project-
 // writeCoordinatorRef is a seam: a test makes the write fail.
 var writeCoordinatorRef = coordinatorRefs.Write
 
-// canCoordinate reports whether a kind can be a coordinator: one that gets the project's block back
-// after a compaction (ADR 0158, "Measured before the coordinator").
+// loadCoordinatorRef is a seam: a test changes the reference between two reads.
+var loadCoordinatorRef = coordinatorRefs.Load
+
+// canCoordinate reports whether a kind can be a coordinator under an execution method.
 func canCoordinate(kind, driver string) bool {
-	switch NormalizeKind(kind) {
-	case session.KindClaude:
-		return driver != session.DriverManaged
-	case session.KindCodex:
-		return driver == session.DriverManaged
-	}
-	return false
+	a, _ := RegisteredAgent(NormalizeKind(kind))
+	c, ok := a.(agents.Coordinating)
+	return ok && c.CanCoordinate(driver)
 }
 
 // readCoordinatorRef is the reference of a project, the zero value for none. A damaged one is none:
 // it names nobody, and treating it as an error would keep the project from ever having another.
 func readCoordinatorRef(project string) (coordinatorRef, error) {
-	ref, _, err := coordinatorRefs.Load(project)
+	ref, _, err := loadCoordinatorRef(project)
 	if errors.Is(err, fstore.ErrDamaged) {
 		return coordinatorRef{}, nil
 	}
@@ -101,6 +100,9 @@ func wiredCoordinator(m session.Meta) bool {
 // make it one: not sent yet, on its way, or failed and offered again.
 func startingCoordinator(m session.Meta) bool {
 	if m.CoordinatorKey == "" || m.Archived {
+		return false
+	}
+	if _, err := projectx.Get(m.ProjectID); errors.Is(err, projectx.ErrNotFound) {
 		return false
 	}
 	p, ok := projectPrompts.Read(m.Name)
@@ -202,13 +204,22 @@ func (c *createRun) claimCoordinator() bool {
 
 func newCoordinatorKey() string { return rand.Text() }
 
-var errCoordinatorChanged = errors.New("the project has another coordinator now")
+var (
+	errCoordinatorChanged  = errors.New("the project has another coordinator now")
+	errCoordinatorStarting = errors.New("the project's coordinator is still being started")
+)
 
-// replaceable refuses to replace a coordinator the member did not see. One that is gone meanwhile
-// needs no replacing.
+// replaceable refuses to replace a coordinator the member did not see, and one whose first prompt
+// is on its way: the role may still go back from it. One that is gone meanwhile needs no replacing.
 func replaceable(now, seen string) error {
-	if now != "" && now != seen {
+	if now == "" {
+		return nil
+	}
+	if now != seen {
 		return fmt.Errorf("%w: %s", errCoordinatorChanged, now)
+	}
+	if m, _ := session.ReadMeta(now); m.InitialPromptState == session.InitialPromptPending {
+		return fmt.Errorf("%w: %s", errCoordinatorStarting, now)
 	}
 	return nil
 }
@@ -217,6 +228,8 @@ func writeAppointErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errCoordinatorChanged):
 		httpx.WriteErr(w, http.StatusConflict, "coordinator_changed", err.Error())
+	case errors.Is(err, errCoordinatorStarting):
+		httpx.WriteErr(w, http.StatusConflict, "coordinator_launching", err.Error())
 	case errors.Is(err, projectx.ErrNotFound):
 		httpx.WriteErr(w, http.StatusNotFound, "project_not_found", err.Error())
 	default:
@@ -226,7 +239,9 @@ func writeAppointErr(w http.ResponseWriter, err error) {
 
 // appoint moves the project's reference to the session name, whose first prompt p is about to be
 // sent: a child it starts in its first turn has to find it there. It holds the projects' lock, so it
-// comes before or after another appointment and the deletion of the project, never beside one. It
+// comes before or after another appointment and the deletion of the project, never beside one. This
+// is where the delivery begins: a project deleted later takes nothing back from the prompt, though a
+// terminal can still be waiting to type it. It
 // does nothing for a session that was not started as a coordinator, or was archived since.
 func appoint(ctx context.Context, name string, p projectPrompt) error {
 	if m, ok := session.ReadMeta(name); ok && m.CoordinatorKey == "" {
@@ -263,11 +278,14 @@ func appoint(ctx context.Context, name string, p projectPrompt) error {
 	})
 }
 
-// unappoint gives the role back when the attempt that took it certainly sent nothing. It runs while
-// the prompt is still pending, so no other attempt can have begun. A role taken by an earlier
-// attempt stays: that one may have arrived.
-func unappoint(name string) {
+// unappoint gives the role back when the attempt that took it certainly sent nothing. It runs before
+// that attempt is settled as failed. messageID names the attempt, "" for the last one. A role taken
+// by an earlier attempt stays: that one may have arrived.
+func unappoint(name, messageID string) {
 	p, ok := projectPrompts.Read(name)
+	if messageID != "" && p.messageID() != messageID {
+		return
+	}
 	if m, found := session.ReadMeta(name); !ok || !found || m.CoordinatorKey == "" {
 		return
 	}
@@ -278,7 +296,12 @@ func unappoint(name string) {
 		if err != nil || ref.Session != name || ref.Attempt != p.Attempts {
 			return err
 		}
-		if ref.Prev == nil {
+		// The one before can have been refused its own prompt after it was replaced.
+		var before session.Meta
+		if ref.Prev != nil {
+			before, _ = session.ReadMeta(ref.Prev.Session)
+		}
+		if ref.Prev == nil || before.InitialPromptState == session.InitialPromptFailed {
 			return coordinatorRefs.Delete(p.Project)
 		}
 		return writeCoordinatorRef(p.Project, *ref.Prev)

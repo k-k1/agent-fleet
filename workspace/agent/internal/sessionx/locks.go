@@ -451,7 +451,7 @@ func raiseInitialPrompt(name string) initialRaise {
 // interaction, a stopped session's first input), and those must not invent or end a state.
 func settleInitialPrompt(name string, by initialRaise, state string) {
 	if state == session.InitialPromptFailed && holdsInitialRaise(name, by) {
-		unappoint(name)
+		unappoint(name, "")
 	}
 	sessionLockMu.Lock()
 	defer sessionLockMu.Unlock()
