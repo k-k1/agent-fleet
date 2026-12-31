@@ -222,6 +222,12 @@ function contentFromFlat(p: any): PaneContent {
         ...(p.gone === true && name ? { gone: true } : {}),
       };
     }
+    case "project": {
+      const projectId = str(p.projectId);
+      return projectId && /^prj_[0-9a-f]{1,64}$/.test(projectId)
+        ? { kind: "project", projectId, ...(p.showList === true ? { showList: true } : {}) }
+        : { kind: "terminal", chat: false };
+    }
     case "fleetgraph": {
       const collapsed = collapsedNames(p.collapsed);
       return { kind: "fleetgraph", showArchived: p.showArchived !== false, ...(collapsed.length ? { collapsed } : {}) };

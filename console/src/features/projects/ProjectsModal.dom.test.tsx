@@ -109,6 +109,15 @@ afterEach(async () => {
 });
 
 describe("ProjectsModal", () => {
+  it("opens a project's pane and leaves the hub", async () => {
+    const { useLayoutStore } = await import("../../layout/store.ts");
+    const { allPanes } = await import("../../layout/ops.ts");
+    onLaunched.mockReset();
+    await click(button(t("pjx.view_open_of", { name: "Checkout" })));
+    expect(allPanes(useLayoutStore.getState().layout).map((p) => p.content)).toContainEqual({ kind: "project", projectId: saved.id });
+    expect(onLaunched).toHaveBeenCalledOnce();
+  });
+
   it("keeps Escape from the dialog under it while a save or a delete runs", async () => {
     const hub = vi.fn();
     const escape = () => act(async () => void document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));

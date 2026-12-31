@@ -20,6 +20,15 @@ describe("shownSession", () => {
   });
 });
 
+describe("shownSession: a project's pane", () => {
+  const members = [{ name: "child", projectId: "prj_1" }, { name: "lead", projectId: "prj_1", coordinator: true }];
+  it("shows the coordinator, and nobody while the list is up or there is none", () => {
+    expect(shownSession({ session: "child", content: { kind: "project", projectId: "prj_1" } }, members)).toBe("lead");
+    expect(shownSession({ content: { kind: "project", projectId: "prj_1", showList: true } }, members)).toBe("");
+    expect(shownSession({ content: { kind: "project", projectId: "prj_2" } }, members)).toBe("");
+  });
+});
+
 describe("shownSession: the terminal binding is not what is shown", () => {
   it("ignores the binding a studio or file pane keeps from the session it replaced", () => {
     expect(shownSession({ session: "plain", content: { kind: "imagegen", studioId: "st-1" } }, sessions)).toBe("painter");

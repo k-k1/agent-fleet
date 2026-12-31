@@ -42,6 +42,12 @@ The session gets the project's name, instructions and list of repositories in fr
 
 When you launch from a [handoff proposal](handoff.md), the dialog offers a **Project** if one lists that repository. None is chosen for you. It is not offered for a launch into an existing worktree. A shell, a schedule and a child session that an agent starts do not belong to a project.
 
+## See a project's sessions
+
+In **Projects**, press **"Open"** on a project's row. A pane opens with the sessions of that project, whichever repository they work in, under the states the Console shows everywhere: **Needs you**, **Working**, **Idle** and **Stopped**. None of them means that the work is finished: Agent Fleet does not know that. Archived sessions are not listed.
+
+Click a session to open it. The pane stays in your layout like any other, so you can keep it beside a conversation. It also stays when you delete the project, as long as you want to look at its sessions.
+
 ## Change the instructions
 
 A change reaches new sessions only. To give a running session the current ones, press the project button at the message box of its chat mirror, read what it put there, and send it. It inserts the instructions with the project's name, not the list of repositories. Use the same button in a session that started without a task, was recreated, or was moved to another agent.

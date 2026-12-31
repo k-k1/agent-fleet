@@ -6,7 +6,7 @@ import { Button, IconButton } from "../../ui/Button.tsx";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { useT } from "../../lib/i18n/index.ts";
-import { errText, getTenant, getUser } from "../../core/api/client.ts";
+import { errText } from "../../core/api/client.ts";
 import { useReposStore } from "../repos/store.ts";
 import type { Repo } from "../repos/store.ts";
 import { ProjectForm } from "./ProjectForm.tsx";
@@ -14,13 +14,16 @@ import { ProjectLaunch } from "./ProjectLaunch.tsx";
 import { useSharing } from "./useSharing.ts";
 import { deleteProject, listProjects } from "./api.ts";
 import type { Project } from "./api.ts";
+import { openProject } from "./open.ts";
+import { useProjectsStore, workspaceKey } from "./store.ts";
 import "./projects.css";
 
-/** The workspace the dialog talks to: a project of one must not be written into another. */
-const workspace = () => getTenant() + "\n" + getUser();
 
-
-export function ProjectsModal({ onClose, onLaunched }: { onClose: () => void; onLaunched: () => void }) {
+export function ProjectsModal({ onClose, onLaunched }: {
+  onClose: () => void;
+  /** A session was started, or a project's pane opened: the member goes on there. */
+  onLaunched: () => void;
+}) {
   const tr = useT();
   const toast = useToast();
   const askConfirm = useConfirm();
@@ -31,7 +34,7 @@ export function ProjectsModal({ onClose, onLaunched }: { onClose: () => void; on
   const [busy, setBusy] = useState(false);
   const repos = useReposStore((s) => s.repos);
   const { shared, sharing, checkSharing } = useSharing();
-  const owner = useRef(workspace());
+  const owner = useRef(workspaceKey());
   const live = useRef(true);
 
   const load = useCallback(async () => {
@@ -43,6 +46,7 @@ export function ProjectsModal({ onClose, onLaunched }: { onClose: () => void; on
     }
     setLoadErr("");
     setProjects(res.projects);
+    if (workspaceKey() === owner.current) useProjectsStore.getState().put(res.projects); // an open pane shows the new name
   }, [tr]);
 
   useEffect(() => {
@@ -54,7 +58,7 @@ export function ProjectsModal({ onClose, onLaunched }: { onClose: () => void; on
   }, [load]);
 
   /** True when the workspace on screen is no longer the one this dialog was opened in. */
-  const moved = () => workspace() !== owner.current;
+  const moved = () => workspaceKey() !== owner.current;
 
   const remove = async (p: Project) => {
     if (busy) return;
@@ -137,6 +141,18 @@ export function ProjectsModal({ onClose, onLaunched }: { onClose: () => void; on
                         <span className="muted">{tr("pjx.start_none")}</span>
                       )}
                     </div>
+                    <Button
+                      small
+                      disabled={busy}
+                      aria-label={tr("pjx.view_open_of", { name: p.name })}
+                      onClick={() => {
+                        if (moved()) return onClose();
+                        openProject(p.id);
+                        onLaunched();
+                      }}
+                    >
+                      {tr("pjx.view_open")}
+                    </Button>
                     <IconButton icon="edit" label={tr("pjx.edit", { name: p.name })} disabled={busy} onClick={() => setEditing(p)} />
                     <IconButton icon="trash" label={tr("pjx.delete", { name: p.name })} disabled={busy} onClick={() => void remove(p)} />
                   </li>
