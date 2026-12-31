@@ -636,6 +636,54 @@ describe("what a tab may take for its own", { timeout: 60_000 }, () => {
     expect(agent.requests.length).toBe(asked); // nothing left to read
   });
 
+  it("keeps a change whose save failed before the user was known, without the rest of a copy of nobody", async () => {
+    let owner = "";
+    localStorage.clear();
+    localStorage.setItem(COPY, JSON.stringify({ hiddenModels: { claude: ["cached"] }, claudeCustomModels: ["cached-model"] }));
+    vi.resetModules();
+    start({ chatSize: 15 });
+    const s = await import("./settings.ts");
+    s.setPrefsOwnerSource(() => owner);
+    await s.hydrateUIPrefs();
+    await settle();
+    s.setSettings({ ttsUserDict: "word=x", hiddenModels: { claude: ["cached"], codex: ["mine"] } });
+    agent.down = true;
+    await settle();
+    expect(s.prefsSyncState()).toBe("failed");
+    agent.down = false;
+    agent.stored = { chatSize: 15 };
+    owner = "t|local";
+    s.readForKnownOwner();
+    await settle();
+    expect(s.getSettings().ttsUserDict).toBe("word=x");
+    expect(agent.stored).toMatchObject({ ttsUserDict: "word=x", hiddenModels: { codex: ["mine"] } });
+    expect(JSON.stringify(agent.stored)).not.toContain("cached");
+    expect(s.prefsSyncState()).toBe("synced");
+  });
+
+  it("tries the first read for a user who became known again when it fails", async () => {
+    let owner = "";
+    localStorage.clear();
+    vi.resetModules();
+    const s = await import("./settings.ts");
+    s.setPrefsOwnerSource(() => owner);
+    await s.hydrateUIPrefs();
+    await settle();
+    owner = "t|local";
+    agent.down = true;
+    s.readForKnownOwner();
+    await settle();
+    agent.down = false;
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(localStorage.getItem(OWNER)).toBe("t|local");
+    // Once it is read, a later failure waits for the focus, as before.
+    agent.down = true;
+    await s.refreshUIPrefs();
+    const asked = agent.requests.length;
+    await vi.advanceTimersByTimeAsync(130_000);
+    expect(agent.requests.length).toBe(asked);
+  });
+
   it("still takes a copy that an older Console wrote, which has no seal", async () => {
     start({ quickRepliesPinned: ["OK"] });
     await openTab("t|a");

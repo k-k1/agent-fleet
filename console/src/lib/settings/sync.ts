@@ -239,7 +239,8 @@ let hydrateAttempt = 0;
 const HYDRATE_RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
 
 function scheduleHydrateRetry(): void {
-  if (prefsLoaded || hydrateRetry || testQuiesced) return;
+  // Read, and as the member who is signed in now: a read from before they were known is not theirs.
+  if ((prefsLoaded && readOwner === ownerSource()) || hydrateRetry || testQuiesced) return;
   if (hydrateAttempt >= HYDRATE_RETRY_MS.length) {
     // Out of automatic retries with a change still waiting: it has not reached the Agent.
     if (savePending) setSyncState("failed");
@@ -848,9 +849,13 @@ async function hydrateUIPrefsOnce(out: { held: boolean }, save?: { error?: unkno
     if (stateOwner) dropAllUnsaved();
     for (const k of Object.keys(DEFAULTS) as (keyof Settings)[]) {
       if (!isAccumulatedSetting(k) || (!stateOwner && k in srv)) continue;
-      dropUnsaved(k);
-      if (!sameValue(merged[k], DEFAULTS[k])) {
-        (merged as any)[k] = DEFAULTS[k];
+      // What this tab changed stays, without the rest of the copy it was changed on.
+      const value = unsaved.has(k)
+        ? rebase({ before: before.get(k), mine: merged[k], oldRaw: undefined, newRaw: undefined, server: DEFAULTS[k], sent: [], known: false }).value
+        : DEFAULTS[k];
+      if (unsaved.has(k)) before.set(k, DEFAULTS[k]);
+      if (!sameValue(merged[k], value)) {
+        (merged as any)[k] = value;
         changed = true;
       }
     }
