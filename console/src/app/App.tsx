@@ -8,7 +8,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useRetryLoad } from "../lib/retryLoad.ts";
 import { reloadCloudLogins, reloadCloudProfiles } from "./cloudProfilesReload.ts";
-import { prefsOwner, useTenantStore } from "../core/store/tenant.ts";
+import { onPrefsOwnerKnown, prefsOwner, useTenantStore } from "../core/store/tenant.ts";
 import { useT } from "../lib/i18n/index.ts";
 import { startPushChannel, restartPush } from "../core/push/events.ts";
 import { forgetProvidedRev } from "../features/settings/tenant/providedRevision.ts";
@@ -439,6 +439,9 @@ export function App() {
     browserAttachmentActionHandledRef.current = true;
     void openBrowserAttachment(attachmentId, { fromActionURL: true });
   }, [booted, tenant]);
+
+  // Settings read or saved while the user was not known wait for this.
+  useEffect(() => (booted ? onPrefsOwnerKnown(() => void refreshUIPrefs()) : undefined), [booted]);
 
   // Layout re-load ONLY — deliberately narrower than the per-tenant sync above.
   // A DELAYED whoami resolution (CP transient 5xx at boot, a retry landed later)

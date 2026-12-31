@@ -285,12 +285,21 @@ export function memberName(): string {
   return getUser() || (who?.auth_mode === "dev" && typeof who.resolved_user === "string" ? who.resolved_user : "");
 }
 
-/** Whose settings the prefs sync works on, as "tenant|user"; "" while whoami has not answered. A
- *  deployment that names no user has one member per tenant: "tenant|". */
+/** Whose settings the prefs sync works on, as "tenant|user"; "" while nobody is named. */
 export function prefsOwner(): string {
-  const who = useTenantStore.getState().whoami;
-  const nameless = !!who && !who.email && !who.user;
-  return getUser() || nameless ? `${getTenant()}|${getUser()}` : "";
+  const name = memberName();
+  return name ? `${getTenant()}|${name}` : "";
+}
+
+/** Calls `fn` when a late whoami says who this is. identityRev alone does not tell: it stays where
+ *  it is without a login, where the layout has no user in its key. Returns the stop function. */
+export function onPrefsOwnerKnown(fn: () => void): () => void {
+  let known = !!prefsOwner();
+  return useTenantStore.subscribe(() => {
+    const was = known;
+    known = !!prefsOwner();
+    if (known && !was) fn();
+  });
 }
 
 function storeHas(named: (s: TenantStore) => boolean, withinMs?: number): Promise<boolean> {

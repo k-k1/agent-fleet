@@ -8,9 +8,9 @@ import { DEFAULTS, settingsFromStored, type Settings } from "./prefs.ts";
 
 export const KEY = "af-display-settings";
 
-function load(): Settings {
+function load(raw: string | null): Settings {
   try {
-    const saved = JSON.parse(localStorage.getItem(KEY) || "{}");
+    const saved = JSON.parse(raw || "{}");
     // A null reads as a missing key, as in hydrateUIPrefs(): kept, it reaches readers that
     // dereference a map or array and the next save sends it to the server. No setting is nullable.
     // Known keys only: an unknown key is kept verbatim until the next PUT (a newer Console may
@@ -49,18 +49,48 @@ export const OWNER_KEY = "af-display-settings-owner";
 export const MIXED_OWNER = "mixed";
 
 export function readStoredOwner(): string {
+  return stored(OWNER_KEY) || "";
+}
+
+// Ties the copy to its owner. Another tab can write between any two of our storage calls, and then
+// one tab's copy may stand beside the other's record; this value fits neither.
+export const SEAL_KEY = "af-display-settings-seal";
+
+// A 53-bit string hash (cyrb53): it only has to tell two copies apart, not to resist anybody.
+function seal(owner: string, raw: string): string {
+  let a = 0xdeadbeef;
+  let b = 0x41c6ce57;
+  const s = owner + "\n" + raw;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    a = Math.imul(a ^ c, 2654435761);
+    b = Math.imul(b ^ c, 1597334677);
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
+}
+
+function stored(key: string): string | null {
   try {
-    return localStorage.getItem(OWNER_KEY) || "";
+    return localStorage.getItem(key);
   } catch {
-    return "";
+    return null;
   }
 }
 
-const ownerBeforeLoad = readStoredOwner();
-let state = load();
+const loadedCopy = stored(KEY);
+let state = load(loadedCopy);
 /** The owner of the copy this page started from. Taken with it: another tab may replace both later.
  *  "" = the copy has no record. */
-export const loadedOwner = readStoredOwner() === ownerBeforeLoad ? ownerBeforeLoad : MIXED_OWNER;
+export const loadedOwner = ownerOfCopy(loadedCopy);
+
+function ownerOfCopy(raw: string | null): string {
+  const owner = readStoredOwner();
+  const mark = stored(SEAL_KEY);
+  // A copy last written by a Console from before the seal has none.
+  return raw === null || mark === null || mark === seal(owner, raw) ? owner : MIXED_OWNER;
+}
 const subs = new Set<() => void>();
 
 export function getSettings(): Settings {
@@ -92,11 +122,13 @@ export function setOwnerOfState(fn: () => string): void {
 // The copy and its owner. A write that fails half way (quota, a closed tab) must not leave one
 // owner's settings under another's name, so the copy is nobody's while it is being replaced.
 function store(value: Settings): void {
+  const raw = JSON.stringify(value);
   const owner = ownerOfState();
   const moves = owner !== readStoredOwner();
   if (moves) localStorage.setItem(OWNER_KEY, MIXED_OWNER);
-  localStorage.setItem(KEY, JSON.stringify(value));
+  localStorage.setItem(KEY, raw);
   if (moves && owner !== MIXED_OWNER) localStorage.setItem(OWNER_KEY, owner);
+  localStorage.setItem(SEAL_KEY, seal(owner, raw));
 }
 
 /** Write `value` (default: the current state) as the record, between the two hooks. A caller

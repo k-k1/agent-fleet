@@ -508,12 +508,12 @@ describe("what a tab may take for its own", { timeout: 60_000 }, () => {
     expect(localStorage.getItem(OWNER)).not.toBe("t|a");
   });
 
-  it("reads after a reload in a deployment that names no user, also once the tenant was switched", async () => {
-    let owner = "t1|";
+  it("reads after a reload without a login too, once the tenant was switched", async () => {
+    let owner = "t1|local";
     start({ chatSize: 15 });
     const s = await openTab(owner);
     s.setPrefsOwnerSource(() => owner);
-    owner = "t2|";
+    owner = "t2|local";
     agent.down = true;
     await s.resyncAccumulatedForIdentitySwitch();
     expect(localStorage.getItem(OWNER)).toBe("mixed");
@@ -521,7 +521,49 @@ describe("what a tab may take for its own", { timeout: 60_000 }, () => {
     start({ chatSize: 19 });
     const again = await openTab(owner, true);
     expect(again.getSettings().chatSize).toBe(19);
-    expect(localStorage.getItem(OWNER)).toBe("t2|");
+    expect(localStorage.getItem(OWNER)).toBe("t2|local");
+  });
+
+  it.each(["before", "after"])("takes the copy for nobody's when another owner's tab wrote it just %s this one", async (order) => {
+    start({ quickRepliesPinned: ["a-pin"] });
+    const a = await openTab("t|a");
+    start({ chatSize: 15 });
+    const b = await openTab("t|b", true);
+    a.setSetting("iconSet", "seti"); // the copy and the record are a's
+    const real = Storage.prototype.setItem;
+    let raced = false;
+    const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k, v) {
+      const now = k === COPY && !raced;
+      if (now) raced = true;
+      if (now && order === "before") b.setSetting("chatSize", 16);
+      real.call(this, k, v);
+      if (now && order === "after") b.setSetting("chatSize", 16);
+    });
+    a.setSetting("iconSet", "vscode");
+    spy.mockRestore();
+    expect(raced).toBe(true);
+    a.cancelPrefsTimersForTest();
+    b.cancelPrefsTimersForTest();
+    for (const owner of ["t|a", "t|b"]) {
+      const kept = { ...localStorage };
+      const server = start({ chatSize: 15 });
+      const next = await openTab(owner, true);
+      next.setSetting("iconSet", "seti");
+      await settle();
+      expect(server.stored.iconSet).toBe("seti");
+      expect(JSON.stringify(server.requests)).not.toContain("a-pin");
+      for (const [k, v] of Object.entries(kept)) localStorage.setItem(k, v);
+    }
+  });
+
+  it("still takes a copy that an older Console wrote, which has no seal", async () => {
+    start({ quickRepliesPinned: ["OK"] });
+    await openTab("t|a");
+    localStorage.removeItem("af-display-settings-seal");
+    agent.stored = { chatSize: 15 }; // the server lost it
+    await openTab("t|a", true);
+    await settle();
+    expect(agent.stored.quickRepliesPinned).toEqual(["OK"]);
   });
 
   it("drops the local copy when the user turns out to be another one", async () => {
