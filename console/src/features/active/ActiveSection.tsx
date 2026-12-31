@@ -153,7 +153,7 @@ export const ActiveSection = memo(function ActiveSection() {
   // A repository heading's menu archives its linked worktrees' stopped sessions, so it needs a
   // running workspace. A space's copies its path, which a stopped one can still answer.
   const headingMenu = useActiveHeadingMenu({
-    usable: (kind) => listCurrent && (kind === "space" || (kind === "repo" && running)),
+    usable: (kind, key) => listCurrent && (kind === "space" || (kind === "repo" && running)) && groups.some((g) => g.key === key),
     space: (folder) => spaces.find((x) => x.folder === folder),
     running,
   });

@@ -42,11 +42,15 @@ const PRESS_GRACE_MS = 300;
  *  500 ms, so an older record is another press's. */
 const PRESS_MAX_MS = 3000;
 
-/** What the heading element needs to open the menu. `usable` says whether a heading of that kind
- *  has one now; `space` reads the listed space of a folder, and `running` whether the workspace
+// A portal rendered by a child (the Launch menu) bubbles its events through the React tree to the
+// heading, though they were not made on it.
+const fromPortal = (e: { currentTarget: Element; target: EventTarget }) => !e.currentTarget.contains(e.target as Node);
+
+/** What the heading element needs to open the menu. `usable` says whether a heading has one now
+ *  (one that left the list has none); `space` reads the listed space of a folder, and `running` whether the workspace
  *  can show its files. */
 export function useActiveHeadingMenu({ usable, space, running }: {
-  usable: (kind: ActiveGroupKind) => boolean;
+  usable: (kind: ActiveGroupKind, groupKey: string) => boolean;
   space: (folder: string) => Space | undefined;
   running: boolean;
 }) {
@@ -130,7 +134,7 @@ export function useActiveHeadingMenu({ usable, space, running }: {
   // An open menu belongs to the scope and the conditions it was opened in: binding no longer
   // being offered does not remove it, so it is dropped here.
   const revNow = useSyncExternalStore(subscribeFoldScope, getFoldScopeRev);
-  const menuUsable = !!menu && usable(menu.kind);
+  const menuUsable = !!menu && usable(menu.kind, menu.groupKey);
   useEffect(() => {
     if (menu && (!menuUsable || revNow !== menu.rev)) setMenu(null);
   }, [menu, menuUsable, revNow]);
@@ -142,13 +146,27 @@ export function useActiveHeadingMenu({ usable, space, running }: {
   });
   useCloseOnAnchorScroll(anchorRef, !!menu, close);
   useMenuRoving(menuRef, !!menu);
+  // An item that turns disabled under the focus (the workspace stopped, the space left the list)
+  // drops the keyboard to <body>, where the menu hears no arrow keys.
+  // Some engines blur it at once, others only at the next frame, so both are answered. Skipped on
+  // the commit that opens the menu: the roving hook focuses the first item there.
+  const shownMenu = useRef<OpenMenu | null>(null);
+  useLayoutEffect(() => {
+    if (shownMenu.current !== menu) {
+      shownMenu.current = menu;
+      return;
+    }
+    const el = menuRef.current;
+    const at = document.activeElement as HTMLButtonElement | null;
+    if (el && at && (at === document.body || (at.disabled && el.contains(at)))) el.querySelector<HTMLElement>(".ui-menu-item:not(:disabled)")?.focus({ preventScroll: true });
+  });
   useLayoutEffect(() => {
     if (menu && menuRef.current) placeFixed(menuRef.current, menu.x, menu.y, document.querySelector<HTMLElement>(".app-rail"));
   });
 
   /** Props for the heading's title row. */
   const bind = (g: ActiveGroup) => {
-    if (!usable(g.kind)) return {};
+    if (!usable(g.kind, g.key)) return {};
     const touch = press.props((x, y) => {
       // The timer fires 500 ms after the press began.
       if (startRev.current === getFoldScopeRev()) open(g, x, y, null);
@@ -156,6 +174,7 @@ export function useActiveHeadingMenu({ usable, space, running }: {
     return {
       ...touch,
       onPointerDown: (e: RPointerEvent) => {
+        if (fromPortal(e)) return;
         // A touch press can reach `contextmenu` without a `touchstart` of its own to rely on first.
         if (e.pointerType === "touch") {
           ids.current.pointer = e.pointerId;
@@ -164,6 +183,7 @@ export function useActiveHeadingMenu({ usable, space, running }: {
         touch.onPointerDown(e);
       },
       onTouchStart: (e: RTouchEvent) => {
+        if (fromPortal(e)) return;
         startRev.current = getFoldScopeRev();
         ids.current.touch = e.changedTouches?.[0]?.identifier;
         pressBegan();
@@ -189,6 +209,7 @@ export function useActiveHeadingMenu({ usable, space, running }: {
         }
       },
       onContextMenu: (e: RMouseEvent<HTMLElement>) => {
+        if (fromPortal(e)) return;
         press.onContextMenu(e);
         e.preventDefault();
         // A touch-derived one belongs to the press that began it; a mouse right click, and a
@@ -203,7 +224,7 @@ export function useActiveHeadingMenu({ usable, space, running }: {
         open(g, e.clientX, e.clientY, e.currentTarget.querySelector<HTMLElement>(".act-gfold"));
       },
       onKeyDown: (e: RKeyboardEvent<HTMLElement>) => {
-        if (!isContextMenuKey(e)) return;
+        if (fromPortal(e) || !isContextMenuKey(e)) return;
         e.preventDefault();
         const { x, y } = menuAnchor(e.currentTarget);
         open(g, x, y, e.target instanceof HTMLElement ? e.target : null);
@@ -213,7 +234,7 @@ export function useActiveHeadingMenu({ usable, space, running }: {
 
   /** Closes the menu and runs `fn`, unless the scope or the conditions moved on since it opened. */
   const run = (m: OpenMenu, fn: () => void) => {
-    if (m.rev !== getFoldScopeRev() || !usable(m.kind)) {
+    if (m.rev !== getFoldScopeRev() || !usable(m.kind, m.groupKey)) {
       setMenu(null);
       return;
     }

@@ -1,6 +1,6 @@
 // The Active view (ADR 0145): which sessions it lists, under which heading, and what a folded
 // parent says.
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { Session } from "../../types/session.ts";
@@ -1593,5 +1593,37 @@ describe("Active space heading menu", () => {
     expect(item("Open the folder").disabled).toBe(true);
     expect(item("Copy the path").disabled).toBe(true);
     expect(item("Copy the directory name").disabled).toBe(false);
+  });
+
+  it("does not open from the Launch menu's portal", async () => {
+    rail.launchKinds = ["claude", "codex"];
+    await inSpace();
+    await act(async () => host.querySelector<HTMLElement>(".act-gtitle .launch-caret")!.click());
+    const launch = document.body.querySelector<HTMLElement>('.launch-menu [role^="menuitem"]')!;
+    await act(async () => {
+      launch.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+      launch.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true, cancelable: true }));
+    });
+    expect(menu()).toBeNull();
+  });
+
+  it("closes when its heading leaves the list", async () => {
+    await inSpace();
+    await rightClick();
+    await render([sess("home")]);
+    expect(menu()).toBeNull();
+  });
+
+  it("moves the focus on when the focused item turns disabled", async () => {
+    // The roving hook skips items with no layout box, which in jsdom is every one.
+    const layout = vi.spyOn(HTMLElement.prototype, "offsetParent", "get").mockImplementation(function (this: HTMLElement) {
+      return this.parentElement;
+    });
+    onTestFinished(() => layout.mockRestore());
+    await render([sess("sp", { space: "q3-abcdef", alive: false, stoppedAt: new Date().toISOString() })]);
+    await rightClick();
+    expect(document.activeElement).toBe(item("Open the folder"));
+    await act(async () => useWorkspaceStore.setState({ state: "stopped" }));
+    expect(document.activeElement).toBe(item("Copy the path"));
   });
 });
