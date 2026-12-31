@@ -296,6 +296,9 @@ func TestNothingSlipsInBeforeTheAppointment(t *testing.T) {
 	looked := false
 	writeCoordinatorRef = func(project string, ref coordinatorRef) error {
 		looked = true
+		if code, body := post(HandleArchiveSession, ref.Session, "?unless_coordinator=1", ""); code != http.StatusConflict || !strings.Contains(body, "project_prompt_busy") {
+			t.Errorf("an assistant's archive: %d %s", code, body)
+		}
 		for name, h := range map[string]http.HandlerFunc{"recreate": HandleRecreateSession, "move": HandleSessionMove} {
 			if code, body := post(h, ref.Session, "", `{"kind":"codex"}`); code != http.StatusConflict || !strings.Contains(body, "project_coordinator") {
 				t.Errorf("%s: %d %s", name, code, body)
@@ -425,14 +428,34 @@ func TestARoleGoesBackWithoutTheWrite(t *testing.T) {
 	p.wantCoordinator(old.Name)
 }
 
+// The refusal of one attempt comes while the member's next one is on its way in.
+func TestARetryDoesNotPassTheFailureBeforeIt(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	old := p.coordinator(nil)
+	m := p.starting(map[string]any{"kind": "codex", "driver": "managed", "coordinator_replaces": old.Name})
+	id, sent := p.sent[len(p.sent)-1].ClientMessageID, len(p.sent)
+	appointing.Delete(m.Name) // the retry is past its look at it
+	failCoordinatorRef(t)
+	beforeProjectRaise = func() { noteProjectPromptNotTaken(m.Name, id, true) }
+	t.Cleanup(func() { beforeProjectRaise = nil })
+	stored, _ := projectPrompts.Read(m.Name)
+	again := map[string]any{"session": m.Name, "prompt": stored.ID, "again": true, "mayDuplicate": true}
+	if status, out := p.signed(HandleProjectDeliver, again); status != http.StatusConflict || errCode(out) != "project_prompt_busy" || len(p.sent) != sent {
+		t.Errorf("sent again: %d %v", status, out)
+	}
+	p.wantCoordinator(old.Name)
+}
+
 func TestATurnCannotSpendAFirstPromptsID(t *testing.T) {
 	p := newCoordinatorProbe(t)
 	m := p.starting(map[string]any{"kind": "codex", "driver": "managed", "project_files": true})
 	stored, _ := projectPrompts.Read(m.Name)
 	stored.Attempts = 1
-	body := fmt.Sprintf(`{"op":"start","prompt":"hi","clientMessageID":%q}`, stored.messageID())
-	if code, out := post(HandleSessionTurn, m.Name, "", body); code != http.StatusBadRequest || len(p.sent) != 0 {
-		t.Errorf("a turn under that id: %d %s", code, out)
+	for _, id := range []string{stored.messageID(), " " + stored.messageID() + "\n"} { // the ledger trims it
+		body := fmt.Sprintf(`{"op":"start","prompt":"hi","clientMessageID":%q}`, id)
+		if code, out := post(HandleSessionTurn, m.Name, "", body); code != http.StatusBadRequest || len(p.sent) != 0 {
+			t.Errorf("a turn under %q: %d %s", id, code, out)
+		}
 	}
 }
 

@@ -316,6 +316,10 @@ type projectDeliverWire struct {
 	Held bool `json:"held,omitempty"`
 }
 
+// beforeProjectRaise runs between a delivery's look at the session and its raise. Tests settle an
+// earlier attempt there; nothing else sets it.
+var beforeProjectRaise func()
+
 // HandleProjectDeliver is POST /projects/deliver: it sends a stored first prompt, once its
 // attachments are uploaded, or again on the member's word.
 func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
@@ -366,6 +370,9 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusConflict, "project_prompt_busy", "this session's first prompt is still on its way")
 		return
 	}
+	if beforeProjectRaise != nil {
+		beforeProjectRaise()
+	}
 	if m.InitialPromptState == session.InitialPromptFailed {
 		if err := unappoint(name); err != nil {
 			writeAppointErr(w, err)
@@ -374,12 +381,16 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 	}
 	mayDuplicate := p.Attempts > 0
 	p.Attempts++
-	prev, raised, err := raiseProjectPrompt(name, p, q.Again, q.MayDuplicate)
+	prev, raised, err := raiseProjectPrompt(name, p, m.InitialPromptState, q.Again, q.MayDuplicate)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "project_prompt_not_stored", err.Error())
 		return
 	}
 	if raised == 0 {
+		if prev == session.InitialPromptFailed && prev != m.InitialPromptState {
+			httpx.WriteErr(w, http.StatusConflict, "project_prompt_busy", "the attempt before has just failed; send it again")
+			return
+		}
 		switch prev {
 		case metaGone:
 			httpx.WriteErr(w, http.StatusNotFound, "project_prompt_not_found", "this session has no such first prompt")
@@ -502,11 +513,14 @@ const metaGone = "gone"
 // stored after that would outlive its session. Only for a repeat does the state found (prev)
 // speak of this prompt: it is raised again only when again asks for it and it neither arrived nor
 // is on its way, and with duplicate alone when it is not known to have failed. raised is 0 when nothing was raised.
-func raiseProjectPrompt(name string, p projectPrompt, again, duplicate bool) (prev string, raised initialRaise, err error) {
+//
+// seen is the state the caller decided on. Once an attempt has failed since, its role has to be
+// given back first (unappoint), which the caller did not do.
+func raiseProjectPrompt(name string, p projectPrompt, seen string, again, duplicate bool) (prev string, raised initialRaise, err error) {
 	prev = metaGone
 	UpdateSessionMeta(name, func(m *session.Meta) bool {
 		prev = m.InitialPromptState
-		if prev == session.InitialPromptPending || p.Attempts > 1 && (prev == session.InitialPromptDelivered || !again || prev != session.InitialPromptFailed && !duplicate) {
+		if prev == session.InitialPromptPending || p.Attempts > 1 && (prev != seen || prev == session.InitialPromptDelivered || !again || prev != session.InitialPromptFailed && !duplicate) {
 			return false
 		}
 		if err = projectPrompts.Write(name, p); err != nil {

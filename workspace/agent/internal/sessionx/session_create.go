@@ -907,6 +907,12 @@ func (c *createRun) publish(m session.Meta) bool {
 	if !c.storeProjectPrompt(m) {
 		return false
 	}
+	if m.CoordinatorKey != "" {
+		// Before anyone can see the session, until it has the role: see HandleArchiveSession.
+		if unlock, ok := moveOpLock(m.Name); ok {
+			defer unlock()
+		}
+	}
 	write := c.slot.publish
 	if c.req.name != "" {
 		write = writeMoveTargetMeta
