@@ -18,7 +18,7 @@ import { useLaunchTarget, useLaunchSeed, useSpaceHandoff } from "./store.ts";
 import { markHandoffLaunched } from "../mirror/HandoffProposal.tsx";
 import { launchFromHandoffOffer } from "../sharing/acceptHandoff.ts";
 import { useToast } from "../../ui/ToastProvider.tsx";
-import { identityScope, useScopeSwitches, useTenantStore } from "../../core/store/tenant.ts";
+import { holdScope, identityScope, useScopeSwitches, useTenantStore } from "../../core/store/tenant.ts";
 import { recordWorkItemLaunch } from "../workitems/launch.ts";
 import { workItemLaunchBranch } from "../workitems/read.ts";
 import { isForgeProvider } from "../workitems/pageUrl.ts";
@@ -85,6 +85,13 @@ export function StartHost() {
   const finishSeed = (sent: { onLaunched: ((name: string) => void) | null }, name: string, incomplete?: unknown) => {
     if (draft.missing === 0 && !incomplete) sent.onLaunched?.(name);
   };
+  // What a launch below writes after its create (the proposal's badge, the work item's ledger row,
+  // the seed's onLaunched, which deletes a restored memo) is skipped once its holdScope() check says
+  // the member switched tenant or account: the API client would send it to the scope switched to.
+  // It is not sent to the launch's own scope either, because after an account switch it cannot be
+  // and the seed's callback names no scope. That scope is left as if the launch had not reported:
+  // the memo stays queued, the proposal and the item unmarked.
+
   // The last start request looked at, however it was answered.
   const lastTickRef = useRef(startTick);
   // The opening the hub shows now (the tick of the request that restarted it): a form rendered
@@ -204,9 +211,10 @@ export function StartHost() {
             // The seed this launch carries, taken now: a hub opened for another seed while the
             // create is in flight must not have that seed finished by this launch's result.
             const sent = useLaunchSeed.getState();
+            const inScope = holdScope();
             // dir "" with a space: the Agent makes ~/spaces/<folder> and starts the session there.
             const r = await startWork({ dir: "", repo: "" }, o);
-            if (r.ok) {
+            if (r.ok && inScope()) {
               // Seeded by a handoff proposal (from a session in a space): badge it as launched now
               // that a session really exists, as the repository dialog's success path does.
               if (sent.handoffSession && sent.handoffId) void markHandoffLaunched(sent.handoffSession, sent.handoffId);
@@ -289,11 +297,12 @@ export function StartHost() {
           onBack={() => setHome(false)}
           onLaunch={async (o) => {
             const sent = useLaunchSeed.getState();
+            const inScope = holdScope();
             // dir "" = the home directory, no working copy; useStartWork skips the repo-scoped
             // bookkeeping and adds the new session to the active working set.
             const r = await startWork({ dir: "", repo: "" }, o);
             if (r.ok) {
-              finishSeed(sent, r.name || "", r.incomplete);
+              if (inScope()) finishSeed(sent, r.name || "", r.incomplete);
               // A hub opened over this one, or left to a new scope, is not this launch's to close;
               // onClose still takes this dialog off a hub left to a new scope.
               if (!isCurrent()) return r;
@@ -378,6 +387,7 @@ export function StartHost() {
           onBack={show ? clearLaunch : undefined}
           onLaunch={async (o) => {
             const sent = useLaunchSeed.getState();
+            const inScope = holdScope();
             // Over the hub without its draft, the seed (a memo) never reached this session.
             // A forge review's branch, or the head it starts a new one at, is taken from origin, which
             // the working copy was matched by. Anything else picked in the dialog is looked up as usual.
@@ -390,19 +400,21 @@ export function StartHost() {
             // launched (#2020).
             const r = seedOfferId ? await launchFromHandoffOffer(seedOfferId, run, toast) : await run();
             if (r.ok) {
-              // Seeded by a handoff proposal: badge it as launched now that a session
-              // really exists. The proposal itself stays — discarding is the user's call.
-              if (seedHandoff && seedHandoffId) void markHandoffLaunched(seedHandoff, seedHandoffId);
-              // The work-item ledger (docs/log/80 §80.8). Same reason: this is the only point
-              // where a session is known to exist, so it is where the next person can be shown
-              // that the item has been started.
-              if (seedWorkItem && r.name) {
-                void recordWorkItemLaunch(seedWorkItem, r.name, launch.name, workItemLaunchBranch(o, launch.branch || ""));
+              if (inScope()) {
+                // Seeded by a handoff proposal: badge it as launched now that a session
+                // really exists. The proposal itself stays — discarding is the user's call.
+                if (seedHandoff && seedHandoffId) void markHandoffLaunched(seedHandoff, seedHandoffId);
+                // The work-item ledger (docs/log/80 §80.8). Same reason: this is the only point
+                // where a session is known to exist, so it is where the next person can be shown
+                // that the item has been started.
+                if (seedWorkItem && r.name) {
+                  void recordWorkItemLaunch(seedWorkItem, r.name, launch.name, workItemLaunchBranch(o, launch.branch || ""));
+                }
+                // Over the hub the memo is finished only by a launch that took the hub's draft (the
+                // seed is in it); without the hub the dialog was seeded directly, as before.
+                if (!show) { if (!r.incomplete) sent.onLaunched?.(r.name || ""); }
+                else if (carry) finishSeed(sent, r.name || "", r.incomplete);
               }
-              // Over the hub the memo is finished only by a launch that took the hub's draft (the
-              // seed is in it); without the hub the dialog was seeded directly, as before.
-              if (!show) { if (!r.incomplete) sent.onLaunched?.(r.name || ""); }
-              else if (carry) finishSeed(sent, r.name || "", r.incomplete);
               // A newer hub keeps its screen and seed; so does another repository dialog opened
               // over this one while it was out, and the hub under this one after a scope switch.
               if (openedRef.current !== opened || !sameLaunch()) return r;

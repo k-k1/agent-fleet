@@ -13,8 +13,9 @@ import { openSessionTerminal, openSessionTerminalSplit, openSessionChat, openSes
 import { quickLaunchRoute } from "../../agents/launchAccess.ts";
 import { quickLaunchModel, routeModelFilter, routeSelectionBody } from "./bedrockProfiles.ts";
 import { policyRefusalKey, policyRefusalOf } from "./launchPolicy.ts";
-import { spacesOwner, useSpacesStore } from "../spaces/store.ts";
+import { useSpacesStore } from "../spaces/store.ts";
 import { runningInSpace } from "../spaces/running.ts";
+import { holdScope } from "../../core/store/tenant.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import type { Repo } from "./store.ts";
 import type { RepoRailContext } from "./useRepoRail.ts";
@@ -30,8 +31,9 @@ export function useQuickLaunch(access: RepoRailContext["access"]): QuickLaunch {
   return async (target, kind, split) => {
     const space = "space" in target ? target.space : "";
     const repo = "name" in target ? target.name : "";
-    const owner = space ? spacesOwner() : "";
-    const current = () => !space || (spacesOwner() === owner && useWorkspaceStore.getState().state === "running");
+    // The create, its retry and everything written after it belong to the scope of the click.
+    const held = holdScope();
+    const current = () => held() && (!space || useWorkspaceStore.getState().state === "running");
     if (!current()) return;
     if (space && agentOf(kind).caps.runsInDir && runningInSpace(useSessionsStore.getState().sessions, space)) return "dialog";
     const { model: hasModel, effort: hasEffort } = agentOf(kind).caps;

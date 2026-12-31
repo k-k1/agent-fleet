@@ -71,6 +71,7 @@ const { useLaunchSeed, useLaunchTarget, useReposStore } = await import("./store.
 const { useUIStateStore } = await import("../../core/store/uiState.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { writeFoldValue } = await import("../../lib/foldStore.ts");
+const { getSettings, setSettings } = await import("../../lib/settings.ts");
 const { useSpacesStore } = await import("../spaces/store.ts");
 
 let root: Root | null = null;
@@ -221,6 +222,37 @@ describe.each(["clone", "new folder"] as const)("a %s that finishes late", (what
     await finish();
     expect(useLaunchTarget.getState().target).toBeNull();
     expect(hubBox()).not.toBeNull();
+  });
+});
+
+describe("a new folder made with a working set selected", () => {
+  let answer!: (v: unknown) => void;
+  const make = async () => {
+    setSettings({ workingSets: [{ id: "w1", name: "Set", repos: [], convs: [], sessions: [], schedules: [] }], workingSetActive: "w1" });
+    useReposStore.setState({ repos: [] });
+    initRepo.mockReturnValue(new Promise((r) => (answer = r)));
+    writeFoldValue("af-start-section", "other");
+    await openAt();
+    await click(button(t("start.newdir_title")));
+    await typeInto(document.querySelector<HTMLInputElement>(".ui-modal-body input")!, "fresh");
+    await click(button(t("start.create_and_continue")));
+    expect(initRepo).toHaveBeenCalledTimes(1);
+  };
+  const members = async () => {
+    await act(async () => answer({ ok: true, name: "fresh" }));
+    await settle();
+    return (getSettings().workingSets as { repos: string[] }[])[0].repos;
+  };
+  afterEach(() => setSettings({ workingSets: [], workingSetActive: "" }));
+
+  it("joins it", async () => {
+    await make();
+    expect(await members()).toEqual(["fresh"]);
+  });
+  it.each(switches.slice(0, 2))("joins no set of the scope switched to after %s", async (_, move) => {
+    await make();
+    await move();
+    expect(await members()).toEqual([]);
   });
 });
 

@@ -29,6 +29,7 @@ const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { useReposStore } = await import("../repos/store.ts");
 const { useSpacesStore } = await import("../spaces/store.ts");
 const { useLeftRail } = await import("../../core/store/leftRail.ts");
+const { useTenantStore } = await import("../../core/store/tenant.ts");
 const { setSettings, getSettings } = await import("../../lib/settings.ts");
 
 let root: Root | null = null;
@@ -51,6 +52,7 @@ async function mount(): Promise<void> {
 
 beforeEach(() => {
   localStorage.clear();
+  useTenantStore.setState({ tenant: "", whoami: null });
   api.mockClear();
   startWork.mockClear();
   onClose.mockClear();
@@ -84,6 +86,22 @@ describe("NewShellModal", () => {
     }
     expect(onClose).toHaveBeenCalled();
     expect(useLeftRail.getState()).toMatchObject({ open: true, view: "sessions" });
+  });
+
+  it.each([
+    ["the scope held", {}, ["late-1"]],
+    ["a tenant switch", { tenant: "other" }, []],
+    ["an account switch", { whoami: { email: "second@example.com" } as never }, []],
+  ])("files a space's shell whose create answers late by the scope it was started in: %s", async (_, to, filed) => {
+    useTenantStore.setState({ tenant: "", whoami: { email: "member@example.com" } as never });
+    setSettings({ workingSets: [{ id: "w1", name: "Set", repos: [], convs: [], sessions: [], schedules: [] }], workingSetActive: "w1" });
+    let answer!: (v: { ok: boolean; name: string }) => void;
+    startWork.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    await mount();
+    await act(async () => rowFor("Q3 report").click());
+    await act(async () => useTenantStore.setState(to));
+    await act(async () => answer({ ok: true, name: "late-1" }));
+    expect((getSettings().workingSets as { sessions: string[] }[])[0].sessions).toEqual(filed);
   });
 
   it("lists no worktree rows", async () => {

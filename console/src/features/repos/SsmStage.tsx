@@ -10,6 +10,7 @@ import { t, useT } from "../../lib/i18n/index.ts";
 import { Trans } from "../../lib/i18n/Trans.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { useSettings, setSetting } from "../../lib/settings.ts";
+import { holdScope } from "../../core/store/tenant.ts";
 import { autoAddToActiveWorkingSet } from "../../lib/workingSetsStore.ts";
 import { hostColorBase } from "../../lib/termcolor.ts";
 import { useSettingsUI } from "../settings/store.ts";
@@ -152,6 +153,7 @@ export function SsmStage({ busy, setBusy, ssmProfiles, onStarted, layout, onBack
     const id = hostId || ssmHostId;
     if (!id || busy) return;
     setBusy(true);
+    const held = holdScope();
     const res = await apiJSON("api/sessions", "POST", {
       kind: "ssm",
       ssm_host_id: id,
@@ -163,6 +165,10 @@ export function SsmStage({ busy, setBusy, ssmProfiles, onStarted, layout, onBack
       toast(t("start.create_failed", { msg: errText(res.error) }));
       return;
     }
+    // The session lives in the scope the member has left. The settings now belong to the one
+    // switched to, and the login would poll (and on cancel delete) a session name that means
+    // something else there. The session itself stays in its own scope's list.
+    if (!held()) return;
     // Tally usage so the quick-connect cards rank by frequency (recency breaks ties).
     const prev = settings.ssmHostUsage?.[id];
     setSetting("ssmHostUsage", { ...(settings.ssmHostUsage || {}), [id]: { count: (prev?.count || 0) + 1, at: Date.now() } });

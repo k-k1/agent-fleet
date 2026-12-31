@@ -11,7 +11,7 @@ import { policyRefusalKey, policyRefusalOf } from "./launchPolicy.ts";
 import { t } from "../../lib/i18n/index.ts";
 import { deliverLaunchPrompt, uploadLaunchFiles } from "./launchDelivery.ts";
 import { holdLaunchDraft, launchDraftOwner } from "./launchDeliveryDraft.ts";
-import { useTenantStore } from "../../core/store/tenant.ts";
+import { holdScope, useTenantStore } from "../../core/store/tenant.ts";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { agentOf } from "../../agents/registry.ts";
 import { writeRepoLast, writeRepoSubdir } from "../../lib/repoLast.ts";
@@ -102,12 +102,13 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
       toast(t("handoff.scope_mismatch"), { kind: "warn" });
       return { ok: false };
     }
+    const held = holdScope();
     // False once the launch's scope moved: everything after the create that acts on this screen
     // (last-used memory, the working set, the pane) belongs to the tenant the launch began in, so
     // it is skipped; the result the original scope needs (the session's name) is still returned.
     const current = () => {
       if (take?.sameScope && !take.sameScope()) return false;
-      if (!withImages && !project) return true;
+      if (!withImages && !project) return held();
       const active = useTenantStore.getState();
       return !active.notProvisioned && launchDraftOwner(active).prefix === owner.prefix && getTenant() === sentTo;
     };
@@ -220,6 +221,8 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
         if (useTenantStore.getState().tenant === tenant.tenant) toast(t("handoff.scope_mismatch"), { kind: "warn" });
         return { ok: false };
       }
+      // The second create would start the session as the account switched to.
+      if (!current()) return { ok: false };
       toast(t("rp.managed_unsupported"), { kind: "warn", persist: true });
       delete body.driver;
       if (!agentOf(kind).caps.tuiEffort) delete body.effort;

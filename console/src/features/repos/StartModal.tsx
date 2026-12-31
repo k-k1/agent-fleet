@@ -28,7 +28,7 @@ import { cloneRepo, initRepo } from "./clone.ts";
 import type { ConnectionsStatus } from "../../types/session.ts";
 import { useStartWork } from "./useStartWork.ts";
 import { useSessionsStore } from "../sessions/store.ts";
-import { useScopeSwitches } from "../../core/store/tenant.ts";
+import { holdScope, useScopeSwitches } from "../../core/store/tenant.ts";
 import { openSessionTerminal } from "../sessions/open.ts";
 import { SsmStage } from "./SsmStage.tsx";
 import type { SsmProfile } from "./SsmStage.tsx";
@@ -322,11 +322,13 @@ function StartContents({ busy, setBusy, inScope, onSsmStarted, kinds, access, cl
   const doInit = async () => {
     if (busy || !newFolderNameOk(newName, takenNames)) return;
     setBusy(true);
+    const held = holdScope();
     const res = await initRepo(newName.trim(), toast);
     setBusy(false);
     if (!res.ok) return; // stay here; the toast said why
-    // With a working set selected, put the new working copy into it (docs/log/52 §1).
-    autoAddToActiveWorkingSet("repos", res.name);
+    // With a working set selected, put the new working copy into it (docs/log/52 §1). The set
+    // selected after a tenant or account switch is not the one the folder was made under.
+    if (held()) autoAddToActiveWorkingSet("repos", res.name);
     if (!isCurrent()) return; // as in doClone
     const repo = useReposStore.getState().repos.find((r) => r.name === res.name);
     if (repo) {
