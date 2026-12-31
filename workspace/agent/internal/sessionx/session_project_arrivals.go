@@ -291,6 +291,7 @@ func noteTakenUp(ctx context.Context, m session.Meta) (undo func(), err error) {
 	defer cancel()
 	noted := map[string]string{}
 	undo = func() {
+		defer agents.ChangeHold()() // a writer may have looked while the note stood
 		ctx, cancel := context.WithTimeout(context.Background(), pauseChange)
 		defer cancel()
 		for id, pause := range noted {

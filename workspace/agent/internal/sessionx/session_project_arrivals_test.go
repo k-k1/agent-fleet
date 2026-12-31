@@ -502,10 +502,14 @@ func TestAFailedTakeUpCanBeRepeated(t *testing.T) {
 	p.has(session.Meta{Name: "managed", ProjectID: p.project.ID, Kind: session.KindCodex, Driver: session.DriverManaged, Dir: p.repo})
 	p.ask(HandleProjectLift)
 	p.events["managed"] = p.at(t)
-	managedDrivers["codex"] = failingResume{}
+	var looked agents.HoldMark
+	managedDrivers["codex"] = failingResume{during: func() { looked = agents.MarkHold() }}
 	for range 2 {
 		if status, out := p.signed(HandleProjectTakeUp, map[string]any{"session": "managed"}); status == http.StatusOK || errCode(out) == "nothing_held" {
 			t.Errorf("%d %v", status, out)
+		}
+		if looked.Stands() {
+			t.Error("what was read during the take-up still stands")
 		}
 	}
 	if !p.stored().HoldsBack("managed", p.at(t)) {
@@ -513,9 +517,15 @@ func TestAFailedTakeUpCanBeRepeated(t *testing.T) {
 	}
 }
 
-type failingResume struct{ agents.Driver }
+type failingResume struct {
+	agents.Driver
+	during func()
+}
 
-func (failingResume) Resume(session.Meta) (agents.ThreadHandle, error) {
+func (d failingResume) Resume(session.Meta) (agents.ThreadHandle, error) {
+	if d.during != nil {
+		d.during()
+	}
 	return nil, errors.New("probe: no runtime")
 }
 
