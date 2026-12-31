@@ -1129,6 +1129,7 @@ func TestAResendKeepsTheMarkWithItsPrompt(t *testing.T) {
 	for name, c := range map[string]struct{ spinner, taken bool }{
 		"no sign": {false, false}, "a spinner": {true, false}, "gone from the box": {true, true},
 	} {
+		deliveryPaneBusy = func(string) bool { return false } // the case before may have emptied the box
 		show(shown)
 		_, _ = newBoxMark("", "%3").option("set-option", "-p", "-u", "-t", "%3", promptLeftOption)
 		before := enterCount(keys())
