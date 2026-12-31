@@ -44,7 +44,7 @@ func (e *ecsEC2Runtime) releaseSlotSince(ctx context.Context, gen int64) error {
 	if instanceID == "" {
 		return nil
 	}
-	if err := e.stopIfQuarantined(ctx, instanceID); err != nil {
+	if err := e.stopIfQuarantined(ctx, aws.ToString(vol.VolumeId), instanceID, gen); err != nil {
 		return err
 	}
 	if err := e.waitTasksGone(ctx, instanceID); err != nil {
@@ -69,7 +69,7 @@ func (e *ecsEC2Runtime) releaseSlotSince(ctx context.Context, gen int64) error {
 	// this replica or another, finds the home gone once it gets it and fails without
 	// touching the slot. Everything below runs on lctx: a lease lost to another CP stops
 	// it before the detach.
-	lctx, unlock, err := e.lockHome(ctx, homeLockMount)
+	lctx, unlock, err := e.lockForRelease(ctx)
 	if err != nil {
 		return err
 	}
@@ -80,7 +80,7 @@ func (e *ecsEC2Runtime) releaseSlotSince(ctx context.Context, gen int64) error {
 	if err := e.releaseGate(ctx, aws.ToString(vol.VolumeId)); err != nil {
 		return err
 	}
-	stopped, err := e.waitSlotSettled(ctx, instanceID)
+	stopped, err := e.waitSlotSettled(ctx, aws.ToString(vol.VolumeId), instanceID, gen)
 	if err != nil {
 		return err
 	}
@@ -133,9 +133,25 @@ func (e *ecsEC2Runtime) releaseSlotSince(ctx context.Context, gen int64) error {
 	return nil
 }
 
-// errQuarantinedSlotUp is a release that may not take the home yet: its quarantined slot has
-// not stopped.
-var errQuarantinedSlotUp = errors.New("the quarantined slot holding the home has not stopped")
+// errSlotNotReady is a release that cannot take the home now: its quarantined slot has not
+// stopped, or something else holds the home's lock. Another slot may do meanwhile.
+var errSlotNotReady = errors.New("the slot holding the home cannot be released yet")
+
+// oneLookLockBudget bounds the wait for the mount lock of a release with somewhere else to go
+// (tasksGoneOneLook). A command SSM never answered can hold that lock for minutes.
+const oneLookLockBudget = 5 * time.Second
+
+// lockForRelease takes the mount lock, waiting only briefly for a one-look release.
+func (e *ecsEC2Runtime) lockForRelease(ctx context.Context) (context.Context, func(), error) {
+	if polls, _ := ctx.Value(tasksGonePollsKey{}).(int); polls != tasksGoneOneLook {
+		return e.lockHome(ctx, homeLockMount)
+	}
+	lctx, unlock, err := e.lockBounded(ctx, homeLockMount, e.base.name, oneLookLockBudget)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", errSlotNotReady, err)
+	}
+	return lctx, unlock, nil
+}
 
 // slotStateAndRole reads both from one answer: a box can be quarantined and stopped between
 // two reads, and its state then says nothing about the role read before it.
@@ -157,8 +173,8 @@ func (e *ecsEC2Runtime) slotStateAndRole(ctx context.Context, instanceID string)
 // stopIfQuarantined sends the stop to a quarantined slot that still runs: the quarantine's
 // own did not take, and nothing else would send it again. It comes before the wait for the
 // tasks, because a task ECS never reports STOPPED would hold that wait on every pass, while a
-// stopped box settles it. A service that is wanted up is left alone (waitTasksGone refuses).
-func (e *ecsEC2Runtime) stopIfQuarantined(ctx context.Context, instanceID string) error {
+// stopped box settles it.
+func (e *ecsEC2Runtime) stopIfQuarantined(ctx context.Context, volumeID, instanceID string, gen int64) error {
 	state, role, err := e.slotStateAndRole(ctx, instanceID)
 	if err != nil {
 		return err
@@ -166,22 +182,31 @@ func (e *ecsEC2Runtime) stopIfQuarantined(ctx context.Context, instanceID string
 	if role != ec2RoleQuarantined || state != ec2types.InstanceStateNameRunning {
 		return nil
 	}
+	return e.stopQuarantinedSlot(ctx, volumeID, instanceID, gen)
+}
+
+// stopQuarantinedSlot sends the stop. No start uses the box again, so the multi-ENI trap of a
+// stop under a task ENI does not matter here. The release may send it only while no rescue
+// holds the home, no newer Start or Stop came, and the service is not wanted up.
+func (e *ecsEC2Runtime) stopQuarantinedSlot(ctx context.Context, volumeID, instanceID string, gen int64) error {
+	if err := e.releaseGate(ctx, volumeID); err != nil {
+		return err
+	}
 	s, ok, err := e.base.describeService(ctx)
 	if err != nil {
 		return err
 	}
 	if ok && s.DesiredCount > 0 {
-		return nil
+		return fmt.Errorf("service %s is at desired %d; not stopping its slot", e.base.name, s.DesiredCount)
 	}
-	return e.stopQuarantinedSlot(ctx, instanceID)
-}
-
-// stopQuarantinedSlot sends the stop. No start uses the box again, so the multi-ENI trap of a
-// stop under a task ENI does not matter here.
-func (e *ecsEC2Runtime) stopQuarantinedSlot(ctx context.Context, instanceID string) error {
+	if moved, err := e.startedSince(ctx, gen); err != nil {
+		return err
+	} else if moved {
+		return fmt.Errorf("%s was started again while releasing its slot; leaving it attached", e.base.name)
+	}
 	log.Printf("ecs-ec2: the quarantined slot %s still runs with a home on it; stopping it", instanceID)
 	if _, err := e.ec2.StopInstances(ctx, &ec2.StopInstancesInput{InstanceIds: []string{instanceID}}); err != nil {
-		return fmt.Errorf("stop the quarantined slot %s: %w", instanceID, err)
+		return fmt.Errorf("%w: stop the quarantined slot %s: %w", errSlotNotReady, instanceID, err)
 	}
 	return nil
 }
@@ -191,7 +216,7 @@ func (e *ecsEC2Runtime) stopQuarantinedSlot(ctx context.Context, instanceID stri
 // explicit `stopped` counts: a box still `stopping` may have the container writing. A
 // quarantined box refuses SSM, so a running one is stopped. Bounded: a box that never settles
 // (a wedged guest) is not one to detach from.
-func (e *ecsEC2Runtime) waitSlotSettled(ctx context.Context, instanceID string) (stopped bool, err error) {
+func (e *ecsEC2Runtime) waitSlotSettled(ctx context.Context, volumeID, instanceID string, gen int64) (stopped bool, err error) {
 	polls, _ := ctx.Value(tasksGonePollsKey{}).(int)
 	stopSent := false
 	for i := 1; ; i++ {
@@ -210,7 +235,7 @@ func (e *ecsEC2Runtime) waitSlotSettled(ctx context.Context, instanceID string) 
 				return false, nil
 			}
 			if !stopSent {
-				if err := e.stopQuarantinedSlot(ctx, instanceID); err != nil {
+				if err := e.stopQuarantinedSlot(ctx, volumeID, instanceID, gen); err != nil {
 					return false, err
 				}
 				stopSent = true
@@ -218,7 +243,7 @@ func (e *ecsEC2Runtime) waitSlotSettled(ctx context.Context, instanceID string) 
 		}
 		// A release with somewhere else to go (tasksGoneOneLook) does not wait minutes for it.
 		if quarantined && (polls == tasksGoneOneLook || i >= releaseStoppingPolls) {
-			return false, fmt.Errorf("%w: %s is %s", errQuarantinedSlotUp, instanceID, state)
+			return false, fmt.Errorf("%w: %s is %s", errSlotNotReady, instanceID, state)
 		}
 		if i >= releaseStoppingPolls {
 			return false, fmt.Errorf("slot %s is still %s; not detaching from it", instanceID, state)

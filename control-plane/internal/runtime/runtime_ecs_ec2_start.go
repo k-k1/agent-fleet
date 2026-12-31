@@ -820,14 +820,15 @@ func (e *ecsEC2Runtime) finishLaunch(ctx context.Context, p ec2Placement) {
 //     Terminate refuses a box a home is still attached to. Otherwise it stays attached until
 //     the box has stopped: the owner's next Start finds it on a quarantined box, and its
 //     release (releaseSlotSince) waits for the stop and detaches then.
-//  4. drop the claim, so the owner's next Start is immediate rather than waiting out the
-//     claim TTL on a slot that will never work.
-//  5. stop the instance. It cannot run tasks, and a wedged kernel is not something the CP
+//  4. stop the instance. It cannot run tasks, and a wedged kernel is not something the CP
 //     can repair — but it bills by the hour until an operator looks. Stopping keeps the
 //     root volume (and the evidence) while ending the compute charge; terminating it is
 //     still the operator's call. ⚠️ The sweeper's own terminate stage (slotTerminateAfter)
 //     will NOT collect this box either: quarantineSlot re-tags it af-role=quarantined, and
 //     both sweeper walks filter on af-role=slot. The evidence survives on purpose.
+//  5. drop the claim, so the owner's next Start is immediate rather than waiting out the
+//     claim TTL on a slot that will never work. After the stop and on a budget of its own:
+//     the stop is the step that must not be lost to a slow one before it.
 func (e *ecsEC2Runtime) quarantineSlot(ctx context.Context, p ec2Placement, cause error) {
 	log.Printf("ecs-ec2: QUARANTINING slot %s — it could not mount %s for %s: %v",
 		p.instanceID, p.volumeID, e.base.name, cause)
@@ -847,19 +848,24 @@ func (e *ecsEC2Runtime) quarantineSlot(ctx context.Context, p ec2Placement, caus
 	}
 	sctx, cancelStop := context.WithTimeout(base, quarantineStopBudget)
 	defer cancelStop()
-	if p.volumeID != "" {
-		e.unclaimUnlessSuperseded(sctx, p)
-	}
 	e.ifOwned(sctx, p, func(c context.Context) {
 		if _, err := e.ec2.StopInstances(c, &ec2.StopInstancesInput{InstanceIds: []string{p.instanceID}}); err != nil {
 			log.Printf("ecs-ec2: stopping the quarantined slot %s: %v", p.instanceID, err)
 		}
 	})
+	if p.volumeID != "" {
+		cctx, cancelClaim := context.WithTimeout(base, quarantineStopBudget)
+		defer cancelClaim()
+		e.unclaimUnlessSuperseded(cctx, p)
+	}
 }
 
 // quarantineHome is quarantineSlot's steps 1-3 for a slot a home was attached to. false
 // means the slot is no longer this Start's to touch (superseded, or ownership could not be
-// shown), and nothing more is to be done to it.
+// shown, or the home has left it), and nothing more is to be done to it.
+//
+// The Start count alone does not show that the slot is still this Start's: an eviction takes
+// a home off without raising it, and the box is then another member's.
 func (e *ecsEC2Runtime) quarantineHome(ctx context.Context, p ec2Placement, cause error) bool {
 	// The unmounts go out BEFORE the re-tag: the CP role may send SSM commands to
 	// af-role=slot only (SsmSlotCommandInstances in cfn/20-platform.yaml), so once the box
@@ -881,11 +887,27 @@ func (e *ecsEC2Runtime) quarantineHome(ctx context.Context, p ec2Placement, caus
 	lctx, unlock, err := e.lockBounded(ctx, homeLockMount, e.base.name, quarantineLockBudget)
 	if err != nil {
 		log.Printf("ecs-ec2: no mount lock for %s, so it stays attached to %s; quarantining the slot without the unmount if it is still this Start's: %v", p.volumeID, p.instanceID, err)
-		if !e.ifOwned(ctx, p, func(c context.Context) { e.markQuarantined(c, p.instanceID, cause) }) {
+		left := false
+		if !e.ifOwned(ctx, p, func(c context.Context) {
+			if left = !e.homeStillOn(c, p); left {
+				return
+			}
+			e.markQuarantined(c, p.instanceID, cause)
+			// Without the lock a release can have run beside the re-tag. With the home still on
+			// the box after it, whoever takes the home off later reads the tag.
+			left = !e.homeStillOn(c, p)
+		}) {
 			log.Printf("ecs-ec2: NOT quarantining slot %s: it is no longer this Start's (a Stop or a newer Start took over)", p.instanceID)
 			return false
 		}
+		if left {
+			return e.quarantineHomeLeft(ctx, p)
+		}
 	} else {
+		if !e.homeStillOn(lctx, p) {
+			unlock()
+			return e.quarantineHomeLeft(ctx, p)
+		}
 		// The unmounts run under the mount lock alone. A command not seen ending keeps the
 		// lock it was sent under for minutes (settleSlotCommands); on the claim lock that
 		// would hold back the re-tag, the claim and the stop below. The mount lock is enough
@@ -934,6 +956,14 @@ func (e *ecsEC2Runtime) quarantineHome(ctx context.Context, p ec2Placement, caus
 		}
 	}
 	return true
+}
+
+// quarantineHomeLeft ends a quarantine whose home is no longer on the slot: the box may be
+// another member's by now, so it is neither stopped nor unmounted from.
+func (e *ecsEC2Runtime) quarantineHomeLeft(ctx context.Context, p ec2Placement) bool {
+	log.Printf("ecs-ec2: NOT quarantining slot %s: %s is no longer on it", p.instanceID, p.volumeID)
+	e.unclaimIfOurs(ctx, p)
+	return false
 }
 
 // markQuarantined is the re-tag of both quarantine paths: the single tag write that takes a

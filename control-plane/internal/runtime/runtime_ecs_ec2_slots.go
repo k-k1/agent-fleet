@@ -537,7 +537,7 @@ func (e *ecsEC2Runtime) evictLongestIdle(ctx context.Context, az string) (string
 			stopping = cmp.Or(stopping, fmt.Errorf("reclaim slot %s: %w", victimSlot, err))
 			continue
 		}
-		if errors.Is(err, errQuarantinedSlotUp) {
+		if errors.Is(err, errSlotNotReady) {
 			stopping = cmp.Or(stopping, fmt.Errorf("reclaim slot %s: %w", victimSlot, err))
 			continue
 		}
@@ -688,7 +688,8 @@ func (e *ecsEC2Runtime) makeRoom(ctx context.Context) (bool, error) {
 	for i := range cands {
 		best := &cands[i]
 		ok, err := e.makeRoomFrom(ctx, best.id, best.itype, best.vol, best.idle)
-		if errors.Is(err, ErrReleaseFenced) || errors.Is(err, ErrTerminateRefused) || errors.Is(err, errTasksNotGone) {
+		if errors.Is(err, ErrReleaseFenced) || errors.Is(err, ErrTerminateRefused) ||
+			errors.Is(err, errTasksNotGone) || errors.Is(err, errSlotNotReady) {
 			// Lost a race with a rescue or a stamp that landed after the list was read: another
 			// victim may still do. So it may when this one's last task has not finished stopping.
 			log.Printf("ecs-ec2: not taking slot %s to make room: %v", best.id, err)

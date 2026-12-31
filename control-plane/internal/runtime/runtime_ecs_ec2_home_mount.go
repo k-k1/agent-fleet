@@ -46,8 +46,8 @@ func (e *ecsEC2Runtime) homeStillOn(ctx context.Context, p ec2Placement) bool {
 const quarantineUmountBudget = 75 * time.Second
 
 // quarantineLockBudget bounds quarantine's wait for the home's mount lock, and
-// quarantineCleanupBudget everything up to the re-tag and the detach. The claim and the
-// instance stop have quarantineStopBudget of their own: the stop has to be sent even when
+// quarantineCleanupBudget everything up to the re-tag and the detach. The instance
+// stop and the claim have quarantineStopBudget each: the stop has to be sent even when
 // another holder keeps the lock, the store cannot be reached, or SSM never answers.
 const (
 	quarantineCleanupBudget = 4 * time.Minute

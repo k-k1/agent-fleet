@@ -28,6 +28,23 @@ func quarantineHarness(t *testing.T) *ec2Harness {
 	return h
 }
 
+// inBubble gives the harness's process-wide locks keys of their own: a lock's channel belongs
+// to the synctest bubble it was made in, or keeps the clock from moving when made outside.
+func inBubble(t *testing.T, h *ec2Harness) *ec2Harness {
+	t.Helper()
+	h.rt.replica = "bubble/"
+	forget := func() {
+		for _, name := range []string{"af-ws-acme-alice", "af-ws-acme-bob", "af-ws-acme-carol"} {
+			startGen.Delete("bubble/" + name)
+			homeMountLocks.Delete("bubble/" + name)
+			claimGenLocks.Delete("bubble/" + name)
+		}
+	}
+	forget()
+	t.Cleanup(forget)
+	return h
+}
+
 func quarantineBad(h *ec2Harness) {
 	h.rt.quarantineSlot(context.Background(), ec2Placement{volumeID: "vol-1", instanceID: "i-bad"}, errors.New("mount failed"))
 }
@@ -139,16 +156,19 @@ func TestECSEC2ReleaseTakesOnlyStoppedForStopped(t *testing.T) {
 	delete(h.ssmc.fail, "af-umount")
 	h.ec2.stopHold = true
 	looks := 0
-	h.rt.ec2 = describeWrap{ec2API: h.ec2, describe: func(context.Context, *ec2.DescribeInstancesInput) (*ec2.DescribeInstancesOutput, error, bool) {
-		// The first look, of stopIfQuarantined, still sees an ordinary running slot.
+	h.rt.ec2 = describeWrap{ec2API: h.ec2, describe: func(_ context.Context, in *ec2.DescribeInstancesInput) (*ec2.DescribeInstancesOutput, error, bool) {
+		if len(in.InstanceIds) != 1 {
+			return nil, nil, false
+		}
+		// The first look at the box still sees an ordinary running slot.
 		if looks++; looks == 2 {
 			h.ec2.setInstanceTag("i-bad", EC2TagRole, ec2RoleQuarantined)
 			h.ec2.instances["i-bad"].State = &ec2types.InstanceState{Name: ec2types.InstanceStateNameStopping}
 		}
 		return nil, nil, false
 	}}
-	if err := h.rt.releaseSlot(context.Background()); !errors.Is(err, errQuarantinedSlotUp) {
-		t.Errorf("err = %v, want errQuarantinedSlotUp", err)
+	if err := h.rt.releaseSlot(context.Background()); !errors.Is(err, errSlotNotReady) {
+		t.Errorf("err = %v, want errSlotNotReady", err)
 	}
 	if looks < 2 {
 		t.Fatal("positive control: the box never changed under the release")
@@ -279,8 +299,8 @@ func TestECSEC2OneLookReleaseDoesNotWaitForAQuarantinedSlot(t *testing.T) {
 		return nil
 	}
 	err := h.rt.releaseSlot(withTasksGonePolls(context.Background(), tasksGoneOneLook))
-	if !errors.Is(err, errQuarantinedSlotUp) {
-		t.Fatalf("err = %v, want errQuarantinedSlotUp", err)
+	if !errors.Is(err, errSlotNotReady) {
+		t.Fatalf("err = %v, want errSlotNotReady", err)
 	}
 	if callIndex(h, "StopInstances i-bad") < 0 || callIndex(h, "DetachVolume") >= 0 {
 		t.Errorf("want the stop alone: %q", h.ec2.calls)
@@ -340,5 +360,172 @@ func TestECSEC2OvertakenReleaseOfAStoppedSlotSendsNoCommand(t *testing.T) {
 	}
 	if got := attachedInstance(h.ec2.volumes["vol-1"]); got != "i-hot" {
 		t.Errorf("detached under a newer Start: %q", ec2Calls(h))
+	}
+}
+
+// A's mount failed, and before A's quarantine ran, B's eviction took A's home off the box and
+// put B's on it. A's late quarantine must not touch what is B's now, with or without the lock.
+func TestECSEC2LateQuarantineLeavesASlotGivenToAnotherMember(t *testing.T) {
+	for _, locked := range []bool{true, false} {
+		t.Run(map[bool]string{true: "with the lock", false: "without the lock"}[locked], func(t *testing.T) {
+			ctx := context.Background()
+			h, a, _, st := twoReplicas(t)
+			homeOnSlot(h)
+			gen, err := a.beginStart(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := a.releaseSlotSince(ctx, gen); err != nil {
+				t.Fatal(err)
+			}
+			h.ec2.addHomeVolume("vol-2", "M-2", "af-ws-acme-bob", "ap-northeast-1a")
+			h.ec2.attach("vol-2", "i-hot", time.Now())
+			if !locked {
+				defer func(d time.Duration) { quarantineLockBudget = d }(quarantineLockBudget)
+				quarantineLockBudget = 50 * time.Millisecond
+				st.mu.Lock()
+				delete(st.leases, homeLockMount+a.base.name)
+				st.mu.Unlock()
+				if ok, _ := st.AcquireCPLease(ctx, homeLockMount+a.base.name, "other-cp", time.Hour); !ok {
+					t.Fatal("seed lease")
+				}
+			}
+			sent := len(h.ssmc.commands)
+			a.quarantineSlot(ctx, ec2Placement{gen: gen, volumeID: "vol-1", instanceID: "i-hot"}, errors.New("mount failed"))
+			if got := instTag(h, "i-hot", EC2TagRole); got != ec2RoleSlot {
+				t.Errorf("af-role = %q, want B's slot left alone", got)
+			}
+			if callIndex(h, "StopInstances") >= 0 || len(h.ssmc.commands) != sent {
+				t.Errorf("B's slot was stopped or unmounted from: %q", ec2Calls(h))
+			}
+		})
+	}
+}
+
+// The re-tag can land after the evictor's last look at the released box, so the placement
+// looks at the role again around its attach.
+func TestECSEC2PlacementRefusesASlotQuarantinedAfterItsRelease(t *testing.T) {
+	h := quarantineHarness(t)
+	if h.rt.slotNowReserved(context.Background(), "i-bad") {
+		t.Fatal("positive control: an ordinary slot is refused")
+	}
+	h.ec2.setInstanceTag("i-bad", EC2TagRole, ec2RoleQuarantined)
+	if !h.rt.slotNowReserved(context.Background(), "i-bad") {
+		t.Error("a quarantined slot can be placed on")
+	}
+}
+
+// The stop goes out before the claim is dropped, so a tag call that hangs does not cost it.
+func TestECSEC2QuarantineStopsTheSlotBeforeASlowUnclaim(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		h := inBubble(t, quarantineHarness(t))
+		if err := h.rt.claim(ctx, "vol-1", "i-bad"); err != nil {
+			t.Fatal(err)
+		}
+		hung := false
+		h.rt.ec2 = hangUntag{ec2API: h.ec2, key: EC2TagClaim, hung: &hung}
+		quarantineBad(h)
+		if !hung {
+			t.Fatal("positive control: the claim's tag call never hung")
+		}
+		if callIndex(h, "StopInstances i-bad") < 0 {
+			t.Errorf("the slot was not stopped: %q", h.ec2.calls)
+		}
+	})
+}
+
+// hangUntag holds the DeleteTags of key until its context ends, and fails later calls whose
+// context has ended the way the SDK does.
+type hangUntag struct {
+	ec2API
+	key  string
+	hung *bool
+}
+
+func (w hangUntag) DeleteTags(ctx context.Context, in *ec2.DeleteTagsInput, o ...func(*ec2.Options)) (*ec2.DeleteTagsOutput, error) {
+	for _, tag := range in.Tags {
+		if aws.ToString(tag.Key) == w.key {
+			*w.hung = true
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+	}
+	return w.ec2API.DeleteTags(ctx, in, o...)
+}
+
+func (w hangUntag) StopInstances(ctx context.Context, in *ec2.StopInstancesInput, o ...func(*ec2.Options)) (*ec2.StopInstancesOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return w.ec2API.StopInstances(ctx, in, o...)
+}
+
+// A quarantined slot whose stop is refused, or whose lock is held, is no reason to give up:
+// the eviction goes on to the next dormant slot.
+func TestECSEC2EvictionPassesOverASlotThatCannotBeReleased(t *testing.T) {
+	for _, tc := range []string{"the stop is refused", "the lock is held"} {
+		t.Run(tc, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := inBubble(t, drainingHarness(t, "STOPPED"))
+				markDormant(h, "vol-1", 2*time.Hour)
+				h.ec2.addHomeVolume("vol-3", "M-3", "af-ws-acme-carol", "ap-northeast-1a")
+				h.ec2.addSlot("i-carol", "ap-northeast-1a", "m7i.large", true, false)
+				h.ec2.attach("vol-3", "i-carol", time.Now())
+				markDormant(h, "vol-3", time.Hour)
+				if tc == "the lock is held" {
+					_, unlock, err := h.rt.lockHome(context.Background(), homeLockMount)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer unlock()
+				} else {
+					h.ec2.stopErr = errors.New("throttled")
+					first := true
+					h.rt.ec2 = describeWrap{ec2API: h.ec2, describe: func(_ context.Context, in *ec2.DescribeInstancesInput) (*ec2.DescribeInstancesOutput, error, bool) {
+						if len(in.InstanceIds) == 1 && first {
+							first = false
+							h.ec2.setInstanceTag("i-slot", EC2TagRole, ec2RoleQuarantined)
+						}
+						return nil, nil, false
+					}}
+				}
+				start := time.Now()
+				got, _, err := asBob(h).evictLongestIdle(context.Background(), "")
+				if err != nil || got != "i-carol" {
+					t.Errorf("evicted %q, %v; want the next dormant slot", got, err)
+				}
+				if took := time.Since(start); took > 10*time.Second {
+					t.Errorf("took %s on the request's thread", took)
+				}
+				if h.ec2.volumes["vol-1"].Attachments == nil {
+					t.Error("the first home was detached")
+				}
+			})
+		})
+	}
+}
+
+// The stop is not the release's to send while the service is wanted up, or a rescue holds
+// the home.
+func TestECSEC2ReleaseDoesNotStopAQuarantinedSlotItMayNotTake(t *testing.T) {
+	for _, tc := range []string{"the service is wanted", "a rescue holds the home"} {
+		t.Run(tc, func(t *testing.T) {
+			h := quarantineHarness(t)
+			h.ec2.setInstanceTag("i-bad", EC2TagRole, ec2RoleQuarantined)
+			if tc == "the service is wanted" {
+				h.ecs.services["af-ws-acme-alice"] = ecstypes.Service{Status: aws.String("ACTIVE"), DesiredCount: 1}
+			} else {
+				h.ec2.setInstanceTag("i-bad", ec2TagRescue, "vol-1/unreadable")
+			}
+			err := h.rt.releaseSlot(context.Background())
+			if err == nil || (tc != "the service is wanted" && !errors.Is(err, ErrReleaseFenced)) {
+				t.Errorf("err = %v", err)
+			}
+			if callIndex(h, "StopInstances") >= 0 {
+				t.Errorf("stopped: %q", h.ec2.calls)
+			}
+			wantHomeUntouched(t, h)
+		})
 	}
 }
