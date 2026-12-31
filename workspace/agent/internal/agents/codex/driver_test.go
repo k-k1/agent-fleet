@@ -138,6 +138,13 @@ func settleCodexTestHandle(t *testing.T, h *threadHandle, cl *appClient) {
 		}
 	}
 	h.mu.Unlock()
+	recorded := make(chan struct{})
+	go func() { h.beside.Wait(); close(recorded) }()
+	select {
+	case <-recorded:
+	case <-time.After(waitBackstop):
+		t.Error("a turn's record outlived the test")
+	}
 	deadline := time.Now().Add(waitBackstop)
 	for {
 		h.mu.Lock()

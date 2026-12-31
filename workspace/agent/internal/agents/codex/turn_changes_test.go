@@ -1,9 +1,11 @@
 package codex
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -198,6 +200,57 @@ func TestTurnAnsweredAcrossAReconnectIsRecorded(t *testing.T) {
 	writeInTurn(t, h.dir, "new.txt", "x\n")
 	m.complete("completed")
 	wantTurn(t, waitRecordedTurns(t, h, 1)[0], "turn_1", turnchange.Change{Path: "new.txt", Verb: "add"})
+}
+
+// A completion no pump waits for records its turn on a goroutine of its own, which "pumping" does not
+// show: the handle's cleanup has to wait for it too. A git that blocks holds the record.
+func TestCodexTestHandleCleanupWaitsForARecordBesideThePump(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, cl := newMockCodexServer(t)
+	var released atomic.Bool
+	t.Run("ends while the record is held", func(t *testing.T) {
+		h := newTurnChangesHandle(t, cl, "codex-turn-changes-held")
+		if err := h.Send(agents.TurnInput{Prompt: "hello", ClientMessageID: "af_one"}); err != nil {
+			t.Fatal(err)
+		}
+		waitCodexState(t, h, agents.TurnRunning)
+		h.runtimeLost()
+		waitPumpStopped(t, h)
+		takeOver(h, "turn_1")
+
+		bin := t.TempDir()
+		started, gate := filepath.Join(bin, "started"), filepath.Join(bin, "gate")
+		// Bounded, so a cleanup that does not wait leaves no process behind.
+		script := fmt.Sprintf("#!/bin/sh\n: > '%s'\ni=0\nwhile [ ! -e '%s' ] && [ $i -lt 500 ]; do sleep 0.02; i=$((i+1)); done\nexec '%s' \"$@\"\n",
+			started, gate, git)
+		if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		m.complete("completed")
+		for deadline := time.Now().Add(waitBackstop); ; time.Sleep(2 * time.Millisecond) {
+			if _, err := os.Stat(started); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the record never reached git")
+			}
+		}
+		// Registered last, so it runs before the handle's cleanup.
+		t.Cleanup(func() {
+			go func() {
+				time.Sleep(200 * time.Millisecond)
+				released.Store(true)
+				_ = os.WriteFile(gate, nil, 0o600)
+			}()
+		})
+	})
+	if !released.Load() {
+		t.Error("the cleanup returned while the turn's record was still being written")
+	}
 }
 
 func TestTurnsRunWithoutAComparison(t *testing.T) {
