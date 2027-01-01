@@ -42,6 +42,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routegw"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionlimit"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/skillcurator"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sshx"
@@ -264,6 +265,7 @@ func serve() {
 	// Pull the tenant's branch naming rules (ADR 0103 decision 10). Backgrounded and
 	// fail-open like the MCP pull: an unreachable CP keeps the last copy.
 	startBranchRulesTenantSync()
+	sessionlimit.Start()
 	// The credential policy (ADR 0138 D12): the start environment's copy, then a pull every 30 s.
 	go routepolicy.Shared().Run(context.Background())
 	awsx.LoginAWSBin = ensureAWSCLI

@@ -245,6 +245,7 @@ func TestWorkspaceListenerServesKnownAgentCalls(t *testing.T) {
 		{"GET", "/internal/branch-rules"},
 		{"GET", "/internal/assistant-facts"},
 		{"GET", "/internal/route-policy"},
+		{"GET", "/internal/session-limit"},
 		{"PUT", "/internal/watch-subjects"},
 		{"PUT", "/internal/watch-teams"},
 		{"PUT", "/internal/watch-teams/c1/subscription"},

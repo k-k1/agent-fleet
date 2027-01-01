@@ -18,6 +18,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/sessionlimitsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/watchingress"
 )
 
@@ -45,6 +46,7 @@ func bridgeFamilies() []struct {
 		{assistfacts.EnvToken, assistfacts.SignKey, assistfacts.VerifyToken},
 		{"AF_WATCH_TOKEN", watchingress.SignKey, watchingress.VerifyToken},
 		{"AF_ROUTE_POLICY_TOKEN", routepolicysrv.SignKey, routepolicysrv.VerifyToken},
+		{sessionlimitsrv.EnvToken, sessionlimitsrv.SignKey, sessionlimitsrv.VerifyToken},
 		// Only injected with AF_PROVIDED_ROUTES=1; the rotation test switches it on.
 		{"AF_ROUTE_ISSUE_TOKEN", routegateway.SignKey, routegateway.VerifyIssueToken},
 	}

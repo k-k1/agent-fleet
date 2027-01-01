@@ -68,8 +68,9 @@ func TestMCPSendToSessionResumesStoppedSessionAndConfirmsSend(t *testing.T) {
 		t.Fatalf("Agent calls = %q, want %q", got, want)
 	}
 	// A message to a stopped session is deliberate (#4249): its start says nothing about its origin.
-	if startQuery != "" {
-		t.Fatalf("start carried %q, want no origin parameter", startQuery)
+	// It does say a tool asks, so the member's session limit applies.
+	if startQuery != "by_tool=1" {
+		t.Fatalf("start carried %q, want by_tool=1 only", startQuery)
 	}
 	if !strings.Contains(string(resp), `\"sent\":true`) || !strings.Contains(string(resp), `\"resumed\":true`) {
 		t.Fatalf("MCP response = %s, want sent/resumed confirmation", resp)
@@ -80,9 +81,13 @@ func TestMCPSendToSessionResumesStoppedSessionAndConfirmsSend(t *testing.T) {
 // the input answers session_retired, and the sender's own message resumes it like not_running.
 func TestMCPSendToSessionResumesAfterRetiredAnswer(t *testing.T) {
 	var paths []string
+	var startQuery string
 	inputs := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		paths = append(paths, r.Method+" "+r.URL.Path)
+		if strings.HasSuffix(r.URL.Path, "/start") {
+			startQuery = r.URL.RawQuery
+		}
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/status"):
 			_, _ = w.Write([]byte(`{"alive":true,"ready":true}`))
@@ -107,6 +112,10 @@ func TestMCPSendToSessionResumesAfterRetiredAnswer(t *testing.T) {
 	}
 	if got := strings.Join(paths, ","); !strings.Contains(got, "POST /sessions/slot01/start") {
 		t.Fatalf("calls = %s, want a start between the two inputs", got)
+	}
+	// A message to a stopped session starts it for a tool, so the member's session limit applies.
+	if startQuery != "by_tool=1" {
+		t.Fatalf("start query = %q, want by_tool=1", startQuery)
 	}
 }
 
@@ -642,9 +651,10 @@ func TestMCPStopResumeSessionRelay(t *testing.T) {
 	}
 	if h = awaitHit(t, got, "resume_session"); h.path != "POST /sessions/slot01/start" {
 		t.Fatalf("resume_session hit %q, want POST /sessions/slot01/start", h.path)
-	} else if h.query != "" {
+	} else if h.query != "by_tool=1" {
 		// A session's own resume is deliberate (#4249): it must not say the start is automatic.
-		t.Fatalf("resume_session start carried %q, want no origin parameter", h.query)
+		// It does say a tool asks, so the member's session limit applies.
+		t.Fatalf("resume_session start carried %q, want by_tool=1 only", h.query)
 	}
 
 	// Without --write the tools are refused in-band and the Agent is never called.
@@ -1470,7 +1480,7 @@ func TestSendToPeerSessionStartsAStoppedSessionAsDeliberate(t *testing.T) {
 		t.Fatalf("starts = %q, want one start with no origin parameter", starts)
 	}
 	// The start says who sends the message, so the Agent can refuse an automatic sender's.
-	if !strings.HasPrefix(starts[0], "peer_from=") {
+	if q, err := url.ParseQuery(starts[0]); err != nil || q.Get("peer_from") == "" || q.Get(StartByToolQuery) != "1" {
 		t.Fatalf("start query = %q, want peer_from=<sender>", starts[0])
 	}
 }

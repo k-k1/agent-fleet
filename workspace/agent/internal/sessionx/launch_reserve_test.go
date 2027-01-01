@@ -880,7 +880,7 @@ func TestCarriedAnswerJudgesTheMetaItReadFirst(t *testing.T) {
 	resumed := false
 	useLockingDriver(t, session.KindCodex, &lockingDriver{onResume: func() { resumed = true }})
 	rec := httptest.NewRecorder()
-	if startForCarriedAnswer(rec, testLease(t, name), name, &first) {
+	if startForCarriedAnswer(rec, testLease(t, name), name, &first, false) {
 		t.Fatal("a session shelved after the answer was composed was started")
 	}
 	if rec.Code != http.StatusConflict || spaceErrCode(t, rec.Body.Bytes()) != gitx.ErrCodeDeleteInProgress() || resumed {

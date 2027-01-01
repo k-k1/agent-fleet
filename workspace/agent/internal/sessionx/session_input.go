@@ -393,7 +393,9 @@ func (c *inputRun) deliver() {
 		if meta, ok := session.ReadMeta(c.name); ok && meta.DriverKind() == session.DriverManaged {
 			handleManagedInputPrompt(c.lease, c.w, meta, req.Prompt, nil, "", req.ReportTo, req.Source, req.PeerFrom,
 				scheduleRefOf(req.Source, req.ScheduleID, req.ScheduleSlot), c.delivery,
-				!c.autoPeer && !c.isAuto() && deliberateInput(req.Source, req.PeerFrom, req.ScheduleID, req.ScheduleSlot, req.ScheduleDelivery != nil), arrivedOf(c.r.Context()))
+				!c.autoPeer && !c.isAuto() && deliberateInput(req.Source, req.PeerFrom, req.ScheduleID, req.ScheduleSlot, req.ScheduleDelivery != nil),
+				// Only the member's own typing starts a stopped session past their session limit.
+				!c.byMember() || c.isAuto() || byAssistant(c.r), arrivedOf(c.r.Context()))
 			return
 		}
 	}

@@ -36,6 +36,8 @@ var Routes = map[string]bool{
 	"GET /internal/assistant-facts": true,
 	// Credential policy (AF_ROUTE_POLICY_TOKEN, ADR 0138 D12).
 	"GET /internal/route-policy": true,
+	// The member's concurrent-session limit (AF_SESSION_LIMIT_TOKEN).
+	"GET /internal/session-limit": true,
 	// Tenant MCP registry and the OAuth relay for its servers (AF_MCP_TOKEN).
 	"GET /internal/mcp-servers":                              true,
 	"POST /internal/mcp-servers/{id}/oauth/token":            true,

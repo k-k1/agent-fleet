@@ -1126,13 +1126,22 @@ func checkCreateRoute(kind string, p routeSelectionPeek) *apiError {
 // sessionLimit is the member's concurrent-session cap: the member's own, else the tenant's
 // max sessions, 0 for none. A queue fire reads it too (internal/memosrv/delivery_routes.go).
 func (m *manager) sessionLimit(ctx context.Context, res *resolved) int {
-	if ul, ok, _ := m.store.GetUserLimit(ctx, res.mv.MembershipID); ok && ul.MaxSessions > 0 {
-		return ul.MaxSessions
+	n, _ := m.memberSessionLimit(ctx, res.mv.MembershipID, res.ws.TenantID)
+	return n
+}
+
+// memberSessionLimit is sessionLimit with the store's failure: the Agent's pull must not read one
+// as "no limit". The number still holds what could be read.
+func (m *manager) memberSessionLimit(ctx context.Context, membershipID, tenantID string) (int, error) {
+	ul, ok, userErr := m.store.GetUserLimit(ctx, membershipID)
+	if ok && ul.MaxSessions > 0 {
+		return ul.MaxSessions, nil
 	}
-	if t, err := m.store.GetTenant(ctx, res.ws.TenantID); err == nil {
-		return parseLimits(t.Limits).MaxSessions
+	t, err := m.store.GetTenant(ctx, tenantID)
+	if err != nil {
+		return 0, err
 	}
-	return 0
+	return parseLimits(t.Limits).MaxSessions, userErr
 }
 
 func (a workspaceAPI) sessionQuotaExceeded(ctx context.Context, res *resolved, createKind string) *apiError {

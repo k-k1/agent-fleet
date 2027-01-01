@@ -1016,6 +1016,7 @@ func createSession(w http.ResponseWriter, r *http.Request, req CreateReq) {
 	// The failure net for a reserved slot: every path that ends without a meta. A no-op for a
 	// create that is not a spawn.
 	defer c.slot.release()
+	defer func() { c.place.release() }()
 	// Held from the space's busy test until the meta is published, or the create gives up.
 	defer c.releaseSpaceLaunch()
 	defer c.releaseQueueDir()
@@ -1430,6 +1431,14 @@ func HandleForkSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer releaseLaunch()
+	// The Control Plane judged the fork on its own count; this judges it against the launches
+	// only the Agent sees.
+	claim, qref := claimSessionPlace(meta.Kind, meta.Name, true)
+	if qref != nil {
+		httpx.WriteErr(w, qref.Status, qref.Code, qref.Message)
+		return
+	}
+	defer claim.release()
 	if meta.DriverKind() == session.DriverManaged {
 		d, ok := driverOf(meta)
 		if !ok {

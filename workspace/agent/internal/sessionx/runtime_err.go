@@ -138,6 +138,12 @@ var (
 // and must not be held by the caller (a second read on one path can deadlock behind a waiting
 // retire); the caller holds the lifecycle gate, which comes first in the lock order.
 func resumeManagedAs(d agents.Driver, m session.Meta, input, deliberate bool) (agents.ThreadHandle, error) {
+	return resumeManagedJudged(d, m, input, deliberate, false)
+}
+
+// resumeManagedJudged is resumeManagedAs for input that may not be a person's: judged lets the
+// member's session limit refuse the start (claimSessionPlace).
+func resumeManagedJudged(d agents.Driver, m session.Meta, input, deliberate, judged bool) (agents.ThreadHandle, error) {
 	g := retireGate(m.Name)
 	g.RLock()
 	defer g.RUnlock()
@@ -187,6 +193,13 @@ func resumeManagedAs(d agents.Driver, m session.Meta, input, deliberate bool) (a
 		return nil, &StartRefusalError{ref}
 	}
 	defer release()
+	if !alive {
+		claim, ref := claimSessionPlace(m.Kind, m.Name, judged)
+		if ref != nil {
+			return nil, &StartRefusalError{ref}
+		}
+		defer claim.release()
+	}
 	if alive {
 		// Read as running above, but it can have stopped since, and Resume would start it again.
 		if ref := pauseRefusal(m); ref != nil {
