@@ -1,0 +1,35 @@
+import { useEffect } from "react";
+import { Button } from "../../ui/Button.tsx";
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
+import { useT } from "../../lib/i18n/index.ts";
+import { useSessionsStore } from "../sessions/store.ts";
+import { openSessionByName } from "../sessions/open.ts";
+import { dropUnsent, unsentDrafts, useUnsent } from "./unsent.ts";
+
+/** The first prompts of started suggestions that did not reach their session, to copy. */
+export function UnsentDrafts() {
+  const tr = useT();
+  useUnsent((s) => s.rev);
+  const sessions = useSessionsStore((s) => s.sessions);
+  const held = unsentDrafts().map((u) => ({ ...u, state: sessions.find((s) => s.name === u.session)?.initialPromptState }));
+  const arrived = held.filter((u) => u.state === "delivered").map((u) => u.session);
+  useEffect(() => {
+    arrived.forEach(dropUnsent);
+  }, [arrived.join()]); // eslint-disable-line react-hooks/exhaustive-deps
+  return held
+    .filter((u) => u.state === "failed")
+    .map((u) => (
+      <div key={u.session} className="asstmain-note asstmain-note--warn" role="status">
+        <span>{tr("asst.main.found.unsent", { name: u.session })}</span>
+        <textarea {...NO_AUTOFILL} className="asstmain-unsent" readOnly rows={3} value={u.text} aria-label={tr("asst.main.found.unsent_text", { name: u.session })} />
+        <div className="asstmain-actions">
+          <Button small icon="comment-discussion" onClick={() => openSessionByName(u.session)}>
+            {tr("asst.main.do.open_session")}
+          </Button>
+          <Button small variant="ghost" onClick={() => dropUnsent(u.session)}>
+            {tr("asst.main.found.discard")}
+          </Button>
+        </div>
+      </div>
+    ));
+}

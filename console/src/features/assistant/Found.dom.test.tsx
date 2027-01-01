@@ -9,8 +9,8 @@ import type { SharedDraft } from "../repos/hubDraft.ts";
 
 // The dialog itself is tested elsewhere. This one shows what it is given and launches on a press.
 vi.mock("../repos/LaunchModal.tsx", () => ({
-  LaunchModal: (p: { notice?: React.ReactNode; shared?: SharedDraft; launchBlocked?: boolean; onBack?(): void; onClose(): void; onLaunch(o: LaunchOpts): Promise<LaunchResult> }) => (
-    <div className="launch">
+  LaunchModal: (p: { notice?: React.ReactNode; shared?: SharedDraft; launchBlocked?: boolean; onBack?(): void; onClose(): void; fromDraft?: boolean; onLaunch(o: LaunchOpts): Promise<LaunchResult> }) => (
+    <div className="launch" data-from-draft={String(!!p.fromDraft)}>
       {p.notice}
       <textarea className="prompt" value={p.shared!.prompt} onChange={(e) => p.shared!.setPrompt(e.target.value)} />
       <button type="button" onClick={p.onBack}>Back</button>
@@ -31,6 +31,7 @@ const calls: { url: string; method?: string; body: Record<string, unknown> | und
 let main: () => MainView;
 let draft: () => Response;
 let create: () => Response;
+let sessions: Record<string, unknown>[];
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "Content-Type": "application/json" } });
 const refused = (code: string, status = 409) => json({ error: { code, message: code } }, status);
 vi.stubGlobal(
@@ -42,7 +43,7 @@ vi.stubGlobal(
     if (url.includes("api/assistant/main")) return json(main());
     if (url.includes("api/assistant/drafts")) return draft();
     if (url.includes("api/assistant/hide")) return json({ hidden: [{ key: body.key, version: body.version }] });
-    if (url.includes("api/projects/launch") || url.endsWith("api/sessions")) return init?.method === "POST" ? create() : json({ sessions: [] });
+    if (url.includes("api/projects/launch") || url.endsWith("api/sessions")) return init?.method === "POST" ? create() : json({ sessions });
     if (url.includes("api/projects")) return json({ projects: [{ id: "p1", name: "Site", instructions: "", repos: [{ folder: "web", state: "ok" }], revision: 1, createdAt: "", updatedAt: "" }] });
     return json({});
   }),
@@ -52,6 +53,8 @@ Element.prototype.scrollIntoView = () => {};
 const { AssistantMain } = await import("./AssistantMain.tsx");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { useReposStore } = await import("../repos/store.ts");
+const { useSessionsStore } = await import("../sessions/store.ts");
+const { readPromptHistory } = await import("../../lib/promptHistory.ts");
 const { useTenantStore } = await import("../../core/store/tenant.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { setLocale } = await import("../../lib/i18n/index.ts");
@@ -109,6 +112,8 @@ beforeEach(() => {
   main = () => view();
   draft = () => json({ title: "Prepare the meeting", prompt: "Draft an agenda.", quote: "Meeting at 14:00", version: "1" });
   create = () => json({ name: "s1" });
+  sessions = [];
+  useSessionsStore.setState({ sessions: [], loaded: false });
   useWorkspaceStore.setState({ state: "running" });
   useReposStore.setState({ repos: [{ name: "web", path: "/home/dev/repos/web", branch: "main" }] as never });
   useTenantStore.setState({ resolved: true, notProvisioned: false });
@@ -219,15 +224,76 @@ describe("starting from a suggestion", () => {
     await press("Home directory");
     await typeIn("My own words.");
     create = () => refused("assistant_draft_lapsed");
-    draft = () => refused("assistant_draft_lapsed");
+    draft = () => refused("unavailable", 503); // the refusal of the create says it by itself
     await press("Start session");
     expect(text()).toContain("What this draft was made from has changed");
     expect(document.querySelector<HTMLTextAreaElement>("textarea.prompt")!.value).toBe("My own words.");
     expect(button("Start session")!.disabled).toBe(true);
+    expect(document.querySelector(".launch")!.getAttribute("data-from-draft")).toBe("true");
     // Another place does not lift it.
     await press("Back");
     await press("New space");
     expect(document.querySelector<HTMLTextAreaElement>("textarea.prompt")!.value).toBe("My own words.");
     expect(button("Start session")!.disabled).toBe(true);
+  });
+
+  it("keeps a started launch's words out of the prompt history", async () => {
+    await open();
+    await press("web");
+    await press("Start session");
+    expect(creates()).toHaveLength(1);
+    expect(readPromptHistory("web")).toEqual([]);
+  });
+
+  it.each([
+    ["a repository", "web"],
+    ["a project", "Start a session of Site in web"],
+  ])("keeps the words of %s launch whose prompt was not sent", async (_, place) => {
+    create = () => json({ name: "s1", initialPromptState: "failed" });
+    await open();
+    await press(place);
+    await typeIn("My own words.");
+    await press("Start session");
+    expect(text()).toContain("Session s1 was started, but your prompt was not sent.");
+    expect(document.querySelector<HTMLTextAreaElement>("textarea.prompt")!.value).toBe("My own words.");
+    expect(button("Start session")!.disabled).toBe(true);
+    expect(creates()).toHaveLength(1);
+  });
+
+  it("gives back the words of a prompt that failed after the dialog closed", async () => {
+    create = () => json({ name: "s1", initialPromptState: "pending" });
+    await open();
+    await press("Home directory");
+    await typeIn("My own words.");
+    await press("Start session");
+    expect(document.querySelector("textarea.asstmain-unsent")).toBeNull();
+    await act(async () => useSessionsStore.setState({ sessions: [{ name: "s1", initialPromptState: "failed" }] as never, loaded: true }));
+    expect(document.querySelector<HTMLTextAreaElement>("textarea.asstmain-unsent")!.value).toBe("My own words.");
+    await press("Discard");
+    expect(document.querySelector("textarea.asstmain-unsent")).toBeNull();
+  });
+});
+
+describe("records from one day to the next", () => {
+  const part = (over: Partial<Found>) => ({ state: "done", ...over }) as Found;
+  const days = (a: Found, b: Found) => ({ messages: [a, b].map((found, i) => ({ id: "m" + i, kind: "summary", at, facts: [], found })) });
+
+  it.each([
+    ["an id", {} as Partial<FoundRecord>],
+    ["no id", { byResult: true } as Partial<FoundRecord>],
+  ])("shows only the newest version of one with %s", async (_, over) => {
+    const old = record({ quote: "Meeting at 14:00", ...over });
+    const now = record({ quote: "Meeting at 15:00", version: "2", ...(over.byResult ? { ...over, key: "k-new" } : {}) });
+    main = () => view(days(part({ listed: [old] }), part({ listed: [now] })));
+    await show();
+    await press("To do");
+    expect(text()).not.toContain("14:00");
+    expect(text()).toContain("15:00");
+  });
+
+  it("draws what is whole of a message that is not", async () => {
+    main = () => view({ messages: [{ id: "m1", kind: "summary", at, facts: [], found: { state: "done", problems: [null], listed: [null], others: {} } as never }] });
+    await show();
+    expect(text()).toContain("Nothing is waiting for you.");
   });
 });

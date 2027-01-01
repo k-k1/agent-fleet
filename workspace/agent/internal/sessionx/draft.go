@@ -26,8 +26,11 @@ var initialGates sync.Map // name -> func() error
 var errDraftLapsed = errors.New("the draft the first prompt was made from has lapsed")
 
 // draftStillHolds is nil for a create that names no draft.
-func (c *createRun) draftStillHolds() error {
-	ref := c.req.AssistantDraft
+func (c *createRun) draftStillHolds() error { return draftHolds(c.req.AssistantDraft) }
+
+// draftHolds is asked by everything that sends a draft's text: the create, and a later delivery of
+// the prompt it stored.
+func draftHolds(ref *DraftRef) error {
 	if ref == nil {
 		return nil
 	}
@@ -52,6 +55,10 @@ func (c *createRun) checkDraft() bool {
 			return true
 		}
 	}
-	httpx.WriteErr(c.w, http.StatusConflict, "assistant_draft_lapsed", "what this draft was made from has changed; open it again from the Assistant")
+	writeDraftLapsed(c.w)
 	return false
+}
+
+func writeDraftLapsed(w http.ResponseWriter) {
+	httpx.WriteErr(w, http.StatusConflict, "assistant_draft_lapsed", "what this draft was made from has changed; open it again from the Assistant")
 }

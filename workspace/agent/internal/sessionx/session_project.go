@@ -54,6 +54,8 @@ type projectPrompt struct {
 	// of the last one only, which can have been refused before anything was sent. Read it with
 	// mayHaveArrived. It is written with every repeat, false included.
 	Doubt *bool `json:"doubt,omitempty"`
+	// Draft is the Assistant's suggestion Task was drafted from, checked again by every delivery.
+	Draft *DraftRef `json:"draft,omitempty"`
 }
 
 var projectPrompts = fstore.JSON[projectPrompt](paths.AgentStateDir, "session-project-prompt", ".json")
@@ -215,7 +217,7 @@ func HandleProjectLaunch(w http.ResponseWriter, r *http.Request) {
 		task = projectx.CoordinatorOpening
 	}
 	if task != "" || req.ProjectFiles {
-		p := projectPrompt{ID: newProjectPromptID(), Project: req.ProjectID, Replaces: req.CoordinatorReplaces, Block: block, Task: task, Opening: opening}
+		p := projectPrompt{ID: newProjectPromptID(), Project: req.ProjectID, Replaces: req.CoordinatorReplaces, Block: block, Task: task, Opening: opening, Draft: req.AssistantDraft}
 		if slashCommand.MatchString(task) {
 			p.Block = ""
 		}
@@ -445,6 +447,10 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
 		return
 	}
+	if draftHolds(p.Draft) != nil {
+		writeDraftLapsed(w)
+		return
+	}
 	if p.Attempts == 0 {
 		if err := p.attach(m, q.Files); err != nil {
 			httpx.WriteErr(w, http.StatusBadRequest, "project_prompt_bad_file", err.Error())
@@ -525,7 +531,12 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 	text := p.prompt(m.Kind, managed)
 	noteProjectPrompt(name, p, text, managed)
 	if !managed {
-		deliverProjectPromptFn(name, text, raised)
+		if p.Draft != nil {
+			// Typing waits for the runtime, which takes long enough for the record to change.
+			deliverDraftPromptFn(name, text, raised, func() error { return draftHolds(p.Draft) })
+		} else {
+			deliverProjectPromptFn(name, text, raised)
+		}
 		httpx.WriteJSON(w, http.StatusAccepted, projectDeliverWire{Session: name, State: session.InitialPromptPending, MayDuplicate: p.mayHaveArrived()})
 		return
 	}
@@ -536,6 +547,12 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer lease.Release()
+	// Again, the last thing before the input: the runtime took a while to enter.
+	if draftHolds(p.Draft) != nil {
+		settleInitialPrompt(name, raised, session.InitialPromptFailed)
+		writeDraftLapsed(w)
+		return
+	}
 	// The id names this attempt, so the driver drops a repeat of it and not one the member asks for.
 	awaitOutcome(m, p)
 	held, refuse := sendProjectPrompt(m, agents.TurnInput{Prompt: text, Attachments: p.Files,
@@ -594,7 +611,10 @@ func sendProjectPrompt(m session.Meta, in agents.TurnInput) (held bool, refuse f
 
 // deliverProjectPromptFn types the prompt in the background, as a create does. A variable so
 // that tests need no tmux.
-var deliverProjectPromptFn = deliverInitialPromptAsync
+var (
+	deliverProjectPromptFn = deliverInitialPromptAsync
+	deliverDraftPromptFn   = deliverGatedPromptAsync
+)
 
 // attach takes the uploads of the session, and nothing else: the paths go into the prompt.
 func (p *projectPrompt) attach(m session.Meta, files []string) error {

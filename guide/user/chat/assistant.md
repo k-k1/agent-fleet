@@ -66,6 +66,7 @@ With saved [MCP sources](../../admin/assistant-sources.md), the daily summary an
 - A source that was not read or stopped is named with the reason.
 - A suggestion is the model's own. Its one action is "**Open the launch dialog**": you choose where to start (a repository, a project, your home directory or a new space) and see the part of the record the model was given beside the drafted first prompt. Read and edit the prompt, then start. The first prompt holds the draft and a link to the source, never the source's text.
 - A draft stops working when its record changed, when that cannot be checked, or when its source is off, deleted or stopped. The dialog says so and keeps what you typed, so that you can copy it.
+- A drafted prompt takes no attached files, is not kept in the prompt history and cannot be saved as a memo. If the session starts but the prompt is not sent, your text is shown on the Assistant pane for you to copy.
 - When no model can write about them, new records are listed as they are.
 - "**Later**" and "**Not needed**" work here too. "**Not needed**" holds until the record changes. For a result without ids, it holds only while the whole result stays the same.
 - A link is offered only for an http or https address, and shows its host.

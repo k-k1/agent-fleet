@@ -98,3 +98,34 @@ func TestAMoveKeepsTheMarkOfAnMCPResult(t *testing.T) {
 		t.Error("the target is not marked")
 	}
 }
+
+// A project's prompt is stored and can be sent later and again: every delivery of one drafted by the
+// Assistant asks whether the draft still holds.
+func TestAStoredProjectPromptOfALapsedDraftIsNotSent(t *testing.T) {
+	p := newProjectProbe(t)
+	was, wasSend := AssistantDraftStarting, deliverDraftPromptFn
+	t.Cleanup(func() { AssistantDraftStarting, deliverDraftPromptFn = was, wasSend })
+	lapsed := false
+	AssistantDraftStarting = func(string, string) (func(string, string), error) {
+		if lapsed {
+			return nil, errors.New("lapsed")
+		}
+		return func(string, string) {}, nil
+	}
+	var gates []func() error
+	var raised initialRaise
+	deliverDraftPromptFn = func(_, _ string, by initialRaise, gate func() error) { raised, gates = by, append(gates, gate) }
+	m := p.launch(map[string]any{"initial_prompt": "Prepare.", "project_files": true, "assistantDraft": map[string]any{"message": "m1", "key": "k1"}})
+	req := map[string]any{"session": m.Name, "prompt": projectPromptWire(m).ID}
+	if status, out := p.signed(HandleProjectDeliver, req); status != http.StatusAccepted || len(gates) != 1 {
+		t.Fatalf("deliver: %d %v", status, out)
+	}
+	lapsed = true
+	if err := gates[0](); !errors.Is(err, errDraftLapsed) {
+		t.Errorf("asked as it is typed: %v", err)
+	}
+	settleInitialPrompt(m.Name, raised, session.InitialPromptFailed)
+	if status, out := p.signed(HandleProjectDeliver, req); status != http.StatusConflict || errCode(out) != "assistant_draft_lapsed" || len(gates) != 1 {
+		t.Errorf("sent again: %d %v", status, out)
+	}
+}

@@ -145,7 +145,7 @@ export function FoundPart({ f, message, onTodo, ...a }: FoundActions & { f: Foun
       ))}
       {lapsed > 0 && <p className="asstmain-faint">{tCount("asst.main.found.lapsed", lapsed)}</p>}
       {more > 0 && (
-        <button type="button" className="linklike" onClick={onTodo}>
+        <button type="button" className="linklike asstmain-found-more" onClick={onTodo}>
           {tCount("asst.main.found.more", more)}
         </button>
       )}

@@ -217,6 +217,12 @@ func (f *answerFound) whole() bool {
 			return false
 		}
 	}
+	// A null decodes as the zero value, which the Console would draw as nothing at all or not at all.
+	for _, p := range f.Problems {
+		if p.Status == "" {
+			return false
+		}
+	}
 	return f.State != "" && !slices.ContainsFunc(f.Listed, bare) && !slices.ContainsFunc(f.Others, bare)
 }
 

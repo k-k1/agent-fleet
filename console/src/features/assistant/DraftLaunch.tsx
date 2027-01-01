@@ -16,7 +16,9 @@ import type { ApiError } from "../../core/api/client.ts";
 import { getFoldScopeRev } from "../../lib/foldStore.ts";
 import { useAttachDraft } from "../../lib/attachDraft.ts";
 import { LaunchModal } from "../repos/LaunchModal.tsx";
-import type { LaunchOpts } from "../repos/LaunchModal.tsx";
+import type { LaunchOpts, LaunchResult } from "../repos/LaunchModal.tsx";
+import { openSessionByName } from "../sessions/open.ts";
+import { holdUnsent } from "./unsent.ts";
 import type { SharedDraft } from "../repos/hubDraft.ts";
 import { useReposStore } from "../repos/store.ts";
 import type { Repo } from "../repos/store.ts";
@@ -46,6 +48,8 @@ export function DraftLaunch({ target, rev, onClose, onStarted }: { target: Draft
   // No key: the files stay for this one dialog, like the text.
   const attach = useAttachDraft(null);
   const [place, setPlace] = useState<Place | null>(null);
+  // The session that was started without its prompt.
+  const [unsent, setUnsent] = useState("");
 
   useEffect(() => {
     const ctl = new AbortController();
@@ -95,17 +99,34 @@ export function DraftLaunch({ target, rev, onClose, onStarted }: { target: Draft
           {tr("asst.main.found.lapsed_typed")}
         </p>
       )}
+      {unsent && (
+        <div className="asstmain-note asstmain-note--warn" role="alert">
+          <span>{tr("asst.main.found.unsent_here", { name: unsent })}</span>
+          <div className="asstmain-actions">
+            <Button
+              small
+              icon="comment-discussion"
+              onClick={() => {
+                openSessionByName(unsent);
+                onClose();
+              }}
+            >
+              {tr("asst.main.do.open_session")}
+            </Button>
+          </div>
+        </div>
+      )}
       <p className="ui-field-hint">{tr("asst.main.found.given")}</p>
       <Quote quote={draft.quote} cut={draft.cut} />
       <SourceLink link={draft.link} />
     </div>
   );
 
-  // A launch that was refused: it is asked again whether the draft is why.
-  const refused = () => {
-    void assistantDraft(target)
-      .catch(() => null)
-      .then((r) => r && "error" in r && GONE.includes(r.error.code ?? "") && setLapsed(true));
+  const answered = (r: LaunchResult, o: LaunchOpts) => {
+    if (r.draftLapsed) setLapsed(true);
+    if (r.name && (r.unsent || r.pending)) holdUnsent(r.name, o.prompt);
+    if (r.unsent && r.name) setUnsent(r.name);
+    else if (r.ok) onStarted();
   };
 
   return (
@@ -116,27 +137,25 @@ export function DraftLaunch({ target, rev, onClose, onStarted }: { target: Draft
       draft={draft}
       text={text}
       notice={notice}
-      lapsed={lapsed}
+      blocked={lapsed || !!unsent}
       target={target}
-      refused={refused}
-      done={onStarted}
+      answered={answered}
       onClose={onClose}
     />
   );
 }
 
 /** Where the session is to start, then the launch dialog there. Back keeps what was typed. */
-function Places({ place, setPlace, rev, draft, text, notice, lapsed, target, refused, done, onClose }: {
+function Places({ place, setPlace, rev, draft, text, notice, blocked, target, answered, onClose }: {
   place: Place | null;
   setPlace(p: Place | null): void;
   rev: number;
   draft: Draft;
   text: SharedDraft;
   notice: ReactNode;
-  lapsed: boolean;
+  blocked: boolean;
   target: DraftRef;
-  refused(): void;
-  done(): void;
+  answered(r: LaunchResult, o: LaunchOpts): void;
   onClose(): void;
 }) {
   const tr = useT();
@@ -160,8 +179,7 @@ function Places({ place, setPlace, rev, draft, text, notice, lapsed, target, ref
     }
     // seedless: a memo or a handoff proposal waiting for another launch is not part of this one.
     const r = await startWork({ dir, repo, seedless: true, assistantDraft: target }, o);
-    if (r.ok) done();
-    else refused();
+    answered(r, o);
     return r;
   };
   const common = {
@@ -172,7 +190,8 @@ function Places({ place, setPlace, rev, draft, text, notice, lapsed, target, ref
     shared: text,
     initialTitle: draft.title,
     notice,
-    launchBlocked: lapsed,
+    launchBlocked: blocked,
+    fromDraft: true,
     holdKeys: true,
     onClose,
     onBack: () => setPlace(null),
@@ -187,11 +206,8 @@ function Places({ place, setPlace, rev, draft, text, notice, lapsed, target, ref
         sharing={sharing}
         moved={moved}
         onBack={() => setPlace(null)}
-        onLaunched={() => {
-          done();
-          onClose();
-        }}
-        draft={{ text, title: draft.title, notice, lapsed, ref: target, refused }}
+        onLaunched={onClose}
+        draft={{ text, title: draft.title, notice, blocked, ref: target, answered }}
       />
     );
   }

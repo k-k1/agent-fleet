@@ -335,3 +335,15 @@ describe("Start from a memo", () => {
     expect(note()).toContain("1 of the memo's attachments");
   });
 });
+
+describe("A prompt drafted by the Assistant", () => {
+  it("cannot be set aside as a memo and takes no files", async () => {
+    await act(async () => {
+      root!.render(<LaunchModal access={ACCESS} repo="app" branch="main" kinds={["claude"]} onClose={() => {}} onLaunch={onLaunch} initialPrompt="Draft an agenda." fromDraft />);
+    });
+    await settle();
+    expect(promptBox().value).toBe("Draft an agenda.");
+    expect(document.querySelector(".launch-stash-btn")).toBeNull();
+    expect(document.querySelector('input[type="file"]')).toBeNull();
+  });
+});

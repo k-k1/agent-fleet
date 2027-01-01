@@ -3,6 +3,7 @@
 import { agentOf } from "../../agents/registry.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { LaunchModal } from "../repos/LaunchModal.tsx";
+import type { LaunchOpts, LaunchResult } from "../repos/LaunchModal.tsx";
 import { useRepoRailContext } from "../repos/useRepoRail.ts";
 import { useStartWork } from "../repos/useStartWork.ts";
 import type { Repo } from "../repos/store.ts";
@@ -26,9 +27,9 @@ export function ProjectLaunch({ project, repo, shared, sharing, moved, onBack, o
     text: SharedDraft;
     title: string;
     notice: ReactNode;
-    lapsed: boolean;
+    blocked: boolean;
     ref: { message: string; key: string };
-    refused: () => void;
+    answered: (r: LaunchResult, o: LaunchOpts) => void;
   };
 }) {
   const tr = useT();
@@ -50,7 +51,8 @@ export function ProjectLaunch({ project, repo, shared, sharing, moved, onBack, o
       holdKeys
       shared={draft?.text}
       initialTitle={draft?.title || undefined}
-      launchBlocked={draft?.lapsed}
+      launchBlocked={draft?.blocked}
+      fromDraft={!!draft}
       notice={
         <>
           {draft?.notice}
@@ -67,8 +69,8 @@ export function ProjectLaunch({ project, repo, shared, sharing, moved, onBack, o
         }
         // seedless: a memo or a handoff proposal waiting for another launch is not part of this one.
         const r = await startWork({ dir: repo.path || "", repo: repo.name, seedless: true, project: { id: project.id, folder: repo.name }, assistantDraft: draft?.ref }, o);
+        draft?.answered(r, o);
         if (r.ok) onLaunched();
-        else draft?.refused();
         return r;
       }}
     />

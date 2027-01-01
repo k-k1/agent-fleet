@@ -236,7 +236,7 @@
   flex-direction: column;
   gap: 8px;
 }
-.asstmain-found > .linklike {
+.asstmain-found-more {
   align-self: flex-start;
 }
 .asstmain-quote {
@@ -275,5 +275,11 @@
   border-radius: 6px;
   background: var(--bg);
   color: var(--fg);
+  font: inherit;
+}
+.asstmain-unsent {
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 4px;
   font: inherit;
 }

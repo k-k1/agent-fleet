@@ -159,6 +159,7 @@ func TestHandleMain(t *testing.T) {
 		{"a destination without its route", "running", 200, with(`"readTo"`, `"voice":{"to":{"kind":"claude"}},"readTo"`), WorkspaceFailed, true},
 		{"unsure of another type", "running", 200, with(`"unsure":[{"source":"sessions","reasons":["stale"]}]`, `"unsure":{}`), WorkspaceFailed, true},
 		{"unsure without reasons", "running", 200, with(`"reasons":["stale"]}]}`, `"reasons":[]}]}`), WorkspaceFailed, true},
+		{"a null problem", "running", 200, with(`"unsure":[`, `"found":{"state":"done","problems":[null]},"unsure":[`), WorkspaceFailed, true},
 		{"what the sources gave", "running", 200, with(`"unsure":[`, `"found":{"state":"done","proposals":[{"key":"a","version":"1","title":"t","top":true}],"others":[{"key":"b","version":"1"}]},"unsure":[`), WorkspaceRead, true},
 		{"a part of the sources without a state", "running", 200, with(`"unsure":[`, `"found":{},"unsure":[`), WorkspaceFailed, true},
 		{"a suggestion without a title", "running", 200, with(`"unsure":[`, `"found":{"state":"done","proposals":[{"key":"a","version":"1"}]},"unsure":[`), WorkspaceFailed, true},

@@ -405,4 +405,8 @@ export const assistant: Record<keyof typeof jaAssistant, string> = {
   "asst.main.found.lapsed_open": "This draft can no longer be used: what it was made from has changed, cannot be checked, or its source is off.",
   "asst.main.found.lapsed_typed": "What this draft was made from has changed, so it cannot start. Your text is kept here: copy what you want to keep.",
   "asst.main.found.no_draft": "The draft could not be read.",
+  "asst.main.found.unsent": "The first prompt of session {name} was not sent: what its draft was made from had changed, or it could not be typed. Your text:",
+  "asst.main.found.unsent_text": "The prompt that was not sent to {name}",
+  "asst.main.found.unsent_here": "Session {name} was started, but your prompt was not sent. It is kept here: copy it, and paste it into the session if you still want it.",
+  "asst.main.found.discard": "Discard",
 };

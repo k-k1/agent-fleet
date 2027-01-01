@@ -5,12 +5,20 @@ import type { Found, FoundRecord, Hidden, MainView, Message, SourceProblem, Sugg
 
 /** The sources' part of a message, undefined where nothing of the sources is shown: an Agent or a
  *  Control Plane from before it. */
-export const foundOf = (m: Message, view: Pick<MainView, "drafts">): Found | undefined => (view.drafts ? m.found : undefined);
+export function foundOf(m: Message, view: Pick<MainView, "drafts">): Found | undefined {
+  const f = view.drafts ? m.found : undefined;
+  if (!f) return undefined;
+  // One message read again by itself passes no shape check of the Control Plane's.
+  const whole = <T,>(list: T[] | undefined): T[] => (Array.isArray(list) ? list.filter((x) => !!x && typeof x === "object") : []);
+  return { state: f.state, problems: whole(f.problems), listed: whole(f.listed), proposals: whole(f.proposals), others: whole(f.others) };
+}
 
 export const hiddenAs = (r: Pick<FoundRecord, "key" | "version">, view: Pick<MainView, "hidden">): Hidden | undefined =>
   view.hidden?.find((h) => h.key === r.key && h.version === r.version);
 
-const ident = (r: FoundRecord) => `${r.key}\n${r.version}`;
+/** What stays of a record from one version to the next. A result without ids is one record whole,
+ *  keyed by its content, so its source is all that stays. */
+const stable = (r: FoundRecord) => (r.byResult ? r.sourceId : `${r.sourceId}\n${r.key}`);
 
 /** What one message shows of it. The rest is "To do"'s: `more` counts it. A lapsed suggestion has no
  *  action left, so only its number is told. */
@@ -41,17 +49,16 @@ export function sourceItems(view: MainView): SourceItems {
     return f ? [{ id: m.id, f }] : [];
   });
   out.problems = parts.find((p) => p.f.state !== "writing" && p.f.state !== "dropped")?.f.problems ?? [];
+  // The newest version of each record alone: an earlier summary keeps the one it was told of.
   const had = new Set<string>();
-  const first = (r: FoundRecord) => !had.has(ident(r)) && !!had.add(ident(r));
-  // Suggestions first: a record that has one is not listed a second time beside it.
+  const first = (r: FoundRecord) => !had.has(stable(r)) && !!had.add(stable(r));
   for (const { id, f } of parts) {
+    // Suggestions first: a record that has one is not listed a second time beside it.
     for (const s of f.proposals ?? []) {
       if (!first(s) || s.lapsed) continue;
       if (hiddenAs(s, view)) out.hidden.push(s);
       else out.proposals.push({ message: id, s });
     }
-  }
-  for (const { f } of parts) {
     for (const r of [...(f.listed ?? []), ...(f.others ?? [])]) {
       if (first(r)) (hiddenAs(r, view) ? out.hidden : out.records).push(r);
     }

@@ -155,6 +155,12 @@ export interface LaunchResult {
    *  until another place is chosen, whatever the list says: the list is re-read meanwhile and
    *  can be slow or fail. */
   spaceGone?: boolean;
+  /** The create was refused because the Assistant's draft has lapsed. */
+  draftLapsed?: boolean;
+  /** Of a drafted launch: the session exists (`name`) and its first prompt was not sent (`unsent`),
+   *  or is still to be typed (`pending`), which the Agent refuses once the draft lapses. */
+  unsent?: boolean;
+  pending?: boolean;
   /** The Agent refused the space because an agent is running there (409 space_busy): the form
    *  asks whether to start in a new space or here anyway. */
   spaceBusy?: { session: string; display?: string };
@@ -222,6 +228,10 @@ interface LaunchModalProps {
   coordinator?: { title: string; place: string; driverOf: (kind: string) => string; opens?: (kind: string) => boolean; blocked?: boolean };
   /** What the opener has to say about this launch, above the form. */
   notice?: ReactNode;
+  /** The prompt was drafted by the Assistant from a source (ADR 0159 decision 7). It takes no files
+   *  and cannot be set aside as a memo: both would send the text later without the draft's name,
+   *  which is what the Agent checks the draft by. */
+  fromDraft?: boolean;
   /** Nothing can be started as it stands, and `notice` says why. What was typed stays. */
   launchBlocked?: boolean;
   onClose: () => void;
@@ -392,7 +402,7 @@ function useNarrowLaunchLabel(): [(el: HTMLButtonElement | null) => void, boolea
   return [setEl, narrow];
 }
 
-function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKind: wantKind, claudeExpired = false, settling = false, allowWorktree = true, isSvn = false, isUnborn = false, home = false, newSpace = false, coordinator, notice, onClose, onBack, initialPrompt, initialAttachments, initialTitle, initialExistingBranch, initialNewBranch, initialBase, workItem, initialWorktree, shared, onLaunch, busy, setBusy, space = false, launchBlocked = false, submitRef, initialSpaceFolder, spaceLocked = false }: LaunchModalProps & FormExtras) {
+function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKind: wantKind, claudeExpired = false, settling = false, allowWorktree = true, isSvn = false, isUnborn = false, home = false, newSpace = false, coordinator, notice, onClose, onBack, initialPrompt, initialAttachments, initialTitle, initialExistingBranch, initialNewBranch, initialBase, workItem, initialWorktree, shared, onLaunch, fromDraft = false, busy, setBusy, space = false, launchBlocked = false, submitRef, initialSpaceFolder, spaceLocked = false }: LaunchModalProps & FormExtras) {
   const settings = useSettings();
   // Neither home nor a space has a working copy: no templates file, skills, subdir or worktree.
   const repoLess = home || space || newSpace;
@@ -683,7 +693,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   const hasStartMode =
     (agentOf(kind).caps.planMode || agentOf(kind).caps.tuiStartMode) &&
     (driverManaged || agentOf(kind).caps.tuiStartMode);
-  const canPasteImage = agentOf(kind).caps.imagePaste;
+  const canPasteImage = !fromDraft && agentOf(kind).caps.imagePaste;
   // Only for kinds whose pending approvals can be answered from the Console (the counterpart
   // of Caps.PermissionChoice on the Go side).
   const hasPermChoice = agentOf(kind).caps.permissionChoice;
@@ -1062,7 +1072,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   const [stash, setStash] = useState<"" | "busy" | "done" | "failed" | "too_large" | "moved">("");
   // While it saves, the whole form is busy (no typing, attaching, launching or closing):
   // what was saved is what gets cleared, so an edit made meanwhile would be lost with it.
-  const canStash = !busy && !seedLoading && (!!prompt.trim() || images.length > 0);
+  const canStash = !fromDraft && !busy && !seedLoading && (!!prompt.trim() || images.length > 0);
   const stashDraft = async () => {
     if (!canStash) return;
     // A switch whose storage write failed moves the API client without the screen: nothing is
@@ -1649,17 +1659,19 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
                   </button>
                 </>
               )}
-              <button
-                type="button"
-                className="ghost launch-stash-btn"
-                title={tr("launch.stash_to_memo_hint")}
-                aria-label={tr("launch.stash_to_memo")}
-                disabled={!canStash}
-                onClick={() => void stashDraft()}
-              >
-                <Icon name={stash === "busy" ? "loading" : "save"} spin={stash === "busy"} />
-                <span className="launch-stash-label">{tr("launch.stash_to_memo")}</span>
-              </button>
+              {!fromDraft && (
+                <button
+                  type="button"
+                  className="ghost launch-stash-btn"
+                  title={tr("launch.stash_to_memo_hint")}
+                  aria-label={tr("launch.stash_to_memo")}
+                  disabled={!canStash}
+                  onClick={() => void stashDraft()}
+                >
+                  <Icon name={stash === "busy" ? "loading" : "save"} spin={stash === "busy"} />
+                  <span className="launch-stash-label">{tr("launch.stash_to_memo")}</span>
+                </button>
+              )}
               <PromptTemplateButton btnRef={tmplBtnRef} open={tmplOpen} disabled={busy} onToggle={() => setTmplOpen((o) => !o)} />
               {skillPicker.canSkills && !repoLess && (
                 <SkillButton

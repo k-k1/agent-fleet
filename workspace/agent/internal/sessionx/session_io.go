@@ -137,8 +137,20 @@ var initialDeliveries sync.WaitGroup
 func WaitInitialDeliveries() { initialDeliveries.Wait() }
 
 func deliverInitialPromptAsync(name, prompt string, raised initialRaise) {
+	deliverGatedPromptAsync(name, prompt, raised, nil)
+}
+
+// deliverGatedPromptAsync is deliverInitialPromptAsync with something that still has to hold as the
+// prompt is typed. The gate stands for this delivery alone: a later input to the session is not its.
+func deliverGatedPromptAsync(name, prompt string, raised initialRaise, gate func() error) {
 	run := initialInputOrder.enqueue(name,
-		func() { deliverInitialPrompt(name, prompt, raised) },
+		func() {
+			if gate != nil {
+				initialGates.Store(name, gate)
+				defer initialGates.Delete(name)
+			}
+			deliverInitialPrompt(name, prompt, raised)
+		},
 		func() {
 			log.Printf("initial prompt NOT typed for %s: an earlier input to it never finished", name)
 			settleInitialPrompt(name, raised, session.InitialPromptFailed)

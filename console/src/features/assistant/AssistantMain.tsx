@@ -37,6 +37,7 @@ import { DraftLaunch } from "./DraftLaunch.tsx";
 import { foundOf, inMessage, sourceItems } from "./found.ts";
 import { FoundPart, FoundTodo, HiddenRecord } from "./Found.tsx";
 import { Hide } from "./hide.ts";
+import { UnsentDrafts } from "./UnsentDrafts.tsx";
 import { FIRST, FirstMessage } from "./FirstMessage.tsx";
 import { factActions } from "./actions.ts";
 import { Answer, questionFor } from "./Answer.tsx";
@@ -450,6 +451,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
           )}
         </div>
       )}
+      <UnsentDrafts />
       {!view && !failed && <p className="asstmain-note">{tr("common.loading")}</p>}
       <div className="asstmain-panel" ref={panel} role="tabpanel" id={`${prefix}-panel`} aria-labelledby={`${prefix}-tab-${tab}`} tabIndex={-1}>
         <Hide.Provider value={{ busy: hiding, hide }}>
