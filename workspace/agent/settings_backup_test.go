@@ -94,13 +94,19 @@ func TestTheCopyBeforeAnImport(t *testing.T) {
 // serveSigned sends body the way the Control Plane relays a member's save.
 func serveSigned(t *testing.T, path, body string) int {
 	t.Helper()
+	code, _ := postSigned(t, path, body)
+	return code
+}
+
+func postSigned(t *testing.T, path, body string) (int, string) {
+	t.Helper()
 	signer := memberorigintest.Install(t)
 	r := httptest.NewRequest("POST", path, strings.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
 	signer.Sign(r, []byte(body))
 	w := httptest.NewRecorder()
 	buildMux().ServeHTTP(w, r)
-	return w.Code
+	return w.Code, w.Body.String()
 }
 
 func writeUIPrefsFile(t *testing.T, body string) {

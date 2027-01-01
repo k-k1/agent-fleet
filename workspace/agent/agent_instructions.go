@@ -381,7 +381,7 @@ func handleUserNotesEdit(w http.ResponseWriter, r *http.Request) {
 	defer settingsbackup.Serialize()()
 	instrMu.Lock()
 	defer instrMu.Unlock()
-	if !writeInstructionsLocked(w, c) {
+	if !writeInstructionsLocked(w, c, settingsbackup.BeforeInstructions) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, instrState())
@@ -390,27 +390,28 @@ func handleUserNotesEdit(w http.ResponseWriter, r *http.Request) {
 // writeInstructionsLocked is the one conditional write of the instructions: the check, the commit
 // and the delivery to each CLI. A route with other rules (restoring from a file) applies them first
 // and then writes through here. The caller holds settingsbackup.Serialize and instrMu; false means the refusal is answered.
-func writeInstructionsLocked(w http.ResponseWriter, c userinstr.Changes) bool {
-	switch err := userinstr.Edit(c, settingsbackup.BeforeInstructions); {
-	case err == nil:
-	case errors.Is(err, userinstr.ErrConflict):
-		httpx.WriteErr(w, http.StatusConflict, "instructions_conflict", "the instructions were changed since they were read")
-		return false
-	case errors.Is(err, userinstr.ErrTooLarge):
-		httpx.WriteErr(w, http.StatusBadRequest, "too_large", "user instructions exceed the size limit")
-		return false
-	case errors.Is(err, userinstr.ErrUnreadable):
-		httpx.WriteErr(w, http.StatusInternalServerError, "instructions_unreadable", err.Error())
-		return false
-	case errors.Is(err, userinstr.ErrBadEdit):
-		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "the changes are not valid")
-		return false
-	default:
-		httpx.WriteErr(w, http.StatusInternalServerError, "write_failed", err.Error())
+func writeInstructionsLocked(w http.ResponseWriter, c userinstr.Changes, before ...func(old, next userinstr.State) (done func())) bool {
+	if err := userinstr.Edit(c, before...); err != nil {
+		writeInstructionsErr(w, err)
 		return false
 	}
 	applyInstructionsLocked()
 	return true
+}
+
+func writeInstructionsErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, userinstr.ErrConflict):
+		httpx.WriteErr(w, http.StatusConflict, "instructions_conflict", "the instructions were changed since they were read")
+	case errors.Is(err, userinstr.ErrTooLarge):
+		httpx.WriteErr(w, http.StatusBadRequest, "too_large", "user instructions exceed the size limit")
+	case errors.Is(err, userinstr.ErrUnreadable):
+		httpx.WriteErr(w, http.StatusInternalServerError, "instructions_unreadable", err.Error())
+	case errors.Is(err, userinstr.ErrBadEdit):
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "the changes are not valid")
+	default:
+		httpx.WriteErr(w, http.StatusInternalServerError, "write_failed", err.Error())
+	}
 }
 
 // handleUserNotesPreview shows what a kind will actually read — the composed file for

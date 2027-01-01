@@ -68,6 +68,8 @@ type itemList struct {
 	Instructions []listed `json:"instructions"`
 	// LeftOut are the preferences in no copy that a file may name.
 	LeftOut []string `json:"left_out"`
+	// Restore are the places a restore may write.
+	Restore []restoreRule `json:"restore"`
 }
 
 type listed struct {
@@ -188,11 +190,16 @@ func scanLines(name string, v any, into []string) []string {
 	return into
 }
 
+// flagged reports that the secret scan finds something in the preference k.
+func flagged(k string, v any) bool {
+	return memoryx.LooksSecret(strings.Join(scanLines(k, v, nil), "\n"))
+}
+
 func build(before State, reason string, at time.Time) File {
 	prefs, in := held(before)
 	leftOut := slices.Clone(LeftOut)
 	for k, v := range prefs {
-		if memoryx.LooksSecret(strings.Join(scanLines(k, v, nil), "\n")) {
+		if flagged(k, v) {
 			delete(prefs, k)
 			leftOut = append(leftOut, "secret_scan:prefs."+k)
 		}
@@ -279,6 +286,9 @@ func Change(before, after State) (done func()) {
 	}
 	return touch
 }
+
+// Changed restarts the quiet hour after a write that took its copy with Before.
+func Changed() { touch() }
 
 func touch() {
 	mu.Lock()

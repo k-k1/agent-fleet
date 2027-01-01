@@ -1,3 +1,4 @@
+import { IMAGE_PROVIDERS } from "../../../lib/settings/imageProviders.ts";
 import {
   APPEARANCE_SHUFFLE_MODES, ASSISTANT_AGENT_KINDS, CHAT_FONTS, CJK_FONTS, CODE_FONTS, ICON_SETS, LOCALES, MIRROR_SEND_MODES, OUTPUT_LANGUAGES,
   PANE_LAYOUTS, READER_FONTS, REGION_FORMATS, REGION_THEMES, SPAWN_CHILD_LIMITS, STOPPED_ARCHIVE_DAYS, STOPPED_ARCHIVE_NEVER, SURFACE_COLORS,
@@ -220,7 +221,7 @@ export const AIASSIST: SettingsItem[] = [
 
 export const IMAGEGEN: SettingsItem[] = [
   pref("imagegen.enabled", "agents.image_generation", "careful", SWITCH, ["setw.image"], "imageGeneration", { effect: "new-session" }),
-  pref("imagegen.provider-order", "agents.image_provider_order", "careful", { type: "order" }, ["setw.image"], "imageProviderOrder", { needs: "imagegen.enabled" }),
+  pref("imagegen.provider-order", "agents.image_provider_order", "careful", { type: "order", of: IMAGE_PROVIDERS }, ["setw.image"], "imageProviderOrder", { needs: "imagegen.enabled" }),
 ];
 
 export const INSTRUCTIONS: SettingsItem[] = [

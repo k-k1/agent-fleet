@@ -242,42 +242,9 @@ func Edit(c Changes, before ...func(old, next State) (done func())) error {
 	if err := recoverLocked(); err != nil {
 		return err
 	}
-	cur, err := snapshot()
+	cur, next, err := compareLocked(c)
 	if err != nil {
 		return err
-	}
-	var next pendingState
-	if t := c.Text; t != nil {
-		now := stored(*t.Now)
-		// Measured before a body of blanks becomes no body: over the limit it must not clear one.
-		size := len(normalize(*t.Now))
-		// []rune turns each invalid byte into U+FFFD, which is what the sender was shown.
-		if have := string([]rune(cur.Text)); have != *t.Was && have != now {
-			return ErrConflict
-		}
-		if size > MaxBytes {
-			return ErrTooLarge
-		}
-		next.Text, next.TextWas = &now, fingerprint(cur.textRaw)
-	}
-	if c.Enabled != nil || len(c.Targets) > 0 {
-		prefs := Prefs{Enabled: cur.Prefs.Enabled, Targets: map[string]*bool{}}
-		for k, v := range cur.Prefs.Targets {
-			prefs.Targets[k] = v
-		}
-		if e := c.Enabled; e != nil {
-			if have := cur.Enabled(); have != *e.Was && have != *e.Now {
-				return ErrConflict
-			}
-			prefs.Enabled = e.Now
-		}
-		for kind, t := range c.Targets {
-			if have := cur.TargetOn(kind); have != *t.Was && have != *t.Now {
-				return ErrConflict
-			}
-			prefs.Targets[kind] = t.Now
-		}
-		next.Prefs, next.PrefsWas = &prefs, fingerprint(cur.prefsRaw)
 	}
 	b, err := json.MarshalIndent(next, "", "  ")
 	if err != nil {
@@ -285,14 +252,7 @@ func Edit(c Changes, before ...func(old, next State) (done func())) error {
 	}
 	var done []func()
 	for _, f := range before {
-		will := cur.State
-		if next.Text != nil {
-			will.Text = *next.Text
-		}
-		if next.Prefs != nil {
-			will.Prefs = *next.Prefs
-		}
-		done = append(done, f(cur.State, will))
+		done = append(done, f(cur.State, will(cur.State, next)))
 	}
 	if err := writeFile(pendingPath(), append(b, '\n'), 0o600); err != nil {
 		return err
@@ -322,6 +282,77 @@ func Edit(c Changes, before ...func(old, next State) (done func())) error {
 		d()
 	}
 	return nil
+}
+
+// compareLocked holds c against the files, and answers them and what c would write.
+func compareLocked(c Changes) (cur files, next pendingState, err error) {
+	cur, err = snapshot()
+	if err != nil {
+		return cur, next, err
+	}
+	if t := c.Text; t != nil {
+		now := stored(*t.Now)
+		// Measured before a body of blanks becomes no body: over the limit it must not clear one.
+		size := len(normalize(*t.Now))
+		// []rune turns each invalid byte into U+FFFD, which is what the sender was shown.
+		if have := string([]rune(cur.Text)); have != *t.Was && have != now {
+			return cur, next, ErrConflict
+		}
+		if size > MaxBytes {
+			return cur, next, ErrTooLarge
+		}
+		next.Text, next.TextWas = &now, fingerprint(cur.textRaw)
+	}
+	if c.Enabled != nil || len(c.Targets) > 0 {
+		prefs := Prefs{Enabled: cur.Prefs.Enabled, Targets: map[string]*bool{}}
+		for k, v := range cur.Prefs.Targets {
+			prefs.Targets[k] = v
+		}
+		if e := c.Enabled; e != nil {
+			if have := cur.Enabled(); have != *e.Was && have != *e.Now {
+				return cur, next, ErrConflict
+			}
+			prefs.Enabled = e.Now
+		}
+		for kind, t := range c.Targets {
+			if have := cur.TargetOn(kind); have != *t.Was && have != *t.Now {
+				return cur, next, ErrConflict
+			}
+			prefs.Targets[kind] = t.Now
+		}
+		next.Prefs, next.PrefsWas = &prefs, fingerprint(cur.prefsRaw)
+	}
+	return cur, next, nil
+}
+
+// will is the state once next is written over old.
+func will(old State, next pendingState) State {
+	if next.Text != nil {
+		old.Text = *next.Text
+	}
+	if next.Prefs != nil {
+		old.Prefs = *next.Prefs
+	}
+	return old
+}
+
+// Check is Edit without the write: the same conflicts and limits, and the state before and after.
+// For a caller that has to decide something else before it calls Edit, under a lock that keeps
+// other callers of Edit out until then.
+func Check(c Changes) (old, after State, err error) {
+	if err := c.check(); err != nil {
+		return old, after, err
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if err := recoverLocked(); err != nil {
+		return old, after, err
+	}
+	cur, next, err := compareLocked(c)
+	if err != nil {
+		return old, after, err
+	}
+	return cur.State, will(cur.State, next), nil
 }
 
 // afterCommit is a test hook, called between the journal's rename and the writing of the files.
