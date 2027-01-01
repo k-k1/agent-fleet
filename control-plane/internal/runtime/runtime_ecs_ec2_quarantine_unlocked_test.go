@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -38,6 +39,7 @@ func unlockedQuarantine(t *testing.T) (h *ec2Harness, b *ecsEC2Runtime, free, qu
 	if err != nil {
 		t.Fatal(err)
 	}
+	synctest.Wait() // beginStart gives its claim lease back in the background
 	lease := homeLockMount + a.base.name
 	if ok, _ := st.AcquireCPLease(ctx, lease, "other-cp", time.Hour); !ok {
 		t.Fatal("seed lease")
@@ -82,7 +84,11 @@ func TestECSEC2SlowUnlockedRetagCannotLandOnAnotherMembersSlot(t *testing.T) {
 		onQuarantineTag(h, func() {
 			tried = true
 			free()
+			began := time.Now()
 			slot, _, err := bob.evictLongestIdle(ctx, "")
+			if took := time.Since(began); took > oneLookBudget+2*time.Second {
+				t.Errorf("the eviction kept its request for %s", took)
+			}
 			if err != nil {
 				if !errors.Is(err, errSlotNotReady) {
 					t.Errorf("the eviction ended with %v, want errSlotNotReady", err)
@@ -201,7 +207,7 @@ func TestECSEC2ReleaseLooksForAStartAgainUnderTheClaimLock(t *testing.T) {
 		if err := st.ReleaseCPLease(ctx, claim, "starting-cp"); err != nil {
 			t.Fatal(err)
 		}
-		if err := <-released; err == nil || !strings.Contains(err.Error(), "was started again") {
+		if err := <-released; !errors.Is(err, errSlotNotReady) || !strings.Contains(err.Error(), "was started again") {
 			t.Errorf("err = %v, want the release to step aside", err)
 		}
 		if got := attachedInstance(h.ec2.volumes["vol-1"]); got != "i-hot" {
@@ -215,7 +221,6 @@ func TestECSEC2ReleaseLooksForAStartAgainUnderTheClaimLock(t *testing.T) {
 func TestECSEC2QuarantineWithNeitherLockTagsNothing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h, b, _, quarantine := unlockedQuarantine(t)
-		synctest.Wait() // beginStart's own claim lease is given back in the background
 		if ok, _ := b.leases.AcquireCPLease(context.Background(), homeLockClaim+b.base.name, "other-cp", time.Hour); !ok {
 			t.Fatal("seed lease")
 		}
@@ -225,6 +230,184 @@ func TestECSEC2QuarantineWithNeitherLockTagsNothing(t *testing.T) {
 		}
 		if firstCall(ec2Calls(h), "StopInstances") >= 0 {
 			t.Errorf("the slot was stopped: %q", ec2Calls(h))
+		}
+		synctest.Wait()
+	})
+}
+
+// The claim lease runs out by the clock while the last look is answered, before the timer that
+// ends its context has run. The re-tag must not go out on it.
+func TestECSEC2UnlockedQuarantineTagsNothingOnALapsedClaimLease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, _, _, quarantine := unlockedQuarantine(t)
+		a := h.rt
+		var lapsed atomic.Bool
+		a.now = func() time.Time {
+			if lapsed.Load() {
+				return time.Now().Add(2 * homeLeaseTTL)
+			}
+			return time.Now()
+		}
+		a.ec2 = describeWrap{ec2API: h.ec2, describe: func(context.Context, *ec2.DescribeInstancesInput) (*ec2.DescribeInstancesOutput, error, bool) {
+			lapsed.Store(true)
+			return nil, nil, false
+		}}
+		quarantine()
+		if !lapsed.Load() {
+			t.Fatal("positive control: the box was never read")
+		}
+		if got := instTag(h, "i-hot", EC2TagRole); got != ec2RoleSlot {
+			t.Errorf("af-role = %q, want the slot left alone", got)
+		}
+		synctest.Wait()
+	})
+}
+
+// claimLapses keeps the claim lease from being renewed, and runs counted before each read of
+// the Start count made while that lease is held.
+type claimLapses struct {
+	*fakeLeaseStore
+	claim   string
+	counted func()
+}
+
+func (s claimLapses) CPCounter(ctx context.Context, name string) (int64, error) {
+	s.mu.Lock()
+	_, held := s.leases[s.claim]
+	s.mu.Unlock()
+	if held {
+		s.counted()
+	}
+	return s.fakeLeaseStore.CPCounter(ctx, name)
+}
+
+func (s claimLapses) RenewCPLease(ctx context.Context, name, holder string, ttl time.Duration) (bool, error) {
+	if name == s.claim {
+		return false, errors.New("the store does not answer")
+	}
+	return s.fakeLeaseStore.RenewCPLease(ctx, name, holder, ttl)
+}
+
+// Only the claim lease has run out, by the clock, when the release has read the Start count
+// under it. The mount lease is still good, and that alone is not enough to detach on.
+func TestECSEC2ReleaseDoesNotDetachOnALapsedClaimLease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, a, _, st := twoReplicas(t)
+		homeOnSlot(h)
+		a.sleep = sleepCtx
+		var ahead atomic.Int64
+		a.now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
+		a.leases = claimLapses{fakeLeaseStore: st, claim: homeLockClaim + a.base.name, counted: func() {
+			time.Sleep(homeLeaseTTL - 5*time.Second) // the mount lease is renewed meanwhile
+			ahead.Store(int64(10 * time.Second))
+		}}
+		if err := a.releaseSlot(context.Background()); !errors.Is(err, errHomeLockLost) {
+			t.Errorf("err = %v, want errHomeLockLost", err)
+		}
+		if ahead.Load() == 0 {
+			t.Fatal("positive control: the count was never read under the claim lock")
+		}
+		if firstCall(ec2Calls(h), "DetachVolume") >= 0 {
+			t.Errorf("detached on a lapsed lease: %q", ec2Calls(h))
+		}
+		synctest.Wait()
+	})
+}
+
+// detachHangs is an EC2 that never answers a DetachVolume.
+type detachHangs struct {
+	ec2API
+	sent *bool
+}
+
+func (d detachHangs) DetachVolume(ctx context.Context, _ *ec2.DetachVolumeInput, _ ...func(*ec2.Options)) (*ec2.DetachVolumeOutput, error) {
+	*d.sent = true
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// A detach AWS does not answer must not hold up the requests that count themselves under the
+// claim lock: a Stop and a Start on another Control Plane.
+func TestECSEC2SlowDetachDoesNotHoldTheClaimLock(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		ctx    context.Context
+		budget time.Duration
+	}{
+		{"in the background", context.Background(), releaseDetachBudget},
+		{"an eviction", withTasksGonePolls(context.Background(), tasksGoneOneLook), oneLookBudget},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h, a, b, _ := twoReplicas(t)
+				homeOnSlot(h)
+				a.sleep = sleepCtx
+				b.leasePoll = 100 * time.Millisecond
+				sent := false
+				a.ec2 = detachHangs{h.ec2, &sent}
+				released := make(chan error, 1)
+				go func() { released <- a.releaseSlot(tc.ctx) }()
+				time.Sleep(time.Second)
+				synctest.Wait()
+				if !sent {
+					t.Fatal("positive control: the detach was not sent")
+				}
+				began := time.Now()
+				if _, err := b.beginStart(context.Background()); err != nil {
+					t.Error(err)
+				}
+				if took := time.Since(began); took > tc.budget+time.Second {
+					t.Errorf("the other Control Plane waited %s for the claim lock", took)
+				}
+				err := <-released
+				if err == nil {
+					t.Error("a detach without an answer was taken for a release")
+				}
+				if oneLook(tc.ctx) && !errors.Is(err, errSlotNotReady) {
+					t.Errorf("err = %v, want errSlotNotReady", err)
+				}
+				synctest.Wait()
+			})
+		})
+	}
+}
+
+// A Start that lands on the first candidate while the eviction waits for its claim lock keeps
+// its home, and the eviction takes the next dormant slot.
+func TestECSEC2EvictionGoesOnWhenTheVictimStarts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		h, a, b, st := twoReplicas(t)
+		homeOnSlot(h)
+		markDormant(h, "vol-1", 2*time.Hour)
+		h.ec2.addHomeVolume("vol-3", "M-3", "af-ws-acme-carol", "ap-northeast-1a")
+		h.ec2.addSlot("i-carol", "ap-northeast-1a", "m7i.large", true, false)
+		h.ec2.attach("vol-3", "i-carol", time.Now())
+		markDormant(h, "vol-3", time.Hour)
+		a.sleep, a.leasePoll = sleepCtx, 100*time.Millisecond
+		t.Cleanup(func() {
+			homeMountLocks.Delete("A/af-ws-acme-carol")
+			claimGenLocks.Delete("A/af-ws-acme-carol")
+		})
+		claim := homeLockClaim + b.base.name
+		if ok, _ := st.AcquireCPLease(ctx, claim, "starting-cp", time.Hour); !ok {
+			t.Fatal("seed lease")
+		}
+		go func() {
+			time.Sleep(oneLookBudget / 2)
+			if _, err := st.BumpCPCounter(ctx, homeStartGen+b.base.name); err != nil {
+				t.Error(err)
+			}
+			if err := st.ReleaseCPLease(ctx, claim, "starting-cp"); err != nil {
+				t.Error(err)
+			}
+		}()
+		got, _, err := asBob(h).evictLongestIdle(ctx, "")
+		if err != nil || got != "i-carol" {
+			t.Errorf("evicted %q, %v; want the next dormant slot", got, err)
+		}
+		if on := attachedInstance(h.ec2.volumes["vol-1"]); on != "i-hot" {
+			t.Errorf("the home was taken from a Start: %q", ec2Calls(h))
 		}
 		synctest.Wait()
 	})

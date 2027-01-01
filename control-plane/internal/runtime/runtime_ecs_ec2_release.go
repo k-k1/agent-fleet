@@ -141,7 +141,8 @@ func (e *ecsEC2Runtime) detachForRelease(ctx context.Context, volumeID, instance
 	if moved, err := e.startedSince(cctx, gen); err != nil {
 		return homeGuardOf(cctx).outcome(err)
 	} else if moved {
-		return fmt.Errorf("%s was started again while releasing its slot; leaving it attached", e.base.name)
+		// errSlotNotReady: an eviction goes on to the next slot.
+		return fmt.Errorf("%w: %s was started again while releasing its slot; leaving it attached", errSlotNotReady, e.base.name)
 	}
 	// Asked here, not left to the context: its end is a timer's callback, which a goroutine
 	// resumed past the deadline can outrun, and a detach after either lease is gone is the one
@@ -149,14 +150,26 @@ func (e *ecsEC2Runtime) detachForRelease(ctx context.Context, volumeID, instance
 	if err := cmp.Or(homeGuardOf(ctx).check(), homeGuardOf(cctx).check(), cctx.Err()); err != nil {
 		return err
 	}
-	if _, err := e.ec2.DetachVolume(cctx, &ec2.DetachVolumeInput{
-		VolumeId:   aws.String(volumeID),
-		InstanceId: aws.String(instanceID),
+	// Bounded, because a Start and a Stop of this workspace wait for the claim lock on a
+	// request. A call cut off may still take effect: this release then reports a failure, so an
+	// eviction does not hand the slot on, and the sweeper does the bookkeeping.
+	dctx, cancel := context.WithTimeout(cctx, releaseDetachBudget)
+	defer cancel()
+	if err := withinOneLook(dctx, func(c context.Context) error {
+		_, err := e.ec2.DetachVolume(c, &ec2.DetachVolumeInput{
+			VolumeId:   aws.String(volumeID),
+			InstanceId: aws.String(instanceID),
+		})
+		return err
 	}); err != nil {
 		return fmt.Errorf("detach %s: %w", volumeID, err)
 	}
 	return nil
 }
+
+// releaseDetachBudget bounds the release's DetachVolume, which AWS normally accepts within a
+// second. A one-look release has oneLookBudget.
+const releaseDetachBudget = 15 * time.Second
 
 // errSlotNotReady is a release that cannot take the home now: its quarantined slot has not
 // stopped, or something else holds the home's lock. Another slot may do meanwhile.
