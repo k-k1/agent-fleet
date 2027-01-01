@@ -344,7 +344,7 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "backup.res_gcp": "Google Cloud profiles: added {profiles} ({skipped} already there or skipped)",
   "backup.res_gcp_failed": "Google Cloud profiles: {n} entries could not be registered",
   "backup.copies_title": "Automatic copies",
-  "backup.copies_intro": "The workspace keeps copies of your personal settings and agent instructions in {dir}: the state before the first change after an hour without one (the last 50), and before an import (the last 20). Learned replies, prompt history, connections and keys are not in them, but treat the files as private: a scan for secrets does not find everything.",
+  "backup.copies_intro": "The workspace keeps copies of your personal settings and agent instructions in {dir}: the state before the first change after an hour without one (the last 50), and before an import or a restore (the last 20). Learned replies, prompt history, connections and keys are not in them, but treat the files as private: a scan for secrets does not find everything.",
   "backup.copies_none": "No copy yet. One is made at the next change of a setting.",
   "backup.copies_failed": "A copy could not be made at {when}. Your changes are saved; check that the workspace disk has room.",
   "backup.copy_change": "before a change",

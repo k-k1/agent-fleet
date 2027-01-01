@@ -1215,3 +1215,9 @@ button.mv-path:focus-visible {
 .backup-tab .restore-screen h5 {
   margin: 12px 0 4px;
 }
+.backup-tab .restore-screen ul.backup-picks > li {
+  padding-left: 24px;
+}
+.backup-tab .restore-screen ul.backup-picks > li > label {
+  margin-left: -24px;
+}
