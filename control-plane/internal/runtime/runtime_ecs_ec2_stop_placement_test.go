@@ -576,6 +576,7 @@ type countHookKey struct{}
 type countHook struct {
 	n             int
 	before, after map[int]func()
+	failed        func(n int) bool // the reads that fail
 }
 
 type hookedCount struct{ HomeLeaseStore }
@@ -588,6 +589,9 @@ func (s hookedCount) CPCounter(ctx context.Context, name string) (int64, error) 
 	k.n++
 	if f := k.before[k.n]; f != nil {
 		f()
+	}
+	if k.failed != nil && k.failed(k.n) {
+		return 0, errors.New("connection reset")
 	}
 	v, err := s.HomeLeaseStore.CPCounter(ctx, name)
 	if f := k.after[k.n]; f != nil {
@@ -855,11 +859,15 @@ func TestECSEC2GivingUpAReplacementLooksAgain(t *testing.T) {
 		newer           bool
 		fenced, retired bool
 		claim           string
+		failed          func(n int) bool
 	}{
 		{name: "nobody", claim: "", fenced: true, retired: true},
 		{name: "a newer Start before it", vol: "vol-1", claims: "i-new1", newer: true, claim: "i-new1"},
 		{name: "a newer Start before the fence", after: 1, vol: "vol-1", claims: "i-new1", newer: true, fenced: true, claim: "i-new1"},
 		{name: "a newer Start before the claim is dropped", after: 2, vol: "vol-1", claims: "i-new2", newer: true, fenced: true, retired: true, claim: "i-new2"},
+		{name: "a newer Start on the same box before the claim is dropped", after: 2, vol: "vol-1", claims: "i-new1", newer: true, fenced: true, claim: "i-new1"},
+		{name: "the count fails once as the claim is dropped", fenced: true, retired: true, claim: "", failed: func(n int) bool { return n == 3 }},
+		{name: "the count fails for good as the claim is dropped", fenced: true, claim: "i-new1", failed: func(n int) bool { return n >= 3 }},
 		{name: "another home before the terminate", after: 2, vol: "vol-2", claims: "i-new1", fenced: true, claim: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -886,14 +894,14 @@ func TestECSEC2GivingUpAReplacementLooksAgain(t *testing.T) {
 					}
 				}
 			}
-			k := &countHook{after: map[int]func(){tc.after: other}}
+			k := &countHook{after: map[int]func(){tc.after: other}, failed: tc.failed}
 			if tc.after == 0 {
 				other()
 			}
 			if got := h.rt.retireUnusedReplacement(context.WithValue(ctx, countHookKey{}, k), gen, "i-new1", "vol-1"); got != tc.newer {
 				t.Errorf("overtaken = %v, want %v", got, tc.newer)
 			}
-			if k.n < tc.after || k.n == 0 {
+			if k.n < max(tc.after, 3) && !(tc.newer && k.n > 0) {
 				t.Fatalf("positive control: the count was read %d times", k.n)
 			}
 			if got := slotRetireTagged(*h.ec2.instances["i-new1"]); got != tc.fenced {

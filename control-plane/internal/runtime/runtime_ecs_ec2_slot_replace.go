@@ -388,8 +388,9 @@ func (e *ecsEC2Runtime) retireUnusedReplacement(ctx context.Context, gen int64, 
 	}
 	e.unclaimUnlessSuperseded(ctx, p)
 	// Read after the fence: a home placed before it shows here, and one that comes after it steps
-	// off (slotNowReserved).
-	if holder, err := e.slotHolder(ctx, newID, volID); err != nil || holder != "" {
+	// off (slotNowReserved). This home's own claim counts too. It is either one that could not be
+	// dropped, or a newer Start's that adopted the box before EC2 showed it the fence.
+	if holder, err := e.slotHolder(ctx, newID, ""); err != nil || holder != "" {
 		log.Printf("ecs-ec2: not terminating the replacement slot %s (held by %q, %v); the sweeper retires it once free", newID, holder, err)
 	} else {
 		_ = e.terminateSlot(ctx, newID, why, terminateAutomatic)
