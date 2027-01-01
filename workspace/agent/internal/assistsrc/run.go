@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpc"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 )
 
 const (
@@ -211,11 +211,9 @@ func (s *Service) read(ctx context.Context, srv mcpreg.SourceServer, tool string
 	if err := settle(); err != nil {
 		return none, err
 	}
+	// Nothing after it: it is the last look, at the switch too.
 	if err := pin(); err != nil {
 		return none, err
-	}
-	if !s.allowed() {
-		return none, Failure(ReasonTenantOff)
 	}
 	c.LimitCall(maxCallMessage)
 	a, err := c.ReadTool(cctx, tool, args)
@@ -240,6 +238,17 @@ func (s *Service) read(ctx context.Context, srv mcpreg.SourceServer, tool string
 		return none, Failure(ReasonTooLarge)
 	}
 	return a, nil
+}
+
+// bound is the last look of a run by hand or a Refresh: the server as it was bound, and the switch.
+func (s *Service) bound(serverID, hash, signIn string) error {
+	if err := s.same(serverID, hash, signIn); err != nil {
+		return err
+	}
+	if !s.allowed() {
+		return Failure(ReasonTenantOff)
+	}
+	return nil
 }
 
 // same reports whether the server is still as it was bound.
@@ -301,13 +310,13 @@ func (s *Service) Run(ctx context.Context, in Call) (RunResult, error) {
 		}
 		p.toolHash, mode = digest(b), toolMode(def)
 		return allowedMode(mode, c.ReadOnly)
-	}, func() error { return s.same(c.ServerID, p.serverHash, p.signIn) })
+	}, func() error { return s.bound(c.ServerID, p.serverHash, p.signIn) })
 	if err != nil {
 		return none, Failure(reasonOf(err))
 	}
 	keyedBy, recs, truncated := records(identity(c.ServerID, c.Tool, c.Args), a)
 	p.result = Result{Text: a.Text, Structured: a.Structured, KeyedBy: keyedBy, Records: recs,
-		Truncated: truncated, ReadAt: s.now().Unix()}
+		Truncated: truncated, ReadAt: s.now().Unix(), Gen: rand.Text()}
 	p.at = s.now()
 	out := RunResult{Args: args, KeyedBy: keyedBy, Records: []Preview{}, Truncated: truncated,
 		Declared: mode, RefreshOnly: refreshOnly(srv.Def)}
@@ -372,6 +381,7 @@ func newID() string {
 // Save stores the call of the run runID. call is what the member saw when they pressed Save, and
 // has to be that run's: a run is saved once.
 func (s *Service) Save(runID string, in Call) (View, error) {
+	defer sendgen.Decide()()
 	var none View
 	if !s.allowed() {
 		return none, Failure(ReasonTenantOff)
@@ -427,7 +437,7 @@ func (s *Service) Save(runID string, in Call) (View, error) {
 		srv, err = s.current(c.ServerID, p.serverHash, p.signIn)
 		return err
 	}); err != nil {
-		_ = os.Remove(path)
+		_ = removeFile(path)
 		return none, err
 	}
 	s.dropResultsExcept(src.ID, path)
@@ -437,6 +447,7 @@ func (s *Service) Save(runID string, in Call) (View, error) {
 
 // Delete forgets a source and its result.
 func (s *Service) Delete(id string) error {
+	defer sendgen.Decide()()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f, err := s.loadLocked()

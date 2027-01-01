@@ -350,6 +350,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.assistant_answer_given": "An answer to this question was pressed here before. Check what it says now.",
   "err.assistant_answer_stopped": "The workspace is not running, so no answer was sent. Start it and try again.",
   "err.assistant_start_stale": "The situation changed after this was shown, so nothing was started. Check what it says now.",
+  "err.assistant_draft_lapsed": "What this draft was made from has changed, so nothing was started. Open it again from the Assistant.",
   "err.assistant_wake_unavailable": "This deployment does not start workspaces by the clock.",
   "err.assistant_wake_unsupported": "Update the workspace (stop and start it) before allowing this.",
   "err.assistant_wake_not_told": "Open the Assistant once first: nothing is written by itself before its first message was shown.",

@@ -4,6 +4,7 @@ package assistsrc
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 )
 
 // What became of one source in a read.
@@ -32,6 +34,8 @@ type Outcome struct {
 	Tool     string `json:"tool"`
 	Status   string `json:"status"`
 	Reason   string `json:"reason,omitempty"`
+	// Mark names the stored result this read stands for (Item.Mark), empty where there is none.
+	Mark string `json:"-"`
 }
 
 // Refresh reads every source that is not stopped, for the member's press on Refresh.
@@ -39,7 +43,8 @@ func (s *Service) Refresh(ctx context.Context) ([]Outcome, error) { return s.rea
 
 // Daily is the daily run's read: Refresh without the sources that run only on Refresh. paused is
 // the member's pause on what the Assistant starts by itself (ADR 0159 decision 12), asked before
-// each source; nil means never paused.
+// each source and again right before its tools/call, which a slow server can be long in coming to;
+// nil means never paused.
 func (s *Service) Daily(ctx context.Context, paused func() bool) ([]Outcome, error) {
 	return s.readAll(ctx, true, paused)
 }
@@ -65,7 +70,7 @@ func (s *Service) readAll(ctx context.Context, daily bool, paused func() bool) (
 				out[i].Status, out[i].Reason = StatusSkipped, ReasonDailyPaused
 				return
 			}
-			out[i].Status, out[i].Reason = s.readOne(ctx, src, daily)
+			out[i].Status, out[i].Reason, out[i].Mark = s.readOne(ctx, src, daily, paused)
 		}()
 	}
 	wg.Wait()
@@ -73,43 +78,43 @@ func (s *Service) readAll(ctx context.Context, daily bool, paused func() bool) (
 }
 
 // readOne reads src, unless it is stopped, not for this kind of run or not due.
-func (s *Service) readOne(ctx context.Context, src Source, daily bool) (status, reason string) {
+func (s *Service) readOne(ctx context.Context, src Source, daily bool, paused func() bool) (status, reason, mark string) {
 	if src.Stopped != "" {
-		return StatusStopped, src.Stopped
+		return StatusStopped, src.Stopped, ""
 	}
 	if !s.allowed() {
-		return StatusSkipped, ReasonTenantOff
+		return StatusSkipped, ReasonTenantOff, ""
 	}
 	servers, err := s.Servers()
 	if err != nil {
-		return StatusSkipped, ReasonFailed
+		return StatusSkipped, ReasonFailed, ""
 	}
 	srv, ok := servers[src.ServerID]
 	if !ok {
 		// Gone, switched off or signed out. Not stopped: it may come back as it was, and the
 		// comparison below then decides.
-		return StatusSkipped, ReasonUnavailable
+		return StatusSkipped, ReasonUnavailable, ""
 	}
 	if daily {
 		if why := refreshOnly(srv.Def); why != "" {
-			return StatusSkipped, why
+			return StatusSkipped, why, ""
 		}
 	}
 	// Compared before anything is sent: a changed server is not even connected to.
 	if serverHash(srv.Def) != src.ServerHash {
-		return s.stop(src, ReasonServer)
+		return s.unread(s.stop(src, ReasonServer))
 	}
 	if srv.SignIn != src.SignIn {
-		return s.stop(src, ReasonSignIn)
+		return s.unread(s.stop(src, ReasonSignIn))
 	}
-	if why := s.claim(src); why != "" {
-		return StatusSkipped, why
+	if why, last := s.claim(src); why != "" {
+		return StatusSkipped, why, last
 	}
 	defer s.release(src.ID)
 
 	args, err := dated(src.Args, s.now(), s.Zone())
 	if err != nil {
-		return s.failed(src, ReasonFailed)
+		return s.unread(s.failed(src, ReasonFailed))
 	}
 	a, err := s.read(ctx, srv, src.Tool, args, func(def json.RawMessage) error {
 		b, err := canonical(def)
@@ -117,7 +122,22 @@ func (s *Service) readOne(ctx context.Context, src Source, daily bool) (status, 
 			return Failure(ReasonTool)
 		}
 		return allowedMode(toolMode(def), src.ReadOnly)
-	}, func() error { return s.same(src.ServerID, src.ServerHash, src.SignIn) })
+	}, func() error {
+		// The daily run: what can wait first, the Control Plane (paused) last, and after its answer
+		// only the count of what was decided here meanwhile. A change of the registry or the
+		// sign-in at the moment of that call is not seen (ADR 0159's note).
+		decided := sendgen.Decisions()
+		if err := s.bound(src.ServerID, src.ServerHash, src.SignIn); err != nil || paused == nil {
+			return err
+		}
+		if paused() {
+			return Failure(ReasonDailyPaused)
+		}
+		if sendgen.Decisions() != decided {
+			return Failure(ReasonBusy)
+		}
+		return nil
+	})
 	// The definition or the sign-in may have moved while the call ran: its answer is then not
 	// this source's, and a failure is not the server's.
 	if moved := s.same(src.ServerID, src.ServerHash, src.SignIn); moved != nil &&
@@ -125,13 +145,13 @@ func (s *Service) readOne(ctx context.Context, src Source, daily bool) (status, 
 		err = moved
 	}
 	if err != nil {
-		return s.ended(ctx, src, reasonOf(err))
+		return s.unread(s.ended(ctx, src, reasonOf(err)))
 	}
 	keyedBy, recs, truncated := records(identity(src.ServerID, src.Tool, src.Args), a)
 	res := Result{SourceID: src.ID, SavedAt: src.SavedAt, ReadAt: s.now().Unix(), Text: a.Text,
-		Structured: a.Structured, KeyedBy: keyedBy, Records: recs, Truncated: truncated}
+		Structured: a.Structured, Gen: rand.Text(), KeyedBy: keyedBy, Records: recs, Truncated: truncated}
 	kept, err := s.update(src, func(x *Source) error {
-		x.Fails, x.Last = 0, ""
+		x.Fails, x.Last, x.LastMark = 0, "", res.mark()
 		return writeJSONChecked(s.resultPath(x.ID, x.SavedAt), res, func() error {
 			_, err := s.current(x.ServerID, x.ServerHash, x.SignIn)
 			return err
@@ -140,22 +160,25 @@ func (s *Service) readOne(ctx context.Context, src Source, daily bool) (status, 
 	var why Failure
 	switch {
 	case errors.As(err, &why):
-		return s.ended(ctx, src, string(why))
+		return s.unread(s.ended(ctx, src, string(why)))
 	case err != nil:
 		s.logf("a result could not be saved: %v", err)
-		return StatusFailed, ReasonFailed
+		return StatusFailed, ReasonFailed, ""
 	case !kept:
-		return StatusSkipped, ReasonBusy
+		return StatusSkipped, ReasonBusy, ""
 	}
-	return StatusRead, ""
+	return StatusRead, "", res.mark()
 }
+
+// unread is a status and reason of a read that left no result to name.
+func (s *Service) unread(status, reason string) (string, string, string) { return status, reason, "" }
 
 // ended is what a read of src that gave no result leaves behind.
 func (s *Service) ended(ctx context.Context, src Source, why string) (string, string) {
 	switch why {
 	case ReasonTool, ReasonNoTool, ReasonWrites, ReasonUndeclared, ReasonServer, ReasonSignIn:
 		return s.stop(src, why)
-	case ReasonTenantOff, ReasonUnavailable:
+	case ReasonTenantOff, ReasonUnavailable, ReasonDailyPaused, ReasonBusy:
 		return StatusSkipped, why
 	}
 	if ctx.Err() != nil {
@@ -164,34 +187,35 @@ func (s *Service) ended(ctx context.Context, src Source, why string) (string, st
 	return s.failed(src, why)
 }
 
-// claim marks src as being read and notes the time, or says why it is not to be read now.
-func (s *Service) claim(src Source) string {
+// claim marks src as being read and notes the time, or says why it is not to be read now. For one read
+// too recently, last is the mark of what that attempt left.
+func (s *Service) claim(src Source) (why, last string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.reading[src.ID] {
-		return ReasonBusy
+		return ReasonBusy, ""
 	}
 	f, err := s.loadLocked()
 	if err != nil {
-		return ReasonFailed
+		return ReasonFailed, ""
 	}
 	i := f.index(src.ID)
 	if i < 0 || f.Sources[i].SavedAt != src.SavedAt {
-		return ReasonBusy
+		return ReasonBusy, ""
 	}
 	now := s.now()
 	if last := f.Sources[i].LastRun; last != 0 && now.Sub(time.Unix(0, last)) < minInterval && now.UnixNano() >= last {
-		return ReasonTooSoon
+		return ReasonTooSoon, f.Sources[i].LastMark
 	}
-	f.Sources[i].LastRun = now.UnixNano()
+	f.Sources[i].LastRun, f.Sources[i].LastMark = now.UnixNano(), ""
 	if err := s.saveLocked(f); err != nil {
-		return ReasonFailed
+		return ReasonFailed, ""
 	}
 	if s.reading == nil {
 		s.reading = map[string]bool{}
 	}
 	s.reading[src.ID] = true
-	return ""
+	return "", ""
 }
 
 func (s *Service) release(id string) {
@@ -254,6 +278,7 @@ type View struct {
 	ServerID string          `json:"serverId"`
 	Server   string          `json:"server"`
 	Tool     string          `json:"tool"`
+	SavedAt  int64           `json:"savedAt"`
 	Args     json.RawMessage `json:"args"`
 	ReadOnly bool            `json:"readOnly,omitempty"`
 	Stopped  string          `json:"stopped,omitempty"`
@@ -264,7 +289,7 @@ type View struct {
 }
 
 func view(x Source, d mcpreg.ServerDef) View {
-	v := View{ID: x.ID, ServerID: x.ServerID, Server: x.Server, Tool: x.Tool, Args: x.Args, ReadOnly: x.ReadOnly,
+	v := View{ID: x.ID, ServerID: x.ServerID, Server: x.Server, Tool: x.Tool, SavedAt: x.SavedAt, Args: x.Args, ReadOnly: x.ReadOnly,
 		Stopped: x.Stopped, Last: x.Last, RefreshOnly: refreshOnly(d)}
 	if x.LastRun != 0 {
 		v.LastRun = time.Unix(0, x.LastRun).Unix()

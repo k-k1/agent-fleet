@@ -1044,6 +1044,11 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 		if paneInstalling(kind, pane) {
 			return errStillBooting
 		}
+		if gate, ok := initialGates.Load(name); ok {
+			if err := gate.(func() error)(); err != nil {
+				return err
+			}
+		}
 		look, cancel := context.WithTimeout(context.Background(), finalLookTimeout)
 		defer cancel()
 		return boot.screenRefusal(look)

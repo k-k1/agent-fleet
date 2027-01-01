@@ -661,6 +661,8 @@ func moveCreateReq(src session.Meta, rec moveRecord) CreateReq {
 		// The route asks for no proof of a person, so a move must not turn a child into a session of
 		// the member's own, which may start sessions.
 		lineage: forkLineage(src),
+		// The moved conversation holds what the source was told.
+		fromMCP: src.FromMCP,
 		// The target continues the same work, so it keeps the tickets and PRs the source was
 		// linked to (#3134), the launch item included.
 		WorkItem: src.WorkItem, workItemState: src.WorkItemState, workItemFacts: src.WorkItemFacts, workItemSince: session.LaunchItemSince(src), links: src.Links, unlinked: src.Unlinked,
