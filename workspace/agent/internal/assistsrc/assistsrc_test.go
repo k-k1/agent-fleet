@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -495,5 +496,53 @@ func TestAURLWithACredentialIsASecret(t *testing.T) {
 		if s.secret([]byte(text)) {
 			t.Errorf("seen: %s", text)
 		}
+	}
+}
+
+// A server can be slow to list its tools: what withdraws the daily run meanwhile stops the call.
+func TestTheDailyRunIsAskedAgainBeforeTheCall(t *testing.T) {
+	e := newEnv(t)
+	e.saved(t, call("events", `{}`))
+	calls := len(e.fake.called())
+	var withdrawn atomic.Bool
+	e.fake.set(func() { e.fake.onList = func() { withdrawn.Store(true) } })
+	e.later()
+	for range maxFailures {
+		out, err := e.Daily(context.Background(), withdrawn.Load)
+		if err != nil || out[0].Status != StatusSkipped || out[0].Reason != ReasonDailyPaused || out[0].Mark != "" {
+			t.Fatalf("daily: %+v %v", out, err)
+		}
+		withdrawn.Store(false)
+		e.later()
+	}
+	if len(e.fake.called()) != calls {
+		t.Errorf("called: %v", e.fake.called())
+	}
+	if v, err := e.List(); err != nil || v[0].Stopped != "" {
+		t.Errorf("counted as failures: %+v %v", v, err)
+	}
+}
+
+// A read names the result it left, which a later read of the same save does not share.
+func TestAReadNamesItsResult(t *testing.T) {
+	e := newEnv(t)
+	e.saved(t, call("events", `{}`))
+	mark := func() string {
+		items, err := e.Items(1000)
+		if err != nil || len(items) == 0 {
+			t.Fatalf("items: %v %v", items, err)
+		}
+		return items[0].Mark
+	}
+	first := e.one(t)
+	if first.Status != StatusRead || first.Mark == "" || first.Mark != mark() {
+		t.Fatalf("outcome %+v, items %q", first, mark())
+	}
+	if soon := e.one(t); soon.Reason != ReasonTooSoon || soon.Mark != first.Mark {
+		t.Errorf("too soon: %+v", soon)
+	}
+	e.later()
+	if second := e.one(t); second.Mark == first.Mark || second.Mark != mark() {
+		t.Errorf("read again: %+v after %+v", second, first)
 	}
 }

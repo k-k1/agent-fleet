@@ -4,6 +4,7 @@ package assistsrc
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -32,6 +33,8 @@ type Outcome struct {
 	Tool     string `json:"tool"`
 	Status   string `json:"status"`
 	Reason   string `json:"reason,omitempty"`
+	// Mark names the stored result this read stands for (Item.Mark), empty where there is none.
+	Mark string `json:"-"`
 }
 
 // Refresh reads every source that is not stopped, for the member's press on Refresh.
@@ -39,7 +42,8 @@ func (s *Service) Refresh(ctx context.Context) ([]Outcome, error) { return s.rea
 
 // Daily is the daily run's read: Refresh without the sources that run only on Refresh. paused is
 // the member's pause on what the Assistant starts by itself (ADR 0159 decision 12), asked before
-// each source; nil means never paused.
+// each source and again right before its tools/call, which a slow server can be long in coming to;
+// nil means never paused.
 func (s *Service) Daily(ctx context.Context, paused func() bool) ([]Outcome, error) {
 	return s.readAll(ctx, true, paused)
 }
@@ -65,7 +69,7 @@ func (s *Service) readAll(ctx context.Context, daily bool, paused func() bool) (
 				out[i].Status, out[i].Reason = StatusSkipped, ReasonDailyPaused
 				return
 			}
-			out[i].Status, out[i].Reason = s.readOne(ctx, src, daily)
+			out[i].Status, out[i].Reason, out[i].Mark = s.readOne(ctx, src, daily, paused)
 		}()
 	}
 	wg.Wait()
@@ -73,43 +77,46 @@ func (s *Service) readAll(ctx context.Context, daily bool, paused func() bool) (
 }
 
 // readOne reads src, unless it is stopped, not for this kind of run or not due.
-func (s *Service) readOne(ctx context.Context, src Source, daily bool) (status, reason string) {
+func (s *Service) readOne(ctx context.Context, src Source, daily bool, paused func() bool) (status, reason, mark string) {
 	if src.Stopped != "" {
-		return StatusStopped, src.Stopped
+		return StatusStopped, src.Stopped, ""
 	}
 	if !s.allowed() {
-		return StatusSkipped, ReasonTenantOff
+		return StatusSkipped, ReasonTenantOff, ""
 	}
 	servers, err := s.Servers()
 	if err != nil {
-		return StatusSkipped, ReasonFailed
+		return StatusSkipped, ReasonFailed, ""
 	}
 	srv, ok := servers[src.ServerID]
 	if !ok {
 		// Gone, switched off or signed out. Not stopped: it may come back as it was, and the
 		// comparison below then decides.
-		return StatusSkipped, ReasonUnavailable
+		return StatusSkipped, ReasonUnavailable, ""
 	}
 	if daily {
 		if why := refreshOnly(srv.Def); why != "" {
-			return StatusSkipped, why
+			return StatusSkipped, why, ""
 		}
 	}
 	// Compared before anything is sent: a changed server is not even connected to.
 	if serverHash(srv.Def) != src.ServerHash {
-		return s.stop(src, ReasonServer)
+		return s.unread(s.stop(src, ReasonServer))
 	}
 	if srv.SignIn != src.SignIn {
-		return s.stop(src, ReasonSignIn)
+		return s.unread(s.stop(src, ReasonSignIn))
 	}
 	if why := s.claim(src); why != "" {
-		return StatusSkipped, why
+		if why == ReasonTooSoon {
+			mark = s.stored(src) // read a moment ago
+		}
+		return StatusSkipped, why, mark
 	}
 	defer s.release(src.ID)
 
 	args, err := dated(src.Args, s.now(), s.Zone())
 	if err != nil {
-		return s.failed(src, ReasonFailed)
+		return s.unread(s.failed(src, ReasonFailed))
 	}
 	a, err := s.read(ctx, srv, src.Tool, args, func(def json.RawMessage) error {
 		b, err := canonical(def)
@@ -117,7 +124,15 @@ func (s *Service) readOne(ctx context.Context, src Source, daily bool) (status, 
 			return Failure(ReasonTool)
 		}
 		return allowedMode(toolMode(def), src.ReadOnly)
-	}, func() error { return s.same(src.ServerID, src.ServerHash, src.SignIn) })
+	}, func() error {
+		if err := s.same(src.ServerID, src.ServerHash, src.SignIn); err != nil {
+			return err
+		}
+		if paused != nil && paused() {
+			return Failure(ReasonDailyPaused)
+		}
+		return nil
+	})
 	// The definition or the sign-in may have moved while the call ran: its answer is then not
 	// this source's, and a failure is not the server's.
 	if moved := s.same(src.ServerID, src.ServerHash, src.SignIn); moved != nil &&
@@ -125,11 +140,11 @@ func (s *Service) readOne(ctx context.Context, src Source, daily bool) (status, 
 		err = moved
 	}
 	if err != nil {
-		return s.ended(ctx, src, reasonOf(err))
+		return s.unread(s.ended(ctx, src, reasonOf(err)))
 	}
 	keyedBy, recs, truncated := records(identity(src.ServerID, src.Tool, src.Args), a)
 	res := Result{SourceID: src.ID, SavedAt: src.SavedAt, ReadAt: s.now().Unix(), Text: a.Text,
-		Structured: a.Structured, KeyedBy: keyedBy, Records: recs, Truncated: truncated}
+		Structured: a.Structured, Gen: rand.Text(), KeyedBy: keyedBy, Records: recs, Truncated: truncated}
 	kept, err := s.update(src, func(x *Source) error {
 		x.Fails, x.Last = 0, ""
 		return writeJSONChecked(s.resultPath(x.ID, x.SavedAt), res, func() error {
@@ -140,14 +155,27 @@ func (s *Service) readOne(ctx context.Context, src Source, daily bool) (status, 
 	var why Failure
 	switch {
 	case errors.As(err, &why):
-		return s.ended(ctx, src, string(why))
+		return s.unread(s.ended(ctx, src, string(why)))
 	case err != nil:
 		s.logf("a result could not be saved: %v", err)
-		return StatusFailed, ReasonFailed
+		return StatusFailed, ReasonFailed, ""
 	case !kept:
-		return StatusSkipped, ReasonBusy
+		return StatusSkipped, ReasonBusy, ""
 	}
-	return StatusRead, ""
+	return StatusRead, "", res.mark()
+}
+
+// unread is a status and reason of a read that left no result to name.
+func (s *Service) unread(status, reason string) (string, string, string) { return status, reason, "" }
+
+// stored is the mark of the result held for src, empty where it cannot be told.
+func (s *Service) stored(src Source) string {
+	b, err := os.ReadFile(s.resultPath(src.ID, src.SavedAt))
+	var r Result
+	if err != nil || json.Unmarshal(b, &r) != nil || r.SavedAt != src.SavedAt {
+		return ""
+	}
+	return r.mark()
 }
 
 // ended is what a read of src that gave no result leaves behind.
@@ -155,7 +183,7 @@ func (s *Service) ended(ctx context.Context, src Source, why string) (string, st
 	switch why {
 	case ReasonTool, ReasonNoTool, ReasonWrites, ReasonUndeclared, ReasonServer, ReasonSignIn:
 		return s.stop(src, why)
-	case ReasonTenantOff, ReasonUnavailable:
+	case ReasonTenantOff, ReasonUnavailable, ReasonDailyPaused:
 		return StatusSkipped, why
 	}
 	if ctx.Err() != nil {

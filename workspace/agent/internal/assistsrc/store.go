@@ -48,7 +48,12 @@ type Result struct {
 	KeyedBy    string          `json:"keyedBy"`
 	Records    []Record        `json:"records,omitempty"`
 	Truncated  bool            `json:"truncated,omitempty"`
+	// Gen tells one read from the next, which a save of the source does not.
+	Gen string `json:"gen,omitempty"`
 }
+
+// mark names the read a result came from: of which save, and which read of it.
+func (r Result) mark() string { return strconv.FormatInt(r.SavedAt, 10) + "." + r.Gen }
 
 type file struct {
 	Sources []Source `json:"sources"`

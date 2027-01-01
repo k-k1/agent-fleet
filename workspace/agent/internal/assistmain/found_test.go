@@ -15,7 +15,9 @@ import (
 
 type fakeMCP struct {
 	// during happens while the sources are read.
-	during   func()
+	during func()
+	// onItems happens as the records are read back.
+	onItems  func()
 	after    bool
 	sources  []assistsrc.View
 	items    []assistsrc.Item
@@ -40,7 +42,12 @@ func (m *fakeMCP) Daily(_ context.Context, paused func() bool) ([]assistsrc.Outc
 	}
 	return m.outcomes, nil
 }
-func (m *fakeMCP) Items(int) ([]assistsrc.Item, error) { return slices.Clone(m.items), nil }
+func (m *fakeMCP) Items(int) ([]assistsrc.Item, error) {
+	if m.onItems != nil {
+		m.onItems()
+	}
+	return slices.Clone(m.items), nil
+}
 
 const (
 	factReply   = `{"opening":"o","proposals":[{"id":"f1","opinion":"a"},{"id":"f2","opinion":"b"}]}`
@@ -54,8 +61,8 @@ func sourcing(t *testing.T) (*fixture, *fakeMCP, *[]asked) {
 	f.change(VoiceChange{Seen: &home, Terms: sourceTerms})
 	m := &fakeMCP{
 		sources:  []assistsrc.View{{ID: "s1", SavedAt: 1, Server: "mail", Tool: "list"}},
-		items:    []assistsrc.Item{{SourceID: "s1", SavedAt: 1, Server: "mail", Tool: "list", Key: "k1", Version: "v1", Text: mailText, Link: "https://mail.example.com/1"}},
-		outcomes: []assistsrc.Outcome{{SourceID: "s1", Server: "mail", Tool: "list", Status: assistsrc.StatusRead}},
+		items:    []assistsrc.Item{{SourceID: "s1", SavedAt: 1, Mark: "r1", Server: "mail", Tool: "list", Key: "k1", Version: "v1", Text: mailText, Link: "https://mail.example.com/1"}},
+		outcomes: []assistsrc.Outcome{{SourceID: "s1", Server: "mail", Tool: "list", Status: assistsrc.StatusRead, Mark: "r1"}},
 	}
 	f.k.MCP = m
 	f.ask = func(_ context.Context, to chatx.Destination, trigger, persona, prompt string) (string, error) {
@@ -236,10 +243,10 @@ func TestADraftLapsesWhereTheSessionIsStarted(t *testing.T) {
 	}
 	was := m.items
 	for name, now := range map[string][]assistsrc.Item{
-		"changed": {{SourceID: "s1", SavedAt: 1, Key: "k1", Version: "v2", Text: "t"}},
+		"changed": {{SourceID: "s1", SavedAt: 1, Mark: "r1", Key: "k1", Version: "v2", Text: "t"}},
 		// The same words under another source, or a later save of it, are another record.
-		"another source": {{SourceID: "s2", SavedAt: 1, Key: "k1", Version: "v1", Text: mailText}},
-		"saved again":    {{SourceID: "s1", SavedAt: 2, Key: "k1", Version: "v1", Text: mailText}},
+		"another source": {{SourceID: "s2", SavedAt: 1, Mark: "r1", Key: "k1", Version: "v1", Text: mailText}},
+		"saved again":    {{SourceID: "s1", SavedAt: 2, Mark: "r1", Key: "k1", Version: "v1", Text: mailText}},
 		"gone":           nil,
 		"restored":       was,
 	} {
@@ -460,7 +467,7 @@ func TestResumeReadsWhatWasNeverRead(t *testing.T) {
 
 func TestWhatNoProposalNamesStandsInToDo(t *testing.T) {
 	f, m, _ := sourcing(t)
-	m.items = append(m.items, assistsrc.Item{SourceID: "s1", SavedAt: 1, Server: "mail", Tool: "list", Key: "k2", Version: "v1", Text: "other"})
+	m.items = append(m.items, assistsrc.Item{SourceID: "s1", SavedAt: 1, Mark: "r1", Server: "mail", Tool: "list", Key: "k2", Version: "v1", Text: "other"})
 	f.refresh("press-1")
 	first := f.last()
 	if len(first.Found.Others) != 1 || first.Found.Others[0].Key != "k2" {
@@ -490,6 +497,7 @@ func TestAWithdrawnBookingStopsTheSources(t *testing.T) {
 		"before the read":       {when: "facts", calls: 1},
 		"between read and send": {when: "read", reads: 1, calls: 1},
 		"as the records go out": {when: "send", reads: 1, calls: 1},
+		"while the records are read back for the send": {when: "items", reads: 1, calls: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, calls := atEight(t)
@@ -499,8 +507,8 @@ func TestAWithdrawnBookingStopsTheSources(t *testing.T) {
 			f.k.SwitchesFromCP = func(context.Context, string) (Switches, error) { return now, nil }
 			m := &fakeMCP{
 				sources:  []assistsrc.View{{ID: "s1", SavedAt: 1, Server: "mail", Tool: "list"}},
-				items:    []assistsrc.Item{{SourceID: "s1", SavedAt: 1, Server: "mail", Tool: "list", Key: "k1", Version: "v1", Text: mailText}},
-				outcomes: []assistsrc.Outcome{{SourceID: "s1", Server: "mail", Tool: "list", Status: assistsrc.StatusRead}},
+				items:    []assistsrc.Item{{SourceID: "s1", SavedAt: 1, Mark: "r1", Server: "mail", Tool: "list", Key: "k1", Version: "v1", Text: mailText}},
+				outcomes: []assistsrc.Outcome{{SourceID: "s1", Server: "mail", Tool: "list", Status: assistsrc.StatusRead, Mark: "r1"}},
 			}
 			f.k.MCP = m
 			f.ask = func(_ context.Context, to chatx.Destination, trigger, persona, prompt string) (string, error) {
@@ -526,6 +534,13 @@ func TestAWithdrawnBookingStopsTheSources(t *testing.T) {
 					return lang()
 				}
 			}
+			if c.when == "items" {
+				m.onItems = func() {
+					if all, err := f.k.claims(); err == nil && slices.ContainsFunc(all, func(x claim) bool { return x.Sources }) {
+						now = void
+					}
+				}
+			}
 			f.morning()
 			got := f.last()
 			if m.daily != c.reads || len(*calls) != c.calls {
@@ -541,11 +556,69 @@ func TestAWithdrawnBookingStopsTheSources(t *testing.T) {
 					t.Error("a further source would have been read")
 				}
 				fallthrough
-			case "send":
+			case "send", "items":
 				if got.Said == nil || got.Said.State != SaidDone || got.Found == nil || len(got.Found.Proposals) != 0 {
 					t.Errorf("said %+v, found %+v", got.Said, got.Found)
 				}
 			}
 		})
+	}
+}
+
+// An opened view writing the day's summary is not a press: under a void booking nothing of the sources
+// is read or sent.
+func TestAnOpenedViewDoesNotLiftAVoidBookingForTheSources(t *testing.T) {
+	f, m, calls := sourcing(t)
+	f.k.booked.Store(bookedFrom("2026-12-28/3"))
+	f.k.SwitchesFromCP = func(context.Context, string) (Switches, error) {
+		return Switches{Held: true, Version: 4, Zone: "Asia/Tokyo"}, nil
+	}
+	f.refresh("")
+	if got := f.last(); m.daily != 0 || m.refresh != 0 || len(*calls) != 1 || got.Found != nil {
+		t.Errorf("reads %d/%d, calls %d, found %+v", m.daily, m.refresh, len(*calls), got.Found)
+	}
+}
+
+func TestAResultWrittenByAnotherReadIsNotTaken(t *testing.T) {
+	f, m, calls := sourcing(t)
+	m.items[0].Mark = "r2"
+	f.refresh("press-1")
+	if got := f.last(); len(*calls) != 1 || len(got.Found.Proposals)+len(got.Found.Listed)+len(got.Found.Others) != 0 {
+		t.Errorf("calls %d, found %+v", len(*calls), got.Found)
+	}
+}
+
+func TestAShortRecordIsNotQuotedWhole(t *testing.T) {
+	for text, draft := range map[string]string{
+		"Salary 9M":                              "Check this: salary 9M.",
+		`{"subject":"Salary 9M","state":"open"}`: "Answer the mail about Salary 9M",
+		`[{"note":"Buy Initech now"}]`:           "buy initech now",
+	} {
+		if !copies(draft, []assistsrc.Item{{Text: text}}) {
+			t.Errorf("%q passes %q", draft, text)
+		}
+	}
+	if copies("Look at what is open.", []assistsrc.Item{{Text: `{"state":"open","subject":"Salary 9M"}`}}) {
+		t.Error("a state is not a quote")
+	}
+}
+
+func TestLaterKeepsWhatStandsInToDo(t *testing.T) {
+	f, m, _ := sourcing(t)
+	m.items = append(m.items, assistsrc.Item{SourceID: "s1", SavedAt: 1, Mark: "r1", Server: "mail", Tool: "list", Key: "k2", Version: "v1", Text: "other"})
+	f.refresh("press-1")
+	f.last()
+	if _, err := f.k.Hide("k2", "v1", HideDay); err != nil {
+		t.Fatal(err)
+	}
+	f.refresh("press-2")
+	if got := f.last(); len(got.Found.Others) != 0 {
+		t.Errorf("shown while hidden: %+v", got.Found.Others)
+	}
+	if _, err := f.k.Hide("k2", "v1", HideNot); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.last(); len(got.Found.Others) != 1 || got.Found.Others[0].Key != "k2" {
+		t.Errorf("not back: %+v", got.Found.Others)
 	}
 }

@@ -20,7 +20,9 @@ var linkNames = []string{"htmlLink", "html_url", "webLink", "permalink", "url", 
 type Item struct {
 	SourceID, Server, Tool string
 	// SavedAt is the save of the source the result is of.
-	SavedAt      int64
+	SavedAt int64
+	// Mark names the read the record is of, as Outcome.Mark does.
+	Mark         string
 	Key, Version string
 	// KeyedByResult: the key holds only while the whole result stays the same.
 	KeyedByResult bool
@@ -57,7 +59,7 @@ func (s *Service) Items(max int) ([]Item, error) {
 			if p.Withheld || p.Text == "" {
 				continue
 			}
-			it := Item{SourceID: src.ID, SavedAt: src.SavedAt, Server: src.Server, Tool: src.Tool, Key: r.Key, Version: r.Version,
+			it := Item{SourceID: src.ID, SavedAt: src.SavedAt, Mark: res.mark(), Server: src.Server, Tool: src.Tool, Key: r.Key, Version: r.Version,
 				KeyedByResult: keyedBy == KeyedByResult, Text: p.Text, Link: s.linkOf(r)}
 			if rs := []rune(it.Text); len(rs) > max {
 				it.Text, it.Cut = string(rs[:max]), true

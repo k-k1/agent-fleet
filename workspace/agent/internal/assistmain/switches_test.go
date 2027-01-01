@@ -394,8 +394,8 @@ func TestTheCallersOfTheModel(t *testing.T) {
 		slices.Sort(callers)
 	}
 	slices.Sort(marked)
-	// open marks the summary's, find and Resume the sources'.
-	if !maps.EqualFunc(got, want, slices.Equal) || !slices.Equal(marked, []string{"Resume", "find", "open"}) {
+	// open marks the summary's. The sources go by the press alone.
+	if !maps.EqualFunc(got, want, slices.Equal) || !slices.Equal(marked, []string{"open"}) {
 		t.Errorf("callers = %v, asked set in %v", got, marked)
 	}
 }

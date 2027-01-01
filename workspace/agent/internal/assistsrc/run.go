@@ -307,7 +307,7 @@ func (s *Service) Run(ctx context.Context, in Call) (RunResult, error) {
 	}
 	keyedBy, recs, truncated := records(identity(c.ServerID, c.Tool, c.Args), a)
 	p.result = Result{Text: a.Text, Structured: a.Structured, KeyedBy: keyedBy, Records: recs,
-		Truncated: truncated, ReadAt: s.now().Unix()}
+		Truncated: truncated, ReadAt: s.now().Unix(), Gen: rand.Text()}
 	p.at = s.now()
 	out := RunResult{Args: args, KeyedBy: keyedBy, Records: []Preview{}, Truncated: truncated,
 		Declared: mode, RefreshOnly: refreshOnly(srv.Def)}

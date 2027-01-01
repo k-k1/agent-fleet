@@ -31,8 +31,9 @@ const (
 	maxOthers    = maxItems
 	maxOtherText = 200
 	// copiedRun is how many letters and digits in a row of a record make a draft a copy of it.
-	copiedRun   = 30
-	copiedShort = 16
+	copiedRun    = 30
+	copiedRecord = 1 // a record shorter than copiedRun, quoted whole
+	copiedValue  = 8 // a value of a JSON record; shorter ones are states and names drafts use
 	// findFor is how long the sources and the call may take, after which the part is taken for lost.
 	findFor = 15 * time.Minute
 )
@@ -66,8 +67,8 @@ type Found struct {
 	// Read is what the sources gave this summary, by source id the save of it that was read, and
 	// ReadDone that they were read at all. Kept, not shown: an Agent that ended in between goes on
 	// from this and never from what some earlier read left.
-	Read     map[string]int64 `json:"read,omitempty"`
-	ReadDone bool             `json:"readDone,omitempty"`
+	Read     map[string]string `json:"read,omitempty"`
+	ReadDone bool              `json:"readDone,omitempty"`
 }
 
 // SourceProblem is a source that gave nothing to this summary.
@@ -135,22 +136,21 @@ func (k *Keeper) paused() bool {
 
 // run is what the second part of a summary is made under.
 type run struct {
-	// pressed: for a press, which reads every source, else the daily run.
+	// pressed: for a press of Refresh, which reads every source. Anything else is the daily run, also
+	// when an opened view writes its summary: its read and its call pass mayUnasked, for the summary
+	// of date.
 	pressed bool
-	// asked: the member's own request led here. Without it the read and the call pass mayUnasked,
-	// for the summary of date.
-	asked bool
-	date  string
+	date    string
 }
 
 // mayFind is the gate of what the sources of a summary do by themselves. Not under the keeper's lock.
 func (k *Keeper) mayFind(ctx context.Context, r run) bool {
-	return r.asked || k.mayUnasked(ctx, r.date)
+	return r.pressed || k.mayUnasked(ctx, r.date)
 }
 
 // find reads the sources and writes the second part of the summary id.
-func (k *Keeper) find(id string, pressed, asked bool, date string) {
-	by := run{pressed: pressed, asked: asked, date: date}
+func (k *Keeper) find(id string, pressed bool, date string) {
+	by := run{pressed: pressed, date: date}
 	ctx, cancel := context.WithTimeout(context.Background(), findFor)
 	defer cancel()
 	var out []assistsrc.Outcome
@@ -162,8 +162,9 @@ func (k *Keeper) find(id string, pressed, asked bool, date string) {
 			k.dropFound(id) // nothing is read, so the summary has no second part
 			return
 		}
-		// Asked before each source: the switches can be withdrawn while an earlier one is read.
-		out, err = k.MCP.Daily(ctx, func() bool { return k.paused() || !k.mayFind(ctx, by) })
+		// Asked before each source and right before its call: the switches can be withdrawn while a
+		// server is waited for. The pause is read last, after what was asked of the Control Plane.
+		out, err = k.MCP.Daily(ctx, func() bool { return !k.mayFind(ctx, by) || k.paused() })
 	}
 	if err != nil {
 		log.Printf("assistant: the sources of summary %s: %v", id, err)
@@ -171,26 +172,15 @@ func (k *Keeper) find(id string, pressed, asked bool, date string) {
 		return
 	}
 	var problems []SourceProblem
-	good := map[string]bool{}
+	// The reads themselves say which result is theirs: one written since is another read's.
+	read := map[string]string{}
 	for _, o := range out {
 		// Read a moment ago: its result is that of this minute.
 		if o.Status == assistsrc.StatusRead || o.Reason == assistsrc.ReasonTooSoon {
-			good[o.SourceID] = true
+			read[o.SourceID] = o.Mark
 			continue
 		}
 		problems = append(problems, SourceProblem{Server: o.Server, Tool: o.Tool, Status: o.Status, Reason: o.Reason})
-	}
-	list, err := k.MCP.List()
-	if err != nil {
-		log.Printf("assistant: the sources of summary %s: %v", id, err)
-		k.storeFound(id, pressed, Found{State: SaidFailed, Problems: problems})
-		return
-	}
-	read := map[string]int64{}
-	for _, v := range list {
-		if good[v.ID] {
-			read[v.ID] = v.SavedAt
-		}
 	}
 	found := Found{State: SaidWriting, Problems: problems, Read: read, ReadDone: true}
 	if err := k.noteRead(id, found); err != nil {
@@ -298,7 +288,7 @@ func (r FoundRecord) ident() string {
 
 // fresh are the items of the sources read now that no earlier summary was made of and the member did
 // not hide, at most maxItems.
-func (k *Keeper) fresh(id string, items []assistsrc.Item, read map[string]int64) ([]assistsrc.Item, error) {
+func (k *Keeper) fresh(id string, items []assistsrc.Item, read map[string]string) ([]assistsrc.Item, error) {
 	unlock, err := k.lock()
 	if err != nil {
 		return nil, err
@@ -325,7 +315,7 @@ func (k *Keeper) fresh(id string, items []assistsrc.Item, read map[string]int64)
 		if len(out) == maxItems {
 			break
 		}
-		if saved, ok := read[it.SourceID]; ok && saved == it.SavedAt && !seen[it.Key+"\n"+it.Version] && !h.hidden(itemFact(it.Key, it.Version), k.Now()) {
+		if mark, ok := read[it.SourceID]; ok && mark == it.Mark && !seen[it.Key+"\n"+it.Version] && !h.hidden(itemFact(it.Key, it.Version), k.Now()) {
 			out = append(out, it)
 		}
 	}
@@ -377,26 +367,8 @@ func (k *Keeper) suggest(ctx context.Context, id string, by run, items []assists
 	}
 	// Right before the text goes out: the member's choices, the tenant switch and the records, which
 	// the store gives only while their sources may be used.
-	refused := false
-	allowed := func() error {
-		if !k.mayFind(ctx, by) { // before the lock, which it takes
-			refused = true
-			return errNoCall
-		}
-		now, ok := k.usable()
-		if !ok {
-			return errors.New("whether the records may be used cannot be told")
-		}
-		for _, it := range ids {
-			if !now[record1(it).ident()] {
-				return errors.New("a record that would go out may not be used any more")
-			}
-		}
-		unlock, err := k.lock()
-		if err != nil {
-			return err
-		}
-		defer unlock()
+	// mine is what the member and the records say, as the files stand.
+	mine := func() error {
 		v, err := k.voice()
 		if err != nil {
 			return err
@@ -410,6 +382,33 @@ func (k *Keeper) suggest(ctx context.Context, id string, by run, items []assists
 			}
 		}
 		return nil
+	}
+	refused := false
+	allowed := func() error {
+		now, ok := k.usable()
+		if !ok {
+			return errors.New("whether the records may be used cannot be told")
+		}
+		for _, it := range ids {
+			if !now[record1(it).ident()] {
+				return errors.New("a record that would go out may not be used any more")
+			}
+		}
+		unlock, err := k.lock()
+		if err != nil {
+			return err
+		}
+		err = mine()
+		unlock()
+		if err != nil {
+			return err
+		}
+		// Last, so that a withdrawal while the above was waited for counts. Not under the lock.
+		if !k.mayFind(ctx, by) {
+			refused = true
+			return errNoCall
+		}
+		return mine() // what the member changed while the Control Plane was asked, without a wait
 	}
 	trigger := usagex.TriggerAuto
 	if pressed {
@@ -577,7 +576,8 @@ func (k *Keeper) storeFound(id string, pressed bool, found Found) {
 			continue
 		}
 		for _, r := range f.Others {
-			if stays(r) && len(found.Others) < maxOthers && !slices.ContainsFunc(found.Others, func(x FoundRecord) bool { return x.ident() == r.ident() }) {
+			// A hidden one stays, unshown: it is in Seen, so nothing would bring it back.
+			if (!ok || now[r.ident()]) && len(found.Others) < maxOthers && !slices.ContainsFunc(found.Others, func(x FoundRecord) bool { return x.ident() == r.ident() }) {
 				found.Others = append(found.Others, r)
 			}
 		}
@@ -594,8 +594,9 @@ func (k *Keeper) storeFound(id string, pressed bool, found Found) {
 	}
 }
 
-// copies reports whether text holds a run of a record's own words. The model is asked not to, and that
-// is a request: this is what keeps a source's text out of a first prompt.
+// copies reports whether text holds a run of a record's own words, a short record in whole, or in
+// whole a value of one that is JSON. The model is asked not to, and that is a request: this is what
+// keeps a source's text out of a first prompt.
 func copies(text string, items []assistsrc.Item) bool {
 	letters := func(s string) []rune {
 		return []rune(strings.Map(func(r rune) rune {
@@ -606,11 +607,33 @@ func copies(text string, items []assistsrc.Item) bool {
 		}, s))
 	}
 	t := letters(text)
+	whole := func(s string, least int) bool {
+		l := letters(s)
+		return len(l) >= least && len(l) < copiedRun && strings.Contains(string(t), string(l))
+	}
+	var value func(any) bool
+	value = func(v any) bool {
+		switch x := v.(type) {
+		case string:
+			return whole(x, copiedValue)
+		case []any:
+			return slices.ContainsFunc(x, value)
+		case map[string]any:
+			return slices.ContainsFunc(slices.Collect(maps.Values(x)), value)
+		}
+		return false
+	}
 	for _, it := range items {
-		src := string(letters(it.Text))
-		if n := len([]rune(src)); n >= copiedShort && n < copiedRun && strings.Contains(string(t), src) {
+		var v any
+		if json.Unmarshal([]byte(it.Text), &v) == nil {
+			if value(v) {
+				return true
+			}
+		}
+		if whole(it.Text, copiedRecord) {
 			return true
 		}
+		src := string(letters(it.Text))
 		for i := 0; i+copiedRun <= len(t); i++ {
 			if strings.Contains(src, string(t[i:i+copiedRun])) {
 				return true
@@ -682,10 +705,10 @@ func (k *Keeper) Resume(ctx context.Context) error {
 		}
 		if !m.Found.ReadDone {
 			// A press was the member's request; the daily run's is not, and passes the gate again.
-			k.find(m.ID, pressed, pressed, m.Day)
+			k.find(m.ID, pressed, m.Day)
 			continue
 		}
-		k.writeFound(ctx, m.ID, run{pressed: pressed, asked: pressed, date: m.Day}, *m.Found)
+		k.writeFound(ctx, m.ID, run{pressed: pressed, date: m.Day}, *m.Found)
 	}
 	return nil
 }
@@ -711,6 +734,7 @@ func (k *Keeper) usable() (map[string]bool, bool) {
 // told to stand as it did.
 func lapse(f Found, now map[string]bool, h hides, at time.Time) *Found {
 	f.Seen, f.Read, f.ReadDone = nil, nil, false
+	f.Others = slices.DeleteFunc(slices.Clone(f.Others), func(r FoundRecord) bool { return h.hidden(itemFact(r.Key, r.Version), at) })
 	f.Proposals = slices.Clone(f.Proposals)
 	for i := range f.Proposals {
 		s := &f.Proposals[i]

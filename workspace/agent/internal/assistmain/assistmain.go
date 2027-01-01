@@ -385,7 +385,7 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 			}
 			if finding != "" {
 				defer k.finding.Add(-1)
-				k.find(finding, press != "", asked, at.Format(time.DateOnly))
+				k.find(finding, press != "", at.Format(time.DateOnly))
 			}
 		}()
 	}
