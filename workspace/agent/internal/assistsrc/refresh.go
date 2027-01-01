@@ -123,21 +123,22 @@ func (s *Service) readOne(ctx context.Context, src Source, daily bool, paused fu
 		}
 		return allowedMode(toolMode(def), src.ReadOnly)
 	}, func() error {
-		// The daily run: what can wait first, the Control Plane (paused) last, and after its answer
-		// only the count of what was decided here meanwhile. A change of the registry or the
-		// sign-in at the moment of that call is not seen (ADR 0159's note).
-		decided := sendgen.Decisions()
-		if err := s.bound(src.ServerID, src.ServerHash, src.SignIn); err != nil {
-			return err
+		// What can wait first, the registry and the switch as the last look at a file, the Control
+		// Plane (paused, of the daily run) last, and after its answer only the count of what was
+		// decided here meanwhile. A change of the registry or the sign-in at the moment of that
+		// call is not seen (ADR 0159's note).
+		decided, err := sendgen.Decisions(ctx)
+		if err != nil {
+			return Failure(ReasonBusy)
 		}
 		// The server may have been long in listing its tools: the call is for the save claimed.
 		if !s.stillSaved(src) {
 			return Failure(ReasonBusy)
 		}
-		if paused == nil {
-			return nil
+		if err := s.bound(src.ServerID, src.ServerHash, src.SignIn); err != nil {
+			return err
 		}
-		if paused() {
+		if paused != nil && paused() {
 			return Failure(ReasonDailyPaused)
 		}
 		if !decided.Stayed() {

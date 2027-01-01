@@ -380,7 +380,10 @@ func (k *Keeper) suggest(ctx context.Context, id string, by run, items []assists
 	// allowed reads everything that can wait first, asks the Control Plane last, and after its answer
 	// only compares the count of writes made here meanwhile: any of them refuses, for good.
 	allowed := func() error {
-		mark := sendgen.All()
+		mark, err := sendgen.All(ctx)
+		if err != nil {
+			return err
+		}
 		now, ok := k.usable()
 		if !ok {
 			return errors.New("whether the records may be used cannot be told")
