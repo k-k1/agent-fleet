@@ -2,11 +2,14 @@ package runtime
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 )
 
@@ -110,29 +113,87 @@ func TestECSEC2FailedMountInTheBackgroundQuarantinesTheSlot(t *testing.T) {
 	}
 }
 
-// A Stop between the answer and the quarantine takes the slot over: the late half leaves it.
-func TestECSEC2StopBeforeTheQuarantineKeepsTheSlot(t *testing.T) {
+// Without a claim nothing but the request's lifecycle lease keeps another Start off the slot, so
+// the quarantine is not left for after the answer.
+func TestECSEC2FailedMountWithoutAClaimQuarantinesBeforeTheAnswer(t *testing.T) {
 	ctx := context.Background()
 	h := newEC2Harness(t)
 	homeOnSlot(h)
 	h.ci.registered["i-hot"] = true
 	h.ssmc.fail["af-mount"] = true
-	if err := h.rt.Start(ctx); err == nil {
-		t.Fatal("Start returned nil although the home could not be mounted")
+	h.ec2.createTagsErr = map[string]error{EC2TagClaim: errors.New("throttled")}
+	if err := h.rt.Start(ctx); err == nil || !strings.Contains(err.Error(), "mount home on i-hot") {
+		t.Fatalf("err = %v, want the failed mount", err)
 	}
-	if len(h.deferred) != 1 {
-		t.Fatalf("positive control: %d background steps, want 1", len(h.deferred))
+	if len(h.deferred) != 0 {
+		t.Errorf("%d background steps with no claim to cover them", len(h.deferred))
 	}
-	if err := h.rt.Stop(ctx); err != nil {
-		t.Fatal(err)
+	if got := instTag(h, "i-hot", EC2TagRole); got != ec2RoleQuarantined {
+		t.Errorf("af-role = %q when Start answered, want quarantined", got)
 	}
-	h.runDeferred(ctx)
-	if got := instTag(h, "i-hot", EC2TagRole); got != ec2RoleSlot {
-		t.Errorf("af-role = %q, want the slot untouched", got)
+	if firstCall(ec2Calls(h), "StopInstances i-hot") < 0 {
+		t.Errorf("the slot was not stopped: %q", ec2Calls(h))
 	}
-	if firstCall(ec2Calls(h), "StopInstances") >= 0 || firstCall(ec2Calls(h), "DetachVolume") >= 0 {
-		t.Errorf("tore down a slot after a Stop: %q", ec2Calls(h))
+}
+
+// A Stop between the answer and the quarantine takes the slot over, and so does the Start after
+// it, on any replica: the late half sends nothing and changes nothing.
+func TestECSEC2StopBeforeTheQuarantineKeepsTheSlot(t *testing.T) {
+	for _, restarted := range []bool{false, true} {
+		t.Run(map[bool]string{false: "stopped", true: "stopped and started again"}[restarted], func(t *testing.T) {
+			ctx := context.Background()
+			h, a, b, _ := twoReplicas(t)
+			homeOnSlot(h)
+			h.ci.registered["i-hot"] = true
+			h.ssmc.fail["af-mount"] = true
+			if err := a.Start(ctx); err == nil {
+				t.Fatal("Start returned nil although the home could not be mounted")
+			}
+			late := h.deferred
+			h.deferred = nil
+			if len(late) != 1 {
+				t.Fatalf("positive control: %d background steps, want 1", len(late))
+			}
+			if err := b.Stop(ctx); err != nil {
+				t.Fatal(err)
+			}
+			h.runDeferred(ctx)
+			if restarted {
+				delete(h.ssmc.fail, "af-mount")
+				if err := b.Start(ctx); err != nil {
+					t.Fatal(err)
+				}
+				h.runDeferred(ctx)
+			}
+			look := func() string {
+				return fmt.Sprintf("ssm %q\nec2 %q\nslot tags %v\nhome %v %v\ndesired %d",
+					ssmCommands(h, ""), ec2Calls(h), tagMap(h.ec2.instances["i-hot"].Tags),
+					attachedInstance(h.ec2.volumes["vol-1"]), tagMap(h.ec2.volumes["vol-1"].Tags),
+					h.ecs.services["af-ws-acme-alice"].DesiredCount)
+			}
+			before := look()
+			for _, fn := range late {
+				fn(ctx)
+			}
+			if after := look(); after != before {
+				t.Errorf("the late quarantine acted on a slot taken over\nbefore:\n%s\nafter:\n%s", before, after)
+			}
+			if got := instTag(h, "i-hot", EC2TagRole); got != ec2RoleSlot {
+				t.Errorf("af-role = %q, want the slot untouched", got)
+			}
+			if got, want := h.ecs.services["af-ws-acme-alice"].DesiredCount, map[bool]int32{true: 1}[restarted]; got != want {
+				t.Errorf("desired = %d, want %d", got, want)
+			}
+		})
 	}
+}
+
+func tagMap(tags []ec2types.Tag) map[string]string {
+	m := map[string]string{}
+	for _, t := range tags {
+		m[aws.ToString(t.Key)] = aws.ToString(t.Value)
+	}
+	return m
 }
 
 func ssmCommands(h *ec2Harness, prefix string) []string {

@@ -425,9 +425,16 @@ func (e *ecsEC2Runtime) startFrom(ctx context.Context, gen int64) error {
 			return err // the phase is the Stop's or the newer Start's by now
 		}
 		if bad := (*slotCannotMount)(nil); errors.As(err, &bad) {
-			// The member gets the reason now; the claim keeps the workspace at `starting`, and
-			// so another Start off the slot, until the quarantine drops it.
-			e.bg(ctx, func(c context.Context) { e.quarantineSlot(c, place, bad.cause) })
+			if place.claimErr != nil {
+				// Without a claim only the caller's lifecycle lease keeps another Start off
+				// the slot, and that ends with the request.
+				e.quarantineSlot(ctx, place, bad.cause)
+			} else {
+				// The member gets the reason now; until the quarantine drops the claim (or it
+				// expires) the workspace reads `starting`, which keeps another Start off the
+				// slot.
+				e.bg(ctx, func(c context.Context) { e.quarantineSlot(c, place, bad.cause) })
+			}
 		}
 		e.setPhase("")
 		return err
