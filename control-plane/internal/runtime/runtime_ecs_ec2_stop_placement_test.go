@@ -570,58 +570,171 @@ func TestECSEC2OvertakenStartLeavesTheNewerPhase(t *testing.T) {
 	}
 }
 
-// slowTerminate takes 35 s over a TerminateInstances, and refuses tag writes on an ended context,
-// as the SDK does.
-type slowTerminate struct {
+// countHookKey carries a hook that hookedCount runs around the reads of one caller alone.
+type countHookKey struct{}
+
+type countHook struct {
+	n             int
+	before, after map[int]func()
+}
+
+type hookedCount struct{ HomeLeaseStore }
+
+func (s hookedCount) CPCounter(ctx context.Context, name string) (int64, error) {
+	k, _ := ctx.Value(countHookKey{}).(*countHook)
+	if k == nil {
+		return s.HomeLeaseStore.CPCounter(ctx, name)
+	}
+	k.n++
+	if f := k.before[k.n]; f != nil {
+		f()
+	}
+	v, err := s.HomeLeaseStore.CPCounter(ctx, name)
+	if f := k.after[k.n]; f != nil {
+		f()
+	}
+	return v, err
+}
+
+// An overtaken Start that takes its phase back between the newer one's look and its write does
+// not cost the newer one its phase.
+func TestECSEC2PhaseSurvivesAnOlderOneTakenBack(t *testing.T) {
+	ctx := context.Background()
+	h := memberWipeHarness(t)
+	t.Cleanup(func() { h.rt.setPhase("") })
+	h.rt.leases = hookedCount{newFakeLeaseStore()}
+	older, err := h.rt.beginStart(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var newer int64
+	wrote, goOn, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	a := &countHook{
+		after: map[int]func(){1: func() {
+			if err := h.rt.Stop(ctx); err != nil {
+				t.Error(err)
+			}
+			if newer, err = h.rt.beginStart(ctx); err != nil {
+				t.Error(err)
+			}
+		}},
+		before: map[int]func(){2: func() { close(wrote); <-goOn }},
+	}
+	go func() {
+		defer close(done)
+		h.rt.setPhaseOfStart(context.WithValue(ctx, countHookKey{}, a), older, "slot: creating")
+	}()
+	<-wrote
+	if got := h.rt.BootPhase(); got != "slot: creating" {
+		t.Fatalf("positive control: phase = %q, want the older Start's", got)
+	}
+	b := &countHook{after: map[int]func(){1: func() {
+		close(goOn)
+		<-done
+		if got := h.rt.BootPhase(); got != "" {
+			t.Errorf("positive control: phase = %q, want it taken back", got)
+		}
+	}}}
+	h.rt.setPhaseOfStart(context.WithValue(ctx, countHookKey{}, b), newer, "home: creating")
+	if got := h.rt.BootPhase(); got != "home: creating" {
+		t.Errorf("phase = %q, want the newer Start's", got)
+	}
+}
+
+// slowUndo takes 75 s over the first call of the undo named slow, and refuses calls on an ended
+// context, as the SDK does.
+type slowUndo struct {
 	ec2API
+	slow string
+	then func() // runs when the slow call comes
 	seen bool
 }
 
-func (w *slowTerminate) TerminateInstances(ctx context.Context, in *ec2.TerminateInstancesInput, o ...func(*ec2.Options)) (*ec2.TerminateInstancesOutput, error) {
-	w.seen = true
-	if err := waitCtx(ctx, 35*time.Second); err != nil {
+func (w *slowUndo) wait(ctx context.Context, call string) error {
+	if !w.seen && call == w.slow {
+		w.seen = true
+		if w.then != nil {
+			go w.then()
+		}
+		return waitCtx(ctx, 75*time.Second)
+	}
+	return ctx.Err()
+}
+
+func (w *slowUndo) TerminateInstances(ctx context.Context, in *ec2.TerminateInstancesInput, o ...func(*ec2.Options)) (*ec2.TerminateInstancesOutput, error) {
+	if err := w.wait(ctx, "TerminateInstances"); err != nil {
 		return nil, err
 	}
 	return w.ec2API.TerminateInstances(ctx, in, o...)
 }
 
-func (w *slowTerminate) CreateTags(ctx context.Context, in *ec2.CreateTagsInput, o ...func(*ec2.Options)) (*ec2.CreateTagsOutput, error) {
-	if err := ctx.Err(); err != nil {
+func (w *slowUndo) CreateTags(ctx context.Context, in *ec2.CreateTagsInput, o ...func(*ec2.Options)) (*ec2.CreateTagsOutput, error) {
+	call := ""
+	if aws.ToString(in.Tags[0].Key) == ec2TagSlotReplace {
+		call = "CreateTags"
+	}
+	if err := w.wait(ctx, call); err != nil {
 		return nil, err
 	}
 	return w.ec2API.CreateTags(ctx, in, o...)
 }
 
-func (w *slowTerminate) DeleteTags(ctx context.Context, in *ec2.DeleteTagsInput, o ...func(*ec2.Options)) (*ec2.DeleteTagsOutput, error) {
-	if err := ctx.Err(); err != nil {
+func (w *slowUndo) DeleteTags(ctx context.Context, in *ec2.DeleteTagsInput, o ...func(*ec2.Options)) (*ec2.DeleteTagsOutput, error) {
+	call := ""
+	if aws.ToString(in.Tags[0].Key) == EC2TagClaim {
+		call = "DeleteTags"
+	}
+	if err := w.wait(ctx, call); err != nil {
 		return nil, err
 	}
 	return w.ec2API.DeleteTags(ctx, in, o...)
 }
 
-// A replacement that cannot be terminated in time is reserved instead, and the claim goes: the
-// Start has failed, and the member can start again at once.
-func TestECSEC2SlowTerminateDoesNotKeepTheClaim(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ctx := context.Background()
-		h := reservedSlotHarness(t, true)
-		defer ownLocks(h)()
-		defer h.rt.setPhase("")
-		h.ssmc.fail["af-umount"] = true // the home stays on i-old, so i-new1 is of no use
-		w := &slowTerminate{ec2API: h.ec2}
-		h.rt.ec2 = w
-		if err := h.rt.Start(ctx); err == nil {
-			t.Error("Start succeeded with the home still on the reserved slot")
+// One slow call while a failed Start undoes its move neither leaves the claim, which would keep
+// the member from starting again, nor holds up a Stop past its request.
+func TestECSEC2SlowUndoDropsTheClaimAndLetsAStopThrough(t *testing.T) {
+	for _, call := range []string{"CreateTags", "DeleteTags", "TerminateInstances"} {
+		for _, stop := range []bool{false, true} {
+			t.Run(call+map[bool]string{false: "", true: ", with a Stop"}[stop], func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					ctx := context.Background()
+					h := reservedSlotHarness(t, true)
+					defer ownLocks(h)()
+					defer h.rt.setPhase("")
+					h.ssmc.fail["af-umount"] = true // the home stays on i-old, so i-new1 is of no use
+					w := &slowUndo{ec2API: h.ec2, slow: call}
+					h.rt.ec2 = w
+					var took atomic.Int64
+					if stop {
+						w.then = func() {
+							began := time.Now()
+							if err := h.rt.Stop(ctx); err != nil {
+								t.Errorf("Stop: %v", err)
+							}
+							took.Store(int64(time.Since(began)))
+						}
+					}
+					if err := h.rt.Start(ctx); err == nil {
+						t.Error("Start succeeded with the home still on the reserved slot")
+					}
+					synctest.Wait()
+					if !w.seen {
+						t.Fatal("positive control: the slow call never came")
+					}
+					if d := time.Duration(took.Load()); d > 30*time.Second {
+						t.Errorf("the Stop took %s", d)
+					}
+					if got := h.rt.State(ctx); claimOn(h) != "" || got != "stopped" {
+						t.Errorf("State = %q, claim on %q, want stopped and none", got, claimOn(h))
+					}
+					if got := attachedInstance(h.ec2.volumes["vol-1"]); got != "i-old" {
+						t.Errorf("the home is on %q, want i-old", got)
+					}
+					if !stop && len(terminatedInstances(h)) != 1 {
+						t.Errorf("terminated %v, want i-new1", terminatedInstances(h))
+					}
+				})
+			})
 		}
-		if !w.seen {
-			t.Fatal("positive control: nothing was terminated")
-		}
-		if got := h.rt.State(ctx); claimOn(h) != "" || got != "stopped" {
-			t.Errorf("State = %q, claim on %q, want stopped and none", got, claimOn(h))
-		}
-		if ec2TagValue(h.ec2.instances["i-new1"].Tags, ec2TagSlotReplace) == "" {
-			t.Error("i-new1 is neither terminated nor reserved")
-		}
-		synctest.Wait()
-	})
+	}
 }

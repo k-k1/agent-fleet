@@ -313,13 +313,16 @@ func (e *ecsEC2Runtime) claim(ctx context.Context, volumeID, instanceID string) 
 	return err
 }
 
-func (e *ecsEC2Runtime) unclaim(ctx context.Context, volumeID string) {
-	if _, err := e.ec2.DeleteTags(ctx, &ec2.DeleteTagsInput{
+// unclaim drops the claim. The failure is logged here; most callers leave it to the sweeper.
+func (e *ecsEC2Runtime) unclaim(ctx context.Context, volumeID string) error {
+	_, err := e.ec2.DeleteTags(ctx, &ec2.DeleteTagsInput{
 		Resources: []string{volumeID},
 		Tags:      []ec2types.Tag{{Key: aws.String(EC2TagClaim)}, {Key: aws.String(ec2TagClaimAt)}},
-	}); err != nil {
+	})
+	if err != nil {
 		log.Printf("ecs-ec2: clearing the claim on %s failed (sweeper will): %v", volumeID, err)
 	}
+	return err
 }
 
 // ownedTags appends `af-tenant` when this workspace knows its tenant slug. Nothing in

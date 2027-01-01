@@ -21,9 +21,28 @@ var errStartLockUnavailable = errors.New("claim lock unavailable")
 // errStartCountUnknown: the Start count could not be read, so ownership is unknown.
 var errStartCountUnknown = errors.New("start count unreadable")
 
-// claimLockWork bounds the slow call (a detach, a terminate) that undoes a placement under the
-// claim lock, which a Start and a Stop wait for on a request.
-const claimLockWork = 30 * time.Second
+// undoTries x claimLockWork bounds undoUnderStart.
+const (
+	undoTries     = 3
+	claimLockWork = 20 * time.Second
+)
+
+// undoUnderStart runs step, a few tag calls that undo a placement and may be repeated, under the
+// claim lock while the Start numbered gen has not been overtaken. A Start and a Stop wait for
+// that lock on a request, so a step that is slow is cut off and the lock given back before it is
+// tried again, with the owner asked again.
+func (e *ecsEC2Runtime) undoUnderStart(ctx context.Context, gen int64, step func(context.Context) error) error {
+	for i := 1; ; i++ {
+		err := e.underStart(ctx, ec2Placement{gen: gen}, func(c context.Context) error {
+			c, cancel := context.WithTimeout(c, claimLockWork)
+			defer cancel()
+			return step(c)
+		})
+		if err == nil || errors.Is(err, errStartSuperseded) || i == undoTries || e.sleep(ctx, startCountPoll) != nil {
+			return err
+		}
+	}
+}
 
 // startSuperseded is the cheap, unlocked check at step boundaries. An unreadable count
 // answers false: the locked check in underStart is the one that must not guess, and the
@@ -91,17 +110,20 @@ func (e *ecsEC2Runtime) claimForStart(ctx context.Context, gen int64, volumeID, 
 // come.
 func (e *ecsEC2Runtime) setPhaseOfStart(ctx context.Context, gen int64, phase string) {
 	p := ec2Placement{gen: gen}
-	found, had := startPhase.Load(e.base.name)
-	if e.superseded(ctx, p) {
-		return
-	}
 	mine := &phase
-	if had {
-		if !startPhase.CompareAndSwap(e.base.name, found, mine) {
+	for written := false; !written; {
+		found, had := startPhase.Load(e.base.name)
+		if e.superseded(ctx, p) {
 			return
 		}
-	} else if _, taken := startPhase.LoadOrStore(e.base.name, mine); taken {
-		return
+		// A write in between is not always a newer Start's: an older one may have taken its own
+		// back. So look again rather than give up.
+		if had {
+			written = startPhase.CompareAndSwap(e.base.name, found, mine)
+		} else {
+			_, taken := startPhase.LoadOrStore(e.base.name, mine)
+			written = !taken
+		}
 	}
 	if e.superseded(ctx, p) {
 		startPhase.CompareAndDelete(e.base.name, mine)

@@ -332,65 +332,75 @@ func (e *ecsEC2Runtime) moveHomeOff(ctx context.Context, gen int64, oldID string
 	return nil
 }
 
-// undoReplacement is retireUnusedReplacement under the claim lock, run only while the Start
-// numbered gen has not been overtaken; it answers whether it has. A newer Start of this home may
-// have adopted the box (earlierReplacements), and slotHolder does not count this home's own claim
-// on it. The link written at launch (ec2TagReplacesHome) then brings the next Start to the box, or
-// the sweeper retires it. The same goes for an owner that cannot be told.
+// undoReplacement undoes steps 1 and 2 of replaceReservedSlot after a later step failed, and
+// answers whether the Start numbered gen has been overtaken. It then leaves everything alone: a
+// newer Start of this home may have adopted the box (earlierReplacements), and slotHolder does
+// not count this home's own claim on it. The link written at launch (ec2TagReplacesHome) brings
+// the next Start to the box, or the sweeper retires it. The same goes for an owner that cannot be
+// told.
+//
+// Only the reservation and the claim are written under the claim lock. The terminate can be slow,
+// and needs no lock: nobody adopts or is placed on a reserved box.
 //
 // It runs on a context the request cannot cancel: a client that hung up must not turn a
 // recoverable failure into a stranded box.
 func (e *ecsEC2Runtime) undoReplacement(ctx context.Context, gen int64, newID, volID string) (overtaken bool) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer cancel()
-	err := e.underStart(ctx, ec2Placement{gen: gen}, func(c context.Context) error {
-		e.retireUnusedReplacement(c, newID, volID)
-		return nil
-	})
-	if err != nil {
+	gone := false
+	if err := e.undoUnderStart(ctx, gen, func(c context.Context) (err error) {
+		gone, err = e.retireUnusedReplacement(c, newID, volID)
+		return err
+	}); err != nil {
 		log.Printf("ecs-ec2: leaving the replacement slot %s for the next start of %s: %v", newID, e.base.name, err)
+		return errors.Is(err, errStartSuperseded)
 	}
-	return errors.Is(err, errStartSuperseded)
+	if gone {
+		return false
+	}
+	// Read after the reservation: a home that was placed before it shows here, and one that comes
+	// after it steps off (slotNowReserved).
+	if holder, err := e.slotHolder(ctx, newID, ""); err != nil || holder != "" {
+		log.Printf("ecs-ec2: not terminating the replacement slot %s (held by %q, %v)", newID, holder, err)
+		return false
+	}
+	_ = e.terminateSlot(ctx, newID, unusedReplacement+e.base.name, terminateAutomatic)
+	return false
 }
 
-// retireUnusedReplacement undoes steps 1 and 2 of replaceReservedSlot after a later step
-// failed: terminate the new box — it holds nothing but this home's claim — or, if that
-// fails, reserve it so nobody is placed on it and the sweeper retires it.
+// unusedReplacement is why undoReplacement terminates a box; the workspace's name follows.
+const unusedReplacement = "unused replacement for "
+
+// retireUnusedReplacement reserves the new box — it holds nothing but this home's claim — so that
+// nobody is placed on it and the sweeper retires it, and then drops the claim. A box that cannot
+// be reserved is terminated here instead (gone).
 //
 // ⚠️ The claim is dropped ONLY once one of those is confirmed. Until then it is what keeps
 // other Starts off the box and what points this home's next Start at it; dropping it on an
 // unknown outcome (an unreadable occupancy, both writes failing) left a box nothing would
 // ever collect, holding the one place under the cap the retry needs. Kept, the workspace
 // reads `starting` until the claim expires (claimTTL), and the next Start then adopts the
-// box (adoptableReplacement). Called through undoReplacement only.
-func (e *ecsEC2Runtime) retireUnusedReplacement(ctx context.Context, newID, volID string) {
+// box (adoptableReplacement).
+func (e *ecsEC2Runtime) retireUnusedReplacement(ctx context.Context, newID, volID string) (gone bool, err error) {
 	holder, err := e.slotHolder(ctx, newID, volID)
-	switch {
-	case err != nil:
-		log.Printf("ecs-ec2: cannot tell whether the replacement slot %s is free (%v); keeping %s's claim on it", newID, err, volID)
-		return
-	case holder != "":
+	if err != nil {
+		return false, fmt.Errorf("cannot tell whether the slot is free: %w", err)
+	}
+	if holder != "" {
 		// Somebody else's home is on it, so it is theirs now and not ours to retire.
 		log.Printf("ecs-ec2: the replacement slot %s holds %s; leaving it", newID, holder)
-		e.unclaim(ctx, volID)
-		return
-	}
-	// On a budget of its own: a terminate that runs out of it leaves the time to reserve the box
-	// and drop the claim, which is what lets the member start again.
-	tctx, cancel := context.WithTimeout(ctx, claimLockWork)
-	defer cancel()
-	if err := e.terminateSlot(tctx, newID, "replacement for "+e.base.name+" not used", terminateAutomatic); err == nil {
-		e.unclaim(ctx, volID)
-		return
+		return false, e.unclaim(ctx, volID)
 	}
 	if _, err := e.ec2.CreateTags(ctx, &ec2.CreateTagsInput{
 		Resources: []string{newID},
 		Tags:      []ec2types.Tag{{Key: aws.String(ec2TagSlotReplace), Value: aws.String(e.now().UTC().Format(time.RFC3339))}},
 	}); err != nil {
-		log.Printf("ecs-ec2: could not retire or reserve the unused replacement slot %s (%v); keeping %s's claim on it", newID, err, volID)
-		return
+		if terr := e.terminateSlot(ctx, newID, unusedReplacement+e.base.name, terminateAutomatic); terr != nil {
+			return false, fmt.Errorf("could neither reserve nor retire the slot: %w", errors.Join(err, terr))
+		}
+		gone = true
 	}
-	e.unclaim(ctx, volID)
+	return gone, e.unclaim(ctx, volID)
 }
 
 // earlierReplacements lists the slots an earlier attempt to replace oldID for this home may
@@ -717,22 +727,23 @@ func (e *ecsEC2Runtime) replacementFenced(ctx context.Context, id string, wake b
 // overtaken, both the home and the claim are left alone: a newer Start may be using them.
 func (e *ecsEC2Runtime) backOffReservedSlot(ctx context.Context, gen int64, volID, instID string) error {
 	log.Printf("ecs-ec2 start: slot %s was reserved for replacement while %s was being placed on it; stepping off", instID, volID)
-	p := ec2Placement{gen: gen, volumeID: volID, instanceID: instID}
-	err := e.underStart(ctx, p, func(c context.Context) error {
-		c, cancel := context.WithTimeout(c, claimLockWork)
-		defer cancel()
-		_, err := e.ec2.DetachVolume(c, &ec2.DetachVolumeInput{VolumeId: aws.String(volID), InstanceId: aws.String(instID)})
-		return err
-	})
-	if errors.Is(err, errStartSuperseded) {
-		return err
+	// Not under the claim lock, which a Stop waits for on a request: a detach can be slow.
+	if moved, err := e.startedSince(ctx, gen); gen != 0 && err == nil && moved {
+		return errStartSuperseded
 	}
+	_, err := e.ec2.DetachVolume(ctx, &ec2.DetachVolumeInput{VolumeId: aws.String(volID), InstanceId: aws.String(instID)})
 	if err != nil {
-		e.unclaimUnlessSuperseded(ctx, p)
-		return fmt.Errorf("detach %s from the reserved slot %s: %w", volID, instID, err)
+		err = fmt.Errorf("detach %s from the reserved slot %s: %w", volID, instID, err)
+	} else {
+		err = e.waitDetached(ctx, volID)
 	}
-	err = e.waitDetached(ctx, volID)
-	e.unclaimUnlessSuperseded(ctx, p)
+	uerr := e.undoUnderStart(ctx, gen, func(c context.Context) error { return e.unclaim(c, volID) })
+	if errors.Is(uerr, errStartSuperseded) {
+		return uerr
+	}
+	if uerr != nil {
+		log.Printf("ecs-ec2 start: the claim on %s could not be dropped: %v", volID, uerr)
+	}
 	return err
 }
 
