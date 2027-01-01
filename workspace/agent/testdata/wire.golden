@@ -55,6 +55,7 @@ kindCatalog.kinds[].caps.permissionChoice bool
 kindCatalog.kinds[].caps.usesLabel bool
 kindCatalog.kinds[].chat bool,omitempty
 kindCatalog.kinds[].coordinatorDrivers [string],omitempty
+kindCatalog.kinds[].coordinatorOpens bool,omitempty
 kindCatalog.kinds[].fixedRoutes [string],omitempty
 kindCatalog.kinds[].instructionDelivery string,omitempty
 kindCatalog.kinds[].instructions string

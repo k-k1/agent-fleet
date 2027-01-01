@@ -26,6 +26,8 @@ export interface KindFacts {
   /** The execution methods under which the kind can be a project's coordinator (ADR 0158), from the
    *  live answer only: an Agent that names none cannot start one. */
   coordinatorDrivers?: string[];
+  /** The Agent writes a coordinator's first prompt itself, so the launch asks for none. */
+  coordinatorOpens?: boolean;
 }
 
 // Derived from the kind table (agents/kindTable.ts); the order of a Record is not significant.
@@ -67,6 +69,7 @@ export function parseKindCatalog(body: unknown): Map<string, KindFacts> | null {
       mcpClient: e.mcpClient,
       ...(routes.length ? { routes } : {}),
       ...(coordinatorDrivers.length ? { coordinatorDrivers } : {}),
+      ...(e.coordinatorOpens === true ? { coordinatorOpens: true } : {}),
     });
   }
   return out.size ? out : null;
@@ -90,6 +93,11 @@ export function kindRoutes(kind: string): string[] {
 export function coordinatorDriver(kind: string): "managed" | "" | null {
   const drivers = live?.get(kind)?.coordinatorDrivers ?? [];
   return drivers.includes("managed") ? "managed" : drivers.includes("tui") ? "" : null;
+}
+
+/** False for an Agent from before it wrote a coordinator's first prompt: that one wants a task. */
+export function coordinatorOpens(kind: string): boolean {
+  return live?.get(kind)?.coordinatorOpens === true;
 }
 
 /** True when the loaded catalog names this kind. False before the first answer. */

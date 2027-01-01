@@ -702,7 +702,6 @@ func TestCoordinatorLaunchRefusals(t *testing.T) {
 		with map[string]any
 		code string
 	}{
-		"no task":           {map[string]any{"initial_prompt": " "}, "coordinator_task_required"},
 		"slash command":     {map[string]any{"initial_prompt": "/review 12"}, "coordinator_task_command"},
 		"terminal codex":    {map[string]any{"kind": "codex"}, "coordinator_kind_refused"},
 		"unmeasured kind":   {map[string]any{"kind": "opencode"}, "coordinator_kind_refused"},

@@ -50,19 +50,32 @@ Click a session to open it. The pane stays in your layout like any other, so you
 
 ## Let a coordinator divide the work
 
-A **coordinator** is a session that gets the project's instructions and its list of repositories, divides the work, and starts [child sessions](../fleet/child-sessions.md) in the listed repositories. It runs in a folder of the project's own, not in a repository.
+A **coordinator** is a session that gets the project's instructions and its list of repositories, divides the work, and starts [child sessions](../fleet/child-sessions.md) in the listed repositories. It runs in a folder of the project's own, not in a repository. It does not implement: changes are made by its children.
 
 1. Open the project's pane and press **"Start a coordinator"**.
 2. Pick the agent. Claude Code can be a coordinator in Terminal (CLI), and Codex when Managed. Only the agents that can be one are listed, and the execution method is set for you.
-3. Write a first task, attach files, or both, and launch. A coordinator cannot start with neither, or with a slash command.
+3. Launch. There is no first prompt to write: the coordinator confirms in a line that it is ready and waits for you. Then tell it what you want in the conversation. A Workspace whose Agent is older asks for a first task here; restart the Workspace to update it.
 
 A coordinator needs **"Starting sessions from sessions"**, which is off by default. The dialog says so and can turn it on. That also applies to the other sessions you start from then on.
 
 Its conversation appears in the project's pane, beside the other sessions; in a narrow pane, switch between **Conversation** and **Sessions**. A child belongs to the project when the session that starts it is the coordinator at that moment, and the child works in a listed repository whose folder is confirmed to hold that repository. They use your account's quota, and their number is limited in Settings.
 
-When the conversation is compacted, the agent gets the project's instructions again by itself, as they were when you started the coordinator.
+### What a coordinator does and does not do
 
-A project has one coordinator at a time. **"Replace the coordinator"** starts a new one with its own first task; the old one stays as an ordinary session of the project. The new one cannot steer the children that the old one started. If another session became the coordinator while the files of your first task were still being uploaded, nothing is sent: the new session names the present coordinator, and **"Replace and send"** puts yours in its place. Replace it when you changed the instructions: text you [insert](#change-the-instructions) in the conversation is not given again after a compaction.
+Every coordinator is given the same text about its role, which you cannot edit. It changes no repository file, and commits and pushes nothing, however small the change. It researches, files issues, hands work to child sessions, checks their reports, and merges what you allowed it to merge. When it has no child slot left it says so and waits. It answers in your language. The project's working sessions do not get this text.
+
+The Agent also enforces two limits, for the project's current coordinator only. They end when you replace it.
+
+- **Where it can start a child**: in a new worktree of a repository on the project's list. A reviewer may also join the working copy of a child it started. An SVN repository has no worktree, so there the child works in the listed working copy itself, if nobody is using it. Anything else is refused, and the refusal says what to do instead.
+- **Editing files (Claude Code)**: the tools that edit files are refused inside any repository's working copy, also through a symlink. Its own folder, its work folder (`$AF_WORK_DIR`), temporary folders and Claude's own memory stay writable. A coordinator that was already running when the Agent was updated gets this limit at its next start.
+
+**Codex has the text but not the edit limit.** Its sandbox could not run commands in a Workspace (measured with codex-cli 0.180.0), so a Codex coordinator is kept to its role by the text alone.
+
+These limits prevent a slip. They are not a protection: a shell command can still change a file.
+
+When the conversation is compacted, the agent gets the project's instructions and its role again by itself, the instructions as they were when you started the coordinator.
+
+A project has one coordinator at a time. **"Replace the coordinator"** starts a new one; the old one stays as an ordinary session of the project. The new one cannot steer the children that the old one started. If another session became the coordinator while the files of your first task were still being uploaded (possible with an older Agent, which asks for one), nothing is sent: the new session names the present coordinator, and **"Replace and send"** puts yours in its place. Replace it when you changed the instructions: text you [insert](#change-the-instructions) in the conversation is not given again after a compaction.
 
 ## Pause a project
 

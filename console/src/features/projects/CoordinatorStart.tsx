@@ -1,7 +1,7 @@
 // CoordinatorStart — starts a project's coordinator, or a new one in place of the current one
 // (ADR 0158 decisions 2 and 9). Offered only for the kinds the Agent says can be one.
 import { useState } from "react";
-import { catalogKinds, coordinatorDriver, useKindCatalogVersion } from "../../agents/kindCatalog.ts";
+import { catalogKinds, coordinatorDriver, coordinatorOpens, useKindCatalogVersion } from "../../agents/kindCatalog.ts";
 import { getFoldScopeRev } from "../../lib/foldStore.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { clampSessionTitle } from "../../lib/sessionTitle.ts";
@@ -53,6 +53,7 @@ function CoordinatorLaunch({ project, current, onClose }: Props & { onClose: () 
         title: tr(current ? "pjx.coord_replace_title" : "pjx.coord_start_title", { name: project.name }),
         place: tr("pjx.coord_place"),
         driverOf: (k) => coordinatorDriver(k) ?? "",
+        opens: coordinatorOpens,
         // The warning has to be there before the first child can start.
         blocked: !steering || (project.repos.length > 0 && sharing === "checking"),
       }}
@@ -64,7 +65,7 @@ function CoordinatorLaunch({ project, current, onClose }: Props & { onClose: () 
       initialTitle={clampSessionTitle(tr("pjx.coord_name", { name: project.name }))}
       notice={
         <>
-          <p className="ui-field-hint">{tr("pjx.coord_notice")}</p>
+          <p className="ui-field-hint">{tr(ctx.launchKinds.some(coordinatorOpens) ? "pjx.coord_notice_role" : "pjx.coord_notice")}</p>
           {current && <p className="pjx-warn">{tr("pjx.coord_replaces", { name: displayName(current) })}</p>}
           {!steering && (
             <p className="pjx-warn" role="alert">

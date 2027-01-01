@@ -75,6 +75,7 @@ export const projects: Record<keyof typeof jaProjects, string> = {
   "pjx.coord_name": "{name} coordinator",
   "pjx.coord_place": "It runs in a folder of the project's own. The child sessions it starts do the work in the repositories.",
   "pjx.coord_notice": "A coordinator is a session that gets the project's instructions and its list of repositories, divides the work and starts child sessions for it. It needs a first task. When its conversation is compacted, it gets the instructions again by itself.",
+  "pjx.coord_notice_role": "A coordinator is a session that gets the project's instructions and its list of repositories, divides the work and starts child sessions in the repositories for it. It changes no repository file itself. It asks for no first prompt: it confirms that it is ready and waits for you. When its conversation is compacted, it gets the instructions again by itself.",
   "pjx.coord_replaces": "The current coordinator, {name}, stays as an ordinary session of the project. The new one cannot steer the child sessions it started.",
   "pjx.coord_steering": "A coordinator needs “Starting sessions from sessions”, which is off. Turning it on also lets other sessions you start from now on start child sessions. Those use your account's quota.",
   "pjx.coord_steering_on": "Turn on",

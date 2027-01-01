@@ -404,6 +404,12 @@ var subcommands = []subcommand{
 		run:     sessionx.RunProjectBlockHook,
 	},
 	{
+		name:    claude.ProjectGuardSubcommand,
+		summary: "claude hook: refuse a coordinator's edit of a repository file",
+		hidden:  true,
+		run:     sessionx.RunProjectGuardHook,
+	},
+	{
 		// The pane program of an opencode 2 Terminal session on af's shared serve: PUTs the
 		// pane's environment as the session's shell environment, then becomes the TUI.
 		name:    "opencode-attach",

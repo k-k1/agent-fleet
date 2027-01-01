@@ -99,6 +99,9 @@ type kindEntryWire struct {
 	// kind can be a project's coordinator (agents.Coordinating). Live only: the Console offers none
 	// where the Agent could not start one.
 	CoordinatorDrivers []string `json:"coordinatorDrivers,omitempty"`
+	// CoordinatorOpens says that the Agent writes a coordinator's first prompt itself, so that the
+	// Console asks for none. Absent from an Agent that refuses a launch without a task.
+	CoordinatorOpens bool `json:"coordinatorOpens,omitempty"`
 	// Chat says whether the kind's assistant chat backend is offered: true when it has one and the
 	// policy allows one of the backend's routes. Absent for a kind with no chat backend. Live only.
 	Chat *bool `json:"chat,omitempty"`
@@ -226,6 +229,7 @@ func buildKindCatalog(live bool) kindCatalogWire {
 		if live {
 			e.InstructionDelivery = instrDeliveryOf(k)
 			e.CoordinatorDrivers = sessionx.CoordinatorDrivers(k)
+			e.CoordinatorOpens = len(e.CoordinatorDrivers) > 0
 			if ro, ok := sessionx.AgentOf(k).(agents.RouteOfferer); ok {
 				e.Routes = slices.Sorted(slices.Values(ro.OfferedRoutes()))
 			} else if ra, ok := sessionx.AgentOf(k).(agents.RouteAdapter); ok {
