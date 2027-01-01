@@ -138,7 +138,7 @@ export interface Quiet {
 
 /** The first message this Console shows (FirstMessage.tsx). It goes up when that says something new
  *  about what is sent or what it costs. */
-export const TERMS = 2;
+export const TERMS = 3;
 
 /** Whether the member was shown the first message that this Agent and this Console know, for where a
  *  call would go now. With no destination it tells of the messages in fixed wording alone. */

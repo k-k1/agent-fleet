@@ -325,9 +325,11 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 				claimed = true
 			}
 		}
-		// The daily run and "New summary" read the sources; opening the view at another time does not.
-		// Unasked, only with the member's yes to the first message and while nothing is paused.
-		if (handed.morning && may() || handed.signed && voice.speaks(press != "")) && k.hasSources() {
+		// The day's summary and "New summary" read the sources; opening the view at another time does
+		// not. Unasked, only once the member was told what is read and while nothing is paused. Whether
+		// a model gets the answers is decided apart, before the call.
+		unasked := (handed.morning || handed.signed && press == "") && voice.told() && !voice.Off
+		if (unasked || handed.signed && press != "") && k.hasSources() {
 			m.Found, finding = &Found{State: SaidWriting}, m.ID
 		}
 		if day != "" {
@@ -530,6 +532,9 @@ func suggested(messages []Message) (out []Fact) {
 		if m.Found != nil {
 			for _, s := range m.Found.Proposals {
 				out = append(out, itemFact(s.Key, s.Version))
+			}
+			for _, r := range slices.Concat(m.Found.Listed, m.Found.Others) {
+				out = append(out, itemFact(r.Key, r.Version))
 			}
 		}
 	}

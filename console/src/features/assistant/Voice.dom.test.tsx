@@ -477,7 +477,7 @@ describe("messages during the day", () => {
     setVoice = () => json({ to, seen: true, off: false, extracts: true, ...day, shown: 2 });
     await show(<AssistantMain />);
     expect(host.textContent).toContain("at most 5 a day, none from 22:00 to 08:00");
-    expect(posted("voice")).toEqual([{ seen: to, terms: 2 }]);
+    expect(posted("voice")).toEqual([{ seen: to, terms: 3 }]);
   });
 
   it("does not show it once more", async () => {
@@ -515,14 +515,14 @@ describe("messages during the day", () => {
     expect(host.textContent).toContain("nothing is sent");
     expect(host.textContent).toContain("A summary at 08:00 while the workspace runs, and at most 5 messages a day, none from 22:00 to 08:00.");
     expect(host.textContent).not.toContain("Sent to:");
-    expect(posted("voice")).toEqual([{ terms: 2 }]);
+    expect(posted("voice")).toEqual([{ terms: 3 }]);
     main = () => json(view({ ...day, seen: false, shown: 0 })); // a model can be used now
     setVoice = () => json({ to, seen: true, off: false, extracts: true, ...day, shown: 2 });
     await act(async () => document.dispatchEvent(new Event("visibilitychange")));
     await settle();
     expect(host.textContent).toContain("at 08:00 while the workspace runs, or else when you first open this view");
     expect(host.textContent).toContain("Sent to: Anthropic");
-    expect(posted("voice")[1]).toEqual({ seen: to, terms: 2 });
+    expect(posted("voice")[1]).toEqual({ seen: to, terms: 3 });
   });
 
   it("does not take a destination that is being found out for none", async () => {

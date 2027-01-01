@@ -49,13 +49,21 @@ type dayVoice struct {
 	For  *chatx.Destination `json:"for,omitempty"`
 	// From is when they began. What happened before is not news, and each beginning has its own.
 	From string `json:"from,omitempty"`
+	// SourcesTold: a message of sourceTerms was shown, SourcesFor the destination it named. An older
+	// Console never sets them, so nothing of a source is sent for a member it told.
+	SourcesTold bool               `json:"sourcesTold,omitempty"`
+	SourcesFor  *chatx.Destination `json:"sourcesFor,omitempty"`
 	// Limit is how many a day at most, Quiet the hours without any; nil is the default.
 	Limit *int   `json:"limit,omitempty"`
 	Quiet *Quiet `json:"quiet,omitempty"`
 }
 
-// dayTerms is the first message that tells of the messages during the day.
-const dayTerms = 2
+// dayTerms is the first message that tells of the messages during the day, sourceTerms the one that
+// also tells that the answers of MCP sources go out, in a call of their own.
+const (
+	dayTerms    = 2
+	sourceTerms = 3
+)
 
 const (
 	defaultLimit = 5
@@ -115,6 +123,14 @@ func (v Voice) quiet(local time.Time) bool {
 func (v Voice) speaks(pressed bool) bool {
 	return v.Seen != nil && v.Seen.Whole() && (pressed || !v.Off)
 }
+
+// sourcesTo reports whether the member was told that what their sources answer goes to to.
+func (v Voice) sourcesTo(to chatx.Destination) bool {
+	return v.Seen != nil && *v.Seen == to && v.day.SourcesFor != nil && *v.day.SourcesFor == to
+}
+
+// told: a first message was shown, so the member knows what is read.
+func (v Voice) told() bool { return v.Seen != nil || v.day.Told }
 
 // VoiceView is the voice as the Console shows it.
 type VoiceView struct {
@@ -263,13 +279,16 @@ func (k *Keeper) voiceNow() (Voice, *VoiceView) {
 
 func (k *Keeper) viewOf(v Voice, to chatx.Destination, known bool) *VoiceView {
 	out := &VoiceView{Checking: !known, Off: v.Off, Extracts: !v.NoExtracts,
-		Terms: dayTerms, Limit: v.limit(), Quiet: v.hours(), Hour: v.summaryHour()}
+		Terms: sourceTerms, Limit: v.limit(), Quiet: v.hours(), Hour: v.summaryHour()}
 	if known && to.Whole() {
 		out.To = &to
 		out.Seen = v.Seen != nil && *v.Seen == to
 	}
 	if v.day.Told && (out.To == nil || v.day.For != nil && *v.day.For == to) {
 		out.Shown = dayTerms
+		if v.day.SourcesTold && (out.To == nil || v.day.SourcesFor != nil && *v.day.SourcesFor == to) {
+			out.Shown = sourceTerms
+		}
 	}
 	out.Sources = v.hides.choices()
 	if d, err := k.dayBook(); err == nil {
@@ -305,9 +324,15 @@ func (k *Keeper) SetVoice(c VoiceChange) (*VoiceView, error) {
 		if c.Terms >= dayTerms {
 			v.day.Told, v.day.For = true, c.Seen
 		}
+		if c.Terms >= sourceTerms {
+			v.day.SourcesTold, v.day.SourcesFor = true, c.Seen
+		}
 	}
 	if c.Seen == nil && c.Terms >= dayTerms && known && !to.Whole() {
 		v.day.Told = true
+		if c.Terms >= sourceTerms {
+			v.day.SourcesTold, v.day.SourcesFor = true, nil
+		}
 	}
 	if c.Off != nil {
 		v.Off = *c.Off

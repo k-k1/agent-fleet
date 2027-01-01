@@ -877,6 +877,7 @@ func (c *createRun) armMeta() (session.Meta, bool) {
 		// and turning contributor mode on is the member's decision (ui_prefs.go's mark gate).
 		MuseContributorMode: contributorModeOn(c.kind),
 	}
+	meta.FromMCP = req.AssistantDraft != nil || req.fromMCP
 	if req.coordinator {
 		meta.CoordinatorKey = newCoordinatorKey()
 	}
@@ -1151,7 +1152,12 @@ func (c *createRun) launch(meta session.Meta) {
 			if req.projectPrompt != nil {
 				awaitOutcome(meta, *req.projectPrompt)
 			}
-			if err := h.Send(agents.TurnInput{Prompt: p, ClientMessageID: deliveryID, OwnTurn: req.projectPrompt != nil, Origin: createTurnOrigin(req, c.spawnParent),
+			// Again, the last thing before the input: starting the runtime takes long enough for the
+			// record to change.
+			if err := c.draftStillHolds(); err != nil {
+				log.Printf("managed initial prompt %s not sent: %v", name, err)
+				meta.InitialPromptState = session.InitialPromptFailed
+			} else if err := h.Send(agents.TurnInput{Prompt: p, ClientMessageID: deliveryID, OwnTurn: req.projectPrompt != nil, Origin: createTurnOrigin(req, c.spawnParent),
 				Instr: req.instr, Schedule: scheduleRefOf(req.Source, req.ScheduleID, req.ScheduleSlot)}); err != nil {
 				log.Printf("managed initial prompt %s: %v", name, err)
 				meta.InitialPromptState = session.InitialPromptFailed
@@ -1198,7 +1204,13 @@ func (c *createRun) launch(meta session.Meta) {
 	// Optional launch task: deliver it once the CLI has booted (async — the create
 	// response returns the session immediately so the caller can start polling).
 	if strings.TrimSpace(req.InitialPrompt) != "" {
-		go deliverInitialPromptFn(name, req.InitialPrompt, c.initialRaised)
+		if req.AssistantDraft != nil {
+			initialGates.Store(name, c.draftStillHolds)
+		}
+		go func() {
+			defer initialGates.Delete(name)
+			deliverInitialPromptFn(name, req.InitialPrompt, c.initialRaised)
+		}()
 	}
 
 	c.writeCreated(meta)

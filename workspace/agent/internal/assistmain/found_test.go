@@ -3,6 +3,7 @@ package assistmain
 import (
 	"context"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -43,9 +44,10 @@ const (
 // sourcing is a member with one source that answered one record, beside two facts.
 func sourcing(t *testing.T) (*fixture, *fakeMCP, *[]asked) {
 	f, calls := speaking(t, factReply)
+	f.change(VoiceChange{Seen: &home, Terms: sourceTerms})
 	m := &fakeMCP{
-		sources:  []assistsrc.View{{ID: "s1", Server: "mail", Tool: "list"}},
-		items:    []assistsrc.Item{{SourceID: "s1", Server: "mail", Tool: "list", Key: "k1", Version: "v1", Text: mailText, Link: "https://mail.example.com/1"}},
+		sources:  []assistsrc.View{{ID: "s1", SavedAt: 1, Server: "mail", Tool: "list"}},
+		items:    []assistsrc.Item{{SourceID: "s1", SavedAt: 1, Server: "mail", Tool: "list", Key: "k1", Version: "v1", Text: mailText, Link: "https://mail.example.com/1"}},
 		outcomes: []assistsrc.Outcome{{SourceID: "s1", Server: "mail", Tool: "list", Status: assistsrc.StatusRead}},
 	}
 	f.k.MCP = m
@@ -227,9 +229,12 @@ func TestADraftLapsesWhereTheSessionIsStarted(t *testing.T) {
 	}
 	was := m.items
 	for name, now := range map[string][]assistsrc.Item{
-		"changed":  {{SourceID: "s1", Key: "k1", Version: "v2", Text: "t"}},
-		"gone":     nil,
-		"restored": was,
+		"changed": {{SourceID: "s1", SavedAt: 1, Key: "k1", Version: "v2", Text: "t"}},
+		// The same words under another source, or a later save of it, are another record.
+		"another source": {{SourceID: "s2", SavedAt: 1, Key: "k1", Version: "v1", Text: mailText}},
+		"saved again":    {{SourceID: "s1", SavedAt: 2, Key: "k1", Version: "v1", Text: mailText}},
+		"gone":           nil,
+		"restored":       was,
 	} {
 		m.items = now
 		_, err := f.k.StartingDraft(msg.ID, "k1")
@@ -304,7 +309,163 @@ func TestAClaimedCallIsRefused(t *testing.T) {
 // The first call of a day is claimed apart from the second.
 func TestTheSecondClaimIsNotTheFirst(t *testing.T) {
 	c := claims{{ID: "m", Day: "2027-01-01", Sources: true}}
-	if c.day("2027-01-01") || !c.sources("m") {
+	if _, ok := c.sources("2027-01-01", ""); c.day("2027-01-01") || !ok {
 		t.Errorf("%+v", c)
+	}
+}
+
+func TestAMemberToldOnlyByAnOlderConsoleSendsNoRecord(t *testing.T) {
+	f, m, calls := sourcing(t)
+	v, err := f.k.voice()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.day.SourcesTold, v.day.SourcesFor = false, nil
+	if err := os.Remove(f.k.dayVoicePath()); err != nil {
+		t.Fatal(err)
+	}
+	f.change(VoiceChange{Seen: &home, Terms: dayTerms})
+	f.refresh("press-1")
+	got := f.last()
+	if len(*calls) != 1 || m.refresh != 1 {
+		t.Fatalf("the facts' call alone, after a read: %d calls, %d reads", len(*calls), m.refresh)
+	}
+	if got.Found == nil || got.Found.State != SaidDone || len(got.Found.Listed) != 1 || len(got.Found.Proposals) != 0 {
+		t.Errorf("found: %+v", got.Found)
+	}
+	if w := f.change(VoiceChange{Seen: &home, Terms: sourceTerms}); w.Shown != sourceTerms || w.Terms != sourceTerms {
+		t.Errorf("voice: %+v", w)
+	}
+}
+
+func TestAPressReadsAndListsWithoutAModelRoute(t *testing.T) {
+	f, m, calls := sourcing(t)
+	for _, p := range []string{f.k.voicePath(), f.k.dayVoicePath()} {
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.refresh("press-1")
+	got := f.last()
+	if m.refresh != 1 || len(*calls) != 0 || got.Found == nil || len(got.Found.Listed) != 1 {
+		t.Errorf("reads %d, calls %d, found %+v", m.refresh, len(*calls), got.Found)
+	}
+}
+
+func TestAPromptThatCopiesARecordIsDropped(t *testing.T) {
+	f, m, _ := sourcing(t)
+	long := "Please wire the money to the account below before Friday noon"
+	m.items[0].Text = `{"body":"` + long + `"}`
+	f.ask = func(_ context.Context, _ chatx.Destination, _, persona, _ string) (string, error) {
+		if persona == SourcePersona("ja") || persona == SourcePersona("en") {
+			return `{"proposals":[{"id":"r1","title":"x","prompt":"` + long + `."}]}`, nil
+		}
+		return factReply, nil
+	}
+	f.refresh("press-1")
+	got := f.last()
+	if got.Found == nil || len(got.Found.Proposals) != 0 || len(got.Found.Others) != 1 {
+		t.Errorf("found: %+v", got.Found)
+	}
+	if copies("Prepare the meeting.", m.items) {
+		t.Error("a draft in its own words")
+	}
+}
+
+func TestWhatBecameUnusableDuringTheCallIsNotShown(t *testing.T) {
+	for name, during := range map[string]func(*fixture, *fakeMCP){
+		"record gone": func(_ *fixture, m *fakeMCP) { m.items = nil },
+		"hidden": func(f *fixture, _ *fakeMCP) {
+			if _, err := f.k.Hide("k1", "v1", HideChange); err != nil {
+				f.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, m, _ := sourcing(t)
+			ask := f.ask
+			f.ask = func(ctx context.Context, to chatx.Destination, trigger, persona, prompt string) (string, error) {
+				out, err := ask(ctx, to, trigger, persona, prompt)
+				if persona == SourcePersona("ja") || persona == SourcePersona("en") {
+					during(f, m)
+				}
+				return out, err
+			}
+			f.refresh("press-1")
+			got := f.last()
+			if got.Found == nil || len(got.Found.Proposals)+len(got.Found.Listed)+len(got.Found.Others) != 0 {
+				t.Errorf("found: %+v", got.Found)
+			}
+		})
+	}
+}
+
+func TestAHiddenProposalLeavesTheThree(t *testing.T) {
+	f, _, _ := sourcing(t)
+	f.refresh("press-1")
+	f.last()
+	if _, err := f.k.Hide("k1", "v1", HideDay); err != nil {
+		t.Fatal(err)
+	}
+	if p := f.last().Found.Proposals[0]; p.Top {
+		t.Errorf("proposal: %+v", p)
+	}
+}
+
+func TestAStartedOverConversationDoesNotCallTheSourcesAgain(t *testing.T) {
+	f, _, calls := sourcing(t)
+	f.refresh("")
+	f.last()
+	made := len(*calls)
+	if err := os.WriteFile(f.k.Path(), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.refresh("")
+	got := f.last()
+	if len(*calls) != made || got.Found == nil || len(got.Found.Listed) != 1 {
+		t.Errorf("calls %d -> %d, found %+v", made, len(*calls), got.Found)
+	}
+}
+
+func TestResumeReadsWhatWasNeverRead(t *testing.T) {
+	f, m, _ := sourcing(t)
+	f.refresh("")
+	f.last()
+	rec, err := f.k.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Messages[len(rec.Messages)-1].Found = &Found{State: SaidWriting}
+	if err := f.k.save(rec, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.k.saveClaims(nil); err != nil {
+		t.Fatal(err)
+	}
+	was := m.daily
+	if err := f.k.Resume(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if m.daily != was+1 {
+		t.Errorf("the sources were taken for read: %d -> %d", was, m.daily)
+	}
+}
+
+func TestWhatNoProposalNamesStandsInToDo(t *testing.T) {
+	f, m, _ := sourcing(t)
+	m.items = append(m.items, assistsrc.Item{SourceID: "s1", SavedAt: 1, Server: "mail", Tool: "list", Key: "k2", Version: "v1", Text: "other"})
+	f.refresh("press-1")
+	first := f.last()
+	if len(first.Found.Others) != 1 || first.Found.Others[0].Key != "k2" {
+		t.Fatalf("others: %+v", first.Found.Others)
+	}
+	f.refresh("press-2")
+	second := f.last()
+	if len(second.Found.Others) != 1 || second.Found.Others[0].Key != "k2" {
+		t.Errorf("not carried on: %+v", second.Found)
+	}
+	was, err := f.k.Message(first.ID)
+	if err != nil || len(was.Found.Others) != 0 {
+		t.Errorf("held twice: %+v %v", was.Found, err)
 	}
 }

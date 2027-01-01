@@ -472,3 +472,28 @@ func TestSignedRoutesRefuseAnUnmarkedRequest(t *testing.T) {
 		t.Fatal("an unmarked request reached the server")
 	}
 }
+
+func TestAURLWithACredentialIsASecret(t *testing.T) {
+	s := &Service{}
+	// Built at run time, so that no scanner reads a credential here.
+	v := strings.Repeat("Z", 12)
+	for _, text := range []string{
+		`{"url":"https://x.example/d?access_token=` + v + `"}`,
+		`{"url":"https://x.example/d?a=1&X-Amz-Signature=` + v + `"}`,
+		`see https://x.example/d#id_token=` + v,
+		`{"link":"https://x.example/d?sig=` + v + `\u0026b=2"}`,
+		`https://user:` + v + `@x.example/`,
+	} {
+		if !s.secret([]byte(text)) {
+			t.Errorf("not seen: %s", text)
+		}
+	}
+	for _, text := range []string{
+		`{"url":"https://x.example/event?eid=abc123&usp=sharing"}`,
+		`https://x.example/issues/42?page_token=next`,
+	} {
+		if s.secret([]byte(text)) {
+			t.Errorf("seen: %s", text)
+		}
+	}
+}

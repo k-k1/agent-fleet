@@ -23,8 +23,17 @@ type claim struct {
 	Sources bool `json:"sources,omitempty"`
 }
 
-func (c claims) sources(id string) bool {
-	return slices.ContainsFunc(c, func(x claim) bool { return x.Sources && x.ID == id })
+// sources is the claim of the call for the sources that stands in the way of a summary of day and
+// press: one a day, and one a press. By date and press and not by id, so that a conversation that
+// started over does not call again.
+func (c claims) sources(day, press string) (claim, bool) {
+	i := slices.IndexFunc(c, func(x claim) bool {
+		return x.Sources && (day != "" && x.Day == day || press != "" && x.Press == press)
+	})
+	if i < 0 {
+		return claim{}, false
+	}
+	return c[i], true
 }
 
 // claims are kept apart from the conversation, which starts over when it is damaged, drops its oldest

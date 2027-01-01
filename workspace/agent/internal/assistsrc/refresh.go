@@ -254,6 +254,7 @@ type View struct {
 	ServerID string          `json:"serverId"`
 	Server   string          `json:"server"`
 	Tool     string          `json:"tool"`
+	SavedAt  int64           `json:"savedAt"`
 	Args     json.RawMessage `json:"args"`
 	ReadOnly bool            `json:"readOnly,omitempty"`
 	Stopped  string          `json:"stopped,omitempty"`
@@ -264,7 +265,7 @@ type View struct {
 }
 
 func view(x Source, d mcpreg.ServerDef) View {
-	v := View{ID: x.ID, ServerID: x.ServerID, Server: x.Server, Tool: x.Tool, Args: x.Args, ReadOnly: x.ReadOnly,
+	v := View{ID: x.ID, ServerID: x.ServerID, Server: x.Server, Tool: x.Tool, SavedAt: x.SavedAt, Args: x.Args, ReadOnly: x.ReadOnly,
 		Stopped: x.Stopped, Last: x.Last, RefreshOnly: refreshOnly(d)}
 	if x.LastRun != 0 {
 		v.LastRun = time.Unix(0, x.LastRun).Unix()

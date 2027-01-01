@@ -658,6 +658,8 @@ func moveCreateReq(src session.Meta, rec moveRecord) CreateReq {
 		// The project without its block: the moved conversation may already hold one (ADR 0158
 		// decision 9).
 		projectID: src.ProjectID, underProjects: projectsAbove(src),
+		// The moved conversation holds what the source was told.
+		fromMCP: src.FromMCP,
 		// The target continues the same work, so it keeps the tickets and PRs the source was
 		// linked to (#3134), the launch item included.
 		WorkItem: src.WorkItem, workItemState: src.WorkItemState, workItemFacts: src.WorkItemFacts, workItemSince: session.LaunchItemSince(src), links: src.Links, unlinked: src.Unlinked,

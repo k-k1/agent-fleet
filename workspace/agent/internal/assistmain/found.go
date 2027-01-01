@@ -9,10 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistsrc"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagex"
@@ -26,6 +28,11 @@ const (
 	maxSuggested = 6
 	maxTitleText = 120
 	maxSeen      = 200
+	maxOthers    = maxItems
+	maxOtherText = 200
+	// copiedRun is how many letters and digits in a row of a record make a draft a copy of it.
+	copiedRun   = 30
+	copiedShort = 16
 	// findFor is how long the sources and the call may take, after which the part is taken for lost.
 	findFor = 15 * time.Minute
 )
@@ -51,8 +58,16 @@ type Found struct {
 	Listed []FoundRecord `json:"listed,omitempty"`
 	// Proposals are what a model suggests, each for one record.
 	Proposals []Suggestion `json:"proposals,omitempty"`
+	// Others are records no proposal or list names, for "To do". The newest summary with sources holds
+	// them, what earlier ones still held included.
+	Others []FoundRecord `json:"others,omitempty"`
 	// Seen are the records the part was made of, as key and version. Kept, not shown.
 	Seen []string `json:"seen,omitempty"`
+	// Read is what the sources gave this summary, by source id the save of it that was read, and
+	// ReadDone that they were read at all. Kept, not shown: an Agent that ended in between goes on
+	// from this and never from what some earlier read left.
+	Read     map[string]int64 `json:"read,omitempty"`
+	ReadDone bool             `json:"readDone,omitempty"`
 }
 
 // SourceProblem is a source that gave nothing to this summary.
@@ -67,13 +82,15 @@ type SourceProblem struct {
 // scanned, and that a model was given when one wrote.
 type FoundRecord struct {
 	SourceID string `json:"sourceId"`
-	Server   string `json:"server"`
-	Tool     string `json:"tool"`
-	Key      string `json:"key"`
-	Version  string `json:"version"`
-	Quote    string `json:"quote"`
-	Cut      bool   `json:"cut,omitempty"`
-	Link     string `json:"link,omitempty"`
+	// SavedAt tells one save of the source from the next: a record of another save is another record.
+	SavedAt int64  `json:"savedAt"`
+	Server  string `json:"server"`
+	Tool    string `json:"tool"`
+	Key     string `json:"key"`
+	Version string `json:"version"`
+	Quote   string `json:"quote"`
+	Cut     bool   `json:"cut,omitempty"`
+	Link    string `json:"link,omitempty"`
 	// ByResult: "Not needed" holds only while the whole result stays the same.
 	ByResult bool `json:"byResult,omitempty"`
 }
@@ -130,43 +147,78 @@ func (k *Keeper) find(id string, pressed bool) {
 	}
 	if err != nil {
 		log.Printf("assistant: the sources of summary %s: %v", id, err)
-		k.storeFound(id, Found{State: SaidFailed, Problems: []SourceProblem{{Status: assistsrc.StatusFailed, Reason: assistsrc.ReasonFailed}}})
+		k.storeFound(id, pressed, Found{State: SaidFailed, Problems: []SourceProblem{{Status: assistsrc.StatusFailed, Reason: assistsrc.ReasonFailed}}})
 		return
 	}
-	k.writeFound(ctx, id, pressed, out)
+	var problems []SourceProblem
+	good := map[string]bool{}
+	for _, o := range out {
+		// Read a moment ago: its result is that of this minute.
+		if o.Status == assistsrc.StatusRead || o.Reason == assistsrc.ReasonTooSoon {
+			good[o.SourceID] = true
+			continue
+		}
+		problems = append(problems, SourceProblem{Server: o.Server, Tool: o.Tool, Status: o.Status, Reason: o.Reason})
+	}
+	list, err := k.MCP.List()
+	if err != nil {
+		log.Printf("assistant: the sources of summary %s: %v", id, err)
+		k.storeFound(id, pressed, Found{State: SaidFailed, Problems: problems})
+		return
+	}
+	read := map[string]int64{}
+	for _, v := range list {
+		if good[v.ID] {
+			read[v.ID] = v.SavedAt
+		}
+	}
+	found := Found{State: SaidWriting, Problems: problems, Read: read, ReadDone: true}
+	if err := k.noteRead(id, found); err != nil {
+		log.Printf("assistant: summary %s: %v", id, err)
+		return
+	}
+	k.writeFound(ctx, id, pressed, found)
 }
 
-// write makes the second part from the stored results, and the one call for it. A source the read
-// failed, skipped or stopped is named, and gives no record.
-func (k *Keeper) writeFound(ctx context.Context, id string, pressed bool, outcomes []assistsrc.Outcome) {
+// noteRead keeps what was read with its summary, before anything is made of it.
+func (k *Keeper) noteRead(id string, found Found) error {
+	unlock, err := k.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	rec, err := k.load()
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(rec.Messages, func(m Message) bool { return m.ID == id })
+	if i < 0 || rec.Messages[i].Found == nil || rec.Messages[i].Found.State != SaidWriting {
+		return ErrUnknownMessage
+	}
+	rec.Messages[i].Found = &found
+	return k.save(rec, nil)
+}
+
+// writeFound makes the second part from the stored results of what found.Read names, and the one call
+// for it. A source the read failed, skipped or stopped gives no record.
+func (k *Keeper) writeFound(ctx context.Context, id string, pressed bool, found Found) {
+	found.State = SaidDone
 	items, err := k.MCP.Items(maxItemText)
 	if err != nil {
 		log.Printf("assistant: the sources of summary %s: %v", id, err)
-	}
-	found := Found{State: SaidDone}
-	read := map[string]bool{}
-	for _, o := range outcomes {
-		// Read a moment ago: its result is that of this minute.
-		if o.Status == assistsrc.StatusRead || o.Reason == assistsrc.ReasonTooSoon {
-			read[o.SourceID] = true
-			continue
-		}
-		found.Problems = append(found.Problems, SourceProblem{Server: o.Server, Tool: o.Tool, Status: o.Status, Reason: o.Reason})
-	}
-	fresh, err2 := k.fresh(id, items, read)
-	if err2 != nil || err != nil {
-		if err2 != nil {
-			log.Printf("assistant: summary %s: %v", id, err2)
-		}
 		found.State = SaidFailed
-		k.storeFound(id, found)
+		k.storeFound(id, pressed, found)
 		return
 	}
-	for _, it := range fresh {
-		found.Seen = append(found.Seen, it.Key+"\n"+it.Version)
+	fresh, err := k.fresh(id, items, found.Read)
+	if err != nil {
+		log.Printf("assistant: summary %s: %v", id, err)
+		found.State = SaidFailed
+		k.storeFound(id, pressed, found)
+		return
 	}
 	if len(fresh) == 0 {
-		k.storeFound(id, found)
+		k.storeFound(id, pressed, found)
 		return
 	}
 	proposals, err := k.suggest(ctx, id, pressed, fresh)
@@ -182,12 +234,31 @@ func (k *Keeper) writeFound(ctx context.Context, id string, pressed bool, outcom
 	default:
 		found.Proposals = proposals
 	}
-	k.storeFound(id, found)
+	for _, it := range fresh {
+		r := record1(it)
+		named := func(x FoundRecord) bool { return x.ident() == r.ident() }
+		if !slices.ContainsFunc(found.Listed, named) && !slices.ContainsFunc(found.Proposals, func(p Suggestion) bool { return named(p.FoundRecord) }) {
+			found.Others = append(found.Others, shortened(r))
+		}
+	}
+	k.storeFound(id, pressed, found)
+}
+
+func shortened(r FoundRecord) FoundRecord {
+	if rs := []rune(r.Quote); len(rs) > maxOtherText {
+		r.Quote, r.Cut = string(rs[:maxOtherText]), true
+	}
+	return r
+}
+
+// ident is what makes two records the same one as it stood.
+func (r FoundRecord) ident() string {
+	return r.SourceID + "\n" + strconv.FormatInt(r.SavedAt, 10) + "\n" + r.Key + "\n" + r.Version
 }
 
 // fresh are the items of the sources read now that no earlier summary was made of and the member did
 // not hide, at most maxItems.
-func (k *Keeper) fresh(id string, items []assistsrc.Item, read map[string]bool) ([]assistsrc.Item, error) {
+func (k *Keeper) fresh(id string, items []assistsrc.Item, read map[string]int64) ([]assistsrc.Item, error) {
 	unlock, err := k.lock()
 	if err != nil {
 		return nil, err
@@ -214,7 +285,7 @@ func (k *Keeper) fresh(id string, items []assistsrc.Item, read map[string]bool) 
 		if len(out) == maxItems {
 			break
 		}
-		if read[it.SourceID] && !seen[it.Key+"\n"+it.Version] && !h.hidden(itemFact(it.Key, it.Version), k.Now()) {
+		if saved, ok := read[it.SourceID]; ok && saved == it.SavedAt && !seen[it.Key+"\n"+it.Version] && !h.hidden(itemFact(it.Key, it.Version), k.Now()) {
 			out = append(out, it)
 		}
 	}
@@ -228,7 +299,7 @@ func itemFact(key, version string) (f Fact) {
 }
 
 func record1(it assistsrc.Item) FoundRecord {
-	return FoundRecord{SourceID: it.SourceID, Server: it.Server, Tool: it.Tool, Key: it.Key, Version: it.Version,
+	return FoundRecord{SourceID: it.SourceID, SavedAt: it.SavedAt, Server: it.Server, Tool: it.Tool, Key: it.Key, Version: it.Version,
 		Quote: it.Text, Cut: it.Cut, Link: it.Link, ByResult: it.KeyedByResult}
 }
 
@@ -249,7 +320,7 @@ func (k *Keeper) suggest(ctx context.Context, id string, pressed bool, items []a
 		return nil, err
 	}
 	to, known := k.To()
-	if !v.speaks(pressed) || known && *v.Seen != to {
+	if !v.speaks(pressed) || known && *v.Seen != to || !v.sourcesTo(*v.Seen) {
 		return nil, errNoCall
 	}
 	to = *v.Seen
@@ -263,12 +334,12 @@ func (k *Keeper) suggest(ctx context.Context, id string, pressed bool, items []a
 	// Right before the text goes out: the member's choices, the tenant switch and the records, which
 	// the store gives only while their sources may be used.
 	allowed := func() error {
-		now, err := k.MCP.Items(maxItemText)
-		if err != nil {
-			return err
+		now, ok := k.usable()
+		if !ok {
+			return errors.New("whether the records may be used cannot be told")
 		}
 		for _, it := range ids {
-			if !slices.ContainsFunc(now, func(x assistsrc.Item) bool { return x.Key == it.Key && x.Version == it.Version }) {
+			if !now[record1(it).ident()] {
 				return errors.New("a record that would go out may not be used any more")
 			}
 		}
@@ -281,8 +352,13 @@ func (k *Keeper) suggest(ctx context.Context, id string, pressed bool, items []a
 		if err != nil {
 			return err
 		}
-		if !v.speaks(pressed) || *v.Seen != to {
+		if !v.speaks(pressed) || !v.sourcesTo(to) {
 			return errors.New("the member changed what the Assistant may send")
+		}
+		for _, it := range ids {
+			if v.hides.hidden(itemFact(it.Key, it.Version), k.Now()) {
+				return errors.New("a record that would go out was hidden")
+			}
 		}
 		return nil
 	}
@@ -313,9 +389,6 @@ func (k *Keeper) claimFind(id string) error {
 	if err != nil {
 		return err
 	}
-	if all.sources(id) {
-		return errFindClaimed
-	}
 	rec, err := k.load()
 	if err != nil {
 		return err
@@ -323,6 +396,12 @@ func (k *Keeper) claimFind(id string) error {
 	i := slices.IndexFunc(rec.Messages, func(m Message) bool { return m.ID == id })
 	if i < 0 {
 		return ErrUnknownMessage
+	}
+	if c, ok := all.sources(rec.Messages[i].Day, rec.Messages[i].Press); ok {
+		if c.ID == id {
+			return errFindClaimed
+		}
+		return errNoCall // another summary of this day or press had the call
 	}
 	return k.saveClaims(append(slices.Clone(all), claim{ID: id, Day: rec.Messages[i].Day, Press: rec.Messages[i].Press, Sources: true}))
 }
@@ -375,6 +454,7 @@ func (k *Keeper) readSuggestions(reply string, ids map[string]assistsrc.Item) ([
 	if err := json.Unmarshal([]byte(unfence(strings.TrimSpace(reply))), &raw); err != nil || raw.Proposals == nil {
 		return nil, errMalformed
 	}
+	all := slices.Collect(maps.Values(ids))
 	out := []Suggestion{}
 	for _, p := range raw.Proposals {
 		it, known := ids[p.ID]
@@ -382,16 +462,22 @@ func (k *Keeper) readSuggestions(reply string, ids map[string]assistsrc.Item) ([
 		if !known || title == "" || len(out) == maxSuggested {
 			continue
 		}
+		prompt := k.own(p.Prompt, false, maxPromptPart)
+		if copies(prompt, all) {
+			continue // a first prompt never carries the text of a source
+		}
 		delete(ids, p.ID) // once
 		s := Suggestion{FoundRecord: record1(it), Title: title, Opinion: k.sentence(p.Opinion),
-			Result: k.sentence(p.Result), Prompt: k.own(p.Prompt, false, maxPromptPart)}
+			Result: k.sentence(p.Result), Prompt: prompt}
 		out = append(out, s)
 	}
 	return out, nil
 }
 
 // storeFound puts the part into its message and joins the two answers to at most three proposals.
-func (k *Keeper) storeFound(id string, found Found) {
+// What came to be unusable or hidden while it was made is not newly shown.
+func (k *Keeper) storeFound(id string, pressed bool, found Found) {
+	now, ok := k.usable()
 	unlock, err := k.lock()
 	if err != nil {
 		log.Printf("assistant: summary %s: %v", id, err)
@@ -407,13 +493,79 @@ func (k *Keeper) storeFound(id string, found Found) {
 	if i < 0 || rec.Messages[i].Found == nil || rec.Messages[i].Found.State != SaidWriting {
 		return
 	}
-	m := &rec.Messages[i]
+	v, err := k.voice()
+	if err != nil {
+		log.Printf("assistant: summary %s: %v", id, err)
+		return
+	}
+	stays := func(r FoundRecord) bool {
+		return ok && now[r.ident()] && !v.hides.hidden(itemFact(r.Key, r.Version), k.Now())
+	}
+	gone := func(r FoundRecord) bool { return !stays(r) }
+	if len(found.Proposals) > 0 && (!v.speaks(pressed) || v.Seen == nil || !v.sourcesTo(*v.Seen)) {
+		for _, p := range found.Proposals {
+			found.Others = append(found.Others, shortened(p.FoundRecord))
+		}
+		found.Proposals = nil
+	}
+	found.Proposals = slices.DeleteFunc(found.Proposals, func(p Suggestion) bool { return gone(p.FoundRecord) })
+	found.Listed = slices.DeleteFunc(found.Listed, gone)
+	found.Others = slices.DeleteFunc(found.Others, gone)
+	found.Seen = nil
+	for _, p := range found.Proposals {
+		found.Seen = append(found.Seen, p.Key+"\n"+p.Version)
+	}
+	for _, r := range append(slices.Clone(found.Listed), found.Others...) {
+		found.Seen = append(found.Seen, r.Key+"\n"+r.Version)
+	}
+	// What an earlier summary still held for "To do" moves here.
+	for j := range rec.Messages {
+		f := rec.Messages[j].Found
+		if j == i || f == nil || len(f.Others) == 0 {
+			continue
+		}
+		for _, r := range f.Others {
+			if stays(r) && len(found.Others) < maxOthers && !slices.ContainsFunc(found.Others, func(x FoundRecord) bool { return x.ident() == r.ident() }) {
+				found.Others = append(found.Others, r)
+			}
+		}
+		moved := *f
+		moved.Others = nil
+		rec.Messages[j].Found = &moved
+	}
 	found.Seen = found.Seen[:min(len(found.Seen), maxSeen)]
+	m := &rec.Messages[i]
 	m.Found = &found
 	join3(m)
 	if err := k.save(rec, nil); err != nil {
 		log.Printf("assistant: summary %s: %v", id, err)
 	}
+}
+
+// copies reports whether text holds a run of a record's own words. The model is asked not to, and that
+// is a request: this is what keeps a source's text out of a first prompt.
+func copies(text string, items []assistsrc.Item) bool {
+	letters := func(s string) []rune {
+		return []rune(strings.Map(func(r rune) rune {
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				return unicode.ToLower(r)
+			}
+			return -1
+		}, s))
+	}
+	t := letters(text)
+	for _, it := range items {
+		src := string(letters(it.Text))
+		if n := len([]rune(src)); n >= copiedShort && n < copiedRun && strings.Contains(string(t), src) {
+			return true
+		}
+		for i := 0; i+copiedRun <= len(t); i++ {
+			if strings.Contains(src, string(t[i:i+copiedRun])) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // join3 leaves the message at most three proposals of both answers: those about facts, and at least
@@ -442,8 +594,8 @@ func join3(m *Message) {
 	}
 }
 
-// Resume makes the second part of today's summary that an Agent that ended in between left open,
-// from the stored results, unless its call was claimed already.
+// Resume makes the second part of today's summary that an Agent that ended in between left open: from
+// what it read when it got that far, else by reading. Its call is not made again once claimed.
 func (k *Keeper) Resume(ctx context.Context) error {
 	if k.MCP == nil {
 		return nil
@@ -469,28 +621,18 @@ func (k *Keeper) Resume(ctx context.Context) error {
 		if m.Found == nil || m.Found.State != SaidWriting || m.Day != today {
 			continue
 		}
-		if claims.sources(m.ID) {
-			k.storeFound(m.ID, Found{State: SaidFailed})
+		pressed := m.Press != ""
+		if c, ok := claims.sources(m.Day, m.Press); ok && c.ID == m.ID {
+			f := *m.Found
+			f.State = SaidFailed
+			k.storeFound(m.ID, pressed, f)
 			continue
 		}
-		list, err := k.MCP.List()
-		if err != nil {
-			return err
+		if !m.Found.ReadDone {
+			k.find(m.ID, pressed)
+			continue
 		}
-		var out []assistsrc.Outcome
-		for _, s := range list {
-			o := assistsrc.Outcome{SourceID: s.ID, Server: s.Server, Tool: s.Tool, Status: assistsrc.StatusRead}
-			switch {
-			case s.Stopped != "":
-				o.Status, o.Reason = assistsrc.StatusStopped, s.Stopped
-			case s.Last != "":
-				o.Status, o.Reason = assistsrc.StatusFailed, s.Last
-			case s.RefreshOnly != "" && m.Press == "":
-				o.Status, o.Reason = assistsrc.StatusSkipped, s.RefreshOnly
-			}
-			out = append(out, o)
-		}
-		k.writeFound(ctx, m.ID, m.Press != "", out)
+		k.writeFound(ctx, m.ID, pressed, *m.Found)
 	}
 	return nil
 }
@@ -507,21 +649,23 @@ func (k *Keeper) usable() (map[string]bool, bool) {
 	}
 	out := map[string]bool{}
 	for _, it := range items {
-		out[it.Key+"\n"+it.Version] = true
+		out[record1(it).ident()] = true
 	}
 	return out, true
 }
 
 // lapse is f as it is shown: without what is only kept, and with no draft of a record that cannot be
 // told to stand as it did.
-func lapse(f Found, now map[string]bool) *Found {
-	f.Seen = nil
+func lapse(f Found, now map[string]bool, h hides, at time.Time) *Found {
+	f.Seen, f.Read, f.ReadDone = nil, nil, false
 	f.Proposals = slices.Clone(f.Proposals)
 	for i := range f.Proposals {
 		s := &f.Proposals[i]
-		if !now[s.Key+"\n"+s.Version] {
+		if !now[s.ident()] {
 			s.Lapsed, s.Prompt = true, ""
 		}
+		// "Later" and "Not needed" take it out of the three, as they take a fact out.
+		s.Top = s.Top && !s.Lapsed && !h.hidden(itemFact(s.Key, s.Version), at)
 	}
 	return &f
 }
@@ -562,7 +706,7 @@ func (k *Keeper) draftOf(message, key string) (Suggestion, error) {
 	}
 	s := rec.Messages[i].Found.Proposals[j]
 	now, ok := k.usable()
-	if !ok || !now[s.Key+"\n"+s.Version] {
+	if !ok || !now[s.ident()] {
 		return Suggestion{}, ErrLapsed
 	}
 	return s, nil

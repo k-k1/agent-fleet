@@ -87,7 +87,7 @@ func (k *Keeper) shown(messages []Message) []Message {
 	for i := range out {
 		out[i].Zone, out[i].Covers = "", nil
 		if f := out[i].Found; f != nil {
-			out[i].Found = lapse(*f, now)
+			out[i].Found = lapse(*f, now, v.hides, k.Now())
 			if at, err := time.Parse(time.RFC3339, out[i].At); f.State == SaidWriting && (err != nil || k.Now().Sub(at) > findFor) {
 				out[i].Found.State = SaidFailed
 			}

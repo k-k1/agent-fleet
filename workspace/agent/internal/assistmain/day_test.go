@@ -228,7 +228,7 @@ func TestTheDayNeedsTheNewFirstMessage(t *testing.T) {
 		}
 	})
 	f, _ := byDay(t)
-	if v := f.change(VoiceChange{}); !v.Seen || v.Terms != dayTerms || v.Shown != dayTerms || v.Limit != defaultLimit || v.Quiet != defaultQuiet {
+	if v := f.change(VoiceChange{}); !v.Seen || v.Terms != sourceTerms || v.Shown != dayTerms || v.Limit != defaultLimit || v.Quiet != defaultQuiet {
 		t.Errorf("view = %+v", v)
 	}
 	_ = os.Remove(f.k.dayVoicePath())
