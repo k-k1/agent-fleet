@@ -177,7 +177,9 @@ func buildProgramPinned(pin []string, sid, model, effort, mode, label, forkFrom 
 	// the point, so no environment variable is left that would disable it.
 	settings := pinnedSettings(launchSettings(), pin)
 	if coordinator != "" {
-		settings = withProjectHooks(settings, coordinator)
+		live := LiveSID(sid)
+		emptied := live != sid && len(rawJSONLPathsIn(live, session.CWDForUUID(sid))) == 0
+		settings = withProjectHooks(settings, coordinator, emptied)
 	}
 	if len(limitMode) > 0 {
 		var doc map[string]json.RawMessage
@@ -218,7 +220,8 @@ func buildProgramPinned(pin []string, sid, model, effort, mode, label, forkFrom 
 	// claude restarted itself it dropped --session-id and moved to an id of its own
 	// (sid.go). Resuming our slot sid there dies with "No conversation found" and the
 	// user silently loses the conversation on every restart.
-	if resume := LiveSID(sid); len(rawJSONLPathsIn(resume, session.CWDForUUID(sid))) > 0 {
+	resume := LiveSID(sid)
+	if len(rawJSONLPathsIn(resume, session.CWDForUUID(sid))) > 0 {
 		// Already materialized (normal session, or a fork after its first launch):
 		// resume our own jsonl. ForkFrom is intentionally ignored here so a restart
 		// never re-copies the source.
@@ -227,6 +230,11 @@ func buildProgramPinned(pin []string, sid, model, effort, mode, label, forkFrom 
 			resumeFlags = freshFlags
 		}
 		return launchCommand(fmt.Sprintf("claude --resume %s %s", session.ShellQuote(resume), resumeFlags))
+	}
+	if resume != sid {
+		// The ledger's current conversation has no log yet: start it under its id. Falling back to
+		// the slot's own would bring back the conversation that was left, and --resume would fail.
+		return launchCommand(fmt.Sprintf("claude --session-id %s %s", session.ShellQuote(resume), freshFlags))
 	}
 	if forkFrom != "" {
 		// First launch of a fork: copy the source conversation into OUR sid via the

@@ -86,6 +86,12 @@ These limits prevent a slip. They are not a protection: a shell command can stil
 
 When the conversation is compacted, the agent gets the project's instructions and its role again by itself, the instructions as they were when you started the coordinator.
 
+### Clear a Claude Code coordinator's conversation
+
+Type `/clear` in the coordinator's terminal. The session stays: its name, its place as coordinator, its children, watches and waiting messages. Claude starts with an empty conversation and gets the project's instructions and role again, as the project says them now. A coordinator that was already running when the Agent was updated gets nothing after `/clear` until you stop and resume it.
+
+The conversation mirror draws a divider with the time. What was said above it stays readable there, in the export and in the search, and is not sent to the model again. The same happens for `/clear` in any Claude Code session. When Claude Code has since deleted an old log, the divider says that the conversation above is no longer available. The list of files the session edited and the task list are of the current conversation.
+
 A project has one coordinator at a time. **"Replace the coordinator"** starts a new one; the old one stays as an ordinary session of the project. The new one cannot steer the children that the old one started. If another session became the coordinator while the files of your first task were still being uploaded (possible with an older Agent, which asks for one), nothing is sent: the new session names the present coordinator, and **"Replace and send"** puts yours in its place. Replace it when you changed the instructions: text you [insert](#change-the-instructions) in the conversation is not given again after a compaction.
 
 ## Pause a project

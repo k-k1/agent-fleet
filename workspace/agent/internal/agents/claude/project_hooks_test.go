@@ -29,7 +29,7 @@ func TestOnlyACoordinatorHasTheProjectHooks(t *testing.T) {
 		if coordinator && !strings.Contains(string(b), `"matcher":"`+projectGuardTools+`"`) {
 			t.Errorf("the guard is not limited to the file tools: %s", b)
 		}
-		if coordinator && !strings.Contains(string(b), `"matcher":"compact"`) {
+		if coordinator && !strings.Contains(string(b), `"matcher":"compact|clear"`) {
 			t.Errorf("the hooks run at every start: %s", b)
 		}
 		if settings["crossSessionInbound"] != "refuse" || settings["permissions"] == nil || settings["env"] == nil {

@@ -136,6 +136,7 @@ func startFreshLocked(slot string) error {
 	status.Remove(slot)
 	status.RemoveCompletionKey(slot)
 	sids.Remove(slot)
+	forgetCurrent(slot)
 	// The notes describe the conversation just set aside; they must not label the new one.
 	status.RemoveRestoreNotes(slot)
 	return nil
@@ -156,6 +157,11 @@ func setAside(p string) error {
 // lostTranscript reports whether slot's conversation is known to have existed but its log
 // (under the id it was last written under) is gone or holds nothing resumable.
 func lostTranscript(slot string) bool {
+	// A conversation the slot was just moved to that never finished a turn has nothing to lose.
+	if chain, found := chains.Read(slot); found && chain.Current != "" && talked.Read(slot) != chain.Current &&
+		!resumableAt(chain.Current, session.CWDForUUID(slot)) {
+		return false
+	}
 	id, ok := talkedID(slot)
 	return ok && !resumableAt(id, session.CWDForUUID(slot))
 }

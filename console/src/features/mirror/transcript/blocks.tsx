@@ -191,6 +191,19 @@ export function TaskChecklist({ tasks, session }: { tasks: TaskItem[]; session: 
 // CompactBlock renders claude's auto-compaction summary as a collapsed disclosure —
 // a "context was compacted" row — rather than a giant user turn. Closed by default
 // (native <details>); expand to read the summary that replaced the earlier context.
+/** ResetDivider marks where the session's conversation was reset: what is above was not sent to
+ * the model again. */
+export function ResetDivider({ turn }: { turn: Group }) {
+  return (
+    <div className="mirror-reset" role="separator">
+      <Icon name="clear-all" />
+      <span>{tr("mirror.conversation_reset")}</span>
+      {turn.ts && <span className="mr-time">{formatTS(turn.ts)}</span>}
+      {turn.resetGone && <span className="mr-gone">{tr("mirror.conversation_gone")}</span>}
+    </div>
+  );
+}
+
 export function CompactBlock({
   turn,
   before,

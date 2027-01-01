@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -330,14 +331,23 @@ func (agentImpl) ClearResume(sid string) { _ = StartFresh(sid) }
 
 // UsageTurns implements agents.UsageReader: every turn, usage fields only.
 func (agentImpl) UsageTurns(m session.Meta) []transcript.Turn {
-	lines, _, _ := TranscriptRead(session.UUID(m.Dir, m.Name))
-	return stampRoute(m, CollectUsageTurns(lines))
+	slot := session.UUID(m.Dir, m.Name)
+	lines, _, _ := TranscriptRead(slot)
+	return stampRoute(m, CollectUsageTurns(withLeftLines(ConversationLogs(slot), lines)))
 }
 
 // TextTurns implements agents.TextReader: the chat view's capped parse (newest 1 MiB of text).
 func (agentImpl) TextTurns(m session.Meta) []transcript.Turn {
-	lines, _, _ := TranscriptRead(session.UUID(m.Dir, m.Name))
-	return CollectTurns(lines, 0, len(lines))
+	slot := session.UUID(m.Dir, m.Name)
+	lines, _, _ := TranscriptRead(slot)
+	h := wholeHistory(slot, lines)
+	// The left conversations are read whole, the current one under the cap; the numbers are the
+	// mirror's, so that a search hit can be paged to.
+	var turns []transcript.Turn
+	if h.Base > 0 {
+		turns = collectTurns(h.Lines, 0, h.Base, true, false, false, h.Rewound(nil, h.Load(0, h.Base)))
+	}
+	return append(turns, CollectTurns(h.Lines, h.Base, len(h.Lines))...)
 }
 
 // LegacyCappedUsage implements agents.LegacyCappedUsage.
@@ -345,7 +355,26 @@ func (agentImpl) LegacyCappedUsage() {}
 
 // SubagentLogs implements agents.SubagentUsageReader.
 func (agentImpl) SubagentLogs(m session.Meta) [][]string {
-	return SubagentUsageLogs(session.UUID(m.Dir, m.Name))
+	slot := session.UUID(m.Dir, m.Name)
+	logs := SubagentLogs(slot)
+	// Claude files an agent under the id of the conversation that started it.
+	if chain, ok := chains.Read(slot); ok {
+		ids := []string{LiveSID(slot)}
+		for _, c := range chain.Left {
+			ids = append(ids, c.ID)
+		}
+		for _, id := range ids {
+			if id == slot {
+				continue
+			}
+			for _, p := range SubagentLogs(id) {
+				if !slices.Contains(logs, p) {
+					logs = append(logs, p)
+				}
+			}
+		}
+	}
+	return groupByAgent(logs)
 }
 
 // SubagentID implements agents.SubagentUsageReader.

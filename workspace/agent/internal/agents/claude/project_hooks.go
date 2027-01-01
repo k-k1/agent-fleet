@@ -29,7 +29,14 @@ const (
 
 // withProjectHooks adds a coordinator's hooks to its `--settings`. They are not in settings.json:
 // every other session would run them for nothing, and a fault in the guard would reach all of them.
-func withProjectHooks(settings, name string) string {
+//
+// emptied is the launch of a conversation a reset left without a log: it starts like a new one, so
+// the block has to come from a "startup" hook.
+func withProjectHooks(settings, name string, emptied bool) string {
+	sources := "compact|clear"
+	if emptied {
+		sources += "|startup"
+	}
 	var doc map[string]any
 	if json.Unmarshal([]byte(settings), &doc) != nil {
 		return settings
@@ -44,7 +51,7 @@ func withProjectHooks(settings, name string) string {
 	guard := map[string]any{"type": "command", "timeout": projectGuardTimeout,
 		"command": fmt.Sprintf("%s %s %s || true", session.ShellQuote(paths.ConfigExePath()), ProjectGuardSubcommand, session.ShellQuote(name))}
 	doc["hooks"] = map[string]any{
-		"SessionStart": []any{map[string]any{"matcher": "compact", "hooks": list}},
+		"SessionStart": []any{map[string]any{"matcher": sources, "hooks": list}},
 		"PreToolUse":   []any{map[string]any{"matcher": projectGuardTools, "hooks": []any{guard}}},
 	}
 	b, err := json.Marshal(doc)

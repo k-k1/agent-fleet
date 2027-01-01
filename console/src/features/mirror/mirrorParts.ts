@@ -17,6 +17,7 @@ export interface PromptBoundaryLike {
   queued?: boolean;
   pending?: boolean;
   compact?: boolean;
+  reset?: boolean;
 }
 
 // The user turn just before the work to explore begins. A just-sent optimistic echo (pending)
@@ -77,6 +78,8 @@ export function liveExchangeFrom(groups: PromptBoundaryLike[]): number {
 export function awaitingReply(groups: PromptBoundaryLike[]): boolean {
   let u = -1;
   for (let i = groups.length - 1; i >= 0; i--) {
+    // A prompt above a reset divider is of a conversation that ended: no reply is coming.
+    if (groups[i].reset) break;
     if (groups[i].role === "user" && !groups[i].compact) { u = i; break; }
   }
   if (u < 0) return false;

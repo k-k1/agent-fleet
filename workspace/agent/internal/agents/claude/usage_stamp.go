@@ -48,6 +48,16 @@ func (agentImpl) UsageSource(m session.Meta) (agents.UsageSource, bool) {
 		sb.Write(b)
 	}
 	sort.SliceStable(files, func(i, j int) bool { return files[i].mod.After(files[j].mod) })
+	// What was said before a reset is still the session's spend, and what of it the ledger had not
+	// folded is counted from here.
+	left := ConversationLogs(session.UUID(m.Dir, m.Name))
+	for _, p := range left {
+		fi, err := os.Stat(p)
+		if err != nil {
+			return agents.UsageSource{}, false
+		}
+		fmt.Fprintf(&sb, "%s\x00%d\x00%d\x00", p, fi.Size(), fi.ModTime().UnixNano())
+	}
 	ordered := make([]string, len(files))
 	for i, f := range files {
 		ordered[i] = f.path
@@ -56,8 +66,21 @@ func (agentImpl) UsageSource(m session.Meta) (agents.UsageSource, bool) {
 		Stamp: sb.String(),
 		Turns: func() ([]transcript.Turn, bool) {
 			lines, _, ok := readConversation(ordered, false)
-			turns, routed := stampRouteChecked(m, CollectUsageTurns(lines))
+			turns, routed := stampRouteChecked(m, CollectUsageTurns(withLeftLines(left, lines)))
 			return turns, ok && routed
 		},
 	}, true
+}
+
+// withLeftLines is the lines of the left logs and of the current conversation, merged by time; a
+// line two of them hold counts once.
+func withLeftLines(left []string, current [][]byte) [][]byte {
+	if len(left) == 0 {
+		return current
+	}
+	copies := make([][][]byte, 0, len(left)+1)
+	for _, p := range left {
+		copies = append(copies, readJSONLLines(p))
+	}
+	return mergeCopies(append(copies, current))
 }

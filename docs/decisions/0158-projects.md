@@ -265,3 +265,13 @@ A shell command still writes anywhere. The limits prevent a slip and are no boun
 ## Note 2027-01-01: a coordinator archives the children that finished ([0073](0073-session-spawned-sessions.md), #7101)
 
 With no child slot left, the coordinator first archives the children that finished, and only then tells the member and waits. The fixed role text says so.
+
+## Note 2027-01-02: a reset keeps the session, and the chat marks it (#7632)
+
+The owner decided that a coordinator's conversation can be reset while it stays the same session. This note covers the first step, `/clear` typed in Claude Code; the button, Codex and the handover note follow.
+
+- **A ledger of conversations** per Claude session slot (`claude-conversations`): the conversations left, each with the time and its length then, and the current id. It is written from claude's hooks, once per change of id. A hook of a conversation already left is ignored, except a resume.
+- **The ledger decides over the log on disk.** A current conversation with no log is started with `--session-id` under its id; `--resume` of the one left is never the fallback.
+- **One numbering.** The mirror's lines are the left conversations, each closed by a divider line, then the current one. A cursor held across a reset goes on into the divider. Export and search read the same; usage merges all logs by time and counts a line once. Fork, move, titles, the file list and the task list stay with the current conversation.
+- **The block is given again** to whoever has one after a compaction; a coordinator's is composed from the project as it is now and kept. Measured with Claude Code 2.1.358: `/clear` announces `SessionStart` with `source=clear` and a new id, context from that hook reaches the model and survives `--resume`, and the new log exists at once.
+- Deleting the session takes the left logs too; the trash keeps them. The Agent's log backup still holds the current conversation only, so a left log claude deletes by its own retention is gone and the divider says so.

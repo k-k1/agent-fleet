@@ -244,6 +244,8 @@ export const mirror: Record<keyof typeof jaMirror, string> = {
   "mirror.skills_cli_desc.doctor": "Diagnose the Claude Code installation",
   "mirror.skills_cli_desc.deep-research": "Multi-step, in-depth research",
   "mirror.context_compacted": "Context was compacted",
+  "mirror.conversation_reset": "Conversation reset",
+  "mirror.conversation_gone": "The conversation above is no longer available",
   "mirror.token_change": "{before} → {after} tokens",
   "mirror.before_compact": "Before",
   "mirror.after_compact": "After",

@@ -184,10 +184,13 @@ func mergeCopies(copies [][][]byte) [][]byte {
 // SubagentUsageLogs is SubagentLogs grouped by agent. subagentBases can name the subagents
 // directory under more than one project directory, and an agent found in two of them is one
 // agent: pricing each copy would charge its spend twice. SubagentTurns merges a group.
-func SubagentUsageLogs(sid string) [][]string {
+func SubagentUsageLogs(sid string) [][]string { return groupByAgent(SubagentLogs(sid)) }
+
+// groupByAgent groups subagent logs by the agent they record.
+func groupByAgent(logs []string) [][]string {
 	var out [][]string
 	at := map[string]int{}
-	for _, p := range SubagentLogs(sid) {
+	for _, p := range logs {
 		rel := subagentRel(p)
 		if i, ok := at[rel]; ok {
 			out[i] = append(out[i], p)
@@ -748,6 +751,7 @@ func parseTurn(line []byte, idx int) (transcript.Turn, bool) {
 		IsMeta           bool   `json:"isMeta"`
 		IsSidechain      bool   `json:"isSidechain"`
 		IsCompactSummary bool   `json:"isCompactSummary"`
+		Gone             bool   `json:"gone"` // a resetLineType line only
 		GitBranch        string `json:"gitBranch"`
 		Cwd              string `json:"cwd"`
 		// The API response this row belongs to. claude writes one response as several rows
@@ -787,6 +791,11 @@ func parseTurn(line []byte, idx int) (transcript.Turn, bool) {
 	}
 	if json.Unmarshal(line, &ev) != nil {
 		return transcript.Turn{}, false
+	}
+	if ev.Type == resetLineType {
+		const text = "Conversation reset"
+		return transcript.Turn{Role: "system", Idx: idx, TS: ev.Timestamp, Reset: true, ResetGone: ev.Gone,
+			Text: text, Parts: []transcript.Part{{Kind: "text", Text: text}}}, true
 	}
 	// An incoming message from another session over claude's own cross-session channel. This is
 	// the shape it takes when the receiver is IDLE: `type:"user"` + `isMeta:true` +

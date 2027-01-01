@@ -38,7 +38,8 @@ var sids = agents.NewSidStore("claude-sid")
 // drift. When the ledger's value points at no log it falls back to slot silently, so a
 // stale entry does no harm.
 func LiveSID(slot string) string {
-	if live := sids.Read(slot); live != "" && live != slot && len(rawJSONLPathsIn(live, session.CWDForUUID(slot))) > 0 {
+	if live := sids.Read(slot); live != "" && live != slot &&
+		(len(rawJSONLPathsIn(live, session.CWDForUUID(slot))) > 0 || currentByLedger(slot, live)) {
 		return live
 	}
 	return slot
@@ -54,7 +55,11 @@ func LiveSID(slot string) string {
 // hooks pass straight through. A claude started from inside the session does inherit it, so
 // before recording a drift the hook's process chain is checked against the session's pane
 // (hookOriginOf), and a nested claude's hooks pass through the same way.
-func NormalizeHookSID(live string) string {
+func NormalizeHookSID(live string) string { return NormalizeHookStartSID(live, "") }
+
+// NormalizeHookStartSID is NormalizeHookSID for a SessionStart hook, whose source says how the
+// conversation it announces began (moveConversation).
+func NormalizeHookStartSID(live, source string) string {
 	slot, name := hookSlotSID()
 	if live == "" || slot == "" {
 		return live
@@ -63,7 +68,7 @@ func NormalizeHookSID(live string) string {
 		// No drift. Clear any earlier entry: once a relaunch has put --session-id back in
 		// effect, still pointing at the old id would resume that one instead.
 		if sids.Read(slot) != "" {
-			sids.Remove(slot)
+			moveConversation(slot, live, source)
 		}
 		return live
 	}
@@ -73,7 +78,9 @@ func NormalizeHookSID(live string) string {
 	if hookOriginOf(name) == hookOriginNested {
 		return live
 	}
-	sids.Write(slot, live)
+	if !moveConversation(slot, live, source) {
+		return slot
+	}
 	// This IS the drift ADR 0096 decision 13 names: claude relaunched itself, --session-id
 	// dropped out of argv, and it is now writing under a fresh random id. `live` is exactly
 	// what LiveSID() will resolve from here on, so it is also exactly what a birth row's
