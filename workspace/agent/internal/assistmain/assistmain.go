@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
@@ -166,6 +167,12 @@ type Keeper struct {
 
 	// FromCP asks the Control Plane for its half, for the summary that nobody opened the view for.
 	FromCP func(ctx context.Context) (Handed, error)
+	// SwitchesFromCP asks the Control Plane for the switches it holds, nil where it cannot be asked.
+	SwitchesFromCP func(ctx context.Context) (Switches, error)
+	// synced: the switches have been heard since this process began.
+	synced atomic.Bool
+	// bridged: the Control Plane answered that question, so it can be told to start this workspace.
+	bridged atomic.Bool
 
 	// Zone is the member's time zone, OnScreen whether they look at a session now, and Notify puts the
 	// notification of a message during the day.

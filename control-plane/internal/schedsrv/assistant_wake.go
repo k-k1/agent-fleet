@@ -1,0 +1,222 @@
+package schedsrv
+
+import (
+	"context"
+	"encoding/json"
+	"log"
+	"net/http"
+	"time"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+)
+
+// The Assistant's daily summary in a stopped workspace (ADR 0159 decisions 5 and 12). The Agent writes
+// the summary by its own clock, so all the Control Plane does is start the workspace for it, and only
+// for a member who allowed that. A booked date is taken with one compare-and-set before anything is
+// started: two replicas, or a restart in between, start at most once, and a date that was taken or
+// missed is not made up.
+
+// assistantWakeFor is how long after the booked instant a start still serves: the Agent writes within
+// it (morningFor in workspace/agent/internal/assistmain).
+const assistantWakeFor = time.Hour
+
+// summaryStart is the first instant at which the clock of at's zone has reached hour on at's date, as
+// summaryStart in workspace/agent/internal/assistmain: the two must agree, or a workspace is started
+// at an hour when its Agent writes nothing.
+func summaryStart(at time.Time, hour int) time.Time {
+	wall := time.Date(at.Year(), at.Month(), at.Day(), hour, 0, 0, 0, time.UTC)
+	for t := wall.Add(-48 * time.Hour).In(at.Location()); ; {
+		_, end := t.ZoneBounds()
+		_, offset := t.Zone()
+		start := wall.Add(-time.Duration(offset) * time.Second).In(at.Location())
+		if start.Before(t) {
+			start = t
+		}
+		if end.IsZero() || start.Before(end) {
+			return start
+		}
+		if !end.After(t) {
+			end = t.Add(time.Hour)
+		}
+		t = end
+	}
+}
+
+// bookAssistantWake is the next start after lastDay whose time has not passed at now: the instant and
+// the local date, both "" when the zone or the hour is not usable. A date on which the clock jumps from
+// before the hour into the next date has none.
+func bookAssistantWake(now time.Time, hour int, zone, lastDay string) (nextRun, day string) {
+	loc, err := time.LoadLocation(zone)
+	if err != nil || zone == "" || hour < 0 || hour > 23 {
+		return "", ""
+	}
+	local := now.In(loc)
+	for i := range 5 {
+		// Noon, which every date has.
+		d := time.Date(local.Year(), local.Month(), local.Day()+i, 12, 0, 0, 0, loc)
+		date := d.Format(time.DateOnly)
+		start := summaryStart(d, hour)
+		if date <= lastDay || start.Format(time.DateOnly) != date || !now.Before(start.Add(assistantWakeFor)) {
+			continue
+		}
+		return start.UTC().Format(time.RFC3339), date
+	}
+	return "", ""
+}
+
+// changeAssistantWake applies change to the member's row and books anew, with a version of its own.
+// create: a member without a row gets one, else nothing is written for them. found reports a row.
+func changeAssistantWake(ctx context.Context, st store.AssistantWakeStore, membershipID string, now time.Time, create bool, change func(*store.AssistantWake)) (store.AssistantWake, bool, error) {
+	var w store.AssistantWake
+	for range 5 {
+		old, found, err := st.AssistantWakeOf(ctx, membershipID)
+		if err != nil || !found && !create {
+			return store.AssistantWake{}, false, err
+		}
+		w = old
+		w.MembershipID = membershipID
+		change(&w)
+		if found && w == old {
+			return w, true, nil
+		}
+		w.Version = old.Version + 1
+		w.NextRun, w.NextDay = bookAssistantWake(now, w.Hour, w.Zone, old.LastDay)
+		ok, err := st.SaveAssistantWake(ctx, w, old.Version)
+		if err != nil {
+			return store.AssistantWake{}, false, err
+		}
+		if ok {
+			return w, true, nil
+		}
+	}
+	return store.AssistantWake{}, false, errAssistantWakeBusy
+}
+
+// AssistantWakes are the starts that are due at now, for the tick to run beside its fires.
+func (f *WakeFirer) AssistantWakes(ctx context.Context, now time.Time) (out []func(context.Context)) {
+	due, err := f.cp.Store().DueAssistantWakes(ctx, now.UTC().Format(time.RFC3339))
+	if err != nil {
+		log.Printf("scheduler: list the Assistant's starts: %v", err)
+		return nil
+	}
+	for _, w := range due {
+		out = append(out, func(ctx context.Context) { f.assistantWake(ctx, w, now) })
+	}
+	return out
+}
+
+func (f *WakeFirer) assistantWake(ctx context.Context, w store.AssistantWake, now time.Time) {
+	st := f.cp.Store()
+	slot, err := time.Parse(time.RFC3339, w.NextRun)
+	nextRun, nextDay := bookAssistantWake(now, w.Hour, w.Zone, max(w.LastDay, w.NextDay))
+	if err != nil || w.NextDay <= w.LastDay {
+		if err := st.RebookAssistantWake(ctx, w, nextRun, nextDay); err != nil {
+			log.Printf("scheduler: book the Assistant's start of %s anew: %v", w.MembershipID, err)
+		}
+		return
+	}
+	took, err := st.TakeAssistantWake(ctx, w, nextRun, nextDay)
+	if err != nil || !took {
+		if err != nil {
+			log.Printf("scheduler: take the Assistant's start of %s: %v", w.MembershipID, err)
+		}
+		return
+	}
+	if !now.Before(slot.Add(assistantWakeFor)) {
+		return // missed, and not made up
+	}
+	if err := f.startForSummary(ctx, w); err != nil {
+		log.Printf("scheduler: the Assistant's summary of %s for %s: %s", w.NextDay, w.MembershipID, err.Message)
+	}
+}
+
+// startForSummary starts the workspace of w if it is stopped and tells its Agent the date and the
+// version. The permission is read again under the start's lifecycle lease.
+func (f *WakeFirer) startForSummary(ctx context.Context, w store.AssistantWake) *APIError {
+	identityID, ok, err := f.cp.Store().IdentityIDForMembership(ctx, w.MembershipID)
+	if err != nil {
+		return internalErr(err)
+	}
+	if !ok {
+		return nil // the membership is gone
+	}
+	res, aerr := f.cp.Resolve(ctx, identityID, w.MembershipID)
+	if aerr != nil {
+		return aerr
+	}
+	// A running workspace writes by its own clock.
+	if res.RT.State(ctx) == "running" {
+		return nil
+	}
+	release, err := f.cp.TrackConnection(ctx, res.WS.ID)
+	if err != nil {
+		return internalErr(err)
+	}
+	f.ScheduleRelease(release)
+	withdrawn := &APIError{Status: http.StatusConflict, Code: codeWakeBookingInactive, Message: "paused, withdrawn or changed since it was booked"}
+	aerr = f.cp.StartUnattended(ctx, res, func(ctx context.Context) *APIError {
+		row, ok, err := f.cp.Store().AssistantWakeOf(ctx, w.MembershipID)
+		if err != nil {
+			return internalErr(err)
+		}
+		if !ok || !row.Wake || row.Paused || row.Version != w.Version {
+			return withdrawn
+		}
+		return nil
+	})
+	if aerr != nil && (aerr.Code == codeWakeBookingInactive || aerr.Code == "quota_workspaces") {
+		return aerr
+	}
+	// As a schedule's fire: a start can report a failure and come up.
+	if err := f.AwaitAgentReady(ctx, res.RT); err != nil {
+		if aerr != nil {
+			return aerr
+		}
+		return internalErr(err)
+	}
+	return f.tellSummaryRun(ctx, res, w)
+}
+
+// summaryRun is the body of the Agent's POST /assistant/summary-run: the date and the version, and
+// nothing else.
+type summaryRun struct {
+	Date    string `json:"date"`
+	Version int64  `json:"version"`
+}
+
+// summaryRunReply is what the Agent answers to POST /assistant/summary-run.
+type summaryRunReply struct {
+	Accepted bool   `json:"accepted"`
+	Hour     *int   `json:"hour"`
+	Zone     string `json:"zone"`
+}
+
+func (f *WakeFirer) tellSummaryRun(ctx context.Context, res *Workspace, w store.AssistantWake) *APIError {
+	body, _ := json.Marshal(summaryRun{w.NextDay, w.Version})
+	raw, status, err := f.agentReq(ctx, res.RT, http.MethodPost, "/assistant/summary-run", body)
+	if err != nil {
+		return internalErr(err)
+	}
+	var reply summaryRunReply
+	switch {
+	case status == http.StatusNotFound:
+		// An Agent from before this would be started day after day for nothing.
+		_, _, err := changeAssistantWake(ctx, f.cp.Store(), w.MembershipID, time.Now(), false, func(x *store.AssistantWake) { x.Wake = false })
+		if err != nil {
+			return internalErr(err)
+		}
+		return &APIError{Status: status, Code: "assistant_wake_unsupported", Message: "the workspace's Agent cannot be started for this: the permission is withdrawn"}
+	case status != http.StatusOK || json.Unmarshal(raw, &reply) != nil:
+		return &APIError{Status: http.StatusBadGateway, Code: "agent_unavailable", Message: "the Agent did not take the run"}
+	}
+	// The hour and the zone the Agent goes by, which the next booking follows.
+	if reply.Hour != nil && reply.Zone != "" {
+		_, _, err := changeAssistantWake(ctx, f.cp.Store(), w.MembershipID, time.Now(), false, func(x *store.AssistantWake) {
+			x.Hour, x.Zone = *reply.Hour, reply.Zone
+		})
+		if err != nil {
+			return internalErr(err)
+		}
+	}
+	return nil
+}

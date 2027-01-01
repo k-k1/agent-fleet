@@ -203,6 +203,9 @@ func RunDay(ctx context.Context) {
 		case <-t.C:
 		case <-agentKeeper.wake:
 		}
+		if !agentKeeper.mayStart(ctx) {
+			continue
+		}
 		if err := agentKeeper.Morning(ctx); err != nil {
 			log.Printf("assistant: the summary of the morning: %v", err)
 		}

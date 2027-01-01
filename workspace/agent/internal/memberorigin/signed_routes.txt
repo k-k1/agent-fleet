@@ -47,6 +47,7 @@ POST /assistant/answer relay
 POST /assistant/hide relay
 POST /assistant/main direct manager.signAssistantMain conditional
 POST /assistant/voice relay
+POST /assistant/voice direct manager.signAssistantVoice
 POST /assistant/start relay
 POST /connections/teams/confirm relay
 POST /connections/teams/confirm direct teamssignin.API.useSignIn

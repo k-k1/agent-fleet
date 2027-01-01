@@ -33,8 +33,8 @@ var assistantRelays = []agentRelay{
 	{route: "GET /api/assistant/messages/{id}", passive: true}, // a summary that is being written
 	{route: "POST /api/assistant/screen", passive: true},       // the sessions the member has on screen, so that no message is about them
 	{route: "GET /api/assistant/voice", passive: true},
-	// That the first message was shown, and when the Assistant writes. Signed, so that nothing in the workspace can turn it on.
-	{route: "POST /api/assistant/voice", passive: true, sign: signBody},
+	// The Control Plane records the pause switch and the hour on the way (registerAssistantFactRoutes).
+	{route: "POST /api/assistant/voice", sign: signBody, wrapped: true},
 	// "Later" and "Not needed". Signed, so that nothing in the workspace hides what waits.
 	{route: "POST /api/assistant/hide", passive: true, sign: signBody},
 	// The member's press on an option of a session's question. Its receipt is the answer's own.
