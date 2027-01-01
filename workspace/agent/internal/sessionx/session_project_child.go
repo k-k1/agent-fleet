@@ -33,7 +33,7 @@ func (c *createRun) joinProject() bool {
 		if settled, err := c.tryJoin(); err != nil {
 			return refuse(err)
 		} else if settled {
-			return c.coordinatorChildOutside()
+			return true
 		}
 	}
 	return refuse(errors.New("the project or its repository kept changing while the session was being started; try again"))

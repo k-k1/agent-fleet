@@ -95,10 +95,8 @@ type createRun struct {
 	// releaseSpace ends this create's reservation of the space it starts in (reserveSpaceLaunch),
 	// nil when it holds none. createSession defers it, so it outlasts the meta's publication.
 	releaseSpace func()
-	// coordinates is the project the spawning session coordinated when the create was judged, ""
-	// for none; childCopy says the child joins the working copy of a child it started.
-	coordinates string
-	childCopy   bool
+	// childCopy says this spawn was let into the working copy of a child the parent started.
+	childCopy bool
 	// childBlock is the project's text for a child that joins its coordinator's project (joinProject).
 	childBlock string
 	// sharedSiblings are the parent's other children in the working copy this spawn was let into

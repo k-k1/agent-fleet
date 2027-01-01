@@ -139,9 +139,7 @@ func (c *createRun) claimDir() bool {
 			httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
 			return false
 		}
-		if !c.checkCoordinatorShare(grant) {
-			return false
-		}
+		c.childCopy = grant != nil && len(grant.Siblings) > 0
 		c.copyLaunchRefusal = spawnCopyLaunchRefusal(c.launches, c.req.Dir, c.spawnParent, grant)
 		if c.copyLaunchRefusal == nil {
 			c.closeLaunchWatch()

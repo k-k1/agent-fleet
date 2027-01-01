@@ -354,6 +354,11 @@ func titleRealTurns(turns []transcript.Turn) (real []transcript.Turn, queueRun b
 		if t.Sidechain || t.Compact {
 			continue
 		}
+		if t.Role == "user" && t.Project && t.Source == TurnSourceNotice {
+			// A project's prompt with the Agent's own task names no work (projectPrompt.Opening).
+			opening = false
+			continue
+		}
 		if opening && t.Role == "user" {
 			opening = false
 			t.Text, queueRun = envelopePayload(t.Text)

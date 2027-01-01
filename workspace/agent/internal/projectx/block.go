@@ -59,10 +59,10 @@ func Block(p Project, repos []BlockRepo) string {
 // text, the same for every project and not the member's to edit (ADR 0158, note of 2027-01-01).
 const coordinatorRole = "\nYour role: you are the coordinator of this project, and you do not implement.\n" +
 	"- Change no file of a repository, and commit and push nothing, however small the change is.\n" +
-	"- Give every change to a child session (create_session) in a new worktree of one of the " +
-	"project's repositories. A reviewer may share the working copy of a child you started.\n" +
-	"- Your own work is to research, file issues, hand out work, check what the children report, " +
-	"and merge what your user allowed you to merge.\n" +
+	"- Hand the work to one child session (create_session) for each repository it touches, in a " +
+	"new worktree of that repository, which looks after the work there.\n" +
+	"- Your own work is to settle what crosses repositories (order, dependencies), research, file " +
+	"issues, check what the children report, and merge only what your user allowed you to merge.\n" +
 	"- When you have no child slot left, say so to your user and wait. Do not do the work yourself.\n" +
 	"- Answer your user in the language they write in.\n"
 

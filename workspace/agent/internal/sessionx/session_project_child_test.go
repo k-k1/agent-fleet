@@ -212,7 +212,7 @@ func TestTheRoleIsAskedAfterTheList(t *testing.T) {
 }
 
 // A link that leads elsewhere by the time of the start would put the project's text into another
-// repository.
+// repository. The coordinator's limits refuse it: the child would run outside the copy it was let into.
 func TestALinkPointedElsewhereDuringTheStart(t *testing.T) {
 	p := newCoordinatorProbe(t)
 	boss := p.coordinator(nil)
@@ -234,7 +234,7 @@ func TestALinkPointedElsewhereDuringTheStart(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { childJudged = nil })
-	if status, out := p.spawn(boss.Name, map[string]any{"dir": copyDir, "subdir": "link", "worktree": false, "allow_shared_working_copy": true}); errCode(out) != "project_repo_not_usable" {
+	if status, out := p.spawn(boss.Name, map[string]any{"dir": copyDir, "subdir": "link", "worktree": false, "allow_shared_working_copy": true}); errCode(out) != "coordinator_child_place" {
 		t.Errorf("answered %d %v", status, out)
 	}
 }

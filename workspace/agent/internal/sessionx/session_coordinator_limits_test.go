@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
 // A coordinator launched with no task gets the role in the block and the Agent's own opening; a
@@ -141,16 +143,150 @@ func TestTheLimitsEndWithTheRole(t *testing.T) {
 func TestACoordinatorsChildInAListedSVNCopy(t *testing.T) {
 	p := newCoordinatorProbe(t)
 	boss := p.coordinator(nil)
-	dir := filepath.Join(p.home, "repos", "app")
-	if err := os.RemoveAll(filepath.Join(dir, ".git")); err != nil {
+	dir := filepath.Join(p.home, "repos", "legacy")
+	admin, err := exec.LookPath("svnadmin")
+	if err != nil {
+		t.Skip("subversion is not installed")
+	}
+	origin := filepath.Join(p.home, "svn-origin")
+	for _, cmd := range [][]string{{admin, "create", origin}, {"svn", "checkout", "file://" + origin, dir}} {
+		if out, err := exec.Command(cmd[0], cmd[1:]...).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %v: %s", cmd, err, out)
+		}
+	}
+	now, err := projectx.Get(p.project.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(filepath.Join(dir, ".svn"), 0o755); err != nil {
+	if _, err := projectx.Update(context.Background(), now.ID, now.Revision, projectx.Draft{Name: now.Name,
+		Repos: []projectx.RepoRef{{Folder: "app"}, {Folder: "legacy"}}}); err != nil {
 		t.Fatal(err)
 	}
-	c := &createRun{w: httptest.NewRecorder(), req: &CreateReq{Dir: dir}, spawnParent: boss.Name}
-	if !c.checkCoordinatorChild() {
-		t.Errorf("refused: %s", c.w.(*httptest.ResponseRecorder).Body)
+	m := p.child(boss.Name, map[string]any{"dir": dir, "worktree": false})
+	if m.Dir != dir || m.ProjectID != p.project.ID {
+		t.Errorf("the child is %+v", m)
+	}
+}
+
+// commitLink puts a link into the repository, so that a new worktree has it too.
+func commitLink(t *testing.T, repo, name, target string) {
+	t.Helper()
+	if err := os.Symlink(target, filepath.Join(repo, name)); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", name}, {"-c", "user.name=x", "-c", "user.email=x@example.com", "commit", "-m", "link"}} {
+		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+}
+
+// A subdir that is a link out of the copy the child was let into would start it somewhere else.
+func TestACoordinatorsChildStaysInItsCopy(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	boss := p.coordinator(nil)
+	other := filepath.Join(p.home, "repos", "other")
+	gitInit(t, other)
+	now, err := projectx.Get(p.project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := projectx.Update(context.Background(), now.ID, now.Revision, projectx.Draft{Name: now.Name,
+		Repos: []projectx.RepoRef{{Folder: "app"}, {Folder: "other"}}}); err != nil {
+		t.Fatal(err)
+	}
+	commitLink(t, p.repo, "away", other)
+
+	before := p.sideEffects()
+	status, out := p.spawn(boss.Name, map[string]any{"subdir": "away"})
+	if status != http.StatusConflict || errCode(out) != "coordinator_child_place" {
+		t.Errorf("a new worktree that leads into a listed repository: %d %v", status, out)
+	}
+	if after := p.sideEffects(); !reflect.DeepEqual(after, before) {
+		t.Errorf("left behind %+v", after)
+	}
+
+	first := p.child(boss.Name, nil)
+	status, out = p.spawn(boss.Name, map[string]any{"dir": first.Dir, "subdir": "away", "worktree": false,
+		"allow_shared_working_copy": true, "initial_prompt": "Review."})
+	if status != http.StatusConflict || errCode(out) != "coordinator_child_place" {
+		t.Errorf("a shared copy that leads out: %d %v", status, out)
+	}
+}
+
+// A repository that took the listed folder is not touched, not even by a branch.
+func TestACoordinatorMakesNothingInAReplacedRepository(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	boss := p.coordinator(nil)
+	if err := os.Rename(p.repo, p.repo+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	gitInit(t, p.repo)
+	if out, err := exec.Command("git", "-C", p.repo, "-c", "user.name=x", "-c", "user.email=x@example.com",
+		"commit", "--allow-empty", "--amend", "-m", "another").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	branches := func() string {
+		out, err := exec.Command("git", "-C", p.repo, "branch", "--format=%(refname)").CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		return string(out)
+	}
+	before, had := p.sideEffects(), branches()
+	status, out := p.spawn(boss.Name, nil)
+	if status != http.StatusConflict || errCode(out) != "coordinator_child_place" {
+		t.Errorf("%d %v", status, out)
+	}
+	if after := p.sideEffects(); !reflect.DeepEqual(after, before) || branches() != had {
+		t.Errorf("left behind %+v, branches %q", after, branches())
+	}
+}
+
+// The role as it is when the folder is settled decides, not the one the create began with.
+func TestTheRoleAtTheEndDecides(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	boss := p.coordinator(nil)
+	place := func() bool {
+		c := &createRun{w: httptest.NewRecorder(), req: &CreateReq{Dir: p.repo, projectID: p.project.ID}, spawnParent: boss.Name}
+		return c.checkCoordinatorPlacement()
+	}
+	// The parent was no coordinator when the create was first judged, and is one again by now.
+	if place() {
+		t.Error("a child in the repository's own copy passed")
+	}
+	p.coordinator(map[string]any{"coordinator_replaces": boss.Name})
+	if !place() {
+		t.Error("the limits outlived the role")
+	}
+}
+
+// The Agent's own task is not the member's, in the mirror or in a title.
+func TestTheOpeningIsNotTheMembers(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	status, out := p.coordinate(map[string]any{"initial_prompt": ""})
+	if status/100 != 2 {
+		t.Fatalf("launch: %d %v", status, out)
+	}
+	name := out["name"].(string)
+	stored, _ := projectPrompts.Read(name)
+	turns := []transcript.Turn{{Role: "user", Text: stored.prompt("claude", false)}}
+	tagInjectedTurns(name, turns)
+	if turns[0].Source != TurnSourceNotice || !turns[0].Project {
+		t.Errorf("the turn is %q, project %v", turns[0].Source, turns[0].Project)
+	}
+	if real, _ := titleRealTurns(turns); len(real) != 0 {
+		t.Errorf("a title would be made of %+v", real)
+	}
+	// The same sentence from a member is theirs.
+	status, out = p.signed(HandleProjectLaunch, map[string]any{"kind": "claude", "project_id": p.project.ID,
+		"project_repo": "app", "initial_prompt": projectx.CoordinatorOpening})
+	if status/100 != 2 {
+		t.Fatalf("launch: %d %v", status, out)
+	}
+	own, _ := projectPrompts.Read(out["name"].(string))
+	if own.Opening || own.memberTask() != projectx.CoordinatorOpening || own.source() != "" {
+		t.Errorf("a member's task is taken for the Agent's: %+v", own)
 	}
 }
 
@@ -216,6 +352,20 @@ func TestTheGuardRefusesRepositoryFiles(t *testing.T) {
 		}
 	}
 
+	// A clone under a folder the coordinator writes in is a repository all the same.
+	for _, root := range []string{scratch, paths.SessionWorkDir(boss.Name), boss.Dir} {
+		clone := filepath.Join(root, "clone")
+		must(os.MkdirAll(clone, 0o755))
+		gitInit(t, clone)
+		co := filepath.Join(root, "svn-copy")
+		must(os.MkdirAll(filepath.Join(co, ".svn"), 0o755))
+		must(os.WriteFile(filepath.Join(co, ".svn", "wc.db"), nil, 0o644))
+		for _, dir := range []string{clone, co} {
+			if got := deny(file(filepath.Join(dir, "f")), boss.Dir); got == "" {
+				t.Errorf("%s: allowed", dir)
+			}
+		}
+	}
 	// A home directory that is itself a working copy does not take what a coordinator needs.
 	gitInit(t, p.home)
 	for _, path := range []string{filepath.Join(boss.Dir, "notes.md"), filepath.Join(paths.SessionWorkDir(boss.Name), "body.md"),

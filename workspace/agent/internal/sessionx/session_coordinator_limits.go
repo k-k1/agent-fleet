@@ -9,9 +9,10 @@ package sessionx
 // (ADR 0158, "What this does not protect").
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
@@ -38,7 +39,7 @@ func coordinatorRefusal(project, why string) *SpawnRefusal {
 }
 
 // checkCoordinatorChild refuses, before anything is made, a child that a coordinator may not start.
-// A shared working copy is judged once it is known whose it is (claimDir).
+// A shared working copy is judged only at the end (checkCoordinatorPlacement).
 func (c *createRun) checkCoordinatorChild() bool {
 	project, err := coordinatedProject(c.spawnParent)
 	if err != nil {
@@ -48,7 +49,6 @@ func (c *createRun) checkCoordinatorChild() bool {
 	if project == "" {
 		return true
 	}
-	c.coordinates = project
 	why := ""
 	switch {
 	case c.req.Space != nil:
@@ -65,15 +65,21 @@ func (c *createRun) checkCoordinatorChild() bool {
 		}
 		place := PlaceOf(workingCopyAbove(dir))
 		folder := baseFolder(place)
-		p, err := projectx.Get(project)
-		if err != nil {
+		if folder == "" {
+			why = dir + " is in no repository of the project"
+			break
+		}
+		// Asked before a worktree is made: another repository under the listed name would keep the
+		// branch after the refusal.
+		_, err := projectx.ForLaunch(c.r.Context(), project, folder)
+		switch {
+		case errors.Is(err, projectx.ErrNotListed):
+			why = dir + " is in no repository of the project"
+		case errors.Is(err, projectx.ErrRepoNotUsable):
+			why = dir + " is not known to hold the repository the project lists (it has to be linked again)"
+		case err != nil:
 			httpx.WriteErr(c.w, http.StatusInternalServerError, "projects_unavailable", err.Error())
 			return false
-		}
-		listed := folder != "" && slices.ContainsFunc(p.Repos, func(r projectx.Repo) bool { return r.Folder == folder })
-		switch {
-		case !listed:
-			why = dir + " is in no repository of the project"
 		case !c.req.Worktree && (place.Kind != session.PlaceRepo || !isSvnRepo(filepath.Join(gitx.ReposRoot(), folder))):
 			why = "a child does not work in a repository's own working copy"
 		}
@@ -86,34 +92,72 @@ func (c *createRun) checkCoordinatorChild() bool {
 	return true
 }
 
-// checkCoordinatorShare is checkCoordinatorChild for a shared working copy: only that of a child
-// the coordinator started. A grant with no siblings is the coordinator's own folder, and no grant
-// is a folder nobody answers for.
-func (c *createRun) checkCoordinatorShare(grant *sharedCopyGrant) bool {
-	if c.coordinates == "" || !c.req.AllowSharedWorkingCopy {
-		return true
-	}
-	if grant == nil || len(grant.Siblings) == 0 {
-		ref := coordinatorRefusal(c.coordinates, c.req.Dir+" is not the working copy of a child you started")
-		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
+// checkCoordinatorPlacement judges where the child will run, as the role is now. It runs once the
+// working copy is settled and the child has joined, or not.
+func (c *createRun) checkCoordinatorPlacement() bool {
+	project, err := coordinatedProject(c.spawnParent)
+	if err != nil {
+		httpx.WriteErr(c.w, http.StatusInternalServerError, "projects_unavailable", err.Error()+c.undoWorktree())
 		return false
 	}
-	c.childCopy = true
-	return true
-}
-
-// coordinatorChildOutside refuses a coordinator's child that did not join the project: the folder
-// was judged too early to be sure, or turned out to hold something else. One that joins a child's
-// copy is allowed wherever that copy is.
-func (c *createRun) coordinatorChildOutside() bool {
-	if c.coordinates == "" || c.childCopy || c.req.projectID != "" {
+	if project == "" {
 		return true
 	}
-	now, err := coordinatedProject(c.spawnParent)
-	if err == nil && now != c.coordinates {
-		return true // not the coordinator any more
+	why := c.coordinatorPlacement(project)
+	if why == "" {
+		return true
 	}
-	ref := coordinatorRefusal(c.coordinates, c.req.Dir+" is not known to hold a repository of the project (one that is shown as missing has to be linked again)")
-	httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message+c.undoWorktree())
+	branch := ""
+	if c.createdWorktree != "" && !c.req.UseExisting {
+		branch = c.created.Branch
+	}
+	ref := coordinatorRefusal(project, why)
+	left := c.undoWorktree()
+	if left == "" && branch != "" {
+		left = fmt.Sprintf(" (the branch %q made for this launch is still there)", branch)
+	}
+	httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message+left)
 	return false
+}
+
+// coordinatorPlacement is why the child may not run where it would, "" when it may.
+func (c *createRun) coordinatorPlacement(project string) string {
+	if c.req.Space != nil || strings.TrimSpace(c.req.RemoteURL) != "" {
+		return "its children do not run in spaces or new clones"
+	}
+	cwd := session.Meta{Dir: c.req.Dir, Subdir: c.subdir, SubdirOwned: c.req.subdirOwned}.CWD()
+	root := workingCopyAbove(cwd)
+	dir, err := filepath.EvalSymlinks(c.req.Dir)
+	if err != nil {
+		return c.req.Dir + " could not be read"
+	}
+	const leaves = "the folder the child would run in is not in that working copy"
+	switch {
+	case c.childCopy:
+		if root != dir {
+			return leaves
+		}
+		return "" // wherever the child's copy is
+	case c.req.Worktree:
+		if c.createdWorktree == "" {
+			return "no new worktree was made for the child"
+		}
+		if root != dir {
+			return leaves
+		}
+	case c.req.AllowSharedWorkingCopy:
+		return c.req.Dir + " is not the working copy of a child you started"
+	default:
+		place := PlaceOf(root)
+		if root != workingCopyAbove(c.req.Dir) {
+			return leaves
+		}
+		if place == nil || place.Kind != session.PlaceRepo || !isSvnRepo(root) {
+			return "a child does not work in a repository's own working copy"
+		}
+	}
+	if c.req.projectID != project {
+		return c.req.Dir + " is not known to hold a repository of the project (one that is shown as missing has to be linked again)"
+	}
+	return ""
 }

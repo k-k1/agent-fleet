@@ -80,27 +80,35 @@ func projectGuard(args []string, stdin io.Reader, stdout io.Writer) {
 		PermissionDecision: "deny",
 		PermissionDecisionReason: "You are the coordinator of a project and you do not change repository files; " +
 			path + " is in the working copy " + copyDir + ". Give this change to a child session (create_session) " +
-			"in a new worktree of a repository of the project. Your own folder, $AF_WORK_DIR and temporary folders stay writable.",
+			"in a new worktree of a repository of the project. Your own folder, $AF_WORK_DIR and temporary folders stay writable outside working copies.",
 	}})
 }
 
 // repositoryTouched is the working copy a write to path would change, "" for none. A path is read
 // both ways: as the kernel opens it, and with `..` taken out first, as a CLI can do before it opens.
+//
+// The nearest working copy decides, also under a temporary folder: a clone there is a repository
+// like any other. The one exception is a copy that holds the home directory (dotfiles in git),
+// which would otherwise take the coordinator's own folders with it.
 func repositoryTouched(path string, m session.Meta) string {
-	var writable []string
-	for _, r := range append(guardTempRoots(), m.Dir, filepath.Join(paths.HomeDir(), ".af-work"), paths.ClaudeConfigDir()) {
+	home := mustPhysical(paths.HomeDir())
+	var own []string
+	for _, r := range append(guardTempRoots(), m.Dir, paths.SessionWorkDir(m.Name), paths.ClaudeConfigDir()) {
 		// A root that holds the home directory would open everything.
-		if p, ok := physicalPath(r); ok && !under(p, mustPhysical(paths.HomeDir())) && r != "" {
-			writable = append(writable, p)
+		if p, ok := physicalPath(r); ok && !under(p, home) {
+			own = append(own, p)
 		}
 	}
 	for _, reading := range []string{path, filepath.Clean(path)} {
 		p, ok := physicalPath(reading)
-		if !ok || slices.ContainsFunc(writable, func(root string) bool { return under(root, p) }) {
+		if !ok {
 			continue
 		}
 		for dir := filepath.Dir(p); ; dir = filepath.Dir(dir) {
 			if gitx.IsGitRepo(dir) || svnx.IsRepo(dir) {
+				if under(dir, home) && slices.ContainsFunc(own, func(root string) bool { return under(root, p) }) {
+					break
+				}
 				return dir
 			}
 			if dir == filepath.Dir(dir) {

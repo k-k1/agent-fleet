@@ -62,12 +62,12 @@ Its conversation appears in the project's pane, beside the other sessions; in a 
 
 ### What a coordinator does and does not do
 
-Every coordinator is given the same text about its role, which you cannot edit. It changes no repository file, and commits and pushes nothing, however small the change. It researches, files issues, hands work to child sessions, checks their reports, and merges what you allowed it to merge. When it has no child slot left it says so and waits. It answers in your language. The project's working sessions do not get this text.
+Every coordinator is given the same text about its role, which you cannot edit. It changes no repository file, and commits and pushes nothing, however small the change. It hands the work to one child session for each repository, in a new worktree, which looks after the work there. The coordinator itself settles what crosses repositories (order, dependencies), researches, files issues, checks the reports, and merges only what you allowed it to merge. A child cannot start sessions of its own. When it has no child slot left it says so and waits. It answers in your language. The project's working sessions do not get this text.
 
 The Agent also enforces two limits, for the project's current coordinator only. They end when you replace it.
 
 - **Where it can start a child**: in a new worktree of a repository on the project's list. A reviewer may also join the working copy of a child it started. An SVN repository has no worktree, so there the child works in the listed working copy itself, if nobody is using it. Anything else is refused, and the refusal says what to do instead.
-- **Editing files (Claude Code)**: the tools that edit files are refused inside any repository's working copy, also through a symlink. Its own folder, its work folder (`$AF_WORK_DIR`), temporary folders and Claude's own memory stay writable. A coordinator that was already running when the Agent was updated gets this limit at its next start.
+- **Editing files (Claude Code)**: the tools that edit files are refused inside any repository's working copy, also through a symlink. Its own folder, its work folder (`$AF_WORK_DIR`), temporary folders and Claude's own memory stay writable, except a repository cloned under one of them. A coordinator that was already running when the Agent was updated gets this limit at its next start.
 
 **Codex has the text but not the edit limit.** Its sandbox could not run commands in a Workspace (measured with codex-cli 0.180.0), so a Codex coordinator is kept to its role by the text alone.
 
