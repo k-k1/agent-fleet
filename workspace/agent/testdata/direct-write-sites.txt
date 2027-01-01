@@ -71,6 +71,5 @@
 1 internal/usagesvc/testsupport.go
 1 internal/usagesvc/usage_fold.go
 1 internal/usagesvc/usage_rollup.go
-1 internal/userinstr/userinstr.go
 1 node_install.go
 1 repo_jobs.go

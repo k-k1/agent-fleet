@@ -29,6 +29,8 @@ After saving, the screen shows "**Saved (applies to new sessions; lcpp from its 
 
 - **It applies to sessions started afterwards.** A running session keeps what it read when it started. Only lcpp picks it up in running sessions, from the next turn.
 - The instructions apply to the current user, are not committed to repositories and do not affect other members.
+- If the instructions were changed on another screen since you opened this one, **Save** does not write. Your text stays in the box and the saved one appears below it: press **Save** again to replace it, or **Cancel** to take it. Changes to different parts, such as the text on one screen and a switch on another, are both kept.
+- After the Console is updated, a page that was already open asks you to reload it before it can save.
 - The limit is 8192 bytes. Keep instructions concise because they consume context in every session.
 
 > [!WARNING]

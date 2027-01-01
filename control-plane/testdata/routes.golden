@@ -825,6 +825,7 @@ GET /api/usage/me/monthly
 GET /api/usage/series
 GET /api/user-notes
 PUT /api/user-notes
+POST /api/user-notes/edit
 GET /api/user-notes/preview
 GET /api/version
 GET /api/whoami

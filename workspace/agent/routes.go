@@ -643,6 +643,7 @@ func buildMux() *http.ServeMux {
 	// User instructions (docs/log/60) — the layer between fleet policy and project instructions.
 	mux.HandleFunc("GET /user-notes", handleUserNotesGet)
 	mux.HandleFunc("PUT /user-notes", handleUserNotesPut)
+	mux.Handle("POST /user-notes/edit", memberorigin.Require(maxUserNotesEditBytes, http.HandlerFunc(handleUserNotesEdit)))
 	mux.HandleFunc("GET /user-notes/preview", handleUserNotesPreview)
 	// Live model catalogs (codex: `codex debug models` / opencode: `opencode models`)
 	// for the Console's launch model picker.
