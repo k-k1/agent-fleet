@@ -812,3 +812,16 @@ member takes it up; one sent after the pause waits behind it (`blocked_on: "paus
 ## Note 2027-01-01: where a project's coordinator starts a child ([0158](0158-projects.md), #7625)
 
 The current coordinator of a project is held to more than decision 7: a child of it starts only in a new worktree of a repository on the project's list (an SVN working copy of the list is used in place), and the one shared copy it may enter is that of a child it started. Its own folder is not shared. Every other session follows decision 7 as before, and so does a coordinator once it is replaced.
+
+## Note 2027-01-02: the member's session limit covers what sessions start (#7628)
+
+Decided by the owner on 2027-01-01. The child cap (decision 6) bounds one parent, not a Workspace. The member's concurrent-session
+limit now also applies to starts that the Control Plane does not see.
+
+- The Control Plane owns the number and serves it (`GET /internal/session-limit`, token `AF_SESSION_LIMIT_TOKEN`, 0 for none and for the
+  native runtime). The Agent pulls it every minute, and again before it refuses.
+- The Agent judges and reserves in one step, for every launch, so that two starts cannot take the last place. It refuses a create (a
+  schedule's excepted, as before), a tool's or automatic `/start`, and input to a stopped Managed session that the member did not type
+  (`429 quota_sessions`). The member's own Start and typing go over the limit, as resuming always has in the Console.
+- **Unknown is no limit**: an older Control Plane, an unreachable one before the first answer, and a deployment without the bridge keep
+  the earlier behaviour. A failed pull keeps the last answer. This matches the Control Plane's own check, which passes when it cannot count.
