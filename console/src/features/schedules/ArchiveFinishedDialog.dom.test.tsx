@@ -131,6 +131,27 @@ it("sends nothing without the schedule list, and drops a session reused since it
   expect(sent()).toEqual([["r2"]]);
 });
 
+it("opens both menus by a long press, without also opening or unfolding what was pressed", async () => {
+  await render([run(1), run(2, { alive: true })]);
+  vi.useFakeTimers();
+  const press = async (el: Element) => {
+    const touches = [{ clientX: 5, clientY: 5, identifier: 1, target: el }] as unknown as Touch[];
+    const down = Object.assign(new MouseEvent("pointerdown", { bubbles: true }), { pointerType: "touch" });
+    await act(async () => void el.dispatchEvent(down));
+    await act(async () => void el.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, cancelable: true, touches })));
+    await act(async () => void (await vi.advanceTimersByTimeAsync(600)));
+    await act(async () => void el.dispatchEvent(new TouchEvent("touchend", { bubbles: true, cancelable: true })));
+    await click(el); // the click a browser may still send for the lift
+  };
+  await press(fold());
+  expect(items()).toHaveLength(2);
+  expect(fold().getAttribute("aria-expanded")).toBe("false");
+  await act(async () => void document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+  await press(host.querySelector(".sched-sess-main")!);
+  expect(items().length).toBeGreaterThan(2);
+  vi.useRealTimers();
+});
+
 it("offers no menu while the workspace is stopped", async () => {
   useWorkspaceStore.setState({ state: "stopped" });
   await render([run(1)]);
