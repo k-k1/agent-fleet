@@ -3,7 +3,7 @@
 //
 // Opening the view collects the facts again. It never starts the workspace: while that is stopped,
 // only what the Control Plane holds is shown, and the view says so.
-import { createContext, Fragment, useCallback, useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, useCallback, useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent, KeyboardEvent, ReactNode, RefObject } from "react";
 import { ViewHead } from "../../ui/ViewHead.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -32,7 +32,11 @@ import { useAssistantAsked, useSettingsChanged } from "./open.ts";
 import { messageShown } from "./talk.ts";
 import { useNotificationStore } from "../notifications/store.ts";
 import { unseenAssistantEventIDs } from "../notifications/read.ts";
-import type { Destination, Fact, HideUntil, MainView, May, Message, SaidOf, Source, Thread, ThreadLine, Voice } from "./api.ts";
+import type { Destination, DraftRef, Fact, HideUntil, MainView, May, Message, SaidOf, Source, Thread, ThreadLine, Voice } from "./api.ts";
+import { DraftLaunch } from "./DraftLaunch.tsx";
+import { foundOf, inMessage, sourceItems } from "./found.ts";
+import { FoundPart, FoundTodo, HiddenRecord } from "./Found.tsx";
+import { Hide } from "./hide.ts";
 import { FIRST, FirstMessage } from "./FirstMessage.tsx";
 import { factActions } from "./actions.ts";
 import { Answer, questionFor } from "./Answer.tsx";
@@ -91,6 +95,8 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
   // What the settings answered since the last load began, also before there is a view.
   const changed = useRef<May | undefined>(undefined);
   const [hiding, setHiding] = useState(false);
+  // The suggestion whose launch dialog is open.
+  const [drafting, setDrafting] = useState<DraftRef | null>(null);
   const prefix = useId();
   const panel = useRef<HTMLDivElement>(null);
 
@@ -136,7 +142,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
     if (look && r.workspace !== "read") return false;
     knowsLook.current = r.voice?.terms !== undefined;
     setFailed(false);
-    const messages = r.messages?.map((m) => (m.said?.state === "writing" && dropped.current.has(m.id) ? drop(m) : m));
+    const messages = r.messages?.map((m) => (dropped.current.has(m.id) ? drop(m) : m));
     const older = hidesThen !== hides.current;
     const may = changed.current as May | undefined; // set while the answer was awaited
     setView((now) => {
@@ -181,22 +187,25 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
   // A summary that is being written, and a destination that is being found out, are asked for alone:
   // a load collects everything.
   const writing = view?.messages?.find((m) => m.said?.state === "writing")?.id;
+  // The sources are read after the summary is written, and take longer.
+  const finding = view && view.messages?.find((m) => foundOf(m, view)?.state === "writing")?.id;
+  const following = writing ?? finding;
   const checking = !!view?.voice?.checking;
   const [tick, setTick] = useState(0);
   const looks = useRef(0);
   useEffect(() => {
     looks.current = 0;
-  }, [writing, checking]);
+  }, [following, checking]);
   useEffect(() => {
-    if (!writing && !checking) return;
+    if (!following && !checking) return;
     // The Agent ends both by itself. When it no longer answers, or no longer knows the message, the
     // view ends them.
     const giveUp = () => {
-      if (writing) dropped.current.add(writing);
+      if (following) dropped.current.add(following);
       setView((now) => now && {
         ...now,
         voice: now.voice && { ...now.voice, checking: false },
-        messages: now.messages?.map((m) => (m.id === writing ? drop(m) : m)),
+        messages: now.messages?.map((m) => (m.id === following ? drop(m) : m)),
       });
     };
     let gone = false;
@@ -205,18 +214,18 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
       if (!document.hidden) {
         const late = setTimeout(() => ctl.abort(), MAX_WAIT_MS);
         const [m, v] = await Promise.all([
-          writing ? assistantMessage(writing, ctl.signal).catch(() => null) : null,
+          following ? assistantMessage(following, ctl.signal).catch(() => null) : null,
           checking ? assistantVoice(ctl.signal).catch(() => null) : null,
         ]);
         clearTimeout(late);
         if (gone || rev !== getFoldScopeRev()) return;
-        if (++looks.current >= MAX_LOOKS) return giveUp();
+        if (++looks.current >= (writing ? MAX_LOOKS : MAX_FIND_LOOKS)) return giveUp();
         if (m && "error" in m && (m.error.status === 404 || m.error.code === "http_404")) {
           giveUp();
           void load();
           return;
         }
-        if (m && "id" in m && m.said?.state !== "writing") {
+        if (m && "id" in m) {
           setView((now) => now && { ...now, messages: now.messages?.map((x) => (x.id === m.id ? m : x)) });
         }
         if (v && "seen" in v) {
@@ -232,7 +241,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
       clearTimeout(timer);
       ctl.abort();
     };
-  }, [writing, checking, tick, rev, putVoice, load]);
+  }, [following, writing, checking, tick, rev, putVoice, load]);
 
   // One the view stopped following still holds the press back, until a load says that it ended.
   const holding = view?.messages?.find(unfinished)?.id;
@@ -251,7 +260,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
   };
   const reload = useCallback(() => load(), [load]);
   // One at a time: of two answers it would not be known which state is the later one.
-  const hide = async (f: Fact, until: HideUntil) => {
+  const hide = async (f: Pick<Fact, "key" | "version">, until: HideUntil) => {
     if (hiding) return;
     setHiding(true);
     const pressed = document.activeElement;
@@ -395,7 +404,8 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
     panel.current?.focus(); // the button that was pressed goes away with its panel
   };
 
-  const count = view ? inSight(view).length : 0;
+  const items = view ? sourceItems(view) : undefined;
+  const count = view ? inSight(view).length + items!.proposals.length + items!.records.length : 0;
   const startWs = useWorkspaceStore((s) => s.start);
   return (
     <div className="asstmain">
@@ -443,13 +453,14 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
       {!view && !failed && <p className="asstmain-note">{tr("common.loading")}</p>}
       <div className="asstmain-panel" ref={panel} role="tabpanel" id={`${prefix}-panel`} aria-labelledby={`${prefix}-tab-${tab}`} tabIndex={-1}>
         <Hide.Provider value={{ busy: hiding, hide }}>
-        {view && tab === "talk" && <Talk key={asked} goTo={goTo} view={view} newFrom={newFrom} place={place} onTodo={toTodo} onSeen={seen} reload={reload} first={view.workspace === "read" && view.voice && first && <FirstMessage key={first === NOWHERE ? first : `${first.kind} ${first.route}`} to={first === NOWHERE ? undefined : first} voice={view.voice} turn={turn} />}>
+        {view && tab === "talk" && <Talk key={asked} goTo={goTo} view={view} newFrom={newFrom} place={place} onTodo={toTodo} onSeen={seen} reload={reload} draft={setDrafting} first={view.workspace === "read" && view.voice && first && <FirstMessage key={first === NOWHERE ? first : `${first.kind} ${first.route}`} to={first === NOWHERE ? undefined : first} voice={view.voice} turn={turn} />}>
             {view.workspace === "read" && view.voice && (
               <Foot voice={view.voice} pausedAbove={!!first} busy={loading || !!writing} onRefresh={refresh} turn={turn} />
             )}
           </Talk>}
-        {view && tab === "todo" && <Todo view={view} reload={reload} />}
+        {view && tab === "todo" && <Todo view={view} reload={reload} draft={setDrafting} />}
         </Hide.Provider>
+        {drafting && <DraftLaunch key={drafting.message + drafting.key} target={drafting} rev={rev} onClose={() => setDrafting(null)} onStarted={() => void load()} />}
         {/* Mounted under both tabs: a press goes on while the member looks at the other one. */}
         <Ask hidden={tab !== "talk"} rev={rev} running={wsState === "running"} />
       </div>
@@ -457,7 +468,6 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
   );
 }
 
-const Hide = createContext<{ busy: boolean; hide(f: Fact, until: HideUntil): Promise<void> }>({ busy: false, hide: async () => {} });
 const inSight = (view: MainView) => view.facts.filter((f) => !outOfSight(f, view));
 
 const NONE: Thread[] = [];
@@ -466,9 +476,14 @@ const NOWHERE = "nowhere";
 const POLL_MS = 3000;
 const LATEST_MS = 60_000;
 const MAX_LOOKS = 100; // longer than the Agent waits for a call
+const MAX_FIND_LOOKS = 320; // longer than it gives the sources and their call
 const MAX_WAIT_MS = 10_000;
 
-const drop = (m: Message): Message => ({ ...m, said: { state: "dropped" } });
+const drop = (m: Message): Message => ({
+  ...m,
+  ...(m.said?.state === "writing" && { said: { state: "dropped" } }),
+  ...(m.found?.state === "writing" && { found: { ...m.found, state: "dropped" } }),
+});
 /** The Agent may still write it. */
 const unfinished = (m: Message) => m.said?.state === "writing" || m.said?.state === "dropped";
 
@@ -536,7 +551,7 @@ function waitingFact(l: ThreadLine, view: MainView): Fact | undefined {
   return q && q.ask.created !== t.created ? undefined : f;
 }
 
-function Talk({ view, newFrom, goTo, place, onTodo, onSeen, reload, first, children }: { view: MainView; newFrom: string | null; goTo: RefObject<string>; place: RefObject<Place | null>; onTodo(): void; onSeen(ids: string[]): void; reload(): Promise<boolean>; first?: ReactNode; children?: ReactNode }) {
+function Talk({ view, newFrom, goTo, place, onTodo, onSeen, reload, draft, first, children }: { view: MainView; newFrom: string | null; goTo: RefObject<string>; place: RefObject<Place | null>; onTodo(): void; onSeen(ids: string[]): void; reload(): Promise<boolean>; draft(ref: DraftRef): void; first?: ReactNode; children?: ReactNode }) {
   const tr = useT();
   const messages = view.messages ?? [];
   const opens = useOpens();
@@ -638,7 +653,7 @@ function Talk({ view, newFrom, goTo, place, onTodo, onSeen, reload, first, child
               {latest.get(waitOf(m)?.key ?? "") === m.id && !outOfSight(waitOf(m)!, view) && <Answer key={waitOf(m)!.version} f={waitOf(m)!} view={view} reload={reload} />}
             </ThreadMessage>
           ) : (
-            <Summary m={m} view={view} onTodo={onTodo} reload={reload} starts={(key) => latest.get(key) === m.id} />
+            <Summary m={m} view={view} onTodo={onTodo} reload={reload} draft={draft} starts={(key) => latest.get(key) === m.id} />
           )}
         </div>
         </Fragment>
@@ -649,8 +664,14 @@ function Talk({ view, newFrom, goTo, place, onTodo, onSeen, reload, first, child
   );
 }
 
-function Summary({ m, view, onTodo, reload, starts }: { m: Message; view: MainView; onTodo(): void; reload(): Promise<boolean>; starts(key: string): boolean }) {
+function Summary({ m, view, onTodo, reload, draft, starts }: { m: Message; view: MainView; onTodo(): void; reload(): Promise<boolean>; draft(ref: DraftRef): void; starts(key: string): boolean }) {
   const tr = useT();
+  const opens = useOpens();
+  const found = foundOf(m, view);
+  const part = found && inMessage(found, view);
+  // The sources can have given something, or not have told everything, where no fact waits.
+  const gave = !!part && part.proposals.length + part.listed.length + part.more > 0;
+  const untold = !!found && (found.state !== "done" || !!found.problems?.length);
   const facts = m.facts ?? [];
   const more = m.more ?? 0;
   const unsure = m.unsure ?? [];
@@ -663,7 +684,7 @@ function Summary({ m, view, onTodo, reload, starts }: { m: Message; view: MainVi
       </time>
       <p>
         {said?.opening ||
-          (facts.length ? tCount(opening, facts.length + more) : tr(unsure.length ? "asst.main.opening_unsure" : m.hidden ? "asst.main.todo_rest" : "asst.main.opening_none"))}
+          (facts.length ? tCount(opening, facts.length + more) : tr(gave ? "asst.main.found.opening" : unsure.length || untold ? "asst.main.opening_unsure" : m.hidden ? "asst.main.todo_rest" : "asst.main.opening_none"))}
       </p>
       {m.said && !said && (
         <p className="asstmain-faint" role="status">
@@ -673,6 +694,7 @@ function Summary({ m, view, onTodo, reload, starts }: { m: Message; view: MainVi
       {facts.map((f) => (
         <Proposal key={f.key} f={f} advises={!!said && !lapsed(said, view)} said={said?.proposals?.find((p) => p.key === f.key)} view={view} reload={reload} starts={starts(f.key)} />
       ))}
+      {found && <FoundPart f={found} message={m.id} view={view} opens={opens} draft={draft} onTodo={onTodo} />}
       {said && <p className="asstmain-faint">{tr("asst.main.said.by")}</p>}
       {unsure.length > 0 && (
         <p className="asstmain-faint">
@@ -798,18 +820,22 @@ function Actions({ f, main, children }: { f: Fact; main?: boolean; children?: Re
   );
 }
 
-function Todo({ view, reload }: { view: MainView; reload(): Promise<boolean> }) {
+function Todo({ view, reload, draft }: { view: MainView; reload(): Promise<boolean>; draft(ref: DraftRef): void }) {
   const tr = useT();
   const gaps = gapSources(view);
   const facts = inSight(view);
   const hidden = view.facts.filter((f) => typeof outOfSight(f, view) === "object");
+  const opens = useOpens();
+  const items = sourceItems(view);
+  const found = items.proposals.length + items.records.length;
   const off = view.voice?.sources?.filter((s) => s.off) ?? [];
-  const whole = view.workspace === "read" && gaps.length === 0 && !hidden.length && !off.length;
+  const whole = view.workspace === "read" && gaps.length === 0 && !hidden.length && !off.length && !items.hidden.length;
+  const unsure = !!gaps.length || !!items.problems.length || view.workspace !== "read";
   const [open, setOpen] = useState(false);
   return (
     <div className="asstmain-body">
       <p className="asstmain-faint">{tr("asst.main.as_of", { time: fmtDateTime(view.collectedAt) })}</p>
-      {facts.length === 0 && <p>{tr(whole ? "asst.main.todo_none" : gaps.length || view.workspace !== "read" ? "asst.main.todo_unsure" : "asst.main.todo_rest")}</p>}
+      {facts.length === 0 && !found && <p>{tr(whole && !unsure ? "asst.main.todo_none" : unsure ? "asst.main.todo_unsure" : "asst.main.todo_rest")}</p>}
       {groupFacts(facts).map((g) => (
         <section key={g.kind}>
           <h3 className="asstmain-head">
@@ -833,10 +859,11 @@ function Todo({ view, reload }: { view: MainView; reload(): Promise<boolean> }) 
           </ul>
         </section>
       ))}
-      {hidden.length > 0 && (
+      <FoundTodo items={items} view={view} opens={opens} draft={draft} />
+      {hidden.length + items.hidden.length > 0 && (
         <section>
           <button type="button" className="linklike" aria-expanded={open} onClick={() => setOpen(!open)}>
-            {tCount("asst.main.hide.count", hidden.length)}
+            {tCount("asst.main.hide.count", hidden.length + items.hidden.length)}
           </button>
           {open && (
             <ul className="asstmain-list">
@@ -844,6 +871,11 @@ function Todo({ view, reload }: { view: MainView; reload(): Promise<boolean> }) 
                 <li key={f.key}>
                   <FactText f={f} />
                   <HiddenNote f={f} view={view} />
+                </li>
+              ))}
+              {items.hidden.map((r) => (
+                <li key={r.key + r.version}>
+                  <HiddenRecord r={r} view={view} />
                 </li>
               ))}
             </ul>

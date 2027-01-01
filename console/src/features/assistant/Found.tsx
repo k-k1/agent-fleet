@@ -1,0 +1,186 @@
+// The sources' part of the Assistant's screen (ADR 0159 decision 7). Everything of a record is data
+// of a source and everything of a suggestion a model's: drawn as text. A suggestion's only action is
+// the launch dialog; a record has none.
+import { useContext } from "react";
+import { Button } from "../../ui/Button.tsx";
+import { tCount, tMaybe, useT } from "../../lib/i18n/index.ts";
+import { usePopoutMode } from "../../lib/popoutMode.ts";
+import type { DraftRef, Found, FoundRecord, MainView, SourceProblem, Suggestion } from "./api.ts";
+import { hiddenAs, inMessage, linkHost } from "./found.ts";
+import type { SourceItems } from "./found.ts";
+import { Hide } from "./hide.ts";
+import { threadFor, ThreadState } from "./Start.tsx";
+
+export interface FoundActions {
+  view: MainView;
+  opens(session: string): boolean;
+  draft(ref: DraftRef): void;
+}
+
+export function SourceLink({ link }: { link?: string }) {
+  const tr = useT();
+  const host = linkHost(link);
+  if (!host) return null;
+  return (
+    <a className="asstmain-link" href={link} target="_blank" rel="noopener noreferrer">
+      {tr("asst.main.found.link", { host })}
+    </a>
+  );
+}
+
+export function Quote({ quote, cut }: { quote: string; cut?: boolean }) {
+  const tr = useT();
+  return (
+    <>
+      <blockquote className="asstmain-quote">{quote}</blockquote>
+      {cut && <p className="asstmain-faint">{tr("asst.main.found.cut")}</p>}
+    </>
+  );
+}
+
+const origin = (r: { server: string; tool: string }) => [r.server, r.tool].filter(Boolean).join(" · ");
+
+/** "Later" and "Not needed" on a record, or the way back for a hidden one. */
+function HideRecord({ r, name, view }: { r: FoundRecord; name: string; view: MainView }) {
+  const tr = useT();
+  const { busy, hide } = useContext(Hide);
+  if (!view.hidden || view.workspace !== "read") return null;
+  const hidden = hiddenAs(r, view);
+  if (hidden) {
+    return (
+      <div className="asstmain-foot">
+        <span className="asstmain-faint">{tr(hidden.until ? "asst.main.hide.is_day" : r.byResult ? "asst.main.found.is_result" : "asst.main.found.is_change")}</span>
+        <Button small aria-disabled={busy || undefined} aria-label={`${tr("asst.main.hide.undo")}: ${name}`} onClick={() => void hide(r, "")}>
+          {tr("asst.main.hide.undo")}
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <>
+      <Button small variant="ghost" aria-disabled={busy || undefined} title={tr("asst.main.hide.day_hint")} aria-label={`${tr("asst.main.hide.day")}: ${name}`} onClick={() => void hide(r, "day")}>
+        {tr("asst.main.hide.day")}
+      </Button>
+      <Button small variant="ghost" aria-disabled={busy || undefined} title={tr(r.byResult ? "asst.main.found.by_result" : "asst.main.found.change_hint")} aria-label={`${tr("asst.main.hide.change")}: ${name}`} onClick={() => void hide(r, "change")}>
+        {tr("asst.main.hide.change")}
+      </Button>
+    </>
+  );
+}
+
+function SuggestionCard({ s, message, view, opens, draft }: FoundActions & { s: Suggestion; message: string }) {
+  const tr = useT();
+  // A popped-out tab has no place to start a session from.
+  const alone = usePopoutMode() === "popout";
+  const thread = threadFor(s, view);
+  return (
+    <div className="asstmain-card">
+      <div className="asstmain-title">{s.title}</div>
+      <p className="asstmain-faint">{tr("asst.main.found.suggestion", { from: origin(s) })}</p>
+      {s.opinion && <p>{s.opinion}</p>}
+      {s.result && <p className="asstmain-faint">{tr("asst.main.said.result", { result: s.result })}</p>}
+      <SourceLink link={s.link} />
+      {s.byResult && <p className="asstmain-faint">{tr("asst.main.found.by_result")}</p>}
+      {thread && <ThreadState t={thread} opens={opens} />}
+      <div className="asstmain-actions">
+        {!thread && !!s.prompt && (alone ? (
+          <span className="asstmain-faint">{tr("asst.main.needs_full")}</span>
+        ) : (
+          <Button small icon="play" variant="primary" disabled={view.workspace !== "read"} aria-label={`${tr("asst.main.found.open")}: ${s.title}`} onClick={() => draft({ message, key: s.key })}>
+            {tr("asst.main.found.open")}
+          </Button>
+        ))}
+        <HideRecord r={s} name={s.title} view={view} />
+      </div>
+    </div>
+  );
+}
+
+/** A record in fixed wording. */
+function Record({ r, view }: { r: FoundRecord; view: MainView }) {
+  const tr = useT();
+  const from = origin(r);
+  return (
+    <div className="asstmain-card">
+      <p className="asstmain-faint">{tr("asst.main.found.record", { from })}</p>
+      <Quote quote={r.quote} cut={r.cut} />
+      <SourceLink link={r.link} />
+      {r.byResult && <p className="asstmain-faint">{tr("asst.main.found.by_result")}</p>}
+      <div className="asstmain-actions">
+        <HideRecord r={r} name={from} view={view} />
+      </div>
+    </div>
+  );
+}
+
+function Problems({ problems }: { problems: SourceProblem[] }) {
+  const tr = useT();
+  if (!problems.length) return null;
+  return (
+    <ul className="asstmain-problems">
+      {problems.map((p, i) => {
+        const why = tMaybe(`asst.main.found.reason.${p.reason}`) ?? tMaybe(`asst.main.found.status.${p.status}`) ?? p.status;
+        return <li key={i}>{tr("asst.main.found.problem", { from: origin(p) || tr("asst.main.found.sources"), why })}</li>;
+      })}
+    </ul>
+  );
+}
+
+export function FoundPart({ f, message, onTodo, ...a }: FoundActions & { f: Found; message: string; onTodo(): void }) {
+  const tr = useT();
+  const { proposals, listed, more, lapsed } = inMessage(f, a.view);
+  return (
+    <div className="asstmain-found">
+      {f.state !== "done" && (
+        <p className="asstmain-faint" role="status">
+          {tr(f.state === "writing" ? "asst.main.found.writing" : "asst.main.found.failed")}
+        </p>
+      )}
+      <Problems problems={f.problems ?? []} />
+      {proposals.map((s) => (
+        <SuggestionCard key={s.key + s.version} s={s} message={message} {...a} />
+      ))}
+      {listed.map((r) => (
+        <Record key={r.key + r.version} r={r} view={a.view} />
+      ))}
+      {lapsed > 0 && <p className="asstmain-faint">{tCount("asst.main.found.lapsed", lapsed)}</p>}
+      {more > 0 && (
+        <button type="button" className="linklike" onClick={onTodo}>
+          {tCount("asst.main.found.more", more)}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** The sources' section of "To do". */
+export function FoundTodo({ items, ...a }: FoundActions & { items: SourceItems }) {
+  const tr = useT();
+  const n = items.proposals.length + items.records.length;
+  if (!n && !items.problems.length) return null;
+  return (
+    <section>
+      <h3 className="asstmain-head">
+        {tr("asst.main.found.head")} <span className="asstmain-count">{n}</span>
+      </h3>
+      <Problems problems={items.problems} />
+      {items.proposals.map(({ message, s }) => (
+        <SuggestionCard key={s.key + s.version} s={s} message={message} {...a} />
+      ))}
+      {items.records.map((r) => (
+        <Record key={r.key + r.version} r={r} view={a.view} />
+      ))}
+    </section>
+  );
+}
+
+/** A hidden record in the list of what is hidden. */
+export function HiddenRecord({ r, view }: { r: FoundRecord; view: MainView }) {
+  return (
+    <>
+      <div className="asstmain-title">{"title" in r ? String((r as Suggestion).title) : origin(r)}</div>
+      {!("title" in r) && <Quote quote={r.quote} cut={r.cut} />}
+      <HideRecord r={r} name={origin(r)} view={view} />
+    </>
+  );
+}

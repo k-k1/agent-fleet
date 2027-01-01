@@ -39,6 +39,9 @@ export interface StartTarget {
    *  without the hub's draft): none of the seed's lineage, work item or inbox provenance rides
    *  along either, since the session never received what they describe. */
   seedless?: boolean;
+  /** The Assistant's suggestion the first prompt was drafted from (ADR 0159 decision 7). The Agent
+   *  refuses the create once that draft has lapsed. */
+  assistantDraft?: { message: string; key: string };
   /** The inbox request this launch answers, named by the caller instead of read from the launch
    *  seed: the seed is global, so a dialog that outlives its opener (or is opened for two
    *  requests at once) must not take whichever request set it last. */
@@ -78,7 +81,7 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
   const refreshRepos = useReposStore((s) => s.refresh);
   const refreshSessions = useSessionsStore((s) => s.refresh);
 
-  return async ({ dir, repo, seedless = false, inboxItem = "", project }, { kind, driver, model, effort, effortChoice, route, routeConnection, startMode, skipPermissions, prompt, title, images, worktree, subdir, base, newBranch, useExisting, fromOrigin, spendCapUsd, space }, take) => {
+  return async ({ dir, repo, seedless = false, inboxItem = "", project, assistantDraft }, { kind, driver, model, effort, effortChoice, route, routeConnection, startMode, skipPermissions, prompt, title, images, worktree, subdir, base, newBranch, useExisting, fromOrigin, spendCapUsd, space }, take) => {
     const hasModel = agentOf(kind).caps.model;
     // With attachments the first prompt's text cannot be fixed until the session exists,
     // because the saved paths have to be woven into it and the upload target IS that
@@ -143,6 +146,7 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
     // A space (ADR 0142) names the directory in place of dir, which stays "": the Agent makes or
     // looks up ~/spaces/<folder> and refuses the field together with dir or a worktree.
     if (space) body.space = space;
+    if (assistantDraft) body.assistantDraft = assistantDraft;
     if (project) {
       delete body.dir;
       body.project_id = project.id;

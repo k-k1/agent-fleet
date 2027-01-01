@@ -8,8 +8,10 @@ import { useStartWork } from "../repos/useStartWork.ts";
 import type { Repo } from "../repos/store.ts";
 import type { Project } from "./api.ts";
 import type { SharingCheck } from "./shared.ts";
+import type { ReactNode } from "react";
+import type { SharedDraft } from "../repos/hubDraft.ts";
 
-export function ProjectLaunch({ project, repo, shared, sharing, moved, onBack, onLaunched }: {
+export function ProjectLaunch({ project, repo, shared, sharing, moved, onBack, onLaunched, draft }: {
   project: Project;
   repo: Repo;
   shared: boolean;
@@ -18,6 +20,16 @@ export function ProjectLaunch({ project, repo, shared, sharing, moved, onBack, o
   moved: () => boolean;
   onBack: () => void;
   onLaunched: () => void;
+  /** A launch of the Assistant's suggestion (ADR 0159 decision 7): its draft, what has to be read
+   *  beside it, and the name the Agent checks it by. */
+  draft?: {
+    text: SharedDraft;
+    title: string;
+    notice: ReactNode;
+    lapsed: boolean;
+    ref: { message: string; key: string };
+    refused: () => void;
+  };
 }) {
   const tr = useT();
   const ctx = useRepoRailContext();
@@ -36,8 +48,12 @@ export function ProjectLaunch({ project, repo, shared, sharing, moved, onBack, o
       isSvn={repo.vcs === "svn"}
       isUnborn={!!repo.unborn}
       holdKeys
+      shared={draft?.text}
+      initialTitle={draft?.title || undefined}
+      launchBlocked={draft?.lapsed}
       notice={
         <>
+          {draft?.notice}
           <p className="ui-field-hint">{tr("pjx.launch_notice", { name: project.name })}</p>
           {shared && <p className="pjx-warn" role="status">{tr("pjx.shared_warning", { folders: repo.name })}</p>}
           {!shared && sharing !== "known" && <p className="pjx-warn" role="status">{tr(sharing === "failed" ? "pjx.sharing_failed" : "pjx.sharing_checking")}</p>}
@@ -50,8 +66,9 @@ export function ProjectLaunch({ project, repo, shared, sharing, moved, onBack, o
           return { ok: false };
         }
         // seedless: a memo or a handoff proposal waiting for another launch is not part of this one.
-        const r = await startWork({ dir: repo.path || "", repo: repo.name, seedless: true, project: { id: project.id, folder: repo.name } }, o);
+        const r = await startWork({ dir: repo.path || "", repo: repo.name, seedless: true, project: { id: project.id, folder: repo.name }, assistantDraft: draft?.ref }, o);
         if (r.ok) onLaunched();
+        else draft?.refused();
         return r;
       }}
     />

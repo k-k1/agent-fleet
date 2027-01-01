@@ -191,3 +191,7 @@ Before records go to a model, and before a daily read's `tools/call`, what can w
 ## Note (2027-01-02): the windows before source text is sent (#7653)
 
 A write that can take a send back is marked while it is under way, so it is never taken for no change. The Control Plane's last answer before a source is called or records go to a model is judged as it came and applied later, so that nothing waits behind it. A source is called only while the save it was claimed with is still there. The two limits of the note above stay.
+
+## Note (2027-01-02): what the Console shows of the sources (#7643, the rest of step 2)
+
+A suggestion opens a dialog of its own, not the Start hub seeded with the draft: the hub's seed is shared, and another launch could then send the text without the draft's name the Agent checks. The member chooses the place there (a repository, a project, home or a new space). The Console shows nothing of the sources unless the Control Plane's answer says that it relays drafts, so an older one leaves the section out. Hidden records are no longer taken out of the Agent's answer: "To do" shows them again.

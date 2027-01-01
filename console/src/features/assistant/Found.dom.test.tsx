@@ -1,0 +1,233 @@
+// The member's sources on the Assistant's screen (ADR 0159 decision 7): drawn as data, sorted into
+// messages and "To do", and started from only through the launch dialog with the draft's name.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import type { Found, FoundRecord, MainView, Suggestion } from "./api.ts";
+import type { LaunchOpts, LaunchResult } from "../repos/LaunchModal.tsx";
+import type { SharedDraft } from "../repos/hubDraft.ts";
+
+// The dialog itself is tested elsewhere. This one shows what it is given and launches on a press.
+vi.mock("../repos/LaunchModal.tsx", () => ({
+  LaunchModal: (p: { notice?: React.ReactNode; shared?: SharedDraft; launchBlocked?: boolean; onBack?(): void; onClose(): void; onLaunch(o: LaunchOpts): Promise<LaunchResult> }) => (
+    <div className="launch">
+      {p.notice}
+      <textarea className="prompt" value={p.shared!.prompt} onChange={(e) => p.shared!.setPrompt(e.target.value)} />
+      <button type="button" onClick={p.onBack}>Back</button>
+      <button
+        type="button"
+        disabled={p.launchBlocked}
+        onClick={() => void p.onLaunch({ kind: "claude", driver: "", model: "", effort: "", prompt: p.shared!.prompt, title: "", images: [], worktree: false, subdir: "", base: "", newBranch: "", useExisting: false, startMode: "normal" } as unknown as LaunchOpts)}
+      >
+        Start session
+      </button>
+    </div>
+  ),
+}));
+vi.mock("../repos/useRepoRail.ts", () => ({ useRepoRailContext: () => ({ launchKinds: ["claude"], access: {}, claudeExpired: false, connsSettling: false }) }));
+vi.mock("../projects/useSharing.ts", () => ({ useSharing: () => ({ shared: new Set<string>(), sharing: "known", checkSharing: () => {} }) }));
+
+const calls: { url: string; method?: string; body: Record<string, unknown> | undefined }[] = [];
+let main: () => MainView;
+let draft: () => Response;
+let create: () => Response;
+const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "Content-Type": "application/json" } });
+const refused = (code: string, status = 409) => json({ error: { code, message: code } }, status);
+vi.stubGlobal(
+  "fetch",
+  vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ url, method: init?.method, body });
+    if (url.includes("api/assistant/main")) return json(main());
+    if (url.includes("api/assistant/drafts")) return draft();
+    if (url.includes("api/assistant/hide")) return json({ hidden: [{ key: body.key, version: body.version }] });
+    if (url.includes("api/projects/launch") || url.endsWith("api/sessions")) return init?.method === "POST" ? create() : json({ sessions: [] });
+    if (url.includes("api/projects")) return json({ projects: [{ id: "p1", name: "Site", instructions: "", repos: [{ folder: "web", state: "ok" }], revision: 1, createdAt: "", updatedAt: "" }] });
+    return json({});
+  }),
+);
+Element.prototype.scrollIntoView = () => {};
+
+const { AssistantMain } = await import("./AssistantMain.tsx");
+const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
+const { useReposStore } = await import("../repos/store.ts");
+const { useTenantStore } = await import("../../core/store/tenant.ts");
+const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
+const { setLocale } = await import("../../lib/i18n/index.ts");
+
+const at = "2026-12-29T00:00:00Z";
+const record = (over: Partial<FoundRecord>): FoundRecord => ({ sourceId: "s", server: "mail", tool: "list", key: "k", version: "1", quote: "Meeting at 14:00", ...over });
+const suggestion = (over: Partial<Suggestion>): Suggestion => ({ ...record({}), title: "Prepare the meeting", prompt: "Draft an agenda.", top: true, ...over });
+const found: Found = {
+  state: "done",
+  problems: [{ server: "calendar", tool: "events", status: "stopped", reason: "signin_changed" }],
+  proposals: [
+    suggestion({ key: "k1", opinion: "<img src=x onerror=alert(1)>", link: "https://mail.example.com/m/1", byResult: true }),
+    suggestion({ key: "k2", title: "Answer the invoice", top: false, link: "javascript:alert(1)" }),
+    suggestion({ key: "k3", title: "Old one", top: false, lapsed: true, prompt: "" }),
+  ],
+  others: [record({ key: "k4", quote: "A newsletter" })],
+};
+const voice = { seen: true, off: false, extracts: true, terms: 3, shown: 3, limit: 5, quiet: { from: 22, to: 8 }, sources: [] };
+const view = (over: Partial<MainView> = {}): MainView => ({
+  workspace: "read", collectedAt: at, facts: [], sources: [], readTo: "", hidden: [], voice, drafts: true,
+  messages: [{ id: "m1", kind: "summary", at, facts: [], found }], ...over,
+});
+
+let root: Root;
+let host: HTMLDivElement;
+const settle = async () => {
+  for (let i = 0; i < 6; i++) await act(async () => await new Promise((r) => setTimeout(r, 0)));
+};
+const show = async () => {
+  await act(async () => root.render(<ToastProvider><AssistantMain /></ToastProvider>));
+  await settle();
+};
+const button = (name: string) =>
+  [...document.querySelectorAll<HTMLButtonElement>("button, [role=tab]")].find((x) => (x.getAttribute("aria-label") ?? x.textContent ?? "").trim().startsWith(name));
+const press = async (name: string) => {
+  expect(button(name), name).toBeTruthy();
+  await act(async () => button(name)!.click());
+  await settle();
+};
+const titles = () => [...host.querySelectorAll(".asstmain-card .asstmain-title")].map((x) => x.textContent);
+const text = () => document.body.textContent!;
+const typeIn = async (value: string) => {
+  const el = document.querySelector<HTMLTextAreaElement>("textarea.prompt")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+};
+const creates = () => calls.filter((c) => c.method === "POST" && (c.url.endsWith("api/sessions") || c.url.includes("api/projects/launch")));
+
+beforeEach(() => {
+  setLocale("en");
+  localStorage.clear();
+  calls.length = 0;
+  main = () => view();
+  draft = () => json({ title: "Prepare the meeting", prompt: "Draft an agenda.", quote: "Meeting at 14:00", version: "1" });
+  create = () => json({ name: "s1" });
+  useWorkspaceStore.setState({ state: "running" });
+  useReposStore.setState({ repos: [{ name: "web", path: "/home/dev/repos/web", branch: "main" }] as never });
+  useTenantStore.setState({ resolved: true, notProvisioned: false });
+  host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  setLocale("ja");
+});
+
+describe("what the sources gave", () => {
+  it("is drawn as text, links only http(s) with the host, and the rest stands in To do", async () => {
+    await show();
+    expect(titles()).toEqual(["Prepare the meeting"]);
+    expect(host.querySelector("img")).toBeNull();
+    expect(text()).toContain("<img src=x onerror=alert(1)>");
+    expect([...host.querySelectorAll("a.asstmain-link")].map((a) => [a.getAttribute("href"), a.textContent])).toEqual([["https://mail.example.com/m/1", "Open at mail.example.com"]]);
+    expect(text()).toContain("calendar · events: the sign-in changed");
+    expect(text()).toContain("“Not needed” holds only while the whole result stays the same.");
+    expect(text()).toContain("1 suggestion no longer holds");
+    expect(text()).toContain("2 more from your sources in “To do”");
+    expect(text()).toContain("Here is what your sources gave.");
+    await press("To do 3");
+    expect(titles()).toEqual(["Prepare the meeting", "Answer the invoice"]);
+    expect(text()).toContain("A newsletter");
+    expect(host.querySelectorAll("a.asstmain-link")).toHaveLength(1);
+    expect(text()).not.toContain("Old one");
+  });
+
+  it.each([
+    ["a Control Plane that relays no draft", { drafts: undefined }],
+    ["an Agent that reads no source", { messages: [{ id: "m1", kind: "summary", at, facts: [] }] }],
+  ])("is left out with %s", async (_, over) => {
+    main = () => view(over);
+    await show();
+    expect(titles()).toEqual([]);
+    expect(text()).toContain("Nothing is waiting for you.");
+    expect(button("To do")!.textContent).not.toMatch(/[1-9]/);
+  });
+
+  it("does not say that nothing waits when a source was not read", async () => {
+    main = () => view({ messages: [{ id: "m1", kind: "summary", at, facts: [], found: { state: "done", problems: found.problems } }] });
+    await show();
+    expect(text()).toContain("In what could be checked");
+    await press("To do");
+    expect(text()).toContain("In what could be checked, nothing is waiting.");
+    expect(text()).toContain("calendar · events: the sign-in changed");
+  });
+
+  it("is hidden from the message and To do alike, and comes back", async () => {
+    await show();
+    await press("Later: Prepare the meeting");
+    expect(titles()).toEqual([]);
+    expect(button("To do 2")).toBeTruthy();
+    // As another tab or a reload is answered.
+    main = () => view({ hidden: [{ key: "k1", version: "1" }, { key: "k4", version: "1" }] });
+    await press("Collect the present state again");
+    expect(titles()).toEqual([]);
+    await press("To do 1");
+    expect(titles()).toEqual(["Answer the invoice"]);
+    await press("2 hidden");
+    expect(text()).toContain("A newsletter");
+    await press("Show again: mail · list");
+    expect(calls.filter((c) => c.url.includes("assistant/hide")).at(-1)!.body).toMatchObject({ until: "" });
+  });
+});
+
+describe("starting from a suggestion", () => {
+  const open = async () => {
+    await show();
+    await press("Open the launch dialog: Prepare the meeting");
+  };
+
+  it("shows the draft beside what the model was given, and sends the draft's name", async () => {
+    await open();
+    expect(calls.some((c) => c.url.includes("api/assistant/drafts/m1/k1"))).toBe(true);
+    expect(creates()).toEqual([]);
+    await press("web");
+    expect(document.querySelector<HTMLTextAreaElement>("textarea.prompt")!.value).toBe("Draft an agenda.");
+    expect(document.querySelector(".launch .asstmain-quote")!.textContent).toBe("Meeting at 14:00");
+    await typeIn("Draft a short agenda.");
+    await press("Start session");
+    expect(creates()).toHaveLength(1);
+    expect(creates()[0].url.endsWith("api/sessions")).toBe(true);
+    expect(creates()[0].body).toMatchObject({ dir: "/home/dev/repos/web", initial_prompt: "Draft a short agenda.", assistantDraft: { message: "m1", key: "k1" } });
+  });
+
+  it("does the same for a project", async () => {
+    await open();
+    await press("Start a session of Site in web");
+    await press("Start session");
+    expect(creates()[0].url).toContain("api/projects/launch");
+    expect(creates()[0].body).toMatchObject({ project_id: "p1", project_repo: "web", assistantDraft: { message: "m1", key: "k1" } });
+  });
+
+  it("says a draft had lapsed when the dialog opens, and offers no launch", async () => {
+    draft = () => refused("assistant_draft_lapsed");
+    await open();
+    expect(text()).toContain("This draft can no longer be used");
+    expect(button("Home directory")).toBeUndefined();
+    expect(button("Start session")).toBeUndefined();
+  });
+
+  it("keeps what was typed when the draft lapsed before the launch", async () => {
+    await open();
+    await press("Home directory");
+    await typeIn("My own words.");
+    create = () => refused("assistant_draft_lapsed");
+    draft = () => refused("assistant_draft_lapsed");
+    await press("Start session");
+    expect(text()).toContain("What this draft was made from has changed");
+    expect(document.querySelector<HTMLTextAreaElement>("textarea.prompt")!.value).toBe("My own words.");
+    expect(button("Start session")!.disabled).toBe(true);
+    // Another place does not lift it.
+    await press("Back");
+    await press("New space");
+    expect(document.querySelector<HTMLTextAreaElement>("textarea.prompt")!.value).toBe("My own words.");
+    expect(button("Start session")!.disabled).toBe(true);
+  });
+});

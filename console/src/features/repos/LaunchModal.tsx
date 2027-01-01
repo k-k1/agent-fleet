@@ -222,6 +222,8 @@ interface LaunchModalProps {
   coordinator?: { title: string; place: string; driverOf: (kind: string) => string; opens?: (kind: string) => boolean; blocked?: boolean };
   /** What the opener has to say about this launch, above the form. */
   notice?: ReactNode;
+  /** Nothing can be started as it stands, and `notice` says why. What was typed stays. */
+  launchBlocked?: boolean;
   onClose: () => void;
   /** Present when opened from the Start hub: the back action returns to it. */
   onBack?: () => void;

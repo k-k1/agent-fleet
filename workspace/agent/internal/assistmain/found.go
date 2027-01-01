@@ -66,7 +66,8 @@ type Found struct {
 	// Proposals are what a model suggests, each for one record.
 	Proposals []Suggestion `json:"proposals,omitempty"`
 	// Others are records no proposal or list names, for "To do". The newest summary with sources holds
-	// them, what earlier ones still held included.
+	// them, what earlier ones still held included. Hidden ones stay in it: the Console leaves them out
+	// of sight and can show them again.
 	Others []FoundRecord `json:"others,omitempty"`
 	// Seen are the records the part was made of, as key and version. Kept, not shown.
 	Seen []string `json:"seen,omitempty"`
@@ -778,7 +779,6 @@ func (k *Keeper) usable() (map[string]bool, bool) {
 // told to stand as it did.
 func lapse(f Found, now map[string]bool, h hides, at time.Time) *Found {
 	f.Seen, f.Read, f.ReadDone = nil, nil, false
-	f.Others = slices.DeleteFunc(slices.Clone(f.Others), func(r FoundRecord) bool { return h.hidden(itemFact(r.Key, r.Version), at) })
 	stands := stillRead(f.Given, now)
 	f.Given = nil
 	f.Proposals = slices.Clone(f.Proposals)

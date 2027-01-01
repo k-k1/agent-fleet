@@ -641,14 +641,9 @@ func TestLaterKeepsWhatStandsInToDo(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.refresh("press-2")
-	if got := f.last(); len(got.Found.Others) != 0 {
-		t.Errorf("shown while hidden: %+v", got.Found.Others)
-	}
-	if _, err := f.k.Hide("k2", "v1", HideNot); err != nil {
-		t.Fatal(err)
-	}
+	// Still told, so that "To do" can show what is hidden and bring it back.
 	if got := f.last(); len(got.Found.Others) != 1 || got.Found.Others[0].Key != "k2" {
-		t.Errorf("not back: %+v", got.Found.Others)
+		t.Errorf("others while hidden: %+v", got.Found.Others)
 	}
 }
 
