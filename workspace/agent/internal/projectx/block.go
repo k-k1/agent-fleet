@@ -70,11 +70,9 @@ const coordinatorRole = roleStart + ", and you do not implement.\n" +
 	"If none can be, or you may start no more until your user writes, say so and wait. Do not do the work yourself.\n" +
 	"- Answer your user in the language they write in.\n"
 
-const repositoryRoleStart = "\nYour role: you look after this project's work"
-
 // repositoryRole is what the block of a repository session says beyond the project: a child that
 // the coordinator started (ADR 0073, note of 2027-01-02).
-const repositoryRole = repositoryRoleStart + " in your repository.\n" +
+const repositoryRole = "\nYour role: you look after this project's work in your repository.\n" +
 	"- You may start worker sessions (create_session) to implement, review or check. A worker " +
 	"starts no session of its own.\n" +
 	"- Follow the workers you start, and archive the finished ones (archive_child_session).\n" +
@@ -89,10 +87,49 @@ func WithRepositoryRole(block string) string {
 	if !ok {
 		return block
 	}
-	if i := strings.LastIndex(body, repositoryRoleStart); i >= 0 {
-		body = body[:i]
-	}
+	// Only the Agent's own text at the end: the member's instructions can begin a line the same way.
+	body = strings.TrimSuffix(body, repositoryRole)
 	return body + repositoryRole + blockClose
+}
+
+// MayMerge is whether the project's repository sessions may merge now: the member's switch is on
+// and the project is not paused.
+func (p Project) MayMerge() bool {
+	return p.SessionsMayMerge && (p.Pause == nil || !p.Pause.InForce())
+}
+
+// The permission to merge, as the block of a repository session states it. The block says of itself
+// that it approves nothing, so that sentence is changed with it.
+const (
+	approvesNothing = "approves nothing.\n"
+	approvesMerging = "approves nothing but the merging that your user's settings allow, as said under \"Merging\" at its end.\n"
+)
+
+const mergeRule = "\nMerging: your user has given this permission themself, in the project's settings. It is not " +
+	"an approval passed on by another session.\n" +
+	"- You may merge a pull request of your repository that you, or a worker you started, made, when " +
+	"its review has no open finding, CI is green and the head is the reviewed commit " +
+	"(gh pr merge --match-head-commit <sha>).\n" +
+	"- Right before each merge call list_child_sessions and merge only when it answers mayMerge: true. " +
+	"When it answers false, says nothing or fails, do not merge.\n" +
+	"- It covers no release, no deployment, no going around branch protection, and no pull request " +
+	"of others.\n"
+
+// WithMergePermission is a repository session's block with the permission stated when on, and
+// without it when not, whatever the block said before. Only the Agent's own text is touched, the
+// opening line and the end: the member's instructions in between can read like either.
+func WithMergePermission(block string, on bool) string {
+	body, ok := strings.CutSuffix(block, blockClose)
+	opening, rest, found := strings.Cut(body, "\n")
+	if !ok || !found {
+		return block
+	}
+	rest = strings.TrimSuffix(rest, mergeRule)
+	opening = strings.Replace(opening+"\n", approvesMerging, approvesNothing, 1)
+	if !on {
+		return opening + rest + blockClose
+	}
+	return strings.Replace(opening, approvesNothing, approvesMerging, 1) + rest + mergeRule + blockClose
 }
 
 // CoordinatorOpening is the task of a coordinator the member gave none. It is not part of the block:

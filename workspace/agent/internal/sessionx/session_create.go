@@ -21,6 +21,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
@@ -1013,7 +1014,7 @@ func (c *createRun) publish(m session.Meta) bool {
 		return false
 	}
 	if c.repositorySession {
-		if err := repositoryBlocks.Write(m.Name, repositoryBlock{Project: m.ProjectID, Block: c.childBlock}); err != nil {
+		if err := repositoryBlocks.Write(m.Name, repositoryBlock{Project: m.ProjectID, Block: projectx.WithMergePermission(c.childBlock, false)}); err != nil {
 			log.Printf("keep the role text of %s: %v", m.Name, err) // it only misses it after a compaction
 		}
 	}

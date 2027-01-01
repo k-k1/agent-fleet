@@ -780,7 +780,9 @@ POST /api/sessions/{name}/turn
 DELETE /api/sessions/{name}/watches/{id}
 GET /api/settings-backup
 POST /api/settings-backup
+GET /api/settings-backup/copy
 POST /api/settings-restore
+POST /api/settings-scan
 GET /api/shared-sessions
 GET /api/shared-sessions/{id}/handoff-proposals
 DELETE /api/shared-sessions/{id}/marks

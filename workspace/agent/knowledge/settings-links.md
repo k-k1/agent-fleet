@@ -607,6 +607,7 @@ A setting is changed by the reader, on its page. Never offer to change one, and 
 ### 書き出し / 取り込み / Export / import
 
 - `backup.export` 書き出す / Export
+- `backup.copies` 自動コピー / Automatic copies
 - `backup.import` 取り込む / Import
 
 ### 危険な操作 / Danger zone

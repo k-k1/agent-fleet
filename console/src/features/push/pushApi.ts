@@ -161,6 +161,17 @@ export async function getPushPrefs(): Promise<PushPrefs> {
   return { off: Array.isArray(j?.off) ? j.off : [], offOrigins: Array.isArray(j?.offOrigins) ? j.offOrigins : [] };
 }
 
+/** For a download and a comparison, where a field the server did not send must not read as
+ *  "nothing is switched off". */
+export async function readPushPrefsStrict(): Promise<PushPrefs> {
+  const r = await raw("api/push/prefs");
+  if (!r.ok) throw new Error(String(r.status));
+  const j = await r.json();
+  const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((e) => typeof e === "string");
+  if (!strings(j?.off) || !strings(j?.offOrigins)) throw new Error("bad answer");
+  return { off: j.off, offOrigins: j.offOrigins };
+}
+
 /** `offOrigins` is left out when only kinds change: the CP then keeps the saved origins, so a stale screen cannot undo them. */
 export async function putPushPrefs(p: { off: string[]; offOrigins?: string[] }): Promise<void> {
   const r = await rawJSON("api/push/prefs", "PUT", p.offOrigins ? { off: p.off, offOrigins: p.offOrigins } : { off: p.off });

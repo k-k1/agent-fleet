@@ -64,6 +64,7 @@ export const INTERNAL_REPOS: SettingsItem[] = [
 
 export const BACKUP: SettingsItem[] = [
   held("browser", "backup.export", "backup.export_title", "member", NONE, ["setw.export"]),
+  held("browser", "backup.copies", "backup.copies_title", "member", NONE, ["setw.import"]),
   held("browser", "backup.import", "backup.import_title", "member", NONE, ["setw.import"]),
 ];
 

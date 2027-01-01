@@ -179,6 +179,8 @@ export interface Session {
   repositorySession?: boolean;
   /** For a project's worker: the repository session it runs under, by title. */
   workerOf?: string;
+  /** A repository session whose project lets it merge now. */
+  mayMerge?: boolean;
   /** The projects whose last pause, now over, still holds back messages or watches of it. */
   heldByPause?: string[];
   /** On an archived row: it, or a session above it, belongs to a project. */

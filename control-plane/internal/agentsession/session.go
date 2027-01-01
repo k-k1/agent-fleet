@@ -319,6 +319,8 @@ type Session struct {
 	Coordinator bool `json:"coordinator,omitempty"`
 	// RepositorySession: absent here the Console could not name the levels of a project.
 	RepositorySession bool `json:"repositorySession,omitempty"`
+	// MayMerge: a repository session that may merge now.
+	MayMerge bool `json:"mayMerge,omitempty"`
 	// WorkerOf: the repository session a worker runs under, for the same labels.
 	WorkerOf string `json:"workerOf,omitempty"`
 	// HeldByPause: the projects whose ended pause holds something back for the session. Absent here

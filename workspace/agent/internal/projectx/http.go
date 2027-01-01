@@ -29,7 +29,8 @@ type View struct {
 	CreatedAt    string     `json:"createdAt"`
 	UpdatedAt    string     `json:"updatedAt"`
 	// Pause is the last pause, left out when there was none.
-	Pause *PauseView `json:"pause,omitempty"`
+	Pause            *PauseView `json:"pause,omitempty"`
+	SessionsMayMerge bool       `json:"sessionsMayMerge"`
 }
 
 // PauseView is a pause as the routes answer it.
@@ -74,6 +75,8 @@ type createRequest struct {
 	Name         string        `json:"name"`
 	Instructions string        `json:"instructions"`
 	Repos        []repoRequest `json:"repos"`
+	// SessionsMayMerge may be left out, which is off.
+	SessionsMayMerge *bool `json:"sessionsMayMerge,omitempty"`
 }
 
 // updateRequest replaces everything the member wrote, so each part has to be there: a part left
@@ -84,6 +87,8 @@ type updateRequest struct {
 	Name         *string        `json:"name"`
 	Instructions *string        `json:"instructions"`
 	Repos        *[]repoRequest `json:"repos"`
+	// SessionsMayMerge left out keeps what is stored (Draft).
+	SessionsMayMerge *bool `json:"sessionsMayMerge,omitempty"`
 }
 
 type repoRequest struct {
@@ -127,7 +132,8 @@ func views(caller context.Context, ps []Project) []View {
 	var where [][]int
 	for _, p := range ps {
 		v := View{ID: p.ID, Name: p.Name, Instructions: p.Instructions, Repos: []RepoView{},
-			Revision: p.Revision, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt, Pause: pauseView(p.Pause)}
+			Revision: p.Revision, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt, Pause: pauseView(p.Pause),
+			SessionsMayMerge: p.SessionsMayMerge}
 		var is []int
 		for _, r := range p.Repos {
 			v.Repos = append(v.Repos, RepoView{Folder: r.Folder})
@@ -188,7 +194,9 @@ func HandleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), writeTimeout)
 	defer cancel()
-	p, err := Create(ctx, draft(q.Name, q.Instructions, q.Repos))
+	d := draft(q.Name, q.Instructions, q.Repos)
+	d.SessionsMayMerge = q.SessionsMayMerge
+	p, err := Create(ctx, d)
 	answer(w, http.StatusCreated, p, err)
 }
 
@@ -204,7 +212,9 @@ func HandleUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), writeTimeout)
 	defer cancel()
-	p, err := Update(ctx, q.ID, q.Revision, draft(*q.Name, *q.Instructions, *q.Repos))
+	d := draft(*q.Name, *q.Instructions, *q.Repos)
+	d.SessionsMayMerge = q.SessionsMayMerge
+	p, err := Update(ctx, q.ID, q.Revision, d)
 	answer(w, http.StatusOK, p, err)
 }
 

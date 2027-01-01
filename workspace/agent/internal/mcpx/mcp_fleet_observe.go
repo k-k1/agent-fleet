@@ -182,9 +182,10 @@ func mcpListChildSessions(id json.RawMessage, self string) []byte {
 	limit := session.SpawnChildLimit()
 	rows := make([]any, 0, limit)
 	started := 0
+	var me session.Session
 	for _, s := range wire.Sessions {
 		if s.Name == self {
-			started = s.ChildStarts
+			started, me = s.ChildStarts, s
 		}
 		if s.Origin != session.OriginSession || s.OriginSession != self {
 			continue
@@ -222,10 +223,16 @@ func mcpListChildSessions(id json.RawMessage, self string) []byte {
 	if left < 0 {
 		left = 0
 	}
-	return mcpStructuredResult(id, map[string]any{
+	out := map[string]any{
 		"sessions": rows, "slotsLeft": left, "slotLimit": limit,
 		"startsLeft": max(session.SpawnStartsPerMember-started, 0),
-	})
+	}
+	// Said for every repository session, false included: the role text tells it to ask before each
+	// merge, and nobody else is answered at all.
+	if me.RepositorySession {
+		out["mayMerge"] = me.MayMerge
+	}
+	return mcpStructuredResult(id, out)
 }
 
 // workerRows are the sessions a child of the caller started, which only a repository session of a

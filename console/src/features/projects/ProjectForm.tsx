@@ -29,6 +29,7 @@ function landed(list: Project[], project: Project | null, others: string[], d: P
       (project ? p.id === project.id && p.revision > project.revision : !others.includes(p.id)) &&
       p.name === d.name &&
       p.instructions === d.instructions &&
+      !!p.sessionsMayMerge === !!d.sessionsMayMerge &&
       p.repos.map((r) => r.folder).join("\n") === d.repos.map((r) => r.folder).join("\n") &&
       // Another save can have the same folders and still the old link.
       d.repos.every((r, i) => !r.relink || p.repos[i]!.state === "ok"),
@@ -62,6 +63,7 @@ export function ProjectForm({
   const [name, setName] = useState(project?.name ?? "");
   const [instructions, setInstructions] = useState(project?.instructions ?? "");
   const [entries, setEntries] = useState<Entry[]>((project?.repos ?? []).map((r) => ({ folder: r.folder, relink: false })));
+  const [mayMerge, setMayMerge] = useState(!!project?.sessionsMayMerge);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState("");
   // A save without a clear answer: sending a new project again could make a second one.
@@ -89,6 +91,7 @@ export function ProjectForm({
   const dirty =
     name !== (project?.name ?? "") ||
     instructions !== (project?.instructions ?? "") ||
+    mayMerge !== !!project?.sessionsMayMerge ||
     listed.join("\n") !== known.join("\n") ||
     entries.some((e) => e.relink);
   const warn = listed.filter((f) => shared.has(f));
@@ -116,7 +119,7 @@ export function ProjectForm({
     if (moved()) return setErr(tr("pjx.moved"));
     setSaving(true);
     setErr("");
-    const draft = { name: name.trim(), instructions, repos: entries.map((x) => (x.relink ? x : { folder: x.folder })) };
+    const draft = { name: name.trim(), instructions, sessionsMayMerge: mayMerge, repos: entries.map((x) => (x.relink ? x : { folder: x.folder })) };
     const saved = async () => {
       const now = await listProjects();
       return !moved() && !now.error && landed(now.projects, project, others, draft);
@@ -200,6 +203,13 @@ export function ProjectForm({
             );
           })}
         </fieldset>
+        <div className="ui-field">
+          <label className="ssm-check">
+            <input type="checkbox" checked={mayMerge} disabled={saving} onChange={(e) => setMayMerge(e.target.checked)} />
+            {tr("pjx.may_merge")}
+          </label>
+          <span className="ui-field-hint">{tr("pjx.may_merge_hint")}</span>
+        </div>
         {waiting && <p className="muted" role="status">{tr("pjx.sharing_checking")}</p>}
         {listed.length > 0 && sharing === "failed" && (
           <p className="pjx-warn" role="status">
