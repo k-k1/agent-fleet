@@ -93,7 +93,7 @@ func consoleLogin(aws awsRunner, t consoleTarget, snap CacheState, o ExecOptions
 			"(approve it there and run the command again, or log in in this terminal with --login)", ErrLoginRequired, o.Profile)
 	case cloudlogin.WaitCancelled:
 		return processCreds{}, fmt.Errorf("%w for profile %q: the login request was cancelled in the Agent Fleet Console; "+
-			"ask the member; they can press \"Log in\" on the profile in Settings > AWS profiles/SSM, "+
+			"ask the member; they can press \"Log in\" on the profile in Settings > AWS profiles, "+
 			"or log in in a terminal with: %s", ErrLoginRequired, o.Profile, hint)
 	}
 	return processCreds{}, fmt.Errorf("%w for profile %q: the login was requested in the Agent Fleet Console and is waiting "+

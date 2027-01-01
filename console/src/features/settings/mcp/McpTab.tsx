@@ -1,9 +1,7 @@
 import type { ReactNode } from "react";
 import { useCallback, useId, useEffect, useRef, useState } from "react";
 import { isTransientErr, errText, rawJSON } from "../../../core/api/client.ts";
-import { useWorkspaceStore, wsStartBusy } from "../../../core/store/workspace.ts";
-import { EmptyState } from "../../../ui/EmptyState.tsx";
-import { Button } from "../../../ui/Button.tsx";
+import { useWorkspaceStore } from "../../../core/store/workspace.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
@@ -12,6 +10,7 @@ import { useT } from "../../../lib/i18n/index.ts";
 import { deleteMcpServer, getMcpRegistry, putMcpSecrets, refreshTenantMcp, saveMcpServer, testMcpServer } from "./mcpApi.ts";
 import { assertBody } from "../workspace/workspaceApi.ts";
 import { isOk } from "../api.ts";
+import type { ConnectLists } from "../connect/connectLists.ts";
 import { useApiSave } from "../parts/useApiSave.ts";
 import { useSettingsTarget } from "../parts/useSettingsTarget.ts";
 import { useSettingsUI } from "../store.ts";
@@ -26,12 +25,10 @@ import { ServerRow } from "./mcpServerRow.tsx";
 import { GroupOAuthPanel, askedOnRow } from "./mcpOAuthPanel.tsx";
 import { OAuthBoardContext, groupsOf, isOAuthServer, panelServer, useOAuthBoardState } from "./mcpOAuthBoard.tsx";
 import { SecretsForm, ServerForm } from "./mcpServerForm.tsx";
-import { DirectionNote } from "../parts/DirectionNote.tsx";
 import { signInStillOpen, takeReturn } from "./mcpOAuth.ts";
 import type { OAuthStatus } from "./mcpOAuth.ts";
 import { labelByName, outcomeKind, outcomeText, signInSubject } from "./mcpOAuthSignal.ts";
 import { useInterval } from "../../../lib/useInterval.ts";
-import { useTenantStore } from "../../../core/store/tenant.ts";
 import { McpCatalog, useCatalogInfo } from "./McpCatalog.tsx";
 import { getCatalogStatus } from "./mcpCatalogApi.ts";
 import { checkedCatalogServers } from "./mcpCatalogWire.ts";
@@ -56,23 +53,11 @@ import type { CatalogRefStatus } from "./mcpCatalogWire.ts";
 
 const WATCH_REFRESH_MS = 30_000;
 
-// McpTabForMember is the tab for the current tenant and member. Both change the headers every call
-// carries, so a tab that lived across the switch would show the previous member's registry and
-// sign-in state and act on it as the new one: it is remounted instead, which drops its registry,
-// its statuses and every read still in flight.
-export function McpTabForMember() {
-  const tenant = useTenantStore((s) => s.tenant);
-  const identityRev = useTenantStore((s) => s.identityRev);
-  return <McpTab key={tenant + "\u0001" + identityRev} />;
-}
-
-// --- tab -------------------------------------------------------------------------
-
-export function McpTab() {
+/** `lists` is what the list of connections knows: the page starts from it and tells it what it reads. It
+ *  reads again when `fresh` changes. Mounted again for another tenant or member (ConnectPage.tsx). */
+export function McpTab({ lists, fresh }: { lists?: Pick<ConnectLists, "mcpServers" | "mcpSignIns">; fresh?: string } = {}) {
   const tr = useT();
-  const wsState = useWorkspaceStore((s) => s.state);
-  const running = wsState === "running";
-  const startWs = useWorkspaceStore((s) => s.start);
+  const running = useWorkspaceStore((s) => s.state) === "running";
   const toast = useToast();
   // The failed sign-in the browser just came back from (set once by McpOAuthReturn), so its row
   // can offer the dynamic-registration retry.
@@ -81,7 +66,7 @@ export function McpTab() {
     return r && !r.ok ? r : null;
   });
 
-  const [reg, setReg] = useState<Registry | null>(null);
+  const [reg, setReg] = useState<Registry | null>(lists?.mcpServers.value ?? null);
   const [form, setForm] = useState<Form | null>(null);
   // Probe results keyed by server id ("" = the unsaved form), so a test result stays
   // pinned to the row that produced it across a reload.
@@ -104,6 +89,15 @@ export function McpTab() {
   const root = useRef<HTMLDivElement>(null);
   const settled = !!reg && reg.servers.every((s) => !isOAuthServer(s) || !!board.statuses[s.id] || !!board.errors[s.id]);
   useSettingsTarget(root, running && settled);
+
+  const reportServers = lists?.mcpServers.set;
+  useEffect(() => {
+    if (reg) reportServers?.(reg);
+  }, [reg, reportServers]);
+  const reportSignIns = lists?.mcpSignIns.set;
+  useEffect(() => {
+    if (running && settled) reportSignIns?.({ states: board.statuses, unread: Object.keys(board.errors).length > 0 });
+  }, [running, settled, board.statuses, board.errors, reportSignIns]);
 
   // What a sign-in started from this tab came to, said once whichever row or panel started it (it may
   // have been rebuilt meanwhile). The board has re-read the statuses before telling us, and "Signed
@@ -171,7 +165,7 @@ export function McpTab() {
   }, []);
   useEffect(() => {
     if (running) reload();
-  }, [running, reload]);
+  }, [running, reload, fresh]);
 
   // While a form is open, re-read the registry when it opens, on window focus and every
   // WATCH_REFRESH_MS, so a tenant administrator turning the watch-source switch on enables the
@@ -299,29 +293,9 @@ export function McpTab() {
     return true;
   };
 
-  // The direction note stays above the stopped and loading states too: a member who opened
-  // this tab to let an outside app in should see the way to Outside access without having
-  // to start the Workspace first.
-  const direction = <DirectionNote text="mcp.direction" linkLabel="mcp.direction_link" target="tokens" />;
-  if (!running) {
-    return (
-      <div className="mcp-tab">
-        {direction}
-        <EmptyState icon="debug-disconnect" title={tr("mcp.ws_required_title")} hint={tr("mcp.ws_required_hint")}>
-          <Button icon="play" disabled={wsStartBusy(wsState)} onClick={() => void startWs()}>
-            {wsStartBusy(wsState) ? tr("common.starting") : tr("ops.start_ws")}
-          </Button>
-        </EmptyState>
-      </div>
-    );
-  }
-  if (!reg)
-    return (
-      <div className="mcp-tab">
-        {direction}
-        <p className="muted pad">{tr("common.loading")}</p>
-      </div>
-    );
+  // Stopped: the frame around the page says so, and offers to start it.
+  if (!running) return null;
+  if (!reg) return <p className="muted pad">{tr("common.loading")}</p>;
 
   // The list in display order: a shared sign-in's panel, then its members together; every other
   // server where it stands.
@@ -383,7 +357,6 @@ export function McpTab() {
   return (
     <OAuthBoardContext.Provider value={board}>
     <div className="mcp-tab" ref={root} data-settings-item="mcp.servers">
-      {direction}
       <p className="muted ds-note">{tr("mcp.intro")}</p>
       {/* Project scope (a repository's .mcp.json and friends) is a separate axis (docs/log/56
           P0); this tab covers only the effective registry (user/tenant/builtin). One line of

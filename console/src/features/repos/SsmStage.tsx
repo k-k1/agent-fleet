@@ -190,8 +190,8 @@ export function SsmStage({ busy, setBusy, ssmProfiles, onStarted, layout, onBack
           ) : ssmHosts.length === 0 ? (
             <span className="ui-field-hint">
               {tr("start.ssm_no_hosts")}
-              <button type="button" className="linklike" onClick={() => useSettingsUI.getState().openSettings("ssm")}>
-                {tr("start.settings_ssm")}
+              <button type="button" className="linklike" onClick={() => useSettingsUI.getState().openSettings("ssmhosts")}>
+                {tr("start.settings_ssmhosts")}
               </button>
               {tr("start.register_there")}
             </span>

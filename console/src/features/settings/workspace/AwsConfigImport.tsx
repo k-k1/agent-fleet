@@ -1,4 +1,4 @@
-// AwsConfigImport — "Import from ~/.aws/config" on the AWS profiles/SSM tab (issue #3010).
+// AwsConfigImport — "Import from ~/.aws/config" on the page of the AWS profiles (issue #3010).
 //
 // The file is read here, in the browser, and never sent anywhere: what reaches the CP is the
 // per-profile fields of the rows the member ticks, through the same POST the add form uses.

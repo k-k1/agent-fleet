@@ -8,7 +8,7 @@ import { fmtDateTime, DATETIME_FULL } from "../../../lib/intl.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 import type { McpServer } from "./mcpWire.ts";
 import { disconnectOAuth, fetchOAuthStatus, saveClientId, startSignIn } from "./mcpOAuthApi.ts";
-import { EXCHANGE_RECHECKS, EXCHANGE_RECHECK_MS, signInFinished, signInStillOpen, stepUpRequest } from "./mcpOAuth.ts";
+import { EXCHANGE_RECHECKS, EXCHANGE_RECHECK_MS, signInFinished, signInStillOpen, stepUpHidden, stepUpRequest } from "./mcpOAuth.ts";
 import type { SignInDone } from "./mcpOAuthSignal.ts";
 import type { OAuthRegistration, OAuthReturn, OAuthState, OAuthStatus, Refusal } from "./mcpOAuth.ts";
 import { clearSameTab, markSameTab, onSignInDone, outcomeKind, outcomeText, signInSubject } from "./mcpOAuthSignal.ts";
@@ -550,11 +550,6 @@ const RELAY_NOTE = {
   sign_in_again: "mcp.oauth_relay_note_again",
   needs_more_permission: "mcp.oauth_relay_note_connected",
 } as const satisfies Record<OAuthState, string>;
-
-// stepUpHidden: the server's latest refusal was for a permission its tenant does not distribute. A
-// step-up recorded for an earlier tool is not offered next to that, where the approval would read as
-// the answer to it; the set-change repair (setChange) is a separate condition and stays.
-export const stepUpHidden = (st: OAuthStatus | null | undefined) => st?.lastRefusal?.kind === "scope_not_distributed";
 
 // The servers one shared sign-in covers, when the panel stands for all of them rather than one.
 export interface OAuthGroupInfo {

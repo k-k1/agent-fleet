@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { errText } from "../../../core/api/client.ts";
 import { isOk } from "../api.ts";
+import { ConnectSection } from "./ConnectFrame.tsx";
+import type { ConnectLists } from "./connectLists.ts";
 import { listSshDevices, revokeSshDevice, type SshDevice } from "./connectApi.ts";
+import { sshDeviceStatus } from "./sshDevice.ts";
 import { fetchSshDevices, isNotServed, noteSshDevicesReply } from "./sshServed.ts";
 import { SshInstallHelper } from "./SshInstallHelper.tsx";
 import { SshWorkspaceState } from "./SshWorkspaceState.tsx";
@@ -20,22 +23,14 @@ import { fmtDateTime } from "../../../lib/intl.ts";
 // is reported, and a list already on screen stays: an older good answer is better than a blank
 // after a failed reload.
 
-type Status = "active" | "expired" | "revoked";
-
 const STATUS_KEY = {
   active: "tokens.ssh_status_active",
   expired: "tokens.ssh_status_expired",
   revoked: "tokens.ssh_status_revoked",
 } as const;
 
-function statusOf(d: SshDevice, nowSec: number): Status {
-  if (d.revoked) return "revoked";
-  // A deadline of 0 is "not set", never "already past".
-  if ((d.idle_expires_at && d.idle_expires_at <= nowSec) || (d.abs_expires_at && d.abs_expires_at <= nowSec)) return "expired";
-  return "active";
-}
-
-export function SshDevices() {
+/** `lists` and `fresh` as in TokensTab.tsx. */
+export function SshDevices({ lists, fresh }: { lists?: Pick<ConnectLists, "sshDevices">; fresh?: string } = {}) {
   const tr = useT();
   const confirm = useConfirm();
   const toast = useToast();
@@ -71,7 +66,11 @@ export function SshDevices() {
   }, [tr]);
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, fresh]);
+  const report = lists?.sshDevices.set;
+  useEffect(() => {
+    if (devices) report?.(devices);
+  }, [devices, report]);
   const revoke = async (d: SshDevice) => {
     const ok = await confirm({
       title: tr("tokens.ssh_revoke_title"),
@@ -106,41 +105,41 @@ export function SshDevices() {
   const nowSec = Date.now() / 1000;
   const when = (ts: number) => (ts ? fmtDateTime(ts * 1000) : tr("tokens.ssh_never_used"));
   return (
-    <section>
-      <h3>{tr("tokens.ssh_title")}</h3>
-      <p className="muted ds-note">{tr("tokens.ssh_intro")}</p>
-      <p className="muted ds-note">{tr("tokens.ssh_devices_per_tenant")}</p>
-      <SshWorkspaceState />
+    <>
+      <ConnectSection title="tokens.ssh_title">
+        <p className="muted ds-note">{tr("tokens.ssh_devices_per_tenant")}</p>
+        {error && <p role="alert">{error}</p>}
+        {devices.length === 0 ? <p className="muted">{tr("tokens.ssh_empty")}</p> : (
+          <div className="conn-table" data-settings-item="ssh.devices">
+            <table className="pat-table">
+              <thead><tr>
+                <th>{tr("tokens.ssh_device")}</th><th>{tr("tokens.ssh_os")}</th><th>{tr("tokens.ssh_helper")}</th>
+                <th>{tr("tokens.th_last_used")}</th><th>{tr("tokens.ssh_addr")}</th><th>{tr("tokens.ssh_status")}</th><th />
+              </tr></thead>
+              <tbody>
+                {devices.map((d) => {
+                  const st = sshDeviceStatus(d, nowSec);
+                  return (
+                    <tr key={d.id} data-device={d.id} className={st === "active" ? undefined : "muted"}>
+                      <td>{d.name || tr("tokens.unnamed")}{d.fingerprint && <small className="muted" style={{ display: "block" }}>{d.fingerprint}</small>}</td>
+                      <td>{d.os}</td><td>{d.helper_version}</td>
+                      <td>{when(d.last_used_at)}</td><td>{d.last_addr}</td>
+                      <td>{tr(STATUS_KEY[st])}</td>
+                      <td>
+                        {st !== "revoked" && (
+                          <button type="button" className="btn-ghost" disabled={busy !== null} onClick={() => revoke(d)}>{tr("tokens.revoke")}</button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </ConnectSection>
       <SshInstallHelper />
-      {error && <p role="alert">{error}</p>}
-      {devices.length === 0 ? <p className="muted">{tr("tokens.ssh_empty")}</p> : (
-        <div style={{ overflowX: "auto" }} data-settings-item="ssh.devices">
-          <table className="pat-table">
-            <thead><tr>
-              <th>{tr("tokens.ssh_device")}</th><th>{tr("tokens.ssh_os")}</th><th>{tr("tokens.ssh_helper")}</th>
-              <th>{tr("tokens.th_last_used")}</th><th>{tr("tokens.ssh_addr")}</th><th>{tr("tokens.ssh_status")}</th><th />
-            </tr></thead>
-            <tbody>
-              {devices.map((d) => {
-                const st = statusOf(d, nowSec);
-                return (
-                  <tr key={d.id} data-device={d.id} className={st === "active" ? undefined : "muted"}>
-                    <td>{d.name || tr("tokens.unnamed")}{d.fingerprint && <small className="muted" style={{ display: "block" }}>{d.fingerprint}</small>}</td>
-                    <td>{d.os}</td><td>{d.helper_version}</td>
-                    <td>{when(d.last_used_at)}</td><td>{d.last_addr}</td>
-                    <td>{tr(STATUS_KEY[st])}</td>
-                    <td>
-                      {st !== "revoked" && (
-                        <button type="button" className="btn-ghost" disabled={busy !== null} onClick={() => revoke(d)}>{tr("tokens.revoke")}</button>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </section>
+      <SshWorkspaceState />
+    </>
   );
 }

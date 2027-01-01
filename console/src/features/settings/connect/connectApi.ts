@@ -1,5 +1,5 @@
 // connectApi — typed wrappers for the endpoints behind the git-hosting (GitCards) and
-// operations (OpsTab) connection cards. The paths stay string literals here:
+// operations (OpsCards) connection cards. The paths stay string literals here:
 // control-plane/console_routes_test.go reads them as text to prove each one has a route.
 //
 // Replies follow api.ts: `T | { error }`, told apart by `isOk`. Request types list exactly the

@@ -3,9 +3,9 @@
 // workspace/agent/internal/awsx/login_agent.go). The paths stay string literals here:
 // control-plane/console_routes_test.go reads them as text to prove each one has a route.
 //
-// Only reads live in this file. The writes keep their Response-level handling in SsmTab
-// (postJSON / deleteRow), ShareSignIn and ssmImportExec, which branch on the status and on the
-// refusal's code; what they send is typed by the *Write shapes below.
+// Only reads live in this file. The writes keep their Response-level handling in AwsProfiles.tsx,
+// SsmHosts.tsx and rowApi.tsx (postJSON / deleteRow), ShareSignIn and ssmImportExec, which branch on
+// the status and on the refusal's code; what they send is typed by the *Write shapes below.
 //
 // Every reply is `T | { error }`: api() resolves with the parsed body whatever the status was.
 import { api } from "../../../core/api/client.ts";

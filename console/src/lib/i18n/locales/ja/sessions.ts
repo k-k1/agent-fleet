@@ -584,7 +584,7 @@ export const sessions = {
   "launch.field.bedrock_region": "リージョン",
   "launch.bedrock_region_placeholder": "プロファイルのリージョン",
   "launch.bedrock_region_invalid": "AWS のリージョンではありません（例: us-east-1）。空にするとプロファイル自身のリージョンを使います。",
-  "launch.bedrock_hint": "設定 > AWS プロファイル/SSM で「モデル経路」の印を付けたプロファイルだけが出ます。リージョンは任意で、空ならプロファイル自身のものです。呼び出しはワークスペースの経路ゲートウェイを通るので、セッションには AWS の認証情報が渡りません。",
+  "launch.bedrock_hint": "設定 > AWS プロファイル で「モデル経路」の印を付けたプロファイルだけが出ます。リージョンは任意で、空ならプロファイル自身のものです。呼び出しはワークスペースの経路ゲートウェイを通るので、セッションには AWS の認証情報が渡りません。",
   "launch.field.bedrock_model": "Bedrock のモデル ID",
   // model-id-lint:allow examples of the Bedrock id form in help text; they choose no model
   "launch.bedrock_model_hint": "必須です。このリージョンでアカウントが使えるモデル ID か、システム推論プロファイルの ID を Bedrock の表記どおりに入れます（例: us.anthropic.claude-opus-4-6-v1、anthropic.claude-sonnet-4-5-20250929-v1:0）。セッションはサブエージェントも含めてすべての呼び出しにこの 1 つのモデルを使い、ほかのモデルへは切り替えません。",
@@ -811,7 +811,8 @@ export const sessions = {
     "ホーム（<0>~</0>）で起動します。リポジトリの作業はせず、下書き・調べもの・使い捨ての作業向けです。",
   "start.ssm_host_label": "ログイン先ホスト",
   "start.ssm_no_hosts": "登録済みのホストがありません。",
-  "start.settings_ssm": "設定 → AWS プロファイル/SSM",
+  "start.settings_awsprofiles": "設定 → AWS プロファイル",
+  "start.settings_ssmhosts": "設定 → SSM ホスト",
   "start.register_there": "で登録してください。",
   "start.initial_prompt_auth_expired":
     "{name} への最初の指示は送られませんでした。このワークスペースの Claude のログインが期限切れです。再認証してから、もう一度指示を送ってください。",

@@ -1,6 +1,6 @@
 ---
 audience: "SSM ホストの設定と動作を確認するユーザー"
-source_of_truth: "Console の設定 >「AWS プロファイル/SSM」の SSM ホスト、「はじめる」の SSM の画面、ワークスペースの SSM セッション"
+source_of_truth: "Console の設定 >「SSM ホスト」、「はじめる」の SSM の画面、ワークスペースの SSM セッション"
 ---
 
 # SSM の仕様

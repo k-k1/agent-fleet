@@ -8,11 +8,7 @@ import type { tools as jaTools } from "../ja/tools.ts";
 
 export const tools: Record<keyof typeof jaTools, string> = {
   // === MCP servers (McpTab: the effective registry + user-scope CRUD, docs/log/48 P1) ===
-  "mcp.ws_required_title": "The workspace is stopped",
-  "mcp.ws_required_hint":
-    "Registered MCP servers live in the workspace's encrypted store. Start it to load them.",
   "mcp.direction": "These are servers your sessions and the assistant use. To let an outside app drive this Workspace, see",
-  "mcp.direction_link": "Outside access",
   "mcp.intro":
     "Register any MCP server to make it available to the assistant chat and to interactive sessions. Environment-variable and header values are stored encrypted inside the workspace and are never sent back to this screen.",
   "mcp.project_scope_note":
@@ -173,7 +169,7 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "mcp.kinds_all": "Every agent",
   "mcp.not_ready":
     "Missing required values, so it is not handed out even while enabled (a header has no value).",
-  "mcp.builtin_note": "A built-in integration. Its credentials are configured under Connections › Ops & monitoring.",
+  "mcp.builtin_note": "A built-in integration. Its credentials are on the page of that service, under Connections › Operations and monitoring.",
   "mcp.builtin_teams_note": "A built-in integration. Sign in, sign in again or disconnect under Connections › Chat, on the Microsoft Teams card.",
   "mcp.name_clash": "Not added to {kinds}: that CLI's own settings already have a server named \"{name}\", which is left as it is. Rename or remove that entry to get this one from the next session.",
   "mcp.builtin_af_note": "Agent Fleet's own server, handed to every session. It lets a session report that the instruction it was given is done, so the completion report reaches the operator sooner. No setup needed.",
@@ -726,14 +722,14 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "env.dz_unavailable":
     "Recreate and Clean home are not available on this deployment: its workspace homes are out of the control plane's reach. You can still restart from the workspace bar.",
 
-  // --- SSM settings (SsmTab) ---
+  // --- AWS profiles and SSM hosts (AwsProfiles.tsx, SsmHosts.tsx) ---
   "ssm.comm_failed": "Communication failed: {msg}",
   "ssm.save_failed_http": "Failed to save: HTTP {status}{detail}",
   "ssm.save_failed_404": " (/api/ssm not available. The CP may need a restart.)",
   "ssm.delete_failed_http": "Failed to delete: HTTP {status}{detail}",
   "ssm.load_failed": "Could not load the list: {msg}",
   "ssm.refresh_failed": "Could not refresh the list; showing the last one loaded: {msg}",
-  "ssm.intro_1": "Your AWS profiles, which af-aws-exec and SSM sessions sign in with, and the EC2 instances you log in to via SSM Session Manager. ",
+  "ssm.intro_1": "The AWS profiles that af-aws-exec, SSM hosts and the AWS connections sign in with. ",
   "ssm.intro_bold": "No AWS secrets are stored here",
   "ssm.intro_2": " (short-lived credentials are obtained via browser auth with ",
   "ssm.intro_3": " when you log in and kept only inside the workspace).",

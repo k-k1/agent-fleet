@@ -22,9 +22,9 @@ Register a Google Cloud profile and log in so agents can run `gcloud`, `kubectl`
 
 ## Register a profile
 
-Open **⚙ Settings → "Google Cloud"** and select "**Add profile**".
+Open **⚙ Settings → Connections → "Google Cloud"** and select "**Add profile**". Until you have a profile, the page is under "**Add a connection**". Profiles can be added and changed with the workspace stopped; logging in needs it running.
 
-![The "Google Cloud" tab of Settings. Three profiles, prod, staging and analytics, each with its project, account and region, and Log in, Edit and Delete buttons](../../assets/gcp-settings-en-light.webp)
+![The "Google Cloud" page of Settings. Three profiles, prod, staging and analytics, each with its project, account and region, and Log in, Edit and Delete buttons](../../assets/gcp-settings-en-light.webp)
 
 | Field | Value |
 |---|---|
@@ -90,7 +90,7 @@ While the workspace is running and has at least one profile, a Google Cloud badg
 | Count such as "0/3" (outline, no fill) | No profile is logged in. |
 | Amber | An agent is waiting for a login. Its entry says "**An agent is waiting for this login**". |
 
-There is no default profile. All logged-in profiles are usable concurrently, and each command specifies one. "**Google Cloud settings**" at the bottom of the list opens the Settings tab.
+There is no default profile. All logged-in profiles are usable concurrently, and each command specifies one. "**Google Cloud settings**" at the bottom of the list opens that page of Settings.
 
 > [!NOTE]
 > "**Logged in**" indicates a login is stored in the workspace. The workspace does not validate it with Google, so a login revoked on Google's side still reads "**Logged in**". If a command is refused, select "**Log in again**".
@@ -131,7 +131,7 @@ Select "**Log in**" to open the login window.
 
 For `gcloud`, the toast and run log display the command known to the SDK (`gcloud compute instances list`); for other programs, only the executable name appears. Arguments such as `--filter` values are never shown.
 
-Each invocation is recorded in the session conversation (without arguments), and all sessions' runs appear under "**Recent runs**" on the "Google Cloud" tab of Settings.
+Each invocation is recorded in the session conversation (without arguments), and all sessions' runs appear under "**Recent runs**" on the "Google Cloud" page of Settings.
 
 ## Use it yourself
 

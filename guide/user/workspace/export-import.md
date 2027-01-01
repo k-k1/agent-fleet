@@ -20,7 +20,7 @@ Put your settings into one file, and import it into another Agent Fleet or anoth
 | Category | Exported settings |
 |---|---|
 | Personal settings | Display, keyboard, notifications, agent defaults and so on |
-| AWS profiles/SSM | Profiles and SSM hosts |
+| AWS profiles | Profiles and SSM hosts |
 | Google Cloud profiles | Profiles |
 | Agent instructions | The instructions' text. Exported only while the workspace is running. |
 
@@ -55,16 +55,16 @@ the same line.
 
 ## Move from your own computer's settings
 
-When you move from your own computer rather than another Agent Fleet, each tab reads the file directly.
+When you move from your own computer rather than another Agent Fleet, each page reads the file directly.
 
 | Your file | Where to read it |
 |---|---|
-| `~/.aws/config` | The AWS profiles/SSM tab (**Import from ~/.aws/config** on this tab opens it too). [Use AWS SSO](../integrations/aws-sso.md#import-from-your-own-awsconfig) |
-| `~/.config/gcloud/configurations/config_<name>` | The Google Cloud tab. [Use Google Cloud](../integrations/gcloud.md#import-from-your-own-gcloud-configurations) |
+| `~/.aws/config` | The AWS profiles page (**Import from ~/.aws/config** on this tab opens it too). [Use AWS SSO](../integrations/aws-sso.md#import-from-your-own-awsconfig) |
+| `~/.config/gcloud/configurations/config_<name>` | The Google Cloud page. [Use Google Cloud](../integrations/gcloud.md#import-from-your-own-gcloud-configurations) |
 
 ## Troubleshooting
 
-### "AWS profiles/SSM: the current profiles could not be read, so nothing was added"
+### "AWS profiles: the current profiles could not be read, so nothing was added"
 
 Your current AWS profiles could not be read, so nothing AWS was added: carrying on without them would duplicate every
 one. Try again.

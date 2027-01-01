@@ -128,6 +128,17 @@
   margin-bottom: 6px;
 }
 
+/* The heading of the first part keeps its distance from the introduction: margins do not collapse here. */
+[data-connect-page] > p {
+  margin-bottom: 14px;
+}
+
+/* A table of entries scrolls by itself on a phone, not the page. */
+.conn-table {
+  overflow-x: auto;
+  margin-bottom: 28px;
+}
+
 /* Recent /mcp calls of one token or connection (RecentCalls.tsx). */
 .calls {
   margin: 2px 0 8px;
@@ -141,7 +152,7 @@
   background: var(--active-bg);
 }
 
-/* Ops & monitoring: one row per connection of a tool that can hold several (#5778). */
+/* Operations and monitoring: one row per connection of a tool that can hold several (#5778). */
 .ops-conn + .ops-conn {
   padding-top: 0;
 }

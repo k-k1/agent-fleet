@@ -1,6 +1,6 @@
 package awsx
 
-// The member's registered SSM hosts (Settings > AWS profiles/SSM > "SSM hosts (per instance)"),
+// The member's registered SSM hosts (Settings > SSM hosts > "SSM hosts (per instance)"),
 // for af-ssm. They ride the profiles bridge: the CP answers GET /internal/aws-profiles with a
 // "hosts" array beside the profiles, the Agent caches both together, and a shell that arrived
 // over Workspace SSH asks the Agent over the local sync socket, so hosts and profiles are always

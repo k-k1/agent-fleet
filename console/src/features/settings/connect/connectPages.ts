@@ -2,7 +2,14 @@
 // only: the store, which most screens import, reads it to send a link to the right page.
 
 /** In the order of the rail. The page's section key is the id, so `openSettings("github")` opens GitHub's. */
-export const CONNECT_IDS = ["github", "bitbucket", "forges", "svn", "gitidentity", "slack", "discord", "teams", "jira"] as const;
+export const CONNECT_IDS = [
+  "github", "bitbucket", "forges", "svn", "gitidentity",
+  "slack", "discord", "teams", "jira",
+  "pagerduty", "grafana", "zabbix", "cloudwatch", "awstoolkit",
+  "awsprofiles", "ssmhosts", "gcp",
+  "mcp",
+  "tokens", "connectedapps", "ssh",
+] as const;
 export type ConnectId = (typeof CONNECT_IDS)[number];
 
 export const isConnectPage = (section: string): section is ConnectId => (CONNECT_IDS as readonly string[]).includes(section);
@@ -14,6 +21,11 @@ export const ADD_CONNECTION = "addconnection";
 export const CONNECT_GROUPS = {
   connectgit: ["github", "bitbucket", "forges", "svn", "gitidentity"],
   connecttalk: ["slack", "discord", "teams", "jira"],
+  connectops: ["pagerduty", "grafana", "zabbix", "cloudwatch", "awstoolkit"],
+  connectcloud: ["awsprofiles", "ssmhosts", "gcp"],
+  connecttools: ["mcp"],
+  // Inbound: what drives this Workspace from outside. Every page above is outbound.
+  outside: ["tokens", "connectedapps", "ssh"],
 } as const satisfies Record<string, readonly ConnectId[]>;
 export type ConnectGroup = keyof typeof CONNECT_GROUPS;
 
@@ -27,6 +39,12 @@ const FORMER: Record<string, { page: string; target: ConnectGroup | null; cards:
   },
   chat: { page: ADD_CONNECTION, target: "connecttalk", cards: { slack: "slack", discord: "discord", teams: "teams" } },
   tracker: { page: "jira", target: null, cards: {} },
+  ops: {
+    page: ADD_CONNECTION,
+    target: "connectops",
+    cards: { pagerduty: "pagerduty", grafana: "grafana", zabbix: "zabbix", cloudwatch: "cloudwatch", aws: "awstoolkit" },
+  },
+  ssm: { page: "awsprofiles", target: null, cards: {} },
 };
 export const isFormerConnectPage = (section: string): boolean => Object.hasOwn(FORMER, section);
 

@@ -1,13 +1,9 @@
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ChangeEvent, ReactNode, RefObject } from "react";
-import { raw, rawJSON } from "../../../core/api/client.ts";
 import { Icon } from "../../../ui/Icon.tsx";
 import { useConfirm } from "../../../ui/ConfirmProvider.tsx";
-import { useToast, type ToastOptions } from "../../../ui/ToastProvider.tsx";
-import { useSettings, setSetting } from "../../../lib/settings.ts";
-import { SSM_HOST_COLORS, hostColorBase, termBackground } from "../../../lib/termcolor.ts";
-import { useT, t, type MsgKey } from "../../../lib/i18n/index.ts";
+import { useToast } from "../../../ui/ToastProvider.tsx";
+import { useT, type MsgKey } from "../../../lib/i18n/index.ts";
 import { Field, Meta } from "../parts/mcpForm.tsx";
 import { RegionSelect } from "../parts/RegionSelect.tsx";
 import { ProfileLoginModal, type LoginProfile } from "../../awslogin/ProfileLoginModal.tsx";
@@ -16,154 +12,68 @@ import { awsProfileName, validExternalId, validRoleArn, validSessionName } from 
 import { useAwsLoginStore } from "../../awslogin/store.ts";
 import { useSettingsUI } from "../store.ts";
 import { AwsConfigImport } from "./AwsConfigImport.tsx";
-import { SshConfigImport } from "./SshConfigImport.tsx";
 import { AwsConfigExport } from "./AwsConfigExport.tsx";
-import { isOk, type Reply } from "../api.ts";
+import { isOk } from "../api.ts";
+import { loginStates, type ConnectLists, type LoginStates } from "../connect/connectLists.ts";
 import { RecentCloudRuns } from "../../cloudruns/cloudRuns.tsx";
-import { SIGN_IN_NAME_RE, groupable, samePortal, signInSaveError, toCandidate, type SsmSignIn } from "./ssmSignIns.ts";
+import { SIGN_IN_NAME_RE, groupable, samePortal, toCandidate, type SsmSignIn } from "./ssmSignIns.ts";
 import { ShareSignIn } from "./ShareSignIn.tsx";
 import {
   getLoginStates,
   listSsmHosts,
   listSsmProfiles,
   listSsmSignIns,
-  type SsmFailBody,
   type SsmHost,
-  type SsmHostWrite,
   type SsmProfile,
   type SsmProfileWrite,
   type SsmSignInWrite,
   type SsmSsoProfileWrite,
 } from "./ssmApi.ts";
 import { useReportEdited } from "../parts/dirtyScope.tsx";
+import { clearRelogin, markRelogin, useReloginMarks } from "./reloginMarks.ts";
+import { FieldGroup, deleteRow, pick, postJSON, profileInUse, useRows, type FieldEvent } from "./rowApi.tsx";
 
-// SsmTab manages the member's own AWS profiles and SSM hosts (docs/log/p3-ssm-session.md)
-// in two tiers so the form isn't cluttered:
-//   profile (shared) = the shared auth bundle (SSO portal + account/role/region); many
-//                      hosts reuse one. Maps to a ~/.aws named profile.
-//   host (per-instance) = per-instance only (alias, instance id, run-as document,
-//                      optional region override) + which profile to use.
+// The member's own AWS profiles (docs/log/p3-ssm-session.md): the auth bundle (SSO portal +
+// account/role/region) that af-aws-exec, the SSM hosts (SsmHosts.tsx) and the AWS connections share.
+// Each maps to a ~/.aws named profile.
 // NO AWS secrets are stored or entered here — at session start the in-container aws CLI
 // runs `aws sso login` (device-code URL surfaced in the terminal) and caches the
 // short-lived token in the workspace home.
 
-const errMsg = (e: unknown): string => String((e as { message?: unknown } | null)?.message || e);
-
-// postJSON POSTs/PUTs and surfaces failures loudly (a stale CP without the routes
-// returns 404 non-JSON, which would otherwise be swallowed). Returns true on success.
-export async function postJSON(path: string, method: string, body: unknown, toast: (msg: string, opts?: ToastOptions) => void): Promise<boolean> {
-  let res;
-  try {
-    res = await rawJSON(path, method, body);
-  } catch (e) {
-    toast(t("ssm.comm_failed", { msg: errMsg(e) }));
-    return false;
-  }
-  if (!res.ok) {
-    const j: SsmFailBody = await res.json().catch(() => null);
-    // A sign-in refusal (ADR 0125) says what to do about it in the member's words.
-    const known = signInSaveError(j?.error?.code);
-    toast(known ? t(known) : t("ssm.save_failed_http", { status: res.status, detail: failDetailOf(res, j) }), { kind: "error" });
-    return false;
-  }
-  return true;
+/** What GET /api/aws-login/profiles says of each profile and each shared sign-in, by name. */
+interface Logins {
+  profiles: LoginStates;
+  signIns: LoginStates;
 }
+const NO_LOGINS: Logins = { profiles: {}, signIns: {} };
+const loginsOf = (d: { profiles?: unknown; signIns?: unknown }): Logins => ({
+  profiles: loginStates(Array.isArray(d.profiles) ? d.profiles : []),
+  signIns: loginStates(Array.isArray(d.signIns) ? d.signIns : []),
+});
 
-// deleteRow DELETEs and, like postJSON, says why it failed. Callers clean up only on "ok":
-// a refused delete leaves the row, and its form and marks with it. "in_use" is the server
-// refusing a profile that hosts still use (409 ssm_profile_in_use), which means this
-// page's host list is stale.
-export async function deleteRow(path: string, toast: (msg: string, opts?: ToastOptions) => void): Promise<"ok" | "in_use" | "failed"> {
-  let res;
-  try {
-    res = await raw(path, { method: "DELETE" });
-  } catch (e) {
-    toast(t("ssm.comm_failed", { msg: errMsg(e) }));
-    return "failed";
-  }
-  if (!res.ok) {
-    const j: SsmFailBody = await res.json().catch(() => null);
-    if (j?.error?.code === "ssm_profile_in_use" && Array.isArray(j.hosts)) {
-      toast(profileInUse(j.hosts, Array.isArray(j.profiles) ? j.profiles : []), { kind: "error" });
-      return "in_use";
-    }
-    toast(t("ssm.delete_failed_http", { status: res.status, detail: failDetailOf(res, j) }));
-    return "failed";
-  }
-  return "ok";
-}
-
-function profileInUse(aliases: string[], dependents: string[] = []): string {
-  if (dependents.length > 0) return t("ssm.profile_in_use_source", { n: dependents.length, profiles: dependents.join(", ") });
-  return t("ssm.profile_in_use", { n: aliases.length, hosts: aliases.join(", ") });
-}
-
-function failDetailOf(res: Response, j: SsmFailBody): string {
-  return j?.error?.message ? " — " + j.error.message : res.status === 404 ? t("ssm.save_failed_404") : "";
-}
-
-// Meta / Field reuse the shared primitives from mcpForm.tsx (they were identical).
-// FieldGroup / Field build the labeled add-form: a bordered group holding fields that
-// each carry a label, an optional required * marker, and a hint (where the value comes
-// from and its format). Required vs optional is conveyed per-field (the * marker + hint),
-// so one group suffices — no separate required / advanced boxes. `title` is optional
-// (omitted for the single merged group).
-export function FieldGroup({ title, optional, children }: { title?: ReactNode; optional?: ReactNode; children: ReactNode }) {
-  return (
-    <div className="ssm-fgroup">
-      {title && (
-        <div className="ssm-fg-title">
-          {title}
-          {optional && <span className="opt"> {optional}</span>}
-        </div>
-      )}
-      <div className="ssm-fgrid">{children}</div>
-    </div>
-  );
-}
-
-export function SsmTab() {
+/** The page of the AWS profiles. `lists` is what the list of connections knows: the page starts from it and
+ *  tells it what it reads. It reads again when `fresh` changes. */
+export function AwsProfiles({ lists, fresh }: { lists?: Pick<ConnectLists, "awsProfiles" | "awsLogins" | "ssmHosts">; fresh?: string }) {
   const tr = useT();
-  const [profiles, setProfiles] = useState<SsmProfile[] | null>(null);
-  const [hosts, setHosts] = useState<SsmHost[] | null>(null);
+  const { rows: profiles, err, reload: reloadProfiles } = useRows(listSsmProfiles, lists?.awsProfiles, fresh);
+  // Only to say which hosts hold a profile back from being deleted.
+  const { rows: hosts, reload: reloadHosts } = useRows(listSsmHosts, lists?.ssmHosts, fresh);
   // The member's shared sign-ins (ADR 0125). A failed or older answer leaves none: the profiles
   // still list, each with the sign-in name the CP gives it.
   const [signIns, setSignIns] = useState<SsmSignIn[]>([]);
-  const profileLabelRef = useRef<HTMLInputElement>(null);
-  // The profile add-form open state is lifted here so the host form's "add a profile"
-  // CTA (「プロファイルを追加」) can expand it (and scroll to it) when none exists yet.
-  const [profileOpen, setProfileOpen] = useState(false);
-
-  // Why the last GET of each list failed ("" when it succeeded).
-  const [profilesErr, setProfilesErr] = useState("");
-  const [hostsErr, setHostsErr] = useState("");
-
-  // A failed GET keeps the last list that loaded (null if none ever did) and says so. Never
-  // replace it with []: the sections read a row missing from a new list as deleted and close
-  // its open form, so a transient failure would throw away an unsaved draft.
-  const reload = useCallback(() => {
-    const load = <T,>(list: () => Promise<Reply<T[]>>, set: (d: T[]) => void, setErr: (e: string) => void) =>
-      list()
-        .then((d) => {
-          if (!Array.isArray(d)) throw new Error(d?.error?.message || "unexpected response");
-          set(d);
-          setErr("");
-        })
-        .catch((e) => setErr(errMsg(e)));
-    load(listSsmProfiles, setProfiles, setProfilesErr);
-    load(listSsmHosts, setHosts, setHostsErr);
+  const reloadSignIns = useCallback(() => {
     listSsmSignIns()
       .then((d) => {
         if (Array.isArray(d)) setSignIns(d.filter((x) => typeof x?.id === "string" && typeof x?.name === "string"));
       })
       .catch(() => {});
   }, []);
-  useEffect(reload, [reload]);
-
-  const focusProfile = () => {
-    setProfileOpen(true);
-    requestAnimationFrame(() => profileLabelRef.current?.scrollIntoView({ block: "center" }));
-  };
+  useEffect(reloadSignIns, [reloadSignIns, fresh]);
+  const reload = useCallback(() => {
+    reloadProfiles();
+    reloadHosts();
+    reloadSignIns();
+  }, [reloadProfiles, reloadHosts, reloadSignIns]);
 
   return (
     <div className="ssm-tab">
@@ -174,23 +84,11 @@ export function SsmTab() {
         <code>aws sso login</code>
         {tr("ssm.intro_3")}
       </p>
-      <ProfileSection
-        profiles={profiles}
-        signIns={signIns}
-        loadErr={profilesErr}
-        hosts={hosts}
-        reload={reload}
-        labelRef={profileLabelRef}
-        open={profileOpen}
-        setOpen={setProfileOpen}
-      />
-      <HostSection hosts={hosts} loadErr={hostsErr} profiles={profiles} reload={reload} onNeedProfile={focusProfile} />
+      <ProfileSection profiles={profiles} signIns={signIns} loadErr={err} hosts={hosts} reload={reload} onLogins={lists?.awsLogins.set} fresh={fresh} />
       <RecentCloudRuns provider="aws" />
     </div>
   );
 }
-
-// --- profiles (common) ----------------------------------------------------------
 
 // The Agent's login states (GET /api/aws-login/profiles). No time is shown: the cache knows
 // only the access token's expiry, which the CLI renews until the portal session ends (#1029).
@@ -235,34 +133,11 @@ const isChained = (p: Pick<SsmProfile, "kind"> | undefined): boolean => p?.kind 
 // that changes it leaves the profile signed out under its new name.
 export { awsProfileName };
 
-// Profiles saved with a new workspace name or a new portal, which need a fresh login before
-// the Agent's badge means anything: its states come from the last 5-minute poll and its token
-// cache is keyed by name alone, so it can show a renamed row nothing and a re-pointed row the
-// old portal's "Signed in". Module scope so closing and reopening Settings keeps them; cleared
-// by a login from the row, which the Agent starts only after re-reading Settings.
-const reloginNeeded = new Set<string>();
-
-/** Test hook: forget the marks between cases (they outlive a mount on purpose). */
-export function resetReloginMarks(): void {
-  reloginNeeded.clear();
-}
-
-// pick copies a row's form fields as strings, so a field the CP left out edits as "".
-export function pick(row: object | null | undefined, empty: Record<string, string>): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const k of Object.keys(empty)) {
-    const v = (row as Record<string, unknown> | null | undefined)?.[k];
-    out[k] = v == null ? "" : String(v);
-  }
-  return out;
-}
-
 // authMoved: the edit points the profile at another portal (start URL or SSO region).
 function authMoved(was: { startUrl?: string; ssoRegion?: string }, now: { startUrl: string; ssoRegion: string }): boolean {
   return now.startUrl !== String(was.startUrl || "") || now.ssoRegion !== String(was.ssoRegion || "");
 }
 
-type FieldEvent = ChangeEvent<HTMLInputElement | HTMLSelectElement>;
 
 /** What the edit form opens with. */
 const profileForm = (p: SsmProfile): Record<string, string> => ({ ...pick(p, emptyProfile), signInMode: p.signIn ? "join" : "" });
@@ -273,23 +148,23 @@ function ProfileSection({
   loadErr,
   hosts,
   reload,
-  labelRef,
-  open,
-  setOpen,
+  onLogins,
+  fresh,
 }: {
   profiles: SsmProfile[] | null;
   signIns: SsmSignIn[];
   loadErr: string;
   hosts: SsmHost[] | null;
   reload: () => void;
-  labelRef: RefObject<HTMLInputElement | null>;
-  open: boolean;
-  setOpen: (v: boolean) => void;
+  onLogins?: (states: LoginStates) => void;
+  fresh?: string;
 }) {
   const tr = useT();
   const askConfirm = useConfirm();
   const toast = useToast();
   const [f, setF] = useState<Record<string, string>>(emptyProfile);
+  const [open, setOpen] = useState(false);
+  const labelRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   // The row being edited; its form replaces the row's details. Never open together with
   // the add form, which shares f.
@@ -308,12 +183,11 @@ function ProfileSection({
   useReportEdited(sf, editingSignIn ? pick(editingSignIn, emptySignIn) : sf);
   const logout = useProfileLogout();
   const loggingOut = useAwsLoginStore((st) => st.loggingOut);
-  // Bumped when reloginNeeded changes, which React cannot see.
-  const [, setMarks] = useState(0);
-  // The ~/.aws/config import (issue #3010); openSettings("ssm:import") opens it from elsewhere.
-  const requested = useSettingsUI((s) => (s.settingsSection === "ssm" ? s.settingsView : null));
+  const relogin = useReloginMarks();
+  // openSettings("awsprofiles:import") opens the ~/.aws/config import (issue #3010) from elsewhere, and
+  // "awsprofiles:add" the form for a new profile.
+  const requested = useSettingsUI((s) => (s.settingsSection === "awsprofiles" ? s.settingsView : null));
   const [importOpen, setImportOpen] = useState(false);
-  const [sshImportOpen, setSshImportOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   // "Share one sign-in": the ungrouped profiles ticked for it, and the dialog that moves them.
   const [picked, setPicked] = useState<Set<string>>(new Set());
@@ -321,34 +195,43 @@ function ProfileSection({
   // dialog has to keep listing them (with what happened to each) until it is closed.
   const [shareGroup, setShareGroup] = useState<ReturnType<typeof toCandidate>[] | null>(null);
   useEffect(() => {
-    if (requested !== "import") return;
-    setImportOpen(true);
+    if (requested !== "import" && requested !== "add") return;
+    if (requested === "import") setImportOpen(true);
+    else {
+      setOpen(true);
+      requestAnimationFrame(() => labelRef.current?.scrollIntoView({ block: "center" }));
+    }
     useSettingsUI.getState().clearSettingsView();
   }, [requested]);
-  // Each row's login state, from the Agent (absent while the workspace is stopped). Asked on
-  // open and after the login modal closes; nothing polls.
-  const [states, setStates] = useState<Record<string, string>>({});
-  // The same for each shared sign-in, by its name (one login for every member).
-  const [signInStates, setSignInStates] = useState<Record<string, string>>({});
+  // Each row's login state, and each shared sign-in's (one login for every member), from the Agent
+  // (absent while the workspace is stopped). Asked on open, after the login modal closes and when
+  // the member comes back to the window; nothing polls.
+  const [{ profiles: states, signIns: signInStates }, setLogins] = useState(NO_LOGINS);
+  const take = useCallback(
+    (d: Parameters<typeof loginsOf>[0]) => {
+      const now = loginsOf(d);
+      setLogins(now);
+      onLogins?.(now.profiles);
+    },
+    [onLogins],
+  );
   const loadStates = useCallback(() => {
     getLoginStates()
-      .then((d) => {
-        // An error body has neither list. No prototype: a profile named "__proto__" would
-        // otherwise set it instead of a key.
-        const ok = isOk(d) ? d : null;
-        const m: Record<string, string> = Object.create(null);
-        for (const p of Array.isArray(ok?.profiles) ? ok.profiles : []) m[String(p.name)] = String(p.state);
-        const g: Record<string, string> = Object.create(null);
-        for (const si of Array.isArray(ok?.signIns) ? ok.signIns : []) g[String(si.name)] = String(si.state);
-        setStates(m);
-        setSignInStates(g);
-      })
-      .catch(() => {
-        setStates({});
-        setSignInStates({});
-      });
-  }, []);
-  useEffect(loadStates, [loadStates]);
+      .then((d) => (isOk(d) && Array.isArray(d.profiles) ? take(d) : setLogins(NO_LOGINS)))
+      .catch(() => setLogins(NO_LOGINS));
+  }, [take]);
+  useEffect(loadStates, [loadStates, fresh]);
+  useEffect(() => {
+    window.addEventListener("focus", loadStates);
+    // A login from a notice or from the bar ends while this page is open.
+    const off = useAwsLoginStore.subscribe((st, prev) => {
+      if (st.profiles && st.profiles !== prev.profiles) take(st as { profiles: unknown; signIns: unknown });
+    });
+    return () => {
+      window.removeEventListener("focus", loadStates);
+      off();
+    };
+  }, [loadStates, take]);
   const set = (k: string) => (e: FieldEvent) => setF((p) => ({ ...p, [k]: e.target.value }));
   const setVal = (k: string) => (v: string) => setF((p) => ({ ...p, [k]: v }));
   const chainedForm = f.kind === ASSUME_ROLE;
@@ -467,11 +350,10 @@ function ProfileSection({
         : await postJSON("api/ssm/profiles", "POST", body, toast);
       if (!ok) return;
       if (editing && needsLogin(body)) {
-        reloginNeeded.add(editing.id);
-        setMarks((n) => n + 1);
-      } else if (editing && !chainedForm && nextSignIn !== String(editing.signIn || "") && reloginNeeded.delete(editing.id)) {
+        markRelogin(editing.id);
+      } else if (editing && !chainedForm && nextSignIn !== String(editing.signIn || "")) {
         // Moved into a login that works now: the mark was about the login it left.
-        setMarks((n) => n + 1);
+        clearRelogin(editing.id);
       }
       close();
       reload();
@@ -510,7 +392,7 @@ function ProfileSection({
       // Refused for a host this page has not loaded yet: fetch it, so the list shows why.
       if (res === "in_use") reload();
       if (res !== "ok") return;
-      reloginNeeded.delete(id);
+      clearRelogin(id);
       reload();
     } finally {
       setBusy(false);
@@ -779,10 +661,7 @@ function ProfileSection({
     try {
       const ok = await postJSON(`api/ssm/sign-ins/${encodeURIComponent(si.id)}`, "PUT", next, toast);
       if (!ok) return;
-      if (renamed || moved) {
-        for (const m of members) reloginNeeded.add(m.id);
-        setMarks((n) => n + 1);
-      }
+      if (renamed || moved) markRelogin(...members.map((m) => m.id));
       setEditingSignIn(null);
       reload();
     } finally {
@@ -829,14 +708,14 @@ function ProfileSection({
     const candidates = members.filter((m) => m.name && !m.nameCollides && m.accountId && m.roleName);
     const loginMember = candidates[0];
     const asLogin = (m: SsmProfile) => ({ id: String(m.id), name: String(m.name), label: si.name, accountId: String(m.accountId), roleName: String(m.roleName) });
-    const relogin = members.some((m) => reloginNeeded.has(m.id));
+    const again = members.some((m) => relogin.has(m.id));
     const st = signInStates[si.name];
     return (
       <li key={"sign-in:" + si.name} className="ssm-item ssm-signin">
         <div className="ssm-item-head ssm-signin-head">
           <span className="ssm-alias">{si.name}</span>
           <span className="ssm-signin-tag">{tr("ssm.sign_in_tag", { n: members.length })}</span>
-          {relogin ? (
+          {again ? (
             <span className="ssm-login-state ssm-login-state--relogin" title={tr("ssm.state_relogin_title")}>
               {tr("ssm.state_relogin")}
             </span>
@@ -858,7 +737,7 @@ function ProfileSection({
           >
             {tr("ssm.login")}
           </button>
-          {loginMember && !relogin && (st === "signed_in" || st === "renew") && (
+          {loginMember && !again && (st === "signed_in" || st === "renew") && (
             <button
               className="ghost ssm-row-action ssm-logout ssm-signin-logout"
               title={tr("awslogin.logout_title")}
@@ -910,7 +789,7 @@ function ProfileSection({
           />
         )}
         <span className="ssm-alias">{p.label}</span>
-        {grouped ? null : reloginNeeded.has(p.id) ? (
+        {grouped ? null : relogin.has(p.id) ? (
           <span className="ssm-login-state ssm-login-state--relogin" title={tr("ssm.state_relogin_title")}>
             {tr("ssm.state_relogin")}
           </span>
@@ -940,7 +819,7 @@ function ProfileSection({
         )}
         {/* A chain has no login of its own: its button ends the source's (after a confirmation that
             names the source and the chains following it), so it needs a source to end. */}
-        {!grouped && p.name && !reloginNeeded.has(loginTarget(p).id) && !(isChained(p) && isChained(loginTarget(p))) && (states[p.name] === "signed_in" || states[p.name] === "renew") && (
+        {!grouped && p.name && !relogin.has(loginTarget(p).id) && !(isChained(p) && isChained(loginTarget(p))) && (states[p.name] === "signed_in" || states[p.name] === "renew") && (
           <button
             className="ghost ssm-row-action ssm-logout"
             title={tr("awslogin.logout_title")}
@@ -1040,9 +919,6 @@ function ProfileSection({
               <button className="ghost ssm-import-toggle" onClick={() => setImportOpen(true)}>
                 <Icon name="cloud-upload" /> {tr("ssm.imp_open")}
               </button>
-              <button className="ghost ssm-import-ssh-toggle" onClick={() => setSshImportOpen(true)}>
-                <Icon name="cloud-upload" /> {tr("ssm.ssh_open")}
-              </button>
               <button className="ghost ssm-export-toggle" onClick={() => setExportOpen(true)}>
                 <Icon name="download" /> {tr("ssm.exp_open")}
               </button>
@@ -1057,10 +933,8 @@ function ProfileSection({
           signInLive={(n) => live(signInStates[n])}
           onChanged={(joined, keeps) => {
             // A group that took over no working login starts signed out: say so on its header.
-            if (!keeps) for (const id of joined) reloginNeeded.add(id);
-            else for (const id of joined) reloginNeeded.delete(id);
+            (keeps ? clearRelogin : markRelogin)(...joined);
             setPicked((s) => new Set([...s].filter((id) => !joined.includes(id))));
-            setMarks((n) => n + 1);
             reload();
             loadStates();
           }}
@@ -1068,7 +942,6 @@ function ProfileSection({
         />
       )}
       {importOpen && <AwsConfigImport onClose={() => setImportOpen(false)} onImported={reload} />}
-      {sshImportOpen && <SshConfigImport onClose={() => setSshImportOpen(false)} onImported={reload} />}
       {exportOpen && <AwsConfigExport onClose={() => setExportOpen(false)} />}
       {loginFor && (
         <ProfileLoginModal
@@ -1095,275 +968,8 @@ function ProfileSection({
             setLoginFor(null);
             loadStates();
           }}
-          onLoggedIn={() => {
-            reloginNeeded.delete(loginFor.id);
-            for (const id of loginFor.ids || []) reloginNeeded.delete(id);
-            setMarks((n) => n + 1);
-          }}
+          onLoggedIn={() => clearRelogin(loginFor.id, ...(loginFor.ids || []))}
         />
-      )}
-    </section>
-  );
-}
-
-// --- hosts (per-instance) -------------------------------------------------------
-
-// HostColorPicker chooses the terminal background hue for a host's sessions. The
-// choice is a per-user setting (synced), applied to a session's terminal when it is
-// created (new sessions to this host pick it up). Swatches show the vivid hue; the
-// terminal itself renders a subtle dark tint of it.
-function HostColorPicker({ hostId }: { hostId: string }) {
-  const tr = useT();
-  const settings = useSettings();
-  const cur = settings.ssmHostColors?.[hostId] || "auto";
-  const setColor = (id: string) =>
-    setSetting("ssmHostColors", { ...(settings.ssmHostColors || {}), [hostId]: id });
-  return (
-    <div className="ssm-host-color" data-settings-item="ssm.host-color">
-      <span className="ssm-meta-k">{tr("ssm.term_color")}</span>
-      <div className="ssm-swatches">
-        {SSM_HOST_COLORS.map((c) => {
-          const base = c.base || hostColorBase("auto", hostId); // vivid identity color
-          return (
-            <button
-              key={c.id}
-              type="button"
-              className={"ssm-swatch" + (cur === c.id ? " ssm-swatch--active" : "")}
-              title={c.id === "auto" ? tr("ssm.color_auto_title") : tr(c.labelKey)}
-              style={{ background: base }}
-              onClick={() => setColor(c.id)}
-            >
-              {c.id === "auto" ? "A" : ""}
-            </button>
-          );
-        })}
-        <span className="ssm-swatch-preview" title={tr("ssm.term_preview_title")} style={{ background: termBackground("ssm", hostColorBase(cur, hostId)) }}>
-          {tr("ssm.term_label")}
-        </span>
-      </div>
-    </div>
-  );
-}
-
-const emptyHost: Record<string, string> = { alias: "", profileId: "", instanceId: "", documentName: "", region: "" };
-
-function HostSection({
-  hosts,
-  loadErr,
-  profiles,
-  reload,
-  onNeedProfile,
-}: {
-  hosts: SsmHost[] | null;
-  loadErr: string;
-  profiles: SsmProfile[] | null;
-  reload: () => void;
-  onNeedProfile: () => void;
-}) {
-  const tr = useT();
-  const askConfirm = useConfirm();
-  const toast = useToast();
-  const [f, setF] = useState<Record<string, string>>(emptyHost);
-  const [busy, setBusy] = useState(false);
-  const [open, setOpen] = useState(false);
-  // The host being edited (its id); its form replaces the row's details.
-  const [editing, setEditing] = useState<string | null>(null);
-  const edited = editing ? hosts?.find((h) => h.id === editing) : undefined;
-  useReportEdited(f, edited ? pick(edited, emptyHost) : emptyHost);
-  const set = (k: string) => (e: FieldEvent) => setF((p) => ({ ...p, [k]: e.target.value }));
-  const setVal = (k: string) => (v: string) => setF((p) => ({ ...p, [k]: v }));
-  const profileOf = (id: string) => (profiles || []).find((p) => p.id === id);
-  const profileRegion = profileOf(f.profileId)?.region;
-  const noProfiles = profiles !== null && profiles.length === 0;
-  // The profile must be one the current list holds: a dead id (deleted while the form was
-  // open, or the list not loaded yet) would only come back from the CP as bad_profile.
-  const valid = f.alias.trim() && f.instanceId.trim() && !!profileOf(f.profileId);
-
-  const close = () => {
-    setOpen(false);
-    setEditing(null);
-    setF(emptyHost);
-  };
-  useEffect(() => {
-    if (editing && hosts && !hosts.some((h) => h.id === editing)) close();
-  }, [hosts, editing]);
-  // Drop a picked profile that the refreshed list no longer has, so the select and what Save
-  // sends agree.
-  useEffect(() => {
-    if (profiles !== null && f.profileId && !profiles.some((p) => p.id === f.profileId)) {
-      setF((p) => ({ ...p, profileId: "" }));
-    }
-  }, [profiles, f.profileId]);
-  const startAdd = () => {
-    setEditing(null);
-    setF(emptyHost);
-    setOpen(true);
-  };
-  const startEdit = (h: SsmHost) => {
-    setOpen(false);
-    setF(pick(h, emptyHost));
-    setEditing(h.id);
-  };
-  const save = async () => {
-    if (!valid) return;
-    setBusy(true);
-    try {
-      const body: SsmHostWrite = {
-        alias: f.alias.trim(),
-        profileId: f.profileId,
-        instanceId: f.instanceId.trim(),
-        documentName: f.documentName.trim(),
-        region: f.region.trim(),
-      };
-      const ok = editing
-        ? await postJSON(`api/ssm/hosts/${encodeURIComponent(editing)}`, "PUT", body, toast)
-        : await postJSON("api/ssm/hosts", "POST", body, toast);
-      if (!ok) return;
-      close();
-      reload();
-    } finally {
-      setBusy(false);
-    }
-  };
-  const remove = async (id: string) => {
-    const ok = await askConfirm({
-      title: tr("ssm.host_del_title"),
-      body: tr("ssm.host_del_body"),
-      confirmLabel: tr("common.delete_confirm"),
-      danger: true,
-    });
-    if (!ok) return;
-    setBusy(true);
-    try {
-      if ((await deleteRow(`api/ssm/hosts/${encodeURIComponent(id)}`, toast)) !== "ok") return;
-      reload();
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const form = (
-    <div className={"ssm-frm" + (editing ? " ssm-frm-edit" : "")}>
-      <fieldset className="ssm-fieldset" disabled={busy}>
-        <FieldGroup>
-          <Field label={tr("ssm.f_use_profile")} req wide hint={tr("ssm.f_use_profile_hint")}>
-            <select className="cinput" value={f.profileId} onChange={set("profileId")} autoFocus>
-              <option value="">{tr("ssm.select_profile")}</option>
-              {(profiles || []).map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.label}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field label={tr("ssm.f_alias")} req hint={tr("ssm.f_alias_hint")}>
-            <input {...NO_AUTOFILL} className="cinput" placeholder="admin@web-01" value={f.alias} onChange={set("alias")} />
-          </Field>
-          <Field label={tr("ssm.f_instance_id")} req hint={<>{tr("ssm.f_instance_hint_1")}<code>aws ec2 describe-instances</code>{tr("ssm.f_instance_hint_2")}</>}>
-            <input {...NO_AUTOFILL} className="cinput" placeholder="i-0123456789abcdef0" value={f.instanceId} onChange={set("instanceId")} />
-          </Field>
-          <Field label={tr("ssm.f_document")} hint={tr("ssm.f_document_hint")}>
-            <input {...NO_AUTOFILL} className="cinput" placeholder="SSM-SessionManagerRunShell" value={f.documentName} onChange={set("documentName")} />
-          </Field>
-          <Field label={tr("ssm.meta_region")} hint={tr("ssm.f_region_hint")}>
-            <RegionSelect
-              value={f.region}
-              onChange={setVal("region")}
-              emptyLabel={
-                profileRegion ? tr("ssm.region_profile_default", { region: profileRegion }) : tr("ssm.f_region_placeholder")
-              }
-            />
-          </Field>
-        </FieldGroup>
-      </fieldset>
-      {editing && <p className="field-help ssm-edit-notes">{tr("ssm.edit_host_note")}</p>}
-      <div className="ssm-frm-foot">
-        <button className="primary" disabled={busy || !valid} onClick={save}>
-          {editing ? tr("common.save") : tr("ssm.add_host")}
-        </button>
-        <button className="ghost" disabled={busy} onClick={close}>
-          {tr("common.cancel")}
-        </button>
-        <span className="req-note">
-          <b>*</b> {tr("ssm.req_note")}
-        </span>
-      </div>
-    </div>
-  );
-
-  return (
-    <section className="ds-group" data-settings-item="ssm.hosts">
-      <div className="ds-title">{tr("ssm.host_cat")}</div>
-      <div className="field-help">
-        {tr("ssm.host_help_1")}
-        <code>aws ssm start-session --target &lt;instance&gt; --document-name &lt;document&gt;</code>
-        {tr("ssm.host_help_2")}
-      </div>
-      {loadErr && <p className="ssm-load-err">{tr(hosts === null ? "ssm.load_failed" : "ssm.refresh_failed", { msg: loadErr })}</p>}
-      {hosts === null ? (
-        !loadErr && <p className="muted pad">{tr("common.loading")}</p>
-      ) : hosts.length === 0 ? (
-        <p className="muted">{tr("ssm.host_empty")}</p>
-      ) : (
-        <ul className="ssm-list">
-          {hosts.map((h) => {
-            const prof = profileOf(h.profileId);
-            return (
-              <li key={h.id} className="ssm-item">
-                <div className="ssm-item-head">
-                  <span className="ssm-alias">{h.alias}</span>
-                  <button
-                    className="ghost ssm-row-action ssm-edit push"
-                    title={tr("ssm.edit_host_title")}
-                    disabled={busy || editing === h.id}
-                    onClick={() => startEdit(h)}
-                  >
-                    {tr("ssm.edit")}
-                  </button>
-                  <button className="ghost danger ssm-row-action ssm-row-action--danger ssm-del" title={tr("common.delete")} disabled={busy} onClick={() => remove(h.id)}>
-                    {tr("common.delete")}
-                  </button>
-                </div>
-                {editing === h.id ? (
-                  form
-                ) : (
-                  <>
-                    <div className="ssm-meta">
-                      <Meta k={tr("ssm.meta_instance")} v={h.instanceId} />
-                      <Meta k={tr("ssm.meta_document")} v={h.documentName} />
-                      <Meta k={tr("ssm.meta_region")} v={h.region} />
-                      <Meta
-                        k={tr("ssm.meta_profile")}
-                        v={prof ? prof.label : profiles === null ? "" : <span className="ssm-missing">{tr("ssm.profile_missing")}</span>}
-                        mono={false}
-                      />
-                    </div>
-                    <HostColorPicker hostId={h.id} />
-                  </>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      {noProfiles && !editing ? (
-        <div className="ssm-dep">
-          <span className="i">
-            <Icon name="info" />
-          </span>
-          <span className="t">{tr("ssm.need_profile")}</span>
-          <button className="primary" onClick={onNeedProfile}>
-            {tr("ssm.add_profile")}
-          </button>
-        </div>
-      ) : open ? (
-        form
-      ) : (
-        !editing && (
-          <button className="ghost ssm-add-toggle" onClick={startAdd}>
-            <Icon name="add" /> {tr("ssm.add_host")}
-          </button>
-        )
       )}
     </section>
   );

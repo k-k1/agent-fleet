@@ -56,6 +56,18 @@ const CONNECT_TEXT: Record<ConnectId, [ItemText, MsgKey]> = {
   discord: [{ name: "Discord" }, "setw.page_chat"],
   teams: [{ name: "Microsoft Teams" }, "setw.page_chat"],
   jira: [{ name: "Jira / Confluence" }, "setw.page_tracker"],
+  pagerduty: [{ name: "PagerDuty" }, "setw.page_ops"],
+  grafana: [{ name: "Grafana" }, "setw.page_ops"],
+  zabbix: [{ name: "Zabbix" }, "setw.page_ops"],
+  cloudwatch: [{ name: "Amazon CloudWatch" }, "setw.page_ops"],
+  awstoolkit: [{ name: "Agent Toolkit for AWS" }, "setw.page_ops"],
+  awsprofiles: ["set.tab_awsprofiles", "setw.page_awsprofiles"],
+  ssmhosts: ["set.tab_ssmhosts", "setw.page_ssmhosts"],
+  gcp: ["set.tab_gcp", "setw.page_gcp"],
+  mcp: ["set.tab_mcp", "setw.page_mcp"],
+  tokens: ["set.tab_tokens", "setw.page_tokens"],
+  connectedapps: ["tokens.apps_title", "setw.page_connectedapps"],
+  ssh: ["set.tab_ssh", "setw.page_ssh"],
 };
 /** The pages of the connected services, in the order of the rail. */
 export const CONNECT_SECTIONS: (SettingsSection & { key: ConnectId })[] = CONNECT_IDS.map((key) => ({ key, label: CONNECT_TEXT[key][0], words: CONNECT_TEXT[key][1] }));
@@ -71,13 +83,13 @@ export const GIT: SettingsItem[] = [
 ];
 
 export const OPS: SettingsItem[] = [
-  card("ops.pagerduty", { name: "PagerDuty" }, ["setw.monitoring"], "ops.cat_incident"),
-  held("agent", "ops.pagerduty.eu", "ops.pd_eu_region", "member", SWITCH, ["setw.monitoring"], { under: { name: "PagerDuty" }, needs: "ops.pagerduty" }),
-  card("ops.grafana", { name: "Grafana" }, ["setw.monitoring"], "ops.cat_monitoring"),
-  card("ops.zabbix", { name: "Zabbix" }, ["setw.monitoring"], "ops.cat_monitoring"),
-  card("ops.cloudwatch", { name: "Amazon CloudWatch" }, ["setw.monitoring", "setw.aws"], "ops.cat_monitoring"),
-  card("ops.aws", { name: "Agent Toolkit for AWS" }, ["setw.aws"], "ops.cat_cloud"),
-  held("agent", "ops.aws.write", "ops.aws_write", "member", SWITCH, ["setw.aws"], { under: { name: "Agent Toolkit for AWS" }, needs: "ops.aws" }),
+  card("ops.pagerduty", { name: "PagerDuty" }, ["setw.monitoring"], undefined, "pagerduty"),
+  held("agent", "ops.pagerduty.eu", "ops.pd_eu_region", "member", SWITCH, ["setw.monitoring"], { section: "pagerduty", under: { name: "PagerDuty" }, needs: "ops.pagerduty" }),
+  card("ops.grafana", { name: "Grafana" }, ["setw.monitoring"], undefined, "grafana"),
+  card("ops.zabbix", { name: "Zabbix" }, ["setw.monitoring"], undefined, "zabbix"),
+  card("ops.cloudwatch", { name: "Amazon CloudWatch" }, ["setw.monitoring", "setw.aws"], undefined, "cloudwatch"),
+  card("ops.aws", { name: "Agent Toolkit for AWS" }, ["setw.aws"], undefined, "awstoolkit"),
+  held("agent", "ops.aws.write", "ops.aws_write", "member", SWITCH, ["setw.aws"], { section: "awstoolkit", under: { name: "Agent Toolkit for AWS" }, needs: "ops.aws" }),
 ];
 
 export const TRACKER: SettingsItem[] = [card("tracker.jira", { name: "Jira" }, ["setw.tracker"], undefined, "jira")];
@@ -117,10 +129,10 @@ export const MCP: SettingsItem[] = [
 ];
 
 export const SSM: SettingsItem[] = [
-  held("control-plane", "ssm.profiles", "ssm.profile_cat", "member", NONE, ["setw.aws", "setw.cloud_profile"], { file: "yes" }),
-  held("control-plane", "ssm.hosts", "ssm.host_cat", "member", NONE, ["setw.aws", "setw.hosts"], { file: "yes" }),
-  pref("ssm.host-color", "ssm.term_color", "ordinary", LIST, ["setw.color", "setw.hosts"], "ssmHostColors", { under: "ssm.host_cat" }),
-  held("agent", "ssm.runs", "cloudruns.recent", "member", NONE, ["setw.cloud_runs"]),
+  held("control-plane", "ssm.profiles", "ssm.profile_cat", "member", NONE, ["setw.aws", "setw.cloud_profile"], { section: "awsprofiles", file: "yes" }),
+  held("control-plane", "ssm.hosts", "ssm.host_cat", "member", NONE, ["setw.aws", "setw.hosts"], { section: "ssmhosts", file: "yes" }),
+  pref("ssm.host-color", "ssm.term_color", "ordinary", LIST, ["setw.color", "setw.hosts"], "ssmHostColors", { section: "ssmhosts", under: "ssm.host_cat" }),
+  held("agent", "ssm.runs", "cloudruns.recent", "member", NONE, ["setw.cloud_runs"], { section: "awsprofiles" }),
 ];
 
 export const GCP: SettingsItem[] = [
@@ -131,7 +143,7 @@ export const GCP: SettingsItem[] = [
 export const TOKENS: SettingsItem[] = [
   held("control-plane", "tokens.issue", "tokens.issue", "member", NONE, ["setw.token"]),
   held("control-plane", "tokens.list", "seti.issued_tokens", "member", NONE, ["setw.token"]),
-  held("control-plane", "tokens.apps", "tokens.apps_title", "member", NONE, ["setw.token", "setw.apps"]),
+  held("control-plane", "tokens.apps", "tokens.apps_title", "member", NONE, ["setw.token", "setw.apps"], { section: "connectedapps" }),
 ];
 
 export const SSH: SettingsItem[] = [

@@ -1,4 +1,4 @@
-// Shared sign-ins in Settings > AWS profiles/SSM (ADR 0125 decision 6): members listed under one
+// Shared sign-ins in Settings > AWS profiles (ADR 0125 decision 6): members listed under one
 // header that logs in and out once, the profile form's sign-in choice (own, join, new), the
 // header's rename and portal change with their warnings, and the CP's sign-in refusals in words.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -68,7 +68,8 @@ vi.mock("../../../ui/ConfirmProvider.tsx", () => ({
   },
 }));
 
-const { SsmTab, resetReloginMarks } = await import("./SsmTab.tsx");
+const { SsmTestPages } = await import("../../../test/SsmTestPages.tsx");
+const { resetReloginMarks } = await import("./reloginMarks.ts");
 const { t } = await import("../../../lib/i18n/index.ts");
 const { useAwsLoginStore } = await import("../../awslogin/store.ts");
 const { setFoldScope } = await import("../../../lib/foldStore.ts");
@@ -91,7 +92,7 @@ let root: Root | null = null;
 let host: HTMLDivElement;
 
 async function mount(): Promise<void> {
-  await act(async () => root!.render(<SsmTab />));
+  await act(async () => root!.render(<SsmTestPages />));
   await act(async () => {});
   await act(async () => {});
 }
@@ -162,7 +163,7 @@ afterEach(async () => {
   host.remove();
 });
 
-describe("SsmTab shared sign-ins", () => {
+describe("AWS profiles, shared sign-ins", () => {
   it("lists the members under one header that carries the state, Log in and Log out once", async () => {
     await mount();
     const h = header()!;

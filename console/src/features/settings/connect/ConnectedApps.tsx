@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { errText } from "../../../core/api/client.ts";
 import { isOk } from "../api.ts";
+import type { ConnectLists } from "./connectLists.ts";
 import { listMcpOAuthGrants, revokeMcpOAuthGrant, type McpOAuthGrant as Grant } from "./connectApi.ts";
 import { useConfirm } from "../../../ui/ConfirmProvider.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
@@ -9,14 +10,15 @@ import { fmtDate } from "./tokenDate.ts";
 import { RecentCalls } from "./RecentCalls.tsx";
 import { endpointLabel } from "./tokenEndpoint.ts";
 
-
-export function ConnectedApps() {
+/** `lists` and `fresh` as in TokensTab.tsx. */
+export function ConnectedApps({ lists, fresh }: { lists?: Pick<ConnectLists, "apps">; fresh?: string } = {}) {
   const tr = useT();
   const confirm = useConfirm();
   const toast = useToast();
   const [view, setView] = useState<{ enabled: boolean; grants: Grant[] } | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  const report = lists?.apps.set;
   const load = useCallback(async () => {
     try {
       const res = await listMcpOAuthGrants();
@@ -25,14 +27,15 @@ export function ConnectedApps() {
         return;
       }
       setView(res);
+      if (typeof res?.enabled === "boolean") report?.({ enabled: res.enabled, grants: res.grants ?? [] });
       setError("");
     } catch {
       setError(tr("tokens.apps_load_failed"));
     }
-  }, [tr]);
+  }, [tr, report]);
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, fresh]);
   const revoke = async (g: Grant) => {
     const ok = await confirm({
       title: tr("tokens.apps_revoke_title"),
@@ -60,11 +63,9 @@ export function ConnectedApps() {
   const date = (ts: number) => ts ? fmtDate(new Date(ts * 1000).toISOString()) : tr("tokens.apps_never_used");
   return (
     <section data-settings-item="tokens.apps">
-      <h3>{tr("tokens.apps_title")}</h3>
-      <p className="muted ds-note">{tr("tokens.apps_intro")}</p>
       {error && <p role="alert">{error}</p>}
       {view.grants.length === 0 ? <p className="muted">{tr("tokens.apps_empty")}</p> : (
-        <div style={{ overflowX: "auto" }}>
+        <div className="conn-table">
           <table className="pat-table">
             <thead><tr>
               <th>{tr("tokens.apps_client")}</th><th>{tr("tokens.apps_redirect")}</th>

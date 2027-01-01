@@ -16,7 +16,7 @@ source_of_truth: "ワークスペースの Claude Code 設定ディレクトリ�
 | ローカル設定 | ワークスペースでの設定場所 |
 |---|---|
 | グローバルな `CLAUDE.md` | **⚙設定** →「**エージェントへの指示**」（[エージェントへの指示を設定する](instructions.ja.md)） |
-| MCP サーバーの設定 | **⚙設定** →「**MCP サーバー（セッションで使う）**」（[セッションに MCP サーバーを追加する](../integrations/mcp-servers.ja.md)） |
+| MCP サーバーの設定 | **⚙設定** →「**MCP サーバー**」（[セッションに MCP サーバーを追加する](../integrations/mcp-servers.ja.md)） |
 | スキル、サブエージェント、フック | 設定ディレクトリのファイル（下の表） |
 
 設定ディレクトリは `/var/lib/af/claude` です。デプロイメントによって違うことがあるので、シェルで `echo $CLAUDE_CONFIG_DIR` を実行して確かめてください。

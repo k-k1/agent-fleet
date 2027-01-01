@@ -86,6 +86,11 @@ const openTenantSection = (label) => `
 // settings, a page of the Deployment scope. The settings fill the window, and a page much wider than
 // this is hard to read once the guide has scaled its picture down.
 const SETTINGS_W = 1100;
+// Every state in the list of connections has been read: each fills in on its own.
+const CONNECTIONS_READ = `(() => {
+  const states = [...document.querySelectorAll("[data-connect-page] .agent-state, .settings-rail .agent-state")].map((e) => e.textContent);
+  return states.length > 0 && !states.some((t) => /^(Checking|確認中)/.test(t));
+})()`;
 const TENANT_W = 1042;
 const ADMIN_W = 1142;
 
@@ -737,7 +742,7 @@ const SCENES = [
     clip: ".settings-modal",
     pad: 0,
     sections: FOCUS_TREE,
-    settings: "ssm",
+    settings: "awsprofiles",
     width: SETTINGS_W,
     height: 840,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
@@ -747,6 +752,7 @@ const SCENES = [
       const items = [...document.querySelectorAll(".acct-item")];
       items.find((el) => /設定|Settings/.test(el.textContent || ""))?.click();
     })()`,
+    verify: CONNECTIONS_READ,
     settle: 2500,
   },
   {
@@ -794,28 +800,24 @@ const SCENES = [
     settle: 4000,
   },
   {
-    // Settings › Ops & monitoring: PagerDuty, two Grafana connections and CloudWatch connected,
-    // AWS not yet.
+    // Settings › Grafana with two connections, beside the list with the state of the other services.
     name: "ops-settings",
     guide: true,
     stubEnv: { SHOT_OPS: "1" },
-    clip: ".conns",
+    clip: ".settings-layout",
     pad: 0,
     sections: FOCUS_TREE,
-    settings: "ops",
-    width: 1500,
-    height: 1900,
+    settings: "grafana",
+    width: 1100,
+    height: 760,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
     action: `(async () => {
       document.querySelector(".acct-btn")?.click();
       await new Promise((r) => setTimeout(r, 500));
       const items = [...document.querySelectorAll(".acct-item")];
       items.find((el) => /設定|Settings/.test(el.textContent || ""))?.click();
-      await new Promise((r) => setTimeout(r, 2000));
-      // The tab is longer than the modal's fixed height: let the modal grow so nothing scrolls away.
-      const m = document.querySelector(".settings-modal");
-      if (m) { m.style.height = "auto"; m.style.maxHeight = "none"; }
     })()`,
+    verify: CONNECTIONS_READ,
     settle: 4000,
   },
   {
@@ -874,7 +876,7 @@ const SCENES = [
     sections: FOCUS_TREE,
     settings: "gcp",
     width: SETTINGS_W,
-    height: 840,
+    height: 900,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
     action: `(async () => {
       document.querySelector(".acct-btn")?.click();
@@ -882,6 +884,7 @@ const SCENES = [
       const items = [...document.querySelectorAll(".acct-item")];
       items.find((el) => /設定|Settings/.test(el.textContent || ""))?.click();
     })()`,
+    verify: CONNECTIONS_READ,
     settle: 2500,
   },
   {
@@ -918,11 +921,11 @@ const SCENES = [
     name: "ssm-hosts",
     guide: true,
     stubEnv: { SHOT_SSM_HOSTS: "1" },
-    // The host list is the second group of the tab; the action tags it so the clip can find it.
+    // The action tags the host list so the clip can find it.
     clip: "#shot-ssm-hosts",
     pad: 0,
     sections: FOCUS_TREE,
-    settings: "ssm",
+    settings: "ssmhosts",
     width: 1500,
     height: 1400,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
@@ -931,10 +934,11 @@ const SCENES = [
       await new Promise((r) => setTimeout(r, 500));
       const items = [...document.querySelectorAll(".acct-item")];
       items.find((el) => /設定|Settings/.test(el.textContent || ""))?.click();
-      await new Promise((r) => setTimeout(r, 1500));
+      for (let i = 0; i < 50 && !document.querySelector('[data-connect-page=ssmhosts] .ssm-item'); i++) await new Promise((r) => setTimeout(r, 200));
       const g = [...document.querySelectorAll(".ds-group")].find((el) => /SSM ホスト|SSM hosts/.test(el.querySelector(".ds-title")?.textContent || ""));
       if (g) { g.id = "shot-ssm-hosts"; g.scrollIntoView({ block: "start" }); }
     })()`,
+    verify: CONNECTIONS_READ,
     settle: 2500,
   },
   {
@@ -954,7 +958,7 @@ const SCENES = [
       await new Promise((r) => setTimeout(r, 500));
       const items = [...document.querySelectorAll(".acct-item")];
       items.find((el) => /設定|Settings/.test(el.textContent || ""))?.click();
-      await new Promise((r) => setTimeout(r, 1500));
+      for (let i = 0; i < 50 && !document.querySelector('.mcp-list .mcp-item'); i++) await new Promise((r) => setTimeout(r, 200));
       // The modal is a fixed 760 px tall; let it grow so the whole list (and the OAuth row's
       // sign-in panel at the bottom) is on screen for the clip.
       const m = document.querySelector(".settings-modal");
@@ -962,6 +966,7 @@ const SCENES = [
       await new Promise((r) => setTimeout(r, 300));
       document.querySelector(".mcp-list")?.scrollIntoView({ block: "start" });
     })()`,
+    verify: CONNECTIONS_READ,
     settle: 2500,
   },
   {
@@ -1665,6 +1670,7 @@ const SCENES = [
       const items = [...document.querySelectorAll(".acct-item")];
       items.find((el) => /設定|Settings/.test(el.textContent || ""))?.click();
     })()`,
+    verify: CONNECTIONS_READ,
     settle: 3000,
   },
   {
@@ -2863,12 +2869,12 @@ const SCENES = [
   // ---- end chat pages ----
   // ---- outside-access and security pages (SHOT_OUTSIDE_GUIDE) ----
   {
-    // Settings › MCP tokens & apps right after "Issue token": the once-shown token with its
-    // .mcp.json template, above the form it came from.
+    // Settings › MCP tokens right after "Issue token": the once-shown token with its
+    // .mcp.json template, above the list of tokens.
     name: "outside-token-issued",
     guide: true,
     stubEnv: { SHOT_OUTSIDE_GUIDE: "1" },
-    clip: [".pat-issued", ".pat-form"],
+    clip: [".pat-issued", ".conn-table"],
     pad: 12,
     sections: FOCUS_TREE,
     settings: "tokens",
@@ -2880,7 +2886,7 @@ const SCENES = [
       await new Promise((r) => setTimeout(r, 500));
       const items = [...document.querySelectorAll(".acct-item")];
       items.find((el) => /設定|Settings/.test(el.textContent || ""))?.click();
-      await new Promise((r) => setTimeout(r, 1500));
+      for (let i = 0; i < 50 && !document.querySelector('.pat-form button'); i++) await new Promise((r) => setTimeout(r, 200));
       const m = document.querySelector(".settings-modal");
       if (m) { m.style.height = "1500px"; m.style.maxHeight = "none"; }
       [...document.querySelectorAll(".pat-form button")].find((b) => /トークンを発行|Issue token/.test(b.textContent || ""))?.click();
@@ -2891,10 +2897,11 @@ const SCENES = [
       if (pre) pre.textContent = pre.textContent.replace(location.origin, "https://console.example.com");
       document.querySelector(".pat-issued")?.scrollIntoView({ block: "start" });
     })()`,
+    verify: CONNECTIONS_READ,
     settle: 1500,
   },
   {
-    // The connected apps under the tokens: claude.ai on the memory endpoint and a command-line
+    // The page of the connected apps: claude.ai on the memory endpoint and a command-line
     // client on /mcp, the second with its recent calls open.
     name: "outside-apps",
     guide: true,
@@ -2902,7 +2909,7 @@ const SCENES = [
     clip: "[data-shot=apps]",
     pad: 12,
     sections: FOCUS_TREE,
-    settings: "tokens",
+    settings: "connectedapps",
     width: 1500,
     height: 2400,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
@@ -2911,16 +2918,17 @@ const SCENES = [
       await new Promise((r) => setTimeout(r, 500));
       const items = [...document.querySelectorAll(".acct-item")];
       items.find((el) => /設定|Settings/.test(el.textContent || ""))?.click();
-      await new Promise((r) => setTimeout(r, 2000));
+      for (let i = 0; i < 50 && !document.querySelector('[data-connect-page=connectedapps] .conn-table'); i++) await new Promise((r) => setTimeout(r, 200));
       const m = document.querySelector(".settings-modal");
       if (m) { m.style.height = "2300px"; m.style.maxHeight = "none"; }
-      const apps = document.querySelector(".display-settings > section");
+      const apps = document.querySelector("[data-connect-page] .conn-table");
       apps?.setAttribute("data-shot", "apps");
       const toggles = apps ? [...apps.querySelectorAll(".calls > button")] : [];
       toggles[1]?.click();
       await new Promise((r) => setTimeout(r, 1200));
       apps?.scrollIntoView({ block: "start" });
     })()`,
+    verify: CONNECTIONS_READ,
     settle: 1500,
   },
   // ---- end outside-access and security pages ----

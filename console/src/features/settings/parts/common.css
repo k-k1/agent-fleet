@@ -14,7 +14,7 @@
   margin-bottom: 28px;
 }
 
-/* A group right after a tab's intro paragraph (AWS profiles/SSM, export/import) would
+/* A group right after a page's intro paragraph (AWS profiles, export/import) would
    otherwise start its heading at the paragraph's own 10px bottom margin, closer than any two
    groups are. Scoped to the intro class: a bare `:not(.ds-group) +` also matched the hidden
    mobile breadcrumb and pushed the first group of fragment-rendered tabs down. */
@@ -68,7 +68,7 @@
   margin-top: 8px;
 }
 
-/* Help text under a section or form (AWS profiles/SSM, Git commit identity, export/import).
+/* Help text under a section or form (AWS profiles, Git commit identity, export/import).
    Without a rule it rendered at body size in --fg, louder than the heading above it. */
 .field-help {
   margin: 4px 0 10px;
@@ -438,14 +438,15 @@
   font-family: var(--mono);
 }
 
-/* Row actions of the AWS profiles tab (Log in / Log out / Edit / Delete): one bordered, filled
+/* Row actions of the AWS profiles page (Log in / Log out / Edit / Delete): one bordered, filled
    button at one size. Settings' bare `button.ghost` is borderless and muted, which read as plain
-   words; `ghost` itself stays as it is for every other tab. The element in the selector is
+   words; `ghost` itself stays as it is for every other page. The element in the selector is
    load-bearing: shell.css's `:where(.settings-modal) button.ghost` is (0,1,1) and beats a bare
    class (measured: Log in / Edit stayed borderless in the screenshot). */
 button.ssm-row-action {
   font-size: 11.5px;
   padding: 2px 9px;
+  white-space: nowrap;
   background: var(--btn);
   border: 1px solid var(--btn-border);
   color: var(--fg);
@@ -550,13 +551,6 @@ button.ssm-row-action.ssm-row-action--danger:hover:not(:disabled) {
 .ssm-login-state.ssm-login-state--signed_in {
   color: var(--ok);
   border-color: currentColor;
-}
-
-/* profile row "Log in" (#1028): sits with delete at the right end, not mid-row */
-.ssm-login {
-  margin-left: auto;
-  font-size: 11.5px;
-  padding: 2px 9px;
 }
 
 /* collapsed add affordance — the labeled add-form only expands on demand */

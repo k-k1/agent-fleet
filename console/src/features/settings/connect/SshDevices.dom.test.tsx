@@ -88,7 +88,7 @@ describe("SSH devices", () => {
     expect(host.textContent).toContain("No computers have signed in.");
     expect(host.querySelector("table")).toBeNull();
   });
-  it("shows the Workspace's own SSH state above the install block", async () => {
+  it("shows the computers first, then the way to add one and the Workspace's own SSH state", async () => {
     api.mockResolvedValue({ devices: [] });
     workspaceApi.mockResolvedValue({
       open: false,
@@ -97,7 +97,7 @@ describe("SSH devices", () => {
     });
     await mount();
     expect(Array.from(host.querySelectorAll("h4")).map((h) => h.textContent)).toEqual([
-      "SSH and your Workspace", "Host key", "Install the helper",
+      "SSH devices", "Install the helper", "SSH and your Workspace", "Host key",
     ]);
   });
   it("reports a failed load instead of an empty list", async () => {

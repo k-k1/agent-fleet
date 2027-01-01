@@ -162,7 +162,7 @@ func HandleLoginStart(w http.ResponseWriter, r *http.Request) {
 // last poll, and the press must log in to what the row shows.
 var syncForLogin = Sync
 
-// HandleProfileLoginStart is POST /aws-login/profiles/{name}/start: the Settings > AWS profiles/SSM
+// HandleProfileLoginStart is POST /aws-login/profiles/{name}/start: the Settings > AWS profiles
 // row's "Log in" (#1028). It needs no pending request, so no cancel hold can block it;
 // it shares the sso-session's one attempt slot with the request route, so the two
 // replace each other the same way two presses on one request do.

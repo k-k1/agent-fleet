@@ -1,4 +1,4 @@
-// Package awsx makes the member's SSO profiles (Settings → AWS profiles/SSM, stored in the CP) usable
+// Package awsx makes the member's SSO profiles (Settings → AWS profiles, stored in the CP) usable
 // by ordinary AWS clients in the workspace, and runs a command under one of them with
 // scoped credentials (issue #998).
 //
@@ -579,7 +579,7 @@ func renderChained(p, src Profile) (string, error) {
 func chainBrokenReason(p, src Profile, haveSrc bool, exportedSSO map[string]bool) string {
 	switch {
 	case p.SourceProfile == "" || !haveSrc:
-		return fmt.Sprintf("its source profile %q is not a Settings profile; pick another in Settings > AWS profiles/SSM", p.SourceProfile)
+		return fmt.Sprintf("its source profile %q is not a Settings profile; pick another in Settings > AWS profiles", p.SourceProfile)
 	case src.Chained():
 		return fmt.Sprintf("its source profile %q assumes a role itself; a source must be an SSO profile", p.SourceProfile)
 	case !exportedSSO[p.SourceProfile]:
@@ -698,19 +698,19 @@ func InvalidReason(p Profile, err error) string {
 			{"duration", "the duration"}, {"region", "the region"}, {"source profile", "the source profile"}, {"profile", "the profile name (from the Settings label)"},
 		} {
 			if strings.HasSuffix(msg, "invalid "+f.field) {
-				return fmt.Sprintf("%s of this role-chaining profile is not a value an AWS config can hold; fix it in Settings > AWS profiles/SSM", f.words)
+				return fmt.Sprintf("%s of this role-chaining profile is not a value an AWS config can hold; fix it in Settings > AWS profiles", f.words)
 			}
 		}
 	}
 	for _, f := range invalidFields {
 		switch {
 		case strings.HasSuffix(msg, "invalid "+f.field):
-			return fmt.Sprintf("%s %q is not a value an AWS config can hold (allowed: %s); fix it in Settings > AWS profiles/SSM", f.words, f.value(p), f.allowed)
+			return fmt.Sprintf("%s %q is not a value an AWS config can hold (allowed: %s); fix it in Settings > AWS profiles", f.words, f.value(p), f.allowed)
 		case strings.HasSuffix(msg, f.field+" is required"):
-			return fmt.Sprintf("%s is missing; set it in Settings > AWS profiles/SSM", f.words)
+			return fmt.Sprintf("%s is missing; set it in Settings > AWS profiles", f.words)
 		}
 	}
-	return "a Settings value cannot be written to the AWS config; check the profile in Settings > AWS profiles/SSM"
+	return "a Settings value cannot be written to the AWS config; check the profile in Settings > AWS profiles"
 }
 
 // IncompleteReason says why a Settings profile without both an account and a role is

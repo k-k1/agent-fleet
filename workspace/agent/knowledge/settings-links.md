@@ -500,37 +500,55 @@ A setting is changed by the reader, on its page. Never offer to change one, and 
 
 - `tracker.jira` Jira
 
-### 運用・監視 / Ops & monitoring
+### PagerDuty
 
-- `ops.pagerduty` インシデント管理 / Incident management: PagerDuty
+- `ops.pagerduty` PagerDuty
 - `ops.pagerduty.eu` PagerDuty: EU リージョン / EU region
-- `ops.grafana` 監視 / メトリクス / Monitoring / metrics: Grafana
-- `ops.zabbix` 監視 / メトリクス / Monitoring / metrics: Zabbix
-- `ops.cloudwatch` 監視 / メトリクス / Monitoring / metrics: Amazon CloudWatch
-- `ops.aws` クラウド（構築・運用） / Cloud (build / operate): Agent Toolkit for AWS
+
+### Grafana
+
+- `ops.grafana` Grafana
+
+### Zabbix
+
+- `ops.zabbix` Zabbix
+
+### Amazon CloudWatch
+
+- `ops.cloudwatch` Amazon CloudWatch
+
+### Agent Toolkit for AWS
+
+- `ops.aws` Agent Toolkit for AWS
 - `ops.aws.write` Agent Toolkit for AWS: 書き込みツール / Write tools
 
-### AWS プロファイル/SSM / AWS profiles/SSM
+### AWS プロファイル / AWS profiles
 
 - `ssm.profiles` プロファイル（共通設定） / Profiles (shared settings)
+- `ssm.runs` 最近の実行 / Recent runs
+
+### SSM ホスト / SSM hosts
+
 - `ssm.hosts` SSM ホスト（個別） / SSM hosts (per instance)
 - `ssm.host-color` SSM ホスト（個別） / SSM hosts (per instance): 端末の色 / Terminal color
-- `ssm.runs` 最近の実行 / Recent runs
 
 ### Google Cloud
 
 - `gcp.profiles` プロファイル / Profiles
 - `gcp.runs` 最近の実行 / Recent runs
 
-### MCP サーバー（セッションで使う） / MCP servers (used by sessions)
+### MCP サーバー / MCP servers
 
-- `mcp.servers` MCP サーバー（セッションで使う） / MCP servers (used by sessions)
+- `mcp.servers` MCP サーバー / MCP servers
 - `mcp.catalog` MCP カタログ / MCP catalog
 
-### MCP トークン・接続アプリ / MCP tokens & apps
+### MCP トークン / MCP tokens
 
 - `tokens.issue` トークンを発行 / Issue token
 - `tokens.list` 発行済みのトークン / Issued tokens
+
+### 接続済みアプリ / Connected apps
+
 - `tokens.apps` 接続済みアプリ / Connected apps
 
 ### Workspace SSH

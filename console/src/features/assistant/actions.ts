@@ -72,5 +72,5 @@ async function openCloudSignIn(provider: "aws" | "gcp", profile: string): Promis
   const { requests, open } = store.getState();
   const req = (requests as { id: string; profile: string }[]).find((r) => r.profile === profile);
   if (req) open(req.id);
-  else useSettingsUI.getState().openSettings(provider === "aws" ? "ssm" : "gcp");
+  else useSettingsUI.getState().openSettings(provider === "aws" ? "awsprofiles" : "gcp");
 }

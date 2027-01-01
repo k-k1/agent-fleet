@@ -175,14 +175,14 @@ Each `af-aws-exec` invocation records an entry in the session conversation. It r
 - Entries stay between turns, by their start time, when there is no such call: a run you started yourself (including with `!`), a run that may come from a subagent, or a session type whose conversation has no timestamps. A new run can also stand there until the reply to your prompt appears, or while the agent is working, until the conversation catches up.
 - Expand a truncated shell call to display its full command.
 
-`af-aws-exec` replaces itself with the command, so the exit status is available to the shell and is absent from the run history. **Settings → AWS profiles/SSM → Recent runs** lists recent runs across sessions.
+`af-aws-exec` replaces itself with the command, so the exit status is available to the shell and is absent from the run history. **Settings → AWS profiles → Recent runs** lists recent runs across sessions.
 
 > [!NOTE]
 > Run history is for inspection. The command can change the session it reports, and direct `aws` invocations create no entry, so this history cannot serve as an audit log.
 
 ## Confirm before use
 
-A profile can be set to "Confirm before use" in its form in Settings > AWS profiles/SSM. `af-aws-exec` then asks you
+A profile can be set to "Confirm before use" in its form in Settings > AWS profiles. `af-aws-exec` then asks you
 before that profile's first use in each session, before it fetches any credential.
 
 - **Where it asks**: a card in the session's conversation, or a toast when that conversation is not on screen. It

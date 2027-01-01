@@ -34,7 +34,7 @@ Agent Fleet のコマンドは、ワークスペース内のターミナルか�
 | `tea` | **Git ホスティング**の Gitea / Forgejo | [GitLab と Gitea の CLI を使う](../../user/integrations/gitlab-gitea-cli.ja.md) |
 | `jira` | **課題管理**の Jira | [Jira を使う](../../user/integrations/jira.ja.md) |
 | `confluence` | **課題管理**の Jira（同じ Atlassian 接続） | [Confluence を使う](../../user/integrations/confluence.ja.md) |
-| `af-aws-exec --profile <名前> -- <コマンド>` | **AWS プロファイル/SSM**（プロファイルへのログイン後） | [af-aws-exec](af-aws-exec.ja.md) |
+| `af-aws-exec --profile <名前> -- <コマンド>` | **AWS プロファイル**（プロファイルへのログイン後） | [af-aws-exec](af-aws-exec.ja.md) |
 | `af-gcloud-exec --profile <名前> -- <コマンド>` | **Google Cloud**（プロファイルへのログイン後） | [af-gcloud-exec](af-gcloud-exec.ja.md) |
 
 エージェントへの指示では、Bitbucket に `bkt`、Jira にデフォルトで `jira` を指定します。これらの CLI は呼び出しのたびに保存済みの接続を読み込みます。設定で接続を再認証した場合は、セッションを再起動せずに次の CLI 呼び出しから利用できます。MCP コネクタはログインの有効期限が切れるとセッションの再起動が必要です。

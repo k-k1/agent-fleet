@@ -15,7 +15,7 @@ const ssmUsage = `usage: af-ssm [--profile <name>] [--login|--no-login] <alias>
        af-ssm --list | --help | --version
 
 Opens an AWS Systems Manager Session Manager shell on one of the instances you registered under
-Settings > AWS profiles/SSM > "SSM hosts (per instance)", from any terminal of this workspace
+Settings > SSM hosts > "SSM hosts (per instance)", from any terminal of this workspace
 (an Agent Fleet shell session, or a Workspace SSH terminal). It runs
 
   af-aws-exec --profile <the host's profile> --region <the host's region> -- \
@@ -229,7 +229,7 @@ func RunSSM(args []string, d SSMDeps) {
 			fmt.Println(ssmRow(t))
 		}
 		if len(targets) == 0 {
-			fmt.Fprintln(os.Stderr, "af-ssm: you have no SSM hosts; add one under Settings > AWS profiles/SSM")
+			fmt.Fprintln(os.Stderr, "af-ssm: you have no SSM hosts; add one under Settings > SSM hosts")
 		}
 		os.Exit(0)
 	}
@@ -244,7 +244,7 @@ func RunSSM(args []string, d SSMDeps) {
 		case pick.Ambiguous:
 			msg = fmt.Sprintf("several hosts are called %q; choose one with --profile <name>", PrintableText(alias))
 		case len(targets) == 0:
-			ssmCmd.Fail(cloudexec.ExitUsage, fmt.Sprintf("no host %q: you have no SSM hosts; add one under Settings > AWS profiles/SSM", PrintableText(alias)))
+			ssmCmd.Fail(cloudexec.ExitUsage, fmt.Sprintf("no host %q: you have no SSM hosts; add one under Settings > SSM hosts", PrintableText(alias)))
 		default:
 			msg = fmt.Sprintf("no host %q; yours are:", PrintableText(alias))
 		}

@@ -7,11 +7,7 @@
 export const tools = {
   // === MCP サーバー（features/settings/McpTab.tsx・docs/log/48 P1）===
   // 実効レジストリ（組み込み ∪ テナント配布 ∪ 個人登録）の一覧と、個人スコープの CRUD。
-  "mcp.ws_required_title": "ワークスペースが停止しています",
-  "mcp.ws_required_hint":
-    "MCP サーバーの登録内容はワークスペース内の暗号化ストアにあります。起動すると読み込めます。",
-  "mcp.direction": "ここはセッションやアシスタントが使うサーバーです。外部のアプリからこのワークスペースを操作させるときは、次のタブを開いてください:",
-  "mcp.direction_link": "外部からのアクセス",
+  "mcp.direction": "ここはセッションやアシスタントが使うサーバーです。外部のアプリからこのワークスペースを操作させるときは、次のページを開いてください:",
   "mcp.intro":
     "任意の MCP サーバーを登録して、アシスタントチャットと対話セッションから使えるようにします。環境変数とヘッダの値はワークスペース内に暗号化保存され、この画面には返りません。",
   "mcp.project_scope_note":
@@ -172,7 +168,7 @@ export const tools = {
   "mcp.kinds_all": "すべてのエージェント",
   "mcp.not_ready":
     "必要な値が揃っていないため、有効でも実際には渡されません（未入力のヘッダがあります）。",
-  "mcp.builtin_note": "組み込み連携です。接続情報は 接続 › 運用・監視 で設定します。",
+  "mcp.builtin_note": "組み込み連携です。接続情報は 接続 › 運用と監視 の、そのサービスのページで設定します。",
   "mcp.builtin_teams_note": "組み込み連携です。サインイン、サインインし直し、切断は 接続 › チャット連携 の Microsoft Teams で行います。",
   "mcp.name_clash": "{kinds} には追加していません。その CLI 自身の設定に「{name}」という名前のサーバーが既にあり、そちらはそのまま残しています。次のセッションからこのサーバーを使うには、CLI 側の項目の名前を変えるか削除してください。",
   "mcp.builtin_af_note": "Agent Fleet 自身のサーバーで、すべてのセッションに配られます。セッションが「受けた指示を完了した」と申告でき、完了報告がより早くオペレーターへ届きます。設定は不要です。",
@@ -723,14 +719,14 @@ export const tools = {
   "env.dz_unavailable":
     "このデプロイメントではワークスペースの作り直しとホームのクリーンアップを使えません（ホームが Control Plane から届かない場所にあります）。再起動はワークスペースバーから行えます。",
 
-  // --- SSM 設定（features/settings/SsmTab.tsx）---
+  // --- AWS profiles and SSM hosts (AwsProfiles.tsx, SsmHosts.tsx) ---
   "ssm.comm_failed": "通信に失敗しました: {msg}",
   "ssm.save_failed_http": "保存に失敗しました: HTTP {status}{detail}",
   "ssm.save_failed_404": "（/api/ssm が提供されていません。CP の再起動が必要かもしれません）",
   "ssm.delete_failed_http": "削除に失敗しました: HTTP {status}{detail}",
   "ssm.load_failed": "一覧を読み込めませんでした: {msg}",
   "ssm.refresh_failed": "一覧を更新できませんでした。最後に読み込んだものを表示しています: {msg}",
-  "ssm.intro_1": "af-aws-exec と SSM セッションがログインに使う AWS プロファイルと、SSM Session Manager でログインする EC2 の設定です。ここには ",
+  "ssm.intro_1": "af-aws-exec、SSM ホスト、AWS の接続がログインに使う AWS プロファイルです。ここには ",
   "ssm.intro_bold": "AWS の秘密情報は保存しません",
   "ssm.intro_2": "（短命の認証情報はログインのときに ",
   "ssm.intro_3": " でブラウザ認証し、ワークスペース内にのみ保持されます）。",

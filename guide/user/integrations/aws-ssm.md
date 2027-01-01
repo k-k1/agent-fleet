@@ -1,6 +1,6 @@
 ---
 audience: "anyone who wants to log in to an EC2 host from their workspace"
-source_of_truth: "the AWS profiles/SSM tab of the Console's Settings, and the SSM screen of Start"
+source_of_truth: "the SSM hosts page of the Console's Settings, and the SSM screen of Start"
 ---
 
 # Log in to EC2 with SSM
@@ -19,7 +19,7 @@ The login is shared with `af-aws-exec`. Once you sign in with a profile for eith
 
 ## Register a host
 
-Under **SSM hosts (per instance)** at the bottom of **⚙ Settings → "AWS profiles/SSM"**, select "**Add host**".
+Open **⚙ Settings → Connections → "SSM hosts"** and select "**Add host**". Until you have a host, the page is under "**Add a connection**". It works with the workspace stopped.
 
 ![The "SSM hosts (per instance)" section of Settings. Three hosts, web-01, batch-01 and prod-web-01, each with its instance, region, document, profile and terminal color, and Edit and Delete buttons](../../assets/ssm-hosts-en-light.webp)
 

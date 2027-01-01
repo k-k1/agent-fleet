@@ -180,7 +180,7 @@ describe("tenant settings and Admin in the search", () => {
   });
 
   it("come first where the name is exactly the query and the member's own only contains it", () => {
-    // Admin's page is named "MCP" in English; the member's is "MCP servers (used by sessions)".
+    // Admin's page is named "MCP" in English; the member's is "MCP servers".
     expect(ids("MCP", ALL)[0]).toBe("page:deployment.mcp");
   });
 

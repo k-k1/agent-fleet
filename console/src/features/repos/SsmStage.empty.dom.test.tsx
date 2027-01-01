@@ -41,9 +41,9 @@ afterEach(async () => {
 
 describe("SsmStage empty state", () => {
   it("en: spaces around the Settings link", async () => {
-    expect(await render("en")).toBe("No registered hosts. Settings → AWS profiles/SSM to register one.");
+    expect(await render("en")).toBe("No registered hosts. Settings → SSM hosts to register one.");
   });
   it("ja: no spaces are inserted", async () => {
-    expect(await render("ja")).toBe("登録済みのホストがありません。設定 → AWS プロファイル/SSMで登録してください。");
+    expect(await render("ja")).toBe("登録済みのホストがありません。設定 → SSM ホストで登録してください。");
   });
 });

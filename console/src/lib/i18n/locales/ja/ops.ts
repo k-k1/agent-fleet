@@ -5,15 +5,9 @@
 // 1 ファイルで、フロントの並列セッションが全員ここへ追記＝毎回確実に衝突していた。
 // ja が正本。新しいキーはここに足し、同じキーを ../en/ の同名ファイルにも足す。
 export const ops = {
-  // --- 運用ツール接続（features/settings/OpsTab.tsx）---
-  "ops.ws_required_title": "運用ツールの接続はワークスペース内で実行されます",
-  "ops.ws_required_hint": "API キーはコンテナ内の Agent が暗号化保存するため、ワークスペースの起動が必要です。",
+  // --- ops-tool connections (OpsCards) ---
   "ops.start_ws": "ワークスペースを起動",
-  "ops.intro":
-    "インシデント対応・監視運用・クラウド構築の連携です。接続すると「SRE アシスタント」がこれらを読み取り専用で参照して壁打ちに使います（AWS と Zabbix は対話セッションからも使えます）。接続の変更は次のチャット送信・次のセッション起動から反映されます（ワークスペースの再起動は不要です）。",
-  "ops.cat_incident": "インシデント管理",
-  "ops.cat_monitoring": "監視 / メトリクス",
-  "ops.cat_cloud": "クラウド（構築・運用）",
+  "ops.intro": "ここでの変更は、次のチャットの発言と、次に開始するセッションから効きます。ワークスペースの再起動は要りません。",
   "ops.pd_api_key_set": "API キー設定済み",
   "ops.pd_api_key_placeholder": "PagerDuty API キー",
   "ops.pd_eu_region": "EU リージョン",
@@ -33,7 +27,7 @@ export const ops = {
   "ops.cw_profile_select": "プロファイルを選択",
   "ops.cw_manual_option": "手動入力（自分の ~/.aws のプロファイル）",
   "ops.cw_no_profiles": "SSO プロファイルが未登録のため手動入力になります。",
-  "ops.cw_open_ssm": "AWS プロファイル/SSM で設定",
+  "ops.cw_open_ssm": "AWS プロファイルで設定",
   "ops.cw_manual_placeholder": "~/.aws のプロファイル名",
   "ops.cw_region_placeholder": "リージョン（任意）",
   "ops.cw_hint":

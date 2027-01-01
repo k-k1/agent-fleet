@@ -1,13 +1,13 @@
 ---
 audience: "anyone running claude or opencode on Amazon Bedrock with one of their AWS profiles"
-source_of_truth: "the AWS profiles/SSM tab of the Console's Settings, the claude launch dialog, and the route gateway in the workspace"
+source_of_truth: "the AWS profiles page of the Console's Settings, the claude launch dialog, and the route gateway in the workspace"
 ---
 
 # Amazon Bedrock route
 
 English | [日本語](bedrock-route.ja.md)
 
-Use an AWS profile in **Settings** → **AWS profiles/SSM** to run claude or opencode on Amazon Bedrock. The workspace gateway signs model calls with the profile's temporary AWS credentials and keeps the credentials out of the session.
+Use an AWS profile in **Settings** → **AWS profiles** to run claude or opencode on Amazon Bedrock. The workspace gateway signs model calls with the profile's temporary AWS credentials and keeps the credentials out of the session.
 
 ## Profile configuration
 

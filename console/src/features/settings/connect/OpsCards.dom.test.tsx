@@ -28,7 +28,7 @@ vi.mock("../../../core/store/workspace.ts", () => ({
 const toasts: string[] = [];
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => (m: string) => toasts.push(m) }));
 
-const { OpsTab } = await import("./OpsTab.tsx");
+const { OpsTestCards } = await import("../../../test/OpsTestCards.tsx");
 
 let root: Root | null = null;
 let host: HTMLDivElement;
@@ -53,9 +53,9 @@ async function set(el: HTMLInputElement | HTMLSelectElement, value: string): Pro
   });
 }
 
-describe("OpsTab CloudWatch region", () => {
+describe("Ops cards, CloudWatch region", () => {
   it("leaves Other when a profile is picked, even one whose region equals the typed code", async () => {
-    await act(async () => root!.render(<OpsTab />));
+    await act(async () => root!.render(<OpsTestCards />));
     await act(async () => {});
     // CloudWatch renders the first region picker; its profile select is the row's first select.
     const region = () => host.querySelector<HTMLElement>(".region-select")!;
@@ -76,9 +76,9 @@ describe("OpsTab CloudWatch region", () => {
   });
 });
 
-describe("OpsTab connect failure", () => {
+describe("Ops cards, connect failure", () => {
   it("shows the localized text for a known error code, not the Agent's raw English message", async () => {
-    await act(async () => root!.render(<OpsTab />));
+    await act(async () => root!.render(<OpsTestCards />));
     await act(async () => {});
     const key = host.querySelector<HTMLInputElement>('input[type="password"]')!;
     await set(key, "abc");

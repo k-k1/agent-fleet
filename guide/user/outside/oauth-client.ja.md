@@ -1,6 +1,6 @@
 ---
 audience: "claude.ai、ChatGPT、Claude Code、Codex からワークスペースに接続したい人"
-source_of_truth: "接続の確認ページと、Console の設定 >「MCP トークン・接続アプリ」の画面"
+source_of_truth: "接続の確認ページと、Console の設定 >「接続済みアプリ」の画面"
 ---
 
 # リモートの MCP クライアントをサインインでつなぐ
@@ -71,7 +71,7 @@ claude mcp add --transport http --scope user agent-fleet https://<Console のア
 
 ## 接続済みアプリを確認・失効する
 
-**⚙設定** →「**MCP トークン・接続アプリ**」のトークン一覧の下に「**接続済みアプリ**」が表示されます。このセクションはデプロイメントが MCP OAuth を提供している場合のみ表示されます。
+**⚙設定** → 接続 →「**接続済みアプリ**」（**外部からのアクセス**）を開きます。アプリが接続するまでは「**接続を追加**」の中にあります。デプロイメントが MCP OAuth を提供している場合のみ表示されます。
 
 ![「接続済みアプリ」セクション。claude.ai の /mcp/memory への read の接続と、このパソコン自身（127.0.0.1）からの /mcp への write の接続が並び、2 つ目の「最近の呼び出し」を開いて、tools/call・tools/list などのリクエストが見えている](../../assets/outside-apps-ja-light.webp)
 

@@ -265,7 +265,7 @@ Agent Fleet stops the session when it detects settings it cannot pin. These incl
 
 ### Amazon Bedrock
 
-This route is available when at least one profile under **Settings** → **AWS profiles/SSM** has **Model route** enabled. The operator does not need to enable a separate setting. See [Amazon Bedrock route](bedrock-route.md).
+This route is available when at least one profile under **Settings** → **AWS profiles** has **Model route** enabled. The operator does not need to enable a separate setting. See [Amazon Bedrock route](bedrock-route.md).
 
 1. Select **Amazon Bedrock** under **Model route** and choose a profile. If you leave the region blank, the profile supplies it.
 2. Enter the required **Bedrock model ID** using the Bedrock format for a model ID or system inference profile ID, such as `anthropic.…` or `us.anthropic.…`. Names such as `opus` or `claude-…`, and ARNs, are invalid.
@@ -303,7 +303,7 @@ The switch is one-way. To use the original route again, start a new session or m
 
 ## opencode Amazon Bedrock route
 
-As with Claude, this route uses a profile in **Settings** → **AWS profiles/SSM** with **Model route** enabled. No separate operator setting is required. The workspace route gateway must be running. The opencode off setting under **Settings** → **Agents** → **OpenCode** governs opencode.ai and stored keys. The Amazon Bedrock route remains available.
+As with Claude, this route uses a profile in **Settings** → **AWS profiles** with **Model route** enabled. No separate operator setting is required. The workspace route gateway must be running. The opencode off setting under **Settings** → **Agents** → **OpenCode** governs opencode.ai and stored keys. The Amazon Bedrock route remains available.
 
 ### Launch and model selection
 

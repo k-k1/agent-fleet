@@ -224,3 +224,8 @@ export const takeReturn = (): OAuthReturn | null => {
   lastReturn = null;
   return r;
 };
+
+// stepUpHidden: the server's latest refusal was for a permission its tenant does not distribute. A
+// step-up recorded for an earlier tool is not offered next to that, where the approval would read as
+// the answer to it; the set-change repair (setChange) is a separate condition and stays.
+export const stepUpHidden = (st: OAuthStatus | null | undefined) => st?.lastRefusal?.kind === "scope_not_distributed";

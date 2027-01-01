@@ -78,16 +78,10 @@ import { AddConnectionPage } from "./connect/AddConnectionPage.tsx";
 import { ConnectFilter, type ConnectShow } from "./connect/ConnectFilter.tsx";
 import { ConnectStateLabel } from "./connect/ConnectStateLabel.tsx";
 import { useConnectAccess, type ConnectAccess } from "./connect/connectAccess.ts";
-import { connectState, isListed, needsAttention, type ConnectState } from "./connect/connectState.ts";
+import { connectState, isListed, needsAttention, unreadWhy, type ConnectState } from "./connect/connectState.ts";
 import { ADD_CONNECTION, CONNECT_GROUPS, connectPageFor, isConnectPage, type ConnectGroup } from "./connect/connectPages.ts";
-import { SsmTab } from "./workspace/SsmTab.tsx";
-import { GcpTab } from "./workspace/GcpTab.tsx";
-import { OpsTab } from "./connect/OpsTab.tsx";
-import { McpTabForMember } from "./mcp/McpTab.tsx";
-import { TokensTab } from "./connect/TokensTab.tsx";
 // Workspace SSH (ADR 0152) is inbound like the tokens but is not MCP, so it is its own tab. The rail
 // shows it only where the deployment serves SSH (useSshServed).
-import { SshDevices } from "./connect/SshDevices.tsx";
 import { useSshServed } from "./connect/sshServed.ts";
 import { DangerTab } from "./workspace/DangerTab.tsx";
 import { InternalReposTab } from "./workspace/InternalReposTab.tsx";
@@ -125,7 +119,7 @@ const connectItems = (group: ConnectGroup): [string, ItemText][] =>
 
 // Rail groups. Each item = [section key, label]. Order here IS the rail order.
 // Exported for settingsRail.dom.test.tsx: which group a section sits in is a decision, not an
-// implementation detail, and the deep links (openSettings("ssm") and friends) depend on the
+// implementation detail, and the deep links (openSettings("gcp") and friends) depend on the
 // keys surviving a reorganisation of the rail.
 export const GROUPS: { key: string; scope: Scope; label: string; items: [string, ItemText][] }[] = [
   {
@@ -201,44 +195,11 @@ export const GROUPS: { key: string; scope: Scope; label: string; items: [string,
   // A page per service. The rail shows those connected, or not known to be not (connectGroups).
   { key: "connectgit", scope: "connections", label: "connpage.group_git", items: connectItems("connectgit") },
   { key: "connecttalk", scope: "connections", label: "connpage.group_talk", items: connectItems("connecttalk") },
-  {
-    key: "connectops",
-    scope: "connections",
-    label: "connpage.group_ops",
-    items: [["ops", "set.tab_ops"]],
-  },
-  {
-    key: "connectcloud",
-    scope: "connections",
-    label: "connpage.group_cloud",
-    items: [
-      // AWS SSM registers an SSO profile and the hosts to log into — an external
-      // connection like the ones above it, not a property of the workspace.
-      ["ssm", "set.tab_ssm"],
-      // Google Cloud profiles (ADR 0107) sit beside the AWS ones: the same kind of connection.
-      ["gcp", "set.tab_gcp"],
-    ],
-  },
-  {
-    key: "connecttools",
-    scope: "connections",
-    label: "connpage.group_tools",
-    items: [["mcp", "set.tab_mcp"]],
-  },
-  {
-    // Inbound: what drives this Workspace from outside (PATs and OAuth-connected apps via /mcp,
-    // and the computers that connect over SSH). Apart from the groups above, whose every page
-    // is outbound. The section key stays "tokens" so openSettings("tokens") and the remembered
-    // tab keep working.
-    key: "outside",
-    scope: "connections",
-    label: "set.group_outside",
-    items: [
-      ["tokens", "set.tab_tokens"],
-      // SSH is not MCP: its devices and install command used to sit at the bottom of the tokens tab.
-      ["ssh", "set.tab_ssh"],
-    ],
-  },
+  { key: "connectops", scope: "connections", label: "connpage.group_ops", items: connectItems("connectops") },
+  { key: "connectcloud", scope: "connections", label: "connpage.group_cloud", items: connectItems("connectcloud") },
+  { key: "connecttools", scope: "connections", label: "connpage.group_tools", items: connectItems("connecttools") },
+  // Inbound: what drives this Workspace from outside. Every group above is outbound.
+  { key: "outside", scope: "connections", label: "set.group_outside", items: connectItems("outside") },
   {
     key: "workspace",
     scope: "me",
@@ -300,7 +261,7 @@ const connectGroups = (groups: RailGroup[], access: ConnectAccess, show: Connect
     .map((g) => ({
       ...g,
       items: g.items.filter(([key]) => {
-        if (!isConnectPage(key)) return show === "all";
+        if (!isConnectPage(key)) return show === "all"; // the entry that adds a connection
         const state = connectState(key, access);
         return show === "all" ? isListed(state) : needsAttention(state);
       }),
@@ -310,8 +271,7 @@ const connectGroups = (groups: RailGroup[], access: ConnectAccess, show: Connect
 const todaysPage = (section: string): string => connectPageFor(section, undefined)?.section ?? section;
 /** Why it is not known whether a service needs the member, or null. The default identity never does. */
 const unreadState = (key: string, access: ConnectAccess) => {
-  const state = isConnectPage(key) && key !== "gitidentity" ? connectState(key, access) : null;
-  return state?.is === "unknown" ? state.why : null;
+  return isConnectPage(key) && key !== "gitidentity" ? unreadWhy(connectState(key, access)) : null;
 };
 /** Whether a link may look for its setting on the page. Until the state is known the page draws nothing of the
  *  service, or keeps what it drew hidden, so the link waits. Of a read that failed the page says so itself, with a
@@ -366,9 +326,7 @@ export function SettingsScreen() {
       ? !!costProfile && !costProfile.available
       : asked === "preview"
         ? previewAvail === false
-        : asked === "ssh"
-          ? sshServed === false
-          : asked === "danger" && whoamiKnown && !homeWipe;
+        : asked === "danger" && whoamiKnown && !homeWipe;
   const section = missing && !settingsItem ? firstPage(scopeOf(asked)) : asked;
   const scope: Scope = area === "personal" ? scopeOf(section) : area;
   // Whether a form on the page holds input that is not saved.
@@ -441,7 +399,7 @@ export function SettingsScreen() {
   // on the list of a phone, where the press would close a page nobody sees.
   useBackClose(() => (org?.closeMember() === false ? "hold" : undefined), !!org?.onMember && (entered || !phone));
 
-  // Preview and ssh draw their tab when the answer could not be read, and it says so itself.
+  // Preview draws its tab when the answer could not be read, and it says so itself.
   const offered =
     section === "cost"
       ? costProfile?.unread
@@ -449,15 +407,13 @@ export function SettingsScreen() {
         : (costProfile?.available ?? null)
       : section === "preview"
         ? previewAvail !== false
-        : section === "ssh"
-          ? sshServed
-          : section === "danger"
-            ? whoamiKnown
-              ? homeWipe
-              : null
-            : isConnectPage(section)
-              ? connectOffer(connectState(section, connect))
-              : true;
+        : section === "danger"
+          ? whoamiKnown
+            ? homeWipe
+            : null
+          : isConnectPage(section)
+            ? connectOffer(connectState(section, connect))
+            : true;
   const linkMiss = useSettingsItemLink(contentRef, section, offered);
 
   // Remember the last-opened section (localStorage) so reopening lands here; the store's
@@ -511,8 +467,8 @@ export function SettingsScreen() {
   const scopeGroups = GROUPS.filter((g) => g.scope === scope);
   const inConnections = !org && scope === "connections";
   const groups = org ? org.groups : inConnections ? connectGroups(scopeGroups, connect, show) : railGroups(scopeGroups, access);
-  // A service that is not in the list stands behind the entry that adds it.
-  const unlisted = inConnections && isConnectPage(section) && !isListed(connectState(section, connect));
+  // A service that is not connected stands behind the entry that adds it.
+  const unlisted = inConnections && isConnectPage(section) && connectState(section, connect).is === "none";
   const current = org ? org.shown : unlisted ? ADD_CONNECTION : section;
   // A phone's bar does not hold every scope: bring the one shown into it. Only the bar is scrolled,
   // which scrollIntoView does not promise.
@@ -580,7 +536,7 @@ export function SettingsScreen() {
                   found={groups.length}
                   unread={scopeGroups
                     .flatMap((g) => g.items)
-                    .filter(([key]) => (isConnectPage(key) ? unreadState(key, connect) : key !== ADD_CONNECTION && inRail(key)))
+                    .filter(([key]) => isConnectPage(key) && isListed(connectState(key, connect)) && unreadState(key, connect))
                     .map(([, label]) => itemText(tr, label))}
                 />
               )}
@@ -661,12 +617,6 @@ export function SettingsScreen() {
                         tab. PreviewTab itself checks previewDomain and says the deployment has none, so
                         the capability check is not repeated here — unlike cost, it never goes blank. */}
                     {section === "preview" && <PreviewTab />}
-                    {section === "ssm" && <SsmTab />}
-                    {section === "gcp" && <GcpTab />}
-                    {section === "ops" && <OpsTab />}
-                    {section === "mcp" && <McpTabForMember />}
-                    {section === "tokens" && <TokensTab />}
-                    {section === "ssh" && <SshDevices />}
                     {section === "internalrepos" && <InternalReposTab />}
                     {section === "backup" && <BackupTab />}
                     {section === "danger" && <DangerTab />}

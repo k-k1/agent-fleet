@@ -1,6 +1,6 @@
 // The settings rail's shape. Two things here are contracts rather than layout:
 //
-//   - a section key is a DEEP LINK (openSettings("ssm") from the CloudWatch card, the
+//   - a section key is a DEEP LINK (openSettings("awsprofiles") from the CloudWatch card, the
 //     remembered last-opened tab in localStorage). Moving an item between groups must not
 //     rename it, or those links land on Display with no error anywhere.
 //   - every item in the rail needs a renderer. A key with no `section === "…"` branch
@@ -30,8 +30,8 @@ describe("settings rail", () => {
     // Machine sits with the workspace's own infrastructure, above the toolchains that run
     // on it.
     expect(groupOf("machine")).toBe("workspace");
-    // AWS SSM registers an SSO profile and the hosts to log into — a connection.
-    expect(groupOf("ssm")).toBe("connectcloud");
+    // An AWS profile and a host to log into are connections, not properties of the workspace.
+    expect(groupOf("awsprofiles")).toBe("connectcloud");
     // Agent memory is what the agent carries into a session, next to the instructions.
     expect(groupOf("memory")).toBe("personal");
     // Memory snapshots is a second entry in the same group, right after Agent memory (#2324):
@@ -46,15 +46,14 @@ describe("settings rail", () => {
 
   // MCP tokens are inbound (outside → Workspace); every other page of the Connections scope is outbound (#2680).
   // The section key stays "tokens" so openSettings("tokens") and the remembered tab survive.
-  it("keeps the inbound MCP tokens tab apart from the outbound connections, in its own group", () => {
+  it("keeps the inbound MCP tokens page apart from the outbound connections, in its own group", () => {
     expect(groupOf("tokens")).toBe("outside");
     expect(groupOf("mcp")).toBe("connecttools");
     const outside = GROUPS.find((g) => g.key === "outside")!;
-    // Workspace SSH is inbound too but is not MCP (#6624): its own entry right after the tokens.
-    expect(outside.items).toEqual([["tokens", "set.tab_tokens"], ["ssh", "set.tab_ssh"]]);
+    // Workspace SSH is inbound too but is not MCP (#6624): its own entry after the tokens and the apps.
+    expect(outside.items).toEqual([["tokens", "set.tab_tokens"], ["connectedapps", "tokens.apps_title"], ["ssh", "set.tab_ssh"]]);
     expect(t("set.tab_ssh")).toBe("Workspace SSH");
-    expect(t("set.group_outside")).toBe("Outside access");
-    expect(t("set.tab_mcp")).toContain("used by sessions");
+    expect(t("set.group_outside")).toBe("Access from outside");
   });
 
   // ADR 0138 D16: Sessions and Image generation left the Agents page for pages of their own in the
@@ -100,8 +99,16 @@ describe("settings rail", () => {
   // ADR 0162 decision 8.
   it("opens the Connections scope on what can be added, then a page per service", () => {
     const pages = GROUPS.filter((g) => g.scope === "connections").map((g) => g.items.map(([k]) => k));
-    expect(pages.slice(0, 3)).toEqual([["addconnection"], ["github", "bitbucket", "forges", "svn", "gitidentity"], ["slack", "discord", "teams", "jira"]]);
-    expect(pages.slice(1, 3).flat()).toEqual([...CONNECT_IDS]);
+    expect(pages).toEqual([
+      ["addconnection"],
+      ["github", "bitbucket", "forges", "svn", "gitidentity"],
+      ["slack", "discord", "teams", "jira"],
+      ["pagerduty", "grafana", "zabbix", "cloudwatch", "awstoolkit"],
+      ["awsprofiles", "ssmhosts", "gcp"],
+      ["mcp"],
+      ["tokens", "connectedapps", "ssh"],
+    ]);
+    expect(pages.slice(1).flat()).toEqual([...CONNECT_IDS]);
   });
 
   it("has a renderer for every item in the rail", () => {

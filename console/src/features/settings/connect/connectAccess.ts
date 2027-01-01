@@ -6,7 +6,9 @@ import type { AccessPhase } from "../agents/agentAccess.ts";
 import { isOk } from "../api.ts";
 import { useConnections } from "../parts/useConnections.ts";
 import { getGitOAuthAvailability, getGlobalGitIdentity, type GitIdentity, type GitOAuthAvailability } from "./connectApi.ts";
+import { useConnectLists, type ConnectLists } from "./connectLists.ts";
 import { ADD_CONNECTION, isConnectPage, type ConnectId } from "./connectPages.ts";
+import { useAnswer, type Answer } from "./useAnswer.ts";
 
 /** The services a kept answer may be wrong about when it says "not connected": a sign-in can have ended
  *  since it was read. `failed`: the read that would settle it did not come through. */
@@ -21,6 +23,8 @@ const doubting = (d: Doubt | null, id: ConnectId): Doubt => ({ all: !!d?.all, id
 /** What the rail and the pages of the Connections scope know. Each part has a read of its own, and none
  *  waits for another. */
 export interface ConnectAccess {
+  /** The tenant and the member all of this is about. */
+  who: string;
   /** Whether the connections are known. */
   phase: AccessPhase;
   /** Set only while `phase` is "ok". */
@@ -36,6 +40,10 @@ export interface ConnectAccess {
   apps: Record<string, GitOAuthAvailability> | null;
   /** The answer about the apps is still out. */
   appsPending: boolean;
+  /** The services that are lists of their own, apart from the connections. */
+  lists: ConnectLists;
+  /** Counts the times everything was asked for again, for a page that reads its own list. */
+  round: number;
   /** Reads the connections again after a change of this service. */
   changed: (id: ConnectId) => void;
   /** A sign-in that ends in another tab has begun. Its page follows it only while it is shown. */
@@ -44,52 +52,11 @@ export interface ConnectAccess {
   refresh: () => Promise<void>;
 }
 
-const RETRY_MS = 1200;
-
-/** Reads once `on`, again when `who` changes and when asked to. An answer for another tenant or member is
- *  never shown, and a failed read keeps an answer already there. */
-function useAnswer<T>(on: boolean, who: string, read: () => Promise<T | null>): { value: T | null; phase: "checking" | "failed" | "ok"; set: (v: T) => void; again: () => void } {
-  const [got, setGot] = useState<{ who: string; value: T | null; failed: boolean } | null>(null);
-  const [n, setN] = useState(0);
-  const mine = got?.who === who ? got : null;
-  // The read whose answer counts. A value that was just saved counts more than a read that began before it.
-  const latest = useRef(0);
-  useEffect(() => {
-    if (!on) return;
-    const me = ++latest.current;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    // An Agent that is still starting answers 502 for a moment.
-    const attempt = (left: number) =>
-      void read()
-        .catch(() => null)
-        .then((value) => {
-          if (latest.current !== me) return;
-          if (value !== null) setGot({ who, value, failed: false });
-          else if (left > 0) timer = setTimeout(() => attempt(left - 1), RETRY_MS);
-          else setGot((cur) => (cur?.who === who && cur.value !== null ? cur : { who, value: null, failed: true }));
-        });
-    attempt(2);
-    return () => {
-      if (latest.current === me) latest.current++;
-      clearTimeout(timer);
-    };
-  }, [on, who, n, read]);
-  return {
-    value: mine?.value ?? null,
-    phase: mine?.value ? "ok" : mine?.failed ? "failed" : "checking",
-    set: useCallback(
-      (value: T) => {
-        latest.current++;
-        setGot({ who, value, failed: false });
-      },
-      [who],
-    ),
-    again: useCallback(() => setN((x) => x + 1), []),
-  };
-}
-
 const readApps = () => getGitOAuthAvailability().then((d) => (isOk(d) ? d : null));
 const readIdentity = () => getGlobalGitIdentity().then((d) => (isOk(d) ? { name: d.name || "", email: d.email || "" } : null));
+
+/** What the workspace holds is not known while it is stopped, whatever it last said. */
+const stopped = <T>(a: Answer<T>): Answer<T> => ({ ...a, value: null, doubt: null, phase: "checking" });
 
 /** One reader for the rail and the page, so the two cannot disagree. Nothing is asked while `active` is
  *  false (another scope is shown). `section` is the page shown: a sign-in can end in another tab while a
@@ -136,7 +103,6 @@ export function useConnectAccess(active: boolean, section: string): ConnectAcces
       waiting.current = 0;
       setDoubt(ALL);
     }
-    if (section === "ops") return; // the page reads the connections itself
     if (first) return reload();
     if (!isConnectPage(section)) return section === ADD_CONNECTION ? void reread() : undefined;
     if (!suspected.current) return void reread();
@@ -159,6 +125,8 @@ export function useConnectAccess(active: boolean, section: string): ConnectAcces
   const signInBegun = useCallback((id: ConnectId) => setBegun((ids) => (ids.includes(id) ? ids : [...ids, id])), []);
   const apps = useAnswer(active, who, readApps);
   const identity = useAnswer(on, who, readIdentity);
+  const { again: listsAgain, ...lists } = useConnectLists(active, running, who, section);
+  const [round, setRound] = useState(0);
   const { again: appsAgain } = apps;
   const { again: identityAgain } = identity;
   const refresh = useCallback(async () => {
@@ -167,9 +135,12 @@ export function useConnectAccess(active: boolean, section: string): ConnectAcces
     reload();
     appsAgain();
     identityAgain();
-  }, [reload, appsAgain, identityAgain]);
+    listsAgain();
+    setRound((n) => n + 1);
+  }, [reload, appsAgain, identityAgain, listsAgain]);
   const phase: AccessPhase = !running ? "stopped" : failed ? "failed" : conns ? "ok" : "checking";
   return {
+    who,
     phase,
     conns: phase === "ok" ? conns : null,
     doubt,
@@ -178,6 +149,8 @@ export function useConnectAccess(active: boolean, section: string): ConnectAcces
     setIdentity: identity.set,
     apps: apps.value,
     appsPending: apps.phase === "checking",
+    lists: running ? lists : { ...lists, awsLogins: stopped(lists.awsLogins), gcpLogins: stopped(lists.gcpLogins), mcpServers: stopped(lists.mcpServers), mcpSignIns: stopped(lists.mcpSignIns) },
+    round,
     changed,
     signInBegun,
     refresh,

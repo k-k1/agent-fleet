@@ -1,13 +1,13 @@
 ---
 audience: "AWS のプロファイルで claude や opencode を Amazon Bedrock 上で動かしたい人"
-source_of_truth: "Console の設定 >「AWS プロファイル/SSM」、claude の起動ダイアログ、ワークスペースのルートゲートウェイ"
+source_of_truth: "Console の設定 >「AWS プロファイル」、claude の起動ダイアログ、ワークスペースのルートゲートウェイ"
 ---
 
 # Amazon Bedrock のルート
 
 [English](bedrock-route.md) | 日本語
 
-**設定** → **AWS プロファイル/SSM**のプロファイルを使って、Amazon Bedrock で claude や opencode を実行できます。ワークスペース内のゲートウェイがプロファイルの一時的な AWS 認証情報でモデル呼び出しに署名し、セッションには認証情報を渡しません。
+**設定** → **AWS プロファイル**のプロファイルを使って、Amazon Bedrock で claude や opencode を実行できます。ワークスペース内のゲートウェイがプロファイルの一時的な AWS 認証情報でモデル呼び出しに署名し、セッションには認証情報を渡しません。
 
 ## プロファイルの設定
 

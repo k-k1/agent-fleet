@@ -216,7 +216,7 @@
   color: var(--fg);
   font-size: 12.5px;
   cursor: pointer;
-  /* Break Japanese at phrase boundaries: a long label ("AWS profiles/SSM" in ja) otherwise
+  /* Break Japanese at phrase boundaries: a long label ("Default commit identity" in ja) otherwise
      wraps mid-word. Browsers without it wrap as before. */
   word-break: auto-phrase;
 }
@@ -540,9 +540,27 @@
 
 .ssm-item-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+/* profile row "Log in" (#1028): sits with delete at the right end, not mid-row */
+.ssm-login {
+  margin-left: auto;
+  font-size: 11.5px;
+  padding: 2px 9px;
+}
+
+/* On a phone the buttons go on below the name, still at the right end. */
+.ssm-item-head:has(> .ssm-login) {
+  justify-content: flex-end;
+}
+
+/* Keeps the name at the left when the buttons start on the second line. */
+.ssm-item-head > :has(+ .ssm-login) {
+  margin-right: auto;
 }
 
 .ssm-alias {
@@ -1152,7 +1170,6 @@
 }
 
 .mcp-item .ssm-item-head {
-  flex-wrap: wrap;
   justify-content: flex-start;
 }
 

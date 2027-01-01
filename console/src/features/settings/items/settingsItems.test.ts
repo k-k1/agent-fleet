@@ -52,8 +52,6 @@ const NOT_ITEMS: NotItem[] = [
     "agents/AccessNotice.tsx#AccessNotice",
     "personal/InstructionsTab.tsx#InstructionsTab",
     "personal/SkillsTab.tsx#SkillsTab",
-    "connect/OpsTab.tsx#OpsTab",
-    "mcp/McpTab.tsx#McpTab",
     "memory/MemoryTab.tsx#MemoryTab",
     "memory/MemorySnapshotsTab.tsx#MemorySnapshotsTab",
   ].map((at) => ({ at: S + at, source: "void startWs()", why: "starts the Workspace the page needs" })),
@@ -70,8 +68,7 @@ const NOT_ITEMS: NotItem[] = [
   { at: S + "credentials/ProviderPage.tsx#ProviderPage", source: "openSettings(kind)", why: "goes to another page" },
   { at: S + "memory/ExternalMemoryHelpLink.tsx#ExternalMemoryHelpLink", source: 'openSettings("tokens")', why: "goes to another page" },
   { at: S + "connect/TokenCapabilities.tsx#TokenCapabilities", source: 'openSettings("memory:settings")', why: "goes to another page" },
-  { at: S + "connect/TokensTab.tsx#TokensTab", source: "<DirectionNote", why: "goes to another page" },
-  { at: S + "mcp/McpTab.tsx#McpTab/direction", source: "<DirectionNote", why: "goes to another page" },
+  { at: S + "connect/ConnectFrame.tsx#ConnectFrame", source: "<DirectionNote", why: "goes to another page" },
   { at: S + "memory/MemoryTab.tsx#MemoryTab", source: "closeSettingsThen(", why: "goes to the memory view" },
   { at: S + "memory/MemoryTab.tsx#MemoryTab", source: "<ViewNav", why: "switches the view of the page" },
   { at: S + "memory/MemorySnapshotsTab.tsx#MemorySnapshotsTab", source: "<ViewNav", why: "switches the view of the page" },
@@ -322,12 +319,13 @@ describe("the entries", () => {
   });
 
   it("put nothing but the member's own class on a sign-in, a connection or an action", () => {
-    const loose = SETTINGS_ITEMS.filter((i) => i.class !== "member" && ["credentials", ...CONNECT_IDS, "ops", "mcp", "gcp", "tokens", "ssh", "danger", "skills", "instructions"].includes(i.id.startsWith("credentials.") ? "credentials" : i.section));
+    // The colour of a host's terminal is a preference, beside the host.
+    const loose = SETTINGS_ITEMS.filter((i) => i.class !== "member" && i.id !== "ssm.host-color" && ["credentials", ...CONNECT_IDS, "danger", "skills", "instructions"].includes(i.id.startsWith("credentials.") ? "credentials" : i.section));
     expect(loose.map((i) => i.id)).toEqual([]);
   });
 
   it("keep connections, tokens and keys out of a file", () => {
-    const secret = SETTINGS_ITEMS.filter((i) => i.file !== "no" && ([...CONNECT_IDS, "ops", "mcp", "tokens", "ssh"] as string[]).includes(i.section));
+    const secret = SETTINGS_ITEMS.filter((i) => i.file !== "no" && (CONNECT_IDS as readonly string[]).includes(i.section) && !i.id.startsWith("ssm.") && !i.id.startsWith("gcp."));
     expect(secret.map((i) => i.id)).toEqual([]);
     expect(SETTINGS_ITEMS.filter((i) => i.file !== "no" && i.id.startsWith("assistant.source.")).map((i) => i.id)).toEqual([]);
   });

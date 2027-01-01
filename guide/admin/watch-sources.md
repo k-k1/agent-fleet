@@ -25,7 +25,7 @@ The workspace watch engine periodically calls the servers members select. The de
 
 !["MCP servers as watch sources". Below the explanation, the Allow / Block switch, followed by a line on the current state](../assets/admin-watch-sources-en-light.webp)
 
-Each member must opt in by turning on "**Watch source**" under "**Advanced**" → "**Used by**" for each server in **⚙ Settings → Connections → "MCP servers (used by sessions)"**.
+Each member must opt in by turning on "**Watch source**" under "**Advanced**" → "**Used by**" for each server in **⚙ Settings → Connections → "MCP servers"**.
 
 Each change is recorded in the audit log as `tenant.watch_sources`, with `enabled=true` or `enabled=false` ([Read the audit log](audit.md)).
 Only tenant administrators and the deployment administrator can switch it.

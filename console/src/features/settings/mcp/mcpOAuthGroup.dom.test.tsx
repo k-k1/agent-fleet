@@ -136,7 +136,8 @@ const confirmState = vi.hoisted(() => ({ answer: true }));
 vi.mock("../../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => async () => confirmState.answer }));
 
 const { announceSignInDone } = await import("./mcpOAuthSignal.ts");
-const { McpTab, McpTabForMember } = await import("./McpTab.tsx");
+const { McpTab } = await import("./McpTab.tsx");
+const { ConnectTestPage } = await import("../../../test/ConnectTestPage.tsx");
 const { useOAuthBoardState } = await import("./mcpOAuthBoard.tsx");
 const { EXCHANGE_RECHECK_MS } = await import("./mcpOAuth.ts");
 const { useWorkspaceStore } = await import("../../../core/store/workspace.ts");
@@ -515,7 +516,7 @@ describe("a tenant or member switch", () => {
     fake.covers = ["a", "b"];
     fake.hold = { a: new Promise<void>((r) => (release = r)) };
     useTenantStore.setState({ tenant: "t1", identityRev: 1 } as never);
-    await mount(<McpTabForMember />);
+    await mount(<ConnectTestPage id="mcp" />);
 
     fake.granted = false;
     await act(async () => useTenantStore.setState({ tenant: "t2", identityRev: 2 } as never));
@@ -540,7 +541,7 @@ describe("round 2", () => {
     fake.servers = [def("solo", { group: "", origin: "user", editable: true })];
     fake.startNeedsClient = true;
     useTenantStore.setState({ tenant: "t1", identityRev: 1 } as never);
-    await mount(<McpTabForMember />);
+    await mount(<ConnectTestPage id="mcp" />);
     await click(button(host, "Sign in"));
     const inputs = q('[data-testid="mcp-oauth-client"] input');
     expect(inputs.length).toBeGreaterThan(0);

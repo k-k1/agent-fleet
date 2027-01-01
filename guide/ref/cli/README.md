@@ -34,7 +34,7 @@ These commands use connections configured in Settings. The same connections appl
 | `tea` | **Git hosting**, Gitea / Forgejo | [Use the GitLab and Gitea CLIs](../../user/integrations/gitlab-gitea-cli.md) |
 | `jira` | **Issue tracker**, Jira | [Use Jira](../../user/integrations/jira.md) |
 | `confluence` | **Issue tracker**, Jira (the same Atlassian connection) | [Use Confluence](../../user/integrations/confluence.md) |
-| `af-aws-exec --profile <name> -- <command>` | **AWS profiles/SSM**, after you log in to the profile | [af-aws-exec](af-aws-exec.md) |
+| `af-aws-exec --profile <name> -- <command>` | **AWS profiles**, after you log in to the profile | [af-aws-exec](af-aws-exec.md) |
 | `af-gcloud-exec --profile <name> -- <command>` | **Google Cloud**, after you log in to the profile | [af-gcloud-exec](af-gcloud-exec.md) |
 
 Agent instructions select `bkt` for Bitbucket and `jira` by default for Jira. These CLIs read the saved connection on each call. If a connection must be reauthorized in Settings, the next CLI call uses it without restarting the session. An MCP connector with an expired login requires a session restart.

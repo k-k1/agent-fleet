@@ -1,6 +1,6 @@
 // #1477: the WS bar's AWS badge counts the signed-in Settings profiles, lists each one's login
 // in a popover that says there is no default profile, hands a login to the profile modal and
-// the settings to Settings > AWS profiles/SSM, and asks the Agent only on demand.
+// the settings to Settings > AWS profiles, and asks the Agent only on demand.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -248,7 +248,7 @@ describe("AWS profiles chip", () => {
     ) as HTMLButtonElement;
     await act(async () => link.click());
     expect(useSettingsUI.getState().settingsOpen).toBe(true);
-    expect(useSettingsUI.getState().settingsSection).toBe("ssm");
+    expect(useSettingsUI.getState().settingsSection).toBe("awsprofiles");
   });
 
   it("does not poll, but asks once when a known end passes", async () => {

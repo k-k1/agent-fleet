@@ -1,4 +1,4 @@
-// SshConfigImport — "Import from ~/.ssh/config" on the AWS profiles/SSM tab (issue #3017, part 1).
+// SshConfigImport — "Import from ~/.ssh/config" on the page of the SSM hosts (issue #3017, part 1).
 //
 // Same promises as the ~/.aws/config import: the file is read in the browser and never sent; what
 // reaches the CP is the alias / profile / instance id / region of the rows the member ticks,

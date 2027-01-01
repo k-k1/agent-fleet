@@ -1,6 +1,6 @@
 ---
 audience: "手元の Claude からワークスペースのセッションを操作したい人"
-source_of_truth: "Console の設定 >「MCP トークン・接続アプリ」の画面"
+source_of_truth: "Console の設定 >「MCP トークン」の画面"
 ---
 
 # 外部の Claude からワークスペースを動かす
@@ -28,7 +28,7 @@ source_of_truth: "Console の設定 >「MCP トークン・接続アプリ」の
 
 ## トークンを発行する
 
-**⚙設定** →「**MCP トークン・接続アプリ**」（**外部からのアクセス**グループ）を開きます。
+**⚙設定** → 接続 →「**MCP トークン**」（**外部からのアクセス**）を開きます。トークンを発行するまでは「**接続を追加**」の中にあります。ワークスペースが停止中でも使えます。
 
 1. 次の項目を設定し、「**トークンを発行**」を押します。
 
@@ -42,7 +42,7 @@ source_of_truth: "Console の設定 >「MCP トークン・接続アプリ」の
 2. 「**トークンを発行しました（この画面を閉じると再表示できません）**」と表示されます。トークンはこの 1 回のみ表示されるため、「**トークンをコピー**」で保存してください。
 3. 同じ画面に表示される Claude Code 用の `.mcp.json` テンプレートは、「**.mcp.json をコピー**」でコピーできます。
 
-![発行した直後の「MCP トークン・接続アプリ」。トークン、セッションに渡さないようにという注意、Claude Code 用の .mcp.json のひな型と、その下の発行フォーム（名前・エンドポイント・スコープ・有効期限）が見える](../../assets/outside-token-issued-ja-light.webp)
+![発行した直後の「MCP トークン」。トークン、セッションに渡さないようにという注意、Claude Code 用の .mcp.json のひな型と、その下のトークンの一覧が見える](../../assets/outside-token-issued-ja-light.webp)
 
 - セッションを外部から操作するだけであれば、`write` スコープで十分です。
 - 自身の権限を超えるスコープは選択できません。`/mcp/memory` では `admin:dangerous` は選択できません。
@@ -77,7 +77,7 @@ claude mcp add --transport http --scope user agent-fleet https://<Console のア
 | `read` | `list_my_sessions`、`get_session_status`、`get_session_output` などの参照系ツール |
 | `write` | `read` のツールに加えて、`send_to_session`、`create_session`、`stop_session` などの操作系ツール |
 
-同じ一覧はタブ内の「**このトークンでできること**」でも確認できます。全ツールと必要スコープは[MCP ツール](../../ref/mcp/README.ja.md)を参照してください。
+同じ一覧はこのページの「**このトークンでできること**」でも確認できます。全ツールと必要スコープは[MCP ツール](../../ref/mcp/README.ja.md)を参照してください。
 
 デプロイ先の `PUBLIC_BASE_URL` に HTTPS の URL が設定されている場合、`/mcp` のセッション操作ツールはセッションごとに `consoleUrl` を返します。このリンクからコンソールで該当のセッションを直接開けます。同じワークスペースにアクセスできるアカウントでのサインインが必要です。
 

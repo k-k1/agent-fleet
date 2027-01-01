@@ -14,12 +14,12 @@ import {
   deleteOpsEntry,
   relabelOpsEntry,
   replyError,
-  type OpsConnMeta,
   type OpsEntryBody,
   type OpsConnReply,
   type OpsTool,
 } from "./connectApi.ts";
 import { useReportDirty } from "../parts/dirtyScope.tsx";
+import { opsEntriesOf, type OpsEntry, type OpsToolStatus } from "./connLists.ts";
 
 // Grafana, CloudWatch and the Agent Toolkit for AWS can each hold several connections (#5778):
 // a card lists them, disconnects each on its own and adds another through the Agent's
@@ -28,21 +28,6 @@ import { useReportDirty } from "../parts/dirtyScope.tsx";
 // The first connection still goes through the card's own PUT, which every Agent serves. An
 // Agent from before #5778 sends no `connections` list and has no entries API, so its card shows
 // the one connection and no "Add another"; Disconnect then removes it with the card's DELETE.
-
-/** One listed connection. `id` is "" for the single connection an older Agent reports. */
-export type OpsEntry<F> = OpsConnMeta & F;
-
-type OpsToolStatus<F> = (ProviderConn & F & { connections?: OpsEntry<F>[] }) | undefined;
-
-/** The connections a status lists, and whether the Agent can address them one by one. */
-export function opsEntriesOf<F>(st: OpsToolStatus<F>): { entries: OpsEntry<F>[]; multi: boolean } {
-  if (Array.isArray(st?.connections)) return { entries: st.connections, multi: true };
-  if (st?.connected) {
-    const { connections: _omit, ...first } = st;
-    return { entries: [{ ...(first as F), id: "" }], multi: false };
-  }
-  return { entries: [], multi: false };
-}
 
 /** The file an SSO-linked connection logs in against: its own, never the tool's front file, which
  *  can be left naming a removed connection (workspace/agent/internal/mcpx/ops_conn.go

@@ -429,8 +429,8 @@ const exact = {
   }),
   "/api/agents/rtk/gain": () => fx.rtkGain(),
   "/api/stats": () => fx.stats(),
-  // Settings > AWS profiles/SSM reads these three as bare arrays (SsmTab.tsx reload()); an object
-  // renders "unexpected response" in the tab.
+  // Settings > AWS profiles and SSM hosts read these three as bare arrays; an object renders
+  // "unexpected response" on the page.
   // Fictional SSM hosts and instances for the user guide's SSM page, served only to a run that
   // asks (SHOT_SSM_HOSTS): every other scene keeps the empty host list it was taken with.
   "/api/ssm/hosts": () =>
@@ -485,7 +485,7 @@ const exact = {
     return content === undefined ? { error: { code: "not_found", message: "no such skill file" } } : { content };
   },
   // Fictional profiles for the user guide's AWS pages (ADR 0131). `name` is the workspace profile
-  // name; without it the row's Log in button is disabled (SsmTab.tsx loginOff).
+  // name; without it the row's Log in button is disabled (AwsProfiles.tsx loginOff).
   "/api/ssm/profiles": () => [
     { id: "p1", name: "Production", label: "Production", startUrl: "https://d-1234567890.awsapps.com/start", ssoRegion: "ap-northeast-1", accountId: "111111111111", roleName: "Deployer", region: "ap-northeast-1", kind: "sso", createdAt: "2026-10-01T00:00:00Z", confirmBeforeUse: true },
     { id: "p2", name: "Staging", label: "Staging", startUrl: "https://d-1234567890.awsapps.com/start", ssoRegion: "ap-northeast-1", accountId: "222222222222", roleName: "Developer", region: "ap-northeast-1", kind: "sso", createdAt: "2026-10-01T00:00:00Z" },
@@ -518,7 +518,7 @@ const exact = {
       : { requests: [] },
   // Fictional Google Cloud profiles for the user guide's Google Cloud page. Served only to a run
   // that asks (SHOT_GCP): the WS bar's Google Cloud badge would otherwise appear in every scene.
-  // Without it the routes answer {} as an unknown path does, so other scenes stay as they were.
+  // Without it there are none.
   "/api/gcp/profiles": () =>
     process.env.SHOT_GCP
       ? [
@@ -526,7 +526,7 @@ const exact = {
           { id: "g2", label: "staging", name: "staging", loginMethod: "google", project: "acme-shop-staging", quotaProject: "", account: "you@example.com", region: "asia-northeast1", zone: "", impersonateServiceAccount: "" },
           { id: "g3", label: "analytics", name: "analytics", loginMethod: "google", project: "acme-analytics", quotaProject: "acme-billing", account: "", region: "us-central1", zone: "", impersonateServiceAccount: "" },
         ]
-      : {},
+      : [],
   "/api/gcp-login/profiles": () =>
     process.env.SHOT_GCP
       ? { profiles: [
@@ -534,7 +534,7 @@ const exact = {
           { name: "prod", label: "prod", project: "acme-shop-prod", account: "you@example.com", state: "none" },
           { name: "staging", label: "staging", project: "acme-shop-staging", account: "you@example.com", state: "signed_in" },
         ] }
-      : {},
+      : { profiles: [] },
   // A pending login request draws a sticky toast over every scene (SHOT_GCP_LOGIN_REQUEST, the
   // gcp-toast scene alone).
   "/api/gcp-login": () =>
@@ -644,7 +644,19 @@ const exact = {
   // answers with a once-shown token. Without it the tab stays empty, as it always was.
   "/api/pat": (q, method) =>
     process.env.SHOT_OUTSIDE_GUIDE ? (method === "POST" ? fx.outsidePatIssued() : fx.outsidePats()) : {},
-  ...(process.env.SHOT_OUTSIDE_GUIDE ? { "/api/mcp-oauth/grants": () => fx.outsideGrants() } : {}),
+  ...(process.env.SHOT_OUTSIDE_GUIDE
+    ? {
+        "/api/mcp-oauth/grants": () => fx.outsideGrants(),
+        "/api/ssh/devices": () => fx.outsideSshDevices(),
+        "/api/ssh/helper": () => ({ channel_url: "https://github.com/k-k1/agent-fleet-dist/releases/download/ssh-helper-channel" }),
+        "/api/ssh/workspace": () => fx.outsideSshWorkspace(),
+      }
+    : {
+        // A deployment without MCP OAuth and Workspace SSH: an unanswered read would put both in the
+        // list of connections as "status unknown".
+        "/api/mcp-oauth/grants": () => ({ enabled: false }),
+        "/api/ssh/devices": () => ({ error: { code: "http_404" } }),
+      }),
   "/api/tts/dict": () => ({ entries: [] }),
   "/api/workspace/stats": () => fx.stats(),
   // Preview subdomains (docs/log/81): the issued URLs and the per-workspace settings. This
