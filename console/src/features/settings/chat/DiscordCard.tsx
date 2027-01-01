@@ -1,6 +1,8 @@
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useEffect, useRef, useState } from "react";
 import { errText, raw } from "../../../core/api/client.ts";
+import { connectionsResetSeq, useConnections } from "../parts/useConnections.ts";
+import type { ProviderConn } from "../../../types/session.ts";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { OnOff } from "../parts/controls.tsx";
 import { Hint, DisconnectButton, IssueLink } from "../parts/providerCard.tsx";
@@ -20,6 +22,7 @@ import { useReportDirty } from "../parts/dirtyScope.tsx";
 export function DiscordCard({ st, reload }: { st: ChatConn | undefined; reload: () => void }) {
   const tr = useT();
   const toast = useToast();
+  const { patch } = useConnections();
   const [token, setToken] = useState("");
   const [insp, setInsp] = useState<{ botName: string; inviteUrl: string; token: string } | null>(null);
   const [chans, setChans] = useState<{ id: string; label: string; ownerId?: string; ownerName?: string }[] | null>(null);
@@ -146,6 +149,7 @@ export function DiscordCard({ st, reload }: { st: ChatConn | undefined; reload: 
     if (!insp || (dm ? !userId.trim() : !channel)) return;
     setBusy(true);
     try {
+      const since = connectionsResetSeq();
       const res = await putDiscordConn(body(insp.token));
       if (res && res.error) {
         toast(tr("conn.connect_failed", { msg: errText(res.error) }));
@@ -168,6 +172,8 @@ export function DiscordCard({ st, reload }: { st: ChatConn | undefined; reload: 
       }
       toast(res.testError ? tr("ops.dc_test_failed", { msg: String(res.testError) }) : tr("ops.dc_test_sent"), res.testError ? { kind: "error" } : { kind: "success" });
       setLocalSt(res);
+      // The list and a later visit know it from here, whether or not the read below comes through.
+      patch("discord", res as ProviderConn, since);
       setInsp(null);
       setChans(null);
     } finally {
@@ -181,6 +187,7 @@ export function DiscordCard({ st, reload }: { st: ChatConn | undefined; reload: 
   // notification fires on an edit (backend), so per-toggle saves don't spam the channel.
   const persist = async (over: Record<string, unknown> = {}) => {
     const seq = ++saveSeq.current;
+    const since = connectionsResetSeq();
     const res = await putDiscordConn(body("", over));
     if (res && res.error) {
       toast(tr("conn.connect_failed", { msg: errText(res.error) }));
@@ -199,6 +206,7 @@ export function DiscordCard({ st, reload }: { st: ChatConn | undefined; reload: 
       return;
     }
     setLocalSt(res);
+    if (seq === saveSeq.current) patch("discord", res as ProviderConn, since);
     reload();
   };
 

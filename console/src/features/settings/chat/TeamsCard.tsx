@@ -43,7 +43,7 @@ const mark = (c: TeamsConn | undefined) => `${c?.pending?.signInId ?? ""}/${c?.c
 
 // TeamsCard is the member's Microsoft Teams sign-in (ADR 0154). Coming back from Microsoft
 // connects it, unless another account is in use: then the card asks before that one is replaced.
-export function TeamsCard({ st, reload, available }: { st: TeamsConn | undefined; reload: () => void; available: boolean }) {
+export function TeamsCard({ st, reload, onSignIn, available }: { st: TeamsConn | undefined; reload: () => void; onSignIn: () => void; available: boolean }) {
   const tr = useT();
   const toast = useToast();
   const poll = usePolling();
@@ -105,6 +105,7 @@ export function TeamsCard({ st, reload, available }: { st: TeamsConn | undefined
       }
       if (tab.closed) return;
       tab.location.href = url;
+      onSignIn();
     } catch (e) {
       tab?.close();
       toast(tr("git.oauth_start_failed", { msg: e instanceof Error ? e.message : String(e) }), { kind: "warn" });

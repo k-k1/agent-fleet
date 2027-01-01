@@ -19,11 +19,22 @@ export type ConnectState =
   /** The tenant does not allow it. */
   | { is: "absent" };
 
-type Known = Pick<ConnectAccess, "phase" | "conns" | "identityPhase" | "identity" | "apps">;
+type Known = Pick<ConnectAccess, "phase" | "conns" | "doubt" | "identityPhase" | "identity" | "apps">;
 
 const counted = (n: number): ConnectState => (n > 0 ? { is: "count", n } : { is: "none" });
 
 export function connectState(id: ConnectId, access: Known): ConnectState {
+  const state = readState(id, access);
+  const { doubt } = access;
+  if (state.is !== "none" || !doubt || !(doubt.all || doubt.ids.includes(id))) return state;
+  return { is: "unknown", why: doubt.failed ? "failed" : "checking" };
+}
+
+/** Whether "not connected" can be said of the services at all, for what speaks of them together. */
+export const listPhase = ({ phase, doubt }: Pick<ConnectAccess, "phase" | "doubt">): ConnectAccess["phase"] =>
+  phase !== "ok" || !doubt ? phase : doubt.failed ? "failed" : doubt.all ? "checking" : "ok";
+
+function readState(id: ConnectId, access: Known): ConnectState {
   if (id === "gitidentity") {
     if (access.identityPhase !== "ok" || !access.identity) return { is: "unknown", why: access.identityPhase === "ok" ? "checking" : access.identityPhase };
     return { is: access.identity.name || access.identity.email ? "set" : "unset" };

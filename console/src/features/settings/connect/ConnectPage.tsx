@@ -1,3 +1,4 @@
+import { useCallback, useState } from "react";
 import { DiscordCard } from "../chat/DiscordCard.tsx";
 import { SlackCard } from "../chat/SlackCard.tsx";
 import { TeamsCard } from "../chat/TeamsCard.tsx";
@@ -22,9 +23,16 @@ export function ConnectPage({ id, access }: { id: ConnectId; access: ConnectAcce
 }
 
 // Not drawn before the answer is in: a form over a connection that is only not read yet would offer to
-// connect it again.
+// connect it again. Once drawn it stays while the answer is read again, or a sign-in under way would be lost.
 function Service({ id, access }: { id: ConnectId; access: ConnectAccess }) {
-  const { conns, apps, reload } = access;
+  const { conns, apps } = access;
+  const state = connectState(id, access);
+  const { changed, signInBegun: begun } = access;
+  const reload = useCallback(() => changed(id), [changed, id]);
+  const signInBegun = useCallback(() => begun(id), [begun, id]);
+  const [drawn, setDrawn] = useState(false);
+  const draw = !!conns && (drawn || state.is !== "unknown");
+  if (draw !== drawn) setDrawn(draw);
   if (id === "gitidentity") {
     return access.identity && (
       <div data-settings-item="git.identity">
@@ -32,7 +40,7 @@ function Service({ id, access }: { id: ConnectId; access: ConnectAccess }) {
       </div>
     );
   }
-  if (!conns) return null;
+  if (!conns || !draw) return null;
   // While the tenant's apps are not known the OAuth button is offered: hiding it because the read failed
   // would leave a screen with no button though the app is registered.
   const oauth = (app: string) => apps?.[app]?.configured !== false;
@@ -51,7 +59,7 @@ function Service({ id, access }: { id: ConnectId; access: ConnectAccess }) {
     case "bitbucket":
       return (
         <div data-settings-item="git.bitbucket">
-          <BitbucketCard st={conns.bitbucket} reload={reload} oauthAvailable={oauth("bitbucket")} />
+          <BitbucketCard st={conns.bitbucket} reload={reload} onSignIn={signInBegun} oauthAvailable={oauth("bitbucket")} />
         </div>
       );
     case "forges":
@@ -79,15 +87,15 @@ function Service({ id, access }: { id: ConnectId; access: ConnectAccess }) {
         </div>
       );
     case "teams":
-      return connectState(id, access).is === "absent" ? null : (
+      return state.is === "absent" ? null : (
         <div data-settings-item="chat.teams">
-          <TeamsCard st={conns.teams as TeamsConn | undefined} reload={reload} available={!apps || apps.teams?.configured === true} />
+          <TeamsCard st={conns.teams as TeamsConn | undefined} reload={reload} onSignIn={signInBegun} available={!apps || apps.teams?.configured === true} />
         </div>
       );
     case "jira":
       return (
         <div data-settings-item="tracker.jira">
-          <JiraCard st={conns.jira as JiraConn | undefined} reload={reload} oauthAvailable={oauth("jira")} />
+          <JiraCard st={conns.jira as JiraConn | undefined} reload={reload} onSignIn={signInBegun} oauthAvailable={oauth("jira")} />
         </div>
       );
   }

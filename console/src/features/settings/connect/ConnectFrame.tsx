@@ -24,14 +24,15 @@ const ABOUT: Partial<Record<ConnectId, MsgKey>> = {
 export function ConnectFrame({ id, access, children }: { id: ConnectId; access: ConnectAccess; children?: ReactNode }) {
   const tr = useT();
   const about = ABOUT[id];
+  const state = connectState(id, access);
   return (
     <div className="conns agent-page" data-connect-page={id}>
       <h3 className="agent-page-name conn-page-name">
         <span>{itemText(tr, CONNECT_SECTIONS.find((s) => s.key === id)!.label)}</span>
-        <ConnectStateLabel state={connectState(id, access)} />
+        <ConnectStateLabel state={state} />
       </h3>
       {about && <p className="field-help">{tr(about)}</p>}
-      <AccessNotice access={access} phase={id === "gitidentity" ? access.identityPhase : access.phase} stopped="provpage.ws_required" checking="conn.checking_note" />
+      <AccessNotice access={access} phase={state.is === "unknown" ? state.why : "ok"} stopped="provpage.ws_required" checking="conn.checking_note" />
       {children}
       <ConnectSection title="connpage.uses">
         <ul className="conn-uses">

@@ -7,7 +7,7 @@ import { useSettingsTarget } from "../parts/useSettingsTarget.ts";
 import { useSettingsUI } from "../store.ts";
 import type { ConnectAccess } from "./connectAccess.ts";
 import { isConnectPage } from "./connectPages.ts";
-import { connectState, isListed } from "./connectState.ts";
+import { connectState, isListed, listPhase } from "./connectState.ts";
 import { connectUses } from "./connectUses.ts";
 
 export interface ConnectRailGroup {
@@ -21,14 +21,15 @@ export interface ConnectRailGroup {
  *  their own ends here, and cannot say whether the one it meant is connected. */
 export function AddConnectionPage({ access, groups }: { access: ConnectAccess; groups: ConnectRailGroup[] }) {
   const tr = useT();
+  const phase = listPhase(access);
   const rootRef = useRef<HTMLDivElement>(null);
-  useSettingsTarget(rootRef, access.phase !== "checking");
+  useSettingsTarget(rootRef, phase !== "checking");
   const open = (key: string) => useSettingsUI.getState().openSettings(key);
   return (
     <div className="conns agent-page" ref={rootRef}>
       <h3 className="agent-page-name">{tr("connpage.add")}</h3>
       <p className="field-help">{tr("connpage.add_intro")}</p>
-      <AccessNotice access={access} phase={access.phase} stopped="connpage.add_ws_required" checking="conn.checking_note" />
+      <AccessNotice access={access} phase={phase} stopped="connpage.add_ws_required" checking="conn.checking_note" />
       {groups.map((g) => {
         const services = g.items.map(([key, label]) => ({ key, name: itemText(tr, label), state: isConnectPage(key) ? connectState(key, access) : null }));
         const listed = services.filter((s) => s.state && isListed(s.state));

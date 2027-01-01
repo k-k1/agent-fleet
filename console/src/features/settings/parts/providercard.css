@@ -172,8 +172,12 @@
 }
 
 [data-connect-page] .p-card + section,
-[data-connect-page] > div:has(> .p-card:last-child) + section {
+[data-connect-page] > div + section {
   margin-top: 28px;
+}
+
+[data-connect-page] > div > section:last-child {
+  margin-bottom: 0;
 }
 
 /* The box the parts of a connected service's page stand in (connect/ConnectFrame.tsx): a card without a

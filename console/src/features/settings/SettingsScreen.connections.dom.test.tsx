@@ -176,6 +176,123 @@ describe("the list", () => {
   });
 });
 
+describe("an answer from before", () => {
+  const BAD = { error: { code: "http_502" } };
+  const pending = () => new Promise(() => {});
+  /** Settings closed and opened again, with the shared answer kept. */
+  const reopen = async (section: string) => {
+    act(() => root!.unmount());
+    root = null;
+    act(() => useSettingsUI.getState().closeSettings());
+    await to(section);
+  };
+  const entry = (key: string) => rail().flat().find((x) => x.split(" ")[0] === key);
+
+  it("is not taken for not connected when the scope is opened again", async () => {
+    await to("bitbucket");
+    expect(title()).toBe("Bitbucket" + t("conn.disconnected"));
+    answers["api/connections"] = pending;
+    await reopen("bitbucket");
+    expect(title()).toBe("Bitbucket" + t("conn.checking"));
+    expect(entry("bitbucket")).toBe(`bitbucket ${t("conn.checking")}`);
+    expect(entry("github")).toBe(`github ${t("conn.connected")}`);
+    expect(document.body.textContent).not.toContain(t("git.connect_apptoken"));
+    answers["api/connections"] = BAD;
+    await reopen("bitbucket");
+    await settle(2700);
+    expect(title()).toBe("Bitbucket" + t("conn.check_failed"));
+    expect(document.body.textContent).not.toContain(t("git.connect_apptoken"));
+    answers["api/connections"] = { bitbucket: { connected: true } };
+    await press(t("conn.retry"));
+    expect(title()).toBe("Bitbucket" + t("conn.connected"));
+  });
+
+  it("is not taken for not connected on the way back from another scope", async () => {
+    await to("bitbucket");
+    await to("display");
+    answers["api/connections"] = pending;
+    await to("bitbucket");
+    expect(title()).toBe("Bitbucket" + t("conn.checking"));
+    expect(document.querySelector("[data-connect-page] .conn-box")).toBeNull();
+    expect(document.body.textContent).not.toContain(t("git.connect_apptoken"));
+  });
+
+  it.each([
+    ["bitbucket", "Bitbucket", "api/connections/git/bitbucket/oauth/start", "git.connect_oauth"],
+    ["jira", "Jira / Confluence", "api/connections/jira/oauth/start", "tracker.jira_via_oauth"],
+  ] as const)("is not taken for not connected after a sign-in to %s began in another tab", async (id, name, path, label) => {
+    vi.stubGlobal("open", vi.fn());
+    answers["api/connections"] = {};
+    answers[path] = { authorize_url: "https://example.com/authorize" };
+    put.mockImplementation(async (p) => answers[p] ?? {});
+    await to(id);
+    const start = [...document.querySelectorAll<HTMLButtonElement>("[data-connect-page] button")].find((b) => b.textContent!.includes(t(label)))!;
+    await act(async () => start.click());
+    await settle();
+    expect(window.open).toHaveBeenCalled();
+    await to("discord");
+    answers["api/connections"] = pending;
+    await to(id);
+    expect(title()).toBe(name + t("conn.checking"));
+    expect(document.querySelector("[data-connect-page] .conn-box")).toBeNull();
+    // No other service is in doubt, so none jumps into the list.
+    expect(entry("slack")).toBeUndefined();
+    await to("discord");
+    expect(title()).toBe("Discord" + t("conn.disconnected"));
+    answers["api/connections"] = BAD;
+    await to(id);
+    expect(title()).toBe(name + t("conn.check_failed"));
+    answers["api/connections"] = { [id]: { connected: true } };
+    await press(t("conn.retry"));
+    expect(title()).toBe(name + t("conn.connected"));
+    vi.unstubAllGlobals();
+  });
+
+  const CHATS = [
+    ["slack", "Slack", { botName: "bot", teamName: "team" }, { channels: [{ id: "C", name: "general" }] }],
+    ["discord", "Discord", { botName: "bot", inviteUrl: "https://example.com/invite" }, { guilds: [{ name: "g", channels: [{ id: "C", name: "general" }] }] }],
+  ] as const;
+  const READS: [string, () => unknown][] = [["is slow", pending], ["fails", () => BAD]];
+  const connectChat = async (id: string, inspect: unknown, channels: unknown) => {
+    put.mockImplementation(async (p, method) => (method === "PUT" ? { connected: true, mode: "channel", channelId: "C" } : p.includes("inspect") ? inspect : channels));
+    await type(q<HTMLInputElement>('[data-connect-page] input[type="password"]')!, "token");
+    await act(async () => [...document.querySelectorAll<HTMLButtonElement>("[data-connect-page] .conn-box button")].find((b) => !b.disabled && !b.className.includes("linklike"))!.click());
+    await settle();
+    await press(t("conn.connect"), "[data-connect-page]");
+    expect(put.mock.calls.some(([p, m]) => m === "PUT" && p === `api/connections/${id}`)).toBe(true);
+  };
+
+  describe.each(CHATS)("%s", (id, name, inspect, channels) => {
+    it.each(READS)("does not hide what connecting saved when the read after it %s", async (_how, read) => {
+      answers["api/connections"] = {};
+      await to(id);
+      answers["api/connections"] = read;
+      await connectChat(id, inspect, channels);
+      await settle(2700);
+      const shown = () => [title(), entry(id), !!q('[data-connect-page] input[type="password"]')];
+      const connected = [name + t("conn.connected"), `${id} ${t("conn.connected")}`, false];
+      expect(shown()).toEqual(connected);
+      await to("github");
+      await to(id);
+      expect(shown()).toEqual(connected);
+    });
+
+    it("keeps what connecting saved when a read from before it answers last", async () => {
+      answers["api/connections"] = {};
+      await to("github");
+      let late: (v: unknown) => void = () => {};
+      answers["api/connections"] = () => new Promise((r) => (late = r));
+      await to(id);
+      const older = late;
+      answers["api/connections"] = { [id]: { connected: true, mode: "channel", channelId: "C" } };
+      await connectChat(id, inspect, channels);
+      await act(async () => older({}));
+      await settle();
+      expect([title(), entry(id)]).toEqual([name + t("conn.connected"), `${id} ${t("conn.connected")}`]);
+    });
+  });
+});
+
 describe("the filter", () => {
   it("leaves what needs the member, and names the pages whose state it does not know", async () => {
     await to("addconnection");

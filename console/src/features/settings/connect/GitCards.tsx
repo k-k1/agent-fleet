@@ -364,7 +364,7 @@ export function GithubCard({ st, reload, oauthAvailable, installURL }: CardProps
   );
 }
 
-export function BitbucketCard({ st, reload, oauthAvailable }: CardProps) {
+export function BitbucketCard({ st, reload, onSignIn, oauthAvailable }: CardProps & { onSignIn: () => void }) {
   const tr = useT();
   const toast = useToast();
   const poll = usePolling();
@@ -383,6 +383,7 @@ export function BitbucketCard({ st, reload, oauthAvailable }: CardProps) {
       return;
     }
     window.open(res.authorize_url, "_blank", "noopener");
+    onSignIn();
     setMode("oauth");
     setStatus(tr("git.bb_waiting"));
     poll({

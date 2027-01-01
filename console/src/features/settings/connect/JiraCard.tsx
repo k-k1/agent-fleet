@@ -22,7 +22,7 @@ import { jiraLacks } from "./connectState.ts";
 // way in, and that is the state every deployment starts in.
 //
 // Either way the credentials stay container-side; the CP only ever passes them through.
-export function JiraCard({ st, reload, oauthAvailable }: { st: JiraConn | undefined; reload: () => void; oauthAvailable: boolean }) {
+export function JiraCard({ st, reload, onSignIn, oauthAvailable }: { st: JiraConn | undefined; reload: () => void; onSignIn: () => void; oauthAvailable: boolean }) {
   const tr = useT();
   const toast = useToast();
   const poll = usePolling();
@@ -44,6 +44,7 @@ export function JiraCard({ st, reload, oauthAvailable }: { st: JiraConn | undefi
       return;
     }
     window.open(res.authorize_url, "_blank", "noopener");
+    onSignIn();
     setMode("waiting");
     setStatus(tr("tracker.jira_waiting"));
     // Authorization happens in another browser tab and the save happens CP -> Agent, so all

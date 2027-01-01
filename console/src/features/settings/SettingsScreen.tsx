@@ -78,7 +78,7 @@ import { AddConnectionPage } from "./connect/AddConnectionPage.tsx";
 import { ConnectFilter, type ConnectShow } from "./connect/ConnectFilter.tsx";
 import { ConnectStateLabel } from "./connect/ConnectStateLabel.tsx";
 import { useConnectAccess, type ConnectAccess } from "./connect/connectAccess.ts";
-import { connectState, isListed, needsAttention, type ConnectState } from "./connect/connectState.ts";
+import { connectState, isListed, listPhase, needsAttention, type ConnectState } from "./connect/connectState.ts";
 import { ADD_CONNECTION, CONNECT_GROUPS, connectPageFor, isConnectPage, type ConnectGroup } from "./connect/connectPages.ts";
 import { SsmTab } from "./workspace/SsmTab.tsx";
 import { GcpTab } from "./workspace/GcpTab.tsx";
@@ -570,7 +570,7 @@ export function SettingsScreen() {
                 <ConnectFilter
                   show={show}
                   onShow={setShow}
-                  phase={connect.phase}
+                  phase={listPhase(connect)}
                   found={groups.length}
                   unread={scopeGroups
                     .flatMap((g) => g.items)

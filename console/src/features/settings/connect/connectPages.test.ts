@@ -34,6 +34,7 @@ type Known = Parameters<typeof connectState>[1];
 const known = (conns: Record<string, unknown>, over: Partial<ConnectAccess> = {}): Known => ({
   phase: "ok",
   conns: conns as unknown as ConnectionsStatus,
+  doubt: null,
   identityPhase: "ok",
   identity: { name: "", email: "" },
   apps: { teams: { configured: true } },
@@ -74,6 +75,17 @@ describe("the state of a service", () => {
         expect(needsAttention(state)).toBe(false);
       }
     }
+  });
+
+  it("says not connected only of a service that no doubt is about, and takes back no connection", () => {
+    const conns = { github: { connected: true } };
+    const all = { all: true, ids: [], failed: false };
+    expect(connectState("jira", known(conns, { doubt: all }))).toEqual({ is: "unknown", why: "checking" });
+    expect(connectState("jira", known(conns, { doubt: { ...all, failed: true } }))).toEqual({ is: "unknown", why: "failed" });
+    expect(connectState("github", known(conns, { doubt: all })).is).toBe("connected");
+    const one = { all: false, ids: ["jira"] as const, failed: false };
+    expect(connectState("jira", known(conns, { doubt: one })).is).toBe("unknown");
+    expect(connectState("slack", known(conns, { doubt: one })).is).toBe("none");
   });
 
   it("leaves Teams out where the tenant has no app, unless it is connected", () => {
