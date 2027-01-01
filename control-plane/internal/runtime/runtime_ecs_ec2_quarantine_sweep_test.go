@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -25,6 +26,7 @@ func orphanHarness(t *testing.T, ago time.Duration) *ec2Harness {
 	h.ec2.addHomeVolume("vol-1", "M-1", "af-ws-acme-alice", "ap-northeast-1a")
 	h.ec2.addSlot("i-bad", "ap-northeast-1a", "m7i.large", true, false)
 	h.ec2.setInstanceTag("i-bad", EC2TagRole, ec2RoleQuarantined)
+	h.ec2.instances["i-bad"].LaunchTime = aws.Time(time.Now().Add(-24 * time.Hour))
 	quarantinedFor(h, "i-bad", ago)
 	return h
 }
@@ -41,6 +43,7 @@ func sweepOnce(t *testing.T, h *ec2Harness) {
 func TestECSEC2SweeperStopsAQuarantinedSlotWhoseStopWasLost(t *testing.T) {
 	h := quarantineHarness(t)
 	delete(h.ssmc.fail, "af-umount")
+	h.ec2.instances["i-bad"].LaunchTime = aws.Time(time.Now().Add(-365 * 24 * time.Hour))
 	h.ec2.stopErr = errors.New("throttled")
 	quarantineBad(h)
 	if got := instTag(h, "i-bad", EC2TagRole); got != ec2RoleQuarantined || attachedInstance(h.ec2.volumes["vol-1"]) != "" {
@@ -52,7 +55,7 @@ func TestECSEC2SweeperStopsAQuarantinedSlotWhoseStopWasLost(t *testing.T) {
 	if got := stoppedInstances(h); len(got) != 0 {
 		t.Fatalf("StopInstances = %v inside the grace; the quarantine may still be running", got)
 	}
-	quarantinedFor(h, "i-bad", quarantineStopGrace+time.Minute)
+	quarantinedFor(h, "i-bad", 10*time.Minute)
 	sweepOnce(t, h)
 	if got := stoppedInstances(h); !slices.Equal(got, []string{"i-bad"}) {
 		t.Fatalf("StopInstances = %v, want [i-bad]", got)
@@ -68,14 +71,44 @@ func TestECSEC2SweeperStopsAQuarantinedSlotWhoseStopWasLost(t *testing.T) {
 	}
 }
 
+// stopSpy counts the stops asked for, the refused ones too, and runs a hook on each.
+type stopSpy struct {
+	ec2API
+	asked []*ec2.StopInstancesInput
+	hook  func(ctx context.Context, id string)
+}
+
+func (w *stopSpy) StopInstances(ctx context.Context, in *ec2.StopInstancesInput, o ...func(*ec2.Options)) (*ec2.StopInstancesOutput, error) {
+	w.asked = append(w.asked, in)
+	if w.hook != nil {
+		w.hook(ctx, in.InstanceIds[0])
+	}
+	return w.ec2API.StopInstances(ctx, in, o...)
+}
+
+// A refused stop is asked for once in each pass, and always as an ordinary shutdown.
 func TestECSEC2SweeperSendsARefusedQuarantineStopAgain(t *testing.T) {
 	h := orphanHarness(t, time.Hour)
+	f := h.factory()
+	spy := &stopSpy{ec2API: h.ec2}
+	f.ec2 = spy
 	h.ec2.stopErr = errors.New("throttled")
-	sweepOnce(t, h)
-	h.ec2.stopErr = nil
-	sweepOnce(t, h)
+	for pass := 1; pass <= 2; pass++ {
+		if err := f.sweep(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if len(spy.asked) != pass {
+			t.Fatalf("pass %d: asked for %d stops in all, want one a pass", pass, len(spy.asked))
+		}
+		h.ec2.stopErr = nil
+	}
 	if got := stoppedInstances(h); !slices.Equal(got, []string{"i-bad"}) {
 		t.Errorf("StopInstances = %v, want [i-bad] on the pass after the refusal", got)
+	}
+	for _, in := range spy.asked {
+		if !slices.Equal(in.InstanceIds, []string{"i-bad"}) || aws.ToBool(in.Force) || aws.ToBool(in.SkipOsShutdown) || aws.ToBool(in.Hibernate) {
+			t.Errorf("asked %+v, want an ordinary stop of i-bad alone", in)
+		}
 	}
 }
 
@@ -91,6 +124,15 @@ func TestECSEC2SweeperChoosesWhichQuarantinedSlotsToStop(t *testing.T) {
 		stop bool
 	}{
 		"no home": {func(*ec2Harness) {}, true},
+		"a slot in service with an old quarantine time": {func(h *ec2Harness) {
+			h.ec2.setInstanceTag("i-bad", EC2TagRole, ec2RoleSlot)
+		}, false},
+		"just inside the grace": {func(h *ec2Harness) {
+			quarantinedFor(h, "i-bad", 4*time.Minute+30*time.Second)
+		}, false},
+		"just past the grace": {func(h *ec2Harness) {
+			quarantinedFor(h, "i-bad", 5*time.Minute+30*time.Second)
+		}, true},
 		"a home is attached": {func(h *ec2Harness) {
 			h.ec2.attach("vol-1", "i-bad", time.Now())
 		}, false},
@@ -107,6 +149,12 @@ func TestECSEC2SweeperChoosesWhichQuarantinedSlotsToStop(t *testing.T) {
 		}, true},
 		"no quarantine time: set aside by hand": {func(h *ec2Harness) {
 			h.ec2.setInstanceTag("i-bad", ec2TagQuarantineAt, "")
+		}, false},
+		"a quarantine time nobody can read": {func(h *ec2Harness) {
+			h.ec2.setInstanceTag("i-bad", ec2TagQuarantineAt, "yesterday")
+		}, false},
+		"no launch time": {func(h *ec2Harness) {
+			h.ec2.instances["i-bad"].LaunchTime = nil
 		}, false},
 		"launched before the quarantine": {func(h *ec2Harness) {
 			h.ec2.instances["i-bad"].LaunchTime = aws.Time(time.Now().Add(-2 * time.Hour))
@@ -129,33 +177,119 @@ func TestECSEC2SweeperChoosesWhichQuarantinedSlotsToStop(t *testing.T) {
 	}
 }
 
-// homeLands attaches a home while the instances are being listed.
-type homeLands struct {
-	ec2API
-	h *ec2Harness
+// Between the listing and a box's own stop another box's stop can take a while. What was true
+// of the listing is asked again.
+func TestECSEC2SweeperLooksAgainBeforeEachQuarantineStop(t *testing.T) {
+	for name, change := range map[string]func(*ec2Harness, string){
+		"nothing": nil,
+		"a home landed": func(h *ec2Harness, id string) {
+			h.ec2.attach("vol-1", id, time.Now())
+		},
+		"it is back in service": func(h *ec2Harness, id string) {
+			h.ec2.setInstanceTag(id, EC2TagRole, ec2RoleSlot)
+		},
+		"another CP stopped it and a person started it": func(h *ec2Harness, id string) {
+			h.ec2.instances[id].LaunchTime = aws.Time(time.Now())
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := orphanHarness(t, time.Hour)
+			h.ec2.addSlot("i-bad2", "ap-northeast-1a", "m7i.large", true, false)
+			h.ec2.setInstanceTag("i-bad2", EC2TagRole, ec2RoleQuarantined)
+			h.ec2.instances["i-bad2"].LaunchTime = aws.Time(time.Now().Add(-24 * time.Hour))
+			quarantinedFor(h, "i-bad2", time.Hour)
+			f := h.factory()
+			spy := &stopSpy{ec2API: h.ec2}
+			spy.hook = func(_ context.Context, id string) {
+				if change == nil || len(spy.asked) > 1 {
+					return
+				}
+				other := "i-bad"
+				if id == other {
+					other = "i-bad2"
+				}
+				change(h, other)
+			}
+			f.ec2 = spy
+			f.sweepQuarantinedSlots(context.Background())
+			want := 1
+			if change == nil {
+				want = 2
+			}
+			if len(spy.asked) != want {
+				t.Errorf("asked for %d stops, want %d: %q", len(spy.asked), want, h.ec2.calls)
+			}
+		})
+	}
 }
 
-func (w homeLands) DescribeInstances(ctx context.Context, in *ec2.DescribeInstancesInput, o ...func(*ec2.Options)) (*ec2.DescribeInstancesOutput, error) {
-	out, err := w.ec2API.DescribeInstances(ctx, in, o...)
-	w.h.ec2.attach("vol-1", "i-bad", time.Now())
-	return out, err
+// A read that fails stops nothing, whichever of the three it is.
+func TestECSEC2SweeperStopsNoQuarantinedSlotOnAFailedRead(t *testing.T) {
+	for name, set := range map[string]func(*ec2Harness){
+		"none fails":    func(*ec2Harness) {},
+		"the occupancy": func(h *ec2Harness) { h.ec2.describeVolumesErr = errors.New("throttled") },
+		"the listing":   func(h *ec2Harness) { h.ec2.describeInstancesErr = failFrom(1) },
+		"the last look": func(h *ec2Harness) { h.ec2.describeInstancesErr = failFrom(2) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := orphanHarness(t, time.Hour)
+			set(h)
+			h.factory().sweepQuarantinedSlots(context.Background())
+			if got := len(stoppedInstances(h)); (got == 1) != (name == "none fails") {
+				t.Errorf("stopped %d slots", got)
+			}
+		})
+	}
 }
 
-// Occupancy is read after the instances, and an occupancy that cannot be read stops nothing.
-func TestECSEC2SweeperAsksForTheHomeRightBeforeStoppingAQuarantinedSlot(t *testing.T) {
-	ctx := context.Background()
-	h := orphanHarness(t, time.Hour)
-	f := h.factory()
-	f.ec2 = homeLands{ec2API: h.ec2, h: h}
-	f.sweepQuarantinedSlots(ctx)
-	if got := stoppedInstances(h); len(got) != 0 {
-		t.Errorf("StopInstances = %v although a home is on the slot", got)
+// failFrom refuses the nth call and every one after it.
+func failFrom(n int) func() error {
+	calls := 0
+	return func() error {
+		if calls++; calls >= n {
+			return errors.New("throttled")
+		}
+		return nil
 	}
+}
 
-	h = orphanHarness(t, time.Hour)
-	h.ec2.describeVolumesErr = errors.New("throttled")
-	h.factory().sweepQuarantinedSlots(ctx)
-	if got := stoppedInstances(h); len(got) != 0 {
-		t.Errorf("StopInstances = %v with the occupancy unreadable", got)
+// freeSlotsHang answers the free-slot listing only when its context ends, and refuses an ended
+// context, as the SDK does.
+type freeSlotsHang struct{ ec2API }
+
+func (w freeSlotsHang) DescribeInstances(ctx context.Context, in *ec2.DescribeInstancesInput, o ...func(*ec2.Options)) (*ec2.DescribeInstancesOutput, error) {
+	for _, f := range in.Filters {
+		if aws.ToString(f.Name) == "tag:"+EC2TagRole && slices.Equal(f.Values, []string{ec2RoleSlot}) {
+			<-ctx.Done()
+		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return w.ec2API.DescribeInstances(ctx, in, o...)
+}
+
+// The stage has a budget of its own: an earlier stage that used up the pass does not cost it
+// its stop, and a stop that AWS never answers ends with the budget.
+func TestECSEC2SweeperQuarantineStageHasItsOwnBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := inBubble(t, orphanHarness(t, time.Hour))
+		f := h.factory()
+		f.ec2 = freeSlotsHang{h.ec2}
+		_ = f.sweep(context.Background())
+		if got := stoppedInstances(h); !slices.Equal(got, []string{"i-bad"}) {
+			t.Errorf("StopInstances = %v after a stage that used up the pass, want [i-bad]", got)
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		h := inBubble(t, orphanHarness(t, time.Hour))
+		f := h.factory()
+		spy := &stopSpy{ec2API: h.ec2, hook: func(ctx context.Context, _ string) { <-ctx.Done() }}
+		f.ec2 = spy
+		start := time.Now()
+		f.sweepQuarantinedSlots(context.Background())
+		if took := time.Since(start); len(spy.asked) != 1 || took != time.Minute {
+			t.Errorf("asked for %d stops and gave up after %s, want 1 and 1m", len(spy.asked), took)
+		}
+	})
 }

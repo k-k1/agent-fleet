@@ -61,8 +61,9 @@ func (f *ecsEC2Factory) sweep(parent context.Context) error {
 	// truth is "who is attached right now", and that is exactly what `vols` holds.
 	f.sweepSlotOwnerTags(ctx, vols.Volumes)
 	f.sweepFreeSlots(ctx, vols.Volumes)
-	f.sweepQuarantinedSlots(ctx)
 	err = f.sweepGhostInstances(ctx)
+	// Under a budget of its own, as the next stage: neither may cost the other its pass.
+	f.sweepQuarantinedSlots(parent)
 	// Last, under a budget of its own taken from the loop's context rather than what the
 	// stages above left: a re-mount waits on SSM, and a slot whose SSM agent is silent must
 	// not cost them their pass, nor they it.
@@ -516,14 +517,19 @@ func (f *ecsEC2Factory) sweepFreeSlots(ctx context.Context, homes []ec2types.Vol
 }
 
 // quarantineStopGrace is how long after its re-tag a quarantined slot is left to the
-// quarantine that made it: from the re-tag on, quarantineSlot has at most these two budgets
-// left before its own stop is sent or given up.
+// quarantine that made it: quarantineSlot, started before the re-tag, has sent its own stop or
+// given up within these two budgets. abandonLostSlot has no such bound and needs none: the
+// home stays on its box until the box has stopped.
 const quarantineStopGrace = quarantineCleanupBudget + quarantineStopBudget
+
+// quarantineSweepBudget bounds sweepQuarantinedSlots as a whole. What it does not reach, the
+// next pass does.
+const quarantineSweepBudget = time.Minute
 
 // sweepQuarantinedSlots stops a quarantined slot that still runs with no home on it. The
 // quarantine keeps its progress in memory: a CP that exits between the detach and the stop,
-// or a stop that AWS refuses, leaves a box no home leads to, and every other walk here starts
-// from a home or from af-role=slot. It would bill until an operator looked.
+// or a stop that AWS refuses, leaves a box no home leads to, and the other walks that stop a
+// box start from a home or from af-role=slot. It would bill until an operator looked.
 //
 // It never terminates: the root volume is the evidence, and ending the box is the operator's
 // call (TerminateQuarantinedSlot).
@@ -536,19 +542,58 @@ const quarantineStopGrace = quarantineCleanupBudget + quarantineStopBudget
 // Tasks and task ENIs are no reason to wait, unlike in sweepFreeSlots: no Start uses the box
 // again, so the multi-ENI trap does not matter (see stopQuarantinedSlot).
 func (f *ecsEC2Factory) sweepQuarantinedSlots(ctx context.Context) {
-	out, err := f.ec2.DescribeInstances(ctx, &ec2.DescribeInstancesInput{
-		Filters: []ec2types.Filter{
-			tagFilter(EC2TagPool, f.pool.pool),
-			tagFilter(EC2TagRole, ec2RoleQuarantined),
-			{Name: aws.String("instance-state-name"), Values: []string{"running"}},
-		},
-	})
+	ctx, cancel := context.WithTimeout(ctx, quarantineSweepBudget)
+	defer cancel()
+	due, err := f.quarantinedSlotsToStop(ctx)
 	if err != nil {
 		log.Printf("ecs-ec2 sweep: listing quarantined slots: %v", err)
 		return
 	}
+	for _, id := range due {
+		// Both reads again for each box, right before its stop: the ones before it may have
+		// taken a while, and meanwhile another CP may have stopped this one and a person
+		// started it, or put it back to af-role=slot. The box is read last, because a home only
+		// lands on one that reads af-role=slot.
+		busy, err := f.probeRuntime().occupiedInstances(ctx)
+		if err != nil {
+			log.Printf("ecs-ec2 sweep: reading slot occupancy before stopping quarantined slots: %v", err)
+			return // unknown occupancy is never a reason to stop something
+		}
+		if busy[id] {
+			continue
+		}
+		still, err := f.quarantinedSlotsToStop(ctx, id)
+		if err != nil {
+			log.Printf("ecs-ec2 sweep: reading the quarantined slot %s before stopping it: %v", id, err)
+			return
+		}
+		if len(still) == 0 {
+			continue
+		}
+		log.Printf("ecs-ec2 sweep: the quarantined slot %s still runs with no home on it; stopping it", id)
+		if _, err := f.ec2.StopInstances(ctx, &ec2.StopInstancesInput{InstanceIds: []string{id}}); err != nil {
+			log.Printf("ecs-ec2 sweep: stopping the quarantined slot %s failed: %v", id, err)
+		}
+	}
+}
+
+// quarantinedSlotsToStop lists the running quarantined slots, or the ones of `only` that are
+// it, whose own quarantine is over and that nobody started since. It does not look at homes.
+func (f *ecsEC2Factory) quarantinedSlotsToStop(ctx context.Context, only ...string) ([]string, error) {
+	filters := []ec2types.Filter{
+		tagFilter(EC2TagPool, f.pool.pool),
+		tagFilter(EC2TagRole, ec2RoleQuarantined),
+		{Name: aws.String("instance-state-name"), Values: []string{"running"}},
+	}
+	if len(only) > 0 {
+		filters = append(filters, ec2types.Filter{Name: aws.String("instance-id"), Values: only})
+	}
+	out, err := f.ec2.DescribeInstances(ctx, &ec2.DescribeInstancesInput{Filters: filters})
+	if err != nil {
+		return nil, err
+	}
 	now := time.Now()
-	var due []string
+	var ids []string
 	for _, r := range out.Reservations {
 		for _, inst := range r.Instances {
 			// The re-tag writes the role and the time in one call, so a box without a readable
@@ -558,32 +603,16 @@ func (f *ecsEC2Factory) sweepQuarantinedSlots(ctx context.Context) {
 				continue
 			}
 			// Started after the quarantine: the product never wakes such a box, so a person
-			// did, to examine it. Stopping it would end that.
-			if inst.LaunchTime != nil && inst.LaunchTime.After(at) {
+			// did, to examine it. Stopping it would end that. The two times come from two
+			// clocks; the boot before a failed mount and the shutdown before a new start each
+			// take far longer than those may differ (slotClockSkew).
+			if inst.LaunchTime == nil || inst.LaunchTime.After(at) {
 				continue
 			}
-			due = append(due, aws.ToString(inst.InstanceId))
+			ids = append(ids, aws.ToString(inst.InstanceId))
 		}
 	}
-	if len(due) == 0 {
-		return
-	}
-	// Read after the instances, not taken from the top of the pass: a box re-tagged by mistake
-	// can be another member's by now.
-	busy, err := f.probeRuntime().occupiedInstances(ctx)
-	if err != nil {
-		log.Printf("ecs-ec2 sweep: reading slot occupancy before stopping quarantined slots: %v", err)
-		return // unknown occupancy is never a reason to stop something
-	}
-	for _, id := range due {
-		if busy[id] {
-			continue
-		}
-		log.Printf("ecs-ec2 sweep: the quarantined slot %s still runs with no home on it; stopping it", id)
-		if _, err := f.ec2.StopInstances(ctx, &ec2.StopInstancesInput{InstanceIds: []string{id}}); err != nil {
-			log.Printf("ecs-ec2 sweep: stopping the quarantined slot %s failed: %v", id, err)
-		}
-	}
+	return ids, nil
 }
 
 // terminateSlot ends a dormant box for good: out of the cluster first, then out of EC2.
