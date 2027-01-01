@@ -683,4 +683,33 @@ describe("messages during the day", () => {
     await pick(1, "21:00");
     expect(posted("voice")).toEqual([{ limit: 0 }, { quiet: { from: 21, to: 8 } }]);
   });
+
+  it("changes the hour of the daily summary, and names it", async () => {
+    voiceNow = () => json({ to, seen: true, off: false, extracts: true, ...day, shown: 2, hour: 8 });
+    setVoice = (b) => json({ to, seen: true, off: false, extracts: true, ...day, shown: 2, hour: 8, ...b });
+    await show(<VoiceSettings />);
+    const el = host.querySelector<HTMLSelectElement>('[data-settings-item="assistant.summary-hour"] select')!;
+    await act(async () => {
+      el.selectedIndex = 6;
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await settle();
+    expect(posted("voice")).toEqual([{ hour: 6 }]);
+    expect(host.textContent).toContain("written at 06:00 in your time zone");
+    expect(document.body.textContent).not.toContain("could not be saved");
+  });
+
+  it("offers no hour with an Agent where it cannot be chosen", async () => {
+    voiceNow = () => json({ to, seen: true, off: false, extracts: true, ...day, shown: 2 });
+    await show(<VoiceSettings />);
+    expect(host.querySelector('[data-settings-item="assistant.summary-hour"]')).toBeNull();
+    expect(host.textContent).toContain("written at 08:00 in your time zone");
+  });
+
+  it("names the chosen hour in the first message", async () => {
+    main = () => json(view({ ...day, seen: false, shown: 0, hour: 17 }));
+    setVoice = () => json({ to, seen: true, off: false, extracts: true, ...day, shown: 2, hour: 17 });
+    await show(<AssistantMain />);
+    expect(host.textContent).toContain("at 17:00 while the workspace runs");
+  });
 });

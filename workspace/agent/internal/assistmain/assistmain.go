@@ -103,10 +103,12 @@ type Handed struct {
 	// signed: the member's own request, by the Control Plane's mark. Any other, from an older Control
 	// Plane or a session of the workspace, moves no model.
 	signed bool
-	// morning: the Agent's own run at summaryHour, which nobody asked for, and from the beginning
-	// (dayVoice.From) it is of.
+	// morning: the Agent's own run at the member's hour, which nobody asked for, and from the beginning
+	// (dayVoice.From) it is of. began is when that run started: it decides the date and whether the
+	// hour has come, because the collection can run past midnight.
 	morning bool
 	from    string
+	began   time.Time
 }
 
 // View is the answer: the conversation, and everything that waits now.
@@ -195,7 +197,7 @@ func seedPath() string { return filepath.Join(paths.AgentStateDir(), "assistant-
 var ErrUnknownMessage = errors.New("no such message")
 
 // Open collects the facts and answers the conversation, with today's summary written if there is
-// none yet and summaryHour has passed. The day is the member's at the time of asking: a collection
+// none yet and the member's hour has passed. The day is the member's at the time of asking: a collection
 // that runs past midnight speaks of the day before, and must not take the place of the new day's summary.
 //
 // A model writes the summary only when the member may be written to (Voice). Its claim is stored
@@ -209,7 +211,11 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Message, err error) {
 	asked := k.Now()
 	voice, voiceView := k.voiceNow()
-	at := k.localOf(asked)
+	of := asked // the instant whose date the summary is of
+	if handed.morning {
+		of = handed.began
+	}
+	at := k.localOf(of)
 	press, look := handed.Refresh, handed.Refresh == lookPress
 	if look {
 		press = ""
@@ -223,7 +229,7 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 		}
 		return handed.signed && voice.speaks(press != "") && voiceView.reaches(voice)
 	}
-	own, err := k.Collect(ctx, may() && voice.quotes() && !look && k.due(at, press))
+	own, err := k.Collect(ctx, may() && voice.quotes() && !look && k.due(at, press, voice.summaryHour()))
 	if err != nil {
 		return View{}, nil, err
 	}
@@ -237,11 +243,15 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 		return View{}, nil, err
 	}
 	defer unlock()
-	at = k.localOf(asked) // a summary stored meanwhile can have settled the day
+	at = k.localOf(of) // a summary stored meanwhile can have settled the day
 	now, err := k.voice()
 	if handed.morning && (err != nil || !now.speaksByDay() || now.day.From != handed.from) {
 		return View{}, nil, err // turned off during the collection, and maybe on again
 	}
+	if handed.morning && !morningAt(at, now.summaryHour()) {
+		return View{}, nil, nil // the hour was moved during the collection
+	}
+	hour := now.summaryHour()
 	if err != nil {
 		log.Printf("assistant: %v", err)
 		voice = Voice{} // no model: what may go to it is not known
@@ -286,7 +296,7 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 	}
 	var writing *Message
 	claimed := false
-	if day, due := rec.due(at, k.Now().In(at.Location()), press); due && !look {
+	if day, due := rec.due(at, k.Now().In(at.Location()), press, hour); due && !look {
 		n := min(len(waits), maxProposals)
 		m := Message{ID: newID(), Kind: KindSummary, At: asked.UTC().Format(time.RFC3339), Day: day, Press: press,
 			Facts: waits[:n:n], More: len(waits) - n, Unsure: unsure(v.Sources, now.hides, n == 0)}
