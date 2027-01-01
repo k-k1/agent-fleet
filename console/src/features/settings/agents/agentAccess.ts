@@ -4,11 +4,11 @@ import { useTenantStore } from "../../../core/store/tenant.ts";
 import { useWorkspaceStore } from "../../../core/store/workspace.ts";
 import type { ConnectionsStatus, ProviderConn } from "../../../types/session.ts";
 import { CARD_ROUTES, KEY_CARDS, storedKeysOf } from "../credentials/cardTables.ts";
-import { useMemberCatalog, type MemberCatalog } from "../credentials/memberCatalog.ts";
+import { allowedRoutesOf, useMemberCatalog, type MemberCatalog } from "../credentials/memberCatalog.ts";
 import { connectionsProgress, useConnections } from "../parts/useConnections.ts";
 import { CREDENTIAL_USE, usableBy } from "../credentials/usableBy.ts";
 import type { EngineMemberRow } from "../../engines/wire.ts";
-import { isAgentPage, isProviderPage, type CardKind, type ProviderId } from "./agentPages.ts";
+import { isAgentPage, isProviderPage, PROVIDER_IDS, type CardKind, type ProviderId } from "./agentPages.ts";
 
 export type AccessPhase = "stopped" | "checking" | "failed" | "ok";
 
@@ -106,8 +106,22 @@ export type AgentState = "usable" | "connected" | "attention" | "used-up" | "non
 /** The route of the agent's own login, which is what `expired` of its connection is about. Pi has none
  *  here: GET /connections does not know its login, and the Agent checks it before it counts the route
  *  as usable. */
-const loginRoute = (kind: CardKind) => CARD_ROUTES[kind]?.find((r) => /-(login|subscription)$/.test(r));
+export const loginRoute = (kind: CardKind) => CARD_ROUTES[kind]?.find((r) => /-(login|subscription)$/.test(r));
 const connOf = (kind: CardKind, conns: ConnectionsStatus | null) => conns?.[kind as keyof ConnectionsStatus] as ProviderConn | undefined;
+
+/** The shared provider a route's credential is on, when the agent does not keep its own copy (Codex and
+ *  its OpenAI key). */
+export const sharedProviderOf = (kind: string, route: string): ProviderId | undefined =>
+  PROVIDER_IDS.find((id) => CREDENTIAL_USE[id].kinds.includes(kind) && CREDENTIAL_USE[id].routes.includes(route));
+
+/** What an agent can run on, out of the live catalogue: one the policy forbids is not among them (ADR 0138
+ *  D10a). The agent's own come first; the order is otherwise the catalogue's. */
+export function agentRoutes(kind: CardKind, catalog: Pick<MemberCatalog, "kinds">): { route: string; shared: ProviderId | undefined }[] {
+  const live = catalog.kinds?.get(kind);
+  return [...new Set([...allowedRoutesOf(live), ...exhaustedRoutes(live).map((p) => p.route)])]
+    .map((route) => ({ route, shared: sharedProviderOf(kind, route) }))
+    .sort((a, b) => Number(!!a.shared) - Number(!!b.shared));
+}
 
 /** The state of one route of an agent. The Agent counts a login as usable while its file is there, so
  *  whether it has expired is only in the connections, and the login says nothing before they are in. */

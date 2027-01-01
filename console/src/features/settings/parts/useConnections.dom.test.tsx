@@ -96,6 +96,22 @@ describe("useConnections", () => {
     expect(latest!.conns).toEqual({ opencode: { connected: false } });
   });
 
+  it("sends no retry once the snapshot was reset, whose answer would be dropped", async () => {
+    vi.useFakeTimers();
+    try {
+      api.mockImplementation(() => Promise.resolve({ error: { code: "http_503", message: "down" } }));
+      await mount();
+      act(() => latest!.reload());
+      await act(() => vi.advanceTimersByTimeAsync(1300));
+      expect(api).toHaveBeenCalledTimes(2); // it does retry while it is the current one
+      act(() => resetConnectionsCache());
+      await act(() => vi.advanceTimersByTimeAsync(5000));
+      expect(api).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the newer answer when a reload started earlier answers after a refresh", async () => {
     const reqs = deferred();
     await mount();

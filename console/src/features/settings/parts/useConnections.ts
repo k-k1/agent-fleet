@@ -114,6 +114,8 @@ export function useConnections() {
       useConnectionsCache.setState((s) => ({ ...(s.conns ? s : { conns: {}, failed: true }), failures: s.failures + 1, lastOk: false }));
     };
     const attempt = (retriesLeft: number) => {
+      // A newer reload or a reset came while a retry waited: its answer would be dropped.
+      if (id !== connSeq) return;
       const started = ++reqSeq;
       getConnections()
         .then((d) => {
