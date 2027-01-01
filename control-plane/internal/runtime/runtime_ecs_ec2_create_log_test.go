@@ -30,7 +30,7 @@ func TestECSEC2CreateHomeLogsTheSizeEBSCreated(t *testing.T) {
 	log.SetOutput(&buf)
 	defer log.SetOutput(os.Stderr)
 
-	vol, err := h.rt.createHomeVolume(ctx, "ap-northeast-1a")
+	vol, err := h.rt.createHomeVolume(ctx, 0, "ap-northeast-1a")
 	if err != nil {
 		t.Fatalf("createHomeVolume: %v", err)
 	}
