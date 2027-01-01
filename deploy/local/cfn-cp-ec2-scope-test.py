@@ -237,7 +237,7 @@ INVENTORY = [
         request("ec2:StopInstances", [ec2("instance", "i-slot", QUARANTINED)])]),
     ("internal/runtime/runtime_ecs_ec2_start.go", "abandonLostSlot", "DetachVolume", 1, [
         request("ec2:DetachVolume", [ec2("instance", "i-slot", QUARANTINED), ec2("volume", "vol-home", HOME)])]),
-    ("internal/runtime/runtime_ecs_ec2_release.go", "releaseSlotSince", "DetachVolume", 1, [
+    ("internal/runtime/runtime_ecs_ec2_release.go", "detachForRelease", "DetachVolume", 1, [
         request("ec2:DetachVolume", [ec2("instance", "i-slot", SLOT), ec2("volume", "vol-home", HOME)]),
         # A home the quarantine left attached comes off once the box has stopped.
         request("ec2:DetachVolume", [ec2("instance", "i-slot", QUARANTINED), ec2("volume", "vol-home", HOME)])]),
