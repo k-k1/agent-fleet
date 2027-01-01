@@ -131,3 +131,11 @@ Decision 7 is built as `internal/settingsbackup`.
 - **The part of the list the Agent uses** is `items.json`, made from `items/agentBackup.ts`: a preference is in it when every item that writes it is held in the preferences and may be in a file. Preferences that no item names are in no copy.
 - **The hour** runs from the last change of something a copy holds, kept as the time of a marker file.
 - **Today's import** writes through the saves of the member's own editing, so it asks for its copy first (`POST /settings-backup`) and stops without one. That route takes the member's mark: it changes no setting, but each call can push an older copy out. The restore of the next part calls the same function inside its own write.
+
+## Note, 2027-01-02 (order 3, the restore route, #7646)
+
+The write under decisions 8 and 9 is `POST /settings-restore`; the screen and download version 2 follow.
+
+- **One request**, signed: conditional changes of preferences, a conditional edit of the instructions, and the ids of the member-only items the member confirmed.
+- **The rules are the Agent's**, from `restore` in `items.json`: a path names one item's place (one agent's default model, not the row it is in), with its class and the values it takes. Permission prompts and the Assistant's approvals are marked never; its sources, session extracts, unasked messages and pause are no preferences, so no rule reaches them. A change that removes a setting is refused.
+- **One turn**: the rules, every current value, the copy, then the instructions and the preferences, under the lock all saves share. A refusal writes neither. The disk failing between the two writes leaves the instructions restored and the preferences not; the copy holds both as they were.

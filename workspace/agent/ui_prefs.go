@@ -28,6 +28,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/settingsbackup"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/userinstr"
 )
 
 // skipPermissionsPref is the per-kind default for "skip the permission prompt" (Settings >
@@ -420,6 +421,118 @@ func editPrefsLocked(w http.ResponseWriter, r *http.Request, body []byte, change
 func prefsNeedMark(prev, next map[string]any) bool {
 	return museContributorNeedsMark(prev, next) || memoryConsolidationNeedsMark(prev, next) ||
 		memoryLintScheduleNeedsMark(prev, next) || agentSkillCurationNeedsMark(prev, next)
+}
+
+// maxRestoreBytes bounds a restore: what an edit of the preferences may send, and the instructions
+// before and after.
+const maxRestoreBytes = uiprefs.MaxEditBytes + 4*userinstr.MaxBytes
+
+// restoreWire is the POST /settings-restore response.
+type restoreWire struct {
+	// Made names the copy made before the write; empty when nothing a copy holds changed.
+	Made string `json:"made,omitempty"`
+}
+
+// handleSettingsRestore writes what the member ticked on the restore and import screen (ADR 0160
+// decisions 3 and 9): the preferences and the instructions, each change with the value the screen
+// showed. The route is behind memberorigin.Require and holds its own rules: every place and value
+// is checked against the list, and the copy of what is replaced is made under the same lock as the
+// write. One refusal writes nothing.
+func handleSettingsRestore(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Prefs        []uiprefs.Change   `json:"prefs"`
+		Instructions *userinstr.Changes `json:"instructions"`
+		Confirmed    []string           `json:"confirmed"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRestoreBytes))
+	if dec.Decode(&req) != nil || len(req.Prefs) == 0 && req.Instructions == nil {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "the changes are not valid")
+		return
+	}
+	switch err := settingsbackup.CheckRestore(req.Prefs, req.Instructions, req.Confirmed); {
+	case errors.Is(err, settingsbackup.ErrUnconfirmed):
+		httpx.WriteErr(w, http.StatusBadRequest, "needs_confirmation", err.Error())
+		return
+	case err != nil:
+		httpx.WriteErr(w, http.StatusBadRequest, "not_restorable", err.Error())
+		return
+	}
+	defer settingsbackup.Serialize()()
+	defer uiprefs.Lock()()
+	prev, broken, err := uiprefs.ReadForWrite()
+	if err != nil || broken != nil {
+		log.Printf("settings restore: cannot read the preferences: %v", err)
+		httpx.WriteErr(w, http.StatusInternalServerError, "read_failed", "the preferences could not be read")
+		return
+	}
+	next, out := prev, []byte(nil)
+	if len(req.Prefs) > 0 {
+		next, err = uiprefs.Apply(prev, req.Prefs)
+		var conflict *uiprefs.ConflictError
+		if errors.As(err, &conflict) {
+			httpx.WriteErr(w, http.StatusConflict, "prefs_conflict", "the preferences were changed since they were read")
+			return
+		}
+		if err == nil {
+			out, err = uiprefs.Encode(next)
+		}
+		if err != nil {
+			httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "the changes are not valid")
+			return
+		}
+		if len(out) > uiprefs.MaxBytes {
+			httpx.WriteErr(w, http.StatusRequestEntityTooLarge, "too_large", "prefs too large")
+			return
+		}
+	}
+	made, ok := restoreLocked(w, prev, next, req.Instructions)
+	if !ok {
+		return
+	}
+	if out != nil {
+		if err := storePrefs(prev, next, out); err != nil {
+			log.Printf("settings restore: the preferences were not written: %v", err)
+			httpx.WriteErr(w, http.StatusInternalServerError, "write_failed", "the preferences could not be written")
+			return
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, restoreWire{Made: made})
+}
+
+// restoreLocked checks the instructions, makes the copy and writes the instructions, in that order:
+// their write can still refuse, and then the preferences are not written either. The caller holds
+// settingsbackup.Serialize and uiprefs.Lock; false means the refusal is answered.
+func restoreLocked(w http.ResponseWriter, prev, next map[string]any, c *userinstr.Changes) (made string, ok bool) {
+	instrMu.Lock()
+	defer instrMu.Unlock()
+	var old, after userinstr.State
+	var err, unread error
+	if c != nil {
+		if old, after, err = userinstr.Check(*c); err != nil {
+			writeInstructionsErr(w, err)
+			return "", false
+		}
+	} else {
+		old, unread = userinstr.Read()
+		after = old
+	}
+	before := settingsbackup.State{Prefs: prev, Instructions: old, Err: unread}
+	will := before
+	will.Prefs, will.Instructions = next, after
+	changes := settingsbackup.Differs(before, will)
+	if changes {
+		if made, err = settingsbackup.Before(settingsbackup.ReasonRestore, before); err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, "backup_failed", "no copy of the settings could be made")
+			return "", false
+		}
+	}
+	if c != nil && !writeInstructionsLocked(w, *c) {
+		return "", false
+	}
+	if changes {
+		settingsbackup.Changed()
+	}
+	return made, true
 }
 
 // storePrefs replaces the preferences prev with obj, whose JSON is body, and carries out what the

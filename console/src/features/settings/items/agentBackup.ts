@@ -42,3 +42,77 @@ export function leftOutPrefs(): string[] {
     .filter((k) => !kept.has(k) && !isDeviceLocalSetting(k))
     .sort((a, b) => a.localeCompare(b, "en"));
 }
+
+/** One place a restore may write (ADR 0160 decisions 2 and 9): the Agent refuses every other. */
+export interface RestoreRule {
+  /** The preference, and below it the part one item stands for. */
+  path: string[];
+  id: string;
+  class: string;
+  values: { type: string; of?: readonly (string | number)[]; min?: number; max?: number };
+  /** The kind of JSON value a whole preference holds, from its default. */
+  json?: string;
+  /** Never restored from a file. */
+  never?: true;
+}
+
+// Never from a file: skipping permission prompts and the Assistant's own approvals. Its sources,
+// extracts, unasked messages and pause are not preferences, so no rule reaches them.
+const never = (id: string) => id.endsWith(".permission-prompts") || id === "assistant.auto-pilot";
+
+const LAUNCH_FIELD: Record<string, string> = {
+  route: "route",
+  model: "model",
+  effort: "effort",
+  "start-mode": "startMode",
+  "permission-prompts": "skipPermissions",
+};
+
+// The preferences that hold one value per agent, feature or row, and which of them an item stands
+// for. Without this a restore of one item would have to write its neighbours too.
+const BELOW: Record<string, (id: string[]) => string[]> = {
+  agentLaunchDefaults: ([, kind, field]) => [kind, LAUNCH_FIELD[field]],
+  agentEnabled: ([, kind]) => [kind],
+  hiddenModels: ([, kind]) => [kind],
+  expandThinking: ([, kind]) => [kind],
+  assistantModels: ([, , kind]) => [kind],
+  aiShortModels: ([, , kind]) => [kind],
+  aiProseModels: ([, , kind]) => [kind],
+  aiFeatureAgents: (id) => [id.slice(1, -1).join(".")],
+  aiFeatureModels: (id) => [id.slice(1, -1).join(".")],
+  notifyUnread: ([, row]) => [row],
+};
+
+const kindOf = (v: unknown) => (Array.isArray(v) ? "array" : typeof v);
+
+export function restoreRules(): RestoreRule[] {
+  const rules: RestoreRule[] = [];
+  const listed = new Set<string>();
+  for (const i of values) {
+    for (const key of i.keys ?? []) {
+      listed.add(key);
+      if (i.holder !== "prefs" || i.file === "no") continue;
+      const path = [key, ...(BELOW[key]?.(i.id.split(".")) ?? [])];
+      const v = i.values;
+      rules.push({
+        path,
+        id: i.id,
+        class: i.class,
+        values: {
+          type: v.type,
+          ...((v.type === "choice" || v.type === "order") && v.of && { of: v.of }),
+          ...(v.type === "number" && { min: v.min, max: v.max }),
+        },
+        ...(path.length === 1 && { json: kindOf(DEFAULTS[key as keyof typeof DEFAULTS]) }),
+        ...(never(i.id) && { never: true as const }),
+      });
+    }
+  }
+  // A synced preference no item names counts as member only (decision 2). It can be in a file, and
+  // only its kind of value can be checked.
+  for (const key of Object.keys(DEFAULTS) as (keyof typeof DEFAULTS)[]) {
+    if (listed.has(key) || isDeviceLocalSetting(key)) continue;
+    rules.push({ path: [key], id: `prefs.${key}`, class: "member", values: { type: kindOf(DEFAULTS[key]) }, json: kindOf(DEFAULTS[key]) });
+  }
+  return rules.sort((a, b) => a.path.join("\0").localeCompare(b.path.join("\0"), "en") || a.id.localeCompare(b.id, "en"));
+}
