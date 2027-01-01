@@ -177,7 +177,7 @@ func cause(ctx context.Context, err error) error {
 // read calls tool with the dated arguments after check has accepted the tool's definition as this
 // connection lists it. pin is the last look before the arguments are sent: the server and sign-in
 // may have changed since the caller took srv.
-func (s *Service) read(ctx context.Context, srv mcpreg.SourceServer, tool string, args json.RawMessage, check func(def json.RawMessage) error, pin func() error) (mcpc.Answer, error) {
+func (s *Service) read(ctx context.Context, srv mcpreg.SourceServer, tool string, args json.RawMessage, check func(def json.RawMessage) error, pin func(context.Context) error) (mcpc.Answer, error) {
 	var none mcpc.Answer
 	ctx, c, done, err := s.session(ctx, srv)
 	if err != nil {
@@ -212,7 +212,7 @@ func (s *Service) read(ctx context.Context, srv mcpreg.SourceServer, tool string
 		return none, err
 	}
 	// Nothing after it: it is the last look, at the switch too.
-	if err := pin(); err != nil {
+	if err := pin(cctx); err != nil {
 		return none, err
 	}
 	c.LimitCall(maxCallMessage)
@@ -310,7 +310,7 @@ func (s *Service) Run(ctx context.Context, in Call) (RunResult, error) {
 		}
 		p.toolHash, mode = digest(b), toolMode(def)
 		return allowedMode(mode, c.ReadOnly)
-	}, func() error { return s.bound(c.ServerID, p.serverHash, p.signIn) })
+	}, func(context.Context) error { return s.bound(c.ServerID, p.serverHash, p.signIn) })
 	if err != nil {
 		return none, Failure(reasonOf(err))
 	}

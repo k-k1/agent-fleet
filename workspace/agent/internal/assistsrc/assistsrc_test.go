@@ -706,3 +706,33 @@ func TestAReadDoesNotOutliveItsContextForAWrite(t *testing.T) {
 		t.Errorf("called: %v", e.fake.called())
 	}
 }
+
+// The wait for a decision being written is part of the call's time, whatever the caller allows.
+func TestAReadWaitsForAWriteNoLongerThanItsCall(t *testing.T) {
+	e := newEnv(t)
+	e.saved(t, call("events", `{}`))
+	calls := len(e.fake.called())
+	e.later()
+	old := callTimeout
+	defer func() { callTimeout = old }()
+	callTimeout = 500 * time.Millisecond
+	var once sync.Once
+	var end func()
+	e.fake.set(func() { e.fake.onList = func() { once.Do(func() { end = sendgen.Decide() }) } })
+	done := make(chan []Outcome)
+	go func() { out, _ := e.Daily(context.Background(), func() bool { return false }); done <- out }()
+	select {
+	case out := <-done:
+		if out[0].Status == StatusRead {
+			t.Errorf("%+v", out)
+		}
+		end()
+	case <-time.After(5 * time.Second):
+		t.Error("waited past the call's time")
+		end()
+		<-done
+	}
+	if len(e.fake.called()) != calls {
+		t.Errorf("called: %v", e.fake.called())
+	}
+}

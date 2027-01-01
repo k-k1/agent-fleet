@@ -122,12 +122,12 @@ func (s *Service) readOne(ctx context.Context, src Source, daily bool, paused fu
 			return Failure(ReasonTool)
 		}
 		return allowedMode(toolMode(def), src.ReadOnly)
-	}, func() error {
+	}, func(cctx context.Context) error {
 		// What can wait first, the registry and the switch as the last look at a file, the Control
 		// Plane (paused, of the daily run) last, and after its answer only the count of what was
 		// decided here meanwhile. A change of the registry or the sign-in at the moment of that
 		// call is not seen (ADR 0159's note).
-		decided, err := sendgen.Decisions(ctx)
+		decided, err := sendgen.Decisions(cctx) // within the time of the call
 		if err != nil {
 			return Failure(ReasonBusy)
 		}
