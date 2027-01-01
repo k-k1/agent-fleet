@@ -68,15 +68,7 @@ export function McpTab({ lists, fresh }: { lists?: Pick<ConnectLists, "mcpServer
   });
 
   const [reg, setReg] = useState<Registry | null>(lists?.mcpServers.value ?? null);
-  const report = lists?.mcpServers.set;
-  const begin = usePageReads(lists?.mcpServers.lost);
-  const take = useCallback(
-    (d: Registry) => {
-      setReg(d);
-      report?.(d);
-    },
-    [report],
-  );
+  const begin = usePageReads(lists?.mcpServers);
   const [form, setForm] = useState<Form | null>(null);
   // Probe results keyed by server id ("" = the unsaved form), so a test result stays
   // pinned to the row that produced it across a reload.
@@ -102,7 +94,10 @@ export function McpTab({ lists, fresh }: { lists?: Pick<ConnectLists, "mcpServer
 
   const reportSignIns = lists?.mcpSignIns.set;
   useEffect(() => {
-    if (running && settled) reportSignIns?.({ states: board.statuses, unread: Object.keys(board.errors).length > 0 });
+    if (!running || !settled) return;
+    // The board keeps the last status of a server it could not read again. That one confirms nothing.
+    const states = Object.fromEntries(Object.entries(board.statuses).filter(([id]) => !board.errors[id]));
+    reportSignIns?.({ states, unread: Object.keys(board.errors).length > 0 });
   }, [running, settled, board.statuses, board.errors, reportSignIns]);
 
   // What a sign-in started from this tab came to, said once whichever row or panel started it (it may
@@ -139,50 +134,48 @@ export function McpTab({ lists, fresh }: { lists?: Pick<ConnectLists, "mcpServer
   // (the useConnections / ws-boot-view lesson).
   // Only the newest request may write `reg`: overlapping reloads (timer, focus, save) can answer
   // out of order, and a stale answer would re-disable a checkbox a newer one had enabled.
-  const load = useCallback((wrote: boolean) => {
-    const read = begin(wrote);
+  const load = useCallback((why: "page" | "change" | "form") => {
+    const read = begin(why === "change");
     const giveUp = () => {
-      if (read.failed()) setReg((prev) => prev ?? { servers: [] });
+      // The reads for an open form only look for its switch. Were their failure to put the list in doubt, an
+      // empty one would be hidden with the form, and what is typed in it, in the middle of the work.
+      if (why === "form" ? read.newest() : read.failed()) setReg((prev) => prev ?? { servers: [] });
     };
     const attempt = (left: number) => {
       getMcpRegistry()
         .then((d) => {
-          if (!read.counts()) return;
           if (isOk(d) && Array.isArray(d.servers)) {
-            read.answered();
-            take(d);
+            if (read.ok(d)) setReg(d);
             return;
           }
           if (left > 0 && isTransientErr(d)) setTimeout(() => attempt(left - 1), 1200);
           else giveUp();
         })
         .catch(() => {
-          if (!read.counts()) return;
           if (left > 0) setTimeout(() => attempt(left - 1), 1200);
           else giveUp();
         });
     };
     attempt(2);
-  }, [begin, take]);
-  const reload = useCallback(() => load(false), [load]);
-  /** After a change. */
-  const changed = () => load(true);
+  }, [begin]);
+  const changed = useCallback(() => load("change"), [load]);
   useEffect(() => {
-    if (running) reload();
-  }, [running, reload, fresh]);
+    if (running) load("page");
+  }, [running, load, fresh]);
 
   // While a form is open, re-read the registry when it opens, on window focus and every
   // WATCH_REFRESH_MS, so a tenant administrator turning the watch-source switch on enables the
-  // checkbox without reopening the form. reload() only replaces `reg`; the form's own state is
+  // checkbox without reopening the form. It only replaces `reg`; the form's own state is
   // never touched, so what the member already typed survives.
   const formOpen = form !== null;
+  const watchSwitch = useCallback(() => load("form"), [load]);
   useEffect(() => {
     if (!running || !formOpen) return;
-    reload();
-    window.addEventListener("focus", reload);
-    return () => window.removeEventListener("focus", reload);
-  }, [running, formOpen, reload]);
-  useInterval(reload, running && formOpen ? WATCH_REFRESH_MS : null);
+    watchSwitch();
+    window.addEventListener("focus", watchSwitch);
+    return () => window.removeEventListener("focus", watchSwitch);
+  }, [running, formOpen, watchSwitch]);
+  useInterval(watchSwitch, running && formOpen ? WATCH_REFRESH_MS : null);
 
   // Definite false only; see Registry.watchSources.
   const watchBlocked = reg?.watchSources === false;
@@ -276,10 +269,8 @@ export function McpTab({ lists, fresh }: { lists?: Pick<ConnectLists, "mcpServer
     // A JSON null body threw on `d.servers` before; keep that failure path.
     assertBody(r.value);
     const d = r.value;
-    if (Array.isArray(d.servers)) {
-      begin(true).answered();
-      take(d);
-    } else changed();
+    // Not taken from this answer: a row may have been changed since it was asked for.
+    changed();
     // Rows the CP could not decrypt, and rows this agent refused, are both absent from
     // the list. Saying so beats letting the member conclude the admin never added them.
     const unreadable = Number(d.fetch?.unreadable) || 0;
@@ -356,7 +347,7 @@ export function McpTab({ lists, fresh }: { lists?: Pick<ConnectLists, "mcpServer
         failedReturn={failedReturn}
         grouped={grouped}
         catalog={catalogStatus[s.id]}
-        onChanged={reload}
+        onChanged={changed}
       />
     );
   const shadowed = reg.shadowed || [];
@@ -406,7 +397,7 @@ export function McpTab({ lists, fresh }: { lists?: Pick<ConnectLists, "mcpServer
         <McpCatalog
           info={catalogInfo}
           servers={reg.servers}
-          onAdded={reload}
+          onAdded={changed}
           onClose={() => setCatalogOpen(false)}
         />
       )}

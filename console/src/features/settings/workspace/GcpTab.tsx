@@ -71,17 +71,15 @@ export function GcpTab({ lists, fresh }: { lists?: Pick<ConnectLists, "gcpProfil
   // modal closes; nothing polls.
   const [loginFor, setLoginFor] = useState<{ profile: GcpLoginProfile; force: boolean } | null>(null);
   const [states, setStates] = useState<Record<string, { state: string; account: string }>>({});
-  const onLogins = lists?.gcpLogins.set;
-  const begin = usePageReads(lists?.gcpLogins.lost);
+  const begin = usePageReads(lists?.gcpLogins);
   const take = useCallback(
     (rows: readonly { name?: unknown; state?: unknown; account?: unknown }[]) => {
       // No prototype: a profile named "__proto__" would otherwise set it instead of a key.
       const m: Record<string, { state: string; account: string }> = Object.create(null);
       for (const p of rows) m[String(p.name)] = { state: String(p.state ?? ""), account: String(p.account ?? "") };
       setStates(m);
-      onLogins?.(loginStates(rows));
     },
-    [onLogins],
+    [],
   );
   const loadStates = useCallback(() => {
     // As after a change: a login or a logout may have come before it, on this page or elsewhere.
@@ -92,7 +90,7 @@ export function GcpTab({ lists, fresh }: { lists?: Pick<ConnectLists, "gcpProfil
     getGcpLoginStates()
       .then((d) => {
         if (!Array.isArray(d?.profiles)) failed();
-        else if (read.answered()) take(d.profiles);
+        else if (read.ok(loginStates(d.profiles))) take(d.profiles);
       })
       .catch(failed);
   }, [take, begin]);
@@ -102,7 +100,7 @@ export function GcpTab({ lists, fresh }: { lists?: Pick<ConnectLists, "gcpProfil
     () =>
       useGcpLoginStore.subscribe((st, prev) => {
         if (!st.profiles || st.profiles === prev.profiles) return;
-        begin(true).answered();
+        begin(true).ok(loginStates(st.profiles));
         take(st.profiles);
       }),
     [take, begin],

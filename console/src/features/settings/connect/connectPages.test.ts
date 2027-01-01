@@ -38,7 +38,7 @@ describe("where a link from before the services had pages leads", () => {
 
 type Known = Parameters<typeof connectState>[1];
 const NOT_USED = () => {};
-const answer = <T,>(value: T | null, over: Partial<Answer<T>> = {}): Answer<T> => ({ value, phase: value === null ? "checking" : "ok", doubt: null, set: NOT_USED, lost: NOT_USED, again: NOT_USED, ...over });
+const answer = <T,>(value: T | null, over: Partial<Answer<T>> = {}): Answer<T> => ({ value, phase: value === null ? "checking" : "ok", doubt: null, set: NOT_USED, begin: () => ({ ok: NOT_USED, failed: NOT_USED }), again: NOT_USED, ...over });
 // Typed as a whole: an `Answer` of nothing is not an answer of something.
 const EMPTY = {
   awsProfiles: answer([]),
@@ -184,6 +184,19 @@ describe("the state of a service that is a list of its own", () => {
     expect(at("tokens", { tokens: answer([{}], { doubt: "failed" }) })).toEqual({ is: "count", n: 1, unread: "failed" });
     expect(unreadWhy(at("gcp", { gcpProfiles: answer([p("a")]), gcpLogins: answer(null) }, "stopped"))).toBe("stopped");
     expect(at("gcp", { gcpProfiles: answer([p("a")]), gcpLogins: answer({ a: "none" }) })).toEqual({ is: "login" });
+  });
+
+  it("does not ask for what an old answer asked for", () => {
+    const old = { doubt: "failed" } as const;
+    const unsure = { is: "count", n: 1, unread: "failed" };
+    const aws = (over: object) => at("awsprofiles", { awsProfiles: answer([p("a")]), awsLogins: answer({ a: "none" }, old), ...over });
+    expect(aws({})).toEqual(unsure);
+    // Of a changed profile this browser itself knows that it needs a login.
+    expect(aws({ relogin: new Set(["id-a"]) })).toEqual({ is: "login" });
+    expect(at("gcp", { gcpProfiles: answer([p("a")]), gcpLogins: answer({ a: "none" }, old) })).toEqual(unsure);
+    expect(at("gcp", { gcpProfiles: answer([p("a")], old), gcpLogins: answer({ a: "none" }) })).toEqual(unsure);
+    const signIns = answer({ states: { a: { state: "sign_in_again" } }, unread: false }, old);
+    expect(at("mcp", { mcpServers: answer({ servers: [server("a")] }), mcpSignIns: signIns })).toEqual(unsure);
   });
 
   const server = (id: string, over = {}) => ({ id, origin: "user", transport: "http", auth: "oauth", enabled: true, ready: true, ...over });

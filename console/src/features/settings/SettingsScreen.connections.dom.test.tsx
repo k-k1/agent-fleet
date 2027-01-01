@@ -394,6 +394,8 @@ describe("a list that could not be read again", () => {
     await say(2, { tokens: [TOKEN] });
     await say(1, { tokens: [] });
     expect([marked(), title()]).toEqual(["tokens", t("set.tab_tokens") + count(1)]);
+    // Nor does the page itself show it.
+    expect([...document.querySelectorAll("[data-connect-page] button")].map((b) => b.textContent)).toContain(t("tokens.revoke"));
   });
 
   it("hears of a change whose page has been left since", async () => {
@@ -405,6 +407,101 @@ describe("a list that could not be read again", () => {
     expect(entry("connectedapps")).toBe(`connectedapps ${count(2)}`);
     await say(0, { enabled: true, grants: [APP] });
     expect(entry("connectedapps")).toBe(`connectedapps ${count(1)}`);
+  });
+
+  const DOCS = { id: "docs", name: "docs", origin: "user", transport: "http", url: "https://example.com", enabled: true, ready: true, editable: true };
+  it.each([
+    ["awsprofiles", "api/ssm/profiles", [], [aws("prod")]],
+    ["mcp", "api/mcp-servers", { servers: [] }, { servers: [DOCS] }],
+    ["tokens", "api/pat", { tokens: [] }, { tokens: [TOKEN] }],
+    ["connectedapps", "api/mcp-oauth/grants", { enabled: true, grants: [] }, { enabled: true, grants: [APP] }],
+    ["ssh", "api/ssh/devices", { devices: [] }, { devices: [{ id: "d", name: "laptop", idle_expires_at: 0, abs_expires_at: 0 }] }],
+  ])("hears from the page of %s that its own read failed", async (key, path, none, one) => {
+    answers[path] = none;
+    await to("addconnection");
+    expect(keys("add")).toContain(key);
+    answers[path] = BAD;
+    await to(key);
+    await settle(50);
+    expect(entry(key)).toBe(`${key} ${t("conn.check_failed")}`);
+    answers[path] = one;
+    await press(t("conn.retry"));
+    await settle(50);
+    expect(entry(key)).toBe(`${key} ${count(1)}`);
+    await to("github");
+    answers[path] = BAD;
+    const name = q(`.settings-rail-item[data-section="${key}"]`)!.firstChild!.textContent!;
+    expect(await notJudged(name)).toBe(false);
+    await to(key);
+    await settle(50);
+    expect(await notJudged(name)).toBe(true);
+  });
+
+  it("drops what an earlier visit to the page reads after a change made on a later one", async () => {
+    const say = queue("api/mcp-oauth/grants");
+    await to("github");
+    const both = { enabled: true, grants: [APP, { ...APP, id: "b" }] };
+    await say(0, both);
+    await to("connectedapps");
+    await say(1, both);
+    await press(t("tokens.revoke"), "[data-connect-page]");
+    await to("github");
+    await to("connectedapps");
+    await say(3, { enabled: true, grants: [APP] });
+    await press(t("tokens.revoke"), "[data-connect-page]");
+    await say(4, { enabled: true, grants: [] });
+    expect(title()).toBe(t("tokens.apps_title") + t("conn.disconnected"));
+    await say(2, { enabled: true, grants: [APP] }); // after the first change
+    expect(title()).toBe(t("tokens.apps_title") + t("conn.disconnected"));
+  });
+
+  it("does not ask for a login that the last read could not confirm to be missing", async () => {
+    answers["api/gcp/profiles"] = [{ id: "g1", name: "dev", label: "dev", projectId: "p" }];
+    answers["api/gcp-login/profiles"] = { profiles: [{ name: "dev", state: "none" }] };
+    await to("github");
+    expect(entry("gcp")).toBe(`gcp ${t("connpage.state_login")}`);
+    answers["api/gcp-login/profiles"] = BAD;
+    await to("gcp");
+    expect(entry("gcp")).toBe(`gcp ${count(1)}`);
+    expect(await notJudged(t("set.tab_gcp"))).toBe(true);
+  });
+
+  it("does not take a server back that was deleted while those of the tenant were fetched", async () => {
+    const other = { ...DOCS, id: "other", name: "other", origin: "tenant", editable: false };
+    answers["api/mcp-servers"] = { servers: [DOCS, other], tenantFetchedAt: 1 };
+    await to("mcp");
+    expect(entry("mcp")).toBe(`mcp ${count(2)}`);
+    let fetched: (v: unknown) => void = () => {};
+    put.mockImplementation((path) => (path.endsWith("tenant-refresh") ? new Promise((r) => (fetched = r)) : Promise.resolve({})));
+    await act(async () => [...document.querySelectorAll<HTMLButtonElement>("[data-connect-page] button")].find((b) => b.textContent!.includes(t("mcp.tenant_refresh")))!.click());
+    answers["api/mcp-servers"] = { servers: [other], tenantFetchedAt: 1 };
+    await act(async () => [...document.querySelectorAll<HTMLButtonElement>("[data-connect-page] button")].find((b) => b.textContent!.includes(t("common.delete")))!.click());
+    await settle(50);
+    expect(entry("mcp")).toBe(`mcp ${count(1)}`);
+    await act(async () => fetched({ servers: [DOCS, other], tenantFetchedAt: 2 }));
+    await settle(50);
+    expect(entry("mcp")).toBe(`mcp ${count(1)}`);
+  });
+
+  it("does not confirm a list with an answer older than a change that could not be read", async () => {
+    const say = queue("api/mcp-servers");
+    await to("github");
+    await say(0, { servers: [DOCS] });
+    await to("mcp"); // starts from that, and reads again
+    await press(t("common.delete"), "[data-connect-page]");
+    await say(2, BAD);
+    await say(1, { servers: [DOCS] });
+    expect(await notJudged(t("set.tab_mcp"))).toBe(true);
+  });
+
+  it("keeps the form for the first server when only the look for its switch failed", async () => {
+    await to("mcp");
+    await act(async () => [...document.querySelectorAll<HTMLButtonElement>("[data-connect-page] button")].find((b) => b.textContent!.includes(t("mcp.add")))!.click());
+    answers["api/mcp-servers"] = BAD;
+    await act(async () => void window.dispatchEvent(new Event("focus")));
+    await settle(50);
+    expect(title()).toBe(t("set.tab_mcp") + t("conn.disconnected"));
+    expect(q("[data-connect-page] input")!.closest("[hidden]")).toBeNull();
   });
 
   it("does not take an answer without its list for an empty one", async () => {

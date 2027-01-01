@@ -9,11 +9,17 @@ export interface Answer<T> {
   /** Set while `value` is not confirmed: it is from before the scope was entered, or a later read failed.
    *  Then it cannot say that something is not there. */
   doubt: "checking" | "failed" | null;
-  /** Puts in what a page read or wrote itself. Dropped when the tenant or the member has changed since. */
+  /** Puts in what is known without a read, such as what a page wrote. Reads that began before count no more. */
   set: (v: T) => void;
-  /** A page changed something and could not read it again: `value` is from before the change. */
-  lost: () => void;
+  /** A page begins a read of the same thing; `wrote` after a change, which a read from before it must not undo. */
+  begin: (wrote?: boolean) => Read<T>;
   again: () => void;
+}
+/** How a read ends. All reads of one `Answer` are in one order, whichever page, or visit to it, began them: what
+ *  ends after a later one has succeeded is dropped, and so is what another tenant or member was asked for. */
+export interface Read<T> {
+  ok: (v: T) => void;
+  failed: () => void;
 }
 
 const RETRY_MS = 1200;
@@ -33,47 +39,58 @@ export function useAnswer<T>(on: boolean, who: string, read: () => Promise<T | n
   const now = useRef({ who, run });
   now.current = { who, run };
   const mine = got?.who === who ? got : null;
-  // The read whose answer counts. A value that was just saved counts more than a read that began before it.
-  const latest = useRef(0);
+  // Reads are numbered as they begin. `settled` is the newest that succeeded, or the last one before a change.
+  const begun = useRef(0);
+  const settled = useRef(0);
+  const begin = useCallback(
+    (wrote = false) => {
+      const me = ++begun.current;
+      if (wrote) settled.current = me - 1;
+      const from = now.current.run;
+      const over = () => now.current.who !== who || me <= settled.current;
+      // What was asked for before the scope was entered again confirms nothing in it, and is no failure of it.
+      const end = (v: { value: T } | null) => {
+        if (over()) return;
+        if (v) settled.current = me;
+        const current = from === now.current.run;
+        setGot((cur) => {
+          const was = cur?.who === who ? cur : null;
+          return { who, value: v ? v.value : (was?.value ?? null), run: v ? from : UNCONFIRMED, failedIn: !current ? (was?.failedIn ?? null) : v ? null : from };
+        });
+      };
+      return { over, ok: (value: T) => end({ value }), failed: () => end(null) };
+    },
+    [who],
+  );
   useEffect(() => {
     if (!on) return;
-    const me = ++latest.current;
+    const mine = begin();
+    let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     // An Agent that is still starting answers 502 for a moment.
     const attempt = (left: number) =>
       void read()
         .catch(() => null)
         .then((value) => {
-          if (latest.current !== me) return;
-          if (value !== null) setGot({ who, value, run, failedIn: null });
+          if (!live || mine.over()) return;
+          if (value !== null) mine.ok(value);
           else if (left > 0) timer = setTimeout(() => attempt(left - 1), RETRY_MS);
-          else setGot((cur) => ({ who, value: cur?.who === who ? cur.value : null, run: UNCONFIRMED, failedIn: run }));
+          else mine.failed();
         });
     attempt(2);
     return () => {
-      if (latest.current === me) latest.current++;
+      live = false;
       clearTimeout(timer);
     };
-  }, [on, who, run, n, read]);
+  }, [on, who, run, n, read, begin]);
   const failed = mine !== null && mine.failedIn === run;
   const known = mine !== null && mine.value !== null;
   return {
     value: mine?.value ?? null,
     phase: known ? "ok" : failed ? "failed" : "checking",
     doubt: !known || mine.run === run ? null : failed ? "failed" : "checking",
-    set: useCallback(
-      (value: T) => {
-        if (now.current.who !== who) return;
-        latest.current++;
-        setGot({ who, value, run: now.current.run, failedIn: null });
-      },
-      [who],
-    ),
-    lost: useCallback(() => {
-      if (now.current.who !== who) return;
-      latest.current++;
-      setGot((cur) => ({ who, value: cur?.who === who ? cur.value : null, run: UNCONFIRMED, failedIn: now.current.run }));
-    }, [who]),
+    set: useCallback((value: T) => begin(true).ok(value), [begin]),
+    begin,
     again: useCallback(() => {
       setGot((cur) => (cur?.failedIn == null ? cur : { ...cur, failedIn: null }));
       setN((x) => x + 1);
@@ -81,48 +98,37 @@ export function useAnswer<T>(on: boolean, who: string, read: () => Promise<T | n
   };
 }
 
-export interface PageRead {
-  /** Whether it is still the page's newest read. One that began before a change must not undo it. */
-  counts: () => boolean;
-  /** `counts`, once the answer is in. */
-  answered: () => boolean;
-  /** `counts`, once it has failed. */
+export interface PageRead<T> {
+  /** Whether the page has begun no other read since. Only its newest one may change what it shows. */
+  newest: () => boolean;
+  /** Tells the list of connections, and answers `newest`. */
+  ok: (v: T) => boolean;
   failed: () => boolean;
 }
 
-/** The reads a page makes of its own list. Begin one with `wrote` after a change. Such a read also counts when
- *  the page has been left, because the list of connections still has to hear of the change, and `lost` is called
- *  when it fails. */
-export function usePageReads(lost: (() => void) | undefined): (wrote?: boolean) => PageRead {
+/** The reads a page makes of its own list, which tell the list of connections (`known`) how they ended. They do
+ *  also when the page has been left. */
+export function usePageReads<T>(known: Pick<Answer<T>, "begin"> | undefined): (wrote?: boolean) => PageRead<T> {
   const latest = useRef(0);
-  const shown = useRef(true);
-  // A change no read has confirmed. It outlives the read that followed it, which a newer one may replace.
-  const owed = useRef(false);
-  useEffect(() => {
-    shown.current = true;
-    return () => {
-      shown.current = false;
-    };
-  }, []);
+  const share = known?.begin;
   return useCallback(
     (wrote = false) => {
-      if (wrote) owed.current = true;
       const me = ++latest.current;
-      const counts = () => me === latest.current && (shown.current || owed.current);
+      const shared = share?.(wrote);
+      const newest = () => me === latest.current;
       return {
-        counts,
-        answered: () => {
-          const ok = counts();
-          if (ok) owed.current = false;
-          return ok;
+        newest,
+        ok: (v) => {
+          shared?.ok(v);
+          return newest();
         },
         failed: () => {
-          const ok = counts();
-          if (ok && owed.current) lost?.();
-          return ok;
+          // A later read may yet succeed, or be one that does not tell of its failure: a change is not left to it.
+          if (newest() || wrote) shared?.failed();
+          return newest();
         },
       };
     },
-    [lost],
+    [share],
   );
 }

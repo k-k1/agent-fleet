@@ -54,7 +54,7 @@ export function TokensTab({ lists, fresh }: { lists?: Pick<ConnectLists, "tokens
   const report = lists?.tokens.set;
   const held = useRef<PatToken[]>([]);
   held.current = tokens ?? lists?.tokens.value ?? [];
-  const begin = usePageReads(lists?.tokens.lost);
+  const begin = usePageReads(lists?.tokens);
   const load = useCallback((wrote = false) => {
     const read = begin(wrote);
     setErr("");
@@ -66,16 +66,15 @@ export function TokensTab({ lists, fresh }: { lists?: Pick<ConnectLists, "tokens
         }
         // A reply with no list must not read as "no tokens".
         if (!Array.isArray(res?.tokens)) throw new Error("no list");
-        if (!read.answered()) return;
+        if (!read.ok(res.tokens)) return;
         setTokens(res.tokens);
-        report?.(res.tokens);
         if (res.ceiling) setCeiling(res.ceiling);
         if (res.max_ttl_days && res.max_ttl_days > 0) setMaxTtl(res.max_ttl_days);
       })
       .catch(() => {
         if (read.failed()) setErr(tr("tokens.load_failed"));
       });
-  }, [tr, report, begin]);
+  }, [tr, begin]);
   useEffect(() => load(), [load, fresh]);
 
   const create = async () => {

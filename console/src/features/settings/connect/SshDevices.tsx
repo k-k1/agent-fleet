@@ -45,14 +45,14 @@ export function SshDevices({ lists, fresh }: { lists?: Pick<ConnectLists, "sshDe
   const report = lists?.sshDevices.set;
   const held = useRef<SshDevice[]>([]);
   held.current = devices ?? [];
-  const begin = usePageReads(lists?.sshDevices.lost);
+  const begin = usePageReads(lists?.sshDevices);
   const load = useCallback(async (reload = false) => {
     const read = begin(reload);
     try {
       const res = reload ? await listSshDevices() : await fetchSshDevices();
       if (reload) noteSshDevicesReply(res);
       if (isNotServed(res)) {
-        if (read.answered()) setNotServed(true);
+        if (read.ok([])) setNotServed(true);
         return;
       }
       if (res && !isOk(res)) {
@@ -61,14 +61,13 @@ export function SshDevices({ lists, fresh }: { lists?: Pick<ConnectLists, "sshDe
       }
       // A reply with no list is a failed load: it must not read as "no devices".
       if (!res || !Array.isArray(res.devices)) throw new Error("no list");
-      if (!read.answered()) return;
+      if (!read.ok(res.devices)) return;
       setDevices(res.devices);
-      report?.(res.devices);
       setError("");
     } catch {
       if (read.failed()) setError(tr("tokens.ssh_load_failed"));
     }
-  }, [tr, report, begin]);
+  }, [tr, begin]);
   useEffect(() => {
     void load();
   }, [load, fresh]);

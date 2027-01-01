@@ -93,9 +93,10 @@ function listState(id: ConnectId, { phase, lists }: Known): ConnectState | null 
   switch (id) {
     case "awsprofiles": {
       const { awsProfiles, awsLogins, relogin } = lists;
+      const logins = confirmed(awsLogins);
       // A chained profile uses its source's login, and one the workspace cannot log in with is not helped by it.
       const needs = awsProfiles.value?.some(
-        (p) => p.kind !== "assume_role" && !p.nameCollides && !!p.accountId && !!p.roleName && (relogin.has(p.id) || awsLogins.value?.[p.name] === "none"),
+        (p) => p.kind !== "assume_role" && !p.nameCollides && !!p.accountId && !!p.roleName && (relogin.has(p.id) || logins?.[p.name] === "none"),
       );
       return ofList(awsProfiles, (v) => v.length, needs && "login", unread(awsLogins, stopped));
     }
@@ -103,7 +104,8 @@ function listState(id: ConnectId, { phase, lists }: Known): ConnectState | null 
       return ofList(lists.ssmHosts, (v) => v.length);
     case "gcp": {
       const { gcpProfiles, gcpLogins } = lists;
-      const needs = gcpProfiles.value?.some((p) => !p.conflict && gcpLogins.value?.[p.name] === "none");
+      const logins = confirmed(gcpLogins);
+      const needs = gcpProfiles.value?.some((p) => !p.conflict && logins?.[p.name] === "none");
       return ofList(gcpProfiles, (v) => v.length, needs && "login", unread(gcpLogins, stopped));
     }
     case "mcp": {
@@ -111,8 +113,9 @@ function listState(id: ConnectId, { phase, lists }: Known): ConnectState | null 
       const { mcpServers, mcpSignIns } = lists;
       // The built-in ones are always there and need nothing of their own.
       const own = (v: McpServer[]) => v.filter((s) => s.origin !== "builtin");
+      const read = confirmed(mcpSignIns);
       const on = own(mcpServers.value?.servers ?? []).filter((s) => s.enabled);
-      const signIns = on.flatMap((s) => mcpSignIns.value?.states[s.id] ?? []);
+      const signIns = on.flatMap((s) => read?.states[s.id] ?? []);
       const at = (state: OAuthStatus["state"]) => signIns.some((st) => st.state === state);
       const needs = at("sign_in_again")
         ? "sign-in"
@@ -145,8 +148,10 @@ function ofList<T>(list: Answer<T>, count: (v: T) => number, needs?: Need | fals
   const n = count(list.value);
   if (n === 0) return list.doubt ? { is: "unknown", why: list.doubt } : { is: "none" };
   const why = unread ?? list.doubt;
-  return needs ? { is: needs } : { is: "count", n, ...(why && { unread: why }) };
+  return needs && !list.doubt ? { is: needs } : { is: "count", n, ...(why && { unread: why }) };
 }
+/** What a service may ask the member to do on account of. An old answer may ask for what has been done since. */
+const confirmed = <T>(a: Answer<T>): T | null => (a.doubt ? null : a.value);
 const unread = (logins: Pick<Answer<unknown>, "phase" | "doubt">, stopped: boolean): Why | undefined =>
   stopped ? "stopped" : logins.phase === "ok" ? (logins.doubt ?? undefined) : logins.phase;
 

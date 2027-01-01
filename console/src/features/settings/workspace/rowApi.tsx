@@ -105,27 +105,25 @@ export type FieldEvent = ChangeEvent<HTMLInputElement | HTMLSelectElement>;
  *  A failed read keeps the rows (null if there never were any) and says so. Never replace them with []: the page
  *  reads a row missing from a new list as deleted and closes its open form, so a transient failure would throw
  *  away an unsaved draft. */
-export function useRows<T>(list: () => Promise<Reply<T[]> | null>, known: Pick<Answer<T[]>, "value" | "set" | "lost"> | undefined, fresh: string | undefined) {
+export function useRows<T>(list: () => Promise<Reply<T[]> | null>, known: Pick<Answer<T[]>, "value" | "begin"> | undefined, fresh: string | undefined) {
   const [rows, setRows] = useState<T[] | null>(known?.value ?? null);
   const [err, setErr] = useState("");
-  const report = known?.set;
-  const begin = usePageReads(known?.lost);
+  const begin = usePageReads(known);
   const load = useCallback(
     (wrote: boolean) => {
       const read = begin(wrote);
       list()
         .then((d) => {
           if (!Array.isArray(d)) throw new Error(d?.error?.message || "unexpected response");
-          if (!read.answered()) return;
+          if (!read.ok(d)) return;
           setRows(d);
           setErr("");
-          report?.(d);
         })
         .catch((e) => {
           if (read.failed()) setErr(errMsg(e));
         });
     },
-    [list, report, begin],
+    [list, begin],
   );
   const reload = useCallback(() => load(true), [load]);
   useEffect(() => load(false), [load, fresh]);

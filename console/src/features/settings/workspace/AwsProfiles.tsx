@@ -157,7 +157,7 @@ function ProfileSection({
   loadErr: string;
   hosts: SsmHost[] | null;
   reload: () => void;
-  logins?: Pick<Answer<LoginStates>, "set" | "lost">;
+  logins?: Pick<Answer<LoginStates>, "begin">;
   fresh?: string;
 }) {
   const tr = useT();
@@ -208,16 +208,7 @@ function ProfileSection({
   // (absent while the workspace is stopped). Asked on open, after the login modal closes and when
   // the member comes back to the window; nothing polls.
   const [{ profiles: states, signIns: signInStates }, setLogins] = useState(NO_LOGINS);
-  const onLogins = logins?.set;
-  const begin = usePageReads(logins?.lost);
-  const take = useCallback(
-    (d: Parameters<typeof loginsOf>[0]) => {
-      const now = loginsOf(d);
-      setLogins(now);
-      onLogins?.(now.profiles);
-    },
-    [onLogins],
-  );
+  const begin = usePageReads(logins);
   const loadStates = useCallback(() => {
     // As after a change: a login or a logout may have come before it, on this page or elsewhere.
     const read = begin(true);
@@ -227,24 +218,28 @@ function ProfileSection({
     getLoginStates()
       .then((d) => {
         if (!isOk(d) || !Array.isArray(d.profiles)) failed();
-        else if (read.answered()) take(d);
+        else {
+          const now = loginsOf(d);
+          if (read.ok(now.profiles)) setLogins(now);
+        }
       })
       .catch(failed);
-  }, [take, begin]);
+  }, [begin]);
   useEffect(loadStates, [loadStates, fresh]);
   useEffect(() => {
     window.addEventListener("focus", loadStates);
     // A login from a notice or from the bar ends while this page is open.
     const off = useAwsLoginStore.subscribe((st, prev) => {
       if (!st.profiles || st.profiles === prev.profiles) return;
-      begin(true).answered();
-      take(st as { profiles: unknown; signIns: unknown });
+      const now = loginsOf(st as { profiles: unknown; signIns: unknown });
+      begin(true).ok(now.profiles);
+      setLogins(now);
     });
     return () => {
       window.removeEventListener("focus", loadStates);
       off();
     };
-  }, [loadStates, take, begin]);
+  }, [loadStates, begin]);
   const set = (k: string) => (e: FieldEvent) => setF((p) => ({ ...p, [k]: e.target.value }));
   const setVal = (k: string) => (v: string) => setF((p) => ({ ...p, [k]: v }));
   const chainedForm = f.kind === ASSUME_ROLE;

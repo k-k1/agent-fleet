@@ -19,8 +19,7 @@ export function ConnectedApps({ lists, fresh }: { lists?: Pick<ConnectLists, "ap
   const [view, setView] = useState<{ enabled: boolean; grants: Grant[] } | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
-  const report = lists?.apps.set;
-  const begin = usePageReads(lists?.apps.lost);
+  const begin = usePageReads(lists?.apps);
   const load = useCallback(async (wrote = false) => {
     const read = begin(wrote);
     try {
@@ -35,14 +34,13 @@ export function ConnectedApps({ lists, fresh }: { lists?: Pick<ConnectLists, "ap
       }
       const whole = wholeGrants(res);
       if (!whole) throw new Error("no list");
-      if (!read.answered()) return;
+      if (!read.ok(whole)) return;
       setView(whole);
-      report?.(whole);
       setError("");
     } catch {
       if (read.failed()) setError(tr("tokens.apps_load_failed"));
     }
-  }, [tr, report, begin]);
+  }, [tr, begin]);
   useEffect(() => {
     void load();
   }, [load, fresh]);
