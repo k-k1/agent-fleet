@@ -4,9 +4,15 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
@@ -50,6 +56,7 @@ func askArchive(t *testing.T, parent, name string) (int, string) {
 
 func TestAParentArchivesItsFinishedChild(t *testing.T) {
 	childEnv(t)
+	fakeCodex(t)
 	childMeta(t, "halted", nil)
 	ended := childMeta(t, "ended", func(m *session.Meta) { m.FinishedStopAt = "" })
 	status.PersistTurnEnd(session.UUID(ended.Dir, ended.Name), "idle")
@@ -69,6 +76,7 @@ func TestAParentArchivesItsFinishedChild(t *testing.T) {
 
 func TestAParentIsRefused(t *testing.T) {
 	running := childEnv(t)
+	fakeCodex(t)
 	childMeta(t, "running", nil)
 	running["running"] = true
 	childMeta(t, "cut", func(m *session.Meta) { m.FinishedStopAt = "" })
@@ -129,25 +137,195 @@ func TestARestoredChildStays(t *testing.T) {
 	}
 }
 
-// A stop leaves the evidence only when it found the session idle after an ended turn.
+// fakeCodex gives the "codex" kind a runtime whose answers the test sets.
+func fakeCodex(t *testing.T) *fakeRuntimeAgent {
+	t.Helper()
+	f := &fakeRuntimeAgent{Agent: AgentOf("codex")}
+	t.Cleanup(agentreg.SwapForTest("codex", f))
+	return f
+}
+
+func managedChild(t *testing.T, name string) session.Meta {
+	t.Helper()
+	return childMeta(t, name, func(m *session.Meta) {
+		m.Kind, m.Driver, m.StoppedAt, m.FinishedStopAt = "codex", session.DriverManaged, "", ""
+	})
+}
+
+// A stop leaves the evidence only when it found the runtime there, idle, after an ended turn.
 func TestAHaltRecordsAFinishedTurn(t *testing.T) {
 	childEnv(t)
-	for name, state := range map[string]string{"idle1": "idle", "busy1": "working"} {
-		m := childMeta(t, name, func(m *session.Meta) {
-			m.Kind, m.Driver, m.StoppedAt, m.FinishedStopAt = "codex", session.DriverManaged, "", ""
-		})
+	f := fakeCodex(t)
+	for name, tc := range map[string]struct {
+		state                 string
+		alive, busy, inFlight bool
+		want                  bool
+	}{
+		"idle1":     {state: "idle", alive: true, want: true},
+		"working1":  {state: "working", alive: true},
+		"busy1":     {state: "idle", alive: true, busy: true},
+		"inflight1": {state: "idle", alive: true, inFlight: true},
+		"nohandle1": {state: "idle"},
+	} {
+		m := managedChild(t, name)
 		sid := session.UUID(m.Dir, m.Name)
-		if state == "idle" {
-			status.PersistTurnEnd(sid, state)
+		if tc.state == "idle" {
+			status.PersistTurnEnd(sid, tc.state)
 		} else {
-			status.Persist(sid, state)
+			status.Persist(sid, tc.state)
 		}
-		if _, err := haltSessionMeta(m); err != nil {
+		f.name, f.alive, f.busy, f.inFlight = name, tc.alive, tc.busy, tc.inFlight
+		if _, err := haltProving(m); err != nil {
 			t.Fatal(err)
 		}
-		after, _ := session.ReadMeta(name)
-		if got := turnFinished(after); got != (state == "idle") {
+		after := readChildMeta(t, name)
+		if got := turnFinished(after); got != tc.want {
 			t.Errorf("%s: finished = %v (%+v)", name, got, after)
+		}
+	}
+	// A second stop finds nothing to look at and keeps what the first one saw; a new process ends that.
+	f.name, f.alive, f.busy, f.inFlight = "idle1", false, false, false
+	if _, err := haltProving(readChildMeta(t, "idle1")); err != nil {
+		t.Fatal(err)
+	}
+	if m := readChildMeta(t, "idle1"); !turnFinished(m) {
+		t.Errorf("a second stop lost the proof: %+v", m)
+	}
+	recordProcessStarted(readChildMeta(t, "idle1"))
+	if m := readChildMeta(t, "idle1"); turnFinished(m) {
+		t.Errorf("the proof outlived a new process: %+v", m)
+	}
+}
+
+// An ended turn in the status record says nothing about a Managed runtime that outlives the Agent.
+func TestAStatusRecordAloneDoesNotProveAManagedStop(t *testing.T) {
+	childEnv(t)
+	fakeCodex(t)
+	m := childMeta(t, "lost", func(m *session.Meta) {
+		m.Kind, m.Driver, m.FinishedStopAt = "codex", session.DriverManaged, ""
+	})
+	status.PersistTurnEnd(session.UUID(m.Dir, m.Name), "idle")
+	if code, body := askArchive(t, "boss", "lost"); code == http.StatusOK {
+		t.Fatalf("archived: %s", body)
+	}
+}
+
+// The stop waits for an input that is on its way in, and then sees it.
+func TestAHaltWaitsForAnInputBeforeItJudges(t *testing.T) {
+	childEnv(t)
+	f := fakeCodex(t)
+	m := managedChild(t, "raced")
+	status.PersistTurnEnd(session.UUID(m.Dir, m.Name), "idle")
+	f.name, f.alive = "raced", true
+	lease, err := lifegate.Enter(context.Background(), "raced")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := haltProving(m); done <- err }()
+	for lifegate.WritersWaiting("raced") == 0 {
+		select {
+		case <-done:
+			t.Fatal("the halt did not wait for the input")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	f.busy = true // the input became a turn
+	lease.Release()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if after := readChildMeta(t, "raced"); turnFinished(after) {
+		t.Errorf("the stop of a turn that had just begun counts as finished: %+v", after)
+	}
+}
+
+// Input that cannot be read is input: archiving would drop it.
+func TestAnUnreadableQueueKeepsTheChild(t *testing.T) {
+	childEnv(t)
+	childMeta(t, "queued", nil)
+	dir := filepath.Join(paths.AgentStateDir(), "pending-peer", "queued")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bad := filepath.Join(dir, "x.json")
+	if err := os.WriteFile(bad, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, body := askArchive(t, "boss", "queued"); !strings.Contains(body, archiveSkipQueued) {
+		t.Errorf("an undecodable message: %s", body)
+	}
+	if _, err := os.Stat(bad); err != nil {
+		t.Errorf("the message was removed: %v", err)
+	}
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if code, body := askArchive(t, "boss", "queued"); code == http.StatusOK || archivedOnDisk(t, "queued") {
+		t.Errorf("an unreadable directory: %d %s", code, body)
+	}
+}
+
+// The start is on the parent's meta before anything launches, and a create that fails gives it back
+// only to the count it came from.
+func TestAStartIsCountedBeforeTheLaunch(t *testing.T) {
+	childEnv(t)
+	starts := func() int { return readChildMeta(t, "boss").ChildStarts }
+	slot, err := reserveSpawnSlot("boss")
+	if err != nil || starts() != 1 {
+		t.Fatalf("reserved: %d %v", starts(), err)
+	}
+	slot.release()
+	slot.release()
+	if starts() != 0 {
+		t.Fatalf("a failed create left %d", starts())
+	}
+	old, err := reserveSpawnSlot("boss")
+	if err != nil {
+		t.Fatal(err)
+	}
+	memberWrote("boss")
+	if _, err := reserveSpawnSlot("boss"); err != nil {
+		t.Fatal(err)
+	}
+	old.release()
+	if starts() != 1 {
+		t.Errorf("a create from before the member wrote lowered the new count to %d", starts())
+	}
+	meta := filepath.Join(session.MetaDir(), "boss.json")
+	if err := os.WriteFile(meta, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reserveSpawnSlot("boss"); err == nil {
+		t.Error("a start that cannot be counted was let through")
+	}
+}
+
+func TestTypingAndSendingInTheTerminalCounts(t *testing.T) {
+	childEnv(t)
+	starts := func() int { return readChildMeta(t, "boss").ChildStarts }
+	for _, tc := range []struct {
+		keys []string
+		want int
+	}{
+		{[]string{"\r"}, 7},
+		{[]string{"\x1b[B", "\r"}, 7},
+		{[]string{"\x1b[I", "\x1b[12;40R", "\r"}, 7},
+		{[]string{"\x1b[200~a\rb\x1b[201~"}, 7},
+		{[]string{"ab", "\x1b\r"}, 7},
+		{[]string{"ab", "\x15", "\r"}, 7},
+		{[]string{"g", "o", "\r"}, 0},
+		{[]string{"\x1b[200~go on\x1b[201~", "\r"}, 0},
+		{[]string{"続けて\r"}, 0},
+	} {
+		UpdateSessionMeta("boss", func(m *session.Meta) bool { m.ChildStarts = 7; return true })
+		forgetTypedInput("boss")
+		for _, k := range tc.keys {
+			NoteMemberTyped("boss", []byte(k))
+		}
+		if got := starts(); got != tc.want {
+			t.Errorf("%q: %d, want %d", tc.keys, got, tc.want)
 		}
 	}
 }
@@ -161,13 +339,13 @@ func TestTheStartsOfAParentAreCapped(t *testing.T) {
 	}); !ok {
 		t.Fatal("no parent")
 	}
-	if err := reserveSpawnSlot("boss"); err != nil {
+	slot, err := reserveSpawnSlot("boss")
+	if err != nil {
 		t.Fatalf("the last start: %v", err)
 	}
-	if err := reserveSpawnSlot("boss"); err == nil {
+	if _, err := reserveSpawnSlot("boss"); err == nil {
 		t.Fatal("one more than the cap was let through")
 	}
-	slot := &spawnSlot{parent: "boss"}
 	if err := slot.publish(session.Meta{Name: "last", Kind: session.KindClaude, Origin: session.OriginSession, OriginSession: "boss"}); err != nil {
 		t.Fatal(err)
 	}

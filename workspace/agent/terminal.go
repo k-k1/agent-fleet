@@ -315,6 +315,7 @@ func gatedInput(name string, done *atomic.Bool, write func(), b []byte) bool {
 	sessionx.NotePersonKeys(name, b)
 	write()
 	sessionx.NotePersonKeys(name, b)
+	sessionx.NoteMemberTyped(name, b)
 	return true
 }
 

@@ -429,8 +429,14 @@ func shelveIfStopped(ctx context.Context, name, parent string) (string, error) {
 	case in.owed:
 		return archiveSkipNeedsMember, nil
 	}
-	if parent != "" && queuedInputFor(name) {
-		return archiveSkipQueued, nil
+	if parent != "" {
+		queued, err := queuedInputFor(name)
+		if err != nil {
+			return "", fmt.Errorf("could not tell whether input is queued: %w", err)
+		}
+		if queued {
+			return archiveSkipQueued, nil
+		}
 	}
 	if parent != "" && !turnFinished(m) {
 		return archiveSkipUnfinished, nil

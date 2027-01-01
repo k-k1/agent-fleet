@@ -936,6 +936,9 @@ type Meta struct {
 	FinishedStopAt string `json:"finishedStopAt,omitempty"`
 	// ChildStarts counts the sessions this one started since its member last wrote to it.
 	ChildStarts int `json:"childStarts,omitempty"`
+	// ChildStartsEpoch counts the resets of ChildStarts, so a failed create gives its start back
+	// only to the count it was taken from.
+	ChildStartsEpoch int `json:"childStartsEpoch,omitempty"`
 	// ShelfRevision identifies one stay on the shelf across an incomplete space restore.
 	ShelfRevision string `json:"shelfRevision,omitempty"`
 	// Locked pins the session against deletion: /stop (forgetting the meta), DELETE

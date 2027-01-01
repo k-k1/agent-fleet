@@ -13,9 +13,11 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
@@ -51,8 +53,11 @@ var archiveChildAdvice = map[string]string{
 }
 
 // HandleArchiveChild (POST /sessions/{name}/archive-child {"parent": p}) archives name for the
-// session that started it. Only the Agent's own MCP server calls it: the route is not in the
-// Control Plane's proxy.
+// session that started it. The route is not in the Control Plane's proxy.
+//
+// "parent" is the caller's word. The "own children only" rule binds the MCP tool, which sends its
+// own session's name; a process holding the Agent's token can name any session, as it can call
+// every other route of this Agent.
 func HandleArchiveChild(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	var req struct {
@@ -101,29 +106,62 @@ func childSkipReason(m session.Meta, parent string) string {
 	return ""
 }
 
-// queuedInputFor reports input the session has not been given yet.
-func queuedInputFor(name string) bool {
-	return agents.HeldCount(name) > 0 || len(agents.PendingPeers(name)) > 0
-}
+// queuedInputFor reports input the session has not been given yet. An error means it could not be
+// told, which refuses the archive: archiving drops what is queued.
+func queuedInputFor(name string) (bool, error) { return agents.QueuedInput(name) }
 
-// turnFinished reports that the stopped session m is known to have ended its last turn. With a
-// status record, the record says so; a stop removes it, and then the halt's own observation does
-// (Meta.FinishedStopAt, which a later start and stop replaces).
+// turnFinished reports that the stopped session m is known to have ended its last turn.
+//
+// A Managed session is judged by what its halt saw and by nothing else (Meta.FinishedStopAt): its
+// runtime is shared and outlives the Agent, so an ended turn left in the status record says nothing
+// about a later input that an Agent which died never recorded. Any other session is judged by its
+// status record, and by the halt's observation once the stop removed that.
 func turnFinished(m session.Meta) bool {
-	sid := session.UUID(m.Dir, m.Name)
-	if _, ok := status.Read(sid); ok {
-		return status.LatestTurnEndExact(sid).At != ""
+	if m.DriverKind() != session.DriverManaged {
+		sid := session.UUID(m.Dir, m.Name)
+		if _, ok := status.Read(sid); ok {
+			return status.LatestTurnEndExact(sid).At != ""
+		}
 	}
 	return m.FinishedStopAt != "" && m.FinishedStopAt == m.StoppedAt
 }
 
 // idleAtHalt reports, before a halt drops the process, that no turn is running or queued and the
-// last one ended.
+// last one ended. A Managed session without a handle here is not known to be idle. The caller holds
+// the session's exclusive gate, so no input arrives between this and the stop (haltProving).
 func idleAtHalt(m session.Meta) bool {
-	if m.DriverKind() == session.DriverManaged && (managedBusy(m) || managedInFlight(m)) {
+	if m.DriverKind() == session.DriverManaged && (!ManagedAlive(m) || managedBusy(m) || managedInFlight(m)) {
 		return false
 	}
 	return status.LatestTurnEndExact(session.UUID(m.Dir, m.Name)).At != ""
+}
+
+// forgetFinishedStop drops the proof an earlier stop left: the session runs again.
+func forgetFinishedStop(name string) {
+	UpdateSessionMeta(name, func(m *session.Meta) bool {
+		if m.FinishedStopAt == "" {
+			return false
+		}
+		m.FinishedStopAt = ""
+		return true
+	})
+}
+
+// haltProveWait bounds the wait for the gate ahead of a halt. A halt that cannot have it stops the
+// session all the same and records no proof. A test seam.
+var haltProveWait = 5 * time.Second
+
+// haltProving is haltSessionMeta for a caller that holds no lease on the session: it stops under
+// the exclusive gate, which is what lets the stop record that it found the session finished.
+func haltProving(m session.Meta) (session.Meta, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), haltProveWait)
+	defer cancel()
+	x, err := lifegate.Lock(ctx, m.Name)
+	if err != nil {
+		return haltSessionMeta(m)
+	}
+	defer x.Unlock()
+	return haltSession(m, true, true)
 }
 
 // provenStop reports that m's stop is proven for a parent's archive although stopUnprovable says
@@ -146,14 +184,6 @@ func spawnStartsRefusal(have int) error {
 		have, session.SpawnStartsPerMember)
 }
 
-// countChildStart records one session that parent started. The caller holds spawnInflight.mu.
-func countChildStart(parent string) {
-	UpdateSessionMeta(parent, func(m *session.Meta) bool {
-		m.ChildStarts++
-		return true
-	})
-}
-
 // memberWrote starts the count of the sessions name started again: its member wrote to it. Only
 // input attributed to the member calls it — never a peer, a watch, /mcp, a queue or a schedule.
 func memberWrote(name string) {
@@ -164,6 +194,7 @@ func memberWrote(name string) {
 	}
 	UpdateSessionMeta(name, func(m *session.Meta) bool {
 		m.ChildStarts = 0
+		m.ChildStartsEpoch++ // a create in flight must not give its start back into the new count
 		return true
 	})
 }

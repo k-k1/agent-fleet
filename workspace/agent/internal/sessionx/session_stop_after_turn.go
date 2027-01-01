@@ -219,7 +219,7 @@ func StopArmedSession(name string) error {
 	if _, live := session.StopArmedAt(m, time.Now()); !live {
 		return nil // released or expired between the decision and here
 	}
-	halted, err := haltSessionMeta(m) // consumes the arm itself, on every one of its exits
+	halted, err := haltProving(m) // consumes the arm itself, on every one of its exits
 	if err != nil {
 		return err
 	}

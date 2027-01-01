@@ -162,7 +162,7 @@ func TestALaterTurnIsNotTheRunsToStop(t *testing.T) {
 			markArchived(&session.Meta{Name: "other"})
 			setStopArm("other", false)
 		},
-		"a halt":        func() { stampHalted(readBack(t, "other"), false) },
+		"a halt":        func() { stampHalted(readBack(t, "other"), false, false) },
 		"a new process": func() { recordProcessStarted(readBack(t, "other")); setStopArm("other", false) },
 	} {
 		agents.NotePrompt("other", run.Time)

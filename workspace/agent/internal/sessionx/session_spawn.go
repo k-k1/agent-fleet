@@ -75,7 +75,10 @@ func countChildren(parent string) int {
 // twice: a parent with one child and one launch in flight reads as three, and the next
 // legitimate create is refused against a fleet that does not exist yet. The launch is the slow
 // part (tmux, a worktree), so that window is not small.
-func reserveSpawnSlot(parent string) error {
+//
+// The start is counted on the parent's meta here, before anything is launched, so that neither a
+// failed write nor an Agent that dies after the child exists leaves it uncounted.
+func reserveSpawnSlot(parent string) (*spawnSlot, error) {
 	spawnInflight.mu.Lock()
 	defer spawnInflight.mu.Unlock()
 	// Read the limit here, not once at startup: it is a user setting now (Settings > Agents >
@@ -84,23 +87,33 @@ func reserveSpawnSlot(parent string) error {
 	// Read under the same lock retire's wait takes, so a create either sees the mark and is
 	// refused, or is counted before retire looks for creates in flight.
 	if m, ok := session.ReadMeta(parent); ok && isRetired(m) {
-		return errors.New("このセッションは retire 済みのため、子セッションを作れません（Console で再開すると解除されます）")
+		return nil, errors.New("このセッションは retire 済みのため、子セッションを作れません（Console で再開すると解除されます）")
 	}
 	if m, ok := session.ReadMeta(parent); ok {
-		if err := spawnStartsRefusal(m.ChildStarts + spawnInflight.n[parent]); err != nil {
-			return err
+		if err := spawnStartsRefusal(m.ChildStarts); err != nil {
+			return nil, err
 		}
 	}
 	limit := session.SpawnChildLimit()
 	if have := countChildren(parent) + spawnInflight.n[parent]; have >= limit {
-		return fmt.Errorf("このセッションは既に子セッションを %d 本持っています（上限 %d）。"+
+		return nil, fmt.Errorf("このセッションは既に子セッションを %d 本持っています（上限 %d）。"+
 			"list_child_sessions で状態を確かめ、終わった子は archive_child_session でアーカイブしてください。"+
 			"それ以外の不要な子は利用者に Console での削除・アーカイブを頼んでください"+
 			"（%s）",
 			have, limit, stoppedChildSlotNote())
 	}
+	slot := &spawnSlot{parent: parent}
+	_, counted, err := updateSessionMetaChecked(parent, func(m *session.Meta) bool {
+		m.ChildStarts++
+		slot.epoch = m.ChildStartsEpoch
+		return true
+	})
+	if err != nil {
+		return nil, fmt.Errorf("子セッションの起動回数を記録できませんでした: %w", err)
+	}
+	slot.counted = counted
 	spawnInflight.n[parent]++
-	return nil
+	return slot, nil
 }
 
 // stoppedChildSlotNote says when a stopped child drops out of the child count on its own, for the refusal
@@ -134,6 +147,9 @@ func stoppedTTLPhrase(d time.Duration) string {
 type spawnSlot struct {
 	parent string
 	done   bool
+	// counted and epoch say which count this create's start was added to (Meta.ChildStarts).
+	counted bool
+	epoch   int
 }
 
 // publish writes the child's meta and hands the slot back **in one critical section**.
@@ -152,7 +168,6 @@ func (s *spawnSlot) publish(m session.Meta) error {
 	if err := session.WriteMetaChecked(m); err != nil {
 		return err
 	}
-	countChildStart(s.parent)
 	s.releaseLocked()
 	return nil
 }
@@ -166,6 +181,15 @@ func (s *spawnSlot) release() {
 	}
 	spawnInflight.mu.Lock()
 	defer spawnInflight.mu.Unlock()
+	if !s.done && s.counted { // no child came of it: give the start back
+		UpdateSessionMeta(s.parent, func(m *session.Meta) bool {
+			if m.ChildStartsEpoch != s.epoch || m.ChildStarts == 0 {
+				return false
+			}
+			m.ChildStarts--
+			return true
+		})
+	}
 	s.releaseLocked()
 }
 

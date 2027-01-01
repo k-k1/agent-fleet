@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"bytes"
+	"regexp"
 	"sync"
 	"time"
 
@@ -51,6 +52,53 @@ func typedTraits(m session.Meta) (agents.LiveStateTraits, bool) {
 func NotePersonKeys(name string, b []byte) {
 	if bytes.ContainsAny(b, "\r\n") {
 		agents.NotePersonEnter(name)
+	}
+}
+
+// typedUnsent holds the sessions whose member typed text into the terminal that no Enter has sent.
+var typedUnsent = map[string]bool{} // under typedMu
+
+var terminalSequence = regexp.MustCompile("\x1b(\\[[0-?]*[ -/]*[@-~]|[\\]P^_][^\x07\x1b]*(\x07|\x1b\\\\)?|O.|(?s:.))")
+
+// NoteMemberTyped is called with the bytes the member typed into name's terminal, after they were
+// written. An Enter that follows typed text is the member writing to the session (memberWrote); an
+// Enter alone, keys that answer a menu and the terminal's own replies are not. A line break inside
+// a bracketed paste sends nothing, and Alt-Enter is a line break in the box.
+func NoteMemberTyped(name string, b []byte) {
+	const pasteStart, pasteEnd = "\x1b[200~", "\x1b[201~"
+	typedMu.Lock()
+	text, sent, paste := typedUnsent[name], false, false
+	for s := string(b); s != ""; {
+		if loc := terminalSequence.FindStringIndex(s); loc != nil && loc[0] == 0 {
+			switch s[:loc[1]] {
+			case pasteStart:
+				paste = true
+			case pasteEnd:
+				paste = false
+			}
+			s = s[loc[1]:]
+			continue
+		}
+		switch c := s[0]; {
+		case c == '\r' || c == '\n':
+			if !paste && text {
+				sent, text = true, false
+			}
+		case c == 0x03 || c == 0x15: // Ctrl-C, Ctrl-U: the box is cleared
+			text = false
+		case c > ' ' && c != 0x7f:
+			text = true
+		}
+		s = s[1:]
+	}
+	if text {
+		typedUnsent[name] = true
+	} else {
+		delete(typedUnsent, name)
+	}
+	typedMu.Unlock()
+	if sent {
+		memberWrote(name)
 	}
 }
 
@@ -163,6 +211,7 @@ func forgetTypedInput(name string) {
 	typedMu.Lock()
 	defer typedMu.Unlock()
 	delete(typedInputs, name)
+	delete(typedUnsent, name)
 }
 
 // latestTurnStart is when m's latest turn started, "" when none was seen, and whether a send is

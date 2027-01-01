@@ -281,13 +281,14 @@ func (c *createRun) refuseStart() bool {
 	if !c.checkCoordinatorChild() {
 		return false
 	}
-	if err := reserveSpawnSlot(c.spawnParent); err != nil {
+	slot, err := reserveSpawnSlot(c.spawnParent)
+	if err != nil {
 		httpx.WriteErr(c.w, http.StatusConflict, "spawn_budget", err.Error())
 		return false
 	}
 	// The slot is handed over to the child's meta as that meta is written (spawnSlot.publish
 	// — the two are one atomic step). The caller's deferred release is the failure net.
-	c.slot = &spawnSlot{parent: c.spawnParent}
+	c.slot = slot
 	return true
 }
 

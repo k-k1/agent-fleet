@@ -710,7 +710,7 @@ func TestPendingPeerKeptByHaltDroppedByArchiveAndTrash(t *testing.T) {
 		}
 	}
 	put()
-	if _, err := haltSession(m, true); err != nil {
+	if _, err := haltSession(m, true, false); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(agents.PendingPeers(name)); n != 1 {

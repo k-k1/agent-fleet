@@ -161,6 +161,9 @@ func HandleSessionTurn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// /turn carries no origin: what it sends counts as the member's own, as on the Managed route.
+	if !byAssistant(r) {
+		memberWrote(name)
+	}
 	sent, ok := submitPromptTUI(r.Context(), lease, w, name, pane, req.Prompt, req.ConfirmSubmit, true)
 	if !ok {
 		return

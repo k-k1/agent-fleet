@@ -598,6 +598,33 @@ func readSpool(sub, name, suffix string) ([]heldPeer, error) {
 	return out, unread
 }
 
+// QueuedInput reports whether anything is saved for name that it has not been given: a held input
+// or a peer message waiting for it. It reads the directories only, so that a file which cannot be
+// read or decoded counts as input rather than being dropped, and an error when a directory cannot
+// be listed.
+func QueuedInput(name string) (bool, error) {
+	if !heldName(name) {
+		return false, nil
+	}
+	for _, sub := range []string{heldSubdir, pendingSubdir} {
+		ents, err := os.ReadDir(spoolDir(sub, name))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		for _, e := range ents {
+			n := e.Name()
+			if !e.IsDir() && !strings.HasPrefix(n, ".") && (strings.HasSuffix(n, ".json") ||
+				strings.HasSuffix(n, unconfirmedStartExt) || strings.HasSuffix(n, unconfirmedSteerExt)) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 // HeldCount is the number of inputs held for session name.
 func HeldCount(name string) int { return len(loadHeld(name)) }
 

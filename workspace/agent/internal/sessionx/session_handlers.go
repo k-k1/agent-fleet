@@ -1539,7 +1539,7 @@ func WriteTrashErr(w http.ResponseWriter, code string, err error) {
 // It does NOT promote the carry-over (docs/log/75 P5): promoting is what tells a person "this
 // session is waiting for your answer", and the session is about to go to the trash — the
 // notice would point at a session that is gone.
-func HaltSession(m session.Meta) (session.Meta, error) { return haltSession(m, false) }
+func HaltSession(m session.Meta) (session.Meta, error) { return haltSession(m, false, false) }
 
 // HaltSessionForRepoDelete keeps the halt button's resumable row and waits for
 // any per-session Managed child to exit before the working copy is snapshotted.
@@ -1627,7 +1627,7 @@ func HandleHaltSession(w http.ResponseWriter, r *http.Request) {
 		// operator's intent (cancel the instruction) does not depend on liveness.
 		chatx.DisarmSessionReport(name)
 	}
-	m, err := haltSessionMeta(m)
+	m, err := haltProving(m)
 	if body.DisarmReport {
 		// The operator withdrew its instructions, so its prompts held for the next start go
 		// too (#1257); peer messages and scheduled prompts stay. After the halt, so the live
@@ -1649,11 +1649,12 @@ func HandleHaltSession(w http.ResponseWriter, r *http.Request) {
 // ordering that was learned the hard way — the carry-over promoted before the process that
 // holds the interaction dies, the bridge disconnected before the pane goes, agy given its
 // graceful quit — and a second folding path silently misses them (ADR 0055 decision 12).
-func haltSessionMeta(m session.Meta) (session.Meta, error) { return haltSession(m, true) }
+func haltSessionMeta(m session.Meta) (session.Meta, error) { return haltSession(m, true, false) }
 
 // haltSession is haltSessionMeta with the carry-over promotion made optional: true for every
-// halt that leaves a resumable row behind, false only for a delete (HaltSession).
-func haltSession(m session.Meta, promote bool) (session.Meta, error) {
+// halt that leaves a resumable row behind, false only for a delete (HaltSession). prove lets the
+// stop record that it found the session finished; only haltProving, which holds the gate, sets it.
+func haltSession(m session.Meta, promote, prove bool) (session.Meta, error) {
 	name := m.Name
 	// First, and also for a session that is already stopped: a token of a pane that ended by
 	// itself may still be within its lifetime.
@@ -1665,14 +1666,15 @@ func haltSession(m session.Meta, promote bool) (session.Meta, error) {
 		if promote {
 			PromoteCarriedFor(m)
 		}
-		finished := idleAtHalt(m) // before the handle and the record go
+		finished := prove && idleAtHalt(m) // before the handle and the record go
+		alive := ManagedAlive(m)
 		// halt on managed means dropping the runtime handle; the daemon is shared, so it
 		// keeps running. The meta stays, so the row reads as stopped (resumable) — the same
 		// semantics as tui's kill-session. DropHandle aborts the running turn.
 		dropManagedRuntime(m)
 		status.Remove(session.UUID(m.Dir, name))
 		fleetgraph.RecordDeath(name, "", 0, 0) // halt: a deliberate stop, same as write site ②
-		return stampHalted(m, finished), nil
+		return stampHalted(m, finished, !alive), nil
 	}
 	tn := session.TmuxName(name)
 	if !tmuxx.HasSession(tn) {
@@ -1689,7 +1691,7 @@ func haltSession(m session.Meta, promote bool) (session.Meta, error) {
 	if promote {
 		PromoteCarriedFor(m)
 	}
-	finished := idleAtHalt(m) // before the pane and the record go
+	finished := prove && idleAtHalt(m) // before the pane and the record go
 	// Kinds that only flush their resume state on a graceful exit (agy) get a
 	// chance to quit on their own; true = the pane already ended, skip the kill.
 	stopped := false
@@ -1705,7 +1707,7 @@ func haltSession(m session.Meta, promote bool) (session.Meta, error) {
 	// Stamp StoppedAt now so the prune TTL starts here (HandleListSessions would
 	// otherwise stamp it on the next poll; doing it here keeps the wire consistent).
 	fleetgraph.RecordDeath(name, "", 0, 0) // halt: a deliberate stop, same as write site ②
-	return stampHalted(m, finished), nil
+	return stampHalted(m, finished, false), nil
 }
 
 // stampHalted records a halt on the meta as it is on disk now, not on m: m was read before a
@@ -1714,14 +1716,18 @@ func haltSession(m session.Meta, promote bool) (session.Meta, error) {
 // the arm whoever pressed it (docs/log/85): left on disk it would ride through the resume and
 // fold the session away again at the end of a turn nobody armed. m, stamped the same way, is
 // what comes back when the meta is gone (deleted meanwhile — nothing to write).
-func stampHalted(m session.Meta, finished bool) session.Meta {
+//
+// finished records the proof of a finished turn; keep carries the proof of the stop before over to
+// this one, for a stop that found nothing running to look at.
+func stampHalted(m session.Meta, finished, keep bool) session.Meta {
 	defer invalidateOverviewFacts(m.Name)
 	agents.NotePrompt(m.Name, time.Time{}) // before the arm is cleared (setRunStopArm)
 	stoppedAt := time.Now().Format(time.RFC3339)
 	halt := func(cur *session.Meta) bool {
+		proved := finished || (keep && cur.FinishedStopAt != "" && cur.FinishedStopAt == cur.StoppedAt)
 		cur.StoppedAt = stoppedAt
 		cur.FinishedStopAt = ""
-		if finished {
+		if proved {
 			cur.FinishedStopAt = stoppedAt
 		}
 		cur.StopAfterTurnAt = ""
