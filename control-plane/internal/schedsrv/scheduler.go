@@ -159,8 +159,16 @@ type Scheduler struct {
 	gateStore  schedGateStore
 	gateRunner schedGateRunner
 	// queue is the message queues' work (internal/memosrv/delivery.go). Unset, the tick does none.
-	queue                memoQueueTick
+	queue memoQueueTick
+	// assistant answers the Assistant's starts that are due (assistant_wake.go). Unset, none.
+	assistant            func(context.Context, time.Time) []func(context.Context)
 	PendingLimitResumeID func(context.Context, string, string) string
+}
+
+// WithAssistantWake has the tick start the workspaces that members allowed for the daily summary.
+func (sc *Scheduler) WithAssistantWake(due func(context.Context, time.Time) []func(context.Context)) *Scheduler {
+	sc.assistant = due
+	return sc
 }
 
 func New(st Store, firer Firer, interval time.Duration) *Scheduler {
@@ -215,6 +223,9 @@ func (sc *Scheduler) TickAt(ctx context.Context, now time.Time) {
 		} else {
 			_, wakes = sc.queue.Dispatch(ctx, now, 0)
 		}
+	}
+	if sc.assistant != nil {
+		wakes = append(wakes, sc.assistant(ctx, now)...)
 	}
 	if _, _, err := schedlimit.ReleaseHeld(ctx, sc.store, now, RetryWindow, sc.PendingLimitResumeID); err != nil {
 		log.Printf("scheduler: release held usage-limit resumes: %v", err)

@@ -7,9 +7,10 @@ import { useToast } from "../../ui/ToastProvider.tsx";
 import { useT } from "../../lib/i18n/index.ts";
 import { getFoldScopeRev, subscribeFoldScope } from "../../lib/foldStore.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
-import { assistantVoice, setAssistantVoice } from "./api.ts";
+import { assistantVoice, assistantWake, setAssistantVoice, setAssistantWake } from "./api.ts";
 import { wasTold } from "./api.ts";
-import type { Quiet, SourceChoice, Voice } from "./api.ts";
+import type { Quiet, SourceChoice, Voice, Wake } from "./api.ts";
+import { errText } from "../../core/api/client.ts";
 import { sourceName } from "./facts.ts";
 import { useSettingsChanged } from "./open.ts";
 import { clock, destinationName, summaryTime } from "./FirstMessage.tsx";
@@ -53,7 +54,10 @@ function Of({ running }: { running: boolean }) {
     <section className="ds-group">
       <h4 className="ds-title">{tr("asst.main.voice.title")}</h4>
       {!running || !voice ? (
-        <p className="muted ds-note">{tr(!running ? "asst.main.voice.stopped" : voice === null ? "asst.main.voice.unreadable" : "common.loading")}</p>
+        <>
+          <p className="muted ds-note">{tr(!running ? "asst.main.voice.stopped" : voice === null ? "asst.main.voice.unreadable" : "common.loading")}</p>
+          {!running && <WakeRows />}
+        </>
       ) : (
         <>
           <Row data-settings-item="assistant.writes" label={tr(voice.limit === undefined ? "asst.main.voice.daily" : "asst.main.voice.writes")}>
@@ -68,6 +72,7 @@ function Of({ running }: { running: boolean }) {
               <p className="muted ds-note">{tr("asst.main.voice.note_hour")}</p>
             </>
           )}
+          <WakeRows key={`${voice.off} ${voice.hour}`} canStart={!!voice.canStart} />
           {voice.limit !== undefined && voice.quiet && <Day limit={voice.limit} quiet={voice.quiet} change={change} />}
           <Row data-settings-item="assistant.extracts" label={tr("asst.main.voice.extracts")}>
             <OnOff value={voice.extracts} onChange={(v) => void change({ extracts: v })} />
@@ -92,6 +97,55 @@ function Of({ running }: { running: boolean }) {
         </>
       )}
     </section>
+  );
+}
+
+// The start of a stopped workspace, which the Control Plane holds. canStart is what the running Agent
+// says of itself; without it the workspace is stopped, and what is held can be changed, the pause too.
+function WakeRows({ canStart }: { canStart?: boolean }) {
+  const tr = useT();
+  const toast = useToast();
+  const stopped = canStart === undefined;
+  const [wake, setWake] = useState<Wake | null>(null); // null: not readable, or a Control Plane without it
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let gone = false;
+    void assistantWake()
+      .catch(() => null)
+      .then((w) => !gone && setWake(w && "available" in w ? w : null));
+    return () => {
+      gone = true;
+    };
+  }, []);
+  const change = async (c: { wake: boolean } | { paused: boolean }) => {
+    if (busy) return;
+    setBusy(true);
+    const rev = getFoldScopeRev();
+    const w = await setAssistantWake(c).catch(() => null);
+    if (rev !== getFoldScopeRev()) return; // of another user or tenant
+    if (w && "available" in w) setWake(w);
+    else toast((w && errText(w.error)) || tr("asst.main.voice.failed"), { kind: "error" });
+    setBusy(false);
+  };
+  if (!wake) return null;
+  // One that is on can always be turned off.
+  const offered = wake.wake || (wake.available && (stopped ? wake.held : canStart));
+  return (
+    <>
+      {stopped && wake.held && (
+        <Row data-settings-item="assistant.writes" label={tr("asst.main.voice.writes")}>
+          <OnOff value={!wake.paused} onChange={(v) => void change({ paused: !v })} />
+        </Row>
+      )}
+      {offered && (
+        <>
+          <Row data-settings-item="assistant.wake" label={tr("asst.main.voice.wake")}>
+            <OnOff value={wake.wake} onChange={(v) => void change({ wake: v })} />
+          </Row>
+          <p className="muted ds-note">{tr(wake.available ? "asst.main.voice.note_wake" : "asst.main.voice.note_wake_off")}</p>
+        </>
+      )}
+    </>
   );
 }
 

@@ -24,9 +24,13 @@ type wakeRetryRuntime struct {
 	starts   atomic.Int32
 	startErr error
 	homeTask bool
+	onState  func()
 }
 
 func (r *wakeRetryRuntime) State(context.Context) string {
+	if r.onState != nil {
+		r.onState()
+	}
 	if r.running.Load() {
 		return "running"
 	}

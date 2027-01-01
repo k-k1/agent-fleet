@@ -619,6 +619,7 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("GET /assistant/facts", assistfacts.Handle)
 	// Its main conversation (decision 2), joined with the facts the Control Plane hands down.
 	mux.HandleFunc("POST /assistant/main", assistmain.HandleOpen)
+	mux.HandleFunc("POST /assistant/summary-run", assistmain.HandleSummaryRun)
 	mux.HandleFunc("POST /assistant/read", assistmain.HandleRead)
 	mux.HandleFunc("GET /assistant/messages/{id}", assistmain.HandleMessage)
 	mux.HandleFunc("POST /assistant/screen", assistmain.HandleScreen)

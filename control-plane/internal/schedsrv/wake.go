@@ -58,6 +58,8 @@ type WakeFirer struct {
 	// tying them together would make a wedged session hold a fire slot for the whole boot
 	// budget, on a workspace that is demonstrably up.
 	sessionReadyTimeout time.Duration
+	// Clock is the time of day, nil for time.Now. Tests set it.
+	Clock func() time.Time
 	// readyInterval is the poll gap for awaitSessionReady (0 -> 1s). Tests set it small.
 	readyInterval time.Duration
 	// releases counts keep-alive releases that are scheduled and not yet finished, so a
