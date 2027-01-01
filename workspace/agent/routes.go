@@ -646,6 +646,8 @@ func buildMux() *http.ServeMux {
 	// The Agent's own copies of the preferences and the instructions (ADR 0160 decision 7).
 	mux.HandleFunc("GET /settings-backup", settingsbackup.HandleGet)
 	mux.Handle("POST /settings-backup", memberorigin.Require(1<<10, http.HandlerFunc(settingsbackup.HandlePost)))
+	mux.HandleFunc("GET /settings-backup/copy", settingsbackup.HandleCopy)
+	mux.HandleFunc("POST /settings-scan", settingsbackup.HandleScan)
 	mux.Handle("POST /settings-restore", memberorigin.Require(maxRestoreBytes, http.HandlerFunc(handleSettingsRestore)))
 	mux.HandleFunc("GET /user-notes", handleUserNotesGet)
 	mux.HandleFunc("PUT /user-notes", handleUserNotesPut)

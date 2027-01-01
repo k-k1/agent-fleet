@@ -7,6 +7,9 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
+	"sort"
+	"syscall"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
@@ -114,4 +117,80 @@ func HandlePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeStatus(w, made)
+}
+
+// maxScanBytes bounds what one download asks to have scanned, and maxCopyBytes what a copy is read
+// up to: a copy is the preferences and the instructions, each far smaller.
+const (
+	maxScanBytes = 1 << 20
+	maxCopyBytes = 1 << 20
+)
+
+// HandleScan answers which of the named values the secret scan flags, for the download a member
+// makes by hand: the same rules as the copies, over what the Control Plane holds too. It reads
+// nothing and writes nothing.
+func HandleScan(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Values map[string]any `json:"values"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, maxScanBytes)).Decode(&req) != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "the values could not be read")
+		return
+	}
+	out := []string{}
+	for k, v := range req.Values {
+		if flagged(k, v) {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	httpx.WriteJSON(w, http.StatusOK, scanWire{Flagged: out})
+}
+
+// scanWire is the POST /settings-scan response.
+type scanWire struct {
+	Flagged []string `json:"flagged"`
+}
+
+// HandleCopy answers one copy as it is on disk, for the restore screen. A session can write the
+// folder, so the content is untrusted, and only a name list() would show is read.
+func HandleCopy(w http.ResponseWriter, r *http.Request) {
+	name := r.URL.Query().Get("name")
+	if _, ok := parseName(name); !ok {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "that is not a copy")
+		return
+	}
+	b, err := readCopy(filepath.Join(Dir(), name))
+	if errors.Is(err, os.ErrNotExist) {
+		httpx.WriteErr(w, http.StatusNotFound, "not_found", "the copy is gone")
+		return
+	}
+	if err != nil || !json.Valid(b) {
+		httpx.WriteErr(w, http.StatusInternalServerError, "read_failed", "the copy could not be read")
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, copyWire{Text: string(b)})
+}
+
+// copyWire is the GET /settings-backup/copy response. The file goes as text: it is parsed by the
+// screen the way a file the member picks is.
+type copyWire struct {
+	Text string `json:"text"`
+}
+
+// readCopy reads a plain file of a copy's size: not a link or a pipe put under a copy's name.
+func readCopy(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > maxCopyBytes {
+		return nil, errors.New("not a copy")
+	}
+	return io.ReadAll(io.LimitReader(f, maxCopyBytes))
 }

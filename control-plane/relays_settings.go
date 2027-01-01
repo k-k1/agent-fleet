@@ -26,6 +26,8 @@ var settingsRelays = []agentRelay{
 	// User instructions (docs/log/60 / ADR 0042) — the source of truth and its
 	// destinations are both inside the container, so this is only an Agent relay.
 	{route: "GET /api/settings-backup"},
+	{route: "GET /api/settings-backup/copy"},
+	{route: "POST /api/settings-scan"},
 	{route: "POST /api/settings-backup", sign: signBody},
 	{route: "POST /api/settings-restore", sign: signBody},
 	{route: "GET /api/user-notes"},
