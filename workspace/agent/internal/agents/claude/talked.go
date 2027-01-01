@@ -109,7 +109,11 @@ func startFreshLocked(slot string) error {
 		return err
 	}
 	saveSID(slot, next)
-	saved(slot)
+	// The member left the conversation behind, an unsaved change included.
+	unsaved.Remove(slot)
+	held.Lock()
+	delete(held.chains, slot)
+	held.Unlock()
 	forgetClaims()
 	talked.Remove(slot)
 	status.Remove(slot)

@@ -434,16 +434,12 @@ func TestAnotherSessionsIDsAreNotTaken(t *testing.T) {
 			t.Errorf("%s: read %s", id, path)
 		}
 	}
-	if err := chains.Write(testSlotSID, conversationChain{Current: convC}); err != nil {
+	if err := chains.Write(testSlotSID, conversationChain{Retired: []string{convC}}); err != nil {
 		t.Fatal(err)
 	}
-	sids.Write(testSlotSID, convC)
 	talked.Write(testSlotSID, convC)
 	if id, _ := talkedID(testSlotSID); LiveSID(testSlotSID) != testSlotSID || recordedLogID(testSlotSID) != testSlotSID || id == convC {
 		t.Errorf("resume %q, backup %q, talked %q", LiveSID(testSlotSID), recordedLogID(testSlotSID), id)
-	}
-	if !strings.Contains(buildProgram(testSlotSID, "", "", "", "", "", true), "--resume '"+testSlotSID+"'") {
-		t.Error("the launch resumes another session's conversation")
 	}
 	if LiveSID(theirs) != convC {
 		t.Errorf("the owner lost it: %q", LiveSID(theirs))
@@ -626,6 +622,8 @@ func TestEveryReaderOfALedgerIsListed(t *testing.T) {
 		"talked.go:talkedID":             "asks ownsConversation",
 		"talked.go:lostTranscript":       "compares with the chain of this slot, then talkedID",
 		"unsaved.go:saveHeld":            "writes back what moveConversationAt checked",
+		"unsaved.go:saved":               "compares the note with the ids just written",
+		"chain.go:settleDisputed":        "asks ownsConversation",
 		"unsaved.go:ConversationUnsaved": "a state, no id",
 	}
 	reads := regexp.MustCompile(`\b(sids|talked|chains|unsaved)\.Read\(|\breadChain\(|\bheldChain\(`)
@@ -740,3 +738,99 @@ func forgetHeld() {
 }
 
 func init() { claimsTTL = 0 }
+
+// Two ledgers from before the check name one id. The slot in it keeps it while the other has only
+// retired it; the other never takes it, not when the first has moved on either.
+func TestAnIDTwoOldLedgersHoldIsNobodysOnceRetired(t *testing.T) {
+	cfg := isolateSlot(t)
+	other := session.Meta{Name: "other", Kind: session.KindClaude, Dir: t.TempDir()}
+	session.WriteMeta(other)
+	owner := session.UUID(other.Dir, other.Name)
+	later := session.Meta{Name: "later", Kind: session.KindClaude, Dir: t.TempDir()}
+	session.WriteMeta(later)
+	slot := session.UUID(later.Dir, later.Name)
+	shared := writeConversation(t, cfg, convB, userRow("b", "2027-01-01T00:00:00Z", "shared"))
+	writeConversation(t, cfg, slot, userRow("a", "2027-01-01T00:00:00Z", "own"))
+	// The owner is in it and moved long ago; this slot left it since.
+	if err := chains.Write(owner, conversationChain{Current: convB, MovedAt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := chains.Write(slot, conversationChain{Left: []leftConversation{{ID: convB, Lines: 1}}, Retired: []string{convB}, MovedAt: 2}); err != nil {
+		t.Fatal(err)
+	}
+	refused := func(when string) {
+		t.Helper()
+		if moveConversation(slot, convB, "resume") != moveForeign || LiveSID(slot) != slot ||
+			len(ConversationLogs(slot)) != 0 || len(RemovableLogs(slot, []string{shared})) != 0 {
+			t.Errorf("%s: this slot takes the id", when)
+		}
+	}
+	if LiveSID(owner) != convB {
+		t.Errorf("the slot in it lost it: %q", LiveSID(owner))
+	}
+	refused("while the owner is in it")
+	if moveConversation(owner, convC, "clear") != moveTaken {
+		t.Fatal("the owner's reset")
+	}
+	refused("after the owner's reset")
+	if len(ConversationLogs(owner)) != 0 || len(RemovableLogs(owner, []string{shared})) != 0 {
+		t.Error("an id nothing decides was given to one of them")
+	}
+}
+
+// A start whose conversation two slots are in starts fresh, says so above, and leaves the file.
+func TestALaunchOfADisputedConversationStartsFresh(t *testing.T) {
+	cfg := isolateSlot(t)
+	m := session.Meta{Name: "sess", Kind: session.KindClaude, Dir: t.TempDir()}
+	other := session.Meta{Name: "other", Kind: session.KindClaude, Dir: t.TempDir()}
+	session.WriteMeta(m)
+	session.WriteMeta(other)
+	slot, theirs := session.UUID(m.Dir, m.Name), session.UUID(other.Dir, other.Name)
+	shared := writeConversation(t, cfg, convB, userRow("b", "2027-01-01T00:00:00Z", "shared"))
+	writeConversation(t, cfg, slot, userRow("a", "2027-01-01T00:00:00Z", "older"))
+	for _, s := range []string{slot, theirs} {
+		if err := chains.Write(s, conversationChain{Current: convB}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan, err := launchOf(t, m)
+	if err != nil || strings.Contains(plan.Program, "--resume") {
+		t.Fatalf("plan %q err %v, want a fresh start", plan.Program, err)
+	}
+	h := HistoryOf(slot, nil)
+	if h.Base != 1 || !strings.Contains(string(h.Lines[0]), `"gone":true`) {
+		t.Errorf("the mirror does not say so: %d %s", h.Base, h.Lines)
+	}
+	if _, err := os.Stat(shared); err != nil {
+		t.Errorf("the log: %v", err)
+	}
+}
+
+// A hook commits A→C without knowing that the Agent holds A→B: the ledger gets both, in that order,
+// once, and stays on C.
+func TestAHeldSwitchGoesInBeforeWhatAHookWroteSince(t *testing.T) {
+	cfg := isolateSlot(t)
+	writeConversation(t, cfg, testSlotSID, userRow("a1", "2027-01-01T00:00:00Z", "one"))
+	writeConversation(t, cfg, convB, userRow("b1", "2027-01-01T01:00:00Z", "two"))
+	disk := failLedgerWrites(t)
+	if !HoldSwitch(testSlotSID, convB, "clear", time.Now().Add(-time.Minute)) {
+		t.Fatal("not held")
+	}
+	pending, _ := heldChain(testSlotSID)
+	disk()
+	forgetHeld() // the hook is a process of its own
+	if moveConversationAt(testSlotSID, convC, "clear", time.Now(), false) != moveTaken {
+		t.Fatal("the hook's change")
+	}
+	for range 2 {
+		hold(testSlotSID, pending)
+		SaveUnsaved(testSlotSID)
+		c, _ := chains.Read(testSlotSID)
+		if got := leftIDs(testSlotSID); !slices.Equal(got, []string{testSlotSID, convB}) || c.Current != convC || LiveSID(testSlotSID) != convC {
+			t.Fatalf("left %v, current %q", got, c.Current)
+		}
+	}
+	if ConversationUnsaved(testSlotSID) != "" {
+		t.Errorf("still %q", ConversationUnsaved(testSlotSID))
+	}
+}

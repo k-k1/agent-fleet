@@ -220,9 +220,11 @@ func TestTheAgentTakesAChangeFromAHook(t *testing.T) {
 	slot := session.UUID(dir, "s")
 	writeLog(t, cfg, slot, "one")
 	post := func(name string) (int, string) {
-		body := `{"name":"` + name + `","live":"` + clearedSID + `","source":"clear","at":` + strconv.FormatInt(time.Now().UnixNano(), 10) + `}`
+		body := `{"live":"` + clearedSID + `","source":"clear","at":` + strconv.FormatInt(time.Now().UnixNano(), 10) + `}`
 		rec := httptest.NewRecorder()
-		HandleClaudeConversation(rec, httptest.NewRequest(http.MethodPost, "/internal/claude/conversation", strings.NewReader(body)))
+		req := httptest.NewRequest(http.MethodPost, "/sessions/"+name+"/conversation-switch", strings.NewReader(body))
+		req.SetPathValue("name", name)
+		HandleClaudeConversation(rec, req)
 		return rec.Code, rec.Body.String()
 	}
 	if code, _ := post("nobody"); code != http.StatusNotFound {

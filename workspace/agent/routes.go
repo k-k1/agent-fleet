@@ -447,7 +447,7 @@ func buildMux() *http.ServeMux {
 	// state. Internal (Agent REST) only — not proxied by the CP.
 	mux.HandleFunc("POST /chat/report", chatx.HandleChatReport)
 	// A claude hook process hands over a change of conversation it could not write (ADR 0158).
-	mux.HandleFunc("POST /internal/claude/conversation", sessionx.HandleClaudeConversation)
+	mux.HandleFunc("POST /sessions/{name}/conversation-switch", sessionx.HandleClaudeConversation)
 
 	// Assistant templates — configurable chat personas (docs/log/19 Q2). Builtins are
 	// code-injected; user-defined ones are stored under ~/.config/agent-fleet/assistants.

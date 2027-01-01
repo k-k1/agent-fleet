@@ -1,7 +1,7 @@
 package claude
 
 import (
-	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -13,8 +13,9 @@ import (
 // that a ledger or a hook names goes through it: the hook that reports it, LiveSID and with it resume
 // and reading, the backup, deleting and the history (TestEveryReaderOfALedgerIsListed).
 //
-// An id another session holds, now or in its ledger, is not ours. One that both ledgers name (a
-// ledger written before this check) is the earlier claimant's.
+// An id another session holds, now or in its ledger, is not ours. Where two ledgers name one (written
+// before this check), nothing says whose it is: no slot resumes, moves or deletes it, except the one
+// in which it is the live conversation while the others have retired it.
 func ownsConversation(slot, id string) bool {
 	if id == slot {
 		return true
@@ -28,45 +29,24 @@ func ownsConversation(slot, id string) bool {
 		return true
 	}
 	c, _ := readChain(slot)
-	recorded := c.names(id) || sids.Read(slot) == id
-	if !recorded {
-		return false
+	return !theirs.live && c.current(sids.Read(slot)) == id
+}
+
+// current is the id the ledgers of a slot say it is in, sid being the sid ledger's value.
+func (c conversationChain) current(sid string) string {
+	if c.Current != "" {
+		return c.Current
 	}
-	mine := claim{rank(c.MovedAt), slot}
-	return mine.before(theirs)
+	return sid
 }
 
 func (c conversationChain) names(id string) bool {
-	if c.Current == id {
-		return true
-	}
-	for _, l := range c.Left {
-		if l.ID == id {
-			return true
-		}
-	}
-	for _, r := range c.Retired {
-		if r == id {
-			return true
-		}
-	}
-	return false
+	return c.Current == id || slices.Contains(c.Retired, id) ||
+		slices.ContainsFunc(c.Left, func(l leftConversation) bool { return l.ID == id })
 }
 
-type claim struct {
-	at   int64
-	slot string
-}
-
-func (a claim) before(b claim) bool { return a.at < b.at || (a.at == b.at && a.slot < b.slot) }
-
-// rank is when a ledger claimed its ids. Without a time (the sid ledger alone) it comes after any.
-func rank(movedAt int64) int64 {
-	if movedAt > 0 {
-		return movedAt
-	}
-	return math.MaxInt64
-}
+// claim is another slot's hold on an id: live when one of them is in it now.
+type claim struct{ live bool }
 
 // claimsTTL bounds how long the other sessions' records are taken as read: every LiveSID of a slot
 // that has left its own id asks, and reading them all each time is a read per session each.
@@ -85,37 +65,32 @@ func forgetClaims() {
 	claimsMemo.all = nil
 }
 
-// claims are the ids the claude sessions other than slot write or have written, each with its
-// earliest claimant.
+// claims are the holds of the claude sessions other than slot, by id.
 func claims(slot string) map[string]claim {
 	claimsMemo.Lock()
 	defer claimsMemo.Unlock()
 	key := paths.AgentStateDir() + "\x00" + session.MetaDir()
 	if claimsMemo.all == nil || claimsMemo.key != key || time.Since(claimsMemo.at) >= claimsTTL {
 		all := map[string]map[string]claim{}
-		add := func(id string, c claim) {
-			if id == "" {
-				return
-			}
-			if all[id] == nil {
-				all[id] = map[string]claim{}
-			}
-			all[id][c.slot] = c
-		}
 		for _, m := range session.ListMetas() {
 			if m.Kind != session.KindClaude {
 				continue
 			}
 			other := session.UUID(m.Dir, m.Name)
 			c, _ := readChain(other)
-			by := claim{rank(c.MovedAt), other}
-			add(sids.Read(other), by)
-			add(c.Current, by)
+			sid := sids.Read(other)
+			ids := append([]string{sid, c.Current}, c.Retired...)
 			for _, l := range c.Left {
-				add(l.ID, by)
+				ids = append(ids, l.ID)
 			}
-			for _, r := range c.Retired {
-				add(r, by)
+			for _, id := range ids {
+				if id == "" {
+					continue
+				}
+				if all[id] == nil {
+					all[id] = map[string]claim{}
+				}
+				all[id][other] = claim{live: c.current(sid) == id}
 			}
 		}
 		claimsMemo.key, claimsMemo.at, claimsMemo.all = key, time.Now(), all
@@ -123,11 +98,8 @@ func claims(slot string) map[string]claim {
 	out := map[string]claim{}
 	for id, by := range claimsMemo.all {
 		for who, c := range by {
-			if who == slot {
-				continue
-			}
-			if first, ok := out[id]; !ok || c.before(first) {
-				out[id] = c
+			if who != slot {
+				out[id] = claim{live: out[id].live || c.live}
 			}
 		}
 	}

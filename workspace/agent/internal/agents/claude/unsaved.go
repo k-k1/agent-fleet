@@ -50,12 +50,15 @@ func hold(slot string, c conversationChain) {
 	held.chains[slot] = c
 }
 
-// saved drops what was held and the note of it: the ledger on disk is as new.
-func saved(slot string) {
+// saved drops what was held, now that c is on disk, and the note of the unsaved change if c has it.
+// A hook process knows nothing of what the Agent holds, so its write leaves a note about another id.
+func saved(slot string, c conversationChain) {
 	held.Lock()
 	delete(held.chains, slot)
 	held.Unlock()
-	unsaved.Remove(slot)
+	if id := unsaved.Read(slot); id != "" && c.names(id) {
+		unsaved.Remove(slot)
+	}
 }
 
 // HoldSwitch is the Agent's side of HandOffSwitch: it records the change, or keeps it. It reports
@@ -79,20 +82,16 @@ func SaveUnsaved(slot string) {
 
 // saveHeld is SaveUnsaved under the ledger's lock, or where it cannot be taken.
 func saveHeld(slot string) {
-	c, ok := heldChain(slot)
-	if !ok {
+	if _, ok := heldChain(slot); !ok {
 		return
 	}
-	if disk, found := chains.Read(slot); found && disk.MovedAt >= c.MovedAt {
-		saved(slot) // a hook process wrote a newer one
-		return
-	}
+	c, _ := readChain(slot) // what is on disk with the held change put in
 	if err := writeChain(slot, c); err != nil {
 		log.Printf("claude: conversation ledger of %s is still not saved: %v", slot, err)
 		return
 	}
 	saveSID(slot, c.Current)
-	saved(slot)
+	saved(slot, c)
 	forgetClaims()
 }
 

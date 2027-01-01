@@ -364,7 +364,6 @@ GET /imagegen/studios/{id}/persona
 POST /imagegen/studios/{id}/press
 POST /imagegen/studios/{id}/rewind
 PUT /internal-git/token
-POST /internal/claude/conversation
 GET /mcp-elicitations
 POST /mcp-elicitations/answer
 GET /mcp-servers
@@ -481,6 +480,7 @@ POST /sessions/{name}/archive-child
 POST /sessions/{name}/background-stop
 POST /sessions/{name}/carried-answer
 GET /sessions/{name}/committed
+POST /sessions/{name}/conversation-switch
 POST /sessions/{name}/driver
 GET /sessions/{name}/export
 POST /sessions/{name}/fork

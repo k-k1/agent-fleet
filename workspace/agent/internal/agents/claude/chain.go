@@ -14,6 +14,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
@@ -76,11 +77,7 @@ var hookStartedAt = time.Now()
 func readChain(slot string) (conversationChain, bool) {
 	c, ok := chains.Read(slot)
 	if h, holds := heldChain(slot); holds {
-		if !ok || h.MovedAt > c.MovedAt {
-			c, ok = h, true
-		} else {
-			saved(slot) // a hook process wrote a newer one
-		}
+		c, ok = withHeld(slot, c, ok, h), true
 	}
 	if !ok {
 		return conversationChain{}, false
@@ -93,6 +90,38 @@ func readChain(slot string) (conversationChain, bool) {
 		c.Left[i].Lines = min(max(c.Left[i].Lines, 0), maxLeftLines)
 	}
 	return c, true
+}
+
+// withHeld puts the change the Agent holds into the ledger on disk. A hook process may have written
+// since, without knowing of it: what it wrote stays, and its conversation stays current; the held
+// ones go in before, by time. The same change put in twice makes one entry.
+func withHeld(slot string, disk conversationChain, found bool, h conversationChain) conversationChain {
+	if !found || h.MovedAt > disk.MovedAt {
+		return h
+	}
+	if disk.names(h.Current) {
+		return disk
+	}
+	// The held entries first: for a conversation both left, the held change saw it left earlier.
+	left := slices.Clone(h.Left)
+	if lines, _, _ := readConversation(byMtime(leftPaths(slot, h.Current)), false); HasConversation(lines) {
+		at := time.Unix(0, disk.MovedAt).UTC().Format(time.RFC3339)
+		left = append(left, leftConversation{ID: h.Current, At: at, Lines: len(lines)})
+	}
+	for _, l := range disk.Left {
+		if !slices.ContainsFunc(left, func(k leftConversation) bool { return k.ID == l.ID }) {
+			left = append(left, l)
+		}
+	}
+	left = slices.DeleteFunc(left, func(l leftConversation) bool { return l.ID == disk.Current })
+	slices.SortStableFunc(left, func(a, b leftConversation) int { return strings.Compare(a.At, b.At) })
+	for _, id := range append(slices.Clone(h.Retired), h.Current) {
+		if id != disk.Current && !slices.Contains(disk.Retired, id) {
+			disk.Retired = retire(disk.Retired, id, disk.Current)
+		}
+	}
+	disk.Left = left
+	return disk
 }
 
 // recordedID is the id claude last wrote slot's conversation under, log or no log. The sid
@@ -186,7 +215,7 @@ func moveConversationAt(slot, live, source string, at time.Time, keep bool) move
 		return moveHeld
 	}
 	saveSID(slot, live)
-	saved(slot)
+	saved(slot, chain)
 	forgetClaims()
 	return moveTaken
 }
@@ -300,6 +329,45 @@ func freshConversation(slot, cur, next string) error {
 	chain.Current = next
 	chain.MovedAt = time.Now().UnixNano()
 	return writeChain(slot, chain)
+}
+
+// settleDisputed starts slot fresh when the conversation its ledgers name is not its own: resuming
+// it could read another session's conversation into the model, and falling back to an older one of
+// the slot would say nothing. The divider says that what was above is not available; the log stays.
+func settleDisputed(slot string) error {
+	defer lockBackup(slot)()
+	unlock, err := fstore.Lock(chains.Path(slot) + ".lock")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	chain, _ := readChain(slot)
+	id := chain.Current
+	if id == "" {
+		if sid := sids.Read(slot); sid != "" && len(rawJSONLPathsIn(sid, session.CWDForUUID(slot))) > 0 {
+			id = sid
+		}
+	}
+	forgetClaims()
+	if id == "" || ownsConversation(slot, id) {
+		return nil
+	}
+	now, next := time.Now(), newConversationID()
+	chain.Left = append(slices.DeleteFunc(chain.Left, func(l leftConversation) bool { return l.ID == id }),
+		leftConversation{ID: id, At: now.UTC().Format(time.RFC3339)})
+	chain.Retired = retire(chain.Retired, id, next)
+	chain.Current = next
+	chain.MovedAt = now.UnixNano()
+	if err := writeChain(slot, chain); err != nil {
+		return err
+	}
+	saveSID(slot, next)
+	saved(slot, chain)
+	forgetClaims()
+	talked.Remove(slot)
+	status.Remove(slot)
+	status.RemoveCompletionKey(slot)
+	return nil
 }
 
 // segment is a left conversation as the mirror lays it out: n lines, then the divider. The lines

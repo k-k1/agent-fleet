@@ -113,6 +113,9 @@ func (agentImpl) BuildLaunch(m session.Meta, _ agents.LaunchOpts) (agents.Launch
 	// anything else so an older slot log cannot stand in for a deleted live one.
 	var notices []string
 	SaveUnsaved(sid)
+	if err := settleDisputed(sid); err != nil {
+		return agents.LaunchPlan{}, err
+	}
 	if lostTranscript(sid) {
 		// The Agent's own copy of the log (backup.go) stands in for the deleted one. A restore
 		// that fails on I/O is returned as such: it is not evidence that there is no backup.
