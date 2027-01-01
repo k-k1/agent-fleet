@@ -24,7 +24,8 @@ func SignKey(master32 []byte) []byte {
 
 // MintToken returns the deterministic bridge token for a membership: "afa_" + b64url(membership
 // id) + "." + tag, like the other bridge tokens. Its own credential: a leak reads what waits for that
-// member in the Control Plane and changes nothing.
+// member in the Control Plane, and can change one thing, the time zone the start for the daily summary is
+// booked in (POST /internal/assistant-switches).
 func MintToken(signKey []byte, membershipID string) string {
 	return "afa_" + base64.RawURLEncoding.EncodeToString([]byte(membershipID)) + "." + tokenTag(signKey, membershipID)
 }

@@ -36,6 +36,8 @@ type Voice struct {
 type summaryVoice struct {
 	// Hour is when it is written, in the member's time zone; nil is the default.
 	Hour *int `json:"hour,omitempty"`
+	// Held is the version of the Control Plane's switches that was applied.
+	Held int64 `json:"held,omitempty"`
 }
 
 const defaultSummaryHour = 8
@@ -135,6 +137,9 @@ type VoiceView struct {
 	Today *int `json:"today,omitempty"`
 	// Hour is when the day's summary is written. An Agent where it cannot be chosen sends none.
 	Hour int `json:"hour"`
+	// CanStart: the Control Plane can be told to start this workspace for the summary, in Zone.
+	CanStart bool   `json:"canStart,omitempty"`
+	Zone     string `json:"zone,omitempty"`
 	// Sources are those the member can turn off.
 	Sources []SourceChoice `json:"sources"`
 	// Latest is the newest message, by which an open view knows that it is behind. Of GET alone.
@@ -226,6 +231,17 @@ func (k *Keeper) summaryVoice() (out summaryVoice) {
 	return out
 }
 
+func (k *Keeper) saveSummaryVoice(s summaryVoice) error {
+	b, err := json.Marshal(s)
+	if err == nil {
+		err = fstore.WriteFileAtomic(k.summaryVoicePath(), b, 0o600)
+	}
+	if err != nil {
+		return fmt.Errorf("the voice of the summary could not be written: %w", err)
+	}
+	return nil
+}
+
 // voice is the record. A damaged one is silent until the member says otherwise: what it said about
 // sending text out is not known.
 func (k *Keeper) voice() (Voice, error) {
@@ -264,6 +280,9 @@ func (k *Keeper) voiceNow() (Voice, *VoiceView) {
 func (k *Keeper) viewOf(v Voice, to chatx.Destination, known bool) *VoiceView {
 	out := &VoiceView{Checking: !known, Off: v.Off, Extracts: !v.NoExtracts,
 		Terms: dayTerms, Limit: v.limit(), Quiet: v.hours(), Hour: v.summaryHour()}
+	if k.bridged.Load() {
+		out.CanStart, out.Zone = true, k.zoneName()
+	}
 	if known && to.Whole() {
 		out.To = &to
 		out.Seen = v.Seen != nil && *v.Seen == to
@@ -287,6 +306,11 @@ func (k *Keeper) SetVoice(c VoiceChange) (*VoiceView, error) {
 		return nil, err
 	}
 	defer unlock()
+	return k.setVoice(c)
+}
+
+// setVoice is SetVoice for a caller that holds the lock.
+func (k *Keeper) setVoice(c VoiceChange) (*VoiceView, error) {
 	v, err := k.voice()
 	if err != nil {
 		return nil, err
@@ -323,12 +347,8 @@ func (k *Keeper) SetVoice(c VoiceChange) (*VoiceView, error) {
 	}
 	if c.Hour != nil {
 		v.summary.Hour = c.Hour
-		b, err := json.Marshal(v.summary)
-		if err == nil {
-			err = fstore.WriteFileAtomic(k.summaryVoicePath(), b, 0o600)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("the voice of the summary could not be written: %w", err)
+		if err := k.saveSummaryVoice(v.summary); err != nil {
+			return nil, err
 		}
 		return k.viewOf(v, to, known), nil // it comes alone (whole)
 	}

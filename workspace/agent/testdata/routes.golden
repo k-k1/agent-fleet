@@ -97,6 +97,7 @@ POST /assistant/sources/run
 POST /assistant/sources/save
 POST /assistant/sources/tools
 POST /assistant/start
+POST /assistant/summary-run
 GET /assistant/voice
 POST /assistant/voice
 GET /assistants

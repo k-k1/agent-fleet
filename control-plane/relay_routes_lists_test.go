@@ -159,6 +159,9 @@ var mutatingRelayAuditExempt = routeReasons(
 // cpOwnedResolvedRoutes lists the /api routes that resolve a workspace but are not relays: the
 // CP answers them itself, or calls the Agent on a different route.
 var cpOwnedResolvedRoutes = routeReasons(
+	routeGroup{"the switches of the Assistant's start, held by the CP; the Agent is only told of them", []string{
+		"POST /api/assistant/wake",
+	}},
 	routeGroup{"workspace lifecycle and state, owned by the CP", []string{
 		"GET /api/workspace",
 		"POST /api/workspace/attention",

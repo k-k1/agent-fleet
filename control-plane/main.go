@@ -658,7 +658,7 @@ func main() {
 		}
 		firer := schedsrv.NewWakeFirer(newScheduleCP(mgr), settle, ready)
 		schedsrv.Running = true // so the operator API stops warning that fires never happen
-		sched := schedsrv.New(mgr.store, firer, iv).WithGate(mgr.store, firer).WithQueue(memoQueueRunnerFor(mgr, firer))
+		sched := schedsrv.New(mgr.store, firer, iv).WithGate(mgr.store, firer).WithQueue(memoQueueRunnerFor(mgr, firer)).WithAssistantWake(firer.AssistantWakes)
 		sched.PendingLimitResumeID = firer.PendingLimitResumeID
 		go sched.Run(context.Background())
 		schedsrv.LogFirerNote(firer)

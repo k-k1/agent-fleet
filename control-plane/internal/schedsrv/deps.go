@@ -49,6 +49,9 @@ type CP interface {
 	// StartUnattended starts the workspace if it is not running, as a start nobody watches. allowed,
 	// when it is not nil, runs under the start's lifecycle lease, and an error from it is the answer.
 	StartUnattended(ctx context.Context, res *Workspace, allowed func(context.Context) *APIError) *APIError
+	// StartUnattendedDecided is StartUnattended with env for this start, which asks decide immediately
+	// before the runtime starts.
+	StartUnattendedDecided(ctx context.Context, res *Workspace, env []string, decide func(context.Context) *APIError) *APIError
 	// UnderLifecycle runs op while no other start or stop of the workspace can run. The context it
 	// hands over ends when that hold is lost.
 	UnderLifecycle(ctx context.Context, res *Workspace, op func(context.Context) *APIError) *APIError
