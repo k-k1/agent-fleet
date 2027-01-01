@@ -248,6 +248,69 @@ describe("an answer from before", () => {
     vi.unstubAllGlobals();
   });
 
+  /** What can be pressed or filled in on the page: a hidden card keeps its content. */
+  const offered = () => [...document.querySelectorAll("[data-connect-page] .conn-box")].filter((x) => !x.closest("[hidden]")).length;
+  const signIn = async (label: string) => {
+    const b = [...document.querySelectorAll<HTMLButtonElement>("[data-connect-page] button")].find((x) => x.textContent!.includes(label))!;
+    await act(async () => b.click());
+  };
+  const AGAIN = { connected: true, reconnect_needed: true };
+
+  it.each([
+    ["a new connection", { connected: false }, pending, 0, "conn.checking"],
+    ["a new connection", { connected: false }, () => BAD, 2500, "conn.check_failed"],
+    ["an expired one", AGAIN, pending, 0, "conn.checking"],
+  ] as const)("does not offer the sign-in again that just ended on the page of GitHub: %s, %#", async (_what, github, read, wait, state) => {
+    answers["api/connections"] = { github };
+    answers["api/connections/git/github/oauth/start"] = { flow_id: "f", user_code: "AB-12", verification_uri: "https://example.com/device", interval: 0.05 };
+    put.mockImplementation(async () => ({ connected: true, not_installed: true }));
+    await to("github");
+    await signIn(t("git.connect_oauth"));
+    expect(offered()).toBeGreaterThan(0);
+    answers["api/connections"] = read;
+    await settle(150 + wait);
+    expect([title(), offered()]).toEqual(["GitHub" + t(state), 0]);
+    answers["api/connections"] = { github: { connected: true } };
+    await to("discord");
+    await to("github");
+    expect(title()).toBe("GitHub" + t("conn.connected"));
+  });
+
+  it("keeps what the sign-in reported for when the connection is read", async () => {
+    answers["api/connections"] = { github: { connected: false } };
+    answers["api/connections/git/github/oauth/start"] = { flow_id: "f", user_code: "AB-12", verification_uri: "https://example.com/device", interval: 0.05 };
+    put.mockImplementation(async () => ({ connected: true, not_installed: true }));
+    await to("github");
+    await signIn(t("git.connect_oauth"));
+    let answer: (v: unknown) => void = () => {};
+    answers["api/connections"] = () => new Promise((r) => (answer = r));
+    await settle(150);
+    expect(offered()).toBe(0);
+    await act(async () => answer({ github: { connected: true } }));
+    expect(offered()).toBeGreaterThan(0);
+    expect(q("[data-connect-page]")!.textContent).toContain(t("git.github_app_not_installed"));
+  });
+
+  it.each([
+    ["bitbucket", "Bitbucket", "api/connections/git/bitbucket/oauth/start", "git.connect_oauth"],
+    ["jira", "Jira / Confluence", "api/connections/jira/oauth/start", "tracker.jira_connect_oauth"],
+  ] as const)("does not offer the sign-in again that just ended on the page of %s", async (id, name, path, label) => {
+    vi.stubGlobal("open", vi.fn());
+    answers["api/connections"] = {};
+    answers[path] = { authorize_url: "https://example.com/authorize" };
+    put.mockImplementation(async (p) => answers[p] ?? {});
+    await to(id);
+    await signIn(t(label));
+    await settle();
+    let reads = 0;
+    // The card's own poll sees the connection; the shared read after it does not come through.
+    answers["api/connections"] = () => (reads++ === 0 ? { [id]: { connected: true } } : pending());
+    await settle(2700);
+    expect(reads).toBe(2);
+    expect([title(), offered()]).toEqual([name + t("conn.checking"), 0]);
+    vi.unstubAllGlobals();
+  });
+
   const CHATS = [
     ["slack", "Slack", { botName: "bot", teamName: "team" }, { channels: [{ id: "C", name: "general" }] }],
     ["discord", "Discord", { botName: "bot", inviteUrl: "https://example.com/invite" }, { guilds: [{ name: "g", channels: [{ id: "C", name: "general" }] }] }],

@@ -86,6 +86,11 @@ describe("the state of a service", () => {
     const one = { all: false, ids: ["jira"] as const, failed: false };
     expect(connectState("jira", known(conns, { doubt: one })).is).toBe("unknown");
     expect(connectState("slack", known(conns, { doubt: one })).is).toBe("none");
+    const again = { github: { connected: true, reconnect_needed: true }, teams: { pending: { signInId: "x" } } };
+    const two = { all: false, ids: ["github", "teams"] as const, failed: false };
+    for (const id of two.ids) expect(connectState(id, known(again, { doubt: two })).is).toBe("unknown");
+    // Entering the scope doubts only "not connected": a request to sign in again stays in the list.
+    expect(connectState("github", known(again, { doubt: all })).is).toBe("sign-in");
   });
 
   it("leaves Teams out where the tenant has no app, unless it is connected", () => {

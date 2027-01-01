@@ -26,7 +26,9 @@ const counted = (n: number): ConnectState => (n > 0 ? { is: "count", n } : { is:
 export function connectState(id: ConnectId, access: Known): ConnectState {
   const state = readState(id, access);
   const { doubt } = access;
-  if (state.is !== "none" || !doubt || !(doubt.all || doubt.ids.includes(id))) return state;
+  // A sign-in of the service itself may also have settled what the kept answer asks the member to do.
+  const settled = state.is === "none" || state.is === "sign-in" || state.is === "confirm";
+  if (!doubt || !(doubt.ids.includes(id) ? settled : doubt.all && state.is === "none")) return state;
   return { is: "unknown", why: doubt.failed ? "failed" : "checking" };
 }
 

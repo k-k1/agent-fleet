@@ -23,7 +23,8 @@ export function ConnectPage({ id, access }: { id: ConnectId; access: ConnectAcce
 }
 
 // Not drawn before the answer is in: a form over a connection that is only not read yet would offer to
-// connect it again. Once drawn it stays while the answer is read again, or a sign-in under way would be lost.
+// connect it again. Once drawn it is only hidden for the same reason, not taken away: what the card holds (a
+// token not saved yet, what the last sign-in reported) is needed again when the answer comes.
 function Service({ id, access }: { id: ConnectId; access: ConnectAccess }) {
   const { conns, apps } = access;
   const state = connectState(id, access);
@@ -33,6 +34,7 @@ function Service({ id, access }: { id: ConnectId; access: ConnectAccess }) {
   const [drawn, setDrawn] = useState(false);
   const draw = !!conns && (drawn || state.is !== "unknown");
   if (draw !== drawn) setDrawn(draw);
+  const hidden = state.is === "unknown";
   if (id === "gitidentity") {
     return access.identity && (
       <div data-settings-item="git.identity">
@@ -47,7 +49,7 @@ function Service({ id, access }: { id: ConnectId; access: ConnectAccess }) {
   switch (id) {
     case "github":
       return (
-        <div data-settings-item="git.github">
+        <div data-settings-item="git.github" hidden={hidden}>
           <GithubCard
             st={conns.github}
             reload={reload}
@@ -58,43 +60,43 @@ function Service({ id, access }: { id: ConnectId; access: ConnectAccess }) {
       );
     case "bitbucket":
       return (
-        <div data-settings-item="git.bitbucket">
+        <div data-settings-item="git.bitbucket" hidden={hidden}>
           <BitbucketCard st={conns.bitbucket} reload={reload} onSignIn={signInBegun} oauthAvailable={oauth("bitbucket")} />
         </div>
       );
     case "forges":
       return (
-        <div data-settings-item="git.forge">
+        <div data-settings-item="git.forge" hidden={hidden}>
           <ForgeSection conns={conns} reload={reload} />
         </div>
       );
     case "svn":
       return (
-        <div data-settings-item="git.svn">
+        <div data-settings-item="git.svn" hidden={hidden}>
           <SvnCard servers={svnServers(conns)} reload={reload} />
         </div>
       );
     case "slack":
       return (
-        <div data-settings-item="chat.slack">
+        <div data-settings-item="chat.slack" hidden={hidden}>
           <SlackCard st={conns.slack} reload={reload} />
         </div>
       );
     case "discord":
       return (
-        <div data-settings-item="chat.discord">
+        <div data-settings-item="chat.discord" hidden={hidden}>
           <DiscordCard st={conns.discord} reload={reload} />
         </div>
       );
     case "teams":
       return state.is === "absent" ? null : (
-        <div data-settings-item="chat.teams">
+        <div data-settings-item="chat.teams" hidden={hidden}>
           <TeamsCard st={conns.teams as TeamsConn | undefined} reload={reload} onSignIn={signInBegun} available={!apps || apps.teams?.configured === true} />
         </div>
       );
     case "jira":
       return (
-        <div data-settings-item="tracker.jira">
+        <div data-settings-item="tracker.jira" hidden={hidden}>
           <JiraCard st={conns.jira as JiraConn | undefined} reload={reload} onSignIn={signInBegun} oauthAvailable={oauth("jira")} />
         </div>
       );
