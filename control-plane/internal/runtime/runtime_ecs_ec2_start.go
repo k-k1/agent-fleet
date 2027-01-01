@@ -691,7 +691,7 @@ func (e *ecsEC2Runtime) converge(ctx context.Context, p ec2Placement, prep ec2Pr
 			return
 		}
 	}
-	err := e.launch(ctx, p, prep)
+	err := e.launch(ctx, p, prep, false)
 	if err == nil {
 		return
 	}
@@ -764,7 +764,11 @@ func (e *ecsEC2Runtime) converge(ctx context.Context, p ec2Placement, prep ec2Pr
 // deployment stops accepting tasks as soon as it leaves ACTIVE — 10-23s — while the
 // slot needs ~18s to register with ECS plus the mount. Waiting for it to DISAPPEAR
 // (59s) or for rolloutState=COMPLETED (90s) would cost more than the bug.
-func (e *ecsEC2Runtime) launch(ctx context.Context, p ec2Placement, prep ec2Prep) error {
+//
+// inline says this runs on the request's own thread, which the ingress cuts after 60s: the
+// slot's registration is then looked at once, and errSlotNotRegistered asks the caller to run
+// launch again in the background, where the wait and the recovery of a lost slot belong.
+func (e *ecsEC2Runtime) launch(ctx context.Context, p ec2Placement, prep ec2Prep, inline bool) error {
 	// Everything this needs — the instance the constraint pins, the AZ the ENI must land
 	// in — is already decided, so it can all happen while the slot is still booting.
 	taskDefArn, reused, err := e.reuseOrRegisterTaskDef(ctx, p, prep)
@@ -779,7 +783,16 @@ func (e *ecsEC2Runtime) launch(ctx context.Context, p ec2Placement, prep ec2Prep
 		return errStartSuperseded
 	}
 	e.setPhase("slot: joining the cluster")
-	if err := e.waitSlotRegistered(ctx, p.instanceID); err != nil {
+	if inline {
+		// A failed look (the request's cancellation included) is unknown, not "gone": the
+		// background asks again on a context of its own.
+		if ready, err := e.registeredSlots(ctx); err != nil || !ready[p.instanceID] {
+			if e.startSuperseded(ctx, p) {
+				return errStartSuperseded
+			}
+			return errSlotNotRegistered
+		}
+	} else if err := e.waitSlotRegistered(ctx, p.instanceID); err != nil {
 		if errors.Is(err, errSlotLost) {
 			// The box is up and the cluster cannot reach it: no amount of waiting fixes
 			// that. Get the home off it and out of the blast radius, then tell the caller

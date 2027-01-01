@@ -1066,6 +1066,13 @@ func TestECSEC2StartDoesNotConvergeInTheBackgroundWithoutAClaim(t *testing.T) {
 	ctx := context.Background()
 	for name, setup := range map[string]func(h *ec2Harness){
 		"attached to an unregistered slot": func(h *ec2Harness) { h.ci.registered["i-hot"] = false },
+		"on a slot that leaves the cluster before the launch": func(h *ec2Harness) {
+			looks := 0
+			h.ci.onDescribeCI = func() {
+				looks++
+				h.ci.registered["i-hot"] = looks == 1
+			}
+		},
 		"a pending wipe on a hot slot": func(h *ec2Harness) {
 			h.ec2.setTag("vol-1", homeWipeKey(HomeWipeRepos), "2026-09-30T00:00:00Z")
 		},

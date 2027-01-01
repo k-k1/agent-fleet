@@ -1011,6 +1011,10 @@ func (e *ecsEC2Runtime) waitInstanceRunning(ctx context.Context, instanceID stri
 // Start failed" — see abandonLostSlot and converge.
 var errSlotLost = errors.New("slot lost")
 
+// errSlotNotRegistered is an inline launch that found the slot not registered at its one look.
+// It says nothing about the slot: the background half waits, and decides whether it is lost.
+var errSlotNotRegistered = errors.New("slot not registered with the cluster yet")
+
 // slotRegisterPoll is the interval every registration wait uses. Named because the grace
 // below is expressed in TIME and has to be converted into polls.
 const slotRegisterPoll = 3 * time.Second
