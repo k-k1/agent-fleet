@@ -56,7 +56,7 @@ internal/enginegw/gateway.go Gateway.Catalog x1 {engines}
 internal/enginegw/gateway.go Gateway.IssueSessionToken x1 {base_url,expires_at,models,token}
 internal/mcpsrv/mcp_server.go ServerAPI.AdminDelete x1 {deleted,name}
 internal/mcpsrv/mcp_server.go ServerAPI.AdminList x1 {google_workspace,servers,tenant}
-internal/mcpsrv/mcp_server.go ServerAPI.Distribute x1 {servers,unreadable,watchSources}
+internal/mcpsrv/mcp_server.go ServerAPI.Distribute x1 {assistantSources,servers,unreadable,watchSources}
 internal/mcpsrv/mcp_session_links.go API.withSessionLinks x1 {} dyn
 internal/mcpsrv/mcp_workspace_preset.go ServerAPI.AdminCreateWorkspacePreset x1 {created}
 internal/memosrv/delivery_routes.go memoAPI.fireTarget x1 {error,runLimit}

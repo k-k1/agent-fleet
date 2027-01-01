@@ -1025,7 +1025,7 @@ func TestRetiredGrantsLeaveTheStoreAtTheNextPoll(t *testing.T) {
 	s, _ := secrets.Load()
 	key := grantKey(&s.MCPOAuth[0])
 	c := loadTenantCache()
-	if err := writeTenantCacheWith(c.Servers, c.FetchedAt, c.WatchSources, []string{key}); err != nil {
+	if err := writeTenantCacheWith(c.Servers, c.FetchedAt, switchesOf(c), []string{key}); err != nil {
 		t.Fatal(err)
 	}
 	if g := currentGrant("t-cat"); g != nil {
@@ -1115,7 +1115,7 @@ func TestRetiredGrantAtTheSamePinServesNothing(t *testing.T) {
 	s, _ := secrets.Load()
 	key := grantKey(&s.MCPOAuth[0])
 	c := loadTenantCache()
-	if err := writeTenantCacheWith(c.Servers, c.FetchedAt, c.WatchSources, []string{key}); err != nil {
+	if err := writeTenantCacheWith(c.Servers, c.FetchedAt, switchesOf(c), []string{key}); err != nil {
 		t.Fatal(err)
 	}
 	if g := currentGrant("t-cat"); g != nil {

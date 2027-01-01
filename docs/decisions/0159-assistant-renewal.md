@@ -169,3 +169,7 @@ hostile text in what the Assistant reads from turning into changes without the m
 ## Note (2027-01-01): the hour of the daily summary can be chosen (#7621, first part)
 
 Decision 5's "set time" is now the member's to choose, in whole hours; 08:00 stays the default. The Agent keeps it in a file of its own, so that an older Agent cannot drop it while saving the other settings. A date has one summary whatever the hour is moved to. Where summer time skips the chosen hour, the summary is written when the clock passes it on the same date. Where the clock jumps from before the hour into the next date, that date gets no run of the Agent's own, and it is not made up on the next. Starting a stopped workspace for the summary (decisions 5 and 12) is not built yet.
+
+## Note (2027-01-01): what a source may be (#7622, first part of step 2)
+
+The Agent half of decision 7 is built, in `workspace/agent/internal/assistsrc`, with the tenant switch (`assistant_sources`). Nothing is given to a model, and Refresh and the daily run are entry points that are not wired yet. Choices the text left open: a source names a member's or tenant's server that is offered to assistants (the "Assistant" target), never a built-in; any header counts as "a key in a header"; date placeholders are `{{today}}`, `{{today+N}}` and `{{today:start}}` / `:end` in the member's time zone; a source is read at most once a minute, ten can be saved, and a result yields at most 20 records; every read makes a fresh connection, so the tool's definition is compared with what the server lists then.

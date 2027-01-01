@@ -27,6 +27,7 @@ import { TenantSignInMethods } from "./tenantSignInMethods.tsx";
 import { PoolBudgetHint, type PoolBudget } from "./ec2Pool.tsx";
 import { TenantExternalMemoryView } from "./tenantExternalMemory.tsx";
 import { TenantWatchSourcesView } from "./tenantWatchSources.tsx";
+import { TenantAssistantSourcesView } from "./tenantAssistantSources.tsx";
 import { TenantMemoQueuesView } from "./tenantMemoQueues.tsx";
 import { TenantNetworkView } from "./tenantNetwork.tsx";
 import { TenantMCPOAuthView } from "./tenantMCPOAuth.tsx";
@@ -86,6 +87,8 @@ export function tenantScopeGroups(opts: { cost: boolean; engines?: boolean }): S
     ["external-memory", "tenant.tab_external_memory"],
     // Whether members may register their own MCP servers as watch sources (ADR 0133 §8).
     ["watch-sources", "tenant.tab_watch_sources"],
+    // Whether the Assistant may read members' MCP servers as sources (ADR 0159 decision 7).
+    ["assistant-sources", "tenant.tab_assistant_sources"],
     // Whether members may give a memo category auto-run settings (ADR 0137 §3).
     ["memo-queues", "tenant.tab_memo_queues"],
     // The reduced engine panel (ADR 0072 open question 11). Created only where the operator
@@ -720,6 +723,7 @@ export function TenantScopeBody({
   if (section === "member-defaults") return <TenantMemberDefaultsPanel key={slug} slug={slug} />;
   if (section === "external-memory") return <TenantExternalMemoryView key={slug} slug={slug} />;
   if (section === "watch-sources") return <TenantWatchSourcesView key={slug} slug={slug} />;
+  if (section === "assistant-sources") return <TenantAssistantSourcesView key={slug} slug={slug} />;
   if (section === "memo-queues") return <TenantMemoQueuesView key={slug} slug={slug} />;
   // tenant is passed because this view carries two toggles, "accept" and "show as a button"
   // (docs/log/61 §61.17.5). Only a super_admin can flip them, and the rules PUT stays fixed at

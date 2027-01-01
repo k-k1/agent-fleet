@@ -70,5 +70,6 @@ source_of_truth: "Console のテナント設定（画面と食い違ったら画
 | [Google Workspace を配る前に Google の利用条件を確認する](google-workspace-mcp.ja.md) | アプリ公開、メモリ、削除に関する Google の AI ツール向け要件 |
 | [外部からのメモリの利用を許可する](memory-outside.ja.md) | 外部エージェントからのメモリアクセス |
 | [MCP サーバーをウォッチのソースに許可する](watch-sources.ja.md) | メンバーの MCP サーバーを `watch` ツールのソースとして利用するための設定 |
+| [MCP サーバーをアシスタントのソースに許可する](assistant-sources.ja.md) | アシスタントがメンバーの MCP サーバーを読んでよいかの設定 |
 
 ロールごとの権限は [ロールとできること](../ref/roles.ja.md) を参照してください。

@@ -19,6 +19,7 @@ const TT = "api/admin/tenants/a%2Fb";
 const M = TT + "/members/k%2F1";
 const writes: [string, () => Promise<unknown>, unknown[]][] = [
   ["putTenantWatchSources", () => A.putTenantWatchSources("a/b", true), [TT + "/watch-sources", "PUT", { enabled: true }]],
+  ["putTenantAssistantSources", () => A.putTenantAssistantSources("a/b", true), [TT + "/assistant-sources", "PUT", { enabled: true }]],
   ["putTenantMemoQueues", () => A.putTenantMemoQueues("a/b", false), [TT + "/memo-queues", "PUT", { enabled: false }]],
   ["putTenantExternalMemory", () => A.putTenantExternalMemory("a/b", true), [TT + "/external-memory", "PUT", { enabled: true }]],
   ["putTenantMcpOAuth", () => A.putTenantMcpOAuth("a/b", true), [TT + "/mcp-oauth", "PUT", { enabled: true }]],
@@ -77,6 +78,7 @@ describe("tenant wrappers send what the components used to", () => {
     await A.getTenantMemberDefaults("a/b");
     await A.getTenantGitOAuth("a/b");
     await A.getTenantWatchSources("a/b");
+    await A.getTenantAssistantSources("a/b");
     await A.getTenantMemoQueues("a/b");
     await A.getTenantExternalMemory("a/b");
     await A.getTenantRoutePolicy("a/b");
@@ -103,6 +105,7 @@ describe("tenant wrappers send what the components used to", () => {
       [TT + "/member-defaults"],
       [TT + "/git-oauth"],
       [TT + "/watch-sources"],
+      [TT + "/assistant-sources"],
       [TT + "/memo-queues"],
       [TT + "/external-memory"],
       [TT + "/route-policy"],

@@ -128,6 +128,8 @@ func fetchTenant() (TenantFetchResult, error) {
 		Unreadable int         `json:"unreadable"`
 		// WatchSources: the tenant switch, off unless the CP says true.
 		WatchSources bool `json:"watchSources"`
+		// AssistantSources: the tenant switch of the Assistant's MCP sources, same rule.
+		AssistantSources bool `json:"assistantSources"`
 	}
 	if err := json.Unmarshal(body, &wire); err != nil {
 		return TenantFetchResult{}, fmt.Errorf("CP MCP registry response is not JSON: %w", err)
@@ -179,7 +181,7 @@ func fetchTenant() (TenantFetchResult, error) {
 	sort.Strings(retired)
 	// The set and the switch go out in one write: a write that fails leaves the whole previous
 	// cache in place, so this answer is either in force or not at all.
-	changed, err := saveTenantCacheRetiring(kept, res.FetchedAt, wire.WatchSources, retired)
+	changed, err := saveTenantCacheRetiring(kept, res.FetchedAt, tenantSwitches{Watch: wire.WatchSources, Assistant: wire.AssistantSources}, retired)
 	if err != nil {
 		return res, err
 	}
@@ -345,16 +347,23 @@ func sameURL(a, b string) bool {
 	return x == y
 }
 
-// saveTenantCache writes the server set and the tenant's watch-source switch, and reports whether
+// tenantSwitches are the tenant-wide switches that ride on the server-set poll.
+type tenantSwitches struct{ Watch, Assistant bool }
+
+func switchesOf(c tenantCache) tenantSwitches {
+	return tenantSwitches{Watch: c.WatchSources, Assistant: c.AssistantSources}
+}
+
+// saveTenantCache writes the server set and the tenant's switches, and reports whether
 // the set changed. The comparison ignores FetchedAt on purpose: stamping a new time on an
 // unchanged set would make every poll look like a change and re-materialize every CLI config for
 // nothing.
-func saveTenantCache(servers []ServerDef, fetchedAt int64, watchSources bool) (bool, error) {
-	return saveTenantCacheRetiring(servers, fetchedAt, watchSources, nil)
+func saveTenantCache(servers []ServerDef, fetchedAt int64, sw tenantSwitches) (bool, error) {
+	return saveTenantCacheRetiring(servers, fetchedAt, sw, nil)
 }
 
 // saveTenantCacheRetiring is saveTenantCache that records retired with the set (tenantCache.Retired).
-func saveTenantCacheRetiring(servers []ServerDef, fetchedAt int64, watchSources bool, retired []string) (bool, error) {
+func saveTenantCacheRetiring(servers []ServerDef, fetchedAt int64, sw tenantSwitches, retired []string) (bool, error) {
 	prev := loadTenantCache()
 	same := reflect.DeepEqual(runtimeDefs(prev.Servers), runtimeDefs(servers))
 	if same && prev.FetchedAt != 0 {
@@ -362,29 +371,29 @@ func saveTenantCacheRetiring(servers []ServerDef, fetchedAt int64, watchSources 
 		// just confirmed — but say "unchanged" so no materialize is triggered.
 		// A change no CLI configuration reads (the group label, the daily limit, the revision, the switch) is
 		// stored but is not a change.
-		if prev.WatchSources != watchSources || !reflect.DeepEqual(normalizeDefs(prev.Servers), normalizeDefs(servers)) {
+		if switchesOf(prev) != sw || !reflect.DeepEqual(normalizeDefs(prev.Servers), normalizeDefs(servers)) {
 			// The label, the limit and the switch are read by the Console, the meter and the
 			// watch engine: a write that fails is reported, unlike the stamp below, which only
 			// keeps the set from looking stale.
-			return false, writeTenantCacheWith(servers, fetchedAt, watchSources, retired)
+			return false, writeTenantCacheWith(servers, fetchedAt, sw, retired)
 		}
-		_ = writeTenantCacheWith(prev.Servers, fetchedAt, watchSources, retired)
+		_ = writeTenantCacheWith(prev.Servers, fetchedAt, sw, retired)
 		return false, nil
 	}
-	if err := writeTenantCacheWith(servers, fetchedAt, watchSources, retired); err != nil {
+	if err := writeTenantCacheWith(servers, fetchedAt, sw, retired); err != nil {
 		return false, err
 	}
 	return !same, nil
 }
 
-// writeTenantCache writes servers and keeps the tenant switch the cache holds.
+// writeTenantCache writes servers and keeps the tenant switches the cache holds.
 func writeTenantCache(servers []ServerDef, fetchedAt int64) error {
 	c := loadTenantCache()
-	return writeTenantCacheWith(servers, fetchedAt, c.WatchSources, c.Retired)
+	return writeTenantCacheWith(servers, fetchedAt, switchesOf(c), c.Retired)
 }
 
-func writeTenantCacheWith(servers []ServerDef, fetchedAt int64, watchSources bool, retired []string) error {
-	b, err := json.Marshal(tenantCache{FetchedAt: fetchedAt, Servers: servers, WatchSources: watchSources,
+func writeTenantCacheWith(servers []ServerDef, fetchedAt int64, sw tenantSwitches, retired []string) error {
+	b, err := json.Marshal(tenantCache{FetchedAt: fetchedAt, Servers: servers, WatchSources: sw.Watch, AssistantSources: sw.Assistant,
 		Pins: nextPins(cachedPins(loadTenantCache()), servers), Retired: retired})
 	if err != nil {
 		return err
@@ -441,6 +450,10 @@ func normalizeDefs(in []ServerDef) []ServerDef {
 // cache that cannot be read are all "off". An unreachable CP keeps the last answer, as the
 // server set does; the switch going off reaches the engine with the next poll (TenantPollInterval).
 func WatchSourcesAllowed() bool { return loadTenantCache().WatchSources }
+
+// AssistantSourcesAllowed is the tenant switch for the Assistant's MCP sources (ADR 0159 decision
+// 7), off until the CP has said true, as WatchSourcesAllowed is.
+func AssistantSourcesAllowed() bool { return loadTenantCache().AssistantSources }
 
 // endingGrants are, by definition, the own grants (not a group's) the catalog changes of ended
 // end: for an issuer move those the new reference does not allow, for any other change of a
