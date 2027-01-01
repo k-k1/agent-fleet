@@ -7,13 +7,31 @@ import (
 	"net/http"
 	"sync"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
 // DraftRef names the Assistant's proposal a create was opened from.
-type DraftRef struct {
-	Message string `json:"message"`
-	Key     string `json:"key"`
+type DraftRef = agents.DraftRef
+
+// A Managed queue asks again as the prompt leaves it (agents/draftlapse.go).
+func init() {
+	agents.DraftHolds = func(message, key string) bool { return draftHolds(&DraftRef{Message: message, Key: key}) == nil }
+}
+
+// draftPromptIDPrefix marks the input id of a drafted first prompt outside a project, which counts
+// as delivered only once the runtime has it.
+const draftPromptIDPrefix = "ad_"
+
+func noteDraftPrompt(name, state string) {
+	UpdateSessionMeta(name, func(m *session.Meta) bool {
+		if m.InitialPromptState != session.InitialPromptPending && m.InitialPromptState != session.InitialPromptUnknown {
+			return false
+		}
+		m.InitialPromptState = state
+		return true
+	})
 }
 
 // AssistantDraftStarting says whether the draft still holds; the returned function records the

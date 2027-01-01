@@ -117,10 +117,16 @@ func WireProjectPrompts() {
 		if strings.HasPrefix(id, projectPromptIDPrefix) {
 			go noteProjectPromptTaken(name, id) // the caller can hold a driver's lock
 		}
+		if strings.HasPrefix(id, draftPromptIDPrefix) {
+			go noteDraftPrompt(name, session.InitialPromptDelivered)
+		}
 	}
 	agents.OnInputNotTaken = func(name, id string, unsent bool) {
 		if strings.HasPrefix(id, projectPromptIDPrefix) {
 			go noteProjectPromptNotTaken(name, id, unsent)
+		}
+		if unsent && strings.HasPrefix(id, draftPromptIDPrefix) {
+			go noteDraftPrompt(name, session.InitialPromptFailed)
 		}
 	}
 }
@@ -550,7 +556,7 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 	// The id names this attempt, so the driver drops a repeat of it and not one the member asks for.
 	awaitOutcome(m, p)
 	held, refuse := sendProjectPrompt(m, agents.TurnInput{Prompt: text, Attachments: p.Files,
-		ClientMessageID: p.messageID(), OwnTurn: true, Origin: turnOrigin(p.source(), p.Spawn)}, p.Draft)
+		ClientMessageID: p.messageID(), OwnTurn: true, Draft: p.Draft, Origin: turnOrigin(p.source(), p.Spawn)}, p.Draft)
 	if refuse != nil {
 		settleInitialPrompt(name, raised, session.InitialPromptFailed)
 		refuse(w)

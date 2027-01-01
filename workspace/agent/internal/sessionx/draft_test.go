@@ -1,6 +1,7 @@
 package sessionx
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -170,6 +171,7 @@ type lapsingDriver struct {
 	agents.Driver
 	onResume func()
 	sent     int
+	last     agents.TurnInput
 }
 
 func (d *lapsingDriver) Resume(session.Meta) (agents.ThreadHandle, error) {
@@ -184,7 +186,57 @@ type lapsingHandle struct {
 	d *lapsingDriver
 }
 
-func (h lapsingHandle) Send(agents.TurnInput) error {
+func (h lapsingHandle) Send(in agents.TurnInput) error {
 	h.d.sent++
+	h.d.last = in
 	return nil
+}
+
+// A drafted prompt handed to a Managed runtime can still be refused as it leaves the queue, so it is
+// delivered only once the runtime has it.
+func TestADraftedManagedPromptIsNotDeliveredBeforeTheRuntimeHasIt(t *testing.T) {
+	for _, taken := range []bool{true, false} {
+		p := newCreateProbe(t)
+		was, wasTaken, wasNot := AssistantDraftStarting, agents.OnInputTaken, agents.OnInputNotTaken
+		prev, had := managedDrivers[session.KindCodex]
+		t.Cleanup(func() {
+			AssistantDraftStarting, agents.OnInputTaken, agents.OnInputNotTaken = was, wasTaken, wasNot
+			if had {
+				managedDrivers[session.KindCodex] = prev
+			} else {
+				delete(managedDrivers, session.KindCodex)
+			}
+		})
+		AssistantDraftStarting = func(string, string) (func(string, string), error) { return func(string, string) {}, nil }
+		d := &lapsingDriver{}
+		managedDrivers[session.KindCodex] = d
+		WireProjectPrompts()
+		rec := p.post(map[string]any{"kind": "codex", "driver": "managed", "dir": p.repo, "initial_prompt": "Prepare.",
+			"assistantDraft": map[string]any{"message": "m1", "key": "k1"}}, "")
+		var out struct{ Name, InitialPromptState string }
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.InitialPromptState != session.InitialPromptUnknown {
+			t.Fatalf("create: %d %s", rec.Code, rec.Body.String())
+		}
+		if d.last.Draft == nil || !d.last.OwnTurn {
+			t.Fatalf("input: %+v", d.last)
+		}
+		want := session.InitialPromptDelivered
+		if taken {
+			agents.NoteInputTaken(out.Name, d.last)
+		} else {
+			want = session.InitialPromptFailed
+			agents.NoteInputNotTaken(out.Name, d.last, true)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			m, _ := session.ReadMeta(out.Name)
+			if m.InitialPromptState == want {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("state %q, want %q", m.InitialPromptState, want)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
 }

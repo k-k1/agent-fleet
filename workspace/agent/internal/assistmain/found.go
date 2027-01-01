@@ -810,12 +810,9 @@ type Draft struct {
 // draftOf is the suggestion of message for the record key, when it may be started from: its source
 // gives the same record now and the member did not turn the Assistant's sources away.
 func (k *Keeper) draftOf(message, key string) (Suggestion, error) {
-	unlock, err := k.lock()
-	if err != nil {
-		return Suggestion{}, err
-	}
+	// No lock: it is asked under a driver's handle lock (agents.DraftHolds), while a holder of k.lock
+	// may be waiting for that one. The record is written atomically.
 	rec, err := k.load()
-	unlock()
 	if err != nil {
 		return Suggestion{}, err
 	}

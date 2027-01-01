@@ -1505,3 +1505,35 @@ func TestManagedPiSteerWaitsBehindTheRunningTurn(t *testing.T) {
 		t.Fatalf("the steered input did not run: %+v", history)
 	}
 }
+
+// Asking about a draft reads the secrets store, which the dispatch holds through the pipe write: it
+// must be asked before.
+func TestPiAsksAboutADraftBeforeItHoldsTheSecrets(t *testing.T) {
+	d, m := managedPiFixture(t)
+	was := agents.DraftHolds
+	t.Cleanup(func() { agents.DraftHolds = was })
+	agents.DraftHolds = func(string, string) bool {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		_, err := secrets.LoadContext(ctx)
+		return err == nil
+	}
+	handle, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := handle.(*threadHandle)
+	h.mu.Lock()
+	h.q.Accept(agents.TurnInput{Prompt: "drafted", Origin: agents.Origin{Kind: agents.OriginMember},
+		Draft: &agents.DraftRef{Message: "m1", Key: "k1"}})
+	head, child := h.q.Take(), h.child
+	h.mu.Unlock()
+	if head == nil {
+		t.Fatal("fixture did not take the queued input")
+	}
+	attempt := promptAttempt{start: agents.UnconfirmedStart{SessionID: child.conversation.ID, CommandID: head.ID()}}
+	err = h.dispatch(t.Context(), child, head, &attempt, func() (bool, error) { return true, nil })
+	if err != nil || !attempt.attempted {
+		t.Fatalf("dispatch = %v, attempted=%v", err, attempt.attempted)
+	}
+}

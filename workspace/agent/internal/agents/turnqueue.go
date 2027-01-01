@@ -452,6 +452,9 @@ func (q *TurnQueue) Episode() bool { return q.episode }
 // heldBack says that in must not become a turn now (HeldBack). What nobody could resend waits from
 // when it was queued; the rest is not kept, so for it only a pause in force counts.
 func (q *TurnQueue) heldBack(in TurnInput) bool {
+	if in.lapsed() {
+		return true
+	}
 	if in.Origin.IsMember() {
 		return false
 	}
@@ -481,6 +484,10 @@ func (q *TurnQueue) runOver(in TurnInput) (bool, error) {
 // letWait takes in out of the queue. Its file, if it has one, stays for DeliverHeld, unless it is the
 // prompt of a run that is over.
 func (q *TurnQueue) letWait(in TurnInput) {
+	if in.lapsed() {
+		q.refuse(in)
+		return
+	}
 	if over, _ := q.runOver(in); over && q.releaseInput(in) {
 		in.onDisk = false
 		dropQueued(q.name, in, DropPaused)
