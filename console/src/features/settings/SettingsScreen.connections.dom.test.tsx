@@ -291,6 +291,27 @@ describe("an answer from before", () => {
     expect(q("[data-connect-page]")!.textContent).toContain(t("git.github_app_not_installed"));
   });
 
+  it("keeps a link to a setting until the card that could not be read is shown again", async () => {
+    answers["api/connections"] = { github: { connected: false } };
+    answers["api/connections/git/github/oauth/start"] = { flow_id: "f", user_code: "AB-12", verification_uri: "https://example.com/device", interval: 0.05 };
+    put.mockImplementation(async () => ({ connected: true }));
+    await to("github");
+    await signIn(t("git.connect_oauth"));
+    answers["api/connections"] = BAD;
+    await settle(2650);
+    const card = () => q('[data-settings-item="git.github"]')!;
+    expect([title(), card().hidden]).toEqual(["GitHub" + t("conn.check_failed"), true]);
+    act(() => openSettingsItem("git.github"));
+    // Longer than a link that found its setting keeps its request.
+    await settle(1700);
+    expect(card().className).not.toContain("settings-item-flash");
+    expect(useSettingsUI.getState().settingsItem?.id).toBe("git.github");
+    expect(q("[data-connect-page]")!.textContent).toContain(t("conn.check_failed_note"));
+    answers["api/connections"] = { github: { connected: true } };
+    await press(t("conn.retry"));
+    expect([card().hidden, card().className.includes("settings-item-flash")]).toEqual([false, true]);
+  }, 10_000);
+
   it.each([
     ["bitbucket", "Bitbucket", "api/connections/git/bitbucket/oauth/start", "git.connect_oauth"],
     ["jira", "Jira / Confluence", "api/connections/jira/oauth/start", "tracker.jira_connect_oauth"],
@@ -465,6 +486,13 @@ describe("links from before the services had pages", () => {
     localStorage.setItem("af-settings-scopes", JSON.stringify({ connections: "tracker" }));
     await act(async () => q('[data-scope="connections"]')!.click());
     expect(page()).toBe("jira");
+  });
+
+  it("says that a linked setting needs the workspace while that is stopped", async () => {
+    wsState = "stopped";
+    await open(() => openSettingsItem("git.github"));
+    await settle(3100);
+    expect(q(".settings-link-miss")?.textContent).toContain(t("set.link_stopped"));
   });
 
   it("opens the page of a service that is not connected for a link to its setting, and waits for a slow answer", async () => {

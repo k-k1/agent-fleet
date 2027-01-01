@@ -308,9 +308,10 @@ const connectGroups = (groups: RailGroup[], access: ConnectAccess, show: Connect
     .filter((g) => g.items.length > 0);
 /** A section key from before its page was split, as browsers still hold it, in today's terms. */
 const todaysPage = (section: string): string => connectPageFor(section, undefined)?.section ?? section;
-/** Whether a link may look for its setting on the page. The page draws it once the state is known, which can
- *  take longer than a link waits by itself. */
-const connectOffer = (state: ConnectState): boolean | null => (state.is === "absent" ? false : state.is === "unknown" && state.why === "checking" ? null : true);
+/** Whether a link may look for its setting on the page. Until the state is known the page draws nothing of the
+ *  service, or keeps what it drew hidden, so the link waits. Of a read that failed the page says so itself, with a
+ *  retry. */
+const connectOffer = (state: ConnectState): boolean | null => (state.is === "absent" ? false : state.is === "unknown" && state.why !== "stopped" ? null : true);
 /** Whether going from `here` to `to` leaves what the member typed where it is. */
 const stays = (here: SettingsPlace, to: SettingsPlace): boolean => {
   if (here.area !== to.area || here.section !== to.section) return false;
