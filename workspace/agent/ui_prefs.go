@@ -301,7 +301,18 @@ func museContributorNeedsMark(before, after map[string]any) bool {
 // retiredPrefKeys are ui-prefs keys of removed features.
 var retiredPrefKeys = []string{"memoryReview", "memoryReviewAuto"}
 
+// With ?strict=1 a file that cannot be read is an error rather than no preferences, for the reads a
+// download and a comparison are made from.
 func handleGetUIPrefs(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("strict") != "" {
+		prefs, err := settingsbackup.ReadStored()
+		if err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, "read_failed", "the preferences could not be read")
+			return
+		}
+		answerPrefs(w, prefs, nil)
+		return
+	}
 	httpx.WriteJSON(w, http.StatusOK, uiprefs.Read())
 }
 

@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"sort"
+	"syscall"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
@@ -64,6 +66,17 @@ func BeforeInstructions(old, next userinstr.State) (done func()) {
 	return Change(before, after)
 }
 
+// ReadStored is the preferences as they were saved. Unlike uiprefs.Read, a file that cannot be read
+// is an error: a comparison or a download must not take it for an empty one.
+func ReadStored() (map[string]any, error) {
+	defer uiprefs.Lock()()
+	prefs, broken, err := uiprefs.ReadForWrite()
+	if err == nil {
+		err = prefsProblem(prefs, broken)
+	}
+	return prefs, err
+}
+
 // CopyBefore copies what the Agent holds ahead of a write that replaces much at once. An error
 // refuses that write.
 func CopyBefore(reason string) (name string, err error) {
@@ -114,4 +127,110 @@ func HandlePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeStatus(w, made)
+}
+
+// maxScanBytes bounds what one download asks to have scanned, and maxCopyBytes what a copy is read
+// up to: a copy is the preferences and the instructions, each far smaller.
+const (
+	maxScanBytes = 1 << 20
+	maxCopyBytes = 1 << 20
+)
+
+// HandleScan answers which of the named values the secret scan flags, for the download a member
+// makes by hand: the same rules as the copies, over what the Control Plane holds too. It reads
+// nothing and writes nothing.
+func HandleScan(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Values map[string]any `json:"values"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, maxScanBytes)).Decode(&req) != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "the values could not be read")
+		return
+	}
+	out := []string{}
+	for k, v := range req.Values {
+		if flagged(k, v) {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	httpx.WriteJSON(w, http.StatusOK, scanWire{Flagged: out})
+}
+
+// scanWire is the POST /settings-scan response.
+type scanWire struct {
+	Flagged []string `json:"flagged"`
+}
+
+// HandleCopy answers one copy as it is on disk, for the restore screen. A session can write the
+// folder, so the content is untrusted, and only a name list() would show is read.
+func HandleCopy(w http.ResponseWriter, r *http.Request) {
+	name := r.URL.Query().Get("name")
+	if _, ok := parseName(name); !ok {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "that is not a copy")
+		return
+	}
+	b, err := readCopy(Dir(), name)
+	if errors.Is(err, os.ErrNotExist) {
+		httpx.WriteErr(w, http.StatusNotFound, "not_found", "the copy is gone")
+		return
+	}
+	if err != nil || !json.Valid(b) {
+		httpx.WriteErr(w, http.StatusInternalServerError, "read_failed", "the copy could not be read")
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, copyWire{Text: string(b)})
+}
+
+// copyWire is the GET /settings-backup/copy response. The file goes as text: it is parsed by the
+// screen the way a file the member picks is.
+type copyWire struct {
+	Text string `json:"text"`
+}
+
+// readCopy reads a plain file of a copy's size in the copies' own folder: not through a link or a
+// pipe put under the folder's name or a copy's.
+func readCopy(dir, name string) ([]byte, error) {
+	root, err := openPlainDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	at, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !at.Mode().IsRegular() || at.Size() > maxCopyBytes {
+		return nil, errors.New("not a copy")
+	}
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !os.SameFile(at, fi) {
+		return nil, errors.Join(err, errors.New("not a copy"))
+	}
+	return io.ReadAll(io.LimitReader(f, maxCopyBytes))
+}
+
+// openPlainDir opens dir itself: a link in its place is refused, also one swapped in between the
+// look and the open.
+func openPlainDir(dir string) (*os.Root, error) {
+	at, err := os.Lstat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if !at.IsDir() {
+		return nil, errors.New("not the copies' folder")
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	if fi, err := root.Stat("."); err != nil || !os.SameFile(at, fi) {
+		root.Close()
+		return nil, errors.Join(err, errors.New("not the copies' folder"))
+	}
+	return root, nil
 }

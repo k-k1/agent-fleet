@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -255,5 +256,23 @@ func TestARestoreOfARouteLeavesTheEffortAlone(t *testing.T) {
 		`{"prefs":[{"path":["agentLaunchDefaults","claude","route"],"now":{"route":"anthropic-subscription"}}]}`)
 	if code != http.StatusOK {
 		t.Fatalf("%d %s", code, body)
+	}
+}
+
+// A comparison or a download made from a broken file must not read it as no preferences.
+func TestAStrictReadSaysThePreferencesCannotBeRead(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if err := os.MkdirAll(filepath.Dir(uiprefs.Path()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(uiprefs.Path(), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for query, want := range map[string]int{"": http.StatusOK, "?strict=1": http.StatusInternalServerError} {
+		w := httptest.NewRecorder()
+		handleGetUIPrefs(w, httptest.NewRequest("GET", "/env/ui-prefs"+query, nil))
+		if w.Code != want {
+			t.Fatalf("%q: %d %s", query, w.Code, w.Body.String())
+		}
 	}
 }

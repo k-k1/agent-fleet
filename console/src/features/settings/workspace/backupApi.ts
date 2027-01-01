@@ -3,7 +3,7 @@
 // reads them as text to prove each one has a route.
 //
 // Replies follow api.ts: `T | { error }`, told apart by `isOk`.
-import { api, rawJSON, apiJSONStatus } from "../../../core/api/client.ts";
+import { api, apiJSONStatus, rawJSON } from "../../../core/api/client.ts";
 import type { Reply } from "../api.ts";
 import type { GcpProfileEntry } from "./settingsBundle.ts";
 
@@ -72,18 +72,20 @@ export type SettingsBackups = {
 
 export const getSettingsBackups = (): Promise<Reply<SettingsBackups>> => api("api/settings-backup");
 
-/** Asks for the copy that comes before an import. False when it was not made and the import must not
- *  go on; an Agent from before these copies makes none and loses nothing by going on. */
-export async function copyBeforeImport(): Promise<boolean> {
-  // The status as well as the body: a failure whose body names no error must not pass.
-  const { status, res } = await apiJSONStatus("api/settings-backup", "POST", { reason: "import" });
-  const made = (res as { made?: unknown } | null)?.made;
-  if (status >= 200 && status < 300) return typeof made === "string" && made !== "";
-  if (status !== 404 && status !== 405) return false;
-  // A 404 does not tell an old Agent from a proxy. The Agent says itself whether it makes copies.
-  const notes = (await getUserNotes()) as (Partial<UserNotes> & { backup?: boolean }) | null;
-  return Array.isArray(notes?.targets) && !notes.backup;
-}
+/** One copy's file, as text. */
+export const getSettingsCopy = (name: string): Promise<Reply<{ text: string }>> =>
+  api(`api/settings-backup/copy?name=${encodeURIComponent(name)}`);
+
+/** The preferences as the Agent stores them: what a restore compares with. */
+export const getStoredPrefs = (): Promise<Reply<Record<string, unknown>>> => api("api/env/ui-prefs?strict=1");
+
+/** The Agent's conditional write of the ticked differences, with the status that answered. */
+export const postRestore = (body: object): Promise<{ status: number; res: unknown }> =>
+  apiJSONStatus("api/settings-restore", "POST", body);
+
+/** The Agent's secret scan over named values. */
+export const postScan = (values: Record<string, unknown>): Promise<{ status: number; res: unknown }> =>
+  apiJSONStatus("api/settings-scan", "POST", { values });
 
 /** Returns the raw Response: one POST per profile, each answered (and counted) on its own. */
 export const createGcpProfile = (profile: GcpProfileEntry): Promise<Response> =>

@@ -161,3 +161,9 @@ and refuses to produce text whose lines are not of the shapes it writes. The res
 express", not the inverse of an import, so it is offered as a fragment to merge by hand under a name that cannot be
 mistaken for `~/.aws/config`. Still no server change. The sso-session name is decided in one function, so sign-ins
 that several profiles share (a later decision) change the export in one place.
+
+## Note 2027-01-02: format version 2, and no more add-only for settings ([0160](0160-settings-links-backup-assistant.md) decisions 8 and 9)
+
+`version` is 2: it adds learned data as a part of its own, workspace settings, notification choices, and the names of parts that
+could not be read. Version 1 files are still read. An import no longer applies a section as a whole: it shows each difference and
+writes the ticked ones through the Agent's restore route. Cloud profiles are still only added. Decision 2 (no secrets) stands.
