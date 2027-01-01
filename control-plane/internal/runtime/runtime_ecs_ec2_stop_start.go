@@ -59,6 +59,29 @@ func (e *ecsEC2Runtime) underStart(ctx context.Context, p ec2Placement, raise fu
 	return homeGuardOf(lctx).outcome(raise(lctx))
 }
 
+// claimForStart writes the claim of a placement made by the Start numbered gen. Unlike a bare
+// claim it is ordered against Stop's beginStart: written after a Stop has dropped the claim, it
+// would show the stopped workspace as starting until it expires. An overtaken Start gets
+// errStartSuperseded and writes nothing.
+//
+// A count that cannot be read is asked for again, because without a claim a deferred Start ends.
+func (e *ecsEC2Runtime) claimForStart(ctx context.Context, gen int64, volumeID, instanceID string) error {
+	for i := 0; ; i++ {
+		err := e.underStart(ctx, ec2Placement{gen: gen}, func(c context.Context) error {
+			return e.claim(c, volumeID, instanceID)
+		})
+		if !errors.Is(err, errStartCountUnknown) || i == startCountPolls || e.sleep(ctx, startCountPoll) != nil {
+			return err
+		}
+	}
+}
+
+// setPhaseOfStart publishes a placement step while the Start numbered gen still owns the
+// phase. A Stop clears the phase once, so one written after it would stay.
+func (e *ecsEC2Runtime) setPhaseOfStart(ctx context.Context, gen int64, phase string) {
+	e.ifCurrentStart(ctx, gen, func() { e.setPhase(phase) })
+}
+
 // dropClaimOnStop removes the claim a converging Start put on the home, so State() reads
 // stopped as soon as Stop returns instead of when the claim expires.
 func (e *ecsEC2Runtime) dropClaimOnStop(ctx context.Context) {

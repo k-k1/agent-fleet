@@ -362,7 +362,10 @@ func (e *ecsEC2Runtime) startFrom(ctx context.Context, gen int64) error {
 		e.setPhase("")
 		return err
 	}
-	place, err := e.placeHome(ctx)
+	place, err := e.placeHome(ctx, gen)
+	if errors.Is(err, errStartSuperseded) {
+		return err // the phase is the Stop's or the newer Start's by now
+	}
 	if err != nil {
 		e.setPhase("")
 		return err
@@ -407,7 +410,7 @@ func (e *ecsEC2Runtime) startFrom(ctx context.Context, gen int64) error {
 				if e.supersededForSure(c, place) {
 					return
 				}
-				next, perr := e.placeHome(c)
+				next, perr := e.placeHome(c, place.gen)
 				next.gen = place.gen
 				if perr == nil {
 					perr = next.claimErr

@@ -162,7 +162,7 @@ func withoutReservedSlots(out *ec2.DescribeInstancesOutput) *ec2.DescribeInstanc
 // reserved it). Steps 2–4 are identical; only step 1 differs: a new slot that cannot be had
 // returns errAutoReplaceDeferred with nothing touched, so a member's Start is not failed
 // for a hardening nobody asked them about. The explicit-reservation rule above is unchanged.
-func (e *ecsEC2Runtime) replaceReservedSlot(ctx context.Context, vol *ec2types.Volume, oldID string, automatic bool) (ec2Placement, error) {
+func (e *ecsEC2Runtime) replaceReservedSlot(ctx context.Context, gen int64, vol *ec2types.Volume, oldID string, automatic bool) (ec2Placement, error) {
 	volID := aws.ToString(vol.VolumeId)
 	az := aws.ToString(vol.AvailabilityZone)
 	if automatic {
@@ -173,11 +173,11 @@ func (e *ecsEC2Runtime) replaceReservedSlot(ctx context.Context, vol *ec2types.V
 			oldID, e.base.name, e.instanceType)
 		// The member gets the ordinary "getting a machine ready" line: "retired by an
 		// administrator" would be false, and the WS bar pill (SlotReplacePending) stays off.
-		e.setPhase("slot: creating")
+		e.setPhaseOfStart(ctx, gen, "slot: creating")
 	} else {
 		log.Printf("ecs-ec2: slot %s under %s is reserved for replacement; moving the home to a new %s",
 			oldID, e.base.name, e.instanceType)
-		e.setPhase(ec2PhaseSlotRenewing)
+		e.setPhaseOfStart(ctx, gen, ec2PhaseSlotRenewing)
 	}
 	newID, wake := "", false
 	// An earlier replacement is only worth reusing if it is still what a launch now would
@@ -227,8 +227,18 @@ func (e *ecsEC2Runtime) replaceReservedSlot(ctx context.Context, vol *ec2types.V
 			newID = id
 		}
 	}
-	if err := e.claim(ctx, volID, newID); err != nil {
-		e.retireUnusedReplacement(ctx, newID, volID)
+	if err := e.claimForStart(ctx, gen, volID, newID); err != nil {
+		if errors.Is(err, errStartSuperseded) || errors.Is(err, errStartCountUnknown) || errors.Is(err, errHomeLockLost) {
+			// A newer Start may have adopted the box already (earlierReplacements), and
+			// retireUnusedReplacement does not count this home's own claim on it. The link
+			// written at launch brings the next Start to it, or the sweeper retires it.
+			log.Printf("ecs-ec2: leaving the replacement slot %s for the next start of %s: %v", newID, e.base.name, err)
+		} else {
+			e.retireUnusedReplacement(ctx, newID, volID)
+		}
+		if errors.Is(err, errStartSuperseded) {
+			return ec2Placement{}, err
+		}
 		if automatic {
 			e.deferAutoReplace(oldID, err)
 			return ec2Placement{}, errAutoReplaceDeferred

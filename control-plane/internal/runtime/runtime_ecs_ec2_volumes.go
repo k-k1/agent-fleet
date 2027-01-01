@@ -50,7 +50,7 @@ func (e *ecsEC2Runtime) homeVolume(ctx context.Context) (*ec2types.Volume, error
 //
 // The order is the point: the user's own home always wins. Handing somebody the golden
 // image when their real home merely failed to be found would be silent data loss.
-func (e *ecsEC2Runtime) createHomeVolume(ctx context.Context, az string) (*ec2types.Volume, error) {
+func (e *ecsEC2Runtime) createHomeVolume(ctx context.Context, gen int64, az string) (*ec2types.Volume, error) {
 	source, err := e.restoreSource(ctx)
 	if err != nil {
 		return nil, err
@@ -67,14 +67,14 @@ func (e *ecsEC2Runtime) createHomeVolume(ctx context.Context, az string) (*ec2ty
 		// Two different waits with two different explanations: restoring somebody's
 		// hibernated home is not the same as making a new one, and the Console should
 		// not call both "starting".
-		e.setPhase("home: restoring")
+		e.setPhaseOfStart(ctx, gen, "home: restoring")
 		log.Printf("ecs-ec2: restoring %s from %s", e.base.name, snapshotID)
 	} else if golden := e.goldenSnapshot(ctx); golden != "" {
 		snapshotID = golden
-		e.setPhase("home: creating")
+		e.setPhaseOfStart(ctx, gen, "home: creating")
 		log.Printf("ecs-ec2: seeding a new home for %s from the golden snapshot %s", e.base.name, golden)
 	} else {
-		e.setPhase("home: creating")
+		e.setPhaseOfStart(ctx, gen, "home: creating")
 	}
 	var snapshot *string
 	if snapshotID != "" {

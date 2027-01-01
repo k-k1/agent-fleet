@@ -3766,7 +3766,7 @@ func TestECSEC2StartRestoresAHibernatedHome(t *testing.T) {
 			{Key: aws.String(EC2TagRole), Value: aws.String(ec2RoleHome)},
 		},
 	}
-	vol, err := h.rt.createHomeVolume(ctx, "ap-northeast-1a")
+	vol, err := h.rt.createHomeVolume(ctx, 0, "ap-northeast-1a")
 	if err != nil {
 		t.Fatalf("createHomeVolume: %v", err)
 	}
@@ -3795,7 +3795,7 @@ func TestECSEC2StartRefusesWhileTheHomeIsBeingCaptured(t *testing.T) {
 			{Key: aws.String(EC2TagRole), Value: aws.String(ec2RoleHome)},
 		},
 	}
-	if _, err := h.rt.createHomeVolume(ctx, "ap-northeast-1a"); err == nil {
+	if _, err := h.rt.createHomeVolume(ctx, 0, "ap-northeast-1a"); err == nil {
 		t.Fatal("createHomeVolume made an empty home while the real one was being captured")
 	}
 }
@@ -3818,7 +3818,7 @@ func TestECSEC2GoldenSnapshotSeedsANewHome(t *testing.T) {
 	h := newEC2Harness(t)
 	h.ec2.addGolden("snap-golden", "clu", h.rt.base.cfg.workspaceImage, ec2types.SnapshotStateCompleted, time.Now())
 
-	vol, err := h.rt.createHomeVolume(ctx, "ap-northeast-1a")
+	vol, err := h.rt.createHomeVolume(ctx, 0, "ap-northeast-1a")
 	if err != nil {
 		t.Fatalf("createHomeVolume: %v", err)
 	}
@@ -3839,7 +3839,7 @@ func TestECSEC2StaleGoldenSnapshotIsRefused(t *testing.T) {
 	h := newEC2Harness(t)
 	h.ec2.addGolden("snap-old", "clu", "ecr/af-workspace:0.7.0", ec2types.SnapshotStateCompleted, time.Now())
 
-	vol, err := h.rt.createHomeVolume(ctx, "ap-northeast-1a")
+	vol, err := h.rt.createHomeVolume(ctx, 0, "ap-northeast-1a")
 	if err != nil {
 		t.Fatalf("createHomeVolume: %v", err)
 	}
@@ -3862,7 +3862,7 @@ func TestECSEC2HibernatedHomeBeatsTheGolden(t *testing.T) {
 			{Key: aws.String(EC2TagRole), Value: aws.String(ec2RoleHome)},
 		},
 	}
-	vol, err := h.rt.createHomeVolume(ctx, "ap-northeast-1a")
+	vol, err := h.rt.createHomeVolume(ctx, 0, "ap-northeast-1a")
 	if err != nil {
 		t.Fatalf("createHomeVolume: %v", err)
 	}
@@ -5077,7 +5077,7 @@ func TestECSEC2GoldenCandidateIsInvisibleToOrdinaryStarts(t *testing.T) {
 	if got := h.rt.goldenSnapshot(ctx); got != "" {
 		t.Fatalf("an ordinary workspace found the unpublished candidate %q", got)
 	}
-	vol, err := h.rt.createHomeVolume(ctx, "ap-northeast-1a")
+	vol, err := h.rt.createHomeVolume(ctx, 0, "ap-northeast-1a")
 	if err != nil {
 		t.Fatalf("createHomeVolume: %v", err)
 	}
