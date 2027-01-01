@@ -48,6 +48,7 @@ const { useLaunchSeed, useLaunchTarget, useReposStore } = await import("../repos
 const { spacesOwner, useSpacesStore } = await import("../spaces/store.ts");
 const { useFilesStore } = await import("../files/store.ts");
 const { setSettings } = await import("../../lib/settings.ts");
+const { useProjectsStore } = await import("../projects/store.ts");
 
 let root: Root | null = null;
 let host: HTMLDivElement;
@@ -86,6 +87,7 @@ beforeEach(() => {
   setSettings({ workingSets: [], workingSetActive: "" });
   // The default state is unsettled ("…"): each test says what it needs.
   useWorkspaceStore.setState({ state: "running" });
+  useProjectsStore.setState({ owner: null, projects: null, error: "" });
   // The names are the Sessions view's to ask for; this view only reads what is there.
   useSpacesStore.setState({ spaces: LIST.spaces, owner: spacesOwner(), failures: 0, failOwner: "" });
   setFoldScope({ user: "u", tenant: "t1" });
@@ -209,6 +211,38 @@ describe("ActiveSection", () => {
     setSettings({ workingSets: [{ id: "w1", name: "Mine", repos: [], convs: [], sessions: [], schedules: [] }], workingSetActive: "w1" });
     await render([sess("old", { repo: "app", alive: false })]);
     expect(host.querySelector(".section-empty")?.textContent).toContain("The workspace is stopped");
+  });
+
+  it("groups a project's sessions with a button that opens its pane, and folds by the project's id", async () => {
+    useProjectsStore.setState({
+      owner: foldScopeKey(),
+      projects: [{ id: "prj_1", name: "Shop", instructions: "", repos: [], revision: 1, createdAt: "", updatedAt: "", pause: { at: "2026-12-01T00:00:00Z", lifted: "", stopping: false, stopped: [] } }],
+    });
+    await render([
+      sess("lead", { projectId: "prj_1", coordinator: true, alive: false }),
+      sess("worker", { repo: "app", projectId: "prj_1" }),
+      sess("plain", { repo: "app" }),
+    ]);
+    expect(heads()).toEqual(["Shop", "app"]);
+    expect(cards()).toEqual(["lead", "worker", "plain"]);
+    const group = host.querySelector<HTMLElement>('[data-active-group="p:prj_1"]')!;
+    expect(group.querySelector(".act-gfold")!.getAttribute("aria-label")).toContain("Paused");
+    // A worker's card names its repository, which the project heading does not.
+    expect([...group.querySelectorAll(".ovw-project")].map((e) => e.textContent)).toEqual(["app"]);
+    await act(async () => group.querySelector<HTMLButtonElement>('button[aria-label="Open Shop\'s pane"]')!.click());
+    const views = useLayoutStore.getState().layout.cols.flatMap((c) => c.cells.flatMap((x) => x.views.map((v) => v.content)));
+    expect(views).toContainEqual({ kind: "project", projectId: "prj_1" });
+
+    await act(async () => group.querySelector<HTMLButtonElement>(".act-gfold")!.click());
+    expect(cards()).toEqual(["plain"]);
+    expect(JSON.parse(readFoldValue(ACTIVE_GROUPS_FOLDED_KEY) || "[]")).toEqual(["p:prj_1"]);
+  });
+
+  it("draws a stopped workspace without project groups", async () => {
+    useProjectsStore.setState({ owner: foldScopeKey(), projects: [{ id: "prj_1", name: "Shop", instructions: "", repos: [], revision: 1, createdAt: "", updatedAt: "" }] });
+    useWorkspaceStore.setState({ state: "stopped" });
+    await render([sess("worker", { repo: "app", projectId: "prj_1", alive: false, stoppedAt: new Date().toISOString() })]);
+    expect(heads()).toEqual(["app"]);
   });
 
   it("asks the server for nothing", async () => {

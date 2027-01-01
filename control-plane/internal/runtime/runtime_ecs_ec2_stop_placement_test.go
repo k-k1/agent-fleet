@@ -171,13 +171,7 @@ func TestECSEC2StopDuringTheReplacementLeavesNoClaim(t *testing.T) {
 			h.ec2.addSlot("i-good", "ap-northeast-1a", "m7i.large", true, false)
 			h.ci.registered["i-good"] = true
 			if inline {
-				h.ci.registered["i-dead"] = true
-				calls := 0
-				h.ci.onDescribeCI = func() {
-					if calls++; calls > 1 {
-						h.ci.registered["i-dead"] = false
-					}
-				}
+				goneAfterTheFirstLook(h)
 			}
 			return h
 		}

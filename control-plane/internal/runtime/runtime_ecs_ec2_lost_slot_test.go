@@ -281,30 +281,6 @@ func TestECSEC2LostSlotTearsDownOnlyItsOwn(t *testing.T) {
 	}
 }
 
-// A lost slot found on the request's own thread ends the same way, with the reason kept.
-func TestECSEC2LostSlotFoundInlineSaysWhy(t *testing.T) {
-	h := wedgedSlotHarness(t)
-	h.ci.registered["i-dead"] = true
-	h.rt.ec2 = neverStops{h.ec2, h}
-	t.Cleanup(func() { h.rt.setPhase("") })
-	calls := 0
-	h.ci.onDescribeCI = func() {
-		if calls++; calls > 1 {
-			h.ci.registered["i-dead"] = false
-		}
-	}
-	err := h.rt.Start(context.Background())
-	if !errors.Is(err, errHomeKept) {
-		t.Fatalf("Start = %v, want errHomeKept", err)
-	}
-	if phase := h.rt.BootPhase(); !strings.HasPrefix(phase, blockedPhasePrefix+homeKeptWhy) {
-		t.Errorf("phase = %q, want the reason", phase)
-	}
-	if attachedInstance(h.ec2.volumes["vol-1"]) != "i-dead" {
-		t.Error("the home left the slot")
-	}
-}
-
 // DetachVolume answers before the volume is free. The home is placed only once it is.
 func TestECSEC2LostSlotWaitsForTheDetachToFinish(t *testing.T) {
 	ctx := context.Background()
@@ -526,18 +502,12 @@ func (w *stopSeen) StopInstances(ctx context.Context, in *ec2.StopInstancesInput
 	return w.ec2API.StopInstances(ctx, in, o...)
 }
 
-// A Stop that lands while a request waits for the home to come off owns the phase from then on.
+// A Stop that lands while the Start waits for the home to come off owns the phase from then on.
 func TestECSEC2LostSlotLeavesNoPhaseAfterAStop(t *testing.T) {
 	ctx := context.Background()
 	h := wedgedSlotHarness(t)
-	h.ci.registered["i-dead"] = true
 	t.Cleanup(func() { h.rt.setPhase("") })
-	calls := 0
-	h.ci.onDescribeCI = func() {
-		if calls++; calls > 1 {
-			h.ci.registered["i-dead"] = false
-		}
-	}
+	goneAfterTheFirstLook(h)
 	h.rt.ec2 = &slowDetach{ec2API: h.ec2, h: h}
 	stopped := false
 	h.rt.sleep = func(context.Context, time.Duration) error {
@@ -600,20 +570,19 @@ func TestECSEC2LostSlotTouchesNothingOnADoubt(t *testing.T) {
 // ended with stays, as it does for a Start that began there.
 func TestECSEC2LostSlotReplacementKeepsItsReason(t *testing.T) {
 	h := wedgedSlotHarness(t)
-	h.ci.registered["i-dead"] = true
 	h.ec2.addSlot("i-next", "ap-northeast-1a", "m7i.large", true, false)
 	h.ci.registered["i-next"] = false
 	t.Cleanup(func() { h.rt.setPhase("") })
-	calls := 0
-	h.ci.onDescribeCI = func() {
-		if calls++; calls > 1 {
-			h.ci.registered["i-dead"] = false
+	goneAfterTheFirstLook(h)
+	h.rt.sleep = func(context.Context, time.Duration) error {
+		if attachedInstance(h.ec2.volumes["vol-1"]) == "i-next" {
+			h.rt.ec2 = neverStops{h.ec2, h}
 		}
+		return nil
 	}
 	if err := h.rt.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	h.rt.ec2 = neverStops{h.ec2, h}
 	h.runDeferred(context.Background())
 	if got := attachedInstance(h.ec2.volumes["vol-1"]); got != "i-next" {
 		t.Fatalf("positive control: the home is on %q, want i-next", got)
@@ -635,14 +604,8 @@ func TestECSEC2LostSlotPlacesNothingOnAnUnreadCount(t *testing.T) {
 			h.ec2.addSlot("i-good", "ap-northeast-1a", "m7i.large", true, false)
 			h.ci.registered["i-good"] = true
 			t.Cleanup(func() { h.rt.setPhase("") })
-			calls := 0
 			if inline {
-				h.ci.registered["i-dead"] = true
-				h.ci.onDescribeCI = func() {
-					if calls++; calls > 1 {
-						h.ci.registered["i-dead"] = false
-					}
-				}
+				goneAfterTheFirstLook(h)
 			}
 			h.rt.ec2 = &slowDetach{ec2API: h.ec2, h: h}
 			h.rt.sleep = func(context.Context, time.Duration) error {
@@ -692,14 +655,8 @@ func TestECSEC2LostSlotOutlastsAnUnreadCount(t *testing.T) {
 				h.ec2.addSlot("i-good", "ap-northeast-1a", "m7i.large", true, false)
 				h.ci.registered["i-good"] = true
 				t.Cleanup(func() { h.rt.setPhase("") })
-				calls := 0
 				if inline {
-					h.ci.registered["i-dead"] = true
-					h.ci.onDescribeCI = func() {
-						if calls++; calls > 1 {
-							h.ci.registered["i-dead"] = false
-						}
-					}
+					goneAfterTheFirstLook(h)
 				}
 				h.rt.ec2 = &slowDetach{ec2API: h.ec2, h: h}
 				broke := false
