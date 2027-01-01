@@ -96,6 +96,7 @@ import { useReleaseNotice } from "../features/settings/admin/useReleaseNotice.ts
 import { consumeSessionDeepLink } from "../lib/sessionDeepLink.ts";
 import { layoutModeFor, popoutMode, usePopoutMode } from "../lib/popoutMode.ts";
 import { installSwipeGestures } from "./swipeGestures.ts";
+import { swipeSwitches } from "./swipeSwitch.ts";
 import { rotateRunningSession } from "../features/sessions/open.ts";
 import { displayName } from "../lib/sessionview.ts";
 import { takePendingPopout, takeStalePopoutLink } from "../features/panes/popout.ts";
@@ -111,11 +112,16 @@ import { browserAttachmentIdFromPath } from "../layout/browserAttachmentAction.t
 import { wireWorkspaceRefresh } from "./workspaceRefresh.ts";
 import { openBrowserAttachment } from "../features/browser/attachmentAction.ts";
 
-// Phone horizontal swipe: move to the running session one row below (right) or above (left)
+// Horizontal swipe on a phone or tablet: move to the running session one row below (right) or above (left)
 // in the left rail. The whole screen changes, so a short toast reports where it landed (which
 // of how many). A no-op (only this session, or none) says why rather than dropping
 // silently.
-function rotateToSession(delta: number): void {
+//
+// The pane under the finger becomes the active one first: a swipe fires no mousedown, which is
+// what otherwise activates a pane, so the session would change in a pane the user did not touch.
+function rotateToSession(delta: number, from: EventTarget | null): void {
+  const cell = from instanceof Element ? from.closest<HTMLElement>("[data-cell-id]")?.dataset.cellId : undefined;
+  if (cell) useLayoutStore.getState().setActive(cell);
   const target = rotateRunningSession(delta);
   if (!target) {
     toast(t("swipe.rotate_none"), { kind: "info", duration: 2000 });
@@ -189,24 +195,27 @@ export function App() {
   const toggleLeftMode = useLeftRail((s) => s.toggleMode);
   const toggleNav = () => setNavOpen((o) => !o);
 
-  // Horizontal swipes (show/hide the left pane; rotate running sessions on a phone). The
+  // Horizontal swipes (show/hide the left pane; rotate running sessions). The
   // recognition rules and their rationale live in app/swipeGestures.ts; this only wires up
   // the screen-state reads and the side effects.
   useEffect(() => {
     const mq = window.matchMedia(MOBILE_QUERY);
     return installSwipeGestures(window, {
       phone: () => mq.matches,
-      coarse: coarsePointer,
+      // A setting chosen by hand means the detection is not to be trusted here. "off" counts too:
+      // it turns off switching, not swiping the left pane open or closed.
+      coarse: () => coarsePointer() || getSettings().swipeSwitch !== "auto",
       // While a modal is up, don't let an edge swipe open the rail behind it.
       modal: () => useSettingsUI.getState().settingsOpen,
       drawerOpen: () => navOpenRef.current,
       railOpen: () => useLeftRail.getState().open,
       // A popped-out tab is a minimal single-pane UI; switching session is outside what
       // it is for.
-      rotatable: () => popoutMode() !== "popout",
+      rotatable: () => popoutMode() !== "popout" && swipeSwitches(getSettings().swipeSwitch, mq.matches || coarsePointer()),
       setDrawer: setNavOpen,
       openRailOverlay: () => useLeftRail.getState().openOverlay(),
       closeRail: () => useLeftRail.getState().close(),
+      inMain: (target) => target instanceof Element && target.closest(".app-main") !== null,
       rotateSession: rotateToSession,
     });
   }, []);

@@ -10,6 +10,12 @@ vi.mock("../core/api/client.ts", async (importOriginal) => ({
   api: (...args: unknown[]) => api(...args),
 }));
 
+const device = vi.hoisted(() => ({ coarse: false }));
+vi.mock("../lib/device.ts", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  coarsePointer: () => device.coarse,
+}));
+
 import { ActivityBar } from "./ActivityBar.tsx";
 import { useLeftRail } from "../core/store/leftRail.ts";
 import { setSettings } from "../lib/settings.ts";
@@ -75,8 +81,9 @@ async function mount(props: BarProps = {}) {
 }
 
 beforeEach(() => {
+  device.coarse = false;
   localStorage.clear();
-  setSettings({ railViewsOff: [] });
+  setSettings({ railViewsOff: [], swipeSwitch: "auto" });
   useLeftRail.setState({ open: true, view: "assistant", swipeOverlay: false });
 });
 afterEach(async () => {
@@ -431,7 +438,7 @@ describe("activity bar swipe", () => {
     expect(useLeftRail.getState().view).toBe("assistant");
   });
 
-  it("is off when the bar is not on a phone drawer (foldable) or the drawer is closed", async () => {
+  it("is off on a mouse machine (foldable, not coarse) or while the left pane is closed", async () => {
     await mount({ foldable: true });
     await swipe(bar(), true);
     expect(useLeftRail.getState().view).toBe("assistant");
@@ -441,6 +448,36 @@ describe("activity bar swipe", () => {
     await mount({ shown: false });
     await swipe(bar(), true);
     expect(useLeftRail.getState().view).toBe("assistant");
+  });
+
+  it("works on a touch tablet while the left pane is shown, and a lift does not fold the pane", async () => {
+    device.coarse = true;
+    await mount({ foldable: true });
+    expect(bar().hasAttribute("data-fits")).toBe(true);
+    await swipe(btn("assistant"), true);
+    expect(view()).toBe("workitems");
+    await act(async () => btn("workitems").click());
+    expect(useLeftRail.getState().open).toBe(true);
+    await rerender({ foldable: true, shown: false });
+    await swipe(bar(), true);
+    expect(view()).toBe("workitems");
+  });
+
+  it("follows the setting over what the device reports, without a remount", async () => {
+    await mount({ foldable: true });
+    await swipe(bar(), true);
+    expect(view()).toBe("assistant");
+    await act(async () => setSettings({ swipeSwitch: "on" }));
+    await swipe(bar(), true);
+    expect(view()).toBe("workitems");
+    device.coarse = true;
+    await act(async () => setSettings({ swipeSwitch: "off" }));
+    expect(bar().hasAttribute("data-fits")).toBe(false);
+    await swipe(bar(), true);
+    expect(view()).toBe("workitems");
+    await rerender({ foldable: false });
+    await swipe(bar(), true);
+    expect(view()).toBe("workitems");
   });
 
   it("drops the candidate on a second finger or after the long-press window", async () => {

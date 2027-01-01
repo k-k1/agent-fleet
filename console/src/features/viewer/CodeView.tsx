@@ -407,7 +407,7 @@ export const CodeView = memo(function CodeView({ html, lines, lineNumbers, wrap,
         </div>
       </div>
       {showMini && (
-        <div className="minimap" onMouseDown={onMiniDown} onTouchStart={onMiniTouch} onTouchMove={onMiniTouch}>
+        <div className="minimap" data-no-swipe="" onMouseDown={onMiniDown} onTouchStart={onMiniTouch} onTouchMove={onMiniTouch}>
           <div className="minimap-inner" ref={miniInnerRef} style={{ transform: `scale(${SCALE})` }}>
             {miniReady && <pre className="code hljs">{miniText}</pre>}
           </div>

@@ -99,6 +99,14 @@ describe("watchOtherTabs", () => {
     expect(s.getSettings().textContrast).toBe("strong");
   });
 
+  it("follows a swipe setting changed in another tab, and ignores an unknown one", async () => {
+    const s = await freshTab();
+    otherTabWrites(KEY, { ...stored(), swipeSwitch: "off" });
+    expect(s.getSettings().swipeSwitch).toBe("off");
+    otherTabWrites(KEY, { ...stored(), swipeSwitch: "bogus" });
+    expect(s.getSettings().swipeSwitch).toBe("off");
+  });
+
   it("follows the random-colors schedule changed in another tab", async () => {
     localStorage.setItem(KEY, JSON.stringify({ appearanceShuffle: "1h" }));
     const s = await freshTab();

@@ -42,6 +42,8 @@ import { ActivityBarMenu } from "./ActivityBarMenu.tsx";
 import type { BarMenuAnchor, BarMenuRow } from "./ActivityBarMenu.tsx";
 import { canResetOff, hiddenWaiting, menuEntries, resetOff, shownViews, toggleOff } from "./activity/visibility.ts";
 import { useBarSwipe } from "./useBarSwipe.ts";
+import { swipeSwitches } from "./swipeSwitch.ts";
+import { coarsePointer } from "../lib/device.ts";
 
 interface ViewDef {
   id: RailView;
@@ -86,14 +88,14 @@ export const ActivityBar = memo(function ActivityBar({ view, shown, foldable, sc
   const showView = useLeftRail((s) => s.showView);
   const imagegenAvailable = useImagegenAvailable();
 
-  // Phone only (a tablet's docked column keeps taps), and only while the drawer is out.
+  // The element useBarSwipe listens on.
   const barRef = useRef<HTMLDivElement>(null);
   // The view on screen keeps its icon and cannot be turned off; with the left pane folded away
   // nothing is on screen, so any icon may go (the last one excepted).
   const onScreen = shown ? view : null;
   const usable = useMemo(() => (schedulerEnabled ? VIEWS : VIEWS.filter((v) => v.id !== "schedules")), [schedulerEnabled]);
   // The icons the member left on (its context menu). The swipe steps through these only.
-  const { railViewsOff: off } = useSettings();
+  const { railViewsOff: off, swipeSwitch } = useSettings();
   const views = useMemo(() => {
     const ids = shownViews(
       usable.map((v) => v.id),
@@ -177,9 +179,9 @@ export const ActivityBar = memo(function ActivityBar({ view, shown, foldable, sc
   }, [announced]);
   // The dot adds height without changing the icon count: it has to re-measure whether the column
   // still fits, or the bar keeps claiming touch-action that the swipe then refuses.
-  useBarSwipe(barRef, { enabled: !foldable && shown, step, atEnd, onEngage: menu.cancelPress }, [views.length, imagegenAvailable, waitingHidden.length > 0]);
+  useBarSwipe(barRef, { enabled: shown && swipeSwitches(swipeSwitch, !foldable || coarsePointer()), step, atEnd, onEngage: menu.cancelPress }, [views.length, imagegenAvailable, waitingHidden.length > 0]);
 
-  // The phone's sliding selection mark (CSS shows it only while the scrub is live). Placed after
+  // The sliding selection mark (CSS shows it only while the scrub is live). Placed after
   // every render, since icons come and go above the active one.
   const markRef = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {

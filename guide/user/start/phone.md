@@ -26,6 +26,15 @@ Swipe right to switch to the next running session down in the left-pane list, or
 - A right swipe starting at the left edge opens the left pane instead; start away from the edge to switch sessions.
 - Swiping over horizontally scrollable areas (input boxes, the browser pane, or code blocks) does not switch sessions.
 
+### On a tablet
+
+The same swipes work on a tablet.
+
+- Swipe right or left in the main area to switch sessions. With several panes open, the pane you swipe on changes, and sessions already open in another pane are skipped.
+- To close the left pane with a swipe, start the left swipe on the left pane itself, or on the dimmed area when the pane floats over the main area.
+- Slide a finger up or down the activity bar to switch views while the left pane is open.
+- To turn these swipes on or off for a device, use [Switch by swiping](../settings/display.md#switch-by-swiping).
+
 ## Operate the terminal
 
 In a Terminal (CLI) session or a shell, an auxiliary key row sits below the terminal.

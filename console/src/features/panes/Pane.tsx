@@ -130,8 +130,8 @@ function EmptyPane({ cell, style, active, tabbed, canSplitRight, canSplitDown, c
         else if (sourceCellId) dir ? onDropSplit(sourceCellId, cell.id, dir) : onSwap(sourceCellId, cell.id);
       }}
     >
-      {tabbed && <div className="pane-tabs" role="tablist" aria-label={tr("display.pane_layout_tabs")} />}
-      {canDrag && <button type="button" className={cx("pane-grip", ordinal ? "pane-ord " + ordClass(ordinal) : "")} draggable onDragStart={(e) => { e.dataTransfer.setData(DND, cell.id); e.dataTransfer.effectAllowed = "move"; }}>{ordinal}</button>}
+      {tabbed && <div className="pane-tabs" data-no-swipe="" role="tablist" aria-label={tr("display.pane_layout_tabs")} />}
+      {canDrag && <button type="button" className={cx("pane-grip", ordinal ? "pane-ord " + ordClass(ordinal) : "")} data-no-swipe="" draggable onDragStart={(e) => { e.dataTransfer.setData(DND, cell.id); e.dataTransfer.effectAllowed = "move"; }}>{ordinal}</button>}
       {/* The sole empty cell is both a brand-new member's first screen (the initial layout is
           an emptyCell, views: [], so no pane exists) and what "close all" leaves. Home there
           gives both a next step. canClose is false exactly for that cell (PaneHost). Other
@@ -555,6 +555,7 @@ function PopulatedPane({
       {tabbed && (
         <div
           className="pane-tabs"
+          data-no-swipe=""
           role="tablist"
           aria-label={tr("display.pane_layout_tabs")}
           onWheel={onTabsWheel}
@@ -714,6 +715,7 @@ function PopulatedPane({
         <button
           type="button"
           className={cx("pane-grip", ordinal ? "pane-ord " + ordCls : "")}
+          data-no-swipe=""
           title={ordinal ? tr("ui.pane_swap_hint", { ordinal }) : tr("ui.drag_to_swap")}
           draggable
           onDragStart={onDragStart}

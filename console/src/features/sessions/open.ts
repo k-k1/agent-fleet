@@ -7,14 +7,14 @@
 // read-only history.
 import { sessionOpenable } from "./sessionOpenable.ts";
 import { useLayoutStore } from "../../layout/store.ts";
-import { activePane } from "../../layout/ops.ts";
+import { activeCell, activePane, allCells } from "../../layout/ops.ts";
 import { reconnectSession } from "../../terminal/service.ts";
 import { agentOf } from "../../agents/registry.ts";
 import { getSettings } from "../../lib/settings.ts";
 import { activeWorkingSet } from "../../lib/workingSetsStore.ts";
 import { useSessionsStore } from "./store.ts";
 import { useSchedulesStore } from "../schedules/store.ts";
-import { railOrder, rotatableSessions, rotateTarget, rotationCurrent } from "./rotate.ts";
+import { railOrder, rotatableSessions, rotateTarget, rotationCurrent, sessionsElsewhere } from "./rotate.ts";
 import type { RotateTarget } from "./rotate.ts";
 import type { Session } from "../../types/session.ts";
 import { openImagegen } from "../imagegen/open.ts";
@@ -100,14 +100,15 @@ export function openSessionFromList(s: Session, split: boolean, running: boolean
 }
 
 /** Rotates the running sessions by delta and opens the result in the active pane — swapping
- * which session the pane shows, not moving between panes (docs/log/29). Returns the
+ * which session the pane shows, not moving between panes (docs/log/29), so a session open in another pane is skipped. Returns the
  * destination, or null when there is no candidate or only one, so the caller can say "there
  * are no others". */
 export function rotateRunningSession(delta: number): RotateTarget | null {
   const sessions = useSessionsStore.getState().sessions;
   const order = railOrder(sessions, useReposStore.getState().repos, activeWorkingSet(getSettings()), useSchedulesStore.getState().shownIds);
-  const list = rotatableSessions(order);
-  const current = rotationCurrent(activePane(useLayoutStore.getState().layout), sessions);
+  const layout = useLayoutStore.getState().layout;
+  const list = rotatableSessions(order, sessionsElsewhere(allCells(layout), activeCell(layout)?.id ?? "", sessions));
+  const current = rotationCurrent(activePane(layout), sessions);
   const target = rotateTarget(list, current, delta, order);
   if (target) openSessionDefault(target.session);
   return target;

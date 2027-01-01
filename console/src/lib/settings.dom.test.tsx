@@ -223,6 +223,7 @@ describe("the fleet's own engines as one row", () => {
 describe("device-local settings", () => {
   it("keeps the pane layout profile on this device", () => {
     expect(isDeviceLocalSetting("paneLayout")).toBe(true);
+    expect(isDeviceLocalSetting("swipeSwitch")).toBe(true);
   });
 
   it("opens a device with nothing stored in the tabbed grid", () => {

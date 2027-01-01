@@ -89,7 +89,7 @@ Right-click the activity bar (long-press on a phone, or press the context-menu k
 
 - The currently open view and the last remaining icon cannot be hidden. Views unavailable on the current deployment (such as Schedules when no scheduler exists) appear greyed out with the reason.
 - **"Reset to the default icons"** restores all default icons.
-- Vertical swipes on a phone and Up/Down keys on a keyboard move only through visible icons.
+- Vertical swipes on a phone or tablet and Up/Down keys on a keyboard move only through visible icons.
 - Hidden views remain reachable: any action that reveals an entry in a hidden view opens the view and temporarily shows its icon while open.
 - When a hidden view has items waiting for action (sessions paused for input, or handoffs, memos, or suggestions waiting for a decision), a small amber dot appears below the icon column. Click it to open the list showing what is waiting in each view. Activity-only marks ("new" and "unread") are not shown for hidden views.
 

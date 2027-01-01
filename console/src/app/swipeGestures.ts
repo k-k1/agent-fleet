@@ -1,5 +1,5 @@
 // Touch horizontal-swipe recognition — opening/closing the left pane, and rotating
-// through running sessions on a phone (right = the row below in the rail, left = above).
+// through running sessions (right = the row below in the rail, left = above).
 //
 // The recognition logic lives here rather than in an App.tsx useEffect so it can be
 // tested: phone gestures can only be tried on a real device, but the decisions themselves
@@ -18,10 +18,13 @@
 // - Opening is subject to the same guard as rotating (swipeGuard.ts): a surface that pans
 //   sideways owns the gesture. A Markdown table on a phone spans the full width, so its
 //   left end sits inside the edge zone and scrolling it back to column 1 used to pull the
-//   left pane out. Closing is not guarded: the open drawer's backdrop covers the content,
-//   so the gesture can no longer start on a scroller behind it.
-// - Tablet (>760px and touch): the same edge swipe shows/hides the desktop rail as an
-//   overlay. Mouse machines emit no TouchEvent, so this is inert there.
+//   left pane out. Closing is not guarded where the open drawer's backdrop covers the content,
+//   so the gesture can no longer start on a scroller behind it; beside a docked rail it is.
+// - Tablet (>760px and touch): the same edge swipe shows the desktop rail as an overlay.
+//   A docked rail leaves the main area in reach, so where the gesture starts decides: in
+//   the main area it rotates sessions, anywhere else (the rail itself, the backdrop of a
+//   floating rail) a left swipe closes the rail. Mouse machines emit no TouchEvent, so this
+//   is inert there.
 // - Vertical wins (|dx| <= |dy| is ignored) so scrolling is never stolen. Passing the
 //   long-press window (500ms) cancels the candidate, so dragging the mirror's selection
 //   handles cannot turn into an edge swipe.
@@ -42,13 +45,16 @@ export interface SwipeSurfaces {
   modal(): boolean;
   drawerOpen(): boolean;
   railOpen(): boolean;
-  /** May sessions be rotated here? False in a popped-out tab. */
+  /** May sessions be rotated here? False in a popped-out tab, or when the member turned it off. */
   rotatable(): boolean;
   setDrawer(open: boolean): void;
   openRailOverlay(): void;
   closeRail(): void;
-  /** Advance the running session by delta (right swipe = +1, the row below; left = -1, above). */
-  rotateSession(delta: number): void;
+  /** Did the gesture start in the main area (the panes), not on the rail or the bars? */
+  inMain(target: EventTarget | null): boolean;
+  /** Advance the running session by delta (right swipe = +1, the row below; left = -1, above).
+   * `from` is where the gesture started, i.e. which of several panes it is about. */
+  rotateSession(delta: number, from: EventTarget | null): void;
 }
 
 /** Horizontal travel needed to open or close the rail. */
@@ -69,13 +75,15 @@ export function installSwipeGestures(win: Window, s: SwipeSurfaces): () => void 
     // Which surface this gesture drives, settled at touchstart: the phone drawer, or
     // the tablet's desktop rail (as an overlay).
     drawer = false,
-    // May a left swipe rotate sessions? Also settled at touchstart.
+    // May a horizontal swipe rotate sessions? Also settled at touchstart.
     rotate = false,
+    from: EventTarget | null = null,
     longPressTimer: number | null = null;
 
   const cancelGesture = () => {
     mode = null;
     rotate = false;
+    from = null;
     if (longPressTimer !== null) {
       win.clearTimeout(longPressTimer);
       longPressTimer = null;
@@ -103,14 +111,19 @@ export function installSwipeGestures(win: Window, s: SwipeSurfaces): () => void 
     drawer = phone;
     if (touch && (phone || tablet) && !s.modal()) {
       const isOpen = phone ? s.drawerOpen() : s.railOpen();
-      if (isOpen) {
-        mode = "close";
+      const onMain = tablet && s.inMain(e.target);
+      const inMain = onMain && s.rotatable();
+      from = e.target;
+      if (isOpen && !inMain) {
+        // Where rotating is off, a swipe in the main area closes the docked rail. Nothing covers
+        // the main area then, so what owns a sideways drag there (a divider, a table) keeps it.
+        if (!onMain || !swipeBlocked(e.target)) mode = "close";
       } else {
         // Settled once, and shared by both branches: what the finger started on decides
         // whether this screen gesture may exist at all.
         const blocked = swipeBlocked(e.target);
-        if (!blocked && touch.clientX < Math.min(win.innerWidth * 0.33, 160)) mode = "open";
-        rotate = phone && s.rotatable() && !blocked;
+        if (!isOpen && !blocked && touch.clientX < Math.min(win.innerWidth * 0.33, 160)) mode = "open";
+        rotate = (inMain || (phone && s.rotatable())) && !blocked;
       }
     }
     if (touch) {
@@ -146,12 +159,12 @@ export function installSwipeGestures(win: Window, s: SwipeSurfaces): () => void 
     } else if (rotate && dx < -ROTATE_DIST) {
       // A left swipe starting at the edge coexists with mode==="open" (which waits for
       // a rightward swipe), but direction lands it here, so the two never contend.
-      s.rotateSession(-1);
+      s.rotateSession(-1, from);
       cancelGesture();
     } else if (rotate && dx > ROTATE_DIST) {
       // Only reached when the gesture did not start at the left edge; there the drawer
       // branch above settles first, at 50px.
-      s.rotateSession(1);
+      s.rotateSession(1, from);
       cancelGesture();
     }
   };

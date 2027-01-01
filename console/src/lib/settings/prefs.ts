@@ -14,7 +14,9 @@ import {
   ASSISTANT_RECOMMENDED_MODEL,
   CJK_FONT_AUTO,
   DEFAULT_MODEL,
+  SWIPE_SWITCH_MODES,
   type AppearanceShuffleMode,
+  type SwipeSwitch,
 } from "./options.ts";
 import { IMAGE_PROVIDERS } from "./imageProviders.ts";
 import { mergeRepoMaps, normalizeRepoMap, type RepoMap } from "./repoMap.ts";
@@ -113,6 +115,8 @@ const normalizeStringList = (v: unknown): string[] =>
 const normalizeAppearanceShuffle = (v: unknown): AppearanceShuffleMode =>
   APPEARANCE_SHUFFLE_MODES.find((m) => m.id === v)?.id ?? "off";
 
+const normalizeSwipeSwitch = (v: unknown): SwipeSwitch => SWIPE_SWITCH_MODES.find((m) => m.id === v)?.id ?? "auto";
+
 const PREFS = {
   termFont: synced("Source Code Pro"),
   termSize: synced(13),
@@ -147,6 +151,9 @@ const PREFS = {
   /** Main-area layout profile. Stored only on this device; each profile's
    * concrete layout remains per user, tenant and browser tab. */
   paneLayout: deviceLocal<"split" | "tabs">("tabs"),
+  /** Does swiping switch views and sessions (app/swipeSwitch.ts)? Device-local: it corrects what
+   * this device reports about itself. */
+  swipeSwitch: deviceLocal<SwipeSwitch>("auto", { normalize: normalizeSwipeSwitch }),
   // UI display language (docs/log/28 / ADR 0016), "ja" | "en". Unlike theme this is not
   // device-local: it syncs through the server so the language follows the person onto every
   // device. The default comes from the browser language, falling back to Japanese (detectLocale).

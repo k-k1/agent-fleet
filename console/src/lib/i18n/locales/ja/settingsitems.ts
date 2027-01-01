@@ -155,6 +155,7 @@ export const settingsitems = {
   "setw.page_uptime": "起動時間,稼働,ヒートマップ",
   "setw.page_usage": "トークン,使用量,統計",
   "setw.panes": "ペイン,分割,タブ,画面,レイアウト",
+  "setw.swipe": "スワイプ,タッチ,ジェスチャー,タブレット,スマートフォン",
   "setw.peer": "メッセージ,セッション間,連携",
   "setw.per_tenant": "テナント,組織,切り替え",
   "setw.permissions": "権限確認,許可,承認,スキップ,bypass,危険",

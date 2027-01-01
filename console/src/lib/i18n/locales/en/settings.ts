@@ -814,6 +814,9 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "display.pane_layout_split": "Split panes",
   "display.pane_layout_tabs": "Tabbed grid",
   "display.pane_layout_note": "Applies only to this device; each layout keeps its own saved arrangement.",
+  "display.swipe_switch": "Switch by swiping",
+  "display.swipe_switch_auto": "Automatic",
+  "display.swipe_switch_note": "Swipe up or down the activity bar to switch views, and left or right in the main area to switch sessions. Automatic turns this on at phone width and on touch devices. When off, you can still swipe the left pane open or closed. Applies only to this device.",
   "keys.cmd.memoAdd": "Add memo",
 
   // === The settings screen: pages and title (SettingsScreen) ===

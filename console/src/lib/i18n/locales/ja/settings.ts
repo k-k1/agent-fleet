@@ -809,6 +809,9 @@ export const settings = {
   "display.pane_layout_split": "分割ペイン",
   "display.pane_layout_tabs": "タブ付きグリッド",
   "display.pane_layout_note": "このブラウザだけに適用され、分割方式とタブ方式の配置はそれぞれ保存されます。",
+  "display.swipe_switch": "スワイプで切り替え",
+  "display.swipe_switch_auto": "自動",
+  "display.swipe_switch_note": "アクティビティバーの上下スワイプでビューを、メイン領域の左右スワイプでセッションを切り替えます。「自動」はスマートフォンの幅の画面とタッチ操作の端末で有効にします。オフでも、スワイプで左ペインを開閉できます。このブラウザだけに適用されます。",
   "keys.cmd.memoAdd": "メモを追加",
 
   // === The settings screen: pages and title (SettingsScreen) ===

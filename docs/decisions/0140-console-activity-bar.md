@@ -106,8 +106,15 @@ cancel a running scrub. Each step goes through `showView` (so it persists and no
 no click follows a scrub. On a phone one selection mark slides between the icons (not under
 `prefers-reduced-motion`). The gesture is live only while the column fits: an overflowing column
 keeps native scrolling. It lives in its own hook (`useBarSwipe`), not in `installSwipeGestures`,
-whose horizontal gestures are unchanged. Home and the foot launchers are never targets. Tablet and
-desktop keep taps only. Direction, step distance and the animation still need a check on a phone.
+whose horizontal gestures are unchanged. Home and the foot launchers are never targets. Direction,
+step distance and the animation still need a check on a phone.
+
+Revised 2027-01-01: a touch tablet scrubs the column too while the left pane is shown, and a
+horizontal swipe there rotates sessions when it starts in the main area. With the left pane docked, a
+left swipe therefore closes it only when it starts outside the main area. Mouse machines keep clicks
+only. What a device reports can be wrong, so Settings > Display > Switch by swiping (`swipeSwitch`,
+device-local: auto / on / off) overrides it for both gestures (#7617). Off gives the main area's left
+swipe back to closing the left pane.
 
 ## Note, 2026-11-20: memos waiting for approval are a waiting badge (#4607)
 

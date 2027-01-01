@@ -283,7 +283,7 @@ export const common = {
   // === スマホの ← スワイプ＝稼働中セッションのローテート（app/App.tsx）===
   // 画面が丸ごと入れ替わるので、着地点（何件中の何番目か）を短く返す。
   "swipe.rotated": "{n}/{total} {name}",
-  "swipe.rotate_none": "ほかに稼働中のセッションはありません",
+  "swipe.rotate_none": "切り替えられる稼働中のセッションはほかにありません",
 
   // === P5 共通 ===
   "common.mid_dot": "・",
