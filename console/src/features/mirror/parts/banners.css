@@ -82,7 +82,7 @@ suggestions, and the collapsed compaction summary left in the transcript (.mirro
   gap: 6px;
   margin: 14px 16px;
   color: var(--muted);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-12);
 }
 .mirror-reset::before,
 .mirror-reset::after {
