@@ -169,8 +169,8 @@ func (k *Keeper) find(id string, pressed bool, date string) {
 			return
 		}
 		// Asked before each source and right before its call: the switches can be withdrawn while a
-		// server is waited for. The pause is read last, after what was asked of the Control Plane.
-		out, err = k.MCP.Daily(ctx, func() bool { return !k.mayFind(ctx, by) || k.paused() })
+		// server is waited for. The pause here is read first: nothing follows the Control Plane's answer.
+		out, err = k.MCP.Daily(ctx, func() bool { return k.paused() || !k.lastWord(ctx, by) })
 	}
 	if err != nil {
 		log.Printf("assistant: the sources of summary %s: %v", id, err)
@@ -380,7 +380,10 @@ func (k *Keeper) suggest(ctx context.Context, id string, by run, items []assists
 	// allowed reads everything that can wait first, asks the Control Plane last, and after its answer
 	// only compares the count of writes made here meanwhile: any of them refuses, for good.
 	allowed := func() error {
-		at := sendgen.All()
+		mark, err := sendgen.All(ctx)
+		if err != nil {
+			return err
+		}
 		now, ok := k.usable()
 		if !ok {
 			return errors.New("whether the records may be used cannot be told")
@@ -393,7 +396,7 @@ func (k *Keeper) suggest(ctx context.Context, id string, by run, items []assists
 		if err := k.stillWants(pressed, to, ids); err != nil {
 			return err
 		}
-		if !k.mayFind(ctx, by) || sendgen.All() != at { // not under the lock
+		if !k.lastWord(ctx, by) || !mark.Stayed() { // not under the lock
 			refused = true
 			return errNoCall
 		}

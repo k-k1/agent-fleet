@@ -200,6 +200,35 @@ func (k *Keeper) mayUnasked(ctx context.Context, summaryDay string) bool {
 	return (summaryDay == "" || summaryDay == b.date) && s.Held && s.Wake && !s.Paused && s.Version == b.version && s.Zone == k.zoneName()
 }
 
+// lastWord is mayFind right before source text leaves: the Control Plane's answer is judged as it
+// came, and nothing is taken over from it, since that waits for the keeper's files and a withdrawal in
+// the wait would not be seen. What the pause and the hour of the answer change is applied by the next
+// Sync. Nothing but memory is touched after the answer. Not to be called under the keeper's lock.
+func (k *Keeper) lastWord(ctx context.Context, r run) bool {
+	if r.pressed || k.SwitchesFromCP == nil {
+		return true
+	}
+	zone := k.zoneName()
+	ctx, cancel := context.WithTimeout(ctx, switchesWait)
+	defer cancel()
+	s, err := k.SwitchesFromCP(ctx, zone)
+	if errors.Is(err, errNoBridge) {
+		s, err = Switches{}, nil
+	}
+	if err != nil {
+		log.Printf("assistant: the Control Plane's switches: %v", err)
+		return false
+	}
+	if last := k.heard.Load(); last != nil && last.Held && (!s.Held || s.Version < last.Version) {
+		return false // older than what was heard
+	}
+	b := k.booked.Load()
+	if b == nil {
+		return !s.Held || !s.Paused
+	}
+	return r.date == b.date && s.Held && s.Wake && !s.Paused && s.Version == b.version && s.Zone == zone
+}
+
 // HandleSummaryRun is POST /assistant/summary-run {date, version}: the Control Plane started the
 // workspace for the day's summary. The booking is checked against what the Control Plane holds now, and
 // the run of the morning, which goes by the clock here, is looked at once.
