@@ -1759,6 +1759,12 @@ func TestECSEC2FailedMountLeavesTheServiceStopped(t *testing.T) {
 func wedgedSlotHarness(t *testing.T) *ec2Harness {
 	t.Helper()
 	h := newEC2Harness(t)
+	wedgeSlot(h)
+	return h
+}
+
+// wedgeSlot puts alice's home on such a slot, in a harness that has none yet.
+func wedgeSlot(h *ec2Harness) {
 	// Three polls is plenty to prove the point and keeps the intent readable.
 	h.rt.pool.slotLostAfter = 3 * slotRegisterPoll
 	h.ec2.addHomeVolume("vol-1", "M-1", "af-ws-acme-alice", "ap-northeast-1a")
@@ -1769,7 +1775,6 @@ func wedgedSlotHarness(t *testing.T) *ec2Harness {
 	// what DescribeContainerInstances reports for a box whose OS has wedged.
 	h.ci.registered["i-dead"] = false
 	h.ecs.services["af-ws-acme-alice"] = ecstypes.Service{Status: aws.String("ACTIVE"), DesiredCount: 0}
-	return h
 }
 
 // 🔥 The 504. Start runs in an HTTP handler behind a 60s-idle ingress, so it may only do

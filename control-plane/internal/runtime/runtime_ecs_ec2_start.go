@@ -142,6 +142,18 @@ type ec2Placement struct {
 	// that Start began; 0 when no Start made it. A launch may drop its claim only while
 	// no later Start exists (unclaimIfOurs).
 	gen int64
+	// rev is the task definition already prepared for this placement, nil until then. A launch
+	// run again for the same placement uses it instead of preparing a second one.
+	rev *ec2Revision
+}
+
+// ec2Revision is the task definition a placement is launched on.
+type ec2Revision struct {
+	arn string
+	// reused: the service was found on it, so nothing has to be rolled.
+	reused bool
+	// prepared: pointServiceAt moved the service onto it, so only the count is left to raise.
+	prepared bool
 }
 
 // placeHome resolves the volume and the slot, attaching the two together when it can.
@@ -691,7 +703,7 @@ func (e *ecsEC2Runtime) converge(ctx context.Context, p ec2Placement, prep ec2Pr
 			return
 		}
 	}
-	err := e.launch(ctx, p, prep)
+	err := e.launch(ctx, p, prep, false)
 	if err == nil {
 		return
 	}
@@ -701,6 +713,10 @@ func (e *ecsEC2Runtime) converge(ctx context.Context, p ec2Placement, prep ec2Pr
 	}
 	if errors.Is(err, errHomeKept) {
 		e.giveUpStart(ctx, p, homeKeptWhy, err)
+		return
+	}
+	if errors.Is(err, errRegistrationUnknown) {
+		e.giveUpStart(ctx, p, registrationUnknownWhy, err)
 		return
 	}
 	if bad := (*slotCannotMount)(nil); errors.As(err, &bad) {
@@ -764,22 +780,36 @@ func (e *ecsEC2Runtime) converge(ctx context.Context, p ec2Placement, prep ec2Pr
 // deployment stops accepting tasks as soon as it leaves ACTIVE — 10-23s — while the
 // slot needs ~18s to register with ECS plus the mount. Waiting for it to DISAPPEAR
 // (59s) or for rolloutState=COMPLETED (90s) would cost more than the bug.
-func (e *ecsEC2Runtime) launch(ctx context.Context, p ec2Placement, prep ec2Prep) error {
-	// Everything this needs — the instance the constraint pins, the AZ the ENI must land
-	// in — is already decided, so it can all happen while the slot is still booting.
-	taskDefArn, reused, err := e.reuseOrRegisterTaskDef(ctx, p, prep)
-	if err != nil {
-		return fmt.Errorf("register task def: %w", err)
+//
+// inline says this runs on the request's own thread, which the ingress cuts after 60s: the
+// slot's registration is then looked at once, and errSlotNotRegistered asks the caller to run
+// launch again in the background, where the wait and the recovery of a lost slot belong. The
+// caller sets p.rev (prepareRevision) before, so that second run goes on where this one stopped.
+func (e *ecsEC2Runtime) launch(ctx context.Context, p ec2Placement, prep ec2Prep, inline bool) error {
+	rev := p.rev
+	if rev == nil {
+		var err error
+		if rev, err = e.prepareRevision(ctx, p, prep); err != nil {
+			return err
+		}
 	}
-	// Best-effort: on failure `prepared` stays false and the tail below falls back to the
-	// old single call, which is a slower Start rather than a broken one.
-	prepared := !reused && e.pointServiceAt(ctx, taskDefArn, p)
 
 	if e.startSuperseded(ctx, p) {
 		return errStartSuperseded
 	}
-	e.setPhase("slot: joining the cluster")
-	if err := e.waitSlotRegistered(ctx, p.instanceID); err != nil {
+	// Each phase is written for this Start only: a Stop between the check above and the write
+	// has cleared the phase already, and nothing would clear one written after it.
+	e.setPhaseOfStart(ctx, p.gen, "slot: joining the cluster")
+	if inline {
+		// A failed look (the request's cancellation included) is unknown, not "gone": the
+		// background asks again on a context of its own.
+		if ready, err := e.registeredSlots(ctx); err != nil || !ready[p.instanceID] {
+			if e.startSuperseded(ctx, p) {
+				return errStartSuperseded
+			}
+			return errSlotNotRegistered
+		}
+	} else if err := e.waitSlotRegistered(ctx, p.instanceID); err != nil {
 		if errors.Is(err, errSlotLost) {
 			// The box is up and the cluster cannot reach it: no amount of waiting fixes
 			// that. Get the home off it and out of the blast radius, then tell the caller
@@ -799,7 +829,7 @@ func (e *ecsEC2Runtime) launch(ctx context.Context, p ec2Placement, prep ec2Prep
 	if e.startSuperseded(ctx, p) {
 		return errStartSuperseded
 	}
-	e.setPhase("home: mounting")
+	e.setPhaseOfStart(ctx, p.gen, "home: mounting")
 	if err := e.mountHome(ctx, p); err != nil {
 		if errors.Is(err, errHomeLeftSlot) || errors.Is(err, errHomeLockLost) || errors.Is(err, errHomeAttachUnknown) ||
 			errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
@@ -848,8 +878,9 @@ func (e *ecsEC2Runtime) launch(ctx context.Context, p ec2Placement, prep ec2Prep
 	if e.startSuperseded(ctx, p) {
 		return errStartSuperseded
 	}
-	e.setPhase("task: starting")
-	if prepared {
+	e.setPhaseOfStart(ctx, p.gen, "task: starting")
+	var err error
+	if rev.prepared {
 		// No wait here any more, and that is the whole point of ec2SingleTaskDeployment:
 		// the service cannot run two tasks, so raising the count past a not-yet-retired
 		// deployment can no longer hand one to the old revision. Measured A/B on one
@@ -860,7 +891,7 @@ func (e *ecsEC2Runtime) launch(ctx context.Context, p ec2Placement, prep ec2Prep
 		err = e.underStart(ctx, p, e.scaleUpService)
 	} else {
 		err = e.underStart(ctx, p, func(c context.Context) error {
-			return e.upsertService(c, taskDefArn, p, !reused)
+			return e.upsertService(c, rev.arn, p, !rev.reused)
 		})
 	}
 	if errors.Is(err, errStartSuperseded) {
@@ -871,6 +902,19 @@ func (e *ecsEC2Runtime) launch(ctx context.Context, p ec2Placement, prep ec2Prep
 	}
 	e.finishLaunch(ctx, p)
 	return nil
+}
+
+// prepareRevision gets the placement's task definition and points the service at it. Everything
+// it needs (the instance the constraint pins, the AZ the ENI must land in) is already decided,
+// so it can all happen while the slot is still booting.
+func (e *ecsEC2Runtime) prepareRevision(ctx context.Context, p ec2Placement, prep ec2Prep) (*ec2Revision, error) {
+	arn, reused, err := e.reuseOrRegisterTaskDef(ctx, p, prep)
+	if err != nil {
+		return nil, fmt.Errorf("register task def: %w", err)
+	}
+	// Best-effort: on failure `prepared` stays false and launch's tail falls back to the old
+	// single call, which is a slower Start rather than a broken one.
+	return &ec2Revision{arn: arn, reused: reused, prepared: !reused && e.pointServiceAt(ctx, arn, p)}, nil
 }
 
 // slotCannotMount is a launch that failed on a slot which has to be quarantined. launch leaves
