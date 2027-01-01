@@ -25,8 +25,15 @@ var settingsRelays = []agentRelay{
 	{route: "GET /api/agents/rtk/gain"},
 	// User instructions (docs/log/60 / ADR 0042) — the source of truth and its
 	// destinations are both inside the container, so this is only an Agent relay.
+	{route: "GET /api/settings-backup"},
+	{route: "POST /api/settings-backup", sign: signBody},
 	{route: "GET /api/user-notes"},
+	// The save of whichever fields it carries. The Agent refuses it since every Console saves by the
+	// edit below; the Console still sends it to an Agent that has no edit yet.
 	{route: "PUT /api/user-notes"},
+	// The text, the switch and the targets, each refused when changed elsewhere since (ADR 0160
+	// decision 3). Signed: the instructions are the member's to decide.
+	{route: "POST /api/user-notes/edit", sign: signBody},
 	{route: "GET /api/user-notes/preview"},
 	// Personal skills catalog (#2792) — read-only, answered inside the container.
 	{route: "GET /api/skills/catalog"},

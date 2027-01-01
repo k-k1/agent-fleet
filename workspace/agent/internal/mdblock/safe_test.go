@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -111,5 +112,33 @@ func TestEditFileRefusesADanglingLink(t *testing.T) {
 	}
 	if fi, _ := os.Lstat(link); fi.Mode()&os.ModeSymlink == 0 {
 		t.Fatal("the dangling link was replaced")
+	}
+}
+
+// The CLI that owns the file may write it while AF edits its own block.
+func TestEditFileKeepsWhatWasWrittenDuringTheEdit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "AGENTS.md")
+	if err := os.WriteFile(path, []byte("before\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	err := EditFile(path, 0o644, 0o755, true, func(s string) (string, error) {
+		calls++
+		if calls == 1 {
+			if err := os.WriteFile(path, []byte("before\nfrom the CLI\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return Set(s, "user-notes", "mine"), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "from the CLI") || !strings.Contains(string(b), "mine") {
+		t.Fatalf("lost a write:\n%s", b)
 	}
 }

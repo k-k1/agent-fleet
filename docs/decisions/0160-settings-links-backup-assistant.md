@@ -111,3 +111,23 @@ Two parts of decision 3 are narrower for the member's own editing. They stay as 
 - **Editing names places in the preferences, not items, and its values are not checked against the list.** Some preferences are no item (learned replies, the time zone of the browser). The Console comes with the Control Plane and can be newer than the Agent of a running workspace; an Agent that refused a value only the Console knows would leave that setting unsaved until the workspace restarts.
   So the part of the list the Agent needs is generated with the first route that checks it.
 - **The Control Plane signs every edit; the Agent asks for the mark only when the edit switches on what is the member's to decide**, as it did for the save of the whole file. An Agent refuses marks for the first half minute of its life (0113), and no setting could be saved in that time.
+
+## Note, 2027-01-01 (order 3, first half, #7620)
+
+The agent instructions (text, switch, targets) are saved by one conditional edit, `POST /user-notes/edit`.
+
+- **The Agent asks for the mark on every edit of the instructions.** They are in the third class of decision 2, and they are saved by a press, so the half minute in which a new Agent refuses marks costs one more press and keeps the typed text. The save of the whole fields, which nothing signed, is refused and asks for a reload.
+- **Two files, one commit.** The new state is first written whole to `user-notes.pending.json`; that rename is the save. The two files are brought up to it afterwards, or at the next save or start.
+- **An unfinished save never undoes a later write.** The journal records what each file held before; a file holding neither that nor the new content was written since, and the journal is set aside (`user-notes.not-applied-<time>.json`) and named on the screen. The files and the journal are synced to disk in order.
+- **Unreadable is not empty.** A file or journal that cannot be read or parsed refuses every save, is left as it is, and stops the delivery of the member's text. The read answers `unreadable`, and the backup then leaves the instructions out and says why.
+- **Downgrading is unsupported** as everywhere else; an Agent from before this change does not read the journal, so a save it had not finished shows there as the older state.
+- A value that already equals the new one is not a conflict, so that an edit whose answer was lost can be sent again.
+- What the check does not cover: a session that writes the files between the check and the commit, which takes no lock.
+
+## Note, 2027-01-02 (order 3, automatic copies, #7645)
+
+Decision 7 is built as `internal/settingsbackup`.
+
+- **The part of the list the Agent uses** is `items.json`, made from `items/agentBackup.ts`: a preference is in it when every item that writes it is held in the preferences and may be in a file. Preferences that no item names are in no copy.
+- **The hour** runs from the last change of something a copy holds, kept as the time of a marker file.
+- **Today's import** writes through the saves of the member's own editing, so it asks for its copy first (`POST /settings-backup`) and stops without one. That route takes the member's mark: it changes no setting, but each call can push an older copy out. The restore of the next part calls the same function inside its own write.

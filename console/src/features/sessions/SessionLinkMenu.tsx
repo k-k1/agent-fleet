@@ -8,6 +8,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { MutableRefObject, ReactNode } from "react";
 import { useT } from "../../lib/i18n/index.ts";
+import { useCloseOnAnchorScroll } from "../../lib/useCloseOnAnchorScroll.ts";
 import { placeFixed } from "../../lib/placeFixed.ts";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
@@ -16,8 +17,9 @@ import { useSessionActions } from "./useSessionActions.tsx";
 import { useSessionsStore } from "./store.ts";
 import type { Session } from "../../types/session.ts";
 
-/** Opens the menu for session `name` at viewport coordinates (x, y). */
-export type OpenSessionLinkMenu = (name: string, x: number, y: number) => void;
+/** Opens the menu for session `name` at viewport coordinates (x, y). With `anchor`, the menu closes
+ *  when a scroll moves that element away from it. */
+export type OpenSessionLinkMenu = (name: string, x: number, y: number, anchor?: HTMLElement) => void;
 
 const SessionLinkMenuContext = createContext<OpenSessionLinkMenu | null>(null);
 
@@ -32,7 +34,12 @@ type MenuState = { name: string; x: number; y: number; open: boolean };
  *  whether it did. A dialog hosting the links uses it for the device's Back, so the press closes
  *  the menu rather than the dialog. The menu takes no history entry of its own: an action that
  *  navigates (the generated-images gallery) would leave that entry in front of its own. */
-export function SessionLinkMenuHost({ children, closeRef }: { children: ReactNode; closeRef?: MutableRefObject<(() => boolean) | null> }) {
+export function SessionLinkMenuHost({ children, closeRef, resetKey }: {
+  children: ReactNode;
+  closeRef?: MutableRefObject<(() => boolean) | null>;
+  /** A change discards an open menu and what it owns: the caller's conditions for offering it are gone. */
+  resetKey?: string;
+}) {
   const tr = useT();
   const toast = useToast();
   const [menu, setMenu] = useState<MenuState | null>(null);
@@ -40,6 +47,7 @@ export function SessionLinkMenuHost({ children, closeRef }: { children: ReactNod
   // the session as it is now. Gone (deleted) → the menu goes with it.
   const s = useSessionsStore((st) => (menu ? st.sessions.find((x) => x.name === menu.name) : undefined));
   const isOpen = useRef(false);
+  const anchorRef = useRef<HTMLElement | null>(null);
   isOpen.current = !!menu && menu.open && !!s;
   useEffect(() => {
     if (!closeRef) return;
@@ -56,15 +64,29 @@ export function SessionLinkMenuHost({ children, closeRef }: { children: ReactNod
   // The link was built when the document rendered; the session may have been deleted since.
   // Answer that the same way a click on a stale commit / conversation link does.
   const open = useCallback<OpenSessionLinkMenu>(
-    (name, x, y) => {
+    (name, x, y, anchor) => {
       if (!useSessionsStore.getState().sessions.some((x2) => x2.name === name)) {
         toast(tr("view.session_not_found", { name }), { kind: "error" });
         return;
       }
+      anchorRef.current = anchor ?? null;
       setMenu({ name, x, y, open: true });
     },
     [toast, tr],
   );
+
+  const key = useRef(resetKey);
+  useEffect(() => {
+    if (key.current === resetKey) return;
+    key.current = resetKey;
+    setMenu(null);
+  }, [resetKey]);
+  // The row the menu hangs from left the screen: a refresh, the working set, a fold.
+  useEffect(() => {
+    if (menu?.open && anchorRef.current && !anchorRef.current.isConnected) setMenu({ ...menu, open: false });
+  });
+
+  useCloseOnAnchorScroll(anchorRef, !!menu && menu.open, () => setMenu((m) => (m ? { ...m, open: false } : m)));
 
   return (
     <SessionLinkMenuContext.Provider value={open}>

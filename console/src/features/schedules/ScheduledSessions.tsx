@@ -1,7 +1,9 @@
 // The sessions schedules started, listed in the Schedules view (they are not in the repository
 // tree). Live runs first with their spawned sessions one level under; finished runs fold into
-// "Finished N". A click opens the session.
-import { useMemo, useState } from "react";
+// "Finished N". A click opens the session; the session menu and the fold's bulk archives are on the
+// right-click (useMenuTrigger).
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { getFoldScopeRev, subscribeFoldScope } from "../../lib/foldStore.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { useT } from "../../lib/i18n/index.ts";
 import { displayName } from "../../lib/sessionview.ts";
@@ -10,6 +12,10 @@ import { useReposStore } from "../repos/store.ts";
 import { useSessionsStore } from "../sessions/store.ts";
 import { openSessionChat, openSessionTerminal } from "../sessions/open.ts";
 import { agentOf } from "../../agents/registry.ts";
+import { useWorkspaceStore, wsRunning } from "../../core/store/workspace.ts";
+import { SessionLinkMenuHost, useSessionLinkMenu } from "../sessions/SessionLinkMenu.tsx";
+import { EndedRunsMenu, type EndedMenuAt } from "./EndedRunsMenu.tsx";
+import { useMenuTrigger } from "./useMenuTrigger.ts";
 import { waitsForMember } from "../autorun/runs.ts";
 import type { Session } from "../../types/session.ts";
 import { buildScheduledRuns, type ScheduledRun } from "./scheduledSessions.ts";
@@ -18,15 +24,31 @@ const open = (s: Session) => (agentOf(s.kind).caps.chat ? openSessionChat : open
 const dotClass = (st: string) => (st === "running" ? "run-live" : st === "waiting" ? "run-wait" : "");
 const stateOf = (s: Session) => (waitsForMember(s) ? "waiting" : s.alive ? "running" : "ended");
 
-function Item({ run }: { run: ScheduledRun }) {
+function SessionButton({ session }: { session: Session }) {
   const tr = useT();
+  const openMenu = useSessionLinkMenu();
+  // The menu's actions need the Agent, as on every read-only row of a stopped workspace.
+  const running = wsRunning(useWorkspaceStore((s) => s.state));
+  const trigger = useMenuTrigger();
+  return (
+    <button
+      type="button"
+      className="sched-sess-main"
+      data-rail-row=""
+      title={tr("sched.open_session", { name: session.name })}
+      {...(running && openMenu ? trigger((x, y, anchor) => openMenu(session.name, x, y, anchor), () => open(session)) : { onClick: () => open(session) })}
+    >
+      <span className={"sched-sess-dot " + dotClass(stateOf(session))} aria-hidden="true" />
+      <span className="sched-sess-title">{displayName(session)}</span>
+    </button>
+  );
+}
+
+function Item({ run }: { run: ScheduledRun }) {
   return (
     <li className="sched-sess" data-sched-session={run.root.name}>
       {run.rootShown ? (
-        <button type="button" className="sched-sess-main" data-rail-row="" onClick={() => open(run.root)} title={tr("sched.open_session", { name: run.root.name })}>
-          <span className={"sched-sess-dot " + dotClass(stateOf(run.root))} aria-hidden="true" />
-          <span className="sched-sess-title">{displayName(run.root)}</span>
-        </button>
+        <SessionButton session={run.root} />
       ) : (
         // Outside the working set: only the heading of the children that are in it.
         <div className="sched-sess-anchor">
@@ -37,10 +59,7 @@ function Item({ run }: { run: ScheduledRun }) {
         <ul className="sched-sess-kids">
           {run.children.map((c) => (
             <li key={c.name}>
-              <button type="button" className="sched-sess-main" data-rail-row="" onClick={() => open(c)} title={tr("sched.open_session", { name: c.name })}>
-                <span className={"sched-sess-dot " + dotClass(stateOf(c))} aria-hidden="true" />
-                <span className="sched-sess-title">{displayName(c)}</span>
-              </button>
+              <SessionButton session={c} />
             </li>
           ))}
         </ul>
@@ -76,11 +95,20 @@ export function ScheduledRunList({
     setLocalEnded(next);
     onEndedOpenChange?.(next);
   };
+  const running = wsRunning(useWorkspaceStore((s) => s.state));
+  const trigger = useMenuTrigger();
+  const [menu, setMenu] = useState<EndedMenuAt | null>(null);
+  const rev = useSyncExternalStore(subscribeFoldScope, getFoldScopeRev);
+  useEffect(() => setMenu(null), [running, rev]);
+  useEffect(() => {
+    if (menu && !menu.anchor.isConnected) setMenu(null);
+  });
   if (runs.length === 0) return null;
   const live = runs.filter((r) => r.live);
   const ended = runs.filter((r) => !r.live);
+  const toggle = () => setShowEnded((v) => !v);
   return (
-    <>
+    <SessionLinkMenuHost resetKey={`${rev}:${running}`}>
       <ul className="sched-sess-list">
         {live.map((r) => (
           <Item key={r.root.name} run={r} />
@@ -88,7 +116,13 @@ export function ScheduledRunList({
       </ul>
       {ended.length > 0 && (
         <>
-          <button type="button" className="sched-sess-ended" data-rail-row="" aria-expanded={showEnded} onClick={() => setShowEnded((v) => !v)}>
+          <button
+            type="button"
+            className="sched-sess-ended"
+            data-rail-row=""
+            aria-expanded={showEnded}
+            {...(running ? trigger((x, y, anchor) => setMenu({ x, y, anchor }), toggle) : { onClick: toggle })}
+          >
             <Icon name={showEnded ? "chevron-down" : "chevron-right"} />
             {tr("sched.sessions_ended", { n: ended.length })}
           </button>
@@ -99,9 +133,10 @@ export function ScheduledRunList({
               ))}
             </ul>
           )}
+          {menu && running && <EndedRunsMenu runs={runs} at={menu} onClose={() => setMenu(null)} />}
         </>
       )}
-    </>
+    </SessionLinkMenuHost>
   );
 }
 

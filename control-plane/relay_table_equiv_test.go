@@ -200,6 +200,8 @@ var frozenMemberOriginRoutes = map[string]bool{
 	// The Agent asks for the mark only on a write that arms such a setting (workspace/agent/ui_prefs.go); the rest ignore it.
 	"PUT /api/env/ui-prefs":                              true,
 	"POST /api/env/ui-prefs/edit":                        true, // added after the freeze (ADR 0160 decision 3)
+	"POST /api/user-notes/edit":                          true, // added after the freeze (ADR 0160 decision 3)
+	"POST /api/settings-backup":                          true, // added after the freeze (ADR 0160 decision 7)
 	"POST /api/agents/memory/entries/pin":                true,
 	"POST /api/agents/memory/entries/lint-terms":         true, // added after the freeze (ADR 0130)
 	"POST /api/agents/memory/entries/supersede-document": true, // added after the freeze (ADR 0130 decision 11)
