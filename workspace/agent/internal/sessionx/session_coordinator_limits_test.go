@@ -162,9 +162,63 @@ func TestACoordinatorsChildInAListedSVNCopy(t *testing.T) {
 		Repos: []projectx.RepoRef{{Folder: "app"}, {Folder: "legacy"}}}); err != nil {
 		t.Fatal(err)
 	}
+	// A folder inside the copy is not another copy: named with dir, it would pass the test for a
+	// copy in use.
+	if err := os.Mkdir(filepath.Join(dir, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	m := p.child(boss.Name, map[string]any{"dir": dir, "worktree": false})
 	if m.Dir != dir || m.ProjectID != p.project.ID {
 		t.Errorf("the child is %+v", m)
+	}
+	prev := sessionAliveFn
+	sessionAliveFn = func(other session.Meta) bool { return other.Name == m.Name }
+	t.Cleanup(func() { sessionAliveFn = prev })
+	status, out := p.spawn(boss.Name, map[string]any{"dir": filepath.Join(dir, "src"), "worktree": false})
+	if status != http.StatusConflict || errCode(out) != "coordinator_child_place" {
+		t.Errorf("a folder inside a copy in use: %d %v", status, out)
+	}
+	status, out = p.spawn(boss.Name, map[string]any{"dir": dir, "subdir": "src", "worktree": false})
+	if status != http.StatusConflict || errCode(out) != "spawn_working_copy_busy" {
+		t.Errorf("the same folder as a subdir: %d %v", status, out)
+	}
+}
+
+// The role can come back to the parent between the judgement and the start.
+func TestTheRoleIsAskedAgainAtTheStart(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	boss := p.coordinator(nil)
+	// A successor that has the role and has not been given its first prompt yet.
+	next := p.starting(map[string]any{"coordinator_replaces": boss.Name})
+	beforeLaunchLook = func() {
+		beforeLaunchLook = func() {}
+		if err := unappoint(next.Name); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { beforeLaunchLook = func() {} })
+	status, out := p.spawn(boss.Name, map[string]any{"worktree": false})
+	if status != http.StatusConflict || errCode(out) != "coordinator_child_place" {
+		t.Errorf("%d %v", status, out)
+	}
+	if is, err := isCoordinator(boss); !is || err != nil {
+		t.Errorf("the role did not come back: %v %v", is, err)
+	}
+}
+
+// A create refused before the folder is settled leaves no worktree behind.
+func TestARefusedSubdirLeavesNoWorktree(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	boss := p.coordinator(nil)
+	before := p.sideEffects()
+	for _, subdir := range []string{"nowhere", "../out"} {
+		status, out := p.spawn(boss.Name, map[string]any{"subdir": subdir})
+		if status != http.StatusBadRequest || errCode(out) != "bad_subdir" {
+			t.Errorf("%s: %d %v", subdir, status, out)
+		}
+		if after := p.sideEffects(); !reflect.DeepEqual(after, before) {
+			t.Errorf("%s: left behind %+v", subdir, after)
+		}
 	}
 }
 

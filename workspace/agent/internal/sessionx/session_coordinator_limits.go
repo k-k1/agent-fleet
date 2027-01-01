@@ -80,6 +80,10 @@ func (c *createRun) checkCoordinatorChild() bool {
 		case err != nil:
 			httpx.WriteErr(c.w, http.StatusInternalServerError, "projects_unavailable", err.Error())
 			return false
+		// A folder inside the copy would pass the test for a copy in use, which compares
+		// directories.
+		case !c.req.Worktree && !sameDir(dir, workingCopyAbove(dir)):
+			why = dir + " is a folder inside a working copy (pass dir as " + workingCopyAbove(dir) + " and name the folder with subdir)"
 		case !c.req.Worktree && (place.Kind != session.PlaceRepo || !isSvnRepo(filepath.Join(gitx.ReposRoot(), folder))):
 			why = "a child does not work in a repository's own working copy"
 		}
@@ -107,17 +111,51 @@ func (c *createRun) checkCoordinatorPlacement() bool {
 	if why == "" {
 		return true
 	}
+	ref := coordinatorRefusal(project, why)
+	left := c.takeBackWorktree()
+	httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message+left)
+	return false
+}
+
+// coordinatorMoved is checkCoordinatorPlacement at the last look before the process starts: the
+// role can have come back to the parent while the start waited.
+func (c *createRun) coordinatorMoved() *SpawnRefusal {
+	project, err := coordinatedProject(c.spawnParent)
+	if err != nil {
+		return &SpawnRefusal{Status: http.StatusInternalServerError, Code: "projects_unavailable", Message: err.Error() + c.takeBackWorktree()}
+	}
+	if project == "" {
+		return nil
+	}
+	why := c.coordinatorPlacement(project)
+	if why == "" {
+		return nil
+	}
+	ref := coordinatorRefusal(project, why)
+	ref.Message += c.takeBackWorktree()
+	return ref
+}
+
+// takeBackWorktree is undoWorktree that also says which branch stays.
+func (c *createRun) takeBackWorktree() string {
 	branch := ""
 	if c.createdWorktree != "" && !c.req.UseExisting {
 		branch = c.created.Branch
 	}
-	ref := coordinatorRefusal(project, why)
 	left := c.undoWorktree()
 	if left == "" && branch != "" {
 		left = fmt.Sprintf(" (the branch %q made for this launch is still there)", branch)
 	}
-	httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message+left)
-	return false
+	return left
+}
+
+// undoCoordinatorsWorktree takes the new worktree back when a coordinator's create is refused before
+// the folder is settled, where checkCoordinatorPlacement is never reached.
+func (c *createRun) undoCoordinatorsWorktree() string {
+	if project, err := coordinatedProject(c.spawnParent); project == "" || err != nil {
+		return ""
+	}
+	return c.takeBackWorktree()
 }
 
 // coordinatorPlacement is why the child may not run where it would, "" when it may.
@@ -149,7 +187,7 @@ func (c *createRun) coordinatorPlacement(project string) string {
 		return c.req.Dir + " is not the working copy of a child you started"
 	default:
 		place := PlaceOf(root)
-		if root != workingCopyAbove(c.req.Dir) {
+		if root != dir {
 			return leaves
 		}
 		if place == nil || place.Kind != session.PlaceRepo || !isSvnRepo(root) {

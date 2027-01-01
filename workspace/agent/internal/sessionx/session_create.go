@@ -563,6 +563,10 @@ var errWorktreeTaken = errors.New("another request made this worktree first")
 // another request can use. Tests plant that rival here; nothing else sets it.
 var beforeWorktreeAdd = func() {}
 
+// beforeLaunchLook runs between a create's last slow step and the looks made right before its
+// process starts. Tests move the coordinator's role here; nothing else sets it.
+var beforeLaunchLook = func() {}
+
 // ensureWorktree is gitx.EnsureWorktreeHeld that remembers a worktree this create made, and
 // refuses with errWorktreeTaken one it did not make. The parent itself, launched from its own
 // branch, is the one copy a create may reuse.
@@ -1054,6 +1058,12 @@ func (c *createRun) launch(meta session.Meta) {
 	defer releaseLaunch()
 	// The last look before the process starts, so a CLI is not started (and its project hooks not
 	// run) in a directory nobody checked. A replacement after this is caught once it is up.
+	beforeLaunchLook()
+	if ref := c.coordinatorMoved(); ref != nil {
+		unbindStudioAfterFailedLaunch(c.studio, name)
+		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
+		return
+	}
 	if ref := c.placeReplaced(); ref != nil {
 		unbindStudioAfterFailedLaunch(c.studio, name)
 		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)

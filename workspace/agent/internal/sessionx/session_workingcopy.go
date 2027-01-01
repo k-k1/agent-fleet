@@ -164,12 +164,12 @@ func (c *createRun) settleSubdir() bool {
 	subdir, subdirOK := session.CleanSubdir(c.req.Subdir)
 	if !subdirOK {
 		httpx.WriteErr(c.w, http.StatusBadRequest, "bad_subdir",
-			"subdir must be a relative path inside the working copy: "+c.req.Subdir)
+			"subdir must be a relative path inside the working copy: "+c.req.Subdir+c.undoCoordinatorsWorktree())
 		return false
 	}
 	if subdir != "" && !session.DirExists(filepath.Join(c.req.Dir, filepath.FromSlash(subdir))) {
 		httpx.WriteErr(c.w, http.StatusBadRequest, "bad_subdir",
-			"subdir does not exist: "+filepath.Join(c.req.Dir, filepath.FromSlash(subdir)))
+			"subdir does not exist: "+filepath.Join(c.req.Dir, filepath.FromSlash(subdir))+c.undoCoordinatorsWorktree())
 		return false
 	}
 	c.subdir = subdir
