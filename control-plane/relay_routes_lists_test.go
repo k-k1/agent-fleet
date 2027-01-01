@@ -109,6 +109,7 @@ var mutatingRelayAuditExempt = routeReasons(
 		"POST /api/memos/images/hold",
 		"POST /api/memos/paste-image",
 		"PUT /api/user-notes",
+		"POST /api/user-notes/edit",
 		"POST /api/browser/attachments",
 		"DELETE /api/browser/attachments/{id}",
 		"POST /api/browser/attachments/{id}/control-mode",

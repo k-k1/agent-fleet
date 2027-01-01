@@ -55,6 +55,32 @@ func Block(p Project, repos []BlockRepo) string {
 	return b.String()
 }
 
+// coordinatorRole is what the coordinator's block says beyond the project. It is the Agent's own
+// text, the same for every project and not the member's to edit (ADR 0158, note of 2027-01-01).
+const coordinatorRole = "\nYour role: you are the coordinator of this project, and you do not implement.\n" +
+	"- Change no file of a repository, and commit and push nothing, however small the change is.\n" +
+	"- Hand the work to one child session (create_session) for each repository it touches, in a " +
+	"new worktree of that repository, which looks after the work there.\n" +
+	"- Your own work is to settle what crosses repositories (order, dependencies), research, file " +
+	"issues, check what the children report, and merge only what your user allowed you to merge.\n" +
+	"- When you have no child slot left, say so to your user and wait. Do not do the work yourself.\n" +
+	"- Answer your user in the language they write in.\n"
+
+// CoordinatorOpening is the task of a coordinator the member gave none. It is not part of the block:
+// the block is presented again after a compaction, and the coordinator must not stop its work then
+// to wait.
+const CoordinatorOpening = "Confirm in one line that you are ready, then wait for your user."
+
+// WithRole is a block with the coordinator's role in it. A block that has it is returned as it is,
+// and so is text that is no block.
+func WithRole(block string) string {
+	body, ok := strings.CutSuffix(block, blockClose)
+	if !ok || strings.HasSuffix(body, coordinatorRole) {
+		return block
+	}
+	return body + coordinatorRole + blockClose
+}
+
 // Prompt is a first prompt with the block in it.
 type Prompt struct {
 	Text string

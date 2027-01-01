@@ -135,7 +135,7 @@ func ForCoordinator(ctx context.Context, id string) (dir, block string, err erro
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", "", fmt.Errorf("make the project's folder: %w", err)
 	}
-	return dir, Block(p, repos), nil
+	return dir, WithRole(Block(p, repos)), nil
 }
 
 // WithoutBlock is a first prompt without the block it starts with, for what is derived from the

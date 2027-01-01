@@ -45,6 +45,9 @@ type projectPrompt struct {
 	// Spawn is the session whose create_session started this one, "" for a launch by the member. Its
 	// envelope stays in front of the block (SpawnEnvelope).
 	Spawn string `json:"spawn,omitempty"`
+	// Opening says that Task is the Agent's own (projectx.CoordinatorOpening), not the member's words:
+	// a member can write the same sentence.
+	Opening bool `json:"opening,omitempty"`
 	// Replaces is the coordinator the member saw and wants replaced by this session, "" for none.
 	Replaces string `json:"replaces,omitempty"`
 	// Doubt: an attempt before the last one ended with no known outcome. The session's state tells
@@ -80,8 +83,11 @@ func (p projectPrompt) prompt(kind string, managed bool) string {
 
 // source is the badge of the prompt in the mirror.
 func (p projectPrompt) source() string {
-	if p.Spawn != "" {
+	switch {
+	case p.Spawn != "":
 		return TurnSourceSpawn
+	case p.Opening:
+		return TurnSourceNotice // the Agent's words, not the member's
 	}
 	return ""
 }
@@ -204,8 +210,12 @@ func HandleProjectLaunch(w http.ResponseWriter, r *http.Request) {
 	req.projectID = req.ProjectID
 	task := strings.TrimSpace(req.InitialPrompt)
 	req.InitialPrompt = ""
+	opening := req.Coordinator && task == "" && !req.ProjectFiles
+	if opening {
+		task = projectx.CoordinatorOpening
+	}
 	if task != "" || req.ProjectFiles {
-		p := projectPrompt{ID: newProjectPromptID(), Project: req.ProjectID, Replaces: req.CoordinatorReplaces, Block: block, Task: task}
+		p := projectPrompt{ID: newProjectPromptID(), Project: req.ProjectID, Replaces: req.CoordinatorReplaces, Block: block, Task: task, Opening: opening}
 		if slashCommand.MatchString(task) {
 			p.Block = ""
 		}
@@ -265,13 +275,22 @@ func (p projectPrompt) injection(text string, managed bool) injectedPrompt {
 	return in
 }
 
+// memberTask is the task the member wrote, "" when the Agent supplied its own: that one is not
+// recorded or mirrored as the member's words.
+func (p projectPrompt) memberTask() string {
+	if p.Opening {
+		return ""
+	}
+	return p.Task
+}
+
 // noteProjectPrompt records the composed text for the mirror, before it is sent. A Managed
 // driver takes the files beside the text; a Terminal prompt names them in it.
 func noteProjectPrompt(name string, p projectPrompt, text string, managed bool) {
 	if p.Block != "" {
 		storeInjection(name, p.injection(text, managed))
 	}
-	if p.Task != "" && p.Spawn == "" { // the edge from a parent is the birth itself (noteCreateOrigin)
+	if p.memberTask() != "" && p.Spawn == "" { // the edge from a parent is the birth itself (noteCreateOrigin)
 		fleetgraph.RecordInstruct("user", name, "", p.Task)
 	}
 }
@@ -523,7 +542,7 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 		refuse(w)
 		return
 	}
-	if p.Task != "" && p.Spawn == "" {
+	if p.memberTask() != "" && p.Spawn == "" {
 		mirrorUserInputAsync(name, p.Task)
 	}
 	// Accepted is not arrived: a stop can drop it from the queue, and the runtime can refuse the

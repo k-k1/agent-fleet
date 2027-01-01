@@ -45,11 +45,14 @@ import {
   type ParseError,
   type SectionKey,
   type SettingsBundle,
+  type InstructionsSection,
 } from "./settingsBundle.ts";
 import { tCount, useT } from "../../../lib/i18n/index.ts";
 import { fmtDateTime, DATETIME_FULL } from "../../../lib/intl.ts";
 import { countOutcomes, executeSsmPlan, loadSsmLists } from "./ssmImportExec.ts";
 import { useSettingsUI } from "../store.ts";
+import { holdScope, useScopeSwitches } from "../../../core/store/tenant.ts";
+import { editUserNotes, type UserNotesEdit } from "../personal/personalApi.ts";
 import { isOk } from "../api.ts";
 import {
   createGcpProfile,
@@ -57,7 +60,6 @@ import {
   listGcpProfiles,
   listSsmHostRows,
   listSsmProfileRows,
-  putUserNotes,
   type BackupRow,
   type GcpProfileRow,
   type UserNotes,
@@ -73,7 +75,27 @@ interface Loaded {
   instructions: UserNotes | null;
 }
 
+/** The edit that puts the file's instructions in place of the ones read. A kind the Agent does not
+ *  take instructions for is left out. */
+function instructionsEdit(seen: UserNotes, file: InstructionsSection): UserNotesEdit {
+  const targets: NonNullable<UserNotesEdit["targets"]> = {};
+  for (const t of seen.targets) {
+    if (t.supported && t.kind in file.targets) targets[t.kind] = { was: t.on, now: file.targets[t.kind] };
+  }
+  return {
+    text: { was: seen.text, now: file.text },
+    enabled: { was: seen.enabled, now: file.enabled },
+    targets,
+  };
+}
+
 export function BackupTab() {
+  // What was read and the file picked belong to one tenant and member: a switch starts over.
+  const switches = useScopeSwitches((s) => s.n);
+  return <Backup key={switches} />;
+}
+
+function Backup() {
   const tr = useT();
   const toast = useToast();
   const askConfirm = useConfirm();
@@ -82,6 +104,7 @@ export function BackupTab() {
 
   const [loaded, setLoaded] = useState<Loaded>({ profiles: [], hosts: [], gcpProfiles: [], instructions: null });
   const [busy, setBusy] = useState(false);
+  const [instrUnreadable, setInstrUnreadable] = useState(false);
   const [exportPick, setExportPick] = useState<Picked>({ prefs: true, ssm: true, gcpProfiles: true, instructions: true });
   const [bundle, setBundle] = useState<SettingsBundle | null>(null);
   const [importPick, setImportPick] = useState<Picked>({ prefs: true, ssm: true, gcpProfiles: true, instructions: true });
@@ -101,8 +124,11 @@ export function BackupTab() {
       profiles: Array.isArray(profiles) ? profiles : [],
       hosts: Array.isArray(hosts) ? hosts : [],
       gcpProfiles: Array.isArray(gcpProfiles) ? gcpProfiles : [],
-      instructions: isOk(instructions) ? instructions : null,
+      // What could not be read is not the member's instructions: exported, its default switches
+      // would turn things on in the workspace it is imported into.
+      instructions: isOk(instructions) && !instructions.unreadable ? instructions : null,
     });
+    setInstrUnreadable(!!(instructions as UserNotes | null)?.unreadable);
   }, [running]);
   useEffect(() => {
     void reload();
@@ -156,6 +182,7 @@ export function BackupTab() {
     const wantGcp = importPick.gcpProfiles && !!s.gcpProfiles;
     const wantInstr = importPick.instructions && !!s.instructions;
     if (!wantPrefs && !wantSsm && !wantGcp && !wantInstr) return;
+    const held = holdScope();
     const ok = await askConfirm({
       title: tr("backup.confirm_title"),
       body: (
@@ -166,10 +193,13 @@ export function BackupTab() {
       ),
       confirmLabel: tr("backup.import_do"),
     });
-    if (!ok) return;
+    // Every write below goes to the tenant selected when it is sent: after a switch nothing more is
+    // written, and this run says nothing to the tab that took its place.
+    if (!ok || !held()) return;
 
     setBusy(true);
     const lines: string[] = [];
+    let instructionsLeft = false;
     try {
       if (wantPrefs && s.prefs) {
         const { patch, skipped } = sanitizeImportedPrefs(s.prefs, settingsDefaults());
@@ -182,28 +212,41 @@ export function BackupTab() {
         );
       }
       if (wantSsm && s.ssm) {
-        lines.push(...(await importSsm(s.ssm, tr)));
+        lines.push(...(await importSsm(s.ssm, tr, held)));
+        if (!held()) return;
       }
       if (wantGcp && s.gcpProfiles) {
-        lines.push(...(await importGcp(s.gcpProfiles, tr)));
+        lines.push(...(await importGcp(s.gcpProfiles, tr, held)));
+        if (!held()) return;
       }
       if (wantInstr && s.instructions) {
-        const res = await putUserNotes({
-          text: s.instructions.text,
-          enabled: s.instructions.enabled,
-          targets: s.instructions.targets,
-        });
-        if (res.ok) {
-          lines.push(tr("backup.res_instructions", { bytes: utf8Bytes(s.instructions.text) }));
-        } else {
-          const body = await res.json().catch(() => null);
-          lines.push(tr("backup.res_instructions_failed", { msg: body?.error ? errDetail(body.error) : String(res.status) }));
+        // A request that dies here must not take the report of the sections already applied along.
+        try {
+          // The values this tab read are what the member saw: changed since, nothing is written.
+          const seen = loaded.instructions ?? (await getUserNotes());
+          const res = isOk(seen) ? await editUserNotes(instructionsEdit(seen as UserNotes, s.instructions), held) : seen;
+          const failed = (res as { error?: Parameters<typeof errDetail>[0] } | null)?.error;
+          instructionsLeft = !res || !!failed;
+          if (!instructionsLeft) {
+            lines.push(tr("backup.res_instructions", { bytes: utf8Bytes(s.instructions.text) }));
+          } else {
+            lines.push(tr("backup.res_instructions_failed", { msg: failed ? errDetail(failed) : "" }));
+          }
+        } catch {
+          instructionsLeft = true;
+          lines.push(tr("backup.res_instructions_unknown"));
         }
       }
+      if (!held()) return;
       setResult(lines);
-      setBundle(null);
-      toast(tr("backup.import_done"), { kind: "success", persist: true });
-      await reload();
+      if (instructionsLeft) {
+        // The file stays, with only the part that is left ticked.
+        setImportPick({ prefs: false, ssm: false, gcpProfiles: false, instructions: true });
+      } else {
+        setBundle(null);
+        toast(tr("backup.import_done"), { kind: "success", persist: true });
+      }
+      await reload().catch(() => {});
     } finally {
       setBusy(false);
     }
@@ -242,7 +285,11 @@ export function BackupTab() {
             disabled={!loaded.instructions}
             onChange={(v) => setExportPick((p) => ({ ...p, instructions: v }))}
             label={tr("backup.cat_instructions")}
-            note={loaded.instructions ? tCount("backup.n_bytes", instrBytes) : tr("backup.needs_ws")}
+            note={
+              loaded.instructions
+                ? tCount("backup.n_bytes", instrBytes)
+                : tr(instrUnreadable ? "instr.err_read_failed" : "backup.needs_ws")
+            }
           />
         </ul>
         <div className="flow">
@@ -366,11 +413,13 @@ function Pick({
 async function importSsm(
   section: NonNullable<BundleSections["ssm"]>,
   tr: Tr,
+  held: () => boolean,
 ): Promise<string[]> {
+  if (!held()) return [];
   const cur = await loadSsmLists();
   if (!cur) return [tr("backup.res_ssm_unread")];
   const plan = planSsmImport(section, cur.profiles, cur.hosts);
-  const c = countOutcomes(await executeSsmPlan(plan, cur.profiles));
+  const c = countOutcomes(await executeSsmPlan(plan, cur.profiles, { cancelled: () => !held() }));
   const skipped = plan.skippedProfiles.length + plan.skippedHosts.length;
   const lines = [tr("backup.res_ssm", { profiles: c.profiles, hosts: c.hosts, skipped })];
   const notIn = c.failed + c.unknown + c.skipped_source + c.not_run;
@@ -383,12 +432,15 @@ async function importSsm(
 async function importGcp(
   section: NonNullable<BundleSections["gcpProfiles"]>,
   tr: Tr,
+  held: () => boolean,
 ): Promise<string[]> {
+  if (!held()) return [];
   const cur = await listGcpProfiles();
   const plan = planGcpImport(section, Array.isArray(cur) ? cur : []);
   let added = 0;
   let failed = 0;
   for (const p of plan.profiles) {
+    if (!held()) break;
     const res = await createGcpProfile(p);
     if (res.ok) added++;
     else failed++;

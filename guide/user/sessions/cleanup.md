@@ -63,6 +63,10 @@ This option appears only when the workspace is connected, the worktree is visibl
 - Progress is shown while archiving, followed by counts of archived, skipped, and failed sessions. Failed sessions and their tabs remain in place.
 - Worktree folders, branches, and files are untouched. Archived sessions can be restored from **"Open archive (restore)"**.
 
+## Archive a schedule's finished sessions
+
+In the **Schedules** view, right-click **Finished N** to archive the finished runs of that schedule, all of them or all but the latest five. See [Scheduled sessions](../fleet/schedules.md#scheduled-sessions).
+
 ## Tidy up in bulk (cleanup)
 
 Press **"Open cleanup (survey & tidy)"** (the trash icon) in the **Repositories** heading to open the **"Clean up"** dialog. Operations are staged so safer actions come before riskier ones.

@@ -29,6 +29,7 @@ import { useWorkspaceStore, wsRunning } from "../../core/store/workspace.ts";
 import { agentOf } from "../../agents/registry.ts";
 import { openSessionChat, openSessionTerminal, openSessionFromList } from "../sessions/open.ts";
 import { SessionRefLink } from "../sessions/SessionRefLink.tsx";
+import { useShelfRead } from "../sessions/useShelf.ts";
 import { ScheduledRunList, ScheduledSessions, useScheduledRuns } from "./ScheduledSessions.tsx";
 import { groupRunsBySchedule, type ScheduledRun } from "./scheduledSessions.ts";
 import { useSessionsStore } from "../sessions/store.ts";
@@ -114,7 +115,7 @@ function shortLocal(iso?: string): string {
 // ("a"+6 chars) instead of a session name — resolve it via the chat list and open the
 // assistant chat pane.
 function openRunSession(agentKind: string | undefined, name: string): void {
-  if (/^a[a-z2-7]{6}$/.test(name)) {
+  if (isConvSlug(name)) {
     void chatList()
       .then((r) => {
         const conv = (r.conversations || []).find((c) => c.slug === name);
@@ -126,7 +127,30 @@ function openRunSession(agentKind: string | undefined, name: string): void {
   (agentOf(agentKind || "claude").caps.chat ? openSessionChat : openSessionTerminal)(name);
 }
 
+/** An assistant fire records a conversation slug where the others record a session name. */
+const isConvSlug = (name: string) => /^a[a-z2-7]{6}$/.test(name);
+
+/** The sessions of the listed runs that are off the live list: on the shelf, or still being looked
+ * up there. Nothing is claimed while the shelf cannot answer (a stopped workspace, the session list
+ * not read yet, a failed read). */
+function useArchivedRunSessions(runs: ScheduleRun[] | undefined, tenant: string): { archived: ReadonlySet<string>; checking: ReadonlySet<string> } {
+  const sessions = useSessionsStore((s) => s.sessions);
+  const loaded = useSessionsStore((s) => s.loaded);
+  const running = wsRunning(useWorkspaceStore((s) => s.state));
+  const missing = useMemo(() => {
+    if (!loaded) return [];
+    const live = new Set(sessions.map((x) => x.name));
+    return [...new Set((runs ?? []).map((r) => r.session ?? "").filter((n) => n && !isConvSlug(n) && !live.has(n)))];
+  }, [runs, sessions, loaded]);
+  const shelf = useShelfRead(missing, running, tenant);
+  return useMemo(() => {
+    const shelved = new Set((shelf.sessions ?? []).map((x) => x.name));
+    return { archived: new Set(missing.filter((n) => shelved.has(n))), checking: new Set(shelf.pending ? missing : []) };
+  }, [shelf.sessions, shelf.pending, missing]);
+}
+
 interface ScheduleRowProps {
+  tenant: string;
   s: ScheduleDTO;
   rowBusy: boolean;
   /** The row got a 409 on an approve or edit and its refreshed copy has not arrived: its details stay
@@ -163,7 +187,7 @@ interface ScheduleRowProps {
   onDelete: (s: ScheduleDTO) => void;
 }
 
-function ScheduleRow({ s, rowBusy, detailHeld, runsOpen, runs, sessionRuns, endedOpen, onEndedOpenChange, wsets, wctx, target, targetState, openBlocked, onOpenTarget, retarget, onRetarget, onMenuOpen, onMenuClose, listReady, onToggleRuns, onDetail, onPause, onRunNow, onDelete }: ScheduleRowProps) {
+function ScheduleRow({ tenant, s, rowBusy, detailHeld, runsOpen, runs, sessionRuns, endedOpen, onEndedOpenChange, wsets, wctx, target, targetState, openBlocked, onOpenTarget, retarget, onRetarget, onMenuOpen, onMenuClose, listReady, onToggleRuns, onDetail, onPause, onRunNow, onDelete }: ScheduleRowProps) {
   const tr = useT();
   const paused = !s.enabled;
   const tone = statusTone(s.last_status);
@@ -185,6 +209,7 @@ function ScheduleRow({ s, rowBusy, detailHeld, runsOpen, runs, sessionRuns, ende
   });
 
   const warnTarget = isWarnState(targetState);
+  const shelved = useArchivedRunSessions(runsOpen ? runs : undefined, tenant);
   // While the menu is open the history is (re)read whenever the schedule's last run moves, so a run
   // that fires under an open menu is never answered with the history from before it.
   useEffect(() => {
@@ -368,7 +393,8 @@ function ScheduleRow({ s, rowBusy, detailHeld, runsOpen, runs, sessionRuns, ende
           ) : (
             runs.map((run, i) => {
               const manual = isManualRun(run.trigger);
-              const openable = !!run.session;
+              const archived = !!run.session && shelved.archived.has(run.session);
+              const openable = !!run.session && !archived && !shelved.checking.has(run.session);
               const teams = teamsRunLine(run.teams);
               return (
                 <div
@@ -376,7 +402,7 @@ function ScheduleRow({ s, rowBusy, detailHeld, runsOpen, runs, sessionRuns, ende
                   className={"sched-run" + (openable ? " openable" : "")}
                   role={openable ? "button" : undefined}
                   tabIndex={openable ? 0 : undefined}
-                  title={openable ? tr("sched.open_session", { name: run.session as string }) : run.detail || run.status}
+                  title={openable ? tr("sched.open_session", { name: run.session as string }) : archived ? tr("sched.run_archived_hint") : run.detail || run.status}
                   onClick={openable ? () => openRunSession(s.agent_kind, run.session as string) : undefined}
                   onKeyDown={
                     openable
@@ -403,6 +429,11 @@ function ScheduleRow({ s, rowBusy, detailHeld, runsOpen, runs, sessionRuns, ende
                     <span className={"sched-run-label sched-tone-" + teams.tone} title={teams.why ? tr(teams.why) : undefined}>
                       {tr(teams.key)}
                       {teams.why && ": " + tr(teams.why)}
+                    </span>
+                  )}
+                  {archived && (
+                    <span className="sched-run-label sched-tone-muted">
+                      <Icon name="archive" /> {tr("sched.run_archived")}
                     </span>
                   )}
                   {openable && <Icon name="link-external" className="sched-run-open" />}
@@ -932,6 +963,7 @@ export const SchedulesSection = memo(function SchedulesSection() {
           {scoped.map((s) => (
             <ScheduleRow
               key={s.id}
+              tenant={tenant}
               s={s}
               rowBusy={!!busy[s.id]}
               detailHeld={loadedFor !== tenant || staleIds.has(s.id)}

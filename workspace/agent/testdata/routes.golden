@@ -558,6 +558,7 @@ GET /usage/mcp-calls/{date}
 GET /usage/series
 GET /user-notes
 PUT /user-notes
+POST /user-notes/edit
 GET /user-notes/preview
 GET /watch/hooks
 POST /watch/hooks

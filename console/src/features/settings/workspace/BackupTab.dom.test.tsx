@@ -10,15 +10,17 @@ import { createRoot, type Root } from "react-dom/client";
 
 const api = vi.fn();
 const rawJSON = vi.fn();
+const apiJSON = vi.fn();
 vi.mock("../../../core/api/client.ts", () => ({
   api: (...args: unknown[]) => api(...args),
-  apiJSON: () => Promise.resolve({}),
+  apiJSON: (...args: unknown[]) => apiJSON(...args),
   raw: () => Promise.resolve(new Response("")),
   rawJSON: (...args: unknown[]) => rawJSON(...args),
   errText: (e: { message?: string }) => e?.message || "",
   errDetail: (e: { message?: string }) => e?.message || "",
   isTransientErr: () => false,
   getTenant: () => "t1",
+  setTenant: () => {},
 }));
 let running = true;
 vi.mock("../../../core/store/workspace.ts", () => ({
@@ -26,9 +28,12 @@ vi.mock("../../../core/store/workspace.ts", () => ({
   wsStartBusy: () => false,
 }));
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
-vi.mock("../../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => () => Promise.resolve(true) }));
+let confirm: () => Promise<boolean> = () => Promise.resolve(true);
+vi.mock("../../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => () => confirm() }));
 
 import { BackupTab } from "./BackupTab.tsx";
+import { getSettings, setSettings } from "../../../lib/settings.ts";
+import { useScopeSwitches, useTenantStore } from "../../../core/store/tenant.ts";
 import { BUNDLE_KIND, BUNDLE_VERSION } from "./settingsBundle.ts";
 
 const bundle = {
@@ -81,9 +86,13 @@ const picks = () => Array.from(document.querySelectorAll<HTMLInputElement>(".bac
 
 beforeEach(() => {
   running = true;
+  confirm = () => Promise.resolve(true);
+  useTenantStore.setState({ tenant: "" });
   gcpRows = [];
   api.mockReset();
   rawJSON.mockReset();
+  apiJSON.mockReset();
+  apiJSON.mockResolvedValue({});
   // Existing state: only the profile "kept" is registered, and there are no hosts.
   api.mockImplementation((path: string) => {
     if (path === "api/ssm/profiles") return Promise.resolve([{ id: "p-kept", label: "kept" }]);
@@ -112,6 +121,21 @@ describe("BackupTab", () => {
     expect(boxes).toHaveLength(4);
     expect(boxes[3].disabled).toBe(true); // the agent instructions
     expect(boxes[3].checked).toBe(false);
+  });
+
+  it.each([
+    ["the saved state cannot be read", { unreadable: true }, false],
+    ["only one CLI failed to receive them", { targets: [{ kind: "claude", error: "read_failed" }] }, true],
+  ])("offers the instructions for export according to whether %s", async (_, state, offered) => {
+    const base = api.getMockImplementation()!;
+    api.mockImplementation((path: string) =>
+      path === "api/user-notes"
+        ? Promise.resolve({ text: "hi", enabled: true, targets: [], ...state })
+        : base(path),
+    );
+    await mount();
+    const box = document.querySelectorAll<HTMLInputElement>(".ds-group .backup-picks input[type=checkbox]")[3];
+    expect(box.disabled).toBe(!offered);
   });
 
   it("offers only the categories present in the file as import options", async () => {
@@ -231,5 +255,116 @@ describe("BackupTab", () => {
     expect(calls[0][2]).toMatchObject({ label: "dev", project: "my-dev-1", loginMethod: "google", region: "asia-northeast1" });
     expect(calls[0][2]).not.toHaveProperty("id");
     expect(calls[0][2]).not.toHaveProperty("name");
+  });
+
+  it("imports the instructions with the values this tab read, as one edit", async () => {
+    api.mockImplementation((path: string) => {
+      if (path === "api/user-notes") {
+        return Promise.resolve({
+          text: "seen\n",
+          enabled: true,
+          targets: [
+            { kind: "claude", supported: true, on: true },
+            { kind: "cursor", supported: false, on: false },
+          ],
+        });
+      }
+      return Promise.resolve([]);
+    });
+    apiJSON.mockResolvedValue({ error: { code: "instructions_conflict", message: "changed elsewhere", status: 409 } });
+    await mount();
+    await pickFile(
+      JSON.stringify({
+        ...bundle,
+        sections: { instructions: { text: "from file\n", enabled: false, targets: { claude: false, cursor: true } } },
+      }),
+    );
+    const apply = document.querySelector<HTMLButtonElement>(".backup-preview button.primary")!;
+    await act(async () => {
+      apply.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(apiJSON).toHaveBeenCalledWith("api/user-notes/edit", "POST", {
+      text: { was: "seen\n", now: "from file\n" },
+      enabled: { was: true, now: false },
+      targets: { claude: { was: true, now: false } },
+    });
+    // The refusal is reported, not counted as imported.
+    expect(document.querySelector(".backup-result")?.textContent).toContain("changed elsewhere");
+  });
+
+  it("reports what was applied and keeps the instructions to retry when the connection is lost", async () => {
+    apiJSON.mockRejectedValue(new TypeError("network"));
+    await mount();
+    await pickFile(
+      JSON.stringify({
+        ...bundle,
+        sections: { prefs: { termSize: 15 }, instructions: { text: "t\n", enabled: true, targets: {} } },
+      }),
+    );
+    const apply = document.querySelector<HTMLButtonElement>(".backup-preview button.primary")!;
+    await act(async () => {
+      apply.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(document.querySelectorAll(".backup-result li").length).toBe(2);
+    expect(picks().map((p) => p.checked)).toEqual([false, true]);
+  });
+
+  const switchTenant = () =>
+    act(async () => {
+      useTenantStore.setState({ tenant: "other-tenant" });
+      useScopeSwitches.setState((st) => ({ n: st.n + 1 }));
+    });
+  const importFile = async (sections: Record<string, unknown>) => {
+    await mount();
+    await pickFile(JSON.stringify({ ...bundle, sections }));
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>(".backup-preview button.primary")!.click();
+    });
+  };
+
+  it("writes nothing when the tenant is switched while the confirmation is open", async () => {
+    let answer!: (ok: boolean) => void;
+    confirm = () => new Promise((r) => (answer = r));
+    setSettings({ termSize: 12 });
+    await importFile({ ...bundle.sections, instructions: { text: "t\n", enabled: true, targets: {} } });
+    await switchTenant();
+    await act(async () => {
+      answer(true);
+    });
+    expect(rawJSON).not.toHaveBeenCalled();
+    expect(apiJSON).not.toHaveBeenCalled();
+    expect(getSettings().termSize).toBe(12);
+    expect(document.querySelector(".backup-result")).toBeNull();
+  });
+
+  it.each([
+    [
+      "Google Cloud profile",
+      { gcpProfiles: ["one", "two"].map((label) => ({ label, project: "p-" + label, loginMethod: "google" })) },
+    ],
+    ["AWS profile", { ssm: { profiles: bundle.sections.ssm.profiles.map((p, i) => ({ ...p, label: "p" + i })), hosts: [] } }],
+  ])("sends no further %s after the tenant is switched", async (_, sections) => {
+    let reply!: () => void;
+    rawJSON.mockImplementation(
+      () => new Promise((r) => (reply = () => r(new Response(JSON.stringify({ id: "n" }), { status: 201 })))),
+    );
+    await importFile({ ...sections, instructions: { text: "t\n", enabled: true, targets: {} } });
+    expect(rawJSON).toHaveBeenCalledTimes(1);
+    await switchTenant();
+    await act(async () => {
+      reply();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(rawJSON).toHaveBeenCalledTimes(1);
+    expect(apiJSON).not.toHaveBeenCalled();
+    expect(document.querySelector(".backup-result")).toBeNull();
   });
 });
