@@ -51,7 +51,7 @@ vi.stubGlobal(
 Element.prototype.scrollIntoView = () => {};
 
 const { AssistantMain } = await import("./AssistantMain.tsx");
-const { setTenant, setUser } = await import("../../core/api/client.ts");
+const { clearLocalState, setTenant, setUser } = await import("../../core/api/client.ts");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { useReposStore } = await import("../repos/store.ts");
 const { useSessionsStore } = await import("../sessions/store.ts");
@@ -268,6 +268,7 @@ describe("starting from a suggestion", () => {
     await open();
     await press("Home directory");
     await typeIn("My own words.");
+    sessions = [{ name: "s1", initialPromptState: state }];
     await press("Start session");
     expect(document.querySelector("textarea.asstmain-unsent")).toBeNull();
     await act(async () => useSessionsStore.setState({ sessions: [{ name: "s1", initialPromptState: "failed" }] as never, loaded: true }));
@@ -293,6 +294,46 @@ describe("a launch that answers after the tenant changed", () => {
     await settle();
     const held = Object.keys(localStorage).filter((k) => k.startsWith("af.assistant-unsent."));
     expect(held).toEqual(['af.assistant-unsent.["u1","A"]']);
+  });
+});
+
+describe("a launch that answers after a logout", () => {
+  it.each(["stays signed out", "signs in again"])("writes nothing when the member %s", async (then) => {
+    let answer!: (r: Response) => void;
+    create = () => new Promise<Response>((r) => (answer = r)) as never;
+    setUser("u1");
+    await show();
+    await press("Open the launch dialog: Prepare the meeting");
+    await press("Home directory");
+    await typeIn("My own words.");
+    await press("Start session");
+    await act(async () => clearLocalState());
+    if (then === "signs in again") await act(async () => setUser("u1"));
+    await act(async () => answer(json({ name: "s1", initialPromptState: "pending" })));
+    await settle();
+    expect(Object.keys(localStorage).filter((k) => (localStorage.getItem(k) ?? "").includes("My own words."))).toEqual([]);
+  });
+});
+
+describe("a kept prompt whose session was deleted", () => {
+  it("can still be copied and discarded, with nothing to open", async () => {
+    create = () => json({ name: "s1", initialPromptState: "pending" });
+    await show();
+    await press("Open the launch dialog: Prepare the meeting");
+    await press("Home directory");
+    await typeIn("My own words.");
+    sessions = [{ name: "s1", initialPromptState: "failed" }];
+    await press("Start session");
+    await act(async () => useSessionsStore.getState().refresh());
+    await settle();
+    expect(document.querySelector("textarea.asstmain-unsent")).not.toBeNull();
+    sessions = [];
+    await act(async () => useSessionsStore.getState().refresh());
+    await settle();
+    const text = document.querySelector<HTMLTextAreaElement>("textarea.asstmain-unsent");
+    expect(text?.value).toBe("My own words.");
+    const card = text!.closest(".asstmain-note")!;
+    expect([...card.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Discard"]);
   });
 });
 

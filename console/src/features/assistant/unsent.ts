@@ -13,43 +13,62 @@ export interface Unsent {
 
 const MOST = 5;
 
-/** Whose text it is: fixed when the launch is pressed, since its answer can come after a switch of
- *  the user or the tenant. Without a user it is kept for this stay alone, not stored: the next one
- *  without a name in this browser can be someone else. */
+// Names the sign-in this browser is in. A logout removes it with every other `af` key, in every
+// tab, and the next one to press a launch makes another.
+const SIGN_IN = "af.assistant-signin";
+
+function signIn(): string {
+  const now = readDraft(SIGN_IN);
+  if (now) return now;
+  saveDraft(SIGN_IN, Math.random().toString(36).slice(2));
+  return readDraft(SIGN_IN);
+}
+
+/** Whose text it is: the member, the tenant and the sign-in it was typed under, fixed when the launch
+ *  is pressed, since its answer can come after any of them has changed. Without a user it is kept for
+ *  this stay alone, not stored: the next one without a name in this browser can be someone else. */
 export interface Owner {
+  user: string;
   key: string | null;
+  sign: string;
   rev: number;
 }
 
-export const unsentOwner = (): Owner => ({
-  key: getUser() ? "af.assistant-unsent." + JSON.stringify([getUser(), getTenant()]) : null,
-  rev: getFoldScopeRev(),
-});
+const keyOf = (user: string) => (user ? "af.assistant-unsent." + JSON.stringify([user, getTenant()]) : null);
+
+export function unsentOwner(): Owner {
+  const user = getUser();
+  return { user, key: keyOf(user), sign: user ? signIn() : "", rev: getFoldScopeRev() };
+}
 
 export const useUnsent = create<{ rev: number }>(() => ({ rev: 0 }));
 
 const unnamed = new Map<number, Unsent[]>();
 
-export function unsentDrafts(of: Owner = unsentOwner()): Unsent[] {
-  if (!of.key) return unnamed.get(of.rev) ?? [];
+function read(key: string | null, rev: number): Unsent[] {
+  if (!key) return unnamed.get(rev) ?? [];
   try {
-    const list: unknown = JSON.parse(readDraft(of.key) || "[]");
+    const list: unknown = JSON.parse(readDraft(key) || "[]");
     return Array.isArray(list) ? (list as Unsent[]) : [];
   } catch {
     return [];
   }
 }
 
-function write(of: Owner, list: Unsent[]) {
+export const unsentDrafts = (): Unsent[] => read(keyOf(getUser()), getFoldScopeRev());
+
+/** The only way the text is written. A stored one is dropped unless its owner is still who is signed
+ *  in, under the same sign-in. */
+function write(of: Owner, change: (list: Unsent[]) => Unsent[]) {
+  if (of.key && (of.user !== getUser() || !of.sign || readDraft(SIGN_IN) !== of.sign)) return;
+  const list = change(read(of.key, of.rev));
   if (of.key) saveDraft(of.key, list.length ? JSON.stringify(list) : "");
   else unnamed.set(of.rev, list);
   useUnsent.setState((s) => ({ rev: s.rev + 1 }));
 }
 
 export const holdUnsent = (of: Owner, session: string, text: string) =>
-  write(of, [...unsentDrafts(of).filter((u) => u.session !== session), { session, text }].slice(-MOST));
+  write(of, (list) => [...list.filter((u) => u.session !== session), { session, text }].slice(-MOST));
 
-export function dropUnsent(session: string) {
-  const of = unsentOwner();
-  write(of, unsentDrafts(of).filter((u) => u.session !== session));
-}
+export const dropUnsent = (session: string) =>
+  write(unsentOwner(), (list) => list.filter((u) => u.session !== session));

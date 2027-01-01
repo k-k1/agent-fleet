@@ -404,6 +404,7 @@ export const assistant = {
   "asst.main.found.lapsed_typed": "下書きのもとになった内容が変わったため、開始できません。入力した内容は残っているので、必要ならコピーしてください。",
   "asst.main.found.no_draft": "下書きを読み込めませんでした。",
   "asst.main.found.unsent": "セッション {name} の最初のプロンプトは送られませんでした（下書きのもとが変わったか、入力できませんでした）。入力した内容:",
+  "asst.main.found.unsent_gone": "セッション {name} はもうありません。最初のプロンプトは送られなかった可能性があります。入力した内容:",
   "asst.main.found.unsent_text": "{name} に送れなかったプロンプト",
   "asst.main.found.unsent_here": "セッション {name} は開始しましたが、プロンプトは送られませんでした。内容はここに残っています。必要ならコピーしてセッションに貼り付けてください。",
   "asst.main.found.discard": "破棄",
