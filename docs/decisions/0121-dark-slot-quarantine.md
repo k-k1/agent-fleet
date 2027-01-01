@@ -284,6 +284,11 @@ the rescue's prepare step takes the claim lock alone and lets go of it before it
 cancel in step 2 needs neither. The marker and the token are what carry the fence across the gap between the
 two; each destructive call re-checks the token under the claim lock nested inside the mount lock.
 
+A third lock, the detach lock (`homeLockDetach`), sits between the two. An ordinary release holds it for its
+detach, and a quarantine that could not have the mount lock holds it from its look at where the home is until the
+slot is re-tagged, so that the tag cannot land on a slot another member has been given by then (#7597). It is not
+the claim lock, because a Start and a Stop wait for that one on a request and a detach can be slow.
+
 **The ownership token.** The decision pass records the Start count `g_d`, the home's volume id and the
 launch epoch. To begin L1, **under the home's claim lock and lease, in one step**: read the count `g`;
 require `g == g_d`; if so, bump it to `g_r` (the increment a Stop makes) and write the rescue marker

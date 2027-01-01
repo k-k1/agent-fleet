@@ -48,6 +48,7 @@ func newRelWorld(t *testing.T, store bool) *relWorld {
 		rescueClaimBudget, rescueMountBudget, rescueWedgeBudget = oldC, oldM, oldW
 		rescueStepHook = nil
 		homeMountLocks.Delete(rescueWorkspace)
+		homeDetachLocks.Delete(rescueWorkspace)
 		claimGenLocks.Delete(rescueWorkspace)
 		wedgeLocks.Delete("i-dark")
 	})

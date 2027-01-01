@@ -124,27 +124,22 @@ func (e *ecsEC2Runtime) releaseSlotSince(ctx context.Context, gen int64) error {
 	return nil
 }
 
-// detachForRelease is the release's detach, under the claim lock inside the caller's mount
+// detachForRelease is the release's detach, under the detach lock inside the caller's mount
 // lock. A quarantine that could not have the mount lock looks for the home on the box and
-// re-tags the box under the claim lock alone (quarantineHome). Were the home to come off
-// between the two, the box could be another member's when the tag lands. This way the tag is
-// written before the detach, where an eviction reads it before it hands the box on, or the
-// quarantine finds the home gone.
+// re-tags the box under the detach lock (quarantineHome). Were the home to come off between the
+// two, the box could be another member's when the tag lands. This way the tag is written before
+// the detach, where an eviction reads it before it hands the box on, or the quarantine finds
+// the home gone.
 func (e *ecsEC2Runtime) detachForRelease(ctx context.Context, volumeID, instanceID string, gen int64) error {
-	cctx, unlock, err := e.lockForRelease(ctx, homeLockClaim)
+	dctx, unlock, err := e.lockForRelease(ctx, homeLockDetach)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	// Again, because the lock may have been waited for, and a Start counts itself under it. The
-	// home stays attached and unmounted: that Start mounts it once the mount lock is free.
-	rctx, cancel := context.WithTimeout(cctx, releaseClaimBudget)
-	defer cancel()
-	if moved, err := e.startedSince(rctx, gen); err != nil {
-		if errors.Is(rctx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("%w: read the start count of %s: %w", errSlotNotReady, e.base.name, err)
-		}
-		return homeGuardOf(cctx).outcome(err)
+	// Again, because the lock may have been waited for. The home stays attached and unmounted:
+	// the Start that came mounts it once the mount lock is free.
+	if moved, err := e.startedSince(dctx, gen); err != nil {
+		return homeGuardOf(dctx).outcome(err)
 	} else if moved {
 		// errSlotNotReady: an eviction goes on to the next slot.
 		return fmt.Errorf("%w: %s was started again while releasing its slot; leaving it attached", errSlotNotReady, e.base.name)
@@ -152,15 +147,12 @@ func (e *ecsEC2Runtime) detachForRelease(ctx context.Context, volumeID, instance
 	// Asked here, not left to the context: its end is a timer's callback, which a goroutine
 	// resumed past the deadline can outrun, and a detach after either lease is gone is the one
 	// step that must not happen.
-	if err := cmp.Or(homeGuardOf(ctx).check(), homeGuardOf(cctx).check(), cctx.Err()); err != nil {
+	if err := cmp.Or(homeGuardOf(ctx).check(), homeGuardOf(dctx).check(), dctx.Err()); err != nil {
 		return err
 	}
-	// A slow detach gives the claim lock back, but is never cut off: it may still take effect,
-	// and the mount lock has to be held until it has, or a Start mounts the home again and then
-	// loses it. So it runs on the mount lock's context.
-	giveBack := time.AfterFunc(releaseClaimBudget, unlock)
-	defer giveBack.Stop()
-	if _, err := e.ec2.DetachVolume(ctx, &ec2.DetachVolumeInput{
+	// No time limit of its own: a call that is cut off may still take effect, after the locks
+	// are gone and a Start has mounted the home again.
+	if _, err := e.ec2.DetachVolume(dctx, &ec2.DetachVolumeInput{
 		VolumeId:   aws.String(volumeID),
 		InstanceId: aws.String(instanceID),
 	}); err != nil {
@@ -168,11 +160,6 @@ func (e *ecsEC2Runtime) detachForRelease(ctx context.Context, volumeID, instance
 	}
 	return nil
 }
-
-// releaseClaimBudget is how long a release keeps the claim lock for each of its two calls under
-// it, the read of the Start count and the detach. A Start and a Stop of the workspace wait for
-// that lock on a request. AWS normally accepts a detach within a second.
-const releaseClaimBudget = 5 * time.Second
 
 // errSlotNotReady is a release that cannot take the home now: its quarantined slot has not
 // stopped, or something else holds the home's lock. Another slot may do meanwhile.

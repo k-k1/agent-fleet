@@ -953,15 +953,20 @@ func (e *ecsEC2Runtime) quarantineHome(ctx context.Context, p ec2Placement, caus
 	lctx, unlock, err := e.lockBounded(ctx, homeLockMount, e.base.name, quarantineLockBudget)
 	if err != nil {
 		log.Printf("ecs-ec2: no mount lock for %s, so it stays attached to %s; quarantining the slot without the unmount if it is still this Start's: %v", p.volumeID, p.instanceID, err)
+		// The detach lock keeps the home on the box from the look through the re-tag
+		// (detachForRelease), so the box cannot be another member's by the time the tag lands.
+		// Not had in time, the home may be coming off right now.
+		dctx, unlockDetach, err := e.lockBounded(ctx, homeLockDetach, e.base.name, quarantineLockBudget)
+		if err != nil {
+			return e.leaveSlotRunning(ctx, p, err)
+		}
+		defer unlockDetach()
 		var keep error
-		if !e.ifOwned(ctx, p, func(c context.Context) {
-			// The claim lock (c) keeps the home on the box from this look through the re-tag:
-			// a release detaches under it too (detachForRelease), so the box cannot be another
-			// member's by the time the tag lands.
+		if !e.ifOwned(dctx, p, func(c context.Context) {
 			if keep = e.homeShownOn(c, p.volumeID, p.instanceID); keep != nil {
 				return
 			}
-			if keep = cmp.Or(homeGuardOf(c).check(), c.Err()); keep != nil {
+			if keep = cmp.Or(homeGuardOf(dctx).check(), homeGuardOf(c).check(), c.Err()); keep != nil {
 				return
 			}
 			if !e.markQuarantined(c, p.instanceID, cause) {

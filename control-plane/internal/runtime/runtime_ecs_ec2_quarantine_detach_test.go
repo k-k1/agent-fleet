@@ -37,6 +37,7 @@ func inBubble(t *testing.T, h *ec2Harness) *ec2Harness {
 		for _, name := range []string{"af-ws-acme-alice", "af-ws-acme-bob", "af-ws-acme-carol"} {
 			startGen.Delete("bubble/" + name)
 			homeMountLocks.Delete("bubble/" + name)
+			homeDetachLocks.Delete("bubble/" + name)
 			claimGenLocks.Delete("bubble/" + name)
 		}
 	}

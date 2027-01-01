@@ -99,6 +99,7 @@ func newRescueWorld(t *testing.T, store bool) *rescueWorld {
 		rescueClaimBudget, rescueMountBudget, rescueWedgeBudget = oldClaim, oldMount, oldWedge
 		rescueStepHook = nil
 		homeMountLocks.Delete(rescueWorkspace)
+		homeDetachLocks.Delete(rescueWorkspace)
 		claimGenLocks.Delete(rescueWorkspace)
 		wedgeLocks.Delete("i-dark")
 	})
