@@ -6,7 +6,7 @@ import type { Session } from "../../types/session.ts";
 
 const startWork = vi.fn();
 vi.mock("../repos/useStartWork.ts", () => ({ useStartWork: () => startWork }));
-interface LaunchProps { kinds: string[]; initialTitle: string; notice: ReactNode; coordinator: { title: string; driverOf: (k: string) => string; blocked?: boolean }; onClose: () => void; onLaunch: (o: unknown) => Promise<{ ok: boolean }> }
+interface LaunchProps { kinds: string[]; initialTitle: string; notice: ReactNode; coordinator: { title: string; driverOf: (k: string) => string; opens: (k: string) => boolean; blocked?: boolean }; onClose: () => void; onLaunch: (o: unknown) => Promise<{ ok: boolean }> }
 let launch: LaunchProps | null;
 vi.mock("../repos/LaunchModal.tsx", () => ({
   LaunchModal: (p: LaunchProps) => {
@@ -28,7 +28,7 @@ const { setUser } = await import("../../core/api/client.ts");
 const { t } = await import("../../lib/i18n/index.ts");
 
 const project = { id: "prj_1", name: "Shop", instructions: "", repos: [{ folder: "api", state: "ok" as const }, { folder: "web", state: "ok" as const }], revision: 1, createdAt: "", updatedAt: "" };
-const row = (kind: string, coordinatorDrivers?: string[]) => ({ kind, managedOnly: false, managedDefault: false, mcpClient: "yes", coordinatorDrivers });
+const row = (kind: string, coordinatorDrivers?: string[], coordinatorOpens?: boolean) => ({ kind, managedOnly: false, managedDefault: false, mcpClient: "yes", coordinatorDrivers, coordinatorOpens });
 let root: Root;
 let host: HTMLDivElement;
 const show = (current?: Session) => act(async () => root.render(<CoordinatorStart project={project} current={current} />));
@@ -141,4 +141,14 @@ it("says which repositories of the project are shared, or that it is not known",
   expect(launch!.coordinator.blocked).toBe(false);
   await click(t("pjx.retry"));
   expect(sharing.checkSharing).toHaveBeenCalled();
+});
+
+it("asks for a first prompt only from an Agent that does not write one", async () => {
+  await show();
+  await click(t("pjx.coord_start"));
+  expect(launch!.coordinator.opens("claude")).toBe(false);
+  expect(host.textContent).toContain(t("pjx.coord_notice"));
+  await act(async () => setKindCatalog(parseKindCatalog({ kinds: [row("claude", ["tui"], true)] })));
+  expect(launch!.coordinator.opens("claude")).toBe(true);
+  expect(host.textContent).toContain(t("pjx.coord_notice_role"));
 });

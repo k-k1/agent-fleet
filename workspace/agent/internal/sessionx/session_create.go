@@ -97,6 +97,8 @@ type createRun struct {
 	// releaseSpace ends this create's reservation of the space it starts in (reserveSpaceLaunch),
 	// nil when it holds none. createSession defers it, so it outlasts the meta's publication.
 	releaseSpace func()
+	// childCopy says this spawn was let into the working copy of a child the parent started.
+	childCopy bool
 	// childBlock is the project's text for a child that joins its coordinator's project (joinProject).
 	childBlock string
 	// sharedSiblings are the parent's other children in the working copy this spawn was let into
@@ -279,6 +281,9 @@ func (c *createRun) refuseStart() bool {
 	}
 	if ref := SpawnCreateRefusal(c.spawnParent, c.req.Kind); ref != nil {
 		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
+		return false
+	}
+	if !c.checkCoordinatorChild() {
 		return false
 	}
 	if err := reserveSpawnSlot(c.spawnParent); err != nil {
@@ -562,6 +567,10 @@ var errWorktreeTaken = errors.New("another request made this worktree first")
 // beforeWorktreeAdd runs between a create's branch checks and its `git worktree add`: the window
 // another request can use. Tests plant that rival here; nothing else sets it.
 var beforeWorktreeAdd = func() {}
+
+// beforeLaunchLook runs between a create's last slow step and the looks made right before its
+// process starts. Tests move the coordinator's role here; nothing else sets it.
+var beforeLaunchLook = func() {}
 
 // ensureWorktree is gitx.EnsureWorktreeHeld that remembers a worktree this create made, and
 // refuses with errWorktreeTaken one it did not make. The parent itself, launched from its own
@@ -1054,6 +1063,12 @@ func (c *createRun) launch(meta session.Meta) {
 	defer releaseLaunch()
 	// The last look before the process starts, so a CLI is not started (and its project hooks not
 	// run) in a directory nobody checked. A replacement after this is caught once it is up.
+	beforeLaunchLook()
+	if ref := c.coordinatorMoved(); ref != nil {
+		unbindStudioAfterFailedLaunch(c.studio, name)
+		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
+		return
+	}
 	if ref := c.placeReplaced(); ref != nil {
 		unbindStudioAfterFailedLaunch(c.studio, name)
 		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)

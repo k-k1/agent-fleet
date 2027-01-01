@@ -20,8 +20,48 @@ export const detachLoginMethod = (q: string): Promise<Rep<{ ok?: boolean }> | nu
   apiJSON("api/me/login-methods?" + q, "DELETE");
 
 export const getUserNotes = (): Promise<Rep<Payload> | null> => api("api/user-notes");
-export const putUserNotes = (body: Record<string, unknown>): Promise<Rep<Payload> | null> =>
-  apiJSON("api/user-notes", "PUT", body);
+
+/** What a save of the agent instructions changes, each value with the one the member saw (ADR 0160
+ *  decision 3). */
+export type UserNotesEdit = {
+  text?: { was: string; now: string };
+  enabled?: { was: boolean; now: boolean };
+  targets?: Record<string, { was: boolean; now: boolean }>;
+};
+
+// An Agent from before the edit route. The Console is served by the Control Plane, so it is newer than
+// the Agent of a workspace that has not restarted since the update.
+const noEditRoute = (r: unknown): boolean =>
+  /^http_40[45]$/.test(String((r as { error?: { code?: string } } | null)?.error?.code));
+
+// The API client sends a request to the tenant selected when it is sent: nothing follows a late
+// answer once the tenant or the account was switched.
+const movedOn = { error: { code: "scope_changed" } } as unknown as Rep<Payload>;
+
+/** Saves `edit`; refused with `instructions_conflict` when a value it names was changed elsewhere.
+ *  `held` (holdScope) says whether the tenant and account the values were read in are still selected. */
+export async function editUserNotes(edit: UserNotesEdit, held: () => boolean): Promise<Rep<Payload> | null> {
+  const send = (): Promise<Rep<Payload> | null> => apiJSON("api/user-notes/edit", "POST", edit);
+  if (!held()) return movedOn;
+  const res = await send();
+  if (!noEditRoute(res)) return res;
+  if (!held()) return movedOn;
+  // A 404 can also be a proxy's page or a redirect. Only an Agent that answers for its
+  // instructions and names no edit route is older than it.
+  const state = (await api("api/user-notes")) as (Partial<Payload> & { edit?: boolean }) | null;
+  if (!held()) return movedOn;
+  if (!Array.isArray(state?.targets) || state.edit) return res;
+  // The save of an older Agent: it compares nothing, and the last writer wins.
+  const targets = edit.targets && Object.fromEntries(Object.entries(edit.targets).map(([k, c]) => [k, c.now]));
+  const old: Rep<Payload> | null = await apiJSON("api/user-notes", "PUT", {
+    text: edit.text?.now,
+    enabled: edit.enabled?.now,
+    targets,
+  });
+  if ((old?.error as { code?: string } | undefined)?.code !== "reload_required") return old;
+  // The workspace restarted in between: its Agent refuses that save, and takes edits.
+  return held() ? send() : movedOn;
+}
 export type NotePreview = { path: string; content: string };
 export const getUserNotePreview = (kind: string): Promise<Rep<NotePreview> | null> =>
   api("api/user-notes/preview?kind=" + encodeURIComponent(kind));

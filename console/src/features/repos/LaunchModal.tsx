@@ -219,7 +219,7 @@ interface LaunchModalProps {
   /** A launch of a project's coordinator (ADR 0158): repo-less like `home`, with which it is passed,
    *  in a folder the Agent keeps, with the execution method given by the kind and a first task.
    *  `blocked`: `notice` says what has to be done first. */
-  coordinator?: { title: string; place: string; driverOf: (kind: string) => string; blocked?: boolean };
+  coordinator?: { title: string; place: string; driverOf: (kind: string) => string; opens?: (kind: string) => boolean; blocked?: boolean };
   /** What the opener has to say about this launch, above the form. */
   notice?: ReactNode;
   onClose: () => void;
@@ -505,6 +505,9 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   const [driverPick, setDriverPick] = useState<string | null>(() => (spaceLaunch ? null : tenantDriver(uiState, initialKind)));
   // A managed-only kind has no Terminal choice, whatever a default or the catalog said earlier.
   const driver = coordinator ? coordinator.driverOf(kind) : agentOf(kind).managedDriver && agentOf(kind).terminalDriver === false ? "managed" : (driverPick ?? (agentOf(kind).managedDriver ? "managed" : ""));
+  // The Agent writes this launch's first prompt, so there is no box for one, and what the home
+  // launch's draft holds is neither sent nor cleared.
+  const noPrompt = !!coordinator?.opens?.(kind);
   // The CP's answer, or the kinds list, can arrive after the dialog opened: fill in only what the
   // member has not edited by hand.
   const mounted = useRef(false);
@@ -1219,9 +1222,9 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
       routeConnection: chosenRoute === "bedrock" && bedrockPick ? bedrockConnection(bedrockPick.id, bedrockRegion) : savedCatalogConnection || catalogConnection || undefined,
       startMode: hasStartMode ? startMode : "normal",
       skipPermissions: hasPermChoice ? skipPerm : undefined,
-      prompt: prompt.trim(),
+      prompt: noPrompt ? "" : prompt.trim(),
       title: title.trim(),
-      images: canPasteImage ? images.flatMap((x) => (x.file ? [x.file] : [])) : [],
+      images: canPasteImage && !noPrompt ? images.flatMap((x) => (x.file ? [x.file] : [])) : [],
       worktree,
       subdir: repoLess ? "" : subdir,
       base: worktree ? wtBase : "",
@@ -1244,7 +1247,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
       // An unsuccessful launch leaves the fields here for the next attempt.
       if (!r.incomplete || r.incomplete.saved || r.incomplete.held) {
         if (shared?.clearAfterLaunch) shared.clearAfterLaunch();
-        else if (!repo || launchDraftStillClaimed(repo, draftClaim.current)) {
+        else if (!noPrompt && (!repo || launchDraftStillClaimed(repo, draftClaim.current))) {
           clearPromptDraft();
           attach.clear();
         }
@@ -1301,12 +1304,12 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // Files the picked agent cannot take: launching would drop them from the draft unsent, so the
   // launch waits until they are removed or an agent that takes them is picked. Only a shared
   // draft can hold them; a dialog's own draft drops them on the switch.
-  const filesStuck = !canPasteImage && images.length > 0;
+  const filesStuck = !noPrompt && !canPasteImage && images.length > 0;
   // Existing-branch mode is only launchable once a branch is picked.
   // A kind that requires a concrete model (lcpp) with none resolved yet — the catalog is
   // still loading, or came back empty — must not launch with an empty model (docs/log/109).
   const modelPending = hasModel && requiresConcreteModel(kind) && !model;
-  const canLaunch = !(coordinator && (coordinator.blocked || (!prompt.trim() && !images.length))) && kinds.includes(kind) && !!access.kinds && !routeMissing && !pickedExhausted && (!existingMode || !!existingBranch) && !modelPending && !budgetInvalid && !seedLoading && !bedrockBlocked && !routeModelBlocked && !oldCatalogConnection && !prefsLoading && !choiceSettling && !launchBlocked && !filesStuck && !spaceGone;
+  const canLaunch = !(coordinator && (coordinator.blocked || (!noPrompt && !prompt.trim() && !images.length))) && kinds.includes(kind) && !!access.kinds && !routeMissing && !pickedExhausted && (!existingMode || !!existingBranch) && !modelPending && !budgetInvalid && !seedLoading && !bedrockBlocked && !routeModelBlocked && !oldCatalogConnection && !prefsLoading && !choiceSettling && !launchBlocked && !filesStuck && !spaceGone;
   // Updated in the commit that changes the gate, not after it: a composer's send key pressed
   // between that commit and a passive effect would otherwise run the previous render's closure,
   // whose gate was still open.
@@ -2209,7 +2212,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
       {/* What -> where -> details (ADR 0142 decision 7). */}
       <div className="ui-modal-body">
         {notice}
-        {promptBlock}
+        {!noPrompt && promptBlock}
         {locationBlock}
         {detailsSection}
         {detailsNotes}

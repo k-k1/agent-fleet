@@ -139,6 +139,7 @@ func (c *createRun) claimDir() bool {
 			httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
 			return false
 		}
+		c.childCopy = grant != nil && len(grant.Siblings) > 0
 		c.copyLaunchRefusal = spawnCopyLaunchRefusal(c.launches, c.req.Dir, c.spawnParent, grant)
 		if c.copyLaunchRefusal == nil {
 			c.closeLaunchWatch()
@@ -163,12 +164,12 @@ func (c *createRun) settleSubdir() bool {
 	subdir, subdirOK := session.CleanSubdir(c.req.Subdir)
 	if !subdirOK {
 		httpx.WriteErr(c.w, http.StatusBadRequest, "bad_subdir",
-			"subdir must be a relative path inside the working copy: "+c.req.Subdir)
+			"subdir must be a relative path inside the working copy: "+c.req.Subdir+c.coordinatorsKeptWorktree())
 		return false
 	}
 	if subdir != "" && !session.DirExists(filepath.Join(c.req.Dir, filepath.FromSlash(subdir))) {
 		httpx.WriteErr(c.w, http.StatusBadRequest, "bad_subdir",
-			"subdir does not exist: "+filepath.Join(c.req.Dir, filepath.FromSlash(subdir)))
+			"subdir does not exist: "+filepath.Join(c.req.Dir, filepath.FromSlash(subdir))+c.coordinatorsKeptWorktree())
 		return false
 	}
 	c.subdir = subdir

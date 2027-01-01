@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -107,6 +108,8 @@ func doJSON(t *testing.T, method, path, body string) *httptest.ResponseRecorder 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /user-notes", handleUserNotesGet)
 	mux.HandleFunc("PUT /user-notes", handleUserNotesPut)
+	// Without memberorigin.Require, which routes.go puts around it (signed_routes.txt pins that).
+	mux.HandleFunc("POST /user-notes/edit", handleUserNotesEdit)
 	mux.HandleFunc("GET /user-notes/preview", handleUserNotesPreview)
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
@@ -436,10 +439,10 @@ func TestPreviewShowsWhatTheKindActuallyReads(t *testing.T) {
 	}
 }
 
-func TestPutRejectsOversizeWithItsOwnCode(t *testing.T) {
+func TestEditRejectsOversizeWithItsOwnCode(t *testing.T) {
 	instrEnv(t)
-	big, _ := json.Marshal(map[string]string{"text": strings.Repeat("x", userinstr.MaxBytes+1)})
-	w := doJSON(t, "PUT", "/user-notes", string(big))
+	big, _ := json.Marshal(strings.Repeat("x", userinstr.MaxBytes+1))
+	w := doJSON(t, "POST", "/user-notes/edit", fmt.Sprintf(`{"text":{"was":"","now":%s}}`, big))
 	if w.Code != 400 || !strings.Contains(w.Body.String(), "too_large") {
 		t.Fatalf("want 400/too_large, got %d %s", w.Code, w.Body.String())
 	}
@@ -448,17 +451,17 @@ func TestPutRejectsOversizeWithItsOwnCode(t *testing.T) {
 	}
 }
 
-func TestPutSavesAndAppliesInOneCall(t *testing.T) {
+func TestEditSavesAndAppliesInOneCall(t *testing.T) {
 	instrEnv(t)
-	w := doJSON(t, "PUT", "/user-notes", `{"text":"ROUNDTRIP\n"}`)
+	w := doJSON(t, "POST", "/user-notes/edit", `{"text":{"was":"","now":"ROUNDTRIP\n"}}`)
 	if w.Code != 200 {
 		t.Fatalf("status %d: %s", w.Code, w.Body.String())
 	}
 	if !strings.Contains(read(t, codex.AgentsPath()), "ROUNDTRIP") {
-		t.Fatal("PUT did not apply to the artifacts")
+		t.Fatal("the edit did not apply to the artifacts")
 	}
 	if !strings.Contains(w.Body.String(), "ROUNDTRIP") {
-		t.Fatal("PUT response should carry the new snapshot")
+		t.Fatal("the answer should carry the new snapshot")
 	}
 }
 
@@ -562,7 +565,7 @@ func TestLcppRowIsTheSwitchTheHarnessReads(t *testing.T) {
 		t.Fatal("precondition: the harness should send the text while the row is on")
 	}
 
-	w := doJSON(t, "PUT", "/user-notes", `{"targets":{"lcpp":false}}`)
+	w := doJSON(t, "POST", "/user-notes/edit", `{"targets":{"lcpp":{"was":true,"now":false}}}`)
 	if w.Code != 200 {
 		t.Fatalf("status %d: %s", w.Code, w.Body.String())
 	}

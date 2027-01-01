@@ -40,7 +40,7 @@ export interface ArchiveWorktree {
  *  one. Listing them as eligible would only offer what is skipped. */
 const stopUnprovable = (s: Session): boolean => s.driver === "managed" || (s.driver !== "managed" && agentOf(s.kind).caps.runsWithoutPane);
 
-function skipReason(s: Session): ArchiveSkipReason | "" {
+export function skipReason(s: Session): ArchiveSkipReason | "" {
   if (s.kind === "shell" || s.kind === "ssm") return "terminal";
   if (s.alive) return "live";
   if (s.locked) return "locked";

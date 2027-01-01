@@ -13,7 +13,7 @@ import (
 func TestOnlyACoordinatorHasTheProjectHooks(t *testing.T) {
 	t.Setenv("AGENT_SESSION_CMD", "")
 	for _, coordinator := range []bool{false, true} {
-		program := buildProgramPinned([]string{"TEST_ROUTE=kept"}, "sid", "", "", "", "", "", true, false, coordinator, "af")
+		program := buildProgramPinned([]string{"TEST_ROUTE=kept"}, "sid", "", "", "", "", "", true, false, map[bool]string{true: "coord"}[coordinator], "af")
 		settings := launchSettingsOf(t, strings.ReplaceAll(program, `'\''`, `\u0027`)) // the helper reads up to the next quote
 		b, _ := json.Marshal(settings["hooks"])
 		if got := strings.Count(string(b), ProjectHookSubcommand); got != map[bool]int{true: ProjectParts}[coordinator] {
@@ -21,6 +21,13 @@ func TestOnlyACoordinatorHasTheProjectHooks(t *testing.T) {
 		}
 		if want := session.ShellQuote(paths.ConfigExePath()) + " " + ProjectHookSubcommand + " 0"; coordinator && !strings.Contains(string(b), want) {
 			t.Errorf("the hooks do not run %s: %s", want, b)
+		}
+		guard := session.ShellQuote(paths.ConfigExePath()) + " " + ProjectGuardSubcommand + " " + session.ShellQuote("coord") + " || true"
+		if got := strings.Contains(string(b), guard); got != coordinator {
+			t.Errorf("coordinator %v: the edit guard %q in %s", coordinator, guard, b)
+		}
+		if coordinator && !strings.Contains(string(b), `"matcher":"`+projectGuardTools+`"`) {
+			t.Errorf("the guard is not limited to the file tools: %s", b)
 		}
 		if coordinator && !strings.Contains(string(b), `"matcher":"compact"`) {
 			t.Errorf("the hooks run at every start: %s", b)
@@ -38,7 +45,7 @@ func TestTheLargestBlockFitsTheHooks(t *testing.T) {
 	for range projectx.MaxRepos {
 		repos = append(repos, projectx.BlockRepo{Path: "/home/member/repos/" + strings.Repeat("r", 255), State: projectx.RepoMissing})
 	}
-	if n := len(projectx.Again(projectx.Block(p, repos), ProjectPartSize)); n > ProjectParts {
+	if n := len(projectx.Again(projectx.WithRole(projectx.Block(p, repos)), ProjectPartSize)); n > ProjectParts {
 		t.Errorf("%d parts for %d hooks", n, ProjectParts)
 	}
 }
