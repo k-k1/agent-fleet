@@ -25,7 +25,7 @@ import type { ConnectionsStatus, ProviderConn } from "../../../types/session.ts"
 // replaced by a real answer (or set to {} when nothing was ever loaded), never cleared by a
 // failure; resetConnectionsCache() is for when the workspace it described is gone.
 // answered / failures count the fetches that came back with an answer, and the reloads that gave
-// up, so a consumer that must not show a snapshot from before it mounted (Model credentials: a
+// up, so a consumer that must not show a snapshot from before it mounted (the Agents scope: a
 // policy may have tightened since) can tell a fresh answer from the cached one.
 // lastOk says whether the latest reload to finish came back with an answer.
 const useConnectionsCache = create<{

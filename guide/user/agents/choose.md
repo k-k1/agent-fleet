@@ -1,6 +1,6 @@
 ---
 audience: "anyone choosing and connecting the agent their sessions run"
-source_of_truth: "the Console's Settings > Agents: Connection status, each agent's page and Model credentials"
+source_of_truth: "the Console's Settings > Agents: Connection status, each agent's page and each shared provider's page"
 ---
 
 # Choose an agent
@@ -45,7 +45,7 @@ Both are terminal only, with no conversation, states or notifications.
 ## Connect
 
 Open **⚙Settings → Agents**. "**Connection status**" lists the agents your organization's policy allows, with whether each is ready. Open the one you want from the list and connect under "**Sign-in**". The steps differ per agent, so follow each page in the table above.
-API keys that several agents can use (Anthropic, OpenAI, Gemini) are under "**Model credentials**" in the same list, each with the agents that can use it ("**Usable by**"). AWS profiles designated as model routes and the deployment's engine appear there as read-only entries.
+API keys that several agents can use (Anthropic, OpenAI, Gemini) each have a page under "**Shared keys and providers**" in the same list, which names the agents that can use the key ("**Agents that can use it**"). You cannot limit a key to some of them. Amazon Bedrock (the AWS profiles designated as model routes) and the deployment's engine have a page there too, with nothing to enter.
 The agents appear only while the workspace is running.
 
 - A connected card reads "**Connected**". claude and codex also show the account's email and plan.

@@ -3,8 +3,8 @@
 import { AgentPage } from "../features/settings/agents/AgentPage.tsx";
 import { AgentsOverview } from "../features/settings/agents/AgentsOverview.tsx";
 import { useAgentAccess } from "../features/settings/agents/agentAccess.ts";
-import { CARD_KINDS } from "../features/settings/agents/agentPages.ts";
-import { CredentialsTab } from "../features/settings/credentials/CredentialsTab.tsx";
+import { CARD_KINDS, PROVIDER_IDS } from "../features/settings/agents/agentPages.ts";
+import { ProviderPage } from "../features/settings/credentials/ProviderPage.tsx";
 
 export function AllAgentPages() {
   const access = useAgentAccess(true);
@@ -18,9 +18,11 @@ export function AllAgentPages() {
           <AgentPage kind={kind} access={access} />
         </div>
       ))}
-      <div data-page="credentials">
-        <CredentialsTab access={access} />
-      </div>
+      {PROVIDER_IDS.map((id) => (
+        <div key={id} data-page={id}>
+          <ProviderPage id={id} access={access} />
+        </div>
+      ))}
     </>
   );
 }

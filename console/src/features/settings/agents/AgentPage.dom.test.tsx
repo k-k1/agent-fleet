@@ -5,10 +5,11 @@ import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
-const api = vi.fn();
+// The implementation is what mockReset goes back to: a retry of the connections can fire after its test.
+const api = vi.fn((_path: string): Promise<unknown> => Promise.resolve({}));
 vi.mock("../../../core/api/client.ts", async (importActual) => ({
   ...(await importActual<typeof import("../../../core/api/client.ts")>()),
-  api: (...args: unknown[]) => api(...args),
+  api: (path: string) => api(path),
   apiJSON: vi.fn(async () => ({})),
 }));
 const toast = vi.fn();
@@ -96,7 +97,7 @@ describe("an agent's page", () => {
     ]);
     const asked = vi.spyOn(useSettingsUI.getState(), "openSettings");
     act(() => button(page("claude").querySelector(".agent-providers")!, t("agentpage.open", { name: t("cred.card_anthropic_key") })).click());
-    expect(asked).toHaveBeenCalledWith("credentials", { target: "anthropic" });
+    expect(asked).toHaveBeenCalledWith("anthropic");
     asked.mockRestore();
   });
 

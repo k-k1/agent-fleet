@@ -3,10 +3,12 @@ import { exhaustedRoutes } from "../../../agents/launchAccess.ts";
 import { useTenantStore } from "../../../core/store/tenant.ts";
 import { useWorkspaceStore } from "../../../core/store/workspace.ts";
 import type { ConnectionsStatus, ProviderConn } from "../../../types/session.ts";
-import { CARD_ROUTES } from "../credentials/cardTables.ts";
+import { CARD_ROUTES, KEY_CARDS, storedKeysOf } from "../credentials/cardTables.ts";
 import { useMemberCatalog, type MemberCatalog } from "../credentials/memberCatalog.ts";
 import { connectionsProgress, useConnections } from "../parts/useConnections.ts";
-import type { CardKind } from "./agentPages.ts";
+import { CREDENTIAL_USE, usableBy } from "../credentials/usableBy.ts";
+import type { EngineMemberRow } from "../../engines/wire.ts";
+import { isAgentPage, isProviderPage, type CardKind, type ProviderId } from "./agentPages.ts";
 
 export type AccessPhase = "stopped" | "checking" | "failed" | "ok";
 
@@ -80,23 +82,26 @@ export function listed(kind: string, kinds: MemberCatalog["kinds"]): boolean {
   return !!live && (!NEEDS_A_ROUTE.has(kind) || !!live.routes?.length);
 }
 
-/** Whether the agent has a page. "off" is one the policy allows and the member switched off: its page
- *  is the switch alone. "absent" covers what the policy forbids, and says no more than that (D10a). */
+/** Whether the agent or the shared provider has a page. "off" is an agent the policy allows and the member
+ *  switched off: its page is the switch alone. "absent" covers what the policy forbids, and says no more
+ *  than that (D10a); a provider is absent when no agent can use it. */
 export type PageOffer = "on" | "off" | "absent" | "unknown";
 
-export function pageOffer(kind: CardKind, catalog: Pick<MemberCatalog, "kinds" | "addable" | "off">): PageOffer {
+export function pageOffer(key: CardKind | ProviderId, catalog: Pick<MemberCatalog, "kinds" | "addable" | "off">): PageOffer {
   if (!catalog.kinds) return "unknown";
+  if (isProviderPage(key)) return usableBy(CREDENTIAL_USE[key], catalog.kinds).length > 0 ? "on" : "absent";
+  const kind = key;
   if (listed(kind, catalog.kinds)) return "on";
   if (catalog.off.has(kind)) return "off";
   // A connection the policy allows only on an approved host is offered before one is stored there.
   return (CARD_ROUTES[kind] ?? []).some((r) => catalog.addable.has(r)) ? "on" : "absent";
 }
 
-/** Whether the agent may be named: only once the catalogue says that the policy allows it (D10a). */
-export const isNamed = (kind: CardKind, catalog: Pick<MemberCatalog, "kinds" | "addable" | "off">): boolean =>
-  ["on", "off"].includes(pageOffer(kind, catalog));
+/** Whether the agent or provider may be named: only once the catalogue says that the policy allows it (D10a). */
+export const isNamed = (key: CardKind | ProviderId, catalog: Pick<MemberCatalog, "kinds" | "addable" | "off">): boolean =>
+  ["on", "off"].includes(pageOffer(key, catalog));
 
-export type AgentState = "usable" | "attention" | "used-up" | "none" | "off" | "unknown";
+export type AgentState = "usable" | "connected" | "attention" | "used-up" | "none" | "off" | "unknown";
 
 /** The route of the agent's own login, which is what `expired` of its connection is about. Pi has none
  *  here: GET /connections does not know its login, and the Agent checks it before it counts the route
@@ -141,3 +146,27 @@ export function agentState(kind: CardKind, access: Pick<AgentAccess, "catalog" |
   // The Agent could not tell in time: only a connection that is there says anything.
   return conn?.connected ? "usable" : "unknown";
 }
+
+/** What the rail says of a shared provider. A key is "connected" once it is stored: which agents run on
+ *  it also hangs on their own settings (opencode's billing choice). `engines` is null while not known. */
+export function providerState(id: ProviderId, { catalog, conns }: Pick<AgentAccess, "catalog" | "conns">, engines: readonly EngineMemberRow[] | null): AgentState {
+  const use = CREDENTIAL_USE[id];
+  const takers = usableBy(use, catalog.kinds);
+  if (takers.length === 0) return "unknown";
+  const key = KEY_CARDS[id];
+  if (key) {
+    const stored = storedKeysOf(conns);
+    if (!stored) return "unknown";
+    return key.presets.some((p) => stored.includes(p.env)) ? "connected" : "none";
+  }
+  // llama.cpp runs on the member's own server instead while one is set, so its usable routes do not say
+  // that there is no engine.
+  if (id === "af-engine") return engines ? (engines.some((r) => r.api === "chat") ? "usable" : "none") : "unknown";
+  const usable = takers.map((k) => catalog.kinds?.get(k)?.usableRoutes);
+  if (usable.some((r) => r?.some((x) => use.routes.includes(x)))) return "usable";
+  return usable.includes(undefined) ? "unknown" : "none";
+}
+
+/** What the rail says of a page of the scope. */
+export const pageState = (key: string, access: AgentAccess, engines: readonly EngineMemberRow[] | null): AgentState =>
+  isAgentPage(key) ? agentState(key, access) : isProviderPage(key) ? providerState(key, access, engines) : "unknown";

@@ -29,7 +29,7 @@ export const BADGE_SHORT: Record<string, string> = {
   zabbix: "zb",
   svn: "sv",
   internal: "ig",
-  // Model credentials cards with no brand of their own (ADR 0138 D16).
+  // Credential cards with no brand of their own (ADR 0138 D16).
   "provider-keys": "ky",
   "af-engine": "en",
 };
@@ -140,7 +140,7 @@ export function ReauthButton({ onClick, disabled }: { onClick: () => void; disab
 export type ConnPhase = "ok" | "checking" | "failed";
 export const ConnChecking = createContext<ConnPhase>("ok");
 
-// CardNote is a line Model credentials adds under a card's head: its "Usable by" (ADR 0138 D6).
+// CardNote is a line under the head of a credential's card: its "Usable by" (ADR 0138 D6).
 // A context rather than a prop, so every card gets it without each one passing it along.
 export const CardNote = createContext<ReactNode>(null);
 

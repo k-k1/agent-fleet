@@ -585,7 +585,7 @@ export const settings = {
   "agents.oc_usage_go": "Go（定額）",
   "agents.oc_usage_zen": "Zen（従量）",
   "agents.oc_usage_note_own":
-    "opencode.ai には一切つなぎません。一覧に出るのは、このページや「モデルの認証情報」でキーを登録した直結プロバイダのモデルと、フリートの自前エンジンだけです。OPENCODE_API_KEY は保存されていても注入しません。",
+    "opencode.ai には一切つなぎません。一覧に出るのは、このページや「共有のキーと提供元」の各ページでキーを登録した直結プロバイダのモデルと、フリートの自前エンジンだけです。OPENCODE_API_KEY は保存されていても注入しません。",
   "agents.oc_usage_note_free":
     "opencode.ai 側は、認証なしで使える無料モデルだけにします（OPENCODE_API_KEY は注入しません）。接続がなくても opencode を起動できますが、混雑や無料枠の上限に左右されます。",
   "agents.oc_usage_note_go":
@@ -988,9 +988,7 @@ export const settings = {
   "set.tab_imagegen": "画像生成",
   "set.imagegen_order_unavailable": "ワークスペースを起動すると、使える画像生成の提供元が並び、順番を決められます。",
   "set.imagegen_order_none": "使える画像生成の提供元がありません。",
-  // ADR 0138 D16: Settings > Model credentials.
-  "set.tab_credentials": "モデルの認証情報",
-  "cred.ws_required_hint": "モデルの認証情報はワークスペースの中に保存されているため、見る・変えるにはワークスペースを起動してください。",
+  // ADR 0138 D16: the credentials of Settings > Agents.
   "cred.checking": "認証情報を確認しています…",
   "cred.unusable_line": "保存済みの認証情報の一部は、組織のポリシーで使えません。",
   "cred.unusable_remove": "削除する",
@@ -1011,7 +1009,7 @@ export const settings = {
   "cred.oc_usage_note_zen_account": "opencode.ai 側は従量課金の ID（opencode/…）と、アカウントが両方を持つときは Go の ID です。opencode.ai アカウントのログインで動きます。",
   "cred.oc_account_desc_only": "opencode.ai アカウントでログインします。承認はブラウザで終わるので、Console に入力し直すものはありません。",
   // ADR 0138 M2 P5b: destination cards and "Usable by".
-  "cred.oc_key_desc": "Go と Zen で共通の opencode.ai キー（OPENCODE_API_KEY）です。ほかのプロバイダの API キーは、下の欄と「モデルの認証情報」にあります。",
+  "cred.oc_key_desc": "Go と Zen で共通の opencode.ai キー（OPENCODE_API_KEY）です。ほかのプロバイダの API キーは、下の欄と「共有のキーと提供元」の各ページにあります。",
   "cred.key_restart_pending": "変更したキーを OpenCode が使うのは再起動のあとです。OpenCode のページで再起動してください。",
   "cred.card_anthropic_key": "Anthropic API キー",
   "cred.card_openai_key": "OpenAI API キー",
@@ -1025,6 +1023,7 @@ export const settings = {
   "cred.bedrock_none": "モデルの経路として印を付けた AWS プロファイルはありません。",
   "cred.bedrock_edit": "AWS プロファイルで印を付ける",
   "cred.engine_name": "このデプロイメントのエンジン",
+  "cred.engine_unknown": "エンジンの状態をまだ確認できていません。",
   "cred.engine_none": "このデプロイメントはチャット用のエンジンを動かしていません。",
   "cred.engine_state": "{key}: {state}",
   "cred.readonly": "読み取り専用",
@@ -1032,8 +1031,14 @@ export const settings = {
   "set.group_agents_used": "使っているエージェント",
   "set.group_agents_other": "ほかのエージェント",
   "set.group_shared": "共有のキーと提供元",
-  "cred.shared_intro": "複数のエージェントが使えるキーと接続です。各エージェントのログインは、そのエージェントのページにあります。一覧：",
-  "cred.shared_none": "ここで使える共有のキーや接続はありません。",
+  "provpage.key_intro": "複数のエージェントで使えるキーです。",
+  "provpage.bedrock_intro": "モデルの経路として印を付けた AWS プロファイルで動きます。",
+  "provpage.engine_intro": "管理者が用意したサーバーです。登録はいりません。",
+  "provpage.agents": "使えるエージェント",
+  "provpage.agents_note": "一部のエージェントだけに使わせることはできません。",
+  "provpage.codex_apart": "Codex は、このキーを使いません。Codex のページで別に登録します。",
+  "provpage.agy_apart": "Antigravity は、このキーではなく Google のログインで動きます。",
+  "provpage.ws_required": "このページの内容はワークスペースから読み込むため、見る・変えるにはワークスペースを起動してください。",
   "agentpage.overview_intro": "今使えるエージェントと、そのモデルの提供元です。ログインや動作の設定は、エージェントを開いて行います。",
   "agentpage.overview_none": "ここで使えるエージェントはありません。",
   "agentpage.col_agent": "エージェント",

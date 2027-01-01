@@ -13,8 +13,9 @@ import { ja } from "../../../lib/i18n/locales/ja.ts";
 import { en } from "../../../lib/i18n/locales/en.ts";
 import { DEFAULTS, TTS_RESET, type Settings } from "../../../lib/settings/prefs.ts";
 import { SettingsScan, unexplained, type NotItem } from "../../../test/settingsItemScan.ts";
-import { CARD_KINDS } from "../agents/agentPages.ts";
+import { CARD_KINDS, PROVIDER_IDS } from "../agents/agentPages.ts";
 import { AGENT_SECTIONS } from "./agents.ts";
+import { PROVIDER_SECTIONS } from "./connections.ts";
 import { DEPLOYMENT_ITEMS, DEPLOYMENT_SECTIONS } from "./deployment.ts";
 import { SETTINGS_ITEMS, SETTINGS_SECTIONS, type SettingsItem } from "./index.ts";
 import { TENANT_ITEMS, TENANT_SECTIONS } from "./tenant.ts";
@@ -64,8 +65,8 @@ const NOT_ITEMS: NotItem[] = [
   { at: "features/limits/LimitBoardView.tsx#LimitBoardView", source: "onClick={more}", why: "reads more of the list" },
   { at: "features/limits/LimitBoardView.tsx#LimitBoardView", source: "onClick={save}", why: "saves limits.audience, limits.members and limits.level" },
   { at: S + "agents/AgentsOverview.tsx#AgentsOverview", source: "openSettings(k)", why: "goes to another page" },
-  { at: S + "agents/AgentProviders.tsx#AgentProviders", source: 'openSettings("credentials", { target: shared })', why: "goes to another page" },
-  { at: S + "credentials/CredentialsTab.tsx#CredentialsTab", source: 'openSettings("agents")', why: "goes to another page" },
+  { at: S + "agents/AgentProviders.tsx#AgentProviders", source: 'openSettings(shared)', why: "goes to another page" },
+  { at: S + "credentials/ProviderPage.tsx#ProviderPage", source: "openSettings(kind)", why: "goes to another page" },
   { at: S + "memory/ExternalMemoryHelpLink.tsx#ExternalMemoryHelpLink", source: 'openSettings("tokens")', why: "goes to another page" },
   { at: S + "connect/TokenCapabilities.tsx#TokenCapabilities", source: 'openSettings("memory:settings")', why: "goes to another page" },
   { at: S + "connect/TokensTab.tsx#TokensTab", source: "<DirectionNote", why: "goes to another page" },
@@ -141,7 +142,7 @@ describe("every control in personal settings has an entry", () => {
   });
 
   it("reads every page of the dialog", () => {
-    const pages = [...scan.pages(DIALOG).keys()].filter(Boolean).flatMap((k) => (k === "isAgentPage" ? CARD_KINDS : [k]));
+    const pages = [...scan.pages(DIALOG).keys()].filter(Boolean).flatMap((k) => (k === "isAgentPage" ? CARD_KINDS : k === "isProviderPage" ? PROVIDER_IDS : [k]));
     expect(pages.sort()).toEqual(SETTINGS_SECTIONS.map((s) => s.key).sort());
   });
 });
@@ -272,7 +273,7 @@ describe("the entries", () => {
 
   it("are on a page of the rail, whose order and names the list repeats", () => {
     const rail = /export const GROUPS[\s\S]*?\n\];/.exec(read(DIALOG)!)![0];
-    const items = [...rail.matchAll(/\["(\w+)", "([\w.]+)"\]|(AGENT_SECTIONS)\.map/g)].flatMap((m) => (m[3] ? AGENT_SECTIONS.map((s) => [s.key, s.label]) : [[m[1], m[2]]]));
+    const items = [...rail.matchAll(/\["(\w+)", "([\w.]+)"\]|(AGENT_SECTIONS|PROVIDER_SECTIONS)\.map/g)].flatMap((m) => (m[3] ? (m[3] === "AGENT_SECTIONS" ? AGENT_SECTIONS : PROVIDER_SECTIONS).map((s) => [s.key, s.label]) : [[m[1], m[2]]]));
     expect(items.length).toBeGreaterThan(30);
     expect(SETTINGS_SECTIONS.map((s) => [s.key, s.label])).toEqual(items);
     const keys = new Set(SETTINGS_SECTIONS.map((s) => s.key));

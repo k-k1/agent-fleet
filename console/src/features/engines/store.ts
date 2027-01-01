@@ -8,6 +8,7 @@
 // pills on a transient error, same as the work-item store.
 import { create } from "zustand";
 import { pushHealthy } from "../../core/push/events.ts";
+import { useTenantStore } from "../../core/store/tenant.ts";
 import { engineStatus } from "./api.ts";
 import { readEngines, type EngineMemberRow } from "./wire.ts";
 
@@ -18,13 +19,22 @@ interface EnginesState {
   reset(): void;
 }
 
+// The order of what decides the rows: a request counts from when it was sent, a pushed frame and a reset
+// from when they came. What is older than the last one applied is dropped. A frame is sent only on a change,
+// so a late answer from before it would stay; and one from before a reset is of another tenant or member.
+let clock = 0;
+let applied = 0;
+
 export const useEnginesStore = create<EnginesState>((set) => ({
   rows: null,
   applyPush(d) {
     const rows = readEngines(d);
-    if (rows) set({ rows });
+    if (!rows) return;
+    applied = ++clock;
+    set({ rows });
   },
   async refresh() {
+    const asked = ++clock;
     let res: unknown;
     try {
       res = await engineStatus();
@@ -32,10 +42,23 @@ export const useEnginesStore = create<EnginesState>((set) => ({
       return;
     }
     const rows = readEngines(res);
-    if (rows) set({ rows });
+    if (!rows || asked < applied) return;
+    applied = asked;
+    set({ rows });
   },
-  reset: () => set({ rows: null }),
+  reset() {
+    applied = ++clock;
+    set({ rows: null });
+  },
 }));
+
+// Which engines are visible is the tenant's (decision 5), and a failed refresh keeps the rows: without
+// this the engines of the tenant left would stand as this one's.
+useTenantStore.subscribe?.((s, prev) => {
+  if (s.tenant === prev.tenant && s.identityRev === prev.identityRev) return;
+  useEnginesStore.getState().reset();
+  void useEnginesStore.getState().refresh();
+});
 
 // A topbar pill, not a chat cost meter — 60s matches the work-item rail's fallback cadence
 // (features/workitems/store.ts), not the 4s the push stream itself ticks at.

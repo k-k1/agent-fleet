@@ -18,7 +18,7 @@ export interface KeyPreset {
 }
 
 /**
- * ProviderKeyCard is a provider's API keys on Model credentials (ADR 0138 D16): the Anthropic key
+ * ProviderKeyCard is a provider's API keys (ADR 0138 D16): the Anthropic key
  * under Anthropic, the OpenAI key under OpenAI, and so on. The keys live where they always have,
  * in the store opencode serves from (PUT/DELETE api/connections/opencode, decision 3a: "the store
  * slot unchanged first"), and claude's anthropic-api reads the same one. Only presets whose route
@@ -29,6 +29,7 @@ export function ProviderKeyCard({
   name,
   presets,
   stored,
+  storedKnown = true,
   ownsEnv,
   reload,
   restartPending,
@@ -39,6 +40,8 @@ export function ProviderKeyCard({
   presets: KeyPreset[];
   /** Stored key names (never the keys) this card shows. */
   stored: string[];
+  /** False when the Agent did not say which keys are stored: the card then claims no state. */
+  storedKnown?: boolean;
   /** Whether a custom env name belongs to this card (the "other providers" card takes any). */
   ownsEnv?: (env: string) => boolean;
   reload: () => void;
@@ -86,7 +89,7 @@ export function ProviderKeyCard({
       id={id}
       data-settings-item={`credentials.${id}`}
       name={name}
-      status={<StatusPill on={stored.length > 0}>{stored.length > 0 ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
+      status={storedKnown && <StatusPill on={stored.length > 0}>{stored.length > 0 ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
     >
       <div className="p-body">
         {stored.length > 0 && (

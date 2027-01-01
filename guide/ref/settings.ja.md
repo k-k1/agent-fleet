@@ -27,7 +27,7 @@ source_of_truth: "個人/テナント設定は Console、デプロイメント�
 | 一般 | ワークスペース | マシン・ツールチェーン・データベース・プレビュー用サブドメイン・内部リポジトリ・書き出し / 取り込み・危険な操作 |
 | エージェント | | 接続状態 |
 | エージェント | 使っているエージェント・ほかのエージェント | エージェントごとに 1 つのタブ |
-| エージェント | 共有のキーと提供元 | モデルの認証情報 |
+| エージェント | 共有のキーと提供元 | 組織が許可している提供元ごとに 1 つのタブ |
 | 接続 | 接続 | Git ホスティング・運用・監視・課題管理・チャット連携・MCP サーバー（セッションで使う）・AWS プロファイル/SSM・Google Cloud |
 | 接続 | 外部からのアクセス | MCP トークン・接続アプリ・Workspace SSH（デプロイメントが提供している場合） |
 | レポート | | エージェント使用量・サブスク使用量・クラウド費用・稼働時間・MCP 呼び出し数 |
@@ -60,7 +60,7 @@ source_of_truth: "個人/テナント設定は Console、デプロイメント�
 | このアプリについて | デプロイメントのバージョンとイメージ、Console のビルド、サードパーティのライセンス表示を Markdown ペインで開くリンク | [ライセンスの置き場所](../user/security/licenses.ja.md) |
 | 接続状態 | 使えるエージェントの一覧。使える・要対応・未接続・オフの状態と、今使える提供元。組織のポリシーで使えない保存済みの認証情報の削除と、自分のスイッチのリセット | [エージェントを選ぶ](../user/agents/choose.ja.md#接続する) |
 | Claude Code・Codex・OpenCode・Antigravity・GitHub Copilot・Pi・Cursor・Grok Build・Kiro・Muse Code・llama.cpp | 組織が許可しているエージェントごとに 1 つのタブ。使っているものが先に並ぶ：オン／オフ、導入と更新（Grok Build・Kiro・Muse Code）、そのエージェントのログイン（OpenCode は課金の選択と OpenCode だけが使うキーも、llama.cpp は自分のサーバーも）、使えるモデルの提供元と支払い方・状態、動作設定：デフォルトの経路、起動時のデフォルト値（モデル・effort・開始モード・権限確認）、使わないモデル、思考とストリーミングの表示、自動再開、Remote Control、通知、アイドル時の圧縮、約 40 万トークンでの自動圧縮、RTK、Muse Code の contributor モード | [エージェントを選ぶ](../user/agents/choose.ja.md#動作設定を選ぶ)、[認証情報を安全に扱う](../user/security/credentials.ja.md) |
-| モデルの認証情報 | 複数のエージェントが使えるキーと接続。それぞれに使えるエージェントを表示：Anthropic・OpenAI・Gemini の API キーと、読み取り専用で、モデルの経路の印を付けた AWS プロファイルとデプロイメントのエンジン | [エージェントを選ぶ](../user/agents/choose.ja.md#接続する)、[認証情報を安全に扱う](../user/security/credentials.ja.md) |
+| Anthropic API キー・OpenAI API キー・Gemini API キー・Amazon Bedrock・このデプロイメントのエンジン | 複数のエージェントが使えるキーと接続ごとに 1 つのタブ。支払い方と、使えるエージェントの一覧（読み取り専用）を表示。キーはここで保存・削除する。モデルの経路の印を付けた AWS プロファイルとデプロイメントのエンジンは表示のみ | [エージェントを選ぶ](../user/agents/choose.ja.md#接続する)、[認証情報を安全に扱う](../user/security/credentials.ja.md) |
 | Git ホスティング | GitHub、Bitbucket、GitLab、Gitea、Forgejo の接続、Subversion の認証情報、コミットの作者情報 | [Git のサービスを接続する](../user/code/connect-git.ja.md) |
 | 運用・監視 | 監視連携 | [監視ツールとつなぐ](../user/integrations/ops-monitoring.ja.md) |
 | 課題管理 | Jira ほか作業項目の取得元 | [課題管理サービスを接続する](../user/integrations/issue-tracker.ja.md) |

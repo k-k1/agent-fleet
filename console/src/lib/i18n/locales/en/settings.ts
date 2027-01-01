@@ -584,7 +584,7 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "agents.oc_usage_go": "Go (subscription)",
   "agents.oc_usage_zen": "Zen (metered)",
   "agents.oc_usage_note_own":
-    "opencode.ai is not reached at all. The list holds the directly connected providers whose keys you added here or on Model credentials, and the fleet's own engines. OPENCODE_API_KEY is not injected, even when one is stored.",
+    "opencode.ai is not reached at all. The list holds the directly connected providers whose keys you added here or under Shared keys and providers, and the fleet's own engines. OPENCODE_API_KEY is not injected, even when one is stored.",
   "agents.oc_usage_note_free":
     "On the opencode.ai side, only the models that work with no credentials (OPENCODE_API_KEY isn't injected). opencode can be launched without any connection, but the free tier is subject to congestion and usage caps.",
   "agents.oc_usage_note_go":
@@ -993,9 +993,7 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "set.tab_imagegen": "Image generation",
   "set.imagegen_order_unavailable": "Start the workspace to see and order the image providers you can use.",
   "set.imagegen_order_none": "No image provider is available to you.",
-  // ADR 0138 D16: Settings > Model credentials.
-  "set.tab_credentials": "Model credentials",
-  "cred.ws_required_hint": "Start the workspace to see and change your model credentials: they are stored inside it.",
+  // ADR 0138 D16: the credentials of Settings > Agents.
   "cred.checking": "Checking your credentials…",
   "cred.unusable_line": "Some stored credentials cannot be used under your organisation's policy.",
   "cred.unusable_remove": "Remove them",
@@ -1016,7 +1014,7 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "cred.oc_usage_note_zen_account": "On the opencode.ai side, the pay-per-request ids (opencode/…), plus the Go ids when the account has both. Runs on your opencode.ai account sign-in.",
   "cred.oc_account_desc_only": "Sign in with your opencode.ai account. Approval finishes in the browser, so there is nothing to type back into the Console.",
   // ADR 0138 M2 P5b: destination cards and "Usable by".
-  "cred.oc_key_desc": "The opencode.ai key (OPENCODE_API_KEY), which Go and Zen share. API keys for other providers are below and on Model credentials.",
+  "cred.oc_key_desc": "The opencode.ai key (OPENCODE_API_KEY), which Go and Zen share. API keys for other providers are below and under Shared keys and providers.",
   "cred.key_restart_pending": "OpenCode uses a changed key after it restarts: restart it on OpenCode's page.",
   "cred.card_anthropic_key": "Anthropic API key",
   "cred.card_openai_key": "OpenAI API key",
@@ -1030,6 +1028,7 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "cred.bedrock_none": "No AWS profile is marked as a model route.",
   "cred.bedrock_edit": "Mark profiles in AWS profiles",
   "cred.engine_name": "This deployment's engine",
+  "cred.engine_unknown": "The state of the engine is not known yet.",
   "cred.engine_none": "This deployment runs no chat engine.",
   "cred.engine_state": "{key}: {state}",
   "cred.readonly": "Read-only",
@@ -1037,8 +1036,14 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "set.group_agents_used": "Agents in use",
   "set.group_agents_other": "Other agents",
   "set.group_shared": "Shared keys and providers",
-  "cred.shared_intro": "Keys and connections that several agents can use. Each agent's own sign-in is on that agent's page; all of them are listed on",
-  "cred.shared_none": "No shared key or connection is available here.",
+  "provpage.key_intro": "A key that several agents can use.",
+  "provpage.bedrock_intro": "Runs on the AWS profiles you mark as a model route.",
+  "provpage.engine_intro": "A server your administrator provides. There is nothing to register.",
+  "provpage.agents": "Agents that can use it",
+  "provpage.agents_note": "You cannot limit it to some of them.",
+  "provpage.codex_apart": "Codex does not use this key. Its own is added on Codex's page.",
+  "provpage.agy_apart": "Antigravity runs on a Google login, not on this key.",
+  "provpage.ws_required": "What this page shows is read from the workspace. Start it to see and change it.",
   "agentpage.overview_intro": "Which agents you can use now, and what they run on. Open an agent to sign in or change how it works.",
   "agentpage.overview_none": "No agent is available here.",
   "agentpage.col_agent": "Agent",

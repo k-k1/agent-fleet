@@ -73,7 +73,7 @@ export function CliInstall({ kind, running, supported }: { kind: CliInstallKind;
           polling.current = false;
           setInst(p); // the answer already carries the new version facts: no flash of the old state
           setInstalling(null);
-          reload(); // Model credentials now sees the binary
+          reload(); // the sign-in card now sees the binary
           return { stop: true };
         }
         if (p && p.state === "error") {

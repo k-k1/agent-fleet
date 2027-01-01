@@ -6,7 +6,7 @@ import type { ModelRouteProfile } from "../../repos/bedrockProfiles.ts";
 import { useEnginesStore } from "../../engines/store.ts";
 import { stateWord } from "../../engines/wire.ts";
 
-// Read-only cards on Model credentials (ADR 0138 D16): credentials the member does not enter on
+// Read-only cards of the shared providers (ADR 0138 D16): credentials the member does not enter on
 // this page. A Bedrock profile is marked as a model route on the AWS profiles page, where the mark
 // stays; the deployment's engine is the operator's.
 
@@ -59,7 +59,7 @@ export function EngineCard() {
     >
       <div className="p-body">
         {chat.length === 0 ? (
-          <p className="ps-note">{tr("cred.engine_none")}</p>
+          <p className="ps-note">{tr(rows ? "cred.engine_none" : "cred.engine_unknown")}</p>
         ) : (
           <ul className="oc-keys">
             {chat.map((r) => (

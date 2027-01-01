@@ -1,4 +1,4 @@
-// The two member lines of ADR 0138 on Settings > Model credentials: D14a's removal line and the
+// The two member lines of ADR 0138 on Settings > Agents: D14a's removal line and the
 // "hidden by your own settings" line. Both are drawn from counts and booleans only.
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { act } from "react";

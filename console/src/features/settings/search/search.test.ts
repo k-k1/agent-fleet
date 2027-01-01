@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { setLocale, t } from "../../../lib/i18n/index.ts";
+import { PROVIDER_IDS } from "../agents/agentPages.ts";
 import { DEPLOYMENT_ITEMS, DEPLOYMENT_SECTIONS } from "../items/deployment.ts";
 import { SETTINGS_ITEMS, SETTINGS_SECTIONS } from "../items/index.ts";
 import { TENANT_ITEMS, TENANT_SECTIONS } from "../items/tenant.ts";
@@ -87,8 +88,9 @@ describe("searchSettings", () => {
   });
 
   it("finds the new place by a former name", () => {
-    expect(ids("model credentials")[0]).toBe("page:credentials");
-    expect(ids("agent connections")).toContain("page:credentials");
+    for (const words of ["model credentials", "モデルの認証情報", "agent connections"]) {
+      expect(ids(words)).toEqual(expect.arrayContaining(["page:agents", ...PROVIDER_IDS.map((id) => `page:${id}`)]));
+    }
     for (const [vendor, kind] of [["anthropic", "claude"], ["openai", "codex"], ["google", "agy"], ["xai", "grok"], ["meta", "muse"]]) {
       expect(ids(vendor)).toContain(`credentials.${kind}`);
       expect(ids(vendor)).toContain(`agents.${kind}.enabled`);
