@@ -219,3 +219,8 @@ constant; each pins the pair in a test.
 
 `POST /projects/pause`, `/lift`, `/resume` and `/take-up` require the mark, signed by body hash: a session can neither end a pause nor
 start what one holds back. The list of routes is `workspace/agent/internal/memberorigin/signed_routes.txt`.
+
+## Note 2027-01-02: restoring settings from a file ([0160](0160-settings-links-backup-assistant.md) decision 9)
+
+`POST /settings-restore` requires the mark: it writes member-only settings and the agent instructions, so the member's press must be
+told from a session's request. The list of routes is `workspace/agent/internal/memberorigin/signed_routes.txt`.

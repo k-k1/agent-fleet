@@ -9,12 +9,12 @@
 //
 // Importing a file and opening one of the Agent's copies are one screen (RestoreScreen.tsx).
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useCallback, useEffect, useRef, useState } from "react";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { useWorkspaceStore } from "../../../core/store/workspace.ts";
 import { getSettings, settingsDefaults } from "../../../lib/settings.ts";
 import {
   bundleFileName,
+  CATEGORY,
   buildBundle,
   exportablePrefs,
   parseBundle,
@@ -148,7 +148,7 @@ function Backup() {
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 10_000);
       const lines: string[] = [];
-      if (unread.length) lines.push(tr("backup.export_unread", { parts: unread.map((k) => tr(`backup.cat_${k}`)).join(", ") }));
+      if (unread.length) lines.push(tr("backup.export_unread", { parts: unread.map((k) => tr(CATEGORY[k])).join(", ") }));
       if (checked.redacted.length) lines.push(tr("backup.export_redacted", { fields: checked.redacted.join(", ") }));
       setNotes(lines);
       toast(tr("backup.export_done"), { kind: "success" });
@@ -176,7 +176,7 @@ function Backup() {
     setOpened(null);
     const res = (await getSettingsCopy(name)) as { text?: unknown } | null;
     if (typeof res?.text !== "string") {
-      toast(tr("backup.copy_unread"));
+      toast(tr("backup.copy_unread"), { kind: "error" });
       return;
     }
     open(parseCopy(res.text), tr("backup.source_copy"));
@@ -187,7 +187,7 @@ function Backup() {
       key={key}
       on={exportPick[key]}
       onChange={(v) => setExportPick((p) => ({ ...p, [key]: v }))}
-      label={tr(`backup.cat_${key}`)}
+      label={tr(CATEGORY[key])}
       note={note}
     />
   );
@@ -293,7 +293,7 @@ function Copies({ list, onOpen }: { list: SettingsBackups; onOpen: (name: string
     proposal: tr("backup.copy_proposal"),
   };
   return (
-    <section className="ds-group">
+    <section className="ds-group" data-settings-item="backup.copies">
       <h4 className="ds-title">{tr("backup.copies_title")}</h4>
       <p className="field-help">{tr("backup.copies_intro", { dir: list.dir })}</p>
       {list.failed && (

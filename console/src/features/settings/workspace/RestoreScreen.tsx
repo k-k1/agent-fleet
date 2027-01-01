@@ -3,7 +3,7 @@
 // Agent's restore route, which checks everything again; cloud profiles are added; the rest is shown
 // with a link. The file, its date and its name are untrusted.
 import { useCallback, useEffect, useState } from "react";
-import { api, apiJSONStatus, errDetail } from "../../../core/api/client.ts";
+import { errDetail } from "../../../core/api/client.ts";
 import { holdScope } from "../../../core/store/tenant.ts";
 import { useWorkspaceStore } from "../../../core/store/workspace.ts";
 import { getSettings, setSettings, settingsDefaults, isAccumulatedSetting, type Settings } from "../../../lib/settings.ts";
@@ -17,7 +17,7 @@ import { SETTINGS_ITEMS } from "../items/index.ts";
 import type { SettingsItem } from "../items/types.ts";
 import { isOk } from "../api.ts";
 import { useSettingsUI } from "../store.ts";
-import { createGcpProfile, getUserNotes, listGcpProfiles, type UserNotes } from "./backupApi.ts";
+import { createGcpProfile, getStoredPrefs, getUserNotes, listGcpProfiles, postRestore, type UserNotes } from "./backupApi.ts";
 import { readNotifications, readWorkspaceSettings } from "./elsewhere.ts";
 import {
   learnedPatch,
@@ -28,7 +28,7 @@ import {
   type InstructionRow,
   type Row,
 } from "./restorePlan.ts";
-import { mergeImportedPrefs, planGcpImport, planSsmImport, sanitizeImportedPrefs, type BundleSections, type SettingsBundle } from "./settingsBundle.ts";
+import { CATEGORY, mergeImportedPrefs, planGcpImport, planSsmImport, sanitizeImportedPrefs, type BundleSections, type SettingsBundle } from "./settingsBundle.ts";
 import { countOutcomes, executeSsmPlan, loadSsmLists } from "./ssmImportExec.ts";
 
 type Tr = ReturnType<typeof useT>;
@@ -57,7 +57,7 @@ function show(tr: Tr, v: unknown): string {
 async function readPresent(running: boolean): Promise<Present> {
   if (!running) return { prefs: null, notes: null, workspace: null, notifications: await readNotifications() };
   const [prefs, notes, workspace, notifications] = await Promise.all([
-    api("api/env/ui-prefs").catch(() => null) as Promise<Record<string, unknown> | null>,
+    getStoredPrefs().catch(() => null) as Promise<Record<string, unknown> | null>,
     getUserNotes().catch(() => null),
     readWorkspaceSettings(),
     readNotifications(),
@@ -131,7 +131,7 @@ export function RestoreScreen({
       if (chosenRows.length + chosenInstr.length > 0) {
         // A save still on its way would turn the values the screen saw into a conflict.
         await waitPrefsSaved();
-        const answer = await apiJSONStatus("api/settings-restore", "POST", restoreRequest(chosenRows, chosenInstr)).catch(() => null);
+        const answer = await postRestore(restoreRequest(chosenRows, chosenInstr)).catch(() => null);
         if (!held()) return;
         const line = restoreLine(tr, answer, chosenRows.length + chosenInstr.length);
         await refreshUIPrefs();
@@ -210,7 +210,7 @@ export function RestoreScreen({
       {needsRunning && <p className="warn-text">{tr("backup.needs_ws_restore")}</p>}
       {unreadable && <p className="form-err">{tr("backup.present_unread")}</p>}
       {!!bundle.unread?.length && (
-        <p className="warn-text">{tr("backup.file_unread", { parts: bundle.unread.map((k) => tr(`backup.cat_${k}`)).join(", ") })}</p>
+        <p className="warn-text">{tr("backup.file_unread", { parts: bundle.unread.map((k) => tr(CATEGORY[k])).join(", ") })}</p>
       )}
       {common.length > 0 && (
         <>

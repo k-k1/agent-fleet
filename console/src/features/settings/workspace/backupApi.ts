@@ -3,7 +3,7 @@
 // reads them as text to prove each one has a route.
 //
 // Replies follow api.ts: `T | { error }`, told apart by `isOk`.
-import { api, rawJSON } from "../../../core/api/client.ts";
+import { api, apiJSONStatus, rawJSON } from "../../../core/api/client.ts";
 import type { Reply } from "../api.ts";
 import type { GcpProfileEntry } from "./settingsBundle.ts";
 
@@ -75,6 +75,17 @@ export const getSettingsBackups = (): Promise<Reply<SettingsBackups>> => api("ap
 /** One copy's file, as text. */
 export const getSettingsCopy = (name: string): Promise<Reply<{ text: string }>> =>
   api(`api/settings-backup/copy?name=${encodeURIComponent(name)}`);
+
+/** The preferences as the Agent stores them: what a restore compares with. */
+export const getStoredPrefs = (): Promise<Reply<Record<string, unknown>>> => api("api/env/ui-prefs");
+
+/** The Agent's conditional write of the ticked differences, with the status that answered. */
+export const postRestore = (body: object): Promise<{ status: number; res: unknown }> =>
+  apiJSONStatus("api/settings-restore", "POST", body);
+
+/** The Agent's secret scan over named values. */
+export const postScan = (values: Record<string, unknown>): Promise<{ status: number; res: unknown }> =>
+  apiJSONStatus("api/settings-scan", "POST", { values });
 
 /** Returns the raw Response: one POST per profile, each answered (and counted) on its own. */
 export const createGcpProfile = (profile: GcpProfileEntry): Promise<Response> =>

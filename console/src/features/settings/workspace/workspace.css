@@ -1205,3 +1205,13 @@ button.mv-path:focus-visible {
   font-size: var(--fs-12);
   color: var(--err);
 }
+
+.backup-tab .backup-text {
+  max-height: 16em;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.backup-tab .restore-screen h5 {
+  margin: 12px 0 4px;
+}

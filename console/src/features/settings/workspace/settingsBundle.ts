@@ -24,6 +24,7 @@
 //      with the same alias+instance). Deleting from an existing environment to move settings
 //      in is not worth the risk.
 
+import type { MsgKey } from "../../../lib/i18n/index.ts";
 export const BUNDLE_KIND = "agent-fleet-settings";
 import { isMachineWrittenSetting } from "../../../lib/settings/prefs.ts";
 import { validDuration, validExternalId, validRoleArn, validSessionName } from "./awsRoleChain.ts";
@@ -35,6 +36,17 @@ export const LEARNED_PREFS = ["quickReplies", "quickRepliesPinned", "quickReplie
 
 export type SectionKey = "prefs" | "learned" | "ssm" | "gcpProfiles" | "instructions" | "workspace" | "notifications";
 export const SECTION_KEYS: SectionKey[] = ["prefs", "learned", "ssm", "gcpProfiles", "instructions", "workspace", "notifications"];
+
+/** The name of each part, as a message key. */
+export const CATEGORY = {
+  prefs: "backup.cat_prefs",
+  learned: "backup.cat_learned",
+  ssm: "backup.cat_ssm",
+  gcpProfiles: "backup.cat_gcp",
+  instructions: "backup.cat_instructions",
+  workspace: "backup.cat_workspace",
+  notifications: "backup.cat_notifications",
+} as const satisfies Record<SectionKey, MsgKey>;
 
 export interface SsmProfileEntry {
   label: string;

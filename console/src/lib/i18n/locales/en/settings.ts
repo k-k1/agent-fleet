@@ -332,10 +332,10 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "backup.res_refused": "Nothing was written: {msg}",
   "backup.export_done": "Exported",
   "backup.import_done": "Imported",
-  "backup.import_hint": "Pick a file exported with the button above. You can review it before importing. An import that changes personal settings held by the workspace or the agent instructions needs the workspace to be running.",
-  "backup.confirm_title": "Import these settings?",
+  "backup.import_hint": "Pick a file downloaded with the button above. You compare it with what you have now and tick what to change; a file is never applied as a whole.",
+  "backup.confirm_title": "Change the ticked settings?",
   "backup.confirm_body":
-    "The selected sections are merged into your current settings. Existing SSM profiles and hosts are left untouched.",
+    "The Agent keeps a copy of the present settings and instructions first. Existing cloud profiles are left untouched.",
   "backup.res_ssm": "AWS profiles and SSM hosts: added profiles {profiles} / hosts {hosts} ({skipped} already there or skipped)",
   "backup.res_ssm_unread": "AWS profiles and SSM hosts: the current profiles could not be read, so nothing was added. Try again.",
   "backup.native_hint": "Moving from another machine's ~/.aws/config? The AWS profiles page can read it directly.",
