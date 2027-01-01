@@ -233,6 +233,72 @@ it("discards its menus on a stop, a switch and a row that left", async () => {
   expect(items()).toHaveLength(0);
 });
 
+/** 101 finished runs, and the first request held until the test lets it go. */
+async function twoRequests() {
+  const names = Array.from({ length: 101 }, (_, i) => "n" + String(i).padStart(3, "0"));
+  answer();
+  const through = raw.getMockImplementation()!;
+  let release: () => void = () => {};
+  raw.mockImplementationOnce(async (url, init) => {
+    await new Promise<void>((r) => (release = r));
+    return through(url, init);
+  });
+  await render(names.map((name, i) => run(1, { name, createdAt: new Date(2026, 0, 1, 0, 200 - i).toISOString() })));
+  await openAll();
+  await click(confirm());
+  await flush();
+  expect(sent()[0]).toHaveLength(100);
+  return () => act(async () => release());
+}
+
+it("reads the reused sessions again before the next request", async () => {
+  const release = await twoRequests();
+  scheduleList.mockResolvedValue([{ id: "a", session_mode: "reuse", reuse_target: "n100" }]);
+  await release();
+  await flush();
+  expect(sent()).toHaveLength(1);
+  expect(dialog()!.textContent).toContain("Archived: 100 · Skipped: 1 · Failed: 0");
+});
+
+it("sends no further request once the schedule list cannot be read", async () => {
+  const release = await twoRequests();
+  scheduleList.mockResolvedValue({ error: { message: "down" } });
+  await release();
+  await flush();
+  expect(sent()).toHaveLength(1);
+  expect(dialog()!.textContent).toContain("Archived: 100 · Skipped: 0 · Failed: 1");
+  expect(dialog()!.textContent).toContain("so it was not sent");
+});
+
+it("leaves a run that gained a session since it was counted", async () => {
+  answer();
+  await render([run(1), run(2)]);
+  await openAll();
+  const answerList = held();
+  await click(confirm());
+  await act(async () => useSessionsStore.setState({ sessions: [run(1), child("late", "r1"), run(2)] }));
+  await answerList();
+  await flush();
+  expect(sent()).toEqual([["r2"]]);
+  expect(dialog()!.textContent).toContain("gained a session");
+});
+
+it("keeps a run that came to be among the latest five after it was counted", async () => {
+  answer();
+  const all = [1, 2, 3, 4, 5, 6, 7].map((n) => run(n));
+  await render(all);
+  await context(fold());
+  await click(items()[1]);
+  await flush();
+  const answerList = held();
+  await click(confirm());
+  await act(async () => useSessionsStore.setState({ sessions: all.map((s) => (s.name === "r7" ? { ...s, alive: true } : s)) }));
+  await answerList();
+  await flush();
+  expect(sent()).toEqual([["r1"]]);
+  expect(dialog()!.textContent).toContain("among the latest finished runs");
+});
+
 it("offers no menu while the workspace is stopped", async () => {
   useWorkspaceStore.setState({ state: "stopped" });
   await render([run(1)]);

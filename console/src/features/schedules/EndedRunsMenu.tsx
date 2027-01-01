@@ -42,7 +42,7 @@ export function EndedRunsMenu({ runs, at, onClose }: { runs: ScheduledRun[]; at:
   const few = finishedRoots(runs, all, KEEP_LATEST).length === 0;
   const choose = (keep: number) => {
     close();
-    open({ roots: finishedRoots(runs, all, keep) });
+    open({ roots: finishedRoots(runs, all, keep), group: runs.map((r) => r.root.name), keep });
   };
   return createPortal(
     <ul className="ui-menu" ref={ref} role="menu" style={{ left: at.x, top: at.y }}>

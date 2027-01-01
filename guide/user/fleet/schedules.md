@@ -98,7 +98,7 @@ Both first show how many sessions will be archived and which are left, with the 
 - every session of a run in which one cannot be archived: locked, being moved, a terminal, or a Managed session or OpenCode terminal, whose stop cannot be confirmed. Archive those one at a time from their menu
 - a session a schedule reuses for its next runs. The sessions it started can still be archived; if the reused one is itself a session another started, its whole run is left
 
-A run is checked again just before it is sent. A session resumed after that stays running, while the rest of its run may already be archived.
+A run with more than 100 sessions is left too. Each run is checked again just before it is sent, and one that gained a session since you confirmed is left. A session resumed after that stays running, while the rest of its run may already be archived.
 
 With a working set chosen, only what the view shows is counted and archived. The menus are not offered while the workspace is stopped.
 

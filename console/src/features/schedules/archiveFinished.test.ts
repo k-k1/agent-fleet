@@ -69,6 +69,15 @@ describe("finished runs of a schedule", () => {
     expect(planArchiveFinished(new Set(["r1"]), every, every, new Set()).eligible.map((x) => x.name)).toEqual(["c2", "c1", "r1"]);
   });
 
+  it("leaves a run too large for one request whole", () => {
+    const list = [s("r1"), ...Array.from({ length: 100 }, (_, i) => child("c" + i, "r1"))];
+    const every = buildScheduledRuns(list);
+    const out = planArchiveFinished(new Set(["r1"]), every, every, new Set());
+    expect([out.eligible, out.skipped.length, out.skipped[0].reason]).toEqual([[], 101, "run_too_large"]);
+    const fits = buildScheduledRuns(list.slice(0, 100));
+    expect(planArchiveFinished(new Set(["r1"]), fits, fits, new Set()).eligible).toHaveLength(100);
+  });
+
   it("reads the reused sessions of the schedules, not a conversation's", () => {
     const row = (extra: Partial<ScheduleDTO>) => ({ id: "x", spec_kind: "cron", spec: "", enabled: false, ...extra });
     expect([...reusedSessions([

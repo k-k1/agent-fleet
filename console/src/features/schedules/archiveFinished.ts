@@ -3,7 +3,7 @@
 // runs or of reuse targets, so those two rules are decided here alone.
 import type { Session } from "../../types/session.ts";
 import { needsMember } from "../active/active.ts";
-import { skipReason, type ArchiveSkipReason } from "../active/archiveStopped.ts";
+import { ARCHIVE_BATCH, skipReason, type ArchiveSkipReason } from "../active/archiveStopped.ts";
 import { waitsForMember } from "../autorun/runs.ts";
 import type { ScheduleDTO } from "./read.ts";
 import type { ScheduledRun } from "./scheduledSessions.ts";
@@ -39,11 +39,10 @@ export function reusedSessions(schedules: ScheduleDTO[]): Set<string> {
   return out;
 }
 
-export type FinishedSkipReason = ArchiveSkipReason | "reused" | "run_live" | "run_waits" | "run_blocked";
+export type FinishedSkipReason = ArchiveSkipReason | "reused" | "run_live" | "run_waits" | "run_blocked" | "run_too_large" | "run_kept" | "run_changed" | "no_schedules";
 
 export interface FinishedPlan {
-  /** The eligible sessions by run, each run's newest first: the root goes last, so a run sent in two
-   *  requests is still found by it for the second. */
+  /** The eligible sessions by run: a run is never split over two requests. */
   runs: { root: string; sessions: Session[] }[];
   eligible: Session[];
   skipped: { session: Session; reason: FinishedSkipReason }[];
@@ -76,9 +75,28 @@ export function planArchiveFinished(
       else eligible.push(s);
     }
     if (!eligible.length) continue;
+    // Over one request's bound a run would go in two, and the second could send the root after the
+    // first left something behind.
+    if (eligible.length > ARCHIVE_BATCH) {
+      plan.skipped.push(...eligible.map((session) => ({ session, reason: "run_too_large" as const })));
+      continue;
+    }
     eligible.reverse();
     plan.runs.push({ root: run.root.name, sessions: eligible });
     plan.eligible.push(...eligible);
   }
   return plan;
+}
+
+/** `plan` without the runs outside `allowed`: since the count was made they came to be among the
+ *  newest finished runs, which are to be kept. */
+export function keepNewest(plan: FinishedPlan, allowed: ReadonlySet<string>): FinishedPlan {
+  const runs = plan.runs.filter((r) => allowed.has(r.root));
+  if (runs.length === plan.runs.length) return plan;
+  const held = plan.runs.filter((r) => !allowed.has(r.root)).flatMap((r) => r.sessions);
+  return {
+    runs,
+    eligible: runs.flatMap((r) => r.sessions),
+    skipped: [...plan.skipped, ...held.map((session) => ({ session, reason: "run_kept" as const }))],
+  };
 }
