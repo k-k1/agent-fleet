@@ -1665,13 +1665,14 @@ func haltSession(m session.Meta, promote bool) (session.Meta, error) {
 		if promote {
 			PromoteCarriedFor(m)
 		}
+		finished := idleAtHalt(m) // before the handle and the record go
 		// halt on managed means dropping the runtime handle; the daemon is shared, so it
 		// keeps running. The meta stays, so the row reads as stopped (resumable) — the same
 		// semantics as tui's kill-session. DropHandle aborts the running turn.
 		dropManagedRuntime(m)
 		status.Remove(session.UUID(m.Dir, name))
 		fleetgraph.RecordDeath(name, "", 0, 0) // halt: a deliberate stop, same as write site ②
-		return stampHalted(m), nil
+		return stampHalted(m, finished), nil
 	}
 	tn := session.TmuxName(name)
 	if !tmuxx.HasSession(tn) {
@@ -1688,6 +1689,7 @@ func haltSession(m session.Meta, promote bool) (session.Meta, error) {
 	if promote {
 		PromoteCarriedFor(m)
 	}
+	finished := idleAtHalt(m) // before the pane and the record go
 	// Kinds that only flush their resume state on a graceful exit (agy) get a
 	// chance to quit on their own; true = the pane already ended, skip the kill.
 	stopped := false
@@ -1703,7 +1705,7 @@ func haltSession(m session.Meta, promote bool) (session.Meta, error) {
 	// Stamp StoppedAt now so the prune TTL starts here (HandleListSessions would
 	// otherwise stamp it on the next poll; doing it here keeps the wire consistent).
 	fleetgraph.RecordDeath(name, "", 0, 0) // halt: a deliberate stop, same as write site ②
-	return stampHalted(m), nil
+	return stampHalted(m, finished), nil
 }
 
 // stampHalted records a halt on the meta as it is on disk now, not on m: m was read before a
@@ -1712,12 +1714,16 @@ func haltSession(m session.Meta, promote bool) (session.Meta, error) {
 // the arm whoever pressed it (docs/log/85): left on disk it would ride through the resume and
 // fold the session away again at the end of a turn nobody armed. m, stamped the same way, is
 // what comes back when the meta is gone (deleted meanwhile — nothing to write).
-func stampHalted(m session.Meta) session.Meta {
+func stampHalted(m session.Meta, finished bool) session.Meta {
 	defer invalidateOverviewFacts(m.Name)
 	agents.NotePrompt(m.Name, time.Time{}) // before the arm is cleared (setRunStopArm)
 	stoppedAt := time.Now().Format(time.RFC3339)
 	halt := func(cur *session.Meta) bool {
 		cur.StoppedAt = stoppedAt
+		cur.FinishedStopAt = ""
+		if finished {
+			cur.FinishedStopAt = stoppedAt
+		}
 		cur.StopAfterTurnAt = ""
 		return true
 	}
@@ -1968,6 +1974,9 @@ func restoreSessionLocked(lock func() (*lifegate.Exclusive, error), name string,
 		}
 		gitx.ReleaseFromDelete(name)
 		clearArchived(m)
+		if m.ArchivedBy != "" { // the member takes it back, and its parent does not archive it again
+			m.ArchivedBy, m.ArchiveKept = "", true
+		}
 		m.StoppedAt = "" // re-stamped on next list, resetting the prune clock
 		return true
 	})
@@ -2151,6 +2160,7 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 		CreatedAt: time.Now().Format(time.RFC3339), SSM: m.SSM,
 		// recreate means "make the same slot again, empty", so the origin is inherited (ADR 0029 §6).
 		Origin: session.OriginOf(m), OriginConv: m.OriginConv, OriginSession: m.OriginSession,
+		ChildStarts: m.ChildStarts, ArchiveKept: m.ArchiveKept,
 		// The same slot keeps its studio (ADR 0100 decision 2); rebindStudioOnRecreate below moves
 		// the studio's own `session` over, or drops this copy when it cannot.
 		Studio: m.Studio, ProjectID: m.ProjectID, UnderProjects: projectsAbove(m),
@@ -2272,6 +2282,8 @@ func forkMeta(src session.Meta, forkName, title, forkFrom, forkAt string) sessio
 		// origin=handoff keeps it out of the parent's steering set. Forking a session a person
 		// launched from a handoff proposal inherits nothing — see forkLineage.
 		Origin: session.OriginHandoff, OriginConv: src.OriginConv, OriginSession: forkLineage(src),
+		// The copied conversation started them, and its member has not written to it since.
+		ChildStarts: src.ChildStarts,
 		// No second block: the copied conversation holds what the source had (ADR 0158 decision 9).
 		ProjectID: src.ProjectID, UnderProjects: projectsAbove(src),
 	}

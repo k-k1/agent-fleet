@@ -86,10 +86,16 @@ func reserveSpawnSlot(parent string) error {
 	if m, ok := session.ReadMeta(parent); ok && isRetired(m) {
 		return errors.New("このセッションは retire 済みのため、子セッションを作れません（Console で再開すると解除されます）")
 	}
+	if m, ok := session.ReadMeta(parent); ok {
+		if err := spawnStartsRefusal(m.ChildStarts + spawnInflight.n[parent]); err != nil {
+			return err
+		}
+	}
 	limit := session.SpawnChildLimit()
 	if have := countChildren(parent) + spawnInflight.n[parent]; have >= limit {
 		return fmt.Errorf("このセッションは既に子セッションを %d 本持っています（上限 %d）。"+
-			"list_child_sessions で状態を確かめ、不要な子は利用者に Console での削除・アーカイブを頼んでください"+
+			"list_child_sessions で状態を確かめ、終わった子は archive_child_session でアーカイブしてください。"+
+			"それ以外の不要な子は利用者に Console での削除・アーカイブを頼んでください"+
 			"（%s）",
 			have, limit, stoppedChildSlotNote())
 	}
@@ -146,6 +152,7 @@ func (s *spawnSlot) publish(m session.Meta) error {
 	if err := session.WriteMetaChecked(m); err != nil {
 		return err
 	}
+	countChildStart(s.parent)
 	s.releaseLocked()
 	return nil
 }

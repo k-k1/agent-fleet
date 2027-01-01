@@ -158,7 +158,7 @@ func TestStoppedPiContextUsesNativeCompactionBoundary(t *testing.T) {
 	if err := os.WriteFile(path, []byte(compacted+answer), 0600); err != nil {
 		t.Fatal(err)
 	}
-	m = stampHalted(m)
+	m = stampHalted(m, false)
 	overviewFactsFor(m, false)
 	waitOverviewFactsIdle(t)
 	if f := overviewFactsFor(m, false); f.ctx == nil || f.ctx.Fresh != 30 {
@@ -169,7 +169,7 @@ func TestStoppedPiContextUsesNativeCompactionBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The list never observed the restart between these two stops.
-	m = stampHalted(m)
+	m = stampHalted(m, false)
 	if f := overviewFactsFor(m, false); f.ctx != nil {
 		t.Fatalf("the second stop returned the previous generation's context: %+v", f.ctx)
 	}

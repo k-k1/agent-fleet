@@ -216,7 +216,7 @@ func TestHaltKeepsALockSetDuringTheKill(t *testing.T) {
 		t.Fatal("arm")
 	}
 
-	stampHalted(snapshot)
+	stampHalted(snapshot, false)
 	if m := assertLocked(t, name); m.StoppedAt == "" || m.StopAfterTurnAt != "" {
 		t.Fatalf("meta = %+v, want StoppedAt written and the arm consumed", m)
 	}

@@ -209,7 +209,7 @@ func TestHaltSnapshotKeepsStudioAndInitialPromptState(t *testing.T) {
 	t.Setenv("AF_SESSIONS_DIR", t.TempDir())
 	stale := session.Meta{Name: "a", InitialPromptState: session.InitialPromptPending}
 	session.WriteMeta(session.Meta{Name: "a", InitialPromptState: session.InitialPromptDelivered, Studio: studioID})
-	stampHalted(stale)
+	stampHalted(stale, false)
 	m, _ := session.ReadMeta("a")
 	if m.InitialPromptState != session.InitialPromptDelivered || m.Studio != studioID || m.StoppedAt == "" {
 		t.Fatalf("meta = %+v, want the newer state and studio kept and StoppedAt written", m)
