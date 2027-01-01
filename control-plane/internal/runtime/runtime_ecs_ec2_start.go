@@ -196,7 +196,10 @@ func (e *ecsEC2Runtime) slotTypeMatches(ctx context.Context, instanceID string) 
 	return false, false, false, nil
 }
 
-func (e *ecsEC2Runtime) placeHome(ctx context.Context) (ec2Placement, error) {
+// placeHome works for the Start numbered gen (0: no Start, nothing is checked). It answers
+// errStartSuperseded, with no claim written, once a Stop or a newer Start has overtaken that
+// one; an attachment made by then stays, as a Stop leaves it, and the next Start adopts it.
+func (e *ecsEC2Runtime) placeHome(ctx context.Context, gen int64) (ec2Placement, error) {
 	vol, err := e.homeVolume(ctx)
 	if err != nil {
 		return ec2Placement{}, fmt.Errorf("describe home volume: %w", err)
@@ -228,12 +231,12 @@ func (e *ecsEC2Runtime) placeHome(ctx context.Context) (ec2Placement, error) {
 				// Checked before the type: a reservation is the operator saying this box
 				// must not run anybody again, and a type mismatch would otherwise release
 				// the home and leave the reserved box free for nobody.
-				return e.replaceReservedSlot(ctx, vol, inst, false)
+				return e.replaceReservedSlot(ctx, gen, vol, inst, false)
 			}
 			if matches && outdated {
 				// Below $Latest: the same move, unannounced. A new slot that cannot be had
 				// falls through to the slot the home is on and the next Start tries again.
-				p, err := e.replaceReservedSlot(ctx, vol, inst, true)
+				p, err := e.replaceReservedSlot(ctx, gen, vol, inst, true)
 				if !errors.Is(err, errAutoReplaceDeferred) {
 					return p, err
 				}
@@ -254,7 +257,10 @@ func (e *ecsEC2Runtime) placeHome(ctx context.Context) (ec2Placement, error) {
 				log.Printf("ecs-ec2: %s now needs %s but its home is on %s; releasing that slot in the background",
 					e.base.name, e.instanceType, inst)
 				volID := aws.ToString(vol.VolumeId)
-				claimErr := e.claim(ctx, volID, inst)
+				claimErr := e.claimForStart(ctx, gen, volID, inst)
+				if errors.Is(claimErr, errStartSuperseded) {
+					return ec2Placement{}, claimErr
+				}
 				if claimErr != nil {
 					log.Printf("ecs-ec2 start: could not mark %s as converging: %v", volID, claimErr)
 				}
@@ -268,7 +274,10 @@ func (e *ecsEC2Runtime) placeHome(ctx context.Context) (ec2Placement, error) {
 				// there (lazy release). This is both the affinity ("the same user gets the
 				// same slot") and the cheapest path: no attach, no mount to redo.
 				volID := aws.ToString(vol.VolumeId)
-				claimErr := e.claim(ctx, volID, inst)
+				claimErr := e.claimForStart(ctx, gen, volID, inst)
+				if errors.Is(claimErr, errStartSuperseded) {
+					return ec2Placement{}, claimErr
+				}
 				if claimErr != nil {
 					log.Printf("ecs-ec2 start: could not mark %s as converging: %v", volID, claimErr)
 				}
@@ -325,7 +334,7 @@ func (e *ecsEC2Runtime) placeHome(ctx context.Context) (ec2Placement, error) {
 	// createHomeVolume drops the snapshot it restored from as soon as the volume is usable.
 	// Not creating it until the destination is known removes the choice entirely.
 	create := func(az string) error {
-		v, err := e.createHomeVolume(ctx, az)
+		v, err := e.createHomeVolume(ctx, gen, az)
 		if err != nil {
 			return fmt.Errorf("create home volume: %w", err)
 		}
@@ -356,14 +365,17 @@ func (e *ecsEC2Runtime) placeHome(ctx context.Context) (ec2Placement, error) {
 		}
 		// Claim it for the whole launch, not just until the attach: State() reads this
 		// tag to say `starting`, and Start early-returns on `starting`.
-		claimErr := e.claim(ctx, volID, s.id)
+		claimErr := e.claimForStart(ctx, gen, volID, s.id)
+		if errors.Is(claimErr, errStartSuperseded) {
+			return ec2Placement{}, claimErr
+		}
 		if claimErr != nil {
 			log.Printf("ecs-ec2 start: could not mark %s as converging: %v", volID, claimErr)
 		}
 		if e.slotNowReserved(ctx, s.id) {
 			// Reserved between the check above and the attach. Nothing is mounted yet, so
 			// stepping off is safe; see slotNowReserved for why the second check closes it.
-			if err := e.backOffReservedSlot(ctx, volID, s.id); err != nil {
+			if err := e.backOffReservedSlot(ctx, gen, volID, s.id); err != nil {
 				return ec2Placement{}, err
 			}
 			continue
@@ -391,7 +403,7 @@ func (e *ecsEC2Runtime) placeHome(ctx context.Context) (ec2Placement, error) {
 			// what it needs. Terminate one and build the right box instead of failing:
 			// "slower" is a cost the operator accepted, "cannot start at all" is not
 			// (docs/log/64 §64.33). Falls through to growPool below.
-			e.setPhase("slot: making room")
+			e.setPhaseOfStart(ctx, gen, "slot: making room")
 			freed, err := e.makeRoom(ctx)
 			if err != nil {
 				log.Printf("ecs-ec2 start: could not free a slot for %s: %v", e.base.name, err)
@@ -419,12 +431,15 @@ func (e *ecsEC2Runtime) placeHome(ctx context.Context) (ec2Placement, error) {
 			if err := e.attachHomeWithRetry(ctx, volID, victim); err != nil {
 				return ec2Placement{}, fmt.Errorf("attach %s to the reclaimed slot %s: %w", volID, victim, err)
 			}
-			claimErr := e.claim(ctx, volID, victim)
+			claimErr := e.claimForStart(ctx, gen, volID, victim)
+			if errors.Is(claimErr, errStartSuperseded) {
+				return ec2Placement{}, claimErr
+			}
 			if claimErr != nil {
 				log.Printf("ecs-ec2 start: could not mark %s as converging: %v", volID, claimErr)
 			}
 			if e.slotNowReserved(ctx, victim) {
-				if err := e.backOffReservedSlot(ctx, volID, victim); err != nil {
+				if err := e.backOffReservedSlot(ctx, gen, volID, victim); err != nil {
 					return ec2Placement{}, err
 				}
 				return ec2Placement{}, errReserved
@@ -440,7 +455,7 @@ func (e *ecsEC2Runtime) placeHome(ctx context.Context) (ec2Placement, error) {
 	// RunInstances answers immediately with a PENDING instance that cannot accept a
 	// volume yet, so the claim tag carries the "starting" state until the background
 	// half attaches for real.
-	e.setPhase("slot: creating")
+	e.setPhaseOfStart(ctx, gen, "slot: creating")
 	inst, az, err := e.growPool(ctx, azFilter)
 	if err != nil {
 		return ec2Placement{}, err
@@ -451,7 +466,7 @@ func (e *ecsEC2Runtime) placeHome(ctx context.Context) (ec2Placement, error) {
 		}
 	}
 	volID := aws.ToString(vol.VolumeId)
-	if err := e.claim(ctx, volID, inst); err != nil {
+	if err := e.claimForStart(ctx, gen, volID, inst); err != nil {
 		return ec2Placement{}, fmt.Errorf("claim %s for %s: %w", volID, inst, err)
 	}
 	return ec2Placement{volumeID: volID, instanceID: inst, az: azFilter, deferred: true, claimed: true, wipe: homeWipeOf(vol)}, nil
@@ -496,7 +511,7 @@ func (e *ecsEC2Runtime) clearProgressPhase(ctx context.Context, gen int64) {
 			if !ok {
 				return nil
 			}
-			if s, _ := v.(string); !strings.HasPrefix(s, blockedPhasePrefix) {
+			if !strings.HasPrefix(phaseText(v), blockedPhasePrefix) {
 				startPhase.CompareAndDelete(e.base.name, v)
 			}
 			return nil
@@ -518,22 +533,34 @@ const (
 	startCountPoll  = 2 * time.Second
 )
 
+// stillCurrent answers nil while the Start numbered gen has not been overtaken, and
+// errStartSuperseded once it has. A count that cannot be read is asked for again before the
+// answer is errStartCountUnknown.
+func (e *ecsEC2Runtime) stillCurrent(ctx context.Context, gen int64) error {
+	if gen == 0 {
+		return nil
+	}
+	for i := 0; ; i++ {
+		moved, err := e.startedSince(ctx, gen)
+		switch {
+		case err == nil && moved:
+			return errStartSuperseded
+		case err == nil:
+			return nil
+		case i == startCountPolls || e.sleep(ctx, startCountPoll) != nil:
+			return fmt.Errorf("%w: %w", errStartCountUnknown, err)
+		}
+	}
+}
+
 // supersededForSure is superseded for a Start that would be dropped on the answer: a count that
 // cannot be read is asked for again before it counts as "superseded".
 func (e *ecsEC2Runtime) supersededForSure(ctx context.Context, p ec2Placement) bool {
-	if p.gen == 0 {
-		return false
+	err := e.stillCurrent(ctx, p.gen)
+	if errors.Is(err, errStartCountUnknown) {
+		log.Printf("ecs-ec2 start: dropping the start of %s: %v", e.base.name, err)
 	}
-	for i := 0; ; i++ {
-		moved, err := e.startedSince(ctx, p.gen)
-		if err == nil {
-			return moved
-		}
-		if i == startCountPolls || e.sleep(ctx, startCountPoll) != nil {
-			log.Printf("ecs-ec2 start: dropping the start of %s: %v", e.base.name, err)
-			return true
-		}
-	}
+	return err != nil
 }
 
 // superseded reports whether a later Start has begun since p's. A Stop that counts as a
@@ -602,7 +629,7 @@ func (e *ecsEC2Runtime) releaseAndReplace(ctx context.Context, p ec2Placement) (
 	if e.superseded(ctx, p) {
 		return ec2Placement{}, false
 	}
-	next, err := e.placeHome(ctx)
+	next, err := e.placeHome(ctx, p.gen)
 	if err == nil {
 		err = next.claimErr
 	}
@@ -689,7 +716,7 @@ func (e *ecsEC2Runtime) converge(ctx context.Context, p ec2Placement, prep ec2Pr
 		if e.supersededForSure(ctx, p) || !e.ifCurrentStart(ctx, p.gen, func() { e.setPhase("slot: replacing") }) {
 			return
 		}
-		next, perr := e.placeHome(ctx)
+		next, perr := e.placeHome(ctx, p.gen)
 		next.gen = p.gen
 		if perr == nil {
 			perr = next.claimErr // this half runs in the background: see ec2Placement.claimErr
