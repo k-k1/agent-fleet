@@ -38,7 +38,6 @@ func TestECSEC2StartHandsOverASlotThatLeftTheCluster(t *testing.T) {
 				h, _, _, _ := twoReplicas(t)
 				wedgeSlot(h)
 				h.rt.pool.slotLostAfter = 5 * time.Minute
-				h.rt.sleep = sleepCtx
 				h.rt.bg = backgroundWithin(10 * time.Minute) // the default of AF_ECS_EC2_WAIT_SEC
 				h.ec2.addSlot("i-good", "ap-northeast-1a", "m7i.large", true, false)
 				h.ci.registered["i-good"] = true
@@ -50,6 +49,15 @@ func TestECSEC2StartHandsOverASlotThatLeftTheCluster(t *testing.T) {
 
 				ctx, cancel := context.WithCancel(context.Background())
 				began := time.Now()
+				// Looked at from the waiting goroutine itself: the fakes hand out what they store,
+				// so a read beside it would be a race.
+				waiting, gaveUp := "", false
+				h.rt.sleep = func(c context.Context, d time.Duration) error {
+					if waiting == "" && time.Since(began) >= time.Minute {
+						waiting, gaveUp = h.rt.State(context.Background()), callIndex(h, "StopInstances") >= 0
+					}
+					return sleepCtx(c, d)
+				}
 				err := h.rt.Start(ctx)
 				cancel() // the handler has answered
 				if err != nil {
@@ -59,18 +67,11 @@ func TestECSEC2StartHandsOverASlotThatLeftTheCluster(t *testing.T) {
 					t.Errorf("Start answered after %s", took)
 				}
 
-				ctx = context.Background()
-				time.Sleep(time.Minute)
+				time.Sleep(30 * time.Minute)
 				synctest.Wait()
-				if got := h.rt.State(ctx); got != "starting" {
-					t.Errorf("state = %q while the slot is waited for, want starting", got)
+				if waiting != "starting" || gaveUp {
+					t.Errorf("after a minute: state %q, the slot given up %v: want starting and the slot waited for", waiting, gaveUp)
 				}
-				if callIndex(h, "StopInstances") >= 0 {
-					t.Errorf("the slot was given up within a minute: %q", h.ec2.calls)
-				}
-
-				time.Sleep(29 * time.Minute)
-				synctest.Wait()
 				if got := ec2TagValue(h.ec2.volumes["vol-1"].Tags, EC2TagClaim); got != "" {
 					t.Errorf("the claim on %s was kept", got)
 				}
@@ -174,35 +175,61 @@ func TestECSEC2StartFinishesOnASlotThatCameBack(t *testing.T) {
 }
 
 // A cluster that does not answer says nothing about the slot, which may be healthy. The Start
-// ends with that reason and leaves the slot and the home alone.
+// ends with that reason and leaves the slot and the home alone, whether the polls run out
+// first or, where each failing look takes long, the background budget.
 func TestECSEC2StartGivesUpNoSlotItCouldNotLookAt(t *testing.T) {
-	h := wedgedSlotHarness(t)
-	t.Cleanup(func() { h.rt.setPhase("") })
-	h.ci.registered["i-dead"] = true
-	looks := 0
-	h.ci.onDescribeCI = func() {
-		if looks++; looks > 1 {
-			h.ci.describeErr = errors.New("AccessDeniedException")
-		}
-	}
-	if err := h.rt.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	h.runDeferred(context.Background())
-	if looks < 3 {
-		t.Fatalf("positive control: %d looks, want the background to have looked too", looks)
-	}
-	if callIndex(h, "StopInstances") >= 0 || callIndex(h, "DetachVolume") >= 0 || len(h.ci.deregistered) > 0 {
-		t.Errorf("the slot was given up: %q, deregistered %v", h.ec2.calls, h.ci.deregistered)
-	}
-	if role := instTag(h, "i-dead", EC2TagRole); role != ec2RoleSlot {
-		t.Errorf("af-role = %q, want %q", role, ec2RoleSlot)
-	}
-	if got := ec2TagValue(h.ec2.volumes["vol-1"].Tags, EC2TagClaim); got != "" {
-		t.Errorf("the claim on %s was kept, so the member cannot start again", got)
-	}
-	if phase := h.rt.BootPhase(); !strings.HasPrefix(phase, blockedPhasePrefix+registrationUnknownWhy) {
-		t.Errorf("phase = %q, want the reason", phase)
+	for _, tc := range []struct {
+		name string
+		look time.Duration
+		ends error
+	}{{"the polls run out", 0, nil}, {"the budget runs out", 10 * time.Second, context.DeadlineExceeded}} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				// twoReplicas: see TestECSEC2StartHandsOverASlotThatLeftTheCluster.
+				h, _, _, _ := twoReplicas(t)
+				wedgeSlot(h)
+				h.rt.pool.slotLostAfter = 5 * time.Minute
+				h.rt.ec2 = neverStops{h.ec2, h} // refuses to drop a claim on an ended context
+				var ended error
+				h.rt.sleep = func(c context.Context, d time.Duration) error {
+					ended = sleepCtx(c, d)
+					return ended
+				}
+				h.rt.bg = backgroundWithin(10 * time.Minute) // the default of AF_ECS_EC2_WAIT_SEC
+				t.Cleanup(func() { h.rt.setPhase("") })
+				h.ci.registered["i-dead"] = true
+				looks := 0
+				h.ci.onDescribeCI = func() {
+					if looks++; looks > 1 {
+						h.ci.describeErr = errors.New("AccessDeniedException")
+					}
+					if looks > 2 { // the background's
+						time.Sleep(tc.look)
+					}
+				}
+				if err := h.rt.Start(context.Background()); err != nil {
+					t.Fatalf("Start: %v", err)
+				}
+				time.Sleep(30 * time.Minute)
+				synctest.Wait()
+
+				if looks < 3 || !errors.Is(ended, tc.ends) {
+					t.Fatalf("positive control: %d looks, the last wait ended with %v, want %v", looks, ended, tc.ends)
+				}
+				if callIndex(h, "StopInstances") >= 0 || callIndex(h, "DetachVolume") >= 0 || len(h.ci.deregistered) > 0 {
+					t.Errorf("the slot was given up: %q, deregistered %v", h.ec2.calls, h.ci.deregistered)
+				}
+				if role := instTag(h, "i-dead", EC2TagRole); role != ec2RoleSlot {
+					t.Errorf("af-role = %q, want %q", role, ec2RoleSlot)
+				}
+				if got := ec2TagValue(h.ec2.volumes["vol-1"].Tags, EC2TagClaim); got != "" {
+					t.Errorf("the claim on %s was kept, so the member cannot start again", got)
+				}
+				if phase := h.rt.BootPhase(); !strings.HasPrefix(phase, blockedPhasePrefix+registrationUnknownWhy) {
+					t.Errorf("phase = %q, want the reason", phase)
+				}
+			})
+		})
 	}
 }
 

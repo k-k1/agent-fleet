@@ -1034,7 +1034,8 @@ const slotRegisterPoll = 3 * time.Second
 //
 //   - errSlotLost — the box is running and simply not answering the cluster any more.
 //     Waiting longer cannot help (docs/log/64 §64.40); the workspace has to be moved.
-//   - errRegistrationUnknown — the cluster did not answer the last look.
+//   - errRegistrationUnknown — the cluster did not answer the last look, whether the polls or
+//     the caller's budget ran out after it.
 //   - anything else — still converging when the budget ran out.
 //
 // Only the first tears anything down; in the others the slot may well be fine.
@@ -1061,6 +1062,10 @@ func (e *ecsEC2Runtime) waitSlotRegistered(ctx context.Context, instanceID strin
 		}
 		unread = err
 		if err := e.sleep(ctx, slotRegisterPoll); err != nil {
+			if unread != nil {
+				// Slow failing looks use up the caller's budget before the polls.
+				return fmt.Errorf("slot %s: %w: %w (%w)", instanceID, errRegistrationUnknown, unread, err)
+			}
 			return err
 		}
 	}
