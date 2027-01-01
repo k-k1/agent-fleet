@@ -6,6 +6,7 @@
 package settingsbackup
 
 import (
+	"cmp"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -44,7 +46,9 @@ const (
 	keepChange, keepBefore = 50, 20
 
 	prefix, suffix = "settings-", ".json"
-	timeFormat     = "20060102T150405.000000000Z"
+	// A sequence number larger than this was not written here.
+	maxSeq     = 1 << 62
+	timeFormat = "20060102T150405.000000000Z"
 )
 
 // LeftOut names, by fixed names, the kinds of things no copy holds.
@@ -160,19 +164,20 @@ func Differs(a, b State) bool {
 	return !reflect.DeepEqual(ap, bp) || !reflect.DeepEqual(ai, bi)
 }
 
-// strs collects every string of a decoded JSON value, names included: that is what is scanned, as
-// an escape in the stored file can hide a value from a scan of its bytes.
-func strs(v any, into []string) []string {
+// scanLines collects what the secret scan reads of a decoded JSON value: every name and string by
+// itself, as an escape in the stored file can hide a value from a scan of its bytes, and each string
+// again beside the name it stands under, without which a password or key assignment is not seen.
+func scanLines(name string, v any, into []string) []string {
 	switch t := v.(type) {
 	case string:
-		return append(into, t)
+		into = append(into, t, name+`: "`+t+`"`)
 	case []any:
 		for _, e := range t {
-			into = strs(e, into)
+			into = scanLines(name, e, into)
 		}
 	case map[string]any:
 		for k, e := range t {
-			into = strs(e, append(into, k))
+			into = scanLines(k, e, append(into, k))
 		}
 	}
 	return into
@@ -182,7 +187,7 @@ func build(before State, reason string, at time.Time) File {
 	prefs, in := held(before)
 	leftOut := slices.Clone(LeftOut)
 	for k, v := range prefs {
-		if memoryx.LooksSecret(strings.Join(strs(v, nil), "\n")) {
+		if memoryx.LooksSecret(strings.Join(scanLines(k, v, nil), "\n")) {
 			delete(prefs, k)
 			leftOut = append(leftOut, "secret_scan:prefs."+k)
 		}
@@ -209,6 +214,18 @@ func Dir() string { return filepath.Join(paths.AgentConfigDir(), "settings-backu
 // The marker's modification time is when the settings last changed.
 func markerPath() string { return filepath.Join(Dir(), "last-change") }
 
+// writes is outside every lock of the two writes (ADR 0160 decision 7): from the decision to copy
+// until the change is marked, no other write of the preferences or the instructions runs, or it
+// would copy a second time and read this one's half-written state.
+var writes sync.Mutex
+
+// Serialize is taken by every write of the preferences or the instructions before any lock of its
+// own, and released after done.
+func Serialize() (release func()) {
+	writes.Lock()
+	return writes.Unlock
+}
+
 var (
 	// mu serializes the decision, the writing and the pruning of copies.
 	mu     sync.Mutex
@@ -224,8 +241,8 @@ type Failure struct {
 	Reason string `json:"reason"`
 }
 
-// Change is called by every write of the preferences or the instructions, under that write's lock
-// and before it. It copies before when this is the first change after an hour without one. The
+// Change is called by every write of the preferences or the instructions, inside Serialize and
+// before it writes. It copies before when this is the first change after an hour without one. The
 // write goes on whatever happens here; done is called once it has succeeded.
 func Change(before, after State) (done func()) {
 	if !Differs(before, after) {
@@ -233,8 +250,15 @@ func Change(before, after State) (done func()) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if fi, err := os.Stat(markerPath()); err != nil || now().Sub(fi.ModTime()) >= quiet {
-		if err := write(before, ReasonChange); err != nil {
+	fi, err := os.Stat(markerPath())
+	var since time.Duration
+	if err == nil {
+		since = now().Sub(fi.ModTime())
+	}
+	// A marker ahead of the clock says the clock was set back: how long it was quiet is not known, and
+	// one copy too many is the better mistake.
+	if err != nil || since >= quiet || since < 0 {
+		if _, err := write(before, ReasonChange); err != nil {
 			// The hour is not restarted, so the next change tries again.
 			return func() {}
 		}
@@ -248,7 +272,7 @@ func touch() {
 	t := now()
 	err := os.Chtimes(markerPath(), t, t)
 	if errors.Is(err, os.ErrNotExist) {
-		if err = os.MkdirAll(Dir(), 0o700); err == nil {
+		if err = ensureDir(); err == nil {
 			if err = fstore.WriteFileAtomic(markerPath(), nil, 0o600); err == nil {
 				err = os.Chtimes(markerPath(), t, t)
 			}
@@ -262,9 +286,9 @@ func touch() {
 // Before copies before ahead of a restore, an import or a proposed change. The caller holds the
 // write's lock, calls this only when the write changes what the Agent holds (Differs), and refuses
 // the write on an error.
-func Before(reason string, before State) error {
+func Before(reason string, before State) (name string, err error) {
 	if reason != ReasonImport && reason != ReasonRestore && reason != ReasonProposal {
-		return fmt.Errorf("settings backup: unknown reason %q", reason)
+		return "", fmt.Errorf("settings backup: unknown reason %q", reason)
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -272,7 +296,7 @@ func Before(reason string, before State) error {
 }
 
 // write makes one copy of s, and only then removes the ones over the limit. The caller holds mu.
-func write(s State, reason string) (err error) {
+func write(s State, reason string) (name string, err error) {
 	at := now().UTC()
 	defer func() {
 		if err != nil {
@@ -283,25 +307,44 @@ func write(s State, reason string) (err error) {
 		}
 	}()
 	if s.Err != nil {
-		return s.Err
+		return "", s.Err
 	}
 	b, err := json.MarshalIndent(build(s, reason, at), "", "  ")
 	if err != nil {
-		return err
+		return "", err
 	}
-	name, err := create(at, reason, append(b, '\n'))
+	name, err = create(at, reason, append(b, '\n'))
 	if err != nil {
-		return err
+		return "", err
 	}
 	prune(name, reason == ReasonChange)
-	return nil
+	return name, nil
 }
 
-// create puts b under a new name. The file is whole and on disk before it has the name, and a name
-// that is taken is not written over.
-func create(at time.Time, reason string, b []byte) (string, error) {
+// ensureDir makes the folder, and one that is there already the member's alone.
+func ensureDir() error {
 	if err := os.MkdirAll(Dir(), 0o700); err != nil {
+		return err
+	}
+	return os.Chmod(Dir(), 0o700)
+}
+
+// create puts b under a new name. The file is whole and on disk before it has the name, a name that
+// is taken is not written over, and a name that could not be made durable is taken back.
+//
+// The name begins with a number one above the highest there is: that, not the clock, which can be
+// set back, says which copy is newer.
+func create(at time.Time, reason string, b []byte) (string, error) {
+	if err := ensureDir(); err != nil {
 		return "", err
+	}
+	copies, err := list()
+	if err != nil {
+		return "", err
+	}
+	var seq uint64
+	if len(copies) > 0 {
+		seq = copies[0].seq
 	}
 	tmp, err := os.CreateTemp(Dir(), ".new-*") // 0600
 	if err != nil {
@@ -319,22 +362,31 @@ func create(at time.Time, reason string, b []byte) (string, error) {
 		return "", err
 	}
 	for range 100 {
-		name := prefix + at.Format(timeFormat) + "-" + reason + suffix
-		err = os.Link(tmp.Name(), filepath.Join(Dir(), name))
-		if err == nil {
-			d, derr := os.Open(Dir())
-			if derr != nil {
-				return "", derr
-			}
-			defer d.Close()
-			return name, syncFile(d)
+		seq++
+		name := fmt.Sprintf("%s%012d-%s-%s%s", prefix, seq, at.Format(timeFormat), reason, suffix)
+		path := filepath.Join(Dir(), name)
+		err = os.Link(tmp.Name(), path)
+		if errors.Is(err, os.ErrExist) {
+			continue
 		}
-		if !errors.Is(err, os.ErrExist) {
+		if err != nil {
 			break
 		}
-		at = at.Add(time.Nanosecond)
+		if err := syncDir(); err != nil {
+			return "", errors.Join(err, os.Remove(path))
+		}
+		return name, nil
 	}
 	return "", err
+}
+
+func syncDir() error {
+	d, err := os.Open(Dir())
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return syncFile(d)
 }
 
 // Copy is one copy as Settings lists it. It comes from the name alone: a session can write the
@@ -343,23 +395,29 @@ type Copy struct {
 	Name   string `json:"name"`
 	At     string `json:"at"`
 	Reason string `json:"reason"`
+	seq    uint64
 }
 
 func parseName(name string) (Copy, bool) {
 	rest, ok1 := strings.CutPrefix(name, prefix)
 	rest, ok2 := strings.CutSuffix(rest, suffix)
-	stamp, reason, ok3 := strings.Cut(rest, "-")
-	at, err := time.Parse(timeFormat, stamp)
-	known := reason == ReasonChange || reason == ReasonImport || reason == ReasonRestore || reason == ReasonProposal
-	if !ok1 || !ok2 || !ok3 || err != nil || !known {
+	parts := strings.Split(rest, "-")
+	if !ok1 || !ok2 || len(parts) != 3 {
 		return Copy{}, false
 	}
-	return Copy{Name: name, At: at.Format(time.RFC3339), Reason: reason}, true
+	seq, serr := strconv.ParseUint(parts[0], 10, 64)
+	at, terr := time.Parse(timeFormat, parts[1])
+	reason := parts[2]
+	known := reason == ReasonChange || reason == ReasonImport || reason == ReasonRestore || reason == ReasonProposal
+	if serr != nil || seq >= maxSeq || terr != nil || !known {
+		return Copy{}, false
+	}
+	return Copy{Name: name, At: at.Format(time.RFC3339), Reason: reason, seq: seq}, true
 }
 
 // list is the copies, newest first.
 func list() ([]Copy, error) {
-	entries, err := os.ReadDir(Dir()) // sorted by name, so by time
+	entries, err := os.ReadDir(Dir())
 	if errors.Is(err, os.ErrNotExist) {
 		return []Copy{}, nil
 	}
@@ -367,11 +425,12 @@ func list() ([]Copy, error) {
 		return nil, err
 	}
 	out := []Copy{}
-	for _, e := range slices.Backward(entries) {
+	for _, e := range entries {
 		if c, ok := parseName(e.Name()); ok && e.Type().IsRegular() {
 			out = append(out, c)
 		}
 	}
+	slices.SortFunc(out, func(a, b Copy) int { return cmp.Compare(b.seq, a.seq) })
 	return out, nil
 }
 

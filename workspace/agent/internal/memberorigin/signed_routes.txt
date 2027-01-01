@@ -65,6 +65,7 @@ POST /work-items/merge direct workitemsrv.API.Merge
 PUT /env/ui-prefs relay refused
 POST /env/ui-prefs/edit relay conditional
 POST /user-notes/edit relay
+POST /settings-backup relay
 POST /projects/create relay
 POST /projects/delete relay
 POST /projects/deliver relay

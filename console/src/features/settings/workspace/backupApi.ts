@@ -73,17 +73,17 @@ export type SettingsBackups = {
 export const getSettingsBackups = (): Promise<Reply<SettingsBackups>> => api("api/settings-backup");
 
 /** Asks for the copy that comes before an import. False when it was not made and the import must not
- *  go on; an Agent from before these copies has no such route and loses nothing by going on. */
+ *  go on; an Agent from before these copies makes none and loses nothing by going on. */
 export async function copyBeforeImport(): Promise<boolean> {
-  const res = (await apiJSON("api/settings-backup", "POST", { reason: "import" })) as Reply<SettingsBackups>;
-  const code = (res as { error?: { code?: string } } | null)?.error?.code;
-  if (!code) return !!res;
-  if (!/^http_40[45]$/.test(code)) return false;
-  // A 404 can also be a proxy's page. An older Agent answers for its instructions and lists no copies.
-  const list = (await getSettingsBackups()) as Partial<SettingsBackups> | null;
-  if (Array.isArray(list?.copies)) return false;
-  const notes = (await getUserNotes()) as Partial<UserNotes> | null;
-  return Array.isArray(notes?.targets);
+  const res = (await apiJSON("api/settings-backup", "POST", { reason: "import" })) as
+    | { made?: unknown; error?: { code?: string } }
+    | null;
+  // Only an answer that names the copy is one: an empty or HTML 2xx reads as {}.
+  if (!res?.error) return typeof res?.made === "string" && res.made !== "";
+  if (!/^http_40[45]$/.test(String(res.error.code))) return false;
+  // A 404 does not tell an old Agent from a proxy. The Agent says itself whether it makes copies.
+  const notes = (await getUserNotes()) as (Partial<UserNotes> & { backup?: boolean }) | null;
+  return Array.isArray(notes?.targets) && !notes.backup;
 }
 
 /** Returns the raw Response: one POST per profile, each answered (and counted) on its own. */

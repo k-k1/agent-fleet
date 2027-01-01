@@ -353,6 +353,7 @@ func handleEditUIPrefs(w http.ResponseWriter, r *http.Request) {
 // preferences, or nil and nil when it has answered a refusal (a short one: it fits the response
 // buffer, so it is sent after the lock is released).
 func editPrefsLocked(w http.ResponseWriter, r *http.Request, body []byte, changes []uiprefs.Change) (map[string]any, error) {
+	defer settingsbackup.Serialize()()
 	defer uiprefs.Lock()()
 	prev, broken, err := uiprefs.ReadForWrite()
 	if err != nil {

@@ -1,6 +1,7 @@
 package settingsbackup
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -134,8 +135,13 @@ func TestAnItemWithoutAClassIsNotWritten(t *testing.T) {
 	if got := allowedKeys(l.Prefs); len(got) != 1 || !got["a"] {
 		t.Fatalf("allowed: %v", got)
 	}
+	// The Console's test holds the file to the list; this one holds it to what is read here: no field
+	// this side would not understand, and every entry accepted.
 	keys, fields := allowed()
-	if err := json.Unmarshal(itemsJSON, &l); err != nil {
+	d := json.NewDecoder(bytes.NewReader(itemsJSON))
+	d.DisallowUnknownFields()
+	l = itemList{}
+	if err := d.Decode(&l); err != nil {
 		t.Fatal(err)
 	}
 	if len(keys) != len(l.Prefs) || len(keys) < 50 || !keys["agentLaunchDefaults"] || keys["launchHistory"] || keys["quickReplies"] {
@@ -150,7 +156,7 @@ func TestTheOldestCopiesGoEachSortOnItsOwn(t *testing.T) {
 	at := clock(t)
 	for i := range keepBefore + 3 {
 		*at = at.Add(time.Minute)
-		if err := Before(ReasonImport, prefs("termSize", i)); err != nil {
+		if _, err := Before(ReasonImport, prefs("termSize", i)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -176,7 +182,7 @@ func TestTheOldestCopiesGoEachSortOnItsOwn(t *testing.T) {
 func TestACopyIsNeverWrittenOver(t *testing.T) {
 	clock(t)
 	for i := range 2 {
-		if err := Before(ReasonImport, prefs("termSize", i)); err != nil {
+		if _, err := Before(ReasonImport, prefs("termSize", i)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -192,13 +198,13 @@ func TestAFailedCopyTouchesNoOlderOne(t *testing.T) {
 	at := clock(t)
 	for i := range keepBefore {
 		*at = at.Add(time.Minute)
-		if err := Before(ReasonImport, prefs("termSize", i)); err != nil {
+		if _, err := Before(ReasonImport, prefs("termSize", i)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	had := copies(t)
 	syncFile = func(*os.File) error { return errors.New("no space left on device") }
-	if err := Before(ReasonImport, prefs("termSize", 99)); err == nil {
+	if _, err := Before(ReasonImport, prefs("termSize", 99)); err == nil {
 		t.Fatal("the copy was reported made")
 	}
 	if got := copies(t); !slices.Equal(got, had) {
@@ -225,11 +231,84 @@ func TestAFailedCopyTouchesNoOlderOne(t *testing.T) {
 func TestAStateThatCouldNotBeReadIsNotCopied(t *testing.T) {
 	clock(t)
 	bad := State{Prefs: map[string]any{}, Err: errors.New("unreadable")}
-	if err := Before(ReasonRestore, bad); err == nil {
+	if _, err := Before(ReasonRestore, bad); err == nil {
 		t.Fatal("copied as empty")
 	}
 	save(bad, prefs("termSize", 2))
 	if got, f, _ := Status(); len(got) != 0 || f == nil {
 		t.Fatalf("%+v %+v", got, f)
+	}
+}
+
+// A password under a name, deep inside an allowed preference: only the name of the preference shows.
+func TestASecretInsideACompoundValueIsLeftOut(t *testing.T) {
+	clock(t)
+	secret := "Zq8vK2mXw9" + "RtL4bNc7Hs"
+	for _, v := range []any{
+		map[string]any{"old": map[string]any{"password": secret}},
+		[]any{map[string]any{"client_secret": []any{secret}}},
+	} {
+		save(prefs("keybindings", v), prefs("keybindings", "x"))
+		got := copies(t)
+		b, err := os.ReadFile(filepath.Join(Dir(), got[0].Name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), secret) || !slices.Contains(read(t, got[0]).LeftOut, "secret_scan:prefs.keybindings") {
+			t.Fatalf("%s", b)
+		}
+		if err := os.RemoveAll(Dir()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A clock set back neither stops the copies nor makes the newest one the first to go.
+func TestTheClockGoingBack(t *testing.T) {
+	at := clock(t)
+	save(prefs("termSize", 1), prefs("termSize", 2))
+	// The marker is on disk, as after a restart, and ahead of the clock.
+	*at = at.Add(-48 * time.Hour)
+	save(prefs("termSize", 2), prefs("termSize", 3))
+	got := copies(t)
+	if len(got) != 2 || read(t, got[0]).Prefs["termSize"] != 2.0 {
+		t.Fatalf("copies: %+v", got)
+	}
+	for i := range keepChange - 1 {
+		*at = at.Add(2 * time.Hour)
+		save(prefs("termSize", 100+i), prefs("termSize", 101+i))
+	}
+	got = copies(t)
+	if len(got) != keepChange || read(t, got[len(got)-1]).Prefs["termSize"] != 2.0 {
+		t.Fatalf("the one made after the clock went back was not kept: %d, oldest %v", len(got), read(t, got[len(got)-1]).Prefs)
+	}
+}
+
+func TestTheFolderIsTheMembersAloneAndAnUndurableCopyIsTakenBack(t *testing.T) {
+	clock(t)
+	if err := os.MkdirAll(Dir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(Dir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Before(ReasonImport, prefs("termSize", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(Dir()); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("%v %v", fi.Mode(), err)
+	}
+	// The file is written and named, and the folder cannot be synced.
+	syncFile = func(f *os.File) error {
+		if fi, err := f.Stat(); err != nil || fi.IsDir() {
+			return errors.New("input/output error")
+		}
+		return nil
+	}
+	if _, err := Before(ReasonImport, prefs("termSize", 2)); err == nil {
+		t.Fatal("reported made")
+	}
+	if got := copies(t); len(got) != 1 {
+		t.Fatalf("a copy that failed is listed: %+v", got)
 	}
 }

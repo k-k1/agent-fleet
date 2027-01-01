@@ -23,6 +23,7 @@ import { useWorkspaceStore } from "../../../core/store/workspace.ts";
 import {
   getSettings,
   isAccumulatedSetting,
+  isDeviceLocalSetting,
   setSettings,
   settingsDefaults,
   type Settings,
@@ -54,7 +55,6 @@ import { useSettingsUI } from "../store.ts";
 import { holdScope, useScopeSwitches } from "../../../core/store/tenant.ts";
 import { editUserNotes, type UserNotesEdit } from "../personal/personalApi.ts";
 import { isOk } from "../api.ts";
-import { backupPrefs } from "../items/agentBackup.ts";
 import {
   createGcpProfile,
   copyBeforeImport,
@@ -212,7 +212,10 @@ function Backup() {
       // The Agent copies what it holds before an import replaces it; without that copy nothing is
       // imported (ADR 0160 decision 7).
       const prefs = wantPrefs && s.prefs ? preparePrefs(s.prefs) : null;
-      if ((prefs && changesAgentPrefs(prefs.merged)) || (wantInstr && s.instructions)) {
+      const replaces =
+        (prefs && changesAgentPrefs(prefs.merged)) ||
+        (wantInstr && s.instructions && changesInstructions(loaded.instructions, s.instructions));
+      if (replaces) {
         const copied = await copyBeforeImport().catch(() => false);
         if (!held()) return;
         if (!copied) {
@@ -431,12 +434,25 @@ function preparePrefs(section: NonNullable<BundleSections["prefs"]>) {
   return { merged, skipped: skipped.length };
 }
 
-const AGENT_KEYS: ReadonlySet<string> = new Set(backupPrefs().map((e) => e.key));
-
-// Whether writing `merged` changes a preference the Agent's copies hold.
+// Whether writing `merged` changes something the workspace holds, in a copy or not: every synced
+// preference is the Agent's, the ones of this browser alone are not.
 function changesAgentPrefs(merged: Record<string, unknown>): boolean {
   const now = getSettings() as unknown as Record<string, unknown>;
-  return Object.entries(merged).some(([k, v]) => AGENT_KEYS.has(k) && JSON.stringify(v) !== JSON.stringify(now[k]));
+  return Object.entries(merged).some(
+    ([k, v]) => !isDeviceLocalSetting(k as keyof Settings) && JSON.stringify(v) !== JSON.stringify(now[k]),
+  );
+}
+
+// Whether the file's instructions differ from the ones read here. Unread counts as different.
+function changesInstructions(seen: UserNotes | null, file: InstructionsSection): boolean {
+  if (!seen) return true;
+  const edit = instructionsEdit(seen, file);
+  const body = (t: string) => t.replace(/\r\n/g, "\n").trimEnd();
+  return (
+    (!!edit.text && body(edit.text.was) !== body(edit.text.now)) ||
+    (!!edit.enabled && edit.enabled.was !== edit.enabled.now) ||
+    Object.values(edit.targets ?? {}).some((c) => c.was !== c.now)
+  );
 }
 
 // importSsm — create the profiles first, then the hosts that reference their ids

@@ -644,7 +644,7 @@ func buildMux() *http.ServeMux {
 	// User instructions (docs/log/60) — the layer between fleet policy and project instructions.
 	// The Agent's own copies of the preferences and the instructions (ADR 0160 decision 7).
 	mux.HandleFunc("GET /settings-backup", settingsbackup.HandleGet)
-	mux.HandleFunc("POST /settings-backup", settingsbackup.HandlePost)
+	mux.Handle("POST /settings-backup", memberorigin.Require(1<<10, http.HandlerFunc(settingsbackup.HandlePost)))
 	mux.HandleFunc("GET /user-notes", handleUserNotesGet)
 	mux.HandleFunc("PUT /user-notes", handleUserNotesPut)
 	mux.Handle("POST /user-notes/edit", memberorigin.Require(maxUserNotesEditBytes, http.HandlerFunc(handleUserNotesEdit)))

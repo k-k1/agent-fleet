@@ -92,7 +92,7 @@ beforeEach(() => {
   api.mockReset();
   rawJSON.mockReset();
   apiJSON.mockReset();
-  apiJSON.mockResolvedValue({});
+  apiJSON.mockImplementation((path: string) => Promise.resolve(path === "api/settings-backup" ? { made: "m" } : {}));
   // Existing state: only the profile "kept" is registered, and there are no hosts.
   api.mockImplementation((path: string) => {
     if (path === "api/ssm/profiles") return Promise.resolve([{ id: "p-kept", label: "kept" }]);
@@ -275,7 +275,7 @@ describe("BackupTab", () => {
       Promise.resolve(
         path === "api/user-notes/edit"
           ? { error: { code: "instructions_conflict", message: "changed elsewhere", status: 409 } }
-          : {},
+          : { made: "m" },
       ),
     );
     await mount();
@@ -303,7 +303,7 @@ describe("BackupTab", () => {
 
   it("reports what was applied and keeps the instructions to retry when the connection is lost", async () => {
     apiJSON.mockImplementation((path: string) =>
-      path === "api/user-notes/edit" ? Promise.reject(new TypeError("network")) : Promise.resolve({}),
+      path === "api/user-notes/edit" ? Promise.reject(new TypeError("network")) : Promise.resolve({ made: "m" }),
     );
     await mount();
     await pickFile(
@@ -399,6 +399,34 @@ describe("BackupTab", () => {
     expect(document.querySelectorAll(".backup-result li")).toHaveLength(1);
   });
 
+  it.each([
+    ["an empty answer, which an HTML page reads as too", {}, { targets: [] }],
+    ["a 404 from an Agent that copies", { error: { code: "http_404" } }, { targets: [], backup: true }],
+    ["a 404 and no Agent behind it", { error: { code: "http_404" } }, { error: { code: "http_404" } }],
+  ])("imports nothing on %s", async (_, answer, notes) => {
+    setSettings({ termSize: 12 });
+    apiJSON.mockResolvedValue(answer);
+    const base = api.getMockImplementation()!;
+    api.mockImplementation((path: string) => (path === "api/user-notes" ? Promise.resolve(notes) : base(path)));
+    await importSections({ prefs: { termSize: 15 } });
+    expect(getSettings().termSize).toBe(12);
+  });
+
+  it.each([
+    ["a synced preference no copy holds", { workingSets: [{ id: "w", name: "n", repos: [] }] }, 1],
+    ["instructions equal to the present ones", undefined, 0],
+  ])("asks for a copy according to %s", async (_, prefs, calls) => {
+    await importSections(prefs ? { prefs } : { instructions: { text: "hi\n", enabled: true, targets: {} } });
+    expect(apiJSON.mock.calls.filter((c) => c[0] === "api/settings-backup")).toHaveLength(calls);
+  });
+
+  it("imports cloud profiles while the workspace is stopped, asking for no copy", async () => {
+    running = false;
+    await importSections({ ssm: bundle.sections.ssm });
+    expect(apiJSON).not.toHaveBeenCalled();
+    expect(rawJSON).toHaveBeenCalled();
+  });
+
   it("imports when the Agent is from before the copies", async () => {
     setSettings({ termSize: 12 });
     apiJSON.mockImplementation((path: string) =>
@@ -406,7 +434,7 @@ describe("BackupTab", () => {
     );
     const base = api.getMockImplementation()!;
     api.mockImplementation((path: string) =>
-      path === "api/settings-backup" ? Promise.resolve({ error: { code: "http_404" } }) : base(path),
+      path === "api/user-notes" ? Promise.resolve({ text: "hi", enabled: true, targets: [] }) : base(path),
     );
     await importSections({ prefs: { termSize: 15 } });
     expect(getSettings().termSize).toBe(15);
