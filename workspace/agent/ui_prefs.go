@@ -18,7 +18,6 @@ import (
 	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/muse"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/opencode"
@@ -505,7 +504,7 @@ func handleSettingsRestore(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "the changes are not valid")
 			return
 		}
-		if !claudeEffortFits(req.Prefs, next) {
+		if !effortsFit(req.Prefs, next) {
 			httpx.WriteErr(w, http.StatusBadRequest, "not_restorable", "the model does not take that effort")
 			return
 		}
@@ -586,20 +585,27 @@ func restoreLocked(w http.ResponseWriter, prev, next map[string]any, c *userinst
 	return made, true
 }
 
-// claudeEffortFits holds a restore that touches Claude's default model or effort to a pair Claude
-// takes: the one local list of efforts there is. The other agents' are read from their CLIs.
-func claudeEffortFits(changes []uiprefs.Change, next map[string]any) bool {
-	if !slices.ContainsFunc(changes, func(c uiprefs.Change) bool {
-		return len(c.Path) == 3 && c.Path[0] == "agentLaunchDefaults" && c.Path[1] == session.KindClaude &&
-			(c.Path[2] == "model" || c.Path[2] == "effort")
-	}) {
-		return true
-	}
+// effortsFit holds a restore that touches an agent's default model or effort to a pair that agent
+// takes, where it has a list of its own to say so.
+func effortsFit(changes []uiprefs.Change, next map[string]any) bool {
 	all, _ := next["agentLaunchDefaults"].(map[string]any)
-	row, _ := all[session.KindClaude].(map[string]any)
-	model, _ := row["model"].(string)
-	effort, _ := row["effort"].(string)
-	return effort == "" || slices.Contains(claude.EffortsFor(model), effort)
+	for _, c := range changes {
+		if len(c.Path) != 3 || c.Path[0] != "agentLaunchDefaults" || c.Path[2] != "model" && c.Path[2] != "effort" {
+			continue
+		}
+		a, _ := sessionx.RegisteredAgent(c.Path[1])
+		list, ok := a.(agents.EffortLister)
+		if !ok {
+			continue
+		}
+		row, _ := all[c.Path[1]].(map[string]any)
+		model, _ := row["model"].(string)
+		effort, _ := row["effort"].(string)
+		if effort != "" && !slices.Contains(list.EffortsFor(model), effort) {
+			return false
+		}
+	}
+	return true
 }
 
 // sawAll reports whether every value c says it saw is the one in s.
