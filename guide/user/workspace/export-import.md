@@ -39,6 +39,9 @@ With no secrets in it, the file can be handed to other people, for example to gi
 2. Pick the exported file. Its export time and contents appear.
 3. Tick what to import, press **Import**, and confirm.
 
+An import that changes personal settings held by the workspace or the agent instructions needs the workspace to be running,
+because the workspace copies the present ones first. The other parts can be imported while it is stopped.
+
 An import **only adds**. It never deletes the settings you have.
 
 | Category | Import behavior |
@@ -66,6 +69,7 @@ Your workspace keeps copies of your personal settings and agent instructions by 
 
 - Learned replies and prompt history are not in a copy, and saving them makes none.
 - Nor are connections, tokens, keys, MCP servers, the CLIs' own settings, workspace settings, cloud profiles or the theme of one browser. Each file names these kinds.
+- A preference that has no item in Settings (launch templates, for example) is not in a copy either. Each file names the ones it left out.
 - A field that a scan for secrets flags is left out. A scan does not find everything, so treat the files as private.
 - If a copy cannot be made before an import (for example the disk is full), nothing is imported. A change in Settings is still saved, and the list says that the copy failed.
 

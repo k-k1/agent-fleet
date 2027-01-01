@@ -107,7 +107,7 @@ func TestACopyHoldsOnlyWhatTheListAllows(t *testing.T) {
 	if len(f.Prefs) != 1 || f.Prefs["termSize"] != 13.0 || f.Instructions.Text != nil || f.Instructions.Enabled == nil || *f.Instructions.Enabled {
 		t.Fatalf("file: %+v", f)
 	}
-	for _, name := range []string{"connections", "mcp_servers", "learned_replies", "secret_scan:prefs.ttsUserDict", "secret_scan:instructions.text"} {
+	for _, name := range []string{"connections", "mcp_servers", "learned_replies", "secret_scan:prefs.ttsUserDict", "secret_scan:instructions.text", "not_listed:prefs.notAKey", "not_listed:prefs.quickReplies"} {
 		if !slices.Contains(f.LeftOut, name) {
 			t.Errorf("left_out lacks %s: %v", name, f.LeftOut)
 		}

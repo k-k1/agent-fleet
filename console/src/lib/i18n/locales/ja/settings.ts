@@ -291,7 +291,7 @@ export const settings = {
   "backup.import_do": "取り込む",
   "backup.import_done": "取り込みました",
   "backup.import_hint":
-    "このボタンで書き出したファイルを選びます。中身を確かめてから取り込みます。",
+    "このボタンで書き出したファイルを選びます。中身を確かめてから取り込みます。ワークスペースが持つ個人設定か、エージェントへの指示が変わる取り込みには、ワークスペースの起動が必要です。",
   "backup.preview_head": "書き出し日時: {when}",
   "backup.confirm_title": "取り込みますか？",
   "backup.confirm_body":

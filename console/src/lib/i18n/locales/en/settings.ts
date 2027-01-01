@@ -293,7 +293,7 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "backup.export_done": "Exported",
   "backup.import_do": "Import",
   "backup.import_done": "Imported",
-  "backup.import_hint": "Pick a file exported with the button above. You can review it before importing.",
+  "backup.import_hint": "Pick a file exported with the button above. You can review it before importing. An import that changes personal settings held by the workspace or the agent instructions needs the workspace to be running.",
   "backup.preview_head": "Exported at {when}",
   "backup.confirm_title": "Import these settings?",
   "backup.confirm_body":

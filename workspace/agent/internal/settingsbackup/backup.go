@@ -191,6 +191,14 @@ func build(before State, reason string, at time.Time) File {
 		in.Text = nil
 		leftOut = append(leftOut, "secret_scan:instructions.text")
 	}
+	// A preference no item of the list allows is named too, so that the file does not pass for all
+	// of them.
+	keys, _ := allowed()
+	for k := range before.Prefs {
+		if !keys[k] && !memoryx.LooksSecret(k) {
+			leftOut = append(leftOut, "not_listed:prefs."+k)
+		}
+	}
 	sort.Strings(leftOut[len(LeftOut):])
 	return File{Version: Version, At: at.Format(time.RFC3339), Reason: reason, Prefs: prefs, Instructions: in, LeftOut: leftOut}
 }
