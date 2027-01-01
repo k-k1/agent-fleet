@@ -32,23 +32,28 @@ type Item struct {
 	Link string
 }
 
-// Readable are the sources whose latest result may be used now, each with its save: what a draft was
-// made from has to be among them for as long as it can be started.
+// Readable are the sources whose records may be used now, each with its save, as one look at the
+// registry, the store and the tenant switch. It reads no result, so it is short enough to be the last
+// check before records leave.
 func (s *Service) Readable() (map[string]int64, error) {
-	results, err := s.Results()
+	servers, err := s.Servers()
 	if err != nil {
 		return nil, err
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	f, err := s.loadLocked()
-	s.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]int64{}
-	for _, res := range results {
-		if i := f.index(res.SourceID); i >= 0 && f.Sources[i].SavedAt == res.SavedAt && f.Sources[i].Last == "" {
-			out[res.SourceID] = res.SavedAt
+	if !s.allowed() {
+		return out, nil
+	}
+	for _, x := range f.Sources {
+		srv, ok := servers[x.ServerID]
+		if x.Stopped == "" && x.Last == "" && ok && serverHash(srv.Def) == x.ServerHash && srv.SignIn == x.SignIn {
+			out[x.ID] = x.SavedAt
 		}
 	}
 	return out, nil

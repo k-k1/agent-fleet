@@ -552,7 +552,7 @@ func TestAWithdrawnBookingStopsTheSources(t *testing.T) {
 			if c.when == "off" {
 				f.k.SwitchesFromCP = func(context.Context, string) (Switches, error) {
 					if all, err := f.k.claims(); err == nil && slices.ContainsFunc(all, func(x claim) bool { return x.Sources }) {
-						m.items = nil
+						m.sources = nil
 					}
 					return now, nil
 				}
@@ -687,4 +687,66 @@ func TestADraftLapsesWithAnySourceOfItsCall(t *testing.T) {
 			t.Errorf("found: %+v", got.Found)
 		}
 	})
+}
+
+func TestARecordWhoseSourceStoppedBetweenTheTwoLooksIsNotSent(t *testing.T) {
+	f, m, calls := sourcing(t)
+	m.onItems = func() {
+		// The records are still given, and by the next look the source is stopped.
+		if all, err := f.k.claims(); err == nil && slices.ContainsFunc(all, func(x claim) bool { return x.Sources }) {
+			m.sources = nil
+		}
+	}
+	f.refresh("press-1")
+	f.last()
+	if len(*calls) != 1 {
+		t.Errorf("calls: %d", len(*calls))
+	}
+}
+
+// Reading the records back can be slow: none of it comes after the Control Plane's answer.
+func TestNothingSlowFollowsTheControlPlanesAnswer(t *testing.T) {
+	f, calls := atEight(t)
+	f.change(VoiceChange{Seen: &home, Terms: sourceTerms})
+	f.k.booked.Store(bookedFrom("2026-12-29/3"))
+	var order []string
+	f.k.SwitchesFromCP = func(context.Context, string) (Switches, error) {
+		order = append(order, "cp")
+		return asBooked, nil
+	}
+	m := &fakeMCP{
+		sources:  []assistsrc.View{{ID: "s1", SavedAt: 1, Server: "mail", Tool: "list"}},
+		items:    []assistsrc.Item{{SourceID: "s1", SavedAt: 1, Mark: "r1", Server: "mail", Tool: "list", Key: "k1", Version: "v1", Text: mailText}},
+		outcomes: []assistsrc.Outcome{{SourceID: "s1", Server: "mail", Tool: "list", Status: assistsrc.StatusRead, Mark: "r1"}},
+	}
+	m.onItems = func() { order = append(order, "items") }
+	f.k.MCP = m
+	var atSend []string
+	f.ask = func(_ context.Context, to chatx.Destination, trigger, persona, prompt string) (string, error) {
+		*calls = append(*calls, asked{to, trigger, prompt})
+		if persona == SourcePersona("ja") || persona == SourcePersona("en") {
+			atSend = slices.Clone(order)
+			return sourceReply, nil
+		}
+		return aboutOne, nil
+	}
+	f.morning()
+	if len(atSend) == 0 || atSend[len(atSend)-1] != "cp" {
+		t.Errorf("order at the send: %v", atSend)
+	}
+}
+
+// The same for what is listed without a model: a record does not stand without its source.
+func TestAListedRecordStandsOnlyWithItsSource(t *testing.T) {
+	f, m, _ := sourcing(t)
+	for _, p := range []string{f.k.voicePath(), f.k.dayVoicePath()} {
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.onItems = func() { m.sources = nil }
+	f.refresh("press-1")
+	if got := f.last(); got.Found == nil || len(got.Found.Listed)+len(got.Found.Others) != 0 {
+		t.Errorf("found: %+v", got.Found)
+	}
 }

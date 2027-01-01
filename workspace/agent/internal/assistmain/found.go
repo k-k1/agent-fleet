@@ -390,7 +390,23 @@ func (k *Keeper) suggest(ctx context.Context, id string, by run, items []assists
 		}
 		return nil
 	}
-	records := func() error {
+	// fence is the look right before the records leave: nothing in it reads a result or waits for
+	// the network, so nothing long can pass between the Control Plane's answer and the send.
+	fence := func() error {
+		sources, err := k.MCP.Readable()
+		if err != nil {
+			return errors.New("whether the records may be used cannot be told")
+		}
+		for _, it := range ids {
+			if saved, ok := sources[it.SourceID]; !ok || saved != it.SavedAt {
+				return errors.New("a source of what would go out may not be used any more")
+			}
+		}
+		return mine()
+	}
+	refused := false
+	allowed := func() error {
+		// What can take long comes first: reading the records back, and the keeper's lock.
 		now, ok := k.usable()
 		if !ok {
 			return errors.New("whether the records may be used cannot be told")
@@ -399,13 +415,6 @@ func (k *Keeper) suggest(ctx context.Context, id string, by run, items []assists
 			if !now[record1(it).ident()] {
 				return errors.New("a record that would go out may not be used any more")
 			}
-		}
-		return nil
-	}
-	refused := false
-	allowed := func() error {
-		if err := records(); err != nil {
-			return err
 		}
 		unlock, err := k.lock()
 		if err != nil {
@@ -416,16 +425,12 @@ func (k *Keeper) suggest(ctx context.Context, id string, by run, items []assists
 		if err != nil {
 			return err
 		}
-		// Last, so that a withdrawal while the above was waited for counts. Not under the lock.
+		// Then the Control Plane, not under the lock, and the fence for what changed here meanwhile.
 		if !k.mayFind(ctx, by) {
 			refused = true
 			return errNoCall
 		}
-		// And what changed here while it was asked, without a wait for the lock.
-		if err := records(); err != nil {
-			return err
-		}
-		return mine()
+		return fence()
 	}
 	trigger := usagex.TriggerAuto
 	if pressed {
@@ -760,13 +765,16 @@ func (k *Keeper) usable() (map[string]bool, bool) {
 	if err != nil {
 		return nil, false
 	}
-	out := map[string]bool{}
-	for _, it := range items {
-		out[record1(it).ident()] = true
-	}
+	// Asked after the records: a source stopped between the two looks takes its records with it.
 	sources, err := k.MCP.Readable()
 	if err != nil {
 		return nil, false
+	}
+	out := map[string]bool{}
+	for _, it := range items {
+		if saved, ok := sources[it.SourceID]; ok && saved == it.SavedAt {
+			out[record1(it).ident()] = true
+		}
 	}
 	for id, saved := range sources {
 		out[sourceIdent(id, saved)] = true
