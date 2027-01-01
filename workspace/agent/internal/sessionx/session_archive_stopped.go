@@ -348,6 +348,17 @@ func markWithin(ctx context.Context, name, parent string) (skipped string, err e
 	write := writeArchiveMark // read once, as in inspectWithin
 	go func() {
 		var a answer
+		// A parent's archive is decided with the reservations held still: a child being created
+		// would otherwise appear under an archived session.
+		if parent != "" {
+			spawnInflight.mu.Lock()
+			defer spawnInflight.mu.Unlock()
+			if spawnInflight.n[name] > 0 || countChildren(name) > 0 {
+				a.skipped = archiveSkipChildren
+				ch <- a
+				return
+			}
+		}
 		_, a.wrote, a.err = write(name, func(cur *session.Meta) bool {
 			// The deadline is judged here, with the lock held, not when the waiter notices it:
 			// a lock freed just after the deadline must not let the mark through.

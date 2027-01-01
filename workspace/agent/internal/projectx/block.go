@@ -57,15 +57,43 @@ func Block(p Project, repos []BlockRepo) string {
 
 // coordinatorRole is what the coordinator's block says beyond the project. It is the Agent's own
 // text, the same for every project and not the member's to edit (ADR 0158, note of 2027-01-01).
-const coordinatorRole = "\nYour role: you are the coordinator of this project, and you do not implement.\n" +
+const roleStart = "\nYour role: you are the coordinator of this project"
+
+const coordinatorRole = roleStart + ", and you do not implement.\n" +
 	"- Change no file of a repository, and commit and push nothing, however small the change is.\n" +
 	"- Hand the work to one child session (create_session) for each repository it touches, in a " +
-	"new worktree of that repository, which looks after the work there.\n" +
+	"new worktree of that repository. It looks after the work there and starts and runs its own " +
+	"workers; do not start workers for it yourself.\n" +
 	"- Your own work is to settle what crosses repositories (order, dependencies), research, file " +
 	"issues, check what the children report, and merge only what your user allowed you to merge.\n" +
 	"- When you have no child slot left, first archive the children that finished (archive_child_session). " +
 	"If none can be, or you may start no more until your user writes, say so and wait. Do not do the work yourself.\n" +
 	"- Answer your user in the language they write in.\n"
+
+const repositoryRoleStart = "\nYour role: you look after this project's work"
+
+// repositoryRole is what the block of a repository session says beyond the project: a child that
+// the coordinator started (ADR 0073, note of 2027-01-02).
+const repositoryRole = repositoryRoleStart + " in your repository.\n" +
+	"- You may start worker sessions (create_session) to implement, review or check. A worker " +
+	"starts no session of its own.\n" +
+	"- Follow the workers you start, and archive the finished ones (archive_child_session).\n" +
+	"- Report to the coordinator, the session that started you, and leave to it what crosses " +
+	"repositories.\n" +
+	"- If you can start no more sessions, tell the coordinator.\n"
+
+// WithRepositoryRole is a block with the repository session's role in it. A block that has one is
+// not given a second, and text that is no block is returned as it is.
+func WithRepositoryRole(block string) string {
+	body, ok := strings.CutSuffix(block, blockClose)
+	if !ok {
+		return block
+	}
+	if i := strings.LastIndex(body, repositoryRoleStart); i >= 0 {
+		body = body[:i]
+	}
+	return body + repositoryRole + blockClose
+}
 
 // CoordinatorOpening is the task of a coordinator the member gave none. It is not part of the block:
 // the block is presented again after a compaction, and the coordinator must not stop its work then
@@ -78,6 +106,10 @@ func WithRole(block string) string {
 	body, ok := strings.CutSuffix(block, blockClose)
 	if !ok || strings.HasSuffix(body, coordinatorRole) {
 		return block
+	}
+	// An earlier wording of the role is replaced, not doubled.
+	if i := strings.LastIndex(body, roleStart); i >= 0 {
+		body = body[:i]
 	}
 	return body + coordinatorRole + blockClose
 }

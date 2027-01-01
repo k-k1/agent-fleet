@@ -57,7 +57,7 @@ body "{\"name\":\"already\"}"
 == spawn_depth
 status 409
 header Content-Type: application/json
-body "{\"error\":{\"code\":\"spawn_depth\",\"message\":\"このセッション自身が parent1 に起こされた子なので、さらに子は起こせません。作業を分けたいときは propose_session_handoff で利用者に引き継ぎを提案してください\"}}\n"
+body "{\"error\":{\"code\":\"spawn_depth\",\"message\":\"このセッション自身が parent1 に起こされた子なので、さらに子は起こせません（起こせるのは、プロジェクトのまとめ役が起こしたリポジトリ担当だけで、その下の作業役は起こせません）。作業を分けたいときは、起こした親に頼むか、propose_session_handoff で利用者に引き継ぎを提案してください\"}}\n"
 == spawn_depth_retry_of_done
 status 200
 header Content-Type: application/json
@@ -111,11 +111,11 @@ body "{\"error\":{\"code\":\"cli_install_no_space\",\"message\":\"codex could no
 == order_spawn_depth_before_kind
 status 409
 header Content-Type: application/json
-body "{\"error\":{\"code\":\"spawn_depth\",\"message\":\"このセッション自身が parent1 に起こされた子なので、さらに子は起こせません。作業を分けたいときは propose_session_handoff で利用者に引き継ぎを提案してください\"}}\n"
+body "{\"error\":{\"code\":\"spawn_depth\",\"message\":\"このセッション自身が parent1 に起こされた子なので、さらに子は起こせません（起こせるのは、プロジェクトのまとめ役が起こしたリポジトリ担当だけで、その下の作業役は起こせません）。作業を分けたいときは、起こした親に頼むか、propose_session_handoff で利用者に引き継ぎを提案してください\"}}\n"
 == order_spawn_before_title
 status 409
 header Content-Type: application/json
-body "{\"error\":{\"code\":\"spawn_depth\",\"message\":\"このセッション自身が parent1 に起こされた子なので、さらに子は起こせません。作業を分けたいときは propose_session_handoff で利用者に引き継ぎを提案してください\"}}\n"
+body "{\"error\":{\"code\":\"spawn_depth\",\"message\":\"このセッション自身が parent1 に起こされた子なので、さらに子は起こせません（起こせるのは、プロジェクトのまとめ役が起こしたリポジトリ担当だけで、その下の作業役は起こせません）。作業を分けたいときは、起こした親に頼むか、propose_session_handoff で利用者に引き継ぎを提案してください\"}}\n"
 == order_title_before_mode
 status 400
 header Content-Type: application/json

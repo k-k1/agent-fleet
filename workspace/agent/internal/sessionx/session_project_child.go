@@ -1,6 +1,6 @@
 package sessionx
 
-// A child that a project's coordinator starts (ADR 0158 decision 4). It joins the project when it
+// A child that a project's coordinator or a repository session starts (ADR 0158 decision 4). It joins the project when it
 // runs in a repository of the list; the Agent derives that from the parent and the directory, and
 // create_session has no argument for it. Every other child follows ADR 0073 alone.
 
@@ -42,7 +42,7 @@ func (c *createRun) joinProject() bool {
 // tryJoin decides the membership once. settled is false when the project or the folder changed
 // meanwhile.
 func (c *createRun) tryJoin() (settled bool, err error) {
-	project, err := coordinatedProject(c.spawnParent)
+	project, coordinator, err := projectStartedFor(c.spawnParent)
 	if project == "" || err != nil {
 		return true, err
 	}
@@ -83,8 +83,8 @@ func (c *createRun) tryJoin() (settled bool, err error) {
 	}
 	// The role is asked again between two looks at the same revision of the project: so there was a
 	// moment at which the parent had the role and the repository was listed.
-	now, err := coordinatedProject(c.spawnParent)
-	if now != project || err != nil {
+	now, still, err := projectStartedFor(c.spawnParent)
+	if now != project || still != coordinator || err != nil {
 		return true, err
 	}
 	switch p, err := projectx.Get(project); {
@@ -96,10 +96,24 @@ func (c *createRun) tryJoin() (settled bool, err error) {
 		return false, nil
 	}
 	c.req.projectID, c.childBlock = project, launch.Block
+	// Only what the coordinator itself starts becomes a repository session.
+	if c.repositorySession = coordinator; coordinator {
+		c.childBlock = projectx.WithRepositoryRole(launch.Block)
+	}
 	// Its own copy says enough: a worktree keeps its data in the base, so it does not outlive a base
 	// that was replaced.
 	c.req.projectStill = func() bool { return own.Same(copyNow()) }
 	return true, nil
+}
+
+// projectStartedFor is the project a child of the session name can join: the one name coordinates,
+// or the one it looks after a repository of. coordinator says which.
+func projectStartedFor(name string) (project string, coordinator bool, err error) {
+	if project, err = coordinatedProject(name); project != "" || err != nil {
+		return project, project != "", err
+	}
+	m, _ := session.ReadMeta(name)
+	return repositorySessionOf(m), false, nil
 }
 
 // coordinatedProject is the project the session name coordinates now, "" for none.
@@ -153,16 +167,23 @@ func baseFolder(p *session.Place) string {
 	return ""
 }
 
+// childOpening is the task of a child its parent gave none.
+const childOpening = "Confirm in one line that you are ready, then wait for your instructions."
+
 // composeChildPrompt puts the project's block between the parent's envelope and the task of a child
-// that joins. It comes after everything else that is added to the task. A child without a task gets
-// no block, also when the Agent has something of its own to say to it (SharedWorkingCopyWarning). One
-// that starts with a slash does: behind the envelope it is no command, so the block breaks nothing.
+// that joins. It comes after everything else that is added to the task. A child without a task has to
+// have the block before its first instruction all the same, so it is given the Agent's own opening,
+// after whatever the Agent says to it (SharedWorkingCopyWarning). A task that starts with a slash is
+// no command behind the envelope, so the block breaks nothing.
 func (c *createRun) composeChildPrompt() {
-	if c.childBlock == "" || !c.spawnTask {
+	if c.childBlock == "" {
 		return
 	}
 	task := strings.TrimSpace(strings.TrimPrefix(c.req.InitialPrompt, spawnLine(c.spawnParent)))
-	p := projectPrompt{ID: newProjectPromptID(), Project: c.req.projectID, Spawn: c.spawnParent, Block: c.childBlock, Task: task, Attempts: 1}
+	if !c.spawnTask {
+		task = strings.TrimSpace(task + "\n\n" + childOpening)
+	}
+	p := projectPrompt{ID: newProjectPromptID(), Project: c.req.projectID, Spawn: c.spawnParent, Block: c.childBlock, Task: task, Opening: !c.spawnTask, Attempts: 1}
 	c.req.InitialPrompt = p.prompt(c.kind, c.driver == session.DriverManaged)
 	c.req.projectPrompt = &p
 }

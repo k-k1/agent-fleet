@@ -658,6 +658,9 @@ func moveCreateReq(src session.Meta, rec moveRecord) CreateReq {
 		// The project without its block: the moved conversation may already hold one (ADR 0158
 		// decision 9).
 		projectID: src.ProjectID, underProjects: projectsAbove(src),
+		// The route asks for no proof of a person, so a move must not turn a child into a session of
+		// the member's own, which may start sessions.
+		lineage: forkLineage(src),
 		// The moved conversation holds what the source was told.
 		fromMCP: src.FromMCP,
 		// The target continues the same work, so it keeps the tickets and PRs the source was

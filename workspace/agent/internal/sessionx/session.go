@@ -173,7 +173,7 @@ func wireSession(m session.Meta, alive bool) session.Session {
 		BackgroundBusy: li.BackgroundBusy, BackgroundBusyReason: li.BackgroundBusyReason,
 		Context: li.Context, LastSay: li.LastSay, TokenSpends: li.TokenSpends,
 		LastAnswerAt: f.answerAt, LastAnswerModel: f.answerModel, SelectedModel: selectedModelOf(m),
-		Locked: m.Locked, Archived: m.Archived, ChildStarts: m.ChildStarts,
+		Locked: m.Locked, Archived: m.Archived, ChildStarts: startsCounted(m),
 		KeepAwakeUntil: m.KeepAwakeUntil, StopAfterTurnAt: stopArmVisible(m),
 		SpendCapUSD: m.SpendCapUSD, SpendCapHitAt: m.SpendCapHitAt,
 		LastTurnEndAt: turnEnd.At, LastTurnEndReason: turnEndReason,
@@ -189,7 +189,9 @@ func wireSession(m session.Meta, alive bool) session.Session {
 		// for a spawned session's first turn.
 		Origin: session.OriginOf(m), OriginSession: m.OriginSession, ScheduleID: m.ScheduleID, QueueCategoryID: m.QueueCategoryID,
 		ProjectID: m.ProjectID, ProjectPrompt: projectPromptWire(m), Coordinator: wiredCoordinator(m),
-		Studio: m.Studio, InitialPromptState: promptStateWire(m), InitialPromptReason: m.InitialPromptReason,
+		RepositorySession: m.RepositorySessionOf != "" && m.RepositorySessionOf == m.ProjectID,
+		WorkerOf:          workerOf(m),
+		Studio:            m.Studio, InitialPromptState: promptStateWire(m), InitialPromptReason: m.InitialPromptReason,
 		InitialPromptDetail: m.InitialPromptDetail, Moving: m.Moving, MovedTo: m.MovedTo, Retired: m.RetiredAt != "", QueueDelivery: m.QueueDelivery,
 		// An outstanding handoff proposal is work this session has already described and
 		// handed on, and it is the row's only trace: the card lives in the mirror and nothing

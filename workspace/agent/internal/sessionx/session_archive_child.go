@@ -13,7 +13,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -211,9 +213,28 @@ func provenStop(m session.Meta) bool {
 
 // spawnStartsRefusal is the refusal once parent started as many sessions as it may without its
 // member. The caller holds spawnInflight.mu.
-func spawnStartsRefusal(have int) error {
+func spawnStartsRefusal(have int, key, parent string) error {
 	if have < session.SpawnStartsPerMember {
 		return nil
+	}
+	if project, ok := strings.CutPrefix(key, projectStartsKey); ok {
+		// The same question memberWrote asks: only the current coordinator's messages count again.
+		now, err := coordinatorOf(project)
+		if err != nil {
+			return err
+		}
+		if now == "" {
+			return fmt.Errorf("このプロジェクトの木全体で子セッションを %d 本起動しました（上限 %d）。プロジェクトには今まとめ役がいません。"+
+				"利用者に、Console のプロジェクトから「まとめ役を始める」で起動して、そのまとめ役へ書いてもらうよう頼んで待ってください", have, session.SpawnStartsPerMember)
+		}
+		if now != parent {
+			title := now
+			if m, ok := session.ReadMeta(now); ok && m.Title != "" {
+				title = m.Title
+			}
+			return fmt.Errorf("利用者がまとめ役「%s」へ最後に書いてから、このプロジェクトの木全体で子セッションを %d 本起動しました（上限 %d）。"+
+				"利用者に、まとめ役「%s」へ書いてもらうよう頼んで待ってください。このセッションに書いても数え直しません", title, have, session.SpawnStartsPerMember, title)
+		}
 	}
 	return fmt.Errorf("このセッションは、利用者が最後にこのセッションへ書いてから子セッションを %d 本起動しました（上限 %d）。"+
 		"利用者に状況を伝えて、返事を待ってください。利用者がこのセッションに書くと数え直します",
@@ -225,13 +246,28 @@ func spawnStartsRefusal(have int) error {
 func memberWrote(name string) {
 	spawnInflight.mu.Lock()
 	defer spawnInflight.mu.Unlock()
-	if m, ok := session.ReadMeta(name); !ok || m.ChildStarts == 0 {
+	m, ok := session.ReadMeta(name)
+	if !ok {
+		return
+	}
+	// A project's count starts again only with a message to its coordinator.
+	if m.ProjectID != "" && m.CoordinatorKey != "" {
+		key := projectStartsKey + m.ProjectID
+		if now, err := coordinatorOf(m.ProjectID); err != nil || now != name {
+			return
+		}
+		if err := projectStarts.Write(m.ProjectID, projectStartCount{Count: spawnInflight.starts[key]}); err != nil {
+			log.Printf("count the starts of project %s again: %v", m.ProjectID, err)
+		}
+		return
+	}
+	if m.ChildStarts == 0 {
 		return
 	}
 	UpdateSessionMeta(name, func(m *session.Meta) bool {
 		// A create still in flight starts its child after this message: it stays counted, and
 		// gives the start back to this count if it fails.
-		m.ChildStarts = spawnInflight.n[name]
+		m.ChildStarts = spawnInflight.starts[name]
 		return true
 	})
 }
