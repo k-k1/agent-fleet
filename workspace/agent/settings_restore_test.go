@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -118,6 +119,26 @@ func TestARestoreWithNoCopyWritesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	untouched(t)
+}
+
+// The disk fails between the two writes: the answer says what stands, and the same request finishes.
+func TestARestoreHalfDoneSaysSoAndCanBeFinished(t *testing.T) {
+	restoreEnv(t)
+	t.Cleanup(func() { storeRestored = storePrefs })
+	storeRestored = func(map[string]any, map[string]any, []byte) error { return errors.New("disk full") }
+	code, body := postSigned(t, "/settings-restore", restoreBoth)
+	if code != http.StatusInternalServerError || !strings.Contains(body, "restore_incomplete") ||
+		!strings.Contains(body, `"restored":["instructions"]`) || !strings.Contains(body, `"not_restored":["preferences"]`) {
+		t.Fatalf("%d %s", code, body)
+	}
+	if in, err := userinstr.Read(); err != nil || in.Text != "rule\n" {
+		t.Fatalf("instructions: %q (%v)", in.Text, err)
+	}
+	storeRestored = storePrefs
+	code, body = postSigned(t, "/settings-restore", restoreBoth)
+	if code != http.StatusOK || !strings.Contains(body, `"restored":["instructions","preferences"]`) || uiprefs.Read()["termSize"] != 15.0 {
+		t.Fatalf("%d %s", code, body)
+	}
 }
 
 func TestTheRestoreRouteRefusesAnUnsignedRequest(t *testing.T) {

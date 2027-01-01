@@ -427,11 +427,24 @@ func prefsNeedMark(prev, next map[string]any) bool {
 // before and after.
 const maxRestoreBytes = uiprefs.MaxEditBytes + 4*userinstr.MaxBytes
 
-// restoreWire is the POST /settings-restore response.
+// restoreWire is the POST /settings-restore response. A write that failed part way answers with it
+// too, so that the member knows what stands.
 type restoreWire struct {
+	Error *restoreError `json:"error,omitempty"`
 	// Made names the copy made before the write; empty when nothing a copy holds changed.
 	Made string `json:"made,omitempty"`
+	// Restored and NotRestored name the parts of the request, "preferences" and "instructions".
+	Restored    []string `json:"restored"`
+	NotRestored []string `json:"not_restored"`
 }
+
+type restoreError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// storeRestored is storePrefs, replaced by a test that needs it to fail after the instructions.
+var storeRestored = storePrefs
 
 // handleSettingsRestore writes what the member ticked on the restore and import screen (ADR 0160
 // decisions 3 and 9): the preferences and the instructions, each change with the value the screen
@@ -489,14 +502,26 @@ func handleSettingsRestore(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	res := restoreWire{Made: made, Restored: []string{}, NotRestored: []string{}}
+	if req.Instructions != nil {
+		res.Restored = append(res.Restored, "instructions")
+	}
 	if out != nil {
-		if err := storePrefs(prev, next, out); err != nil {
+		// The same request again finishes the job: the instructions it wrote already are no
+		// conflict, and the preferences are still as it saw them.
+		if err := storeRestored(prev, next, out); err != nil {
 			log.Printf("settings restore: the preferences were not written: %v", err)
-			httpx.WriteErr(w, http.StatusInternalServerError, "write_failed", "the preferences could not be written")
+			res.NotRestored = append(res.NotRestored, "preferences")
+			res.Error = &restoreError{Code: "write_failed", Message: "the preferences could not be written"}
+			if req.Instructions != nil {
+				res.Error.Code = "restore_incomplete"
+			}
+			httpx.WriteJSON(w, http.StatusInternalServerError, res)
 			return
 		}
+		res.Restored = append(res.Restored, "preferences")
 	}
-	httpx.WriteJSON(w, http.StatusOK, restoreWire{Made: made})
+	httpx.WriteJSON(w, http.StatusOK, res)
 }
 
 // restoreLocked checks the instructions, makes the copy and writes the instructions, in that order:

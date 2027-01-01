@@ -6,7 +6,12 @@ import { describe, expect, it } from "vitest";
 import { backupInstructions, backupPrefs, leftOutPrefs, restoreRules } from "./agentBackup.ts";
 
 const FILE = new URL("../../../../../workspace/agent/internal/settingsbackup/items.json", import.meta.url);
-const doc = () => JSON.stringify({ prefs: backupPrefs(), instructions: backupInstructions(), left_out: leftOutPrefs(), restore: restoreRules() }, null, 1) + "\n";
+const doc = () => {
+  const json = JSON.stringify({ prefs: backupPrefs(), instructions: backupInstructions(), left_out: leftOutPrefs() }, null, 1);
+  // One rule to a line: indented, they were most of the file.
+  const rules = restoreRules().map((r) => JSON.stringify(r)).join(",\n  ");
+  return `${json.slice(0, -2)},\n "restore": [\n  ${rules}\n ]\n}\n`;
+};
 
 describe("the part of the list the Agent's backup uses", () => {
   it("is the one checked in", () => {
