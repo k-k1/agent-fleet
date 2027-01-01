@@ -493,7 +493,7 @@ export function PoolView() {
                   <tr key={s.instance_id}>
                     <td className="mono pool-td-mono">{s.instance_id}</td>
                     <td className="mono pool-td-mono">{s.instance_type}<span className="pool-az muted" title={s.az}>{s.az}</span></td>
-                    <td>
+                    <td className="pool-td-words">
                       <span className={"state-dot " + (s.terminable ? "state-dot--off" : s.state === "running" ? "state-dot--on" : "state-dot--off")} />
                       {s.terminable ? (
                         <span className="warn-text" title={s.quarantine_reason || ""}>{tr("pool.state_quarantined")}</span>
@@ -541,7 +541,7 @@ export function PoolView() {
                       {bakeWS.has(s.workspace) && <span className="pool-badge bake">{tr("pool.bake_owner")}</span>}
                     </td>
                     <td>{s.workspace ? fmtIdle(s.idle_minutes, tr) : "–"}</td>
-                    <td>
+                    <td className="pool-td-words">
                       {s.template_version ? <span className="mono">v{s.template_version}</span> : <span className="muted">–</span>}
                       {s.template_outdated && (
                         <span

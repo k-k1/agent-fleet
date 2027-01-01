@@ -187,7 +187,8 @@
 .mem-diff-head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px 8px;
+  flex-wrap: wrap;
   padding: 5px 8px;
   border-bottom: 1px solid var(--border);
   position: sticky;
@@ -198,6 +199,10 @@
 
 .mem-diff-head > :last-child {
   margin-left: auto;
+}
+
+.mem-diff-head > button {
+  flex: none;
 }
 
 .mem-scope {

@@ -58,12 +58,18 @@
 
 .danger-zone-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
+}
+
+.danger-zone-row > button {
+  flex: none;
 }
 
 .danger-zone-text {
+  flex: 1 1 200px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -274,6 +280,55 @@
   font-weight: 500;
 }
 
+/* The two tables of this page (installed versions, tool versions). Side by side their columns need
+   more than a phone has, and more than the page has beside the list. Below that each entry takes
+   two lines: its name, with the button that removes it, over its values. The head is laid out the
+   same way, so a value still stands under its own heading. Both limits are what the full table
+   needs in the longer of the two languages. */
+.tool-ver-box {
+  container: toolver / inline-size;
+}
+
+@container toolver (max-width: 720px) {
+  .tool-ver tr {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: baseline;
+    gap: 2px 10px;
+    padding: 5px 0;
+    border-bottom: 1px solid var(--btn-border);
+  }
+
+  .tool-ver th,
+  .tool-ver td {
+    padding: 0;
+    border-bottom: none;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .tool-ver th:first-child,
+  .tool-ver td:first-child {
+    grid-column: 1 / -1;
+  }
+
+  .env-installed .tool-ver td:first-child {
+    grid-column: 1;
+  }
+
+  /* The last cell is the action: beside the name, over the values. */
+  .env-installed .tool-ver th:last-child,
+  .env-installed .tool-ver td:last-child {
+    grid-column: 2 / -1;
+    grid-row: 1;
+    text-align: right;
+  }
+
+  .env-installed .tool-ver th:first-child {
+    grid-column: 1;
+  }
+}
+
 .tool-ver-name {
   font-family: var(--mono, monospace);
 }
@@ -333,8 +388,9 @@
    separate identities. */
 .env-tool-pick {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px 8px;
 }
 
 .env-tool-pick button {
@@ -699,7 +755,7 @@ button.mv-path:focus-visible {
 }
 
 .db-url-text {
-  flex: 1 1 0;
+  flex: 1 1 120px;
   min-width: 0;
   font-family: var(--mono, monospace);
   font-size: var(--fs-11);
@@ -931,6 +987,7 @@ button.mv-path:focus-visible {
 }
 
 .dip-opt-k {
+  flex: none;
   color: var(--muted);
 }
 
@@ -1072,9 +1129,9 @@ button.mv-path:focus-visible {
 /* Home breakdown (HomeBreakdownSection): each category's share of home as a thin bar after
    its size, so the one that filled the disk stands out before any number is read. */
 .hb-bar {
-  /* Basis auto, not 0: on a phone .ds-row turns into a column, where a zero basis is the
-     height and the bar collapsed to nothing (measured: 160x0 with flex: 1). */
-  flex: 1 1 auto;
+  /* A width to ask for, not 0: .ds-row wraps, and a bar that asks for nothing stays on a full line
+     at no width. */
+  flex: 1 1 60px;
   max-width: 160px;
   height: 6px;
   border-radius: 3px;

@@ -368,5 +368,9 @@ CSS を持つ。一覧は `ls console/src/features`。製品が画面ごとに�
   headless Chromium での検査 2 つ（`pdf:check`・`doc:check`）・ビルドを走らせる。
 - `package.json` のほかのスクリプト（スクリーンショット・ミラーやビューアのスクロール検査・コントラスト
   検査など）も実物の headless ブラウザを動かすが、手で走らせるもので CI には入っていない。
+  設定のページや共通の行を変えたら `npm run build && npm run settings:widths` を走らせる。設定の
+  全ページを 390・585・800・1280 px で開き、1 行数文字につぶれた文字、はみ出し、数文字での省略を
+  失敗にする（`--locale en`・`--only <page,page>`、画像は `--out <dir>`）。崩れていた 4 ページ分は
+  `e2e.yml` でも走る（#7603）。
 - **エンドツーエンド**: `console-e2e/`（Playwright）。実物のブラウザから CP を通って実物のコンテナまで
   （[10 §10.4](10-development.ja.md#104-テスト)）。

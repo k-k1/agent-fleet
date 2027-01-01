@@ -43,6 +43,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  white-space: nowrap;
 }
 .uc-group .uc-seg + .uc-seg {
   border-left: 1px solid var(--btn-border);
@@ -446,9 +447,10 @@
 
 /* --- Breakdown (horizontal bars) ------------------------------------------- */
 
+/* As many cards side by side as keep their names readable in the room the page has. */
 .usage-breakdowns {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
   gap: 10px;
 }
 .ubd-rows {
@@ -567,9 +569,6 @@
 }
 
 @media (max-width: 760px) {
-  .usage-breakdowns {
-    grid-template-columns: minmax(0, 1fr);
-  }
   .usage-controls .uc-reload {
     margin-left: 0;
   }

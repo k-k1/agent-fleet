@@ -558,7 +558,14 @@ describe("LimitHistoryView", () => {
   it("labels the axes and each account's newest reading", async () => {
     await mount();
     expect(document.querySelectorAll(".lh-yaxis span")).toHaveLength(5);
-    expect(document.querySelectorAll(".lh-xaxis span").length).toBeGreaterThan(2);
+    const dates = Array.from(document.querySelectorAll<HTMLElement>(".lh-xaxis span"));
+    expect(dates.length).toBeGreaterThan(2);
+    // Each date hands its place to the stylesheet, which keeps the outermost ones inside the axis.
+    for (const d of dates) {
+      const at = Number(d.style.getPropertyValue("--at") || NaN);
+      expect(at).toBeGreaterThanOrEqual(0);
+      expect(at).toBeLessThanOrEqual(1);
+    }
     expect(document.querySelector(".lh-now")).not.toBeNull();
     const latest = Array.from(document.querySelectorAll(".lh-latest li")).map((li) => li.textContent);
     expect(latest.length).toBe(2);
