@@ -108,6 +108,8 @@ export interface Voice {
   sources?: SourceChoice[];
   /** The limit of the day that has begun, when that is another one. */
   today?: number;
+  /** The hour the daily summary is written, absent from an Agent where it cannot be chosen (08:00). */
+  hour?: number;
   /** The newest message there is. Of assistantVoice alone. */
   latest?: string;
 }
@@ -256,7 +258,7 @@ export const assistantMain = (refresh?: string): Promise<MainView | { error: Api
 export const assistantMessage = (id: string, signal?: AbortSignal): Promise<Message | { error: ApiError }> =>
   apiJSON(`api/assistant/messages/${encodeURIComponent(id)}`, "GET", undefined, undefined, { signal });
 export const assistantVoice = (signal?: AbortSignal): Promise<Voice | { error: ApiError }> => apiJSON("api/assistant/voice", "GET", undefined, undefined, { signal });
-export const setAssistantVoice = (change: { seen?: Destination; terms?: number; off?: boolean; extracts?: boolean; limit?: number; quiet?: Quiet; source?: SourceChoice }): Promise<Voice | { error: ApiError }> =>
+export const setAssistantVoice = (change: { seen?: Destination; terms?: number; off?: boolean; extracts?: boolean; limit?: number; quiet?: Quiet; source?: SourceChoice; hour?: number }): Promise<Voice | { error: ApiError }> =>
   apiJSON("api/assistant/voice", "POST", change);
 export const assistantRead = (id: string): Promise<unknown> => apiJSON("api/assistant/read", "POST", { id });
 /** "Later" ("day"), "Not needed" ("change") or "Show again" (""). It answers all that are hidden. */

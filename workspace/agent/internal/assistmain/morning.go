@@ -17,9 +17,6 @@ import (
 )
 
 const (
-	// summaryHour is when the day's summary is written, in the member's time zone. The Console names it in
-	// the first message.
-	summaryHour = 8
 	// morningFor is how long after that the Agent still writes it by itself. For a workspace that starts
 	// later it waits for the member to open the view.
 	morningFor = time.Hour
@@ -52,7 +49,37 @@ func (k *Keeper) localOf(t time.Time) time.Time {
 	return t.In(k.Zone())
 }
 
-// Morning writes the day's summary at summaryHour without an open view, once the member was told of it.
+// summaryStart is the first instant at which the clock of at's zone has reached hour on at's date. Summer
+// time can skip that hour or show it twice, and time.Date settles neither. Where the clock jumps from
+// before it into the next date, the answer is of that date, and no run of at's date writes a summary.
+func summaryStart(at time.Time, hour int) time.Time {
+	// wall is the reading that is waited for, as if the zone had no offset.
+	wall := time.Date(at.Year(), at.Month(), at.Day(), hour, 0, 0, 0, time.UTC)
+	// t goes through the spans of one offset, from well before any instant that could read wall.
+	for t := wall.Add(-48 * time.Hour).In(at.Location()); ; {
+		_, end := t.ZoneBounds()
+		_, offset := t.Zone()
+		start := wall.Add(-time.Duration(offset) * time.Second).In(at.Location())
+		if start.Before(t) { // the clock jumped past it when this span began
+			start = t
+		}
+		if end.IsZero() || start.Before(end) {
+			return start
+		}
+		if !end.After(t) { // not to stand still, whatever the zone data says
+			end = t.Add(time.Hour)
+		}
+		t = end
+	}
+}
+
+// morningAt reports whether a run that began at at is in the time of the summary of hour.
+func morningAt(at time.Time, hour int) bool {
+	start := summaryStart(at, hour)
+	return !at.Before(start) && at.Sub(start) < morningFor
+}
+
+// Morning writes the day's summary at the hour the member chose without an open view, once the member was told of it.
 // Without the Control Plane's facts it writes none: a summary of one half would take the day's place.
 // It is tried again at the next look, and in the end the opened view writes it.
 func (k *Keeper) Morning(ctx context.Context) error {
@@ -61,7 +88,7 @@ func (k *Keeper) Morning(ctx context.Context) error {
 		return err
 	}
 	at := k.localOf(k.Now())
-	if start := time.Date(at.Year(), at.Month(), at.Day(), summaryHour, 0, 0, 0, at.Location()); at.Before(start) || at.Sub(start) >= morningFor || !k.due(at, "") {
+	if !morningAt(at, v.summaryHour()) || !k.due(at, "", v.summaryHour()) {
 		return nil
 	}
 	pull, cancel := context.WithTimeout(ctx, pullWait)
@@ -73,7 +100,7 @@ func (k *Keeper) Morning(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	handed.Refresh, handed.morning, handed.from = "", true, v.day.From
+	handed.Refresh, handed.morning, handed.from, handed.began = "", true, v.day.From, at
 	ctx, cancel = context.WithTimeout(ctx, assistfacts.CollectTimeout)
 	defer cancel()
 	_, m, err := k.open(ctx, handed)
