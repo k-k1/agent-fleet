@@ -15,6 +15,8 @@ const scheduleRuns = vi.fn(async () => ({ runs: [] }));
 const schedulePause = vi.fn();
 const scheduleRunNow = vi.fn();
 const scheduleDelete = vi.fn();
+const shelf = vi.fn((): unknown => null);
+vi.mock("../sessions/useShelf.ts", () => ({ useShelf: () => shelf() }));
 vi.mock("./api.ts", () => ({
   teamsPermission: async () => null,
   scheduleList: (...a: unknown[]) => scheduleList(...a),
@@ -1222,5 +1224,24 @@ describe("schedule row menu under a scroll", () => {
     expect(menu()).not.toBeNull();
     await scrollRail(host, wrap());
     expect(menu()).toBeNull();
+  });
+});
+
+describe("SchedulesSection run history of an archived session", () => {
+  it("says the session is archived instead of offering to open it", async () => {
+    scheduleList.mockResolvedValue([sched]);
+    scheduleRuns.mockResolvedValue({ runs: [{ fired_at: "2026-12-01T00:00:00Z", status: "ok", session: "sgone01" }] } as never);
+    const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
+    useWorkspaceStore.setState({ state: "running" });
+    useSessionsStore.setState({ sessions: [], loaded: true });
+    shelf.mockReturnValue([{ name: "sgone01" }]);
+    await render();
+    const main = () => host.querySelector<HTMLElement>(".sched-main")!;
+    // An earlier test's reveal request opens the history on its own.
+    if (main().getAttribute("aria-expanded") !== "true") await act(async () => main().click());
+    await act(async () => void (await new Promise((r) => setTimeout(r, 5))));
+    const row = host.querySelector(".sched-run")!;
+    expect(row.textContent).toContain("Archived");
+    expect(row.getAttribute("role")).toBeNull();
   });
 });

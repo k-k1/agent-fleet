@@ -8,6 +8,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { MutableRefObject, ReactNode } from "react";
 import { useT } from "../../lib/i18n/index.ts";
+import { useCloseOnAnchorScroll } from "../../lib/useCloseOnAnchorScroll.ts";
 import { placeFixed } from "../../lib/placeFixed.ts";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
@@ -16,8 +17,9 @@ import { useSessionActions } from "./useSessionActions.tsx";
 import { useSessionsStore } from "./store.ts";
 import type { Session } from "../../types/session.ts";
 
-/** Opens the menu for session `name` at viewport coordinates (x, y). */
-export type OpenSessionLinkMenu = (name: string, x: number, y: number) => void;
+/** Opens the menu for session `name` at viewport coordinates (x, y). With `anchor`, the menu closes
+ *  when a scroll moves that element away from it. */
+export type OpenSessionLinkMenu = (name: string, x: number, y: number, anchor?: HTMLElement) => void;
 
 const SessionLinkMenuContext = createContext<OpenSessionLinkMenu | null>(null);
 
@@ -40,6 +42,7 @@ export function SessionLinkMenuHost({ children, closeRef }: { children: ReactNod
   // the session as it is now. Gone (deleted) → the menu goes with it.
   const s = useSessionsStore((st) => (menu ? st.sessions.find((x) => x.name === menu.name) : undefined));
   const isOpen = useRef(false);
+  const anchorRef = useRef<HTMLElement | null>(null);
   isOpen.current = !!menu && menu.open && !!s;
   useEffect(() => {
     if (!closeRef) return;
@@ -56,15 +59,18 @@ export function SessionLinkMenuHost({ children, closeRef }: { children: ReactNod
   // The link was built when the document rendered; the session may have been deleted since.
   // Answer that the same way a click on a stale commit / conversation link does.
   const open = useCallback<OpenSessionLinkMenu>(
-    (name, x, y) => {
+    (name, x, y, anchor) => {
       if (!useSessionsStore.getState().sessions.some((x2) => x2.name === name)) {
         toast(tr("view.session_not_found", { name }), { kind: "error" });
         return;
       }
+      anchorRef.current = anchor ?? null;
       setMenu({ name, x, y, open: true });
     },
     [toast, tr],
   );
+
+  useCloseOnAnchorScroll(anchorRef, !!menu && menu.open, () => setMenu((m) => (m ? { ...m, open: false } : m)));
 
   return (
     <SessionLinkMenuContext.Provider value={open}>

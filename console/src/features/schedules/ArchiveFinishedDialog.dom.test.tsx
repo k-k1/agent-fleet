@@ -1,0 +1,139 @@
+// A schedule's session rows and its "Finished N" fold (#7634): the ways into their menus, what the
+// dialog sends, and what it refuses to send without the schedule list.
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import type { Session } from "../../types/session.ts";
+
+const { raw, scheduleList } = vi.hoisted(() => ({
+  raw: vi.fn(async (_url: string, _init?: RequestInit): Promise<unknown> => null),
+  scheduleList: vi.fn(async (): Promise<unknown> => []),
+}));
+vi.mock("../../core/api/client.ts", async (orig) => ({
+  ...(await orig<typeof import("../../core/api/client.ts")>()),
+  api: async () => ({}),
+  apiJSON: async () => ({}),
+  raw,
+}));
+vi.mock("./api.ts", () => ({ scheduleList }));
+
+const { ScheduledSessions, useScheduledRuns } = await import("./ScheduledSessions.tsx");
+const { ArchiveFinishedHost } = await import("./ArchiveFinishedDialog.tsx");
+const { useArchiveFinishedTarget } = await import("./archiveFinishedStore.ts");
+const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
+const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
+const { useSessionsStore } = await import("../sessions/store.ts");
+const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
+const { foldScopeKey, setFoldScope } = await import("../../lib/foldStore.ts");
+const { setSettings } = await import("../../lib/settings.ts");
+
+let root: Root;
+let host: HTMLDivElement;
+const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 5))));
+
+const run = (n: number, extra: Partial<Session> = {}): Session => ({
+  name: "r" + n, kind: "claude", alive: false, origin: "schedule", createdAt: "2026-12-0" + n + "T00:00:00Z", ...extra,
+});
+
+function List() {
+  return <ScheduledSessions runs={useScheduledRuns()} />;
+}
+async function render(sessions: Session[]) {
+  useSessionsStore.setState({ sessions, loaded: true, owner: foldScopeKey(), refresh: async () => {} });
+  await act(async () => root.render(<ToastProvider><ConfirmProvider><List /><ArchiveFinishedHost /></ConfirmProvider></ToastProvider>));
+}
+
+const fold = () => host.querySelector<HTMLButtonElement>(".sched-sess-ended")!;
+const click = (el: Element) => act(async () => (el as HTMLElement).click());
+const context = (el: Element) => act(async () => void el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 })));
+const menuKey = (el: Element) => act(async () => void el.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true })));
+const items = () => [...document.body.querySelectorAll<HTMLButtonElement>(".ui-menu .ui-menu-item")];
+const dialog = () => document.body.querySelector<HTMLElement>(".act-arch");
+const confirm = () => [...dialog()!.querySelectorAll<HTMLButtonElement>("footer button")].find((b) => /^Archive \d/.test(b.textContent || ""))!;
+const sent = () => raw.mock.calls.map((c) => (JSON.parse(String(c[1]?.body)) as { names: string[] }).names.sort());
+const answer = () =>
+  raw.mockImplementation(async (_url, init) => ({
+    ok: true,
+    json: async () => ({ results: (JSON.parse(String(init?.body)) as { names: string[] }).names.map((name) => ({ name, outcome: "archived" })) }),
+  }));
+
+beforeEach(() => {
+  localStorage.clear();
+  raw.mockReset();
+  scheduleList.mockReset().mockResolvedValue([]);
+  setSettings({ workingSets: [], workingSetActive: "" });
+  useWorkspaceStore.setState({ state: "running" });
+  setFoldScope({ user: "u", tenant: "t1" });
+  useArchiveFinishedTarget.getState().close();
+  host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  document.body.innerHTML = "";
+});
+
+it("opens the session menu on a row by right click and by Shift+F10, with no ⋯ button", async () => {
+  await render([run(1, { alive: true })]);
+  const row = host.querySelector(".sched-sess-main")!;
+  expect(host.querySelectorAll("button")).toHaveLength(1);
+  await context(row);
+  expect(document.body.textContent).toContain("Rename");
+  await act(async () => void document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+  expect(items()).toHaveLength(0);
+  await menuKey(row);
+  expect(items().length).toBeGreaterThan(0);
+});
+
+it("archives the finished runs after asking, without the reused session", async () => {
+  answer();
+  scheduleList.mockResolvedValue([{ id: "a", session_mode: "reuse", reuse_target: "r2" }]);
+  await render([run(1), run(2), run(3, { alive: true })]);
+  await context(fold());
+  expect(items().map((b) => b.disabled)).toEqual([false, true]);
+  expect(document.body.querySelector(".ui-menu-caption")?.textContent).toBe("There are 5 or fewer finished runs.");
+  await click(items()[0]);
+  await flush();
+  expect(dialog()!.textContent).toContain("1 session will be archived");
+  expect(dialog()!.textContent).toContain("a schedule reuses it");
+  expect(raw).not.toHaveBeenCalled();
+  await click(confirm());
+  await flush();
+  expect(sent()).toEqual([["r1"]]);
+  expect(dialog()!.textContent).toContain("Archived: 1 · Skipped: 1 · Failed: 0");
+});
+
+it("keeps the latest five, reachable by the Menu key", async () => {
+  answer();
+  await render([1, 2, 3, 4, 5, 6, 7].map((n) => run(n)));
+  await menuKey(fold());
+  await click(items()[1]);
+  await flush();
+  await click(confirm());
+  await flush();
+  expect(sent()).toEqual([["r1", "r2"]]);
+});
+
+it("sends nothing without the schedule list, and drops a session reused since it asked", async () => {
+  answer();
+  scheduleList.mockResolvedValueOnce({ error: { message: "down" } });
+  await render([run(1), run(2)]);
+  await context(fold());
+  await click(items()[0]);
+  await flush();
+  expect(dialog()!.textContent).toContain("could not be read");
+  expect(confirm().disabled).toBe(true);
+  await click([...dialog()!.querySelectorAll("button")].find((b) => b.textContent === "Retry")!);
+  await flush();
+  scheduleList.mockResolvedValue([{ id: "a", session_mode: "reuse", reuse_target: "r1" }]);
+  await click(confirm());
+  await flush();
+  expect(sent()).toEqual([["r2"]]);
+});
+
+it("offers no menu while the workspace is stopped", async () => {
+  useWorkspaceStore.setState({ state: "stopped" });
+  await render([run(1)]);
+  await context(fold());
+  expect(items()).toHaveLength(0);
+});

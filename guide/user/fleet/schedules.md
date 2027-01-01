@@ -37,7 +37,7 @@ The **Schedules** view of the left pane lists your schedules. Open a row for its
 |---|---|
 | Result | "Success", "Failed", "Skipped" or "Success (silent)" |
 | Trigger | "Scheduled" or "Manual" |
-| Session | The session that ran it. Click to open it |
+| Session | The session that ran it. Click to open it. An archived one is marked **Archived** and does not open; restore it from the archive first |
 
 Open the schedule's ⋯ menu or right-click its entry for these actions:
 
@@ -81,9 +81,27 @@ While the workspace is stopped, **Handed over to** remains visible because the h
 
 ### Scheduled sessions
 
-Below the list, **Scheduled sessions** lists scheduled sessions newest first. Child sessions appear one level below the session that started them. Finished sessions appear in the collapsed **Finished N** group. Select an entry to open it. By default, scheduled sessions are omitted from **Sessions** and the repository tree.
+The sessions a schedule started are listed under its entry, newest first. Those of a schedule that is no longer listed are under **Scheduled sessions** below the list. Child sessions appear one level below the session that started them. Finished runs are collapsed into **Finished N**. Select an entry to open it. By default, scheduled sessions are omitted from **Sessions** and the repository tree.
 
-The **Schedules** icon displays an amber count while a session awaits the user's response. This list has no per-schedule grouping because the session does not record the source schedule. A schedule's run history identifies the session for each run.
+Right-click a session (or press the Menu key / Shift+F10, or long-press on a touch screen) for the same session menu as in the other views.
+
+The same on **Finished N** offers two bulk archives of that list's finished runs:
+
+| Menu item | Action |
+|---|---|
+| Archive finished sessions… | Archives the sessions of every finished run |
+| Archive all but the latest 5… | Keeps the five newest finished runs. A run and the sessions it started are kept or archived together. Disabled when there are five or fewer |
+
+Both first show how many sessions will be archived and which are left, with the reason. Archived sessions can be restored from the archive, and the run history stays. Left as they are:
+
+- every session of a run in which one still runs or waits for you
+- a session a schedule reuses for its next runs
+- locked sessions, sessions being moved, terminal logins
+- Managed sessions and OpenCode terminals, whose stop cannot be confirmed: archive them one at a time from their menu
+
+With a working set chosen, only what the view shows is counted and archived. The menus are not offered while the workspace is stopped.
+
+The **Schedules** icon displays an amber count while a session awaits the user's response.
 
 The conversation of a session it ran carries a **Scheduled** or **Manual fire** badge, so it is not mixed up with what you typed.
 

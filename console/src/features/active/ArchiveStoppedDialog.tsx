@@ -10,7 +10,7 @@ import { Modal } from "../../ui/Modal.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { useT, tCount } from "../../lib/i18n/index.ts";
-import { raw } from "../../core/api/client.ts";
+import { postArchiveStopped, useArchiveReason } from "./archiveRequest.ts";
 import { displayName } from "../../lib/sessionview.ts";
 import { useActiveWorkingSet } from "../../lib/workingSetsStore.ts";
 import { useLayoutStore } from "../../layout/store.ts";
@@ -22,65 +22,10 @@ import type { ArchiveStoppedTarget } from "./archiveStoppedStore.ts";
 import { ARCHIVE_BATCH, EMPTY_OUTCOME, addResults, archiveBatches, archiveSelection, archiveStoppedWorktrees, resultsOf } from "./archiveStopped.ts";
 import type { ArchiveOutcome } from "./archiveStopped.ts";
 
-/** The words for a skip or failure code. A code the Console does not know reads as itself. */
-function useReason(): (code: string | undefined) => string {
-  const tr = useT();
-  return (code) => {
-    switch (code) {
-      case "live": return tr("active.arch_reason_live");
-      case "locked": return tr("active.arch_reason_locked");
-      case "terminal": return tr("active.arch_reason_terminal");
-      case "needs_member": return tr("active.arch_reason_needs_member");
-      case "moving": return tr("active.arch_reason_moving");
-      case "unverified": return tr("active.arch_reason_unverified");
-      case "archived": return tr("active.arch_reason_archived");
-      case "not_found": return tr("active.arch_reason_not_found");
-      case "busy": return tr("active.arch_reason_busy");
-      case "timeout": return tr("active.arch_reason_timeout");
-      case "no_answer": return tr("active.arch_reason_no_answer");
-      default: return code || tr("active.arch_reason_unknown");
-    }
-  };
-}
-
 export function ArchiveStoppedHost() {
   const target = useArchiveStoppedTarget((s) => s.target);
   // Keyed so a second open for another heading starts from a clean selection.
   return target ? <ArchiveStoppedDialog key={target.groupKey + "\u0000" + (target.folder ?? "")} target={target} /> : null;
-}
-
-/** One request, bounded on the client too: the Agent's own budget does not help when the answer
- *  never arrives (a connection that stays open, a body that stalls). An unanswered request reads
- *  as no answer for every name in it. */
-const REQUEST_MS = 30_000;
-
-async function post(names: string[]): Promise<unknown> {
-  const ctl = new AbortController();
-  let timer = 0;
-  const limit = new Promise<null>((resolve) => {
-    timer = window.setTimeout(() => {
-      ctl.abort();
-      resolve(null);
-    }, REQUEST_MS);
-  });
-  const ask = (async () => {
-    try {
-      const res = await raw("api/sessions/archive-stopped", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ names }),
-        signal: ctl.signal,
-      });
-      return res.ok ? ((await res.json()) as unknown) : null;
-    } catch {
-      return null;
-    }
-  })();
-  try {
-    return await Promise.race([ask, limit]);
-  } finally {
-    window.clearTimeout(timer);
-  }
 }
 
 /** How long a name whose archive the list cannot confirm stays hidden while the read that decides
@@ -113,7 +58,7 @@ function ArchiveStoppedDialog({ target }: { target: ArchiveStoppedTarget }) {
   const [scope] = useState(foldScopeKey);
   const [rev] = useState(getFoldScopeRev);
   const revNow = useSyncExternalStore(subscribeFoldScope, getFoldScopeRev);
-  const reason = useReason();
+  const reason = useArchiveReason();
   const close = useArchiveStoppedTarget((s) => s.close);
   const rawSessions = useSessionsStore((s) => s.sessions);
   const owner = useSessionsStore((s) => s.owner);
@@ -219,7 +164,7 @@ function ArchiveStoppedDialog({ target }: { target: ArchiveStoppedTarget }) {
       const unwatch = useSessionsStore.subscribe((st) => noteLeft(st.sessions));
       let body: unknown;
       try {
-        body = await post(batch);
+        body = await postArchiveStopped(batch);
       } finally {
         unwatch();
       }
