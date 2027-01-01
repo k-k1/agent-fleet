@@ -26,8 +26,10 @@ var errAssistantWakeBusy = errors.New("the Assistant's switches kept changing")
 
 const (
 	maxSwitchRequest = 4 << 10
-	maxVoiceAnswer   = 64 << 10
-	switchAgentWait  = 20 * time.Second
+	// zoneWriteHold is longer than a relayed change of the settings may take to reach the Agent.
+	zoneWriteHold   = 3 * time.Minute
+	maxVoiceAnswer  = 64 << 10
+	switchAgentWait = 20 * time.Second
 )
 
 // AssistantSwitches answers those requests. The caller has checked who asks and from where.
@@ -53,9 +55,6 @@ type switchesReply struct {
 	Wake    bool  `json:"wake"`
 	Paused  bool  `json:"paused"`
 	Hour    int   `json:"hour"`
-	// StartDay and StartVersion are the booking a start was last decided for.
-	StartDay     string `json:"startDay,omitempty"`
-	StartVersion int64  `json:"startVersion,omitempty"`
 }
 
 type assistantWakeView struct {
@@ -245,29 +244,32 @@ func (s AssistantSwitches) Voice(w http.ResponseWriter, r *http.Request, mv stor
 // MarkZone holds back the booked start before a change of the member's time zone is sent to the Agent,
 // so that one that is saved and not followed starts nothing in the zone the member left.
 func (s AssistantSwitches) MarkZone(ctx context.Context, membershipID string) error {
-	_, _, err := s.Store.MarkAssistantZone(ctx, membershipID)
+	_, _, err := s.Store.MarkAssistantZone(ctx, membershipID, s.Now().Add(zoneWriteHold).UTC().Format(time.RFC3339))
 	return err
 }
 
 // FollowZone reads the member's time zone from the Agent that holds it and books anew. The mark it sets
 // first voids any reading that began before, so that an older answer that arrives late changes nothing.
-// A failure leaves the start held back, and the scheduler reads again.
-func (s AssistantSwitches) FollowZone(ctx context.Context, membershipID string, agent AssistantAgent) {
+// A failure leaves the start held back, and the scheduler reads again. false: nothing was settled.
+//
+// The hold that MarkZone set stays: the scheduler reads once more after it, for a change that reached the
+// Agent after this reading.
+func (s AssistantSwitches) FollowZone(ctx context.Context, membershipID string, agent AssistantAgent) bool {
 	if !running(ctx, agent.RT) {
-		return
+		return false
 	}
-	seq, found, err := s.Store.MarkAssistantZone(ctx, membershipID)
+	seq, found, err := s.Store.MarkAssistantZone(ctx, membershipID, "")
 	if err != nil || !found {
 		if err != nil {
 			log.Printf("assistant: the time zone of %s: %v", membershipID, err)
 		}
-		return
+		return false
 	}
 	status, raw, err := s.askAgent(ctx, agent, http.MethodGet, "/assistant/voice", nil)
 	var v agentVoice
 	if err != nil || status != http.StatusOK || json.Unmarshal(raw, &v) != nil || v.Zone == "" {
 		log.Printf("assistant: the time zone of %s was not read: status %d, %v", membershipID, status, err)
-		return
+		return false
 	}
 	row, _, err := changeAssistantWake(ctx, s.Store, membershipID, s.Now(), false, func(x *store.AssistantWake) {
 		if x.ZoneSeq == seq {
@@ -280,6 +282,7 @@ func (s AssistantSwitches) FollowZone(ctx context.Context, membershipID string, 
 	if err != nil {
 		log.Printf("assistant: book %s anew for its time zone: %v", membershipID, err)
 	}
+	return err == nil && row.ZoneSeq == seq
 }
 
 func (s AssistantSwitches) askAgent(ctx context.Context, agent AssistantAgent, method, path string, body []byte) (int, []byte, error) {
@@ -314,5 +317,5 @@ func (s AssistantSwitches) Internal(w http.ResponseWriter, r *http.Request, memb
 		writeAPIErr(w, internalErr(err))
 		return
 	}
-	writeJSON(w, http.StatusOK, switchesReply{found, x.Version, x.Wake, x.Paused, x.Hour, x.StartDay, x.StartVersion})
+	writeJSON(w, http.StatusOK, switchesReply{found, x.Version, x.Wake, x.Paused, x.Hour})
 }

@@ -29,10 +29,13 @@ func TestAssistantWakeIsCompareAndSet(t *testing.T) {
 				got, err := st.SaveAssistantWake(ctx, w, from)
 				want("save", got, err, ok)
 			}
-			take := func(w AssistantWake, ok bool) {
+			// commit takes the date of w's booking, if the row still is what it was read as.
+			commit := func(w AssistantWake, ok bool) {
 				t.Helper()
-				got, err := st.TakeAssistantWake(ctx, w, "2027-01-03T08:00:00Z", "2027-01-03")
-				want("take", got, err, ok)
+				got, err := st.CommitAssistantStart(ctx, w.MembershipID, func(row AssistantWake) (string, string, bool) {
+					return "2027-01-03T08:00:00Z", "2027-01-03", row.Version == w.Version && row.NextRun == w.NextRun && row.NextDay > row.LastDay
+				})
+				want("commit", got, err, ok)
 			}
 			due := func(at string, n int) {
 				t.Helper()
@@ -45,14 +48,14 @@ func TestAssistantWakeIsCompareAndSet(t *testing.T) {
 			save(w, 0, false)
 			due("2027-01-02T07:59:59Z", 0)
 			due("2027-01-02T08:00:00Z", 1)
-			take(w, true)
-			take(w, false)
+			commit(w, true)
+			commit(w, false)
 			// A change books the taken date again: it is still not taken twice.
 			again := w
 			again.Version = 2
 			save(again, 1, true)
 			save(again, 1, false)
-			take(again, false)
+			commit(again, false)
 			if err := st.RebookAssistantWake(ctx, again, "2027-01-04T08:00:00Z", "2027-01-04"); err != nil {
 				t.Fatal(err)
 			}
@@ -66,6 +69,7 @@ func TestAssistantWakeIsCompareAndSet(t *testing.T) {
 			if err := st.DeleteMembership(ctx, mem.ID); err != nil {
 				t.Fatal(err)
 			}
+			commit(w, false)
 			if _, ok, _ := st.AssistantWakeOf(ctx, mem.ID); ok {
 				t.Error("the row outlived its membership")
 			}

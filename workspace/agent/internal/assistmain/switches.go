@@ -9,6 +9,8 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cpurl"
@@ -29,9 +31,6 @@ type Switches struct {
 	Paused  bool  `json:"paused"`
 	// Hour of the daily summary, nil from nothing held.
 	Hour *int `json:"hour"`
-	// StartDay and StartVersion are the booking the Control Plane last started this workspace for.
-	StartDay     string `json:"startDay"`
-	StartVersion int64  `json:"startVersion"`
 }
 
 // switchesFromCP is GET /internal/assistant-switches of the Control Plane. A Control Plane from before
@@ -67,12 +66,6 @@ func switchesFromCP(ctx context.Context) (Switches, error) {
 // errStaleSwitches: an answer older than what was applied here, with no newer one heard to use instead.
 var errStaleSwitches = errors.New("the Control Plane's switches: an older answer arrived late")
 
-// older reports whether s is an answer from before t. A start is decided without a new version, so the
-// day of it counts too.
-func (s Switches) older(t Switches) bool {
-	return s.Version < t.Version || s.Version == t.Version && s.StartDay < t.StartDay
-}
-
 // Sync takes over the pause switch and the hour from the Control Plane, which decides them where it
 // holds them. It answers the newest switches heard: an answer that arrives late is not used for anything.
 func (k *Keeper) Sync(ctx context.Context) (Switches, error) {
@@ -98,7 +91,7 @@ func (k *Keeper) Sync(ctx context.Context) (Switches, error) {
 	}
 	for {
 		last := k.heard.Load()
-		if last != nil && (stale || s.older(*last)) {
+		if last != nil && (stale || s.Version < last.Version) {
 			return *last, nil
 		}
 		if stale {
@@ -150,10 +143,34 @@ func (k *Keeper) mayStart(ctx context.Context) bool {
 	return true
 }
 
-// summaryAllowed asks whether the summary the Agent writes by itself may be written: on a date the
-// Control Plane started this workspace for, the permission and the version it started under must still
-// stand. It holds whether or not the Control Plane's call reached the Agent. What cannot be asked now is
-// not allowed. Not to be called under the keeper's lock.
+// startEnv is set by the Control Plane on a start of the workspace for a day's summary: "date/version".
+const startEnv = "AF_ASSISTANT_START"
+
+// booking is the summary a workspace was started for: the date and the version.
+type booking struct {
+	date    string
+	version int64
+}
+
+// bookedFrom reads the value of startEnv, nil for a start that was not for the summary. A value that
+// cannot be read is a booking that allows nothing.
+func bookedFrom(value string) *booking {
+	if value == "" {
+		return nil
+	}
+	date, version, _ := strings.Cut(value, "/")
+	n, err := strconv.ParseInt(version, 10, 64)
+	if err != nil {
+		return &booking{}
+	}
+	return &booking{date, n}
+}
+
+// summaryAllowed asks whether the summary the Agent writes by itself may be written for day. A workspace
+// that was started for a summary writes by itself only what it was booked for, by that start or by a
+// later HandleSummaryRun, while the permission and the version of the booking stand: this holds whether
+// or not a call reached it. A workspace started any other way goes by the pause switch alone. What cannot
+// be asked now is not allowed. Not to be called under the keeper's lock.
 func (k *Keeper) summaryAllowed(ctx context.Context, day string) bool {
 	if k.SwitchesFromCP == nil {
 		return true
@@ -163,7 +180,10 @@ func (k *Keeper) summaryAllowed(ctx context.Context, day string) bool {
 		log.Printf("assistant: the Control Plane's switches: %v", err)
 		return false
 	}
-	return !s.Held || !s.Paused && (s.StartDay != day || s.Wake && s.Version == s.StartVersion)
+	if b := k.booked.Load(); b != nil {
+		return day == b.date && s.Held && s.Wake && !s.Paused && s.Version == b.version
+	}
+	return !s.Held || !s.Paused
 }
 
 // HandleSummaryRun is POST /assistant/summary-run {date, version}: the Control Plane started the
@@ -194,6 +214,10 @@ func handleSummaryRun(w http.ResponseWriter, r *http.Request, k *Keeper) {
 	}
 	accepted := s.Held && s.Wake && !s.Paused && s.Version == in.Version && k.localOf(k.Now()).Format(time.DateOnly) == in.Date
 	if accepted {
+		// A workspace an earlier summary started is booked for this one too.
+		if k.booked.Load() != nil {
+			k.booked.Store(&booking{in.Date, in.Version})
+		}
 		select {
 		case k.wake <- struct{}{}:
 		default:

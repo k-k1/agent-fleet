@@ -3,6 +3,7 @@ package schedsrv
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"time"
@@ -12,13 +13,25 @@ import (
 
 // The Assistant's daily summary in a stopped workspace (ADR 0159 decisions 5 and 12). The Agent writes
 // the summary by its own clock, so all the Control Plane does is start the workspace for it, and only
-// for a member who allowed that. A booked date is taken with one compare-and-set before anything is
-// started: two replicas, or a restart in between, start at most once, and a date that was taken or
-// missed is not made up.
+// for a member who allowed that. The tick's reading of the bookings is a hint that takes nothing: one
+// commit, on the row and the clock as they are at that moment, takes the date, immediately before the
+// runtime starts. So two replicas, or a restart in between, start at most once for a date, and a date
+// that was missed is not made up.
 
 // assistantWakeFor is how long after the booked instant a start still serves: the Agent writes within
 // it (morningFor in workspace/agent/internal/assistmain).
 const assistantWakeFor = time.Hour
+
+// StartEnv tells the Agent of a workspace that this start of it is for the summary of a date, under a
+// version: "2027-01-02/3". It lives as long as the start does, so a start by the member carries none.
+const StartEnv = "AF_ASSISTANT_START"
+
+func (f *WakeFirer) clock() time.Time {
+	if f.Clock != nil {
+		return f.Clock()
+	}
+	return time.Now()
+}
 
 // summaryStart is the first instant at which the clock of at's zone has reached hour on at's date, as
 // summaryStart in workspace/agent/internal/assistmain: the two must agree, or a workspace is started
@@ -99,25 +112,24 @@ func (f *WakeFirer) AssistantWakes(ctx context.Context, now time.Time) (out []fu
 		log.Printf("scheduler: list the Assistant's starts: %v", err)
 		return nil
 	}
-	// When now was the time: a start can wait for its turn behind the tick's other work, and that counts.
-	read := time.Now()
 	for _, w := range due {
-		out = append(out, func(ctx context.Context) { f.assistantWake(ctx, w, now, read) })
+		out = append(out, func(ctx context.Context) { f.assistantWake(ctx, w, now) })
 	}
-	unread, err := f.cp.Store().UnreadAssistantZones(ctx)
+	unread, err := f.cp.Store().UnreadAssistantZones(ctx, now.UTC().Format(time.RFC3339))
 	if err != nil {
 		log.Printf("scheduler: list the Assistant's unread time zones: %v", err)
 		return out
 	}
 	for _, w := range unread {
-		out = append(out, func(ctx context.Context) { f.readAssistantZone(ctx, w.MembershipID) })
+		out = append(out, func(ctx context.Context) { f.readAssistantZone(ctx, w) })
 	}
 	return out
 }
 
 // readAssistantZone books anew for a time zone that could not be read when it changed, once the
 // workspace runs again.
-func (f *WakeFirer) readAssistantZone(ctx context.Context, membershipID string) {
+func (f *WakeFirer) readAssistantZone(ctx context.Context, w store.AssistantWake) {
+	membershipID := w.MembershipID
 	identityID, ok, err := f.cp.Store().IdentityIDForMembership(ctx, membershipID)
 	if err != nil || !ok {
 		return
@@ -127,39 +139,46 @@ func (f *WakeFirer) readAssistantZone(ctx context.Context, membershipID string) 
 		return
 	}
 	s := AssistantSwitches{Store: f.cp.Store(), Client: f.cp.AgentClient(), Now: time.Now}
-	s.FollowZone(ctx, membershipID, AssistantAgent{RT: res.RT})
+	if s.FollowZone(ctx, membershipID, AssistantAgent{RT: res.RT}) && w.ZoneHold != "" {
+		if err := f.cp.Store().ReleaseAssistantZone(ctx, membershipID, w.ZoneHold); err != nil {
+			log.Printf("scheduler: the time zone of %s: %v", membershipID, err)
+		}
+	}
 }
 
-func (f *WakeFirer) assistantWake(ctx context.Context, w store.AssistantWake, now, read time.Time) {
-	st := f.cp.Store()
+func (f *WakeFirer) assistantWake(ctx context.Context, w store.AssistantWake, now time.Time) {
 	slot, err := time.Parse(time.RFC3339, w.NextRun)
-	nextRun, nextDay := bookAssistantWake(now, w.Hour, w.Zone, max(w.LastDay, w.NextDay))
-	if err != nil || w.NextDay <= w.LastDay {
-		if err := st.RebookAssistantWake(ctx, w, nextRun, nextDay); err != nil {
+	if err != nil || w.NextDay <= w.LastDay || !now.Before(slot.Add(assistantWakeFor)) {
+		nextRun, nextDay := bookAssistantWake(now, w.Hour, w.Zone, w.LastDay)
+		if err := f.cp.Store().RebookAssistantWake(ctx, w, nextRun, nextDay); err != nil {
 			log.Printf("scheduler: book the Assistant's start of %s anew: %v", w.MembershipID, err)
 		}
 		return
 	}
-	took, err := st.TakeAssistantWake(ctx, w, nextRun, nextDay)
-	if err != nil || !took {
-		if err != nil {
-			log.Printf("scheduler: take the Assistant's start of %s: %v", w.MembershipID, err)
-		}
-		return
-	}
-	if !now.Before(slot.Add(assistantWakeFor)) {
-		return // missed, and not made up
-	}
-	// The tick's clock carried forward: a start can wait long enough for the hour to pass.
-	expired := func() bool { return !now.Add(time.Since(read)).Before(slot.Add(assistantWakeFor)) }
-	if err := f.startForSummary(ctx, w, expired); err != nil {
+	if err := f.startForSummary(ctx, w); err != nil {
 		log.Printf("scheduler: the Assistant's summary of %s for %s: %s", w.NextDay, w.MembershipID, err.Message)
 	}
 }
 
-// startForSummary starts the workspace of w if it is stopped and tells its Agent the date and the
-// version. Whether it may still be started is decided immediately before the runtime starts.
-func (f *WakeFirer) startForSummary(ctx context.Context, w store.AssistantWake, expired func() bool) *APIError {
+// commitAssistantStart takes the date of the booking w if, now, everything it was made under still
+// stands: the permission, no pause, the version, a time zone that was read, and the date's hour.
+func (f *WakeFirer) commitAssistantStart(ctx context.Context, w store.AssistantWake) (bool, error) {
+	return f.cp.Store().CommitAssistantStart(ctx, w.MembershipID, func(row store.AssistantWake) (string, string, bool) {
+		now := f.clock()
+		run, day := bookAssistantWake(now, row.Hour, row.Zone, row.LastDay)
+		due, err := time.Parse(time.RFC3339, run)
+		if !row.Wake || row.Paused || row.Version != w.Version || row.ZoneSeq != row.ZoneRead ||
+			err != nil || day != w.NextDay || run != row.NextRun || now.Before(due) {
+			return "", "", false
+		}
+		nextRun, nextDay := bookAssistantWake(now, row.Hour, row.Zone, day)
+		return nextRun, nextDay, true
+	})
+}
+
+// startForSummary starts the workspace of w if it is stopped, and tells its Agent the date and the
+// version. A running one is told as well: one that an earlier summary started writes only what it is told.
+func (f *WakeFirer) startForSummary(ctx context.Context, w store.AssistantWake) *APIError {
 	identityID, ok, err := f.cp.Store().IdentityIDForMembership(ctx, w.MembershipID)
 	if err != nil {
 		return internalErr(err)
@@ -171,31 +190,30 @@ func (f *WakeFirer) startForSummary(ctx context.Context, w store.AssistantWake, 
 	if aerr != nil {
 		return aerr
 	}
-	// A running workspace writes by its own clock.
-	if res.RT.State(ctx) == "running" {
-		return nil
-	}
 	release, err := f.cp.TrackConnection(ctx, res.WS.ID)
 	if err != nil {
 		return internalErr(err)
 	}
 	f.ScheduleRelease(release)
-	withdrawn := &APIError{Status: http.StatusConflict, Code: codeWakeBookingInactive, Message: "paused, withdrawn or changed since it was booked"}
-	aerr = f.cp.StartUnattendedDecided(ctx, res, func(ctx context.Context) *APIError {
-		if expired() {
-			return &APIError{Status: http.StatusConflict, Code: codeWakeBookingInactive, Message: "its hour passed before it could be started"}
+	committed := false
+	if res.RT.State(ctx) != "running" {
+		// Read by the Agent of this start, and of no other.
+		env := []string{fmt.Sprintf("%s=%s/%d", StartEnv, w.NextDay, w.Version)}
+		aerr = f.cp.StartUnattendedDecided(ctx, res, env, func(ctx context.Context) *APIError {
+			ok, err := f.commitAssistantStart(ctx, w)
+			if err != nil {
+				return internalErr(err)
+			}
+			if !ok {
+				return &APIError{Status: http.StatusConflict, Code: codeWakeBookingInactive, Message: "what it was booked under no longer stands"}
+			}
+			committed = true
+			return nil
+		})
+		// A start that failed before the commit took nothing: a later tick of the hour tries again.
+		if aerr != nil && !committed {
+			return aerr
 		}
-		ok, err := f.cp.Store().DecideAssistantStart(ctx, w)
-		if err != nil {
-			return internalErr(err)
-		}
-		if !ok {
-			return withdrawn
-		}
-		return nil
-	})
-	if aerr != nil && (aerr.Code == codeWakeBookingInactive || aerr.Code == "quota_workspaces") {
-		return aerr
 	}
 	// As a schedule's fire: a start can report a failure and come up.
 	if err := f.AwaitAgentReady(ctx, res.RT); err != nil {
@@ -203,6 +221,16 @@ func (f *WakeFirer) startForSummary(ctx context.Context, w store.AssistantWake, 
 			return aerr
 		}
 		return internalErr(err)
+	}
+	if !committed {
+		// Running already, or started by another meanwhile.
+		ok, err := f.commitAssistantStart(ctx, w)
+		if err != nil {
+			return internalErr(err)
+		}
+		if !ok {
+			return nil
+		}
 	}
 	return f.tellSummaryRun(ctx, res, w)
 }

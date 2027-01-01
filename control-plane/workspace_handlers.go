@@ -464,13 +464,13 @@ func (a workspaceAPI) ensureWorkspaceStartedUnattended(ctx context.Context, res 
 	return a.ensureWorkspaceStartedUnattendedIf(ctx, res, nil)
 }
 
-func (a workspaceAPI) ensureWorkspaceStartedUnattendedIf(ctx context.Context, res *resolved, allowed func(context.Context) *apiError) *apiError {
+func (a workspaceAPI) ensureWorkspaceStartedUnattendedIf(ctx context.Context, res *resolved, allowed func(context.Context) *apiError, env ...string) *apiError {
 	rt, err := a.mgr.runtimeForUnattended(ctx, res)
 	if err != nil {
 		log.Printf("unattended runtime for ws %s: %v (falling back to normal start)", res.ws.ID, err)
-		return a.ensureWorkspaceStartedRTIf(ctx, res, res.rt, allowed)
+		return a.ensureWorkspaceStartedRTIf(ctx, res, res.rt, allowed, env...)
 	}
-	return a.ensureWorkspaceStartedRTIf(ctx, res, rt, allowed, runtime.UnattendedStartEnv)
+	return a.ensureWorkspaceStartedRTIf(ctx, res, rt, allowed, append([]string{runtime.UnattendedStartEnv}, env...)...)
 }
 
 type startDecisionKey struct{}

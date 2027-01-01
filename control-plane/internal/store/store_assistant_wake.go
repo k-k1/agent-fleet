@@ -18,48 +18,47 @@ type AssistantWake struct {
 	// Version rises with every change, and a booking names the one it was made under.
 	Version int64
 	// NextRun is the booked instant, "" for none, and NextDay the local date it is for. LastDay is the
-	// newest date that was taken.
+	// newest date a start was committed for.
 	NextRun, NextDay, LastDay string
-	// StartDay and StartVersion are the booking a start was last decided for.
-	StartDay     string
-	StartVersion int64
 	// ZoneSeq rises before the time zone can change, ZoneRead is the one Zone was read for.
 	ZoneSeq, ZoneRead int64
+	// ZoneHold is until when a change of the zone may be on its way, "" for none.
+	ZoneHold string
 }
 
 // AssistantWakeStore keeps the bookings. Every write is a compare-and-set, so that two Control Plane
-// replicas take a date once and a change is not undone by a tick that read before it.
+// replicas commit a date once and a change is not undone by a tick that read before it.
 type AssistantWakeStore interface {
 	AssistantWakeOf(ctx context.Context, membershipID string) (AssistantWake, bool, error)
 	// SaveAssistantWake writes w over the row of version from, 0 for none, and never LastDay. false
 	// means that nothing was written: the row changed, or the membership is gone.
 	SaveAssistantWake(ctx context.Context, w AssistantWake, from int64) (bool, error)
 	DueAssistantWakes(ctx context.Context, nowRFC string) ([]AssistantWake, error)
-	// TakeAssistantWake takes the date of the booking w and books next. false: another took it, the row
-	// changed, or the date was taken before.
-	TakeAssistantWake(ctx context.Context, w AssistantWake, nextRun, nextDay string) (bool, error)
-	// DecideAssistantStart records that the workspace is about to be started for the date of w. false: the
-	// permission was withdrawn, the switch paused or the row changed, and nothing may be started. It
-	// writes the row, so every change of the member's is either before this decision or after it.
-	DecideAssistantStart(ctx context.Context, w AssistantWake) (bool, error)
+	// CommitAssistantStart is the one step that takes a date. judge reads the row inside the transaction
+	// that then writes it, so that every change is before the decision or after it. It returns the next
+	// booking, and false to write nothing. false from the call: nothing was committed.
+	CommitAssistantStart(ctx context.Context, membershipID string, judge func(AssistantWake) (nextRun, nextDay string, ok bool)) (bool, error)
 	// MarkAssistantZone says that the time zone may change or is about to be read again, and returns the
-	// new ZoneSeq. Nothing is started until SettleAssistantZone of it, and a reading of an earlier one is
+	// new ZoneSeq. hold, unless "", is until when the change may be on its way. Nothing is started until SettleAssistantZone of it, and a reading of an earlier one is
 	// void. found is false without a row.
-	MarkAssistantZone(ctx context.Context, membershipID string) (seq int64, found bool, err error)
+	MarkAssistantZone(ctx context.Context, membershipID, hold string) (seq int64, found bool, err error)
 	// SettleAssistantZone says that Zone is what was read for seq, unless a newer one was marked.
 	SettleAssistantZone(ctx context.Context, membershipID string, seq int64) error
-	// UnreadAssistantZones are the allowed rows whose zone is still to be read.
-	UnreadAssistantZones(ctx context.Context) ([]AssistantWake, error)
+	// UnreadAssistantZones are the allowed rows whose zone is still to be read or confirmed at now: none
+	// that a change may still be on its way for.
+	UnreadAssistantZones(ctx context.Context, nowRFC string) ([]AssistantWake, error)
+	// ReleaseAssistantZone ends the hold, unless a newer one was set.
+	ReleaseAssistantZone(ctx context.Context, membershipID, hold string) error
 	// RebookAssistantWake moves the booking of w without taking a date.
 	RebookAssistantWake(ctx context.Context, w AssistantWake, nextRun, nextDay string) error
 }
 
-const assistantWakeCols = `SELECT membership_id, wake, paused, hour, zone, version, next_run, next_day, last_day, start_day, start_version, zone_seq, zone_read FROM assistant_wake`
+const assistantWakeCols = `SELECT membership_id, wake, paused, hour, zone, version, next_run, next_day, last_day, zone_seq, zone_read, zone_hold FROM assistant_wake`
 
 func scanAssistantWake(row interface{ Scan(...any) error }) (AssistantWake, error) {
 	var w AssistantWake
 	var wake, paused int
-	err := row.Scan(&w.MembershipID, &wake, &paused, &w.Hour, &w.Zone, &w.Version, &w.NextRun, &w.NextDay, &w.LastDay, &w.StartDay, &w.StartVersion, &w.ZoneSeq, &w.ZoneRead)
+	err := row.Scan(&w.MembershipID, &wake, &paused, &w.Hour, &w.Zone, &w.Version, &w.NextRun, &w.NextDay, &w.LastDay, &w.ZoneSeq, &w.ZoneRead, &w.ZoneHold)
 	w.Wake, w.Paused = wake != 0, paused != 0
 	return w, err
 }
@@ -104,13 +103,14 @@ func (s *SQL) SaveAssistantWake(ctx context.Context, w AssistantWake, from int64
 	return true, tx.Commit()
 }
 
-func (s *SQL) MarkAssistantZone(ctx context.Context, membershipID string) (int64, bool, error) {
+func (s *SQL) MarkAssistantZone(ctx context.Context, membershipID, hold string) (int64, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, false, err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE assistant_wake SET zone_seq=zone_seq+1 WHERE membership_id=?`, membershipID)
+	res, err := tx.ExecContext(ctx, `UPDATE assistant_wake SET zone_seq=zone_seq+1, zone_hold=CASE WHEN ?='' THEN zone_hold ELSE ? END
+		WHERE membership_id=?`, hold, hold, membershipID)
 	if err != nil {
 		return 0, false, err
 	}
@@ -129,8 +129,13 @@ func (s *SQL) SettleAssistantZone(ctx context.Context, membershipID string, seq 
 	return err
 }
 
-func (s *SQL) UnreadAssistantZones(ctx context.Context) ([]AssistantWake, error) {
-	return s.assistantWakes(ctx, assistantWakeCols+` WHERE wake=1 AND zone_seq!=zone_read`)
+func (s *SQL) UnreadAssistantZones(ctx context.Context, nowRFC string) ([]AssistantWake, error) {
+	return s.assistantWakes(ctx, assistantWakeCols+` WHERE wake=1 AND (zone_seq!=zone_read OR zone_hold!='') AND zone_hold<=?`, nowRFC)
+}
+
+func (s *SQL) ReleaseAssistantZone(ctx context.Context, membershipID, hold string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE assistant_wake SET zone_hold='' WHERE membership_id=? AND zone_hold=?`, membershipID, hold)
+	return err
 }
 
 func (s *SQL) DueAssistantWakes(ctx context.Context, nowRFC string) ([]AssistantWake, error) {
@@ -154,26 +159,33 @@ func (s *SQL) assistantWakes(ctx context.Context, query string, args ...any) ([]
 	return out, rows.Err()
 }
 
-func (s *SQL) TakeAssistantWake(ctx context.Context, w AssistantWake, nextRun, nextDay string) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE assistant_wake SET last_day=?, next_run=?, next_day=?
-		WHERE membership_id=? AND version=? AND next_run=? AND last_day<?`,
-		w.NextDay, nextRun, nextDay, w.MembershipID, w.Version, w.NextRun, w.NextDay)
+func (s *SQL) CommitAssistantStart(ctx context.Context, membershipID string, judge func(AssistantWake) (string, string, bool)) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
-	n, err := res.RowsAffected()
-	return n > 0, err
-}
-
-func (s *SQL) DecideAssistantStart(ctx context.Context, w AssistantWake) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE assistant_wake SET start_day=?, start_version=?
-		WHERE membership_id=? AND version=? AND wake=1 AND paused=0 AND zone_seq=zone_read`,
-		w.NextDay, w.Version, w.MembershipID, w.Version)
+	defer tx.Rollback()
+	// The write lock first, so that what judge reads is what is written over.
+	res, err := tx.ExecContext(ctx, `UPDATE assistant_wake SET version=version WHERE membership_id=?`, membershipID)
 	if err != nil {
 		return false, err
 	}
-	n, err := res.RowsAffected()
-	return n > 0, err
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	w, err := scanAssistantWake(tx.QueryRowContext(ctx, assistantWakeCols+` WHERE membership_id=?`, membershipID))
+	if err != nil {
+		return false, err
+	}
+	nextRun, nextDay, ok := judge(w)
+	if !ok {
+		return false, nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE assistant_wake SET last_day=?, next_run=?, next_day=? WHERE membership_id=?`,
+		w.NextDay, nextRun, nextDay, membershipID); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
 }
 
 func (s *SQL) RebookAssistantWake(ctx context.Context, w AssistantWake, nextRun, nextDay string) error {

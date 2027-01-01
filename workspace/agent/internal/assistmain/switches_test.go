@@ -67,43 +67,63 @@ func TestSyncFollowsTheNewestVersion(t *testing.T) {
 	}
 }
 
-// On a date the workspace was started for, the summary is written only while what it was started under
-// stands, whether or not the call about it arrived, and whenever during the run that changes. A start by
-// the member writes it as ever.
-func TestTheStartedDaysSummaryChecksTheBooking(t *testing.T) {
-	booked := Switches{Held: true, Wake: true, Version: 3, StartDay: "2026-12-29", StartVersion: 3}
-	withdrawn := Switches{Held: true, Version: 4, StartDay: "2026-12-29", StartVersion: 3}
+// booked is a fixture at 08:01 of a workspace that was started for the summary of that date.
+func booked(t *testing.T) (*fixture, *[]asked) {
+	f, calls := atEight(t)
+	f.k.booked.Store(bookedFrom("2026-12-29/3"))
+	return f, calls
+}
+
+var asBooked = Switches{Held: true, Wake: true, Version: 3}
+
+// A workspace that was started for a summary writes that one by itself, and only while what it was booked
+// under stands, whether or not the call about it arrived and whenever during the run that changes. One
+// that was started any other way goes by the pause switch alone, whatever the date.
+func TestAStartedWorkspaceWritesOnlyItsBooking(t *testing.T) {
+	withdrawn := Switches{Held: true, Version: 4}
 	type answer struct {
 		s    Switches
 		fail error
 	}
 	for name, c := range map[string]struct {
-		// What the Control Plane answers once the facts were read, and once the Agent collected its own.
-		facts, collected *answer
-		calls            int
-		// before is an answer the Agent heard before the run.
-		before *answer
+		// boot is the value the start carried, "-" for a start by the member.
+		boot string
+		// before is heard before the run, facts once the Control Plane's facts were read, collected once
+		// the Agent's own were.
+		before, facts, collected *answer
+		calls                    int
 	}{
-		"as booked":                  {calls: 1},
-		"withdrawn":                  {facts: &answer{s: withdrawn}},
-		"moved":                      {facts: &answer{s: Switches{Held: true, Wake: true, Version: 4, StartDay: "2026-12-29", StartVersion: 3}}},
-		"paused":                     {facts: &answer{s: Switches{Held: true, Wake: true, Paused: true, Version: 4}}},
-		"withdrawn while collecting": {collected: &answer{s: withdrawn}},
-		"an older answer after":      {before: &answer{s: withdrawn}},
-		"cannot be asked":            {facts: &answer{fail: errors.New("unreachable")}},
-		"cannot be asked later":      {collected: &answer{fail: errors.New("unreachable")}},
-		"started yesterday":          {facts: &answer{s: Switches{Held: true, Version: 4, StartDay: "2026-12-28", StartVersion: 3}}, calls: 1},
+		"as booked":                     {calls: 1},
+		"withdrawn":                     {facts: &answer{s: withdrawn}},
+		"moved":                         {facts: &answer{s: Switches{Held: true, Wake: true, Version: 4}}},
+		"paused":                        {facts: &answer{s: Switches{Held: true, Wake: true, Paused: true, Version: 4}}},
+		"withdrawn while collecting":    {collected: &answer{s: withdrawn}},
+		"an older answer after":         {before: &answer{s: withdrawn}},
+		"cannot be asked":               {facts: &answer{fail: errors.New("unreachable")}},
+		"cannot be asked later":         {collected: &answer{fail: errors.New("unreachable")}},
+		"booked for another date":       {boot: "2026-12-28/3"},
+		"booked for a later date":       {boot: "2026-12-30/3"},
+		"an unreadable booking":         {boot: "x"},
+		"a start by the member":         {boot: "-", facts: &answer{s: withdrawn}, calls: 1},
+		"a start by the member, paused": {boot: "-", facts: &answer{s: Switches{Held: true, Paused: true, Version: 4}}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f, calls := atEight(t)
-			now := answer{s: booked}
+			f, calls := booked(t)
+			switch c.boot {
+			case "":
+			case "-":
+				f.k.booked.Store(bookedFrom(""))
+			default:
+				f.k.booked.Store(bookedFrom(c.boot))
+			}
+			now := answer{s: asBooked}
 			f.k.SwitchesFromCP = func(context.Context) (Switches, error) { return now.s, now.fail }
 			if c.before != nil {
 				now = *c.before
 				if _, err := f.k.Sync(context.Background()); err != nil {
 					t.Fatal(err)
 				}
-				now = answer{s: booked}
+				now = answer{s: asBooked}
 			}
 			f.k.FromCP = func(context.Context) (Handed, error) {
 				if c.facts != nil {
@@ -135,8 +155,8 @@ func TestTheStartedDaysSummaryChecksTheBooking(t *testing.T) {
 
 // The same is asked right before the text goes to the model.
 func TestTheModelCallChecksTheBooking(t *testing.T) {
-	f, calls := atEight(t)
-	now := Switches{Held: true, Wake: true, Version: 3, StartDay: "2026-12-29", StartVersion: 3}
+	f, calls := booked(t)
+	now := asBooked
 	f.k.SwitchesFromCP = func(context.Context) (Switches, error) { return now, nil }
 	f.probe = func() { now.Wake, now.Version = false, 4 }
 	if err := f.k.Morning(context.Background()); err != nil {
@@ -203,5 +223,18 @@ func TestSummaryRunChecksTheBooking(t *testing.T) {
 				t.Errorf("nudged %d", len(f.k.wake))
 			}
 		})
+	}
+}
+
+// A call for a later date books a started workspace anew, and leaves one the member started as it is.
+func TestSummaryRunBooksAStartedWorkspaceAnew(t *testing.T) {
+	for boot, want := range map[string]*booking{"2026-12-26/1": {"2026-12-27", 1}, "": nil} {
+		f, _, _ := switched(t)
+		f.k.booked.Store(bookedFrom(boot))
+		w := httptest.NewRecorder()
+		handleSummaryRun(w, httptest.NewRequest(http.MethodPost, "/assistant/summary-run", strings.NewReader(`{"date":"2026-12-27","version":1}`)), f.k)
+		if got := f.k.booked.Load(); got == nil != (want == nil) || got != nil && *got != *want {
+			t.Errorf("boot %q: %+v", boot, got)
+		}
 	}
 }

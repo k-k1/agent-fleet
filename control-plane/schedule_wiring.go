@@ -75,9 +75,9 @@ func (c scheduleCPAdapter) StartUnattended(ctx context.Context, w *schedsrv.Work
 	return scheduleErr(c.workspaces().ensureWorkspaceStartedUnattendedIf(ctx, resolvedOfSchedule(w), may))
 }
 
-func (c scheduleCPAdapter) StartUnattendedDecided(ctx context.Context, w *schedsrv.Workspace, decide func(context.Context) *schedsrv.APIError) *schedsrv.APIError {
+func (c scheduleCPAdapter) StartUnattendedDecided(ctx context.Context, w *schedsrv.Workspace, env []string, decide func(context.Context) *schedsrv.APIError) *schedsrv.APIError {
 	ctx = withStartDecision(ctx, func(ctx context.Context) *apiError { return fromScheduleErr(decide(ctx)) })
-	return scheduleErr(c.workspaces().ensureWorkspaceStartedUnattendedIf(ctx, resolvedOfSchedule(w), nil))
+	return scheduleErr(c.workspaces().ensureWorkspaceStartedUnattendedIf(ctx, resolvedOfSchedule(w), nil, env...))
 }
 
 func (c scheduleCPAdapter) UnderLifecycle(ctx context.Context, w *schedsrv.Workspace, op func(context.Context) *schedsrv.APIError) *schedsrv.APIError {

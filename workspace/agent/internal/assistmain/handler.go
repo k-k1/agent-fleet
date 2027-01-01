@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"slices"
 	"time"
 
@@ -42,6 +43,9 @@ var agentKeeper = &Keeper{Path: recordPath, Seed: seedPath, Now: time.Now, Colle
 		ctx = usagex.WithTag(ctx, usagex.Tag{Feature: usagex.FeatureAssistantSummary, Trigger: trigger})
 		return chatx.OneShotDenyAllTo(ctx, to, allowed, usagex.FeatureAssistantSummary, chatx.OneShotProse, persona, prompt)
 	}}
+
+// What this start of the workspace was for, which only its environment says.
+func init() { agentKeeper.booked.Store(bookedFrom(os.Getenv(startEnv))) }
 
 // HandleOpen is POST /assistant/main. Only the Control Plane calls it, with its own facts; a POST
 // because the first call of a day writes that day's summary. Only one with the member's mark can have

@@ -101,6 +101,9 @@ func (f *assistantWakeFixture) replica(now time.Time) func() {
 	mgr := &manager{store: f.st, rtFactory: f.mgr.rtFactory, conns: newConnRegistry(), rts: map[string]cachedRT{}}
 	firer := schedsrv.NewWakeFirer(newScheduleCP(mgr), time.Nanosecond, time.Second)
 	f.t.Cleanup(firer.WaitReleases)
+	// The clock goes on from now.
+	made := time.Now()
+	firer.Clock = func() time.Time { return now.Add(time.Since(made)) }
 	due := firer.AssistantWakes(f.t.Context(), now)
 	return func() {
 		for _, run := range due {
@@ -135,6 +138,7 @@ func TestAssistantWakeRunsOnTheTick(t *testing.T) {
 	f.book()
 	firer := schedsrv.NewWakeFirer(newScheduleCP(f.mgr), time.Nanosecond, time.Second)
 	t.Cleanup(firer.WaitReleases)
+	firer.Clock = func() time.Time { return assistantSlot }
 	schedsrv.New(f.st, firer, time.Minute).WithAssistantWake(firer.AssistantWakes).TickAt(t.Context(), assistantSlot)
 	deadline := time.Now().Add(10 * time.Second)
 	for len(f.sent()) == 0 && time.Now().Before(deadline) {
@@ -212,7 +216,7 @@ func TestAssistantWakeIsDecidedAtTheStart(t *testing.T) {
 		f := newAssistantWakeFixture(t)
 		f.book()
 		f.replica(assistantSlot)()
-		if w := f.row(); f.rt.starts.Load() != 1 || w.StartDay != "2027-01-02" || w.StartVersion != 1 {
+		if w := f.row(); f.rt.starts.Load() != 1 || w.LastDay != "2027-01-02" {
 			t.Errorf("starts = %d, row = %+v", f.rt.starts.Load(), w)
 		}
 	})
@@ -352,7 +356,7 @@ func TestAssistantWakeUnreadTimeZone(t *testing.T) {
 	// A newer change is marked while this reading is on its way.
 	f.voice = `{"zone":"Europe/Paris"}`
 	f.onVoice = func() {
-		if _, _, err := f.st.MarkAssistantZone(t.Context(), mid); err != nil {
+		if _, _, err := f.st.MarkAssistantZone(t.Context(), mid, ""); err != nil {
 			t.Error(err)
 		}
 	}
@@ -410,19 +414,75 @@ func TestAssistantWakeMissedOrRunning(t *testing.T) {
 		f := newAssistantWakeFixture(t)
 		f.book()
 		f.replica(assistantSlot.Add(time.Hour))()
-		if w := f.row(); f.rt.starts.Load() != 0 || len(f.sent()) != 0 || w.LastDay != "2027-01-02" || w.NextDay != "2027-01-03" {
+		if w := f.row(); f.rt.starts.Load() != 0 || len(f.sent()) != 0 || w.LastDay != "" || w.NextDay != "2027-01-03" {
 			t.Errorf("starts = %d, row = %+v", f.rt.starts.Load(), w)
 		}
 	})
+	// A running workspace is not started, and is told: one that an earlier summary started writes what it
+	// is booked for alone.
 	t.Run("running", func(t *testing.T) {
 		f := newAssistantWakeFixture(t)
 		f.book()
 		f.rt.running.Store(true)
 		f.replica(assistantSlot)()
-		if f.rt.starts.Load() != 0 || len(f.sent()) != 0 {
-			t.Errorf("starts = %d, told = %v", f.rt.starts.Load(), f.sent())
+		f.replica(assistantSlot)()
+		if told := f.sent(); f.rt.starts.Load() != 0 || len(told) != 1 || f.row().LastDay != "2027-01-02" {
+			t.Errorf("starts = %d, told = %v", f.rt.starts.Load(), told)
 		}
 	})
+}
+
+// The clock is read where the start is committed: what the tick did before does not count.
+func TestAssistantWakeIsJudgedByTheClockAtTheCommit(t *testing.T) {
+	f := newAssistantWakeFixture(t)
+	f.book()
+	firer := schedsrv.NewWakeFirer(newScheduleCP(f.mgr), time.Nanosecond, time.Second)
+	t.Cleanup(firer.WaitReleases)
+	// The tick's time is within the hour, and the hour has passed once its work reaches the start.
+	firer.Clock = func() time.Time { return assistantSlot.Add(time.Hour) }
+	for _, run := range firer.AssistantWakes(t.Context(), assistantSlot.Add(59*time.Minute+59*time.Second)) {
+		run(t.Context())
+	}
+	if f.rt.starts.Load() != 0 || f.row().LastDay != "" {
+		t.Errorf("starts = %d, row = %+v", f.rt.starts.Load(), f.row())
+	}
+}
+
+// A zone marked after the due rows were read takes no date: the same date can still be had at its hour in
+// the zone that is read.
+func TestAssistantWakeAStaleReadingTakesNoDate(t *testing.T) {
+	f := newAssistantWakeFixture(t)
+	f.book()
+	run := f.replica(assistantSlot)
+	if _, _, err := f.st.MarkAssistantZone(t.Context(), f.ws.MembershipID, ""); err != nil {
+		t.Fatal(err)
+	}
+	run()
+	if f.rt.starts.Load() != 0 || f.row().LastDay != "" {
+		t.Errorf("starts = %d, row = %+v", f.rt.starts.Load(), f.row())
+	}
+}
+
+// The scheduler does not read a zone while its change may still be on the way, and reads it afterwards, so
+// that a change whose own follow-up was lost is picked up.
+func TestAssistantWakeDoesNotReadAZoneBeingWritten(t *testing.T) {
+	f := newAssistantWakeFixture(t)
+	f.book()
+	f.rt.running.Store(true)
+	s := schedsrv.AssistantSwitches{Store: f.st, Client: agentHTTPClient, Now: func() time.Time { return assistantSlot.Add(-time.Minute) }}
+	if err := s.MarkZone(t.Context(), f.ws.MembershipID); err != nil {
+		t.Fatal(err)
+	}
+	f.replica(assistantSlot)()
+	if w := f.row(); w.ZoneSeq == w.ZoneRead || w.LastDay != "" {
+		t.Fatalf("the old zone was settled: %+v", w)
+	}
+	// The Agent saves the change, and the Control Plane that sent it is gone.
+	f.voice = `{"zone":"Asia/Tokyo"}`
+	f.replica(assistantSlot.Add(3 * time.Minute))()
+	if w := f.row(); w.Zone != "Asia/Tokyo" || w.ZoneSeq != w.ZoneRead || w.ZoneHold != "" {
+		t.Errorf("row = %+v", w)
+	}
 }
 
 // An Agent from before this is not started for it again.
