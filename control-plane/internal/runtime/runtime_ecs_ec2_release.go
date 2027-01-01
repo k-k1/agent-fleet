@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -71,7 +72,7 @@ func (e *ecsEC2Runtime) releaseSlotSince(ctx context.Context, gen int64) error {
 	// this replica or another, finds the home gone once it gets it and fails without
 	// touching the slot. Everything below runs on lctx: a lease lost to another CP stops
 	// it before the detach.
-	lctx, unlock, err := e.lockForRelease(ctx)
+	lctx, unlock, err := e.lockForRelease(ctx, homeLockMount)
 	if err != nil {
 		return err
 	}
@@ -113,20 +114,8 @@ func (e *ecsEC2Runtime) releaseSlotSince(ctx context.Context, gen int64) error {
 		// alone, and a task starting on it needs these still in place.
 		e.umountMemberEFS(ctx, instanceID)
 	}
-	// Asked here, not left to the context: its end is a timer's callback, which a goroutine
-	// resumed past the deadline can outrun, and a detach after the lease is gone is the one
-	// step that must not happen.
-	if err := homeGuardOf(ctx).check(); err != nil {
+	if err := e.detachForRelease(ctx, volumeID, instanceID, gen); err != nil {
 		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if _, err := e.ec2.DetachVolume(ctx, &ec2.DetachVolumeInput{
-		VolumeId:   aws.String(volumeID),
-		InstanceId: aws.String(instanceID),
-	}); err != nil {
-		return fmt.Errorf("detach %s: %w", volumeID, err)
 	}
 	// The home is off the slot: what follows is bookkeeping, owed even if the lease is
 	// lost now.
@@ -135,12 +124,46 @@ func (e *ecsEC2Runtime) releaseSlotSince(ctx context.Context, gen int64) error {
 	return nil
 }
 
+// detachForRelease is the release's detach, under the claim lock inside the caller's mount
+// lock. A quarantine that could not have the mount lock looks for the home on the box and
+// re-tags the box under the claim lock alone (quarantineHome). Were the home to come off
+// between the two, the box could be another member's when the tag lands. This way the tag is
+// written before the detach, where an eviction reads it before it hands the box on, or the
+// quarantine finds the home gone.
+func (e *ecsEC2Runtime) detachForRelease(ctx context.Context, volumeID, instanceID string, gen int64) error {
+	cctx, unlock, err := e.lockForRelease(ctx, homeLockClaim)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	// Again, because the lock may have been waited for, and a Start counts itself under it. The
+	// home stays attached and unmounted: that Start mounts it once the mount lock is free.
+	if moved, err := e.startedSince(cctx, gen); err != nil {
+		return homeGuardOf(cctx).outcome(err)
+	} else if moved {
+		return fmt.Errorf("%s was started again while releasing its slot; leaving it attached", e.base.name)
+	}
+	// Asked here, not left to the context: its end is a timer's callback, which a goroutine
+	// resumed past the deadline can outrun, and a detach after either lease is gone is the one
+	// step that must not happen.
+	if err := cmp.Or(homeGuardOf(ctx).check(), homeGuardOf(cctx).check(), cctx.Err()); err != nil {
+		return err
+	}
+	if _, err := e.ec2.DetachVolume(cctx, &ec2.DetachVolumeInput{
+		VolumeId:   aws.String(volumeID),
+		InstanceId: aws.String(instanceID),
+	}); err != nil {
+		return fmt.Errorf("detach %s: %w", volumeID, err)
+	}
+	return nil
+}
+
 // errSlotNotReady is a release that cannot take the home now: its quarantined slot has not
 // stopped, or something else holds the home's lock. Another slot may do meanwhile.
 var errSlotNotReady = errors.New("the slot holding the home cannot be released yet")
 
 // oneLookBudget bounds each wait of a release with somewhere else to go (tasksGoneOneLook):
-// the mount lock, which a command SSM never answered can hold for minutes, and the calls that
+// the home's locks (a command SSM never answered can hold the mount lock for minutes), and the calls that
 // stop a quarantined slot, which AWS may leave unanswered.
 const oneLookBudget = 5 * time.Second
 
@@ -166,12 +189,12 @@ func withinOneLook(ctx context.Context, fn func(context.Context) error) error {
 	return err
 }
 
-// lockForRelease takes the mount lock, waiting only briefly for a one-look release.
-func (e *ecsEC2Runtime) lockForRelease(ctx context.Context) (context.Context, func(), error) {
+// lockForRelease takes one of the home's locks, waiting only briefly for a one-look release.
+func (e *ecsEC2Runtime) lockForRelease(ctx context.Context, which string) (context.Context, func(), error) {
 	if !oneLook(ctx) {
-		return e.lockHome(ctx, homeLockMount)
+		return e.lockHome(ctx, which)
 	}
-	lctx, unlock, err := e.lockBounded(ctx, homeLockMount, e.base.name, oneLookBudget)
+	lctx, unlock, err := e.lockBounded(ctx, which, e.base.name, oneLookBudget)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: %w", errSlotNotReady, err)
 	}
@@ -207,7 +230,7 @@ func (e *ecsEC2Runtime) stopIfQuarantined(ctx context.Context, volumeID, instanc
 	if role != ec2RoleQuarantined || state != ec2types.InstanceStateNameRunning {
 		return nil
 	}
-	lctx, unlock, err := e.lockForRelease(ctx)
+	lctx, unlock, err := e.lockForRelease(ctx, homeLockMount)
 	if err != nil {
 		return err
 	}
