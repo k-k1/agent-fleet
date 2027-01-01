@@ -1,6 +1,7 @@
 package userinstr
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -205,5 +206,74 @@ func TestLoadIsOneState(t *testing.T) {
 	}
 	if (s.Text == "old\n") != s.Enabled() {
 		t.Fatalf("a mixed state: %q enabled=%v", s.Text, s.Enabled())
+	}
+}
+
+// A file written between the comparison and the copy: the save is refused, not reported as done.
+func TestEditThatFindsTheFileWrittenIsAConflict(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if err := Edit(change("", "old\n", true)); err != nil {
+		t.Fatal(err)
+	}
+	afterCommit = func() {
+		afterCommit = nil
+		if err := os.WriteFile(notesPath(), []byte("from a session\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Edit(change("old\n", "mine\n", false)); !errors.Is(err, ErrConflict) {
+		t.Fatalf("want ErrConflict, got %v", err)
+	}
+	if s := Load(); s.Text != "from a session\n" || !s.Enabled() {
+		t.Fatalf("state: %+v", s)
+	}
+	if _, err := os.Stat(pendingPath()); !os.IsNotExist(err) {
+		t.Fatalf("the refused save is still pending: %v", err)
+	}
+}
+
+func TestKeptSaveNamesTheNewestOne(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	setOneAside := func(text string) string {
+		t.Helper()
+		journal, err := json.Marshal(pendingState{Text: &text, TextWas: "not what is there"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeFile(pendingPath(), journal, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := SaveText("current\n"); err != nil {
+			t.Fatal(err)
+		}
+		if err := Recover(); err != nil {
+			t.Fatal(err)
+		}
+		return KeptSave()
+	}
+	first, second := setOneAside("first\n"), setOneAside("second\n")
+	if first == second {
+		t.Fatalf("both answer %q", first)
+	}
+	if b, err := os.ReadFile(second); err != nil || !strings.Contains(string(b), "second") {
+		t.Fatalf("%q: %q %v", second, b, err)
+	}
+	if b, err := os.ReadFile(first); err != nil || !strings.Contains(string(b), "first") {
+		t.Fatalf("the earlier one is gone: %q %v", b, err)
+	}
+}
+
+// Blanks over the limit are too large, as they were, and leave the body.
+func TestEditRefusesBlanksOverTheLimit(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if err := Edit(change("", "old\n", true)); err != nil {
+		t.Fatal(err)
+	}
+	was, now := "old\n", strings.Repeat(" ", MaxBytes+1)
+	if err := Edit(Changes{Text: &TextChange{Was: &was, Now: &now}}); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("want ErrTooLarge, got %v", err)
+	}
+	if got := Load().Text; got != "old\n" {
+		t.Fatalf("text = %q", got)
 	}
 }

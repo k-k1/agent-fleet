@@ -56,9 +56,8 @@ var ErrConflict = errors.New("instructions changed since they were read")
 
 func pendingPath() string { return filepath.Join(paths.AgentConfigDir(), "user-notes.pending.json") }
 
-func keptPath() string {
-	return filepath.Join(paths.AgentConfigDir(), "user-notes.not-applied.json")
-}
+// A set-aside journal is named by the time it was set aside, so the names sort by age.
+const keptPrefix, keptTime = "user-notes.not-applied-", "20060102T150405.000000000"
 
 // pendingState holds only the halves a save changes: a file it does not change is left as whoever
 // wrote it last has it, and is not held to the size limit again.
@@ -164,7 +163,11 @@ func recoverLocked() error {
 	if f.stale {
 		return setAside()
 	}
-	p := f.pending
+	return apply(*f.pending)
+}
+
+// apply copies a journal into its files and removes it.
+func apply(p pendingState) error {
 	if p.Text != nil {
 		if err := writeOrRemove(notesPath(), textBytes(*p.Text)); err != nil {
 			return err
@@ -184,11 +187,8 @@ func recoverLocked() error {
 
 // setAside keeps a journal that no longer applies under its own name, dated now (see KeptSave).
 func setAside() error {
-	kept := keptPath()
-	if _, err := os.Lstat(kept); err == nil {
-		kept = strings.TrimSuffix(kept, ".json") + "-" + time.Now().UTC().Format("20060102T150405.000000000") + ".json"
-	}
 	now := time.Now()
+	kept := filepath.Join(paths.AgentConfigDir(), keptPrefix+now.UTC().Format(keptTime)+".json")
 	if err := os.Chtimes(pendingPath(), now, now); err != nil {
 		return err
 	}
@@ -199,10 +199,20 @@ func setAside() error {
 	return syncDir(filepath.Dir(kept))
 }
 
-// KeptSave is the path of a save that was set aside and that the member has not saved over since,
-// "" for none.
+// KeptSave is the path of the newest save that was set aside, while the member has not saved over
+// it since; "" for none.
 func KeptSave() string {
-	kept, err := os.Stat(keptPath())
+	entries, err := os.ReadDir(paths.AgentConfigDir()) // sorted by name
+	if err != nil {
+		return ""
+	}
+	newest := ""
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), keptPrefix) {
+			newest = filepath.Join(paths.AgentConfigDir(), e.Name())
+		}
+	}
+	kept, err := os.Stat(newest)
 	if err != nil {
 		return ""
 	}
@@ -211,13 +221,13 @@ func KeptSave() string {
 			return ""
 		}
 	}
-	return keptPath()
+	return newest
 }
 
 // Edit applies c when every value it names still is what its sender saw, and writes all of it or
 // none. A value that already equals the new one also passes, so that sending the same edit again
-// (the answer was lost) is not a conflict. ErrConflict, ErrTooLarge and ErrBadEdit leave the
-// state as it was.
+// (the answer was lost) is not a conflict. ErrConflict, ErrTooLarge, ErrUnreadable and ErrBadEdit
+// leave the state as it was.
 func Edit(c Changes) error {
 	if err := c.check(); err != nil {
 		return err
@@ -235,11 +245,13 @@ func Edit(c Changes) error {
 	var next pendingState
 	if t := c.Text; t != nil {
 		now := stored(*t.Now)
+		// Measured before a body of blanks becomes no body: over the limit it must not clear one.
+		size := len(normalize(*t.Now))
 		// []rune turns each invalid byte into U+FFFD, which is what the sender was shown.
 		if have := string([]rune(cur.Text)); have != *t.Was && have != now {
 			return ErrConflict
 		}
-		if len(now) > MaxBytes {
+		if size > MaxBytes {
 			return ErrTooLarge
 		}
 		next.Text, next.TextWas = &now, fingerprint(cur.textRaw)
@@ -270,13 +282,32 @@ func Edit(c Changes) error {
 	if err := writeFile(pendingPath(), append(b, '\n'), 0o600); err != nil {
 		return err
 	}
-	// Committed: from here the new state is what Load answers, so a failure to copy it into the
-	// two files is not a failed save.
-	if err := recoverLocked(); err != nil {
+	if afterCommit != nil {
+		afterCommit()
+	}
+	// The files are looked at once more before they are written: one written since they were
+	// compared (by a session, which takes no lock) makes this a conflict, and this save, which
+	// its sender still holds, is withdrawn rather than set aside.
+	f, err := snapshot()
+	if err == nil && f.stale {
+		err = ErrConflict
+	}
+	if err != nil {
+		if rerr := writeOrRemove(pendingPath(), nil); rerr != nil {
+			return errors.Join(err, rerr)
+		}
+		return err
+	}
+	// From here the new state is what Load answers, so a failure to copy it into the two files is
+	// not a failed save.
+	if err := apply(next); err != nil {
 		log.Printf("user instructions: the save is kept in %s until the files can be written: %v", pendingPath(), err)
 	}
 	return nil
 }
+
+// afterCommit is a test hook, called between the journal's rename and the writing of the files.
+var afterCommit func()
 
 func (c Changes) check() error {
 	if c.Text == nil && c.Enabled == nil && len(c.Targets) == 0 {

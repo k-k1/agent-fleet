@@ -100,6 +100,8 @@ func TestPutIsRefusedAndAsksForAReload(t *testing.T) {
 // The edit route is the member's: a session holds AGENT_TOKEN but not the Control Plane's mark.
 func TestEditRouteRefusesAnUnsignedRequest(t *testing.T) {
 	instrEnv(t)
+	// A workspace with keys: without them the route answers 503, as on a machine with none set.
+	memberorigintest.Install(t)
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest("POST", "/user-notes/edit", strings.NewReader(`{"text":{"was":"","now":"from a session"}}`))
 	r.Header.Set("Content-Type", "application/json")

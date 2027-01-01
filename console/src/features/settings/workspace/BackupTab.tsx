@@ -189,7 +189,9 @@ function Backup() {
       ),
       confirmLabel: tr("backup.import_do"),
     });
-    if (!ok) return;
+    // Every write below goes to the tenant selected when it is sent: after a switch nothing more is
+    // written, and this run says nothing to the tab that took its place.
+    if (!ok || !held()) return;
 
     setBusy(true);
     const lines: string[] = [];
@@ -206,10 +208,12 @@ function Backup() {
         );
       }
       if (wantSsm && s.ssm) {
-        lines.push(...(await importSsm(s.ssm, tr)));
+        lines.push(...(await importSsm(s.ssm, tr, held)));
+        if (!held()) return;
       }
       if (wantGcp && s.gcpProfiles) {
-        lines.push(...(await importGcp(s.gcpProfiles, tr)));
+        lines.push(...(await importGcp(s.gcpProfiles, tr, held)));
+        if (!held()) return;
       }
       if (wantInstr && s.instructions) {
         // A request that dies here must not take the report of the sections already applied along.
@@ -229,6 +233,7 @@ function Backup() {
           lines.push(tr("backup.res_instructions_unknown"));
         }
       }
+      if (!held()) return;
       setResult(lines);
       if (instructionsLeft) {
         // The file stays, with only the part that is left ticked.
@@ -400,11 +405,13 @@ function Pick({
 async function importSsm(
   section: NonNullable<BundleSections["ssm"]>,
   tr: Tr,
+  held: () => boolean,
 ): Promise<string[]> {
+  if (!held()) return [];
   const cur = await loadSsmLists();
   if (!cur) return [tr("backup.res_ssm_unread")];
   const plan = planSsmImport(section, cur.profiles, cur.hosts);
-  const c = countOutcomes(await executeSsmPlan(plan, cur.profiles));
+  const c = countOutcomes(await executeSsmPlan(plan, cur.profiles, { cancelled: () => !held() }));
   const skipped = plan.skippedProfiles.length + plan.skippedHosts.length;
   const lines = [tr("backup.res_ssm", { profiles: c.profiles, hosts: c.hosts, skipped })];
   const notIn = c.failed + c.unknown + c.skipped_source + c.not_run;
@@ -417,12 +424,15 @@ async function importSsm(
 async function importGcp(
   section: NonNullable<BundleSections["gcpProfiles"]>,
   tr: Tr,
+  held: () => boolean,
 ): Promise<string[]> {
+  if (!held()) return [];
   const cur = await listGcpProfiles();
   const plan = planGcpImport(section, Array.isArray(cur) ? cur : []);
   let added = 0;
   let failed = 0;
   for (const p of plan.profiles) {
+    if (!held()) break;
     const res = await createGcpProfile(p);
     if (res.ok) added++;
     else failed++;

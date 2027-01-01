@@ -20,6 +20,7 @@ vi.mock("../../../core/api/client.ts", () => ({
   errDetail: (e: { message?: string }) => e?.message || "",
   isTransientErr: () => false,
   getTenant: () => "t1",
+  setTenant: () => {},
 }));
 let running = true;
 vi.mock("../../../core/store/workspace.ts", () => ({
@@ -27,9 +28,12 @@ vi.mock("../../../core/store/workspace.ts", () => ({
   wsStartBusy: () => false,
 }));
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
-vi.mock("../../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => () => Promise.resolve(true) }));
+let confirm: () => Promise<boolean> = () => Promise.resolve(true);
+vi.mock("../../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => () => confirm() }));
 
 import { BackupTab } from "./BackupTab.tsx";
+import { getSettings, setSettings } from "../../../lib/settings.ts";
+import { useScopeSwitches, useTenantStore } from "../../../core/store/tenant.ts";
 import { BUNDLE_KIND, BUNDLE_VERSION } from "./settingsBundle.ts";
 
 const bundle = {
@@ -82,6 +86,8 @@ const picks = () => Array.from(document.querySelectorAll<HTMLInputElement>(".bac
 
 beforeEach(() => {
   running = true;
+  confirm = () => Promise.resolve(true);
+  useTenantStore.setState({ tenant: "" });
   gcpRows = [];
   api.mockReset();
   rawJSON.mockReset();
@@ -292,5 +298,58 @@ describe("BackupTab", () => {
     });
     expect(document.querySelectorAll(".backup-result li").length).toBe(2);
     expect(picks().map((p) => p.checked)).toEqual([false, true]);
+  });
+
+  const switchTenant = () =>
+    act(async () => {
+      useTenantStore.setState({ tenant: "other-tenant" });
+      useScopeSwitches.setState((st) => ({ n: st.n + 1 }));
+    });
+  const importFile = async (sections: Record<string, unknown>) => {
+    await mount();
+    await pickFile(JSON.stringify({ ...bundle, sections }));
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>(".backup-preview button.primary")!.click();
+    });
+  };
+
+  it("writes nothing when the tenant is switched while the confirmation is open", async () => {
+    let answer!: (ok: boolean) => void;
+    confirm = () => new Promise((r) => (answer = r));
+    setSettings({ termSize: 12 });
+    await importFile({ ...bundle.sections, instructions: { text: "t\n", enabled: true, targets: {} } });
+    await switchTenant();
+    await act(async () => {
+      answer(true);
+    });
+    expect(rawJSON).not.toHaveBeenCalled();
+    expect(apiJSON).not.toHaveBeenCalled();
+    expect(getSettings().termSize).toBe(12);
+    expect(document.querySelector(".backup-result")).toBeNull();
+  });
+
+  it.each([
+    [
+      "Google Cloud profile",
+      { gcpProfiles: ["one", "two"].map((label) => ({ label, project: "p-" + label, loginMethod: "google" })) },
+    ],
+    ["AWS profile", { ssm: { profiles: bundle.sections.ssm.profiles.map((p, i) => ({ ...p, label: "p" + i })), hosts: [] } }],
+  ])("sends no further %s after the tenant is switched", async (_, sections) => {
+    let reply!: () => void;
+    rawJSON.mockImplementation(
+      () => new Promise((r) => (reply = () => r(new Response(JSON.stringify({ id: "n" }), { status: 201 })))),
+    );
+    await importFile({ ...sections, instructions: { text: "t\n", enabled: true, targets: {} } });
+    expect(rawJSON).toHaveBeenCalledTimes(1);
+    await switchTenant();
+    await act(async () => {
+      reply();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(rawJSON).toHaveBeenCalledTimes(1);
+    expect(apiJSON).not.toHaveBeenCalled();
+    expect(document.querySelector(".backup-result")).toBeNull();
   });
 });
