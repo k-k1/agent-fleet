@@ -44,6 +44,20 @@ describe("limitRows", () => {
 });
 
 describe("recordUsageReading", () => {
+  it("drops the last good reading when a later answer is for another login, or for none", () => {
+    const good = { ok: true, fiveHour: { pct: 5, resetsAt: "x" } };
+    const login = (epoch: string) => ({ limits: { kinds: { claude: { epoch, units: [] } } } });
+    const after = (next: object) => {
+      useUsageReadings.setState({ tenant: "", byKind: {} });
+      recordUsageReading("a", "claude", { ...good, ...login("e1") }, 1);
+      recordUsageReading("a", "claude", { ok: false, authed: true, ...next }, 2);
+      return readingsFor(useUsageReadings.getState(), "a").claude.reading.ok;
+    };
+    expect(after(login("e1"))).toBe(true);
+    expect(after({})).toBe(true);
+    expect(after(login("e2"))).toBe(false);
+    expect(after({ authed: false })).toBe(false);
+  });
   it("keeps the last good reading across a failed read, and drops another tenant's", () => {
     useUsageReadings.setState({ tenant: "", byKind: {} });
     recordUsageReading("a", "claude", { ok: true, fiveHour: { pct: 5, resetsAt: "x" } }, 1);

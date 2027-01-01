@@ -2,6 +2,7 @@
 // provider, from the live catalogue alone, so what the policy forbids is in neither (ADR 0138 D10a).
 import type { MsgKey, t } from "../../../lib/i18n/index.ts";
 import { limitRows } from "../../home/glance.ts";
+import { loginAccount } from "../parts/loginAccount.ts";
 import type { StoredReading } from "../../../app/wsbar/usageReadings.ts";
 import { PROVIDER_NAME } from "../items/connections.ts";
 import { itemText } from "../items/title.ts";
@@ -90,6 +91,10 @@ export function quotaLeft(
   if (!login || routeState(kind, login, access) !== "usable") return null;
   const row = limitRows(readings, now, tr).find((r) => r.kind === kind);
   const reading = readings[kind]?.reading;
+  // A sign-in elsewhere (an agent's own /login) is known here before the next poll reads its limits.
+  const account = loginAccount(access.conns, kind);
+  const readFor = (reading?.user ?? reading?.account)?.toLowerCase();
+  if (account && readFor && account !== readFor) return null;
   const ageOf = (observedAt: string | undefined) => {
     if (observedAt) return Math.max(0, (now - Date.parse(observedAt)) / 1000);
     // A windowed reading's own age does not date a window: claude's is the last redraw, which repeats

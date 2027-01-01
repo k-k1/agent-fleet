@@ -76,7 +76,8 @@ afterEach(() => {
   toast.mockReset();
   useSettingsUI.setState({ settingsTarget: null, settingsSection: "display" });
   setSettings(settingsDefaults());
-  resetConnectionsCache();
+  // Another member: forgets the last logins seen too, or the next test's would count as a change.
+  useTenantStore.setState((s) => ({ identityRev: s.identityRev + 1 }));
   useUsageReadings.setState({ tenant: "", byKind: {} });
 });
 
@@ -476,6 +477,27 @@ describe("the connection status", () => {
       read({ ok: true, authed: true, fiveHour: { pct: 0, resetsAt: soon(), stale: true }, sevenDay: { pct: 40, resetsAt: soon() } });
       await mount();
       expect(left("claude")).toContain(t("agentpage.left", { label: t("wsbar.usage.claude.week"), pct: 60 }));
+    });
+
+    it("is not given when it was read for another account than the one signed in", async () => {
+      read({ ok: true, authed: true, user: "A@example.com", fiveHour: { pct: 38, resetsAt: soon() } });
+      conns = { claude: { connected: true, email: "a@example.com" }, codex: {} };
+      await mount();
+      expect(left("claude")).toContain("62");
+      act(() => read({ ok: true, authed: true, user: "b@example.com", fiveHour: { pct: 38, resetsAt: soon() } }));
+      expect(left("claude")).toBe("—");
+    });
+
+    it("compares GitHub Copilot's account with the GitHub connection's", async () => {
+      kinds = catalogOf([{ kind: "copilot", fixedRoutes: ["copilot-login"], usableRoutes: ["copilot-login"] }]);
+      conns = { copilot: { connected: true }, github: { connected: true, username: "octo-a" } };
+      const quotas = [{ id: "premium_interactions", remainingPct: 41 }];
+      const readAs = (user: string) => recordUsageReading(useTenantStore.getState().tenant, "copilot", { ok: true, authed: true, ageSec: 5, user, quotas });
+      readAs("octo-a");
+      await mount();
+      expect(left("copilot")).toContain("41");
+      act(() => readAs("octo-b"));
+      expect(left("copilot")).toBe("—");
     });
 
     it("is not given for a login that has expired", async () => {

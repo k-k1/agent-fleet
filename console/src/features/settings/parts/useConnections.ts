@@ -2,7 +2,10 @@ import { useCallback } from "react";
 import { create } from "zustand";
 import { getConnections } from "../connect/connectApi.ts";
 import { isOk } from "../api.ts";
+import { loginAccount } from "./loginAccount.ts";
 import { useTenantStore } from "../../../core/store/tenant.ts";
+import { dropUsageAnswers, refreshUsage } from "../../../app/wsbar/usageAll.ts";
+import { dropUsageReadings } from "../../../app/wsbar/usageReadings.ts";
 import { useWorkspaceStore } from "../../../core/store/workspace.ts";
 import { useSettingsUI } from "../store.ts";
 import type { ConnectionsStatus, ProviderConn } from "../../../types/session.ts";
@@ -86,10 +89,33 @@ useWorkspaceStore.subscribe?.((s, prev) => {
   if (s.state !== "running" && prev.state === "running") resetConnectionsCache();
 });
 
+// A subscription's limits belong to one login. When an agent's changes, what was read for the former
+// one is dropped, its answers still out included, and the limits are read again. The last login seen
+// outlives a cleared snapshot, so a sign-in while the workspace restarted is noticed too.
+const LIMITED = ["claude", "codex", "muse", "agy", "copilot"] as const;
+const lastLogin = new Map<string, string>();
+useConnectionsCache.subscribe((s, prev) => {
+  if (!s.conns || s.conns === prev.conns) return;
+  for (const kind of LIMITED) {
+    const c = s.conns[kind];
+    if (!c) continue;
+    const login = JSON.stringify([!!c.connected, loginAccount(s.conns, kind)]);
+    const was = lastLogin.get(kind);
+    lastLogin.set(kind, login);
+    if (was === undefined || was === login) continue;
+    dropUsageAnswers(kind);
+    dropUsageReadings(kind);
+    void refreshUsage(useTenantStore.getState().tenant, kind);
+  }
+});
+
 // Switching tenant or member does not reload the page: the old snapshot (account emails and
 // all) must not show under the new one, and its requests still out must not land.
 useTenantStore.subscribe?.((s, prev) => {
-  if (s.tenant !== prev.tenant || s.identityRev !== prev.identityRev) resetConnectionsCache();
+  if (s.tenant !== prev.tenant || s.identityRev !== prev.identityRev) {
+    resetConnectionsCache();
+    lastLogin.clear(); // another member's logins are not a change of these
+  }
 });
 
 export function useConnections() {
