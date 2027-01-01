@@ -248,3 +248,16 @@ avoid, and holding answers back could cause it.
 - Every session that receives the block spends its tokens.
 - The Fleet Operator and the coordinator overlap until 0159 retires the operator.
 - These records get a note when the part that changes them is built: 0021 (a schedule that reuses a project's session gets no replacement), 0073 (which children join a project, and what a pause refuses), 0097 (a stopped coordinator is not archived for its age), 0108 (memory of listed repositories, and the id) and 0113 (the new signed routes).
+
+## Note 2027-01-01 (#7625): the coordinator does not implement
+
+Decided by the owner. It adds to decisions 3, 5 and 6; nothing above is rewritten.
+
+- **The role is fixed text** in the coordinator's block, in English, the same for every project and not editable (`projectx.WithRole`): it changes no repository file, commits and pushes nothing, hands the work to one child session for each repository, in a new worktree, which looks after the work there, settles what crosses repositories itself, merges only what the member allowed, and says so when it has no child slot instead of doing the work. Working sessions do not get it. The block is presented again after a compaction as before, role included; a coordinator started earlier gets the role then.
+- **A coordinator starts without a first task**, replacing decision 6's "the coordinator always starts with a task". The Agent sends its own line, which asks it to confirm and wait. That line is outside the block, so that a compaction does not tell a working coordinator to stop and wait. A task sent by a Console from before this is kept.
+- **The Agent enforces two limits on the current coordinator only**, read from the role at each call:
+  - `create_session` starts a child only in a new worktree of a listed repository, or in the working copy of a child the coordinator started (0073 decision 7). An SVN working copy of the list is used in place, under the ordinary rule for one in use.
+  - Claude's file-editing tools are refused inside any repository's working copy, links followed, by a `PreToolUse` hook given only to a session launched as a coordinator. Its own folder, `~/.af-work`, temporary folders and Claude's config directory stay writable; the nearest working copy decides, so a clone under one of them is refused too. The hook refuses only when it is sure, and an Agent that lacks it cannot turn it into a refusal.
+- **Codex gets the text alone.** Measured with codex-cli 0.180.0 in a Workspace container: every filesystem-restricted sandbox policy needs bubblewrap, which cannot start there (`bwrap: Failed to make / slave: Permission denied`), and the legacy landlock backend is refused, so no command runs at all. Codex hooks were not measured.
+
+A shell command still writes anywhere. The limits prevent a slip and are no boundary ("What this does not protect").

@@ -79,12 +79,14 @@ afterEach(() => {
 describe("the coordinator dialog (ADR 0158)", () => {
   let method: string;
   const coordinator = { title: "Lead of Shop", place: "In its own folder", driverOf: () => method, blocked: false };
+  let opens = false;
+  beforeEach(() => void (opens = false));
   const show = (initialPrompt: string) =>
     act(async () =>
       root!.render(
         <ToastProvider>
           <ConfirmProvider>
-            <LaunchModal home coordinator={coordinator} repo="" kinds={["codex"]} access={openAccess()} initialPrompt={initialPrompt} initialTitle="Shop" onClose={() => {}} onLaunch={onLaunch} />
+            <LaunchModal home coordinator={{ ...coordinator, ...(opens ? { opens: () => true } : {}) }} repo="" kinds={["codex"]} access={openAccess()} initialPrompt={initialPrompt} initialTitle="Shop" onClose={() => {}} onLaunch={onLaunch} />
           </ConfirmProvider>
         </ToastProvider>,
       ),
@@ -118,6 +120,19 @@ describe("the coordinator dialog (ADR 0158)", () => {
     coordinator.blocked = true;
     await show("divide the work");
     expect(goButton().disabled).toBe(true);
+    coordinator.blocked = false;
+  });
+
+  it("asks for no first prompt where the Agent writes it, and leaves the home draft alone", async () => {
+    method = "";
+    opens = true;
+    await show("a draft of the home launch");
+    await settle();
+    expect(document.querySelector("textarea")).toBeNull();
+    expect(goButton().disabled).toBe(false);
+    await act(async () => goButton().click());
+    await settle();
+    expect(onLaunch.mock.calls[0][0]).toMatchObject({ prompt: "", images: [], title: "Shop" });
   });
 });
 

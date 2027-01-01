@@ -231,8 +231,9 @@ func refuseForCoordinator(m session.Meta) *SpawnRefusal {
 		Message: "this session is, or was started to be, the coordinator of a project: start a new coordinator from the project instead"}
 }
 
-// checkCoordinatorLaunch refuses what no state could make a coordinator. The task has to be one
-// that can carry the block.
+// checkCoordinatorLaunch refuses what no state could make a coordinator. A task is not needed
+// (the Agent has its own, projectx.CoordinatorOpening); one that is sent has to be able to carry the
+// block.
 func checkCoordinatorLaunch(req *CreateReq) *SpawnRefusal {
 	bad := func(code, msg string) *SpawnRefusal {
 		return &SpawnRefusal{Status: http.StatusBadRequest, Code: code, Message: msg}
@@ -243,8 +244,6 @@ func checkCoordinatorLaunch(req *CreateReq) *SpawnRefusal {
 		return bad("bad_request", "a coordinator runs in the project's own folder: no repository, subfolder, worktree or branch")
 	case !canCoordinate(req.Kind, strings.TrimSpace(req.Driver)):
 		return bad("coordinator_kind_refused", "this kind of session cannot be a coordinator")
-	case task == "" && !req.ProjectFiles:
-		return bad("coordinator_task_required", "a coordinator starts with a first task")
 	case slashCommand.MatchString(task):
 		return bad("coordinator_task_command", "a coordinator cannot start with a slash command")
 	}

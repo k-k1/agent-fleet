@@ -37,7 +37,11 @@ func blockAfterCompaction(name string) (string, error) {
 	if err != nil || p.Project != m.ProjectID {
 		return "", err
 	}
-	return p.Block, nil
+	if p.Block == "" {
+		return "", nil
+	}
+	// A coordinator started before the role existed gets it here.
+	return projectx.WithRole(p.Block), nil
 }
 
 // sessionStartOutput is what claude reads from a SessionStart hook.

@@ -808,3 +808,7 @@ prompt of a child that joins is stored, so the member can have it sent again whe
 While a project is paused, a session of it, or a child of one, neither gets a message from another session nor sends, starts or
 resumes one. The sender is told (`409 project_paused`). A message that was queued before stays queued, also after the pause, until the
 member takes it up; one sent after the pause waits behind it (`blocked_on: "paused"`).
+
+## Note 2027-01-01: where a project's coordinator starts a child ([0158](0158-projects.md), #7625)
+
+The current coordinator of a project is held to more than decision 7: a child of it starts only in a new worktree of a repository on the project's list (an SVN working copy of the list is used in place), and the one shared copy it may enter is that of a child it started. Its own folder is not shared. Every other session follows decision 7 as before, and so does a coordinator once it is replaced.
