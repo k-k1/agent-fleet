@@ -11,6 +11,7 @@ import (
 	"net/http"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -25,6 +26,11 @@ const (
 	StartOriginQuery     = "origin"
 	StartOriginAutomatic = "automatic"
 )
+
+// startIsByTool reports a start that a tool call asks for (mcpx.StartByToolQuery).
+func startIsByTool(r *http.Request) bool {
+	return r.URL != nil && r.URL.Query().Get(mcpx.StartByToolQuery) == "1"
+}
 
 // startIsAutomatic reports whether r is a start the Agent makes on its own (asAutomaticStart) or
 // one its caller says fires by itself (?origin=automatic).

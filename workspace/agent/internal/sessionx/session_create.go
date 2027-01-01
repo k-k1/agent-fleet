@@ -66,6 +66,8 @@ type createRun struct {
 	// slot is this create's claim on one of the parent's child slots. Empty for every route
 	// that is not a spawn, and then every method is a plain meta write.
 	slot *spawnSlot
+	// place is the new session's claim under the member's session limit (claimSessionPlace).
+	place *quotaClaim
 	// title is the cleaned request title, and driver the validated driver ("" = tui).
 	title  string
 	driver string
@@ -250,6 +252,24 @@ func (c *createRun) under() []string {
 // refuseStart is stage 3: the refusals that answer from state that changes, so they run after
 // the claim and before any side effect.
 func (c *createRun) refuseStart() bool {
+	return c.refuseSpawnStart() && c.claimPlace()
+}
+
+// claimPlace takes the new session's place under the member's limit. A schedule's own new
+// session is not judged, as the Control Plane does not judge it either.
+func (c *createRun) claimPlace() bool {
+	origin, _, _ := CreateOrigin(c.req)
+	claim, ref := claimSessionPlace(NormalizeKind(c.req.Kind), "", origin != session.OriginSchedule)
+	if ref != nil {
+		c.slot.release() // the caller defers it only once refuseStart has passed
+		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
+		return false
+	}
+	c.place = claim
+	return true
+}
+
+func (c *createRun) refuseSpawnStart() bool {
 	c.slot = &spawnSlot{}
 	// Before a working copy is made. The launch asks again (reserveLaunch).
 	joins := session.Meta{ProjectID: c.req.ProjectID, UnderProjects: c.under()}
@@ -815,6 +835,7 @@ func (c *createRun) identify() bool {
 		httpx.WriteErr(c.w, http.StatusConflict, "name_taken", "a session named "+c.name+" already exists")
 		return false
 	}
+	c.place.named(c.name)
 	c.kind = NormalizeKind(req.Kind)
 	// An SSM session with no client title defaults to "{host alias} @MMDD-HHMM" — a
 	// human-meaningful "target + timestamp" name (vs the generic {home-basename} @… fallback).

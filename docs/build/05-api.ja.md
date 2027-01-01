@@ -159,6 +159,7 @@ membership を解決し直す。
 | `GET /internal/docs` | `AF_DOCS_TOKEN` | ユーザーガイドを tar.gz で（[04 §4.9](04-agent.ja.md)）|
 | `GET /internal/aws-profiles` | `AF_AWS_PROFILES_TOKEN` | メンバーのプロファイルを `~/.aws/config` に書く |
 | `GET /internal/branch-rules` | `AF_BRANCH_RULES_TOKEN` | テナントのブランチ命名ルール。5 分ごとに取りに来て、CP に届かないときは最後の写しを使う（[ADR 0103](../decisions/0103-branch-naming-rules.ja.md) 決定 10） |
+| `GET /internal/session-limit` | `AF_SESSION_LIMIT_TOKEN` | そのメンバーの同時セッション上限（0 はなし）。1 分ごとに取りに来て、CP に届かないときは最後の値を使う。セッションが行う起動を Agent がこの値で判定する（[ADR 0073](../decisions/0073-session-spawned-sessions.ja.md)） |
 | `GET /internal/assistant-facts` | `AF_ASSISTANT_TOKEN` | CP の側でメンバーを待っているもの（`GET /api/assistant/facts` と同じ答え）。画面が開いていないときに朝のまとめを書く Agent が取りに来る（[ADR 0159](../decisions/0159-assistant-renewal.ja.md) 決定 5） |
 | `POST /internal/assistant-switches` | `AF_ASSISTANT_TOKEN` | Agent のメンバーの一時停止、起動の許可、時刻、版番号、予約のタイムゾーン。Agent は使っているタイムゾーンを報告する（変えられるのはそれだけ）（[ADR 0159](../decisions/0159-assistant-renewal.ja.md) 決定 5 と 12） |
 | `POST /internal/watch-reads` | `AF_WATCH_TOKEN` | Agent の GitHub watch ソースが、見張り中のプルリクエストの変化した状態（状態・checks・マージ可否・head・読んでからの経過）を送る。CP はそのメンバーのキャッシュ行へ、詳細の取り直しと同じ規則で書き、行は足さない（#5503、[ADR 0061](../decisions/0061-work-item-inbox.ja.md) 決定 24） |

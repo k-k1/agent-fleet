@@ -822,3 +822,16 @@ Decision 13 gave archiving to the member alone, and the 2026-09-09 amendment of 
 - **Whose child.** The rule binds the MCP tool, which names its own session. The route takes the parent's name on trust, like every route behind the Agent's token.
 - **The brake.** A session starts at most 30 sessions between two messages of its member (`Meta.ChildStarts`). It survives a restart, a fork and a recreate, and archiving does not lower it. Only input attributed to the member resets it: never a peer message, a watch, `/mcp`, a queue or a schedule.
 - **A restore** is the member's act: it always succeeds, the child takes a slot again even above the limit, and the parent cannot archive that child again.
+
+## Note 2027-01-02: the member's session limit covers what sessions start (#7628)
+
+Decided by the owner on 2027-01-01. The child cap (decision 6) bounds one parent, not a Workspace. The member's concurrent-session
+limit now also applies to starts that the Control Plane does not see.
+
+- The Control Plane owns the number and serves it (`GET /internal/session-limit`, token `AF_SESSION_LIMIT_TOKEN`, 0 for none and for the
+  native runtime). The Agent pulls it every minute, and again before it refuses.
+- The Agent judges and reserves in one step, for every launch, so that two starts cannot take the last place. It refuses a create (a
+  schedule's excepted, as before), a tool's or automatic `/start`, and input to a stopped Managed session that the member did not type
+  (`429 quota_sessions`). The member's own Start and typing go over the limit, as resuming always has in the Console.
+- **Unknown is no limit**: an older Control Plane, an unreachable one before the first answer, and a deployment without the bridge keep
+  the earlier behaviour. A failed pull keeps the last answer. This matches the Control Plane's own check, which passes when it cannot count.

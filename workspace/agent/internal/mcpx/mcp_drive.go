@@ -353,7 +353,7 @@ func driveTools() []toolSpec {
 				if err := sessionDriveAllowed(a.Name); err != nil {
 					return mcpToolErr(req.ID, err.Error())
 				}
-				out, err := AgentPOST("/sessions/"+url.PathEscape(a.Name)+"/start", nil)
+				out, err := AgentPOST("/sessions/"+url.PathEscape(a.Name)+"/start?"+StartByToolQuery+"=1", nil)
 				if err != nil {
 					return mcpToolErr(req.ID, "セッションの再開に失敗しました: "+err.Error())
 				}

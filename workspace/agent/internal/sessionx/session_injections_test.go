@@ -316,7 +316,7 @@ func TestAManagedInputRecordsItsFiles(t *testing.T) {
 	rec := httptest.NewRecorder()
 	run := arrival{Time: time.Now(), run: true}
 	handleManagedInputPrompt(lease, rec, m, "check this", []string{"/p/a.png"}, "", "", TurnSourceSchedule, "",
-		agents.ScheduleRef{}, nil, true, run)
+		agents.ScheduleRef{}, nil, true, true, run)
 	if sent := p.sent[len(p.sent)-1]; !sent.RunAt.Equal(run.Time) {
 		t.Errorf("sent as of a run of %v", sent.RunAt)
 	}
