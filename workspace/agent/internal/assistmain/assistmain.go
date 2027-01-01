@@ -167,10 +167,13 @@ type Keeper struct {
 
 	// FromCP asks the Control Plane for its half, for the summary that nobody opened the view for.
 	FromCP func(ctx context.Context) (Handed, error)
-	// SwitchesFromCP asks the Control Plane for the switches it holds, nil where it cannot be asked.
-	SwitchesFromCP func(ctx context.Context) (Switches, error)
+	// SwitchesFromCP reports the time zone to the Control Plane and asks for the switches it holds, nil
+	// where it cannot be asked.
+	SwitchesFromCP func(ctx context.Context, zone string) (Switches, error)
 	// booked is the summary this workspace was started for, nil for any other start.
 	booked atomic.Pointer[booking]
+	// engaged: the member opened the Assistant from the Console during this run of the Agent.
+	engaged atomic.Bool
 	// heard is the last answer of SwitchesFromCP, nil before the first.
 	heard atomic.Pointer[Switches]
 	// bridged: the Control Plane answered that question, so it can be told to start this workspace.
@@ -243,7 +246,7 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 		return View{}, nil, err
 	}
 	// After the facts, which take a while, and before the claim. Asked again right before the model.
-	if handed.morning && !k.summaryAllowed(ctx, at.Format(time.DateOnly)) {
+	if handed.morning && !k.mayUnasked(ctx, at.Format(time.DateOnly)) {
 		return View{}, nil, nil
 	}
 	facts := append(asFacts(own.Facts), handed.Facts...)
@@ -349,7 +352,7 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 	}
 	if writing != nil {
 		// Taken here: v is the result, which a return below replaces.
-		in := material{facts: waits, offers: v.Offers, unsure: writing.Unsure, told: rec.told(writing.ID), morning: handed.morning, date: at.Format(time.DateOnly), hides: now.hides}
+		in := material{facts: waits, offers: v.Offers, unsure: writing.Unsure, told: rec.told(writing.ID), asked: !handed.morning && handed.signed, morning: handed.morning, date: at.Format(time.DateOnly), hides: now.hides}
 		if !unthreaded { // what the sessions were started with is not known then
 			in.extracts, in.bred = voice.extracts(own.Extracts, facts, rec.Threads, k.Now())
 		}

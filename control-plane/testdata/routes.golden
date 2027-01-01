@@ -879,7 +879,7 @@ GET /git/{slug}/{repo}/info/lfs/objects/{oid}
 PUT /git/{slug}/{repo}/info/lfs/objects/{oid}
 GET /healthz
 GET /internal/assistant-facts
-GET /internal/assistant-switches
+POST /internal/assistant-switches
 GET /internal/aws-profiles
 GET /internal/branch-rules
 GET /internal/docs

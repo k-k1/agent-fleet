@@ -3,8 +3,15 @@ package assistmain
 import (
 	"context"
 	"errors"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin/memberorigintest"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +23,7 @@ func switched(t *testing.T) (*fixture, *Switches, *error) {
 	f := setup(t)
 	s, fail := &Switches{Held: true, Version: 1, Wake: true, Zone: "Asia/Tokyo"}, new(error)
 	f.k.wake = make(chan struct{}, 1) // as the Agent's own
-	f.k.SwitchesFromCP = func(context.Context) (Switches, error) { return *s, *fail }
+	f.k.SwitchesFromCP = func(context.Context, string) (Switches, error) { return *s, *fail }
 	return f, s, fail
 }
 
@@ -144,7 +151,7 @@ func TestAStartedWorkspaceWritesOnlyItsBooking(t *testing.T) {
 				f.k.booked.Store(bookedFrom(c.boot))
 			}
 			now := answer{s: asBooked}
-			f.k.SwitchesFromCP = func(context.Context) (Switches, error) { return now.s, now.fail }
+			f.k.SwitchesFromCP = func(context.Context, string) (Switches, error) { return now.s, now.fail }
 			if c.before != nil {
 				now = *c.before
 				if err := f.k.Sync(context.Background()); err != nil {
@@ -184,7 +191,7 @@ func TestAStartedWorkspaceWritesOnlyItsBooking(t *testing.T) {
 func TestTheModelCallChecksTheBooking(t *testing.T) {
 	f, calls := booked(t)
 	now := asBooked
-	f.k.SwitchesFromCP = func(context.Context) (Switches, error) { return now, nil }
+	f.k.SwitchesFromCP = func(context.Context, string) (Switches, error) { return now, nil }
 	f.probe = func() { now.Wake, now.Version = false, 4 }
 	if err := f.k.Morning(context.Background()); err != nil {
 		t.Fatal(err)
@@ -263,5 +270,122 @@ func TestSummaryRunBooksAStartedWorkspaceAnew(t *testing.T) {
 		if got := f.k.booked.Load(); got == nil != (want == nil) || got != nil && *got != *want {
 			t.Errorf("boot %q: %+v", boot, got)
 		}
+	}
+}
+
+// Every unasked call passes the same gate: on a workspace started for a summary, the summary and the
+// messages of the day alike are made only while the booking stands, or once the member opened the view.
+func TestNothingIsSaidByItselfOnceABookingIsVoid(t *testing.T) {
+	void := Switches{Held: true, Version: 4, Zone: "Asia/Tokyo"}
+	for name, c := range map[string]struct {
+		s             Switches
+		boot          string
+		engaged, says bool
+	}{
+		"ordinary, whatever was booked": {s: void, says: true},
+		"booked and standing":           {s: asBooked, boot: "2026-12-29/3", says: true},
+		"withdrawn":                     {s: void, boot: "2026-12-29/3"},
+		"another zone":                  {s: Switches{Held: true, Wake: true, Version: 3, Zone: "Europe/Paris"}, boot: "2026-12-29/3"},
+		"withdrawn, and the view used":  {s: void, boot: "2026-12-29/3", engaged: true, says: true},
+	} {
+		for _, run := range []string{"morning", "day"} {
+			t.Run(run+": "+name, func(t *testing.T) {
+				var f *fixture
+				var calls *[]asked
+				if run == "morning" {
+					f, calls = atEight(t)
+				} else {
+					f, calls = byDay(t)
+					f.own.Facts = []assistfacts.Fact{f.happened("pull_request", "checks_failed", "v1", 4*time.Minute)}
+				}
+				f.k.booked.Store(bookedFrom(c.boot))
+				f.k.engaged.Store(c.engaged)
+				f.k.SwitchesFromCP = func(context.Context, string) (Switches, error) { return c.s, nil }
+				before, err := f.k.load()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if run == "morning" {
+					err = f.k.Morning(context.Background())
+				} else {
+					err = f.k.Day(context.Background())
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.k.writes.Wait()
+				// Silent means that nothing is claimed or stored either.
+				after, err := f.k.load()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if (len(*calls) == 1) != c.says || (len(after.Messages) > len(before.Messages)) != c.says {
+					t.Errorf("model calls = %d, messages = %d, were %d", len(*calls), len(after.Messages), len(before.Messages))
+				}
+			})
+		}
+	}
+}
+
+// Only a request the Console signed as the member's is theirs being here.
+func TestOnlyASignedViewEngages(t *testing.T) {
+	signer := memberorigintest.Install(t)
+	f := setup(t)
+	for _, signed := range []bool{false, true} {
+		r := httptest.NewRequest(http.MethodPost, "/assistant/main", strings.NewReader(`{}`))
+		if signed {
+			signer.Sign(r, []byte(`{}`))
+		}
+		handleOpen(httptest.NewRecorder(), r, f.k)
+		f.k.writes.Wait()
+		if f.k.engaged.Load() != signed {
+			t.Errorf("signed %v: engaged %v", signed, f.k.engaged.Load())
+		}
+	}
+}
+
+// The model is reached by compose alone, and compose by the two runs listed here. A new caller has to be
+// added to this list, having been thought about: what it does not mark as asked passes mayUnasked.
+func TestTheCallersOfTheModel(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][]string{}
+	asks := 0
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			ast.Inspect(fn, func(n ast.Node) bool {
+				switch x := n.(type) {
+				case *ast.CallExpr:
+					if sel, ok := x.Fun.(*ast.SelectorExpr); ok && slices.Contains([]string{"Ask", "compose", "speak"}, sel.Sel.Name) {
+						got[sel.Sel.Name] = append(got[sel.Sel.Name], fn.Name.Name)
+					}
+				case *ast.KeyValueExpr:
+					if key, ok := x.Key.(*ast.Ident); ok && key.Name == "asked" {
+						asks++
+					}
+				}
+				return true
+			})
+		}
+	}
+	want := map[string][]string{"Ask": {"compose"}, "compose": {"Day", "speak"}, "speak": {"open"}}
+	for _, callers := range got {
+		slices.Sort(callers)
+	}
+	if !maps.EqualFunc(got, want, slices.Equal) || asks != 1 {
+		t.Errorf("callers = %v, asked set %d times", got, asks)
 	}
 }

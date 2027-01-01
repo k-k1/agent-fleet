@@ -70,7 +70,7 @@ var settingsRelays = []agentRelay{
 	// the Console still sends it to an Agent that has no edit yet.
 	{route: "PUT /api/env/ui-prefs", sign: signBody},
 	// Only what changed, refused when it was changed elsewhere since (ADR 0160 decision 3).
-	{route: "POST /api/env/ui-prefs/edit", sign: signBody, wrapped: true},
+	{route: "POST /api/env/ui-prefs/edit", sign: signBody},
 	// AI assist per-feature resolution (docs/log/103 §103.6) — proxied to the Agent. Owner-only
 	// on purpose, no twin in registerSessionShareRoutes: it answers with THIS workspace's own
 	// backend/pin state, which a share recipient has no business reading (the same reasoning as

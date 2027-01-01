@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -240,51 +239,6 @@ func TestAssistantWakeIgnoresALateAnswer(t *testing.T) {
 	}
 }
 
-// A change of the member's time zone in the Console books the start anew, from the preferences the edit
-// answers.
-func TestAssistantWakeFollowsTheTimeZone(t *testing.T) {
-	status := atomic.Int32{}
-	status.Store(http.StatusOK)
-	proxy, res, _, cleanup := newFSProxyTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/env/ui-prefs/edit" {
-			http.NotFound(w, r)
-			return
-		}
-		w.WriteHeader(int(status.Load()))
-		_, _ = io.WriteString(w, `{"theme":"dark","timeZone":"auto","browserTimeZone":"Asia/Tokyo"}`)
-	}))
-	defer cleanup()
-	proxy.mgr.devUser = "fs"
-	proxy.mgr.rtFactory, proxy.mgr.rts = wakeRetryFactory{res.ws.ID: res.rt}, map[string]cachedRT{}
-	mux := http.NewServeMux()
-	registerAssistantFactRoutes(mux, config{mgr: proxy.mgr}, sessionHandoffAPI{})
-	st := proxy.mgr.store
-	mid := res.mv.MembershipID
-	ok, err := st.SaveAssistantWake(t.Context(), store.AssistantWake{MembershipID: mid, Wake: true, Hour: 8, Zone: "UTC", Version: 1}, 0)
-	if err != nil || !ok {
-		t.Fatal(ok, err)
-	}
-	for _, c := range []struct {
-		name, body, want string
-		status           int
-	}{
-		{"another preference", `{"changes":[{"path":["theme"],"value":"dark"}]}`, "UTC", http.StatusOK},
-		{"a refused edit", `{"changes":[{"path":["timeZone"],"value":"auto"}]}`, "UTC", http.StatusConflict},
-		{"the zone", `{"changes":[{"path":["timeZone"],"value":"auto"}]}`, "Asia/Tokyo", http.StatusOK},
-	} {
-		status.Store(int32(c.status))
-		r := httptest.NewRequest(http.MethodPost, "/api/env/ui-prefs/edit", strings.NewReader(c.body))
-		r.Header.Set("Content-Type", "application/json")
-		r.Header.Set(memberOriginConsoleHeader, "1")
-		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, r)
-		row, _, err := st.AssistantWakeOf(t.Context(), mid)
-		if err != nil || w.Code != c.status || row.Zone != c.want || !strings.Contains(w.Body.String(), "browserTimeZone") {
-			t.Errorf("%s: %d %s, zone %q, %v", c.name, w.Code, w.Body, row.Zone, err)
-		}
-	}
-}
-
 // failingWake refuses every change of the switches.
 type failingWake struct{ store.Store }
 
@@ -385,23 +339,38 @@ func TestAssistantWakeZoneIsWrittenByWhatCarriesIt(t *testing.T) {
 	s.SetZone(t.Context(), mid, "Nowhere/City")
 	s.SetZone(t.Context(), mid, "")
 	w := httptest.NewRecorder()
-	s.Internal(w, httptest.NewRequest(http.MethodGet, "/", nil), mid)
+	s.Internal(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"zone":""}`)), mid)
 	if row := f.row(); row.Zone != "Asia/Tokyo" || row.Version != 3 || !strings.Contains(w.Body.String(), `"version":3,`) || !strings.Contains(w.Body.String(), `"zone":"Asia/Tokyo"`) {
 		t.Errorf("row = %+v, switches %s", row, w.Body)
 	}
 }
 
-func TestZoneOfPrefs(t *testing.T) {
-	for prefs, want := range map[string]string{
-		`{"timeZone":"Asia/Tokyo","browserTimeZone":"UTC"}`: "Asia/Tokyo",
-		`{"timeZone":"auto","browserTimeZone":"UTC"}`:       "UTC",
-		`{"timeZone":"Nowhere","browserTimeZone":"UTC"}`:    "UTC",
-		`{"theme":"dark"}`: "",
-		`[`:                "",
-	} {
-		if got := schedsrv.ZoneOfPrefs([]byte(prefs)); got != want {
-			t.Errorf("%s = %q, want %q", prefs, got, want)
+// The Agent reports the zone it goes by with each sync: a stale row is put right under a new version, and
+// the report changes nothing else.
+func TestAssistantWakeTakesTheAgentsZone(t *testing.T) {
+	f := newAssistantWakeFixture(t)
+	f.book()
+	s := schedsrv.AssistantSwitches{Store: f.st, Client: agentHTTPClient, Now: func() time.Time { return assistantSlot.Add(-time.Hour) }}
+	mid := f.ws.MembershipID
+	report := func(body string) (int, string) {
+		w := httptest.NewRecorder()
+		s.Internal(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)), mid)
+		return w.Code, strings.TrimSpace(w.Body.String())
+	}
+	before := f.row()
+	for _, body := range []string{`{"zone":"UTC"}`, `{"zone":""}`, `{"zone":"Nowhere/City"}`} {
+		if code, _ := report(body); code != http.StatusOK || f.row() != before {
+			t.Errorf("%s = %d, row = %+v", body, code, f.row())
 		}
+	}
+	code, got := report(`{"zone":"Asia/Tokyo","wake":false,"paused":true,"hour":3,"version":99}`)
+	w := f.row()
+	if code != http.StatusOK || got != `{"held":true,"version":2,"wake":true,"paused":false,"hour":8,"zone":"Asia/Tokyo"}` ||
+		w.Zone != "Asia/Tokyo" || !w.Wake || w.Paused || w.Hour != 8 || w.Version != 2 || w.NextRun == before.NextRun {
+		t.Errorf("%d %s, row = %+v", code, got, w)
+	}
+	if code, _ := report(`[`); code != http.StatusBadRequest {
+		t.Errorf("a broken body = %d", code)
 	}
 }
 
@@ -430,7 +399,7 @@ func TestAssistantSwitches(t *testing.T) {
 	}
 	internal := func() string {
 		w := httptest.NewRecorder()
-		s.Internal(w, httptest.NewRequest(http.MethodGet, "/", nil), mv.MembershipID)
+		s.Internal(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{}`)), mv.MembershipID)
 		return strings.TrimSpace(w.Body.String())
 	}
 	refused := func(body, code string) {

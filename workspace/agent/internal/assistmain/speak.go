@@ -202,6 +202,8 @@ type material struct {
 	from string
 	zone *time.Location
 	// morning is set for the summary that nobody asked for.
+	// asked: the member's own request led here. Without it the call passes mayUnasked.
+	asked   bool
 	morning bool
 	// date of the summary, for a morning one.
 	date string
@@ -290,8 +292,12 @@ func (k *Keeper) compose(ctx context.Context, to chatx.Destination, pressed bool
 				return errors.New("it would go somewhere else now")
 			}
 		}
-		if in.morning && !k.summaryAllowed(ctx, in.date) { // before the lock, which it takes
-			return errors.New("the start this summary is for no longer stands")
+		summaryDay := ""
+		if in.morning {
+			summaryDay = in.date
+		}
+		if !in.asked && !k.mayUnasked(ctx, summaryDay) { // before the lock, which it takes
+			return errors.New("nobody asked, and the Assistant may not write by itself now")
 		}
 		unlock, err := k.lock()
 		if err != nil {

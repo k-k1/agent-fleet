@@ -77,7 +77,7 @@ Under **⚙ Settings → Assistant**, while the workspace is running:
 
 Only work items, schedules and message queues are shown, including those you hid or turned off. Opening the pane does not start the workspace; press "**Start workspace**" for that.
 
-With “Start the workspace for the daily summary” on, you can still turn it, and “Let the Assistant write by itself”, off or on here while the workspace is stopped. A workspace is started at most once for a date. A workspace that the summary started writes a summary by itself only while this setting stays on and the time stays as it was booked; opening the Assistant writes it as usual. A date that was missed, for example because the start failed, is not made up later. If the workspace turns out to run a version from before this setting, it is started once and the setting turns itself off.
+With “Start the workspace for the daily summary” on, you can still turn it, and “Let the Assistant write by itself”, off or on here while the workspace is stopped. A workspace is started at most once for a date. A workspace that the summary started writes by itself only while this setting stays on and the time and time zone stay as they were booked; once you open the Assistant in it, it behaves like any other. A date that was missed, for example because the start failed, is not made up later. If the workspace turns out to run a version from before this setting, it is started once and the setting turns itself off.
 
 ## Start a chat
 

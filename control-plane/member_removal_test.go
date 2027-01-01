@@ -132,7 +132,7 @@ func TestRemovedMemberIsRefusedOnEveryWorkspaceRoute(t *testing.T) {
 		{"GET", "/internal/docs"},
 		{"GET", "/internal/branch-rules"},
 		{"GET", "/internal/assistant-facts"},
-		{"GET", "/internal/assistant-switches"},
+		{"POST", "/internal/assistant-switches"},
 		{"GET", "/internal/route-policy"},
 		{"PUT", "/internal/watch-subjects"},
 		{"POST", "/internal/watch-reads"},

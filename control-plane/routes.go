@@ -1,10 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -757,38 +755,10 @@ func registerAssistantFactRoutes(mux *http.ServeMux, cfg config, handoff session
 	}))
 	mux.HandleFunc("POST /api/assistant/wake", withAgent(switches.Set))
 	mux.HandleFunc("POST /api/assistant/voice", withAgent(switches.Voice))
-	mux.HandleFunc("GET /internal/assistant-switches", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /internal/assistant-switches", func(w http.ResponseWriter, r *http.Request) {
 		if mv, ok := assistantBridge(w, r); ok {
 			switches.Internal(w, r, mv.MembershipID)
 		}
-	})
-	// The time zone is a display preference the Agent holds, and the summary's start is booked in it. An
-	// edit answers the preferences as it stored them.
-	proxy := newAgentProxyAPI(cfg.mgr)
-	prefs := proxy.withResolved(proxy.rest)
-	mux.HandleFunc("POST /api/env/ui-prefs/edit", func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, memberOriginMaxBody))
-		if err != nil {
-			writeAPIErr(w, &apiError{http.StatusRequestEntityTooLarge, "bad_request", "the request is too large"})
-			return
-		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		// timeZone and browserTimeZone.
-		if !bytes.Contains(body, []byte("imeZone")) {
-			prefs(w, r)
-			return
-		}
-		r.Header.Del("Accept-Encoding") // the answer is read here
-		answer := &prefsAnswer{statusWriter: statusWriter{ResponseWriter: w}}
-		prefs(answer, r)
-		if answer.code() != http.StatusOK {
-			return
-		}
-		zone := schedsrv.ZoneOfPrefs(answer.body.Bytes())
-		// The member's tab may be gone by now.
-		withAgent(func(_ http.ResponseWriter, r *http.Request, mv store.MembershipView, _ schedsrv.AssistantAgent) {
-			switches.SetZone(context.WithoutCancel(r.Context()), mv.MembershipID, zone)
-		})(discardResponse{}, r)
 	})
 	mux.HandleFunc("POST /api/assistant/answer", handoff.withExisting(handoff.assistantAnswer))
 	mux.HandleFunc("POST /api/assistant/start", handoff.withExisting(handoff.assistantStart))
@@ -823,24 +793,6 @@ func (m *manager) signAssistantVoice(res *resolved, body []byte) string {
 		log.Printf("assistant: the change goes unmarked: %s", aerr.message)
 	}
 	return mark
-}
-
-// discardResponse takes what a follow-up step would answer: the member's request was answered already.
-type discardResponse struct{}
-
-func (discardResponse) Header() http.Header         { return http.Header{} }
-func (discardResponse) Write(b []byte) (int, error) { return len(b), nil }
-func (discardResponse) WriteHeader(int)             {}
-
-// prefsAnswer keeps what a relayed answer held.
-type prefsAnswer struct {
-	statusWriter
-	body bytes.Buffer
-}
-
-func (w *prefsAnswer) Write(b []byte) (int, error) {
-	w.body.Write(b)
-	return w.statusWriter.Write(b)
 }
 
 func registerMemoRoutes(mux *http.ServeMux, cfg config) {

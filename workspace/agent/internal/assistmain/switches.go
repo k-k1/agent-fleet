@@ -1,6 +1,7 @@
 package assistmain
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -35,17 +36,24 @@ type Switches struct {
 	Zone string `json:"zone"`
 }
 
-// switchesFromCP is GET /internal/assistant-switches of the Control Plane. A Control Plane from before
-// it holds none.
-func switchesFromCP(ctx context.Context) (Switches, error) {
+// switchesFromCP is POST /internal/assistant-switches of the Control Plane, which also takes the time
+// zone the Agent goes by. A Control Plane from before it holds none.
+func switchesFromCP(ctx context.Context, zone string) (Switches, error) {
 	base, token := cpurl.Request(), os.Getenv("AF_ASSISTANT_TOKEN")
 	if base == "" || token == "" {
 		return Switches{}, errNoBridge
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/internal/assistant-switches", nil)
+	body, err := json.Marshal(struct {
+		Zone string `json:"zone"`
+	}{zone})
 	if err != nil {
 		return Switches{}, err
 	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/internal/assistant-switches", bytes.NewReader(body))
+	if err != nil {
+		return Switches{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := redirectpolicy.Client(0).Do(req)
 	if err != nil {
@@ -76,7 +84,7 @@ func (k *Keeper) Sync(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, switchesWait)
 	defer cancel()
-	s, err := k.SwitchesFromCP(ctx)
+	s, err := k.SwitchesFromCP(ctx, k.zoneName())
 	switch {
 	case errors.Is(err, errNoBridge):
 		s = Switches{}
@@ -165,13 +173,23 @@ func bookedFrom(value string) *booking {
 	return &booking{date, n}
 }
 
-// summaryAllowed asks whether the summary the Agent writes by itself may be written for day. A workspace
-// that was started for a summary writes by itself only what it was booked for, by that start or by a
-// later HandleSummaryRun, while the permission and the version of the booking stand, and in the time zone
-// the booking was made in: this holds whether or not a call reached it. A workspace started any other way goes by the pause switch alone. What cannot
-// be asked now is not allowed. Not to be called under the keeper's lock.
-func (k *Keeper) summaryAllowed(ctx context.Context, day string) bool {
+// mayUnasked is the one gate of a model call nobody asked for. summaryDay is the date of the day's
+// summary, "" for a message of the day.
+//
+// A workspace that was started for a summary writes by itself only while what it was booked for stands:
+// the permission, the version and the time zone, and for a summary the date, by that start or a later
+// HandleSummaryRun. Once the member opened the Assistant it counts as any other workspace, where a summary
+// goes by the pause switch and a message of the day by the voice alone. What cannot be asked now is not
+// allowed. Not to be called under the keeper's lock.
+func (k *Keeper) mayUnasked(ctx context.Context, summaryDay string) bool {
 	if k.SwitchesFromCP == nil {
+		return true
+	}
+	b := k.booked.Load()
+	if k.engaged.Load() {
+		b = nil
+	}
+	if b == nil && summaryDay == "" {
 		return true
 	}
 	if err := k.Sync(ctx); err != nil {
@@ -179,10 +197,10 @@ func (k *Keeper) summaryAllowed(ctx context.Context, day string) bool {
 		return false
 	}
 	s := k.heard.Load() // the newest, which another run may have heard meanwhile
-	if b := k.booked.Load(); b != nil {
-		return day == b.date && s.Held && s.Wake && !s.Paused && s.Version == b.version && s.Zone == k.zoneName()
+	if b == nil {
+		return !s.Held || !s.Paused
 	}
-	return !s.Held || !s.Paused
+	return (summaryDay == "" || summaryDay == b.date) && s.Held && s.Wake && !s.Paused && s.Version == b.version && s.Zone == k.zoneName()
 }
 
 // HandleSummaryRun is POST /assistant/summary-run {date, version}: the Control Plane started the
