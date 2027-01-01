@@ -101,6 +101,19 @@ func TestPromptBlockerAuthExpired(t *testing.T) {
 	}
 }
 
+// TestBlockedErrNamesTheAgentsPage: the refusal sends the reader to the settings page of the
+// agent whose login failed, under the name the Console shows there.
+func TestBlockedErrNamesTheAgentsPage(t *testing.T) {
+	for kind, page := range map[string]string{
+		session.KindClaude: "Settings > Agents > Claude Code)",
+		session.KindCodex:  "Settings > Agents > Codex)",
+	} {
+		if msg := blockedErrMessageFor(kind, agents.StateAuth); !strings.Contains(msg, page) {
+			t.Errorf("%s: %q does not name %q", kind, msg, page)
+		}
+	}
+}
+
 // TestPromptBlockerAuthValid: live credentials must not block a send.
 func TestPromptBlockerAuthValid(t *testing.T) {
 	isolateAgentState(t)

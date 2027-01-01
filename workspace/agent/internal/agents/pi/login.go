@@ -205,7 +205,7 @@ func prepareLogin() (stage string, err error) {
 
 func piLoginRefusal() *agents.RouteRefusal {
 	if !uiprefs.AgentEnabled(session.KindPi) {
-		return &agents.RouteRefusal{Status: http.StatusConflict, Code: routes.CodeRouteUnavailable, Message: "Pi is turned off in Settings → Agents → Agents"}
+		return &agents.RouteRefusal{Status: http.StatusConflict, Code: routes.CodeRouteUnavailable, Message: "Pi is turned off in Settings → Agents → Pi"}
 	}
 	return agents.CredentialEntryRefusal(routes.RouteChatGPTSubscription)
 }
