@@ -1,7 +1,7 @@
 // The settings that are neither preferences nor instructions, for the download and for showing them
 // beside a file's (ADR 0160 decisions 8 and 9). By the ids of the settings list, so that each has a
 // link to where the member changes it: nothing here is written from a file.
-import { getPushPrefs, type PushPrefs } from "../../push/pushApi.ts";
+import { readPushPrefsStrict, type PushPrefs } from "../../push/pushApi.ts";
 import { getToolchains, getWsSettings } from "../api.ts";
 import { postScan } from "./backupApi.ts";
 
@@ -38,8 +38,7 @@ export async function readWorkspaceSettings(): Promise<Record<string, unknown> |
 /** What is switched off for push. Never a browser's address: the read holds none. */
 export async function readNotifications(): Promise<PushPrefs | null> {
   try {
-    const { off, offOrigins } = await getPushPrefs();
-    return Array.isArray(off) && Array.isArray(offOrigins) ? { off, offOrigins } : null;
+    return await readPushPrefsStrict();
   } catch {
     return null;
   }

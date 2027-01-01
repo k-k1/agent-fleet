@@ -25,6 +25,7 @@ import {
   planPrefs,
   restoreRequest,
   same,
+  storedText,
   type InstructionRow,
   type Row,
 } from "./restorePlan.ts";
@@ -75,12 +76,15 @@ export function RestoreScreen({
   source,
   onClose,
   onWritten,
+  onBusy,
 }: {
   bundle: SettingsBundle;
   /** Where it came from, as the member would name it. */
   source: string;
   onClose: () => void;
   onWritten: () => void;
+  /** From the confirmation to the end, during which nothing may change what is being written. */
+  onBusy: (busy: boolean) => void;
 }) {
   const tr = useT();
   const toast = useToast();
@@ -111,7 +115,7 @@ export function RestoreScreen({
     r.boxes ? r.boxes.every((id) => ticked(`${r.key}:${id}`, false)) : ticked(r.key, r.class === "ordinary");
   const chosenRows = prefs.rows.filter(rowTicked);
   const chosenInstr = instructions.rows.filter((r) => ticked(r.key, false));
-  const withLearned = running && Object.keys(learned).length > 0 && ticked("learned", false);
+  const withLearned = running && learned.added > 0 && ticked("learned", false);
   const withSsm = !!s.ssm && ticked("ssm", true);
   const withGcp = !!s.gcpProfiles && ticked("gcpProfiles", true);
   const nothing = chosenRows.length + chosenInstr.length === 0 && !withLearned && !withSsm && !withGcp;
@@ -119,13 +123,18 @@ export function RestoreScreen({
 
   const apply = async () => {
     const held = holdScope();
+    const lock = (v: boolean) => {
+      setBusy(v);
+      onBusy(v);
+    };
+    // Locked before the confirmation: what is written is what was ticked when it was asked for.
+    lock(true);
     const ok = await askConfirm({
       title: tr("backup.confirm_title"),
       body: <p>{tr("backup.confirm_body")}</p>,
       confirmLabel: tr("backup.apply"),
     });
-    if (!ok || !held()) return;
-    setBusy(true);
+    if (!ok || !held()) return lock(false);
     setResult([]);
     const lines: string[] = [];
     try {
@@ -155,10 +164,11 @@ export function RestoreScreen({
       }
       if (withLearned) {
         // Worked out again: the restore above has read the preferences anew.
-        setSettings(learnedPatch({ ...s.prefs, ...s.learned }, getSettings() as unknown as Record<string, unknown>) as Partial<Settings>);
+        const add = learnedPatch({ ...s.prefs, ...s.learned }, getSettings() as unknown as Record<string, unknown>);
+        setSettings(add.patch as Partial<Settings>);
         const saved = await waitPrefsSaved();
         if (!held()) return;
-        lines.push(tr(saved ? "backup.res_learned" : "backup.res_learned_unsaved"));
+        lines.push(saved ? tr("backup.res_learned", { added: add.added, skipped: add.skipped }) : tr("backup.res_learned_unsaved"));
       }
       if (withSsm && s.ssm) lines.push(...(await importSsm(s.ssm, tr, held)));
       if (!held()) return;
@@ -170,7 +180,7 @@ export function RestoreScreen({
       onWritten();
       await reload();
     } finally {
-      setBusy(false);
+      lock(false);
     }
   };
 
@@ -209,7 +219,7 @@ export function RestoreScreen({
           <p className="field-help">{tr("backup.instr_now")}</p>
           <pre className="backup-text">{(r.was as string) || tr("backup.instr_empty")}</pre>
           <p className="field-help">{tr("backup.instr_file")}</p>
-          <pre className="backup-text">{(r.now as string) || tr("backup.instr_empty")}</pre>
+          <pre className="backup-text">{storedText(r.now as string) || tr("backup.instr_empty")}</pre>
         </>
       ) : (
         <span className="muted"> {show(tr, r.was)} → {show(tr, r.now)}</span>
@@ -225,7 +235,7 @@ export function RestoreScreen({
   const unreadable = running && ((!!s.prefs && !present.prefs) || (!!s.instructions && !present.notes));
 
   return (
-    <div className="backup-preview restore-screen">
+    <fieldset className="backup-preview restore-screen" disabled={busy}>
       <p className="muted">
         {tr("backup.preview_head", {
           source,
@@ -263,8 +273,10 @@ export function RestoreScreen({
         </>
       )}
       <ul className="backup-picks">
-        {running && Object.keys(learned).length > 0 && (
-          <Tick on={ticked("learned", false)} onChange={set("learned")} label={tr("backup.cat_learned")} />
+        {running && learned.added + learned.skipped > 0 && (
+          <Tick on={ticked("learned", false)} onChange={set("learned")} label={tr("backup.cat_learned")}>
+            <span className="muted"> {tr("backup.n_learned", { added: learned.added, skipped: learned.skipped })}</span>
+          </Tick>
         )}
         {s.ssm && (
           <Tick on={withSsm} onChange={set("ssm")} label={tr("backup.cat_ssm")}>
@@ -317,7 +329,7 @@ export function RestoreScreen({
           ))}
         </ul>
       )}
-    </div>
+    </fieldset>
   );
 }
 

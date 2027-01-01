@@ -83,6 +83,8 @@ function Backup() {
   const [opened, setOpened] = useState<{ bundle: SettingsBundle; source: string; n: number } | null>(null);
   const [notes, setNotes] = useState<string[]>([]);
   const opens = useRef(0);
+  // While the opened one is being written, no other is opened in its place.
+  const [applying, setApplying] = useState(false);
   const reload = useCallback(async () => {
     const [profiles, hosts, gcpProfiles] = await Promise.all([
       listSsmProfileRows().catch(() => null),
@@ -204,9 +206,12 @@ function Backup() {
     if (fileRef.current) fileRef.current.value = ""; // so the same file can be picked again
   };
 
+  const applyingRef = useRef(false);
+  applyingRef.current = applying;
   const openCopy = async (name: string) => {
     setOpened(null);
     const res = (await getSettingsCopy(name)) as { text?: unknown } | null;
+    if (applyingRef.current) return;
     if (typeof res?.text !== "string") {
       toast(tr("backup.copy_unread"), { kind: "error" });
       return;
@@ -256,13 +261,14 @@ function Backup() {
         ))}
       </section>
 
-      {copies && <Copies list={copies} onOpen={openCopy} />}
+      {copies && <Copies list={copies} onOpen={openCopy} disabled={applying} />}
 
       <section className="ds-group" data-settings-item="backup.import">
         <h4 className="ds-title">{tr("backup.import_title")}</h4>
         <input
           ref={fileRef}
           type="file"
+          disabled={applying}
           className="cinput"
           accept="application/json,.json"
           onChange={(e) => {
@@ -283,6 +289,7 @@ function Backup() {
             bundle={opened.bundle}
             source={opened.source}
             onClose={() => setOpened(null)}
+            onBusy={setApplying}
             onWritten={() => void reload().catch(() => {})}
           />
         )}
@@ -316,7 +323,7 @@ function Pick({
 }
 
 // The copies the Agent made by itself.
-function Copies({ list, onOpen }: { list: SettingsBackups; onOpen: (name: string) => Promise<void> }) {
+function Copies({ list, onOpen, disabled }: { list: SettingsBackups; onOpen: (name: string) => Promise<void>; disabled: boolean }) {
   const tr = useT();
   const why: Record<string, string> = {
     change: tr("backup.copy_change"),
@@ -340,7 +347,7 @@ function Copies({ list, onOpen }: { list: SettingsBackups; onOpen: (name: string
           {list.copies.map((c) => (
             <li key={c.name}>
               {fmtDateTime(c.at, DATETIME_FULL)} — {why[c.reason] ?? c.reason}{" "}
-              <button type="button" className="ghost" onClick={() => void onOpen(c.name)}>
+              <button type="button" className="ghost" disabled={disabled} onClick={() => void onOpen(c.name)}>
                 {tr("backup.copy_open")}
               </button>
             </li>

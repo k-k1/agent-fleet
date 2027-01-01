@@ -41,6 +41,8 @@ export async function scanned(
       if (flagged.includes(`ssm.profiles.${i}`)) return false;
       if (!("source" in p) || !gone.has(p.source as string)) return true;
       redacted.push(`ssm.profiles.${i}`);
+      // A role left out with its source takes its own hosts along.
+      gone.add(p.label);
       return false;
     });
     const hosts = out.ssm.hosts.filter((h, i) => {

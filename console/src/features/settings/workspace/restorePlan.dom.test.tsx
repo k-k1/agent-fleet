@@ -56,11 +56,40 @@ describe("the differences of a file", () => {
       },
       { quickReplies: { a: mine }, quickRepliesPinned: ["y", "z"], launchHistory: { items: [{ repo: "r", text: "old", at: 2 }], at: 9 } },
     );
-    expect(got).toEqual({
+    expect(got.patch).toEqual({
       quickReplies: { a: mine, b: { text: "b", count: 1, at: 1 } },
       quickRepliesPinned: ["y", "z", "x"],
       launchHistory: { items: [{ repo: "r", text: "old", at: 2 }, { repo: "r", text: "new", at: 3 }], at: 9 },
     });
+    expect([got.added, got.skipped]).toEqual([3, 3]);
+  });
+
+  it("adds no history the picker would drop, and keeps what is there", () => {
+    const mine = [{ repo: "r", text: "m".repeat(2500), at: 1 }];
+    const file = ["x".repeat(4000), "a".repeat(3000), "b".repeat(3000), "small"].map((text, i) => ({ repo: "r" + i, text, at: 1 }));
+    const got = learnedPatch({ launchHistory: { items: file } }, { launchHistory: { items: mine } });
+    const items = (got.patch.launchHistory as { items: { text: string }[] }).items;
+    expect(items.map((i) => i.text[0])).toEqual(["m", "a", "s"]);
+    expect([got.added, got.skipped]).toEqual([2, 2]);
+  });
+
+  it("offers no value whose parts the Agent would refuse", () => {
+    const got = plan(
+      {
+        claudeCustomModels: ["ok", 3],
+        ttsVoicePool: { a: { speed: 9 } },
+        agentLaunchDefaults: { claude: { model: "opus", effort: "Very High!" }, codex: { route: { route: "bedrock-deployment" } } },
+      },
+    );
+    expect(got.rows.map((r) => r.key)).toEqual(["agentLaunchDefaults.codex.route"]);
+    expect(got.invalid.sort()).toEqual(["agentLaunchDefaults.claude.effort", "claudeCustomModels", "ttsVoicePool"]);
+  });
+
+  it("sends the file's own instructions, and offers none over the Agent's limit", () => {
+    const seen = { text: "mine\n", enabled: true, targets: [] } as unknown as UserNotes;
+    const file = (text: string) => planInstructions({ text, targets: {} }, seen);
+    expect(file(" \n").rows.map((r) => r.now)).toEqual([" \n"]);
+    expect(file(" ".repeat(9000))).toEqual({ rows: [], not: ["instructions.text"] });
   });
 
   it("names a place below a setting that it has no rule for", () => {

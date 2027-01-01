@@ -20,7 +20,7 @@ vi.mock("../../../core/api/client.ts", () => ({
     const named = /^http_(\d+)$/.exec(res?.error?.code ?? "");
     return { status: res?.__status ?? (named ? Number(named[1]) : res?.error ? 500 : 200), res };
   },
-  raw: () => Promise.resolve(new Response("")),
+  raw: () => raw(),
   rawJSON: (...args: unknown[]) => rawJSON(...args),
   errText: (e: { message?: string }) => e?.message || "",
   errDetail: (e: { message?: string }) => e?.message || "",
@@ -29,6 +29,7 @@ vi.mock("../../../core/api/client.ts", () => ({
   setTenant: () => {},
 }));
 let running = true;
+let raw: () => Promise<Response>;
 vi.mock("../../../core/store/workspace.ts", () => ({
   useWorkspaceStore: (sel: (s: unknown) => unknown) => sel({ state: running ? "running" : "stopped" }),
   wsStartBusy: () => false,
@@ -104,6 +105,7 @@ beforeEach(() => {
   gcpRows = [];
   stored = { termSize: 12 };
   flagged = [];
+  raw = () => Promise.resolve(new Response(""));
   saved = () => Promise.resolve(true);
   api.mockReset();
   rawJSON.mockReset();
@@ -207,13 +209,17 @@ describe("BackupTab", () => {
           { id: "b", label: "ok" },
           { id: "c", label: "role", kind: "assume_role", sourceProfileId: "a" },
         ]);
-      if (path === "api/ssm/hosts") return Promise.resolve([{ alias: "h", profileId: "a", instanceId: "i" }]);
+      if (path === "api/ssm/hosts")
+        return Promise.resolve([
+          { alias: "h", profileId: "a", instanceId: "i" },
+          { alias: "via-role", profileId: "c", instanceId: "j" },
+        ]);
       return base(path);
     });
     flagged = ["ssm.profiles.0"];
     const out = await download();
     expect(out.sections.ssm).toMatchObject({ profiles: [{ label: "ok" }], hosts: [] });
-    expect(out.redacted).toEqual(["ssm.profiles.0", "ssm.profiles.2", "ssm.hosts.0"]);
+    expect(out.redacted).toEqual(["ssm.profiles.0", "ssm.profiles.2", "ssm.hosts.0", "ssm.hosts.1"]);
     const sent = apiJSON.mock.calls.find((c) => c[0] === "api/settings-scan")![2] as { values: object };
     expect(Object.keys(sent.values)).toEqual(expect.arrayContaining(["ssm.profiles.0", "ssm.profiles.1", "ssm.hosts.0"]));
     expect(JSON.stringify(out)).not.toContain("leaked");
@@ -513,6 +519,37 @@ describe("BackupTab", () => {
     await open({ gcpProfiles: ["one", "two"].map((label) => ({ label, project: "p-" + label })) });
     await press();
     expect(document.querySelectorAll(".backup-result li")).toHaveLength(2);
+  });
+
+  it("takes no other tick or file while a restore is on its way", async () => {
+    let done!: (ok: boolean) => void;
+    const base = api.getMockImplementation()!;
+    api.mockImplementation((path: string) =>
+      path === "api/settings-backup"
+        ? Promise.resolve({ dir: "/d", copies: [{ name: "a", at: "2027-01-01T12:00:00Z", reason: "change" }] })
+        : base(path),
+    );
+    await open({ prefs: { termSize: 15 } });
+    saved = () => new Promise((r) => (done = r));
+    await press();
+    await act(async () => {
+      picks()[0].click();
+    });
+    expect(picks()[0].checked).toBe(true);
+    expect(document.querySelector<HTMLInputElement>('input[type="file"]')!.disabled).toBe(true);
+    expect(document.querySelector<HTMLButtonElement>(".backup-copies button")!.disabled).toBe(true);
+    await act(async () => {
+      done(true);
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(document.querySelector<HTMLInputElement>('input[type="file"]')!.disabled).toBe(false);
+  });
+
+  it("does not write notification choices the server did not state", async () => {
+    raw = () => Promise.resolve(new Response("{}"));
+    const out = await download();
+    expect(out.unread).toContain("notifications");
+    expect(out.sections).not.toHaveProperty("notifications");
   });
 
   it("shows workspace settings beside the present ones and writes none", async () => {
