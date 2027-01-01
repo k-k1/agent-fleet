@@ -17,7 +17,12 @@ for (const locale of ["ja", "en"]) {
     const run = spawnSync(process.execPath, [check, "--locale", locale, "--only", "codex,muse,env,subscription"], {
       encoding: "utf8",
       timeout: 110_000,
-      env: { ...process.env, CHROMIUM: process.env.E2E_CHROMIUM_PATH || process.env.CHROMIUM || "" },
+      env: {
+        ...process.env,
+        CHROMIUM: process.env.E2E_CHROMIUM_PATH || process.env.CHROMIUM || "",
+        // The CI runner cannot create Chromium's sandbox, as for pdf:check in ci.yml. Anywhere else it stays on.
+        ...(process.env.CI ? { SHOTS_NO_SANDBOX: "1" } : {}),
+      },
     });
     const said = `${run.stdout}\n${run.stderr}`;
     expect(run.status, said).toBe(0);
