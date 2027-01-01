@@ -34,6 +34,7 @@ export function useProjectRows(): ProjectRow[] {
     .filter((p) => !wset || p.repos.some((r) => wset.repos.includes(r.folder)) || sessions.some((s) => s.projectId === p.id && sessionInWorkingSet(wset, s, byFolder)))
     .map((p) => ({ p, label: labels.get(p.id) ?? p.name, coordinator: sessions.find((s) => s.coordinator && s.projectId === p.id) }))
     // Found by the project's name, or by whatever finds the coordinator as a session.
-    .filter((r) => matchesSearchText(terms, r.label) || (!!r.coordinator && sessionMatches(r.coordinator, terms, refs, r.label)))
+    // One match over the session and the name together, so an excluding term reaches both.
+    .filter((r) => (r.coordinator ? sessionMatches(r.coordinator, terms, refs, r.label) : matchesSearchText(terms, r.label)))
     .sort((a, b) => compareText(a.label, b.label) || compareText(a.p.id, b.p.id));
 }

@@ -87,6 +87,13 @@ it("finds a coordinator as a session, and never loses it between the two lists",
     expect(rows()).toEqual(["prj_1"]);
     expect(others()).toEqual([]);
   }
+  await search("Shop -train");
+  expect(rows()).toEqual([]);
+  expect(others()).toEqual([]);
+  await search("Docs -lead");
+  expect(rows()).toEqual(["prj_2"]);
+  await search("Shop -Docs");
+  expect(rows()).toEqual(["prj_1"]);
   await search("");
   expect(rows()).toEqual(["prj_2", "prj_1"]);
   expect(others()).toEqual(["home"]);
@@ -189,7 +196,8 @@ it("closes the drawer and hands over the focus even when the pane is already the
   await act(async () => button.click());
   await act(async () => button.click());
   await act(async () => new Promise((r) => requestAnimationFrame(() => r(undefined))));
-  expect(closed).toHaveBeenCalledTimes(2);
+  // The first press changed the layout, which closes the drawer by itself.
+  expect(closed).toHaveBeenCalledTimes(1);
   expect(document.activeElement).toBe(pane);
   window.removeEventListener("af-nav-drawer-close", closed);
   pane.remove();
