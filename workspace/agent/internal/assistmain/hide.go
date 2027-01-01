@@ -204,7 +204,7 @@ func (v Voice) extracts(all []assistfacts.Extract, facts []Fact, threads []Threa
 			continue
 		}
 		if i := slices.IndexFunc(threads, func(t Thread) bool { return t.Session == e.Session && !t.Gone }); i >= 0 {
-			if v.lapsed(threads[i].From) || v.hides.tells(threads[i].From, now) {
+			if v.lapsed(threads[i].From) || v.hides.tells(threads[i].From, now) || slices.Contains(threads[i].From, mcpResult) {
 				continue
 			}
 			if threads[i].From == nil {

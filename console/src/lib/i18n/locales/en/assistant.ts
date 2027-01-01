@@ -254,6 +254,7 @@ export const assistant: Record<keyof typeof jaAssistant, string> = {
   "asst.main.first.what_day": "Once a day I pick up to three things worth your time and say what I would do: at {time} while the workspace runs, or else when you first open this view after that. The work itself starts only when you press a button.",
   "asst.main.first.reads": "Read: what is listed in “To do” (titles, branches, states), and the beginnings of your sessions’ questions and last answers. Text that looks like a secret is left out.",
   "asst.main.first.to": "Sent to: {to}. This includes text from sessions that ran on another vendor’s model.",
+  "asst.main.first.sources": "MCP sources, once you save some: the daily summary and “New summary” read them, and a second call, apart from the first, sends what they answered to {to}.",
   "asst.main.first.cost": "Cost: one model call for the daily summary, and one for each press on “New summary”. Nothing else is called.",
   "asst.main.first.cost_day": "Cost: one model call for the daily summary, one for each message during the day (at most {n} a day{quiet}), and one for each press on “New summary”. Nothing else is called.",
   "asst.main.first.day": "During the day I also write when something happens that you may want to know: a check fails or a conflict appears, a sign-in ends, a pull request is ready, a turn failed, or a session has waited for you for a while.",

@@ -1,0 +1,614 @@
+package assistmain
+
+// The second part of a summary: what the member's MCP sources answered (ADR 0159 decision 7). It has
+// a model call of its own, which is given the records of the sources and none of the facts: a model
+// given both could use a mail and name only a pull request as where it got that from.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistsrc"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagex"
+)
+
+const (
+	// The input of the call, and what the record keeps of it.
+	maxItems     = 40
+	maxItemText  = 1200
+	maxListed    = 8
+	maxSuggested = 6
+	maxTitleText = 120
+	maxSeen      = 200
+	// findFor is how long the sources and the call may take, after which the part is taken for lost.
+	findFor = 15 * time.Minute
+)
+
+// mcpResult marks, among the sources of a thread, text an MCP server answered. No extract of such a
+// session goes to a model: a mail discussed in it would come back as a fact of Agent Fleet.
+const mcpResult = "mcp_result"
+
+// MCPSources is the part of assistsrc.Service a summary uses.
+type MCPSources interface {
+	List() ([]assistsrc.View, error)
+	Refresh(ctx context.Context) ([]assistsrc.Outcome, error)
+	Daily(ctx context.Context, paused func() bool) ([]assistsrc.Outcome, error)
+	Items(max int) ([]assistsrc.Item, error)
+}
+
+// Found is what a summary holds of the sources.
+type Found struct {
+	State string `json:"state"` // SaidWriting, SaidDone or SaidFailed
+	// Problems are the sources that did not give a result, and why: none of them is "nothing to do".
+	Problems []SourceProblem `json:"problems,omitempty"`
+	// Listed are new records in fixed wording, when no model wrote about them.
+	Listed []FoundRecord `json:"listed,omitempty"`
+	// Proposals are what a model suggests, each for one record.
+	Proposals []Suggestion `json:"proposals,omitempty"`
+	// Seen are the records the part was made of, as key and version. Kept, not shown.
+	Seen []string `json:"seen,omitempty"`
+}
+
+// SourceProblem is a source that gave nothing to this summary.
+type SourceProblem struct {
+	Server string `json:"server"`
+	Tool   string `json:"tool"`
+	Status string `json:"status"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// FoundRecord is one record as it was when the part was made. Quote is the part of it that was
+// scanned, and that a model was given when one wrote.
+type FoundRecord struct {
+	SourceID string `json:"sourceId"`
+	Server   string `json:"server"`
+	Tool     string `json:"tool"`
+	Key      string `json:"key"`
+	Version  string `json:"version"`
+	Quote    string `json:"quote"`
+	Cut      bool   `json:"cut,omitempty"`
+	Link     string `json:"link,omitempty"`
+	// ByResult: "Not needed" holds only while the whole result stays the same.
+	ByResult bool `json:"byResult,omitempty"`
+}
+
+// Suggestion is what a model says about one record. Every string but those of the record is the
+// model's: it is drawn as plain text, and its only action is the launch dialog.
+type Suggestion struct {
+	FoundRecord
+	Title   string `json:"title"`
+	Opinion string `json:"opinion,omitempty"`
+	Result  string `json:"result,omitempty"`
+	// Prompt is the draft the launch dialog opens with, empty once it has lapsed.
+	Prompt string `json:"prompt,omitempty"`
+	// Top: among the message's three. The others stand in "To do".
+	Top bool `json:"top,omitempty"`
+	// Lapsed: the record changed, that cannot be told, or its source is off, deleted or stopped.
+	Lapsed bool `json:"lapsed,omitempty"`
+}
+
+func (f *Found) whole() bool {
+	return f == nil || slices.Contains([]string{SaidWriting, SaidDone, SaidFailed}, f.State) &&
+		!slices.ContainsFunc(f.Proposals, func(s Suggestion) bool { return s.Key == "" || s.Version == "" || s.Title == "" }) &&
+		!slices.ContainsFunc(f.Listed, func(r FoundRecord) bool { return r.Key == "" || r.Version == "" })
+}
+
+// hasSources reports whether any source is saved. A list that cannot be read counts as some: the
+// part then says that they could not be read.
+func (k *Keeper) hasSources() bool {
+	if k.MCP == nil {
+		return false
+	}
+	list, err := k.MCP.List()
+	return err != nil || len(list) > 0
+}
+
+// paused is the member's pause on what the Assistant starts by itself (ADR 0159 decision 12), also
+// true when that cannot be read.
+func (k *Keeper) paused() bool {
+	v, err := k.voice()
+	return err != nil || v.Off
+}
+
+// find reads the sources and writes the second part of the summary id: pressed for a press, which
+// reads every source, else the daily run.
+func (k *Keeper) find(id string, pressed bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), findFor)
+	defer cancel()
+	var out []assistsrc.Outcome
+	var err error
+	if pressed {
+		out, err = k.MCP.Refresh(ctx)
+	} else {
+		out, err = k.MCP.Daily(ctx, k.paused)
+	}
+	if err != nil {
+		log.Printf("assistant: the sources of summary %s: %v", id, err)
+		k.storeFound(id, Found{State: SaidFailed, Problems: []SourceProblem{{Status: assistsrc.StatusFailed, Reason: assistsrc.ReasonFailed}}})
+		return
+	}
+	k.writeFound(ctx, id, pressed, out)
+}
+
+// write makes the second part from the stored results, and the one call for it. A source the read
+// failed, skipped or stopped is named, and gives no record.
+func (k *Keeper) writeFound(ctx context.Context, id string, pressed bool, outcomes []assistsrc.Outcome) {
+	items, err := k.MCP.Items(maxItemText)
+	if err != nil {
+		log.Printf("assistant: the sources of summary %s: %v", id, err)
+	}
+	found := Found{State: SaidDone}
+	read := map[string]bool{}
+	for _, o := range outcomes {
+		// Read a moment ago: its result is that of this minute.
+		if o.Status == assistsrc.StatusRead || o.Reason == assistsrc.ReasonTooSoon {
+			read[o.SourceID] = true
+			continue
+		}
+		found.Problems = append(found.Problems, SourceProblem{Server: o.Server, Tool: o.Tool, Status: o.Status, Reason: o.Reason})
+	}
+	fresh, err2 := k.fresh(id, items, read)
+	if err2 != nil || err != nil {
+		if err2 != nil {
+			log.Printf("assistant: summary %s: %v", id, err2)
+		}
+		found.State = SaidFailed
+		k.storeFound(id, found)
+		return
+	}
+	for _, it := range fresh {
+		found.Seen = append(found.Seen, it.Key+"\n"+it.Version)
+	}
+	if len(fresh) == 0 {
+		k.storeFound(id, found)
+		return
+	}
+	proposals, err := k.suggest(ctx, id, pressed, fresh)
+	switch {
+	case errors.Is(err, errNoCall):
+		log.Printf("assistant: summary %s lists its sources in fixed wording: %v", id, err)
+		found.Listed = listed(fresh)
+	case err != nil:
+		log.Printf("assistant: the call for the sources of summary %s: %v", id, err)
+		found.Listed, found.State = listed(fresh), SaidFailed
+	default:
+		found.Proposals = proposals
+	}
+	k.storeFound(id, found)
+}
+
+// fresh are the items of the sources read now that no earlier summary was made of and the member did
+// not hide, at most maxItems.
+func (k *Keeper) fresh(id string, items []assistsrc.Item, read map[string]bool) ([]assistsrc.Item, error) {
+	unlock, err := k.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	rec, err := k.load()
+	if err != nil {
+		return nil, err
+	}
+	h, err := k.readHides()
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for _, m := range rec.Messages {
+		if m.ID != id && m.Found != nil {
+			for _, s := range m.Found.Seen {
+				seen[s] = true
+			}
+		}
+	}
+	var out []assistsrc.Item
+	for _, it := range items {
+		if len(out) == maxItems {
+			break
+		}
+		if read[it.SourceID] && !seen[it.Key+"\n"+it.Version] && !h.hidden(itemFact(it.Key, it.Version), k.Now()) {
+			out = append(out, it)
+		}
+	}
+	return out, nil
+}
+
+// itemFact is a record as hides knows things: by key and version alone.
+func itemFact(key, version string) (f Fact) {
+	f.Key, f.Version = key, version
+	return f
+}
+
+func record1(it assistsrc.Item) FoundRecord {
+	return FoundRecord{SourceID: it.SourceID, Server: it.Server, Tool: it.Tool, Key: it.Key, Version: it.Version,
+		Quote: it.Text, Cut: it.Cut, Link: it.Link, ByResult: it.KeyedByResult}
+}
+
+func listed(items []assistsrc.Item) (out []FoundRecord) {
+	for _, it := range items[:min(len(items), maxListed)] {
+		out = append(out, record1(it))
+	}
+	return out
+}
+
+// errNoCall: no model may be asked now, which is a normal state.
+var errNoCall = errors.New("no model may be asked")
+
+// suggest claims and makes the one call for the sources of summary id.
+func (k *Keeper) suggest(ctx context.Context, id string, pressed bool, items []assistsrc.Item) ([]Suggestion, error) {
+	v, err := k.voice()
+	if err != nil {
+		return nil, err
+	}
+	to, known := k.To()
+	if !v.speaks(pressed) || known && *v.Seen != to {
+		return nil, errNoCall
+	}
+	to = *v.Seen
+	data, ids, err := k.itemInput(items)
+	if err != nil {
+		return nil, err
+	}
+	if err := k.claimFind(id); err != nil {
+		return nil, err
+	}
+	// Right before the text goes out: the member's choices, the tenant switch and the records, which
+	// the store gives only while their sources may be used.
+	allowed := func() error {
+		now, err := k.MCP.Items(maxItemText)
+		if err != nil {
+			return err
+		}
+		for _, it := range ids {
+			if !slices.ContainsFunc(now, func(x assistsrc.Item) bool { return x.Key == it.Key && x.Version == it.Version }) {
+				return errors.New("a record that would go out may not be used any more")
+			}
+		}
+		unlock, err := k.lock()
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		v, err := k.voice()
+		if err != nil {
+			return err
+		}
+		if !v.speaks(pressed) || *v.Seen != to {
+			return errors.New("the member changed what the Assistant may send")
+		}
+		return nil
+	}
+	trigger := usagex.TriggerAuto
+	if pressed {
+		trigger = usagex.TriggerManual
+	}
+	lang := k.Lang()
+	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
+	defer cancel()
+	reply, err := k.Ask(ctx, to, allowed, trigger, SourcePersona(lang), SourceInstructions(lang)+"\n"+data)
+	if err != nil {
+		return nil, err
+	}
+	return k.readSuggestions(reply, ids)
+}
+
+var errFindClaimed = errors.New("the call for these sources was made or may have been")
+
+// claimFind stores, before the call, that it is made: whatever becomes of it, it is not made again.
+func (k *Keeper) claimFind(id string) error {
+	unlock, err := k.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	all, err := k.claims()
+	if err != nil {
+		return err
+	}
+	if all.sources(id) {
+		return errFindClaimed
+	}
+	rec, err := k.load()
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(rec.Messages, func(m Message) bool { return m.ID == id })
+	if i < 0 {
+		return ErrUnknownMessage
+	}
+	return k.saveClaims(append(slices.Clone(all), claim{ID: id, Day: rec.Messages[i].Day, Press: rec.Messages[i].Press, Sources: true}))
+}
+
+// What the model reads of the sources, as one line of JSON.
+type (
+	toldRecord struct {
+		ID     string `json:"id"`
+		Server string `json:"server"`
+		Tool   string `json:"tool"`
+		Text   string `json:"text"`
+		Cut    bool   `json:"cut,omitempty"`
+	}
+	toldRecords struct {
+		Now     string       `json:"now"`
+		Records []toldRecord `json:"records"`
+	}
+)
+
+func (k *Keeper) itemInput(items []assistsrc.Item) (string, map[string]assistsrc.Item, error) {
+	out := toldRecords{Now: k.Now().In(k.Zone()).Format(time.RFC3339), Records: []toldRecord{}}
+	ids := map[string]assistsrc.Item{}
+	for i, it := range items {
+		t := toldRecord{ID: "r" + strconv.Itoa(i+1), Server: k.sentence(it.Server), Tool: k.sentence(it.Tool), Text: it.Text, Cut: it.Cut}
+		ids[t.ID] = it
+		out.Records = append(out.Records, t)
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return "", nil, err
+	}
+	return strings.ReplaceAll(string(b), "\u0085", `\u0085`), ids, nil
+}
+
+// readSuggestions takes the reply apart. One without a record of the input, or without a title that
+// may be shown, is dropped. No proposal at all is an answer: nothing there asks for work.
+func (k *Keeper) readSuggestions(reply string, ids map[string]assistsrc.Item) ([]Suggestion, error) {
+	if len(reply) > maxReply {
+		return nil, errMalformed
+	}
+	var raw struct {
+		Proposals []struct {
+			ID      string `json:"id"`
+			Title   string `json:"title"`
+			Opinion string `json:"opinion"`
+			Result  string `json:"result"`
+			Prompt  string `json:"prompt"`
+		} `json:"proposals"`
+	}
+	if err := json.Unmarshal([]byte(unfence(strings.TrimSpace(reply))), &raw); err != nil || raw.Proposals == nil {
+		return nil, errMalformed
+	}
+	out := []Suggestion{}
+	for _, p := range raw.Proposals {
+		it, known := ids[p.ID]
+		title := k.own(p.Title, true, maxTitleText)
+		if !known || title == "" || len(out) == maxSuggested {
+			continue
+		}
+		delete(ids, p.ID) // once
+		s := Suggestion{FoundRecord: record1(it), Title: title, Opinion: k.sentence(p.Opinion),
+			Result: k.sentence(p.Result), Prompt: k.own(p.Prompt, false, maxPromptPart)}
+		out = append(out, s)
+	}
+	return out, nil
+}
+
+// storeFound puts the part into its message and joins the two answers to at most three proposals.
+func (k *Keeper) storeFound(id string, found Found) {
+	unlock, err := k.lock()
+	if err != nil {
+		log.Printf("assistant: summary %s: %v", id, err)
+		return
+	}
+	defer unlock()
+	rec, err := k.load()
+	if err != nil {
+		log.Printf("assistant: summary %s: %v", id, err)
+		return
+	}
+	i := slices.IndexFunc(rec.Messages, func(m Message) bool { return m.ID == id })
+	if i < 0 || rec.Messages[i].Found == nil || rec.Messages[i].Found.State != SaidWriting {
+		return
+	}
+	m := &rec.Messages[i]
+	found.Seen = found.Seen[:min(len(found.Seen), maxSeen)]
+	m.Found = &found
+	join3(m)
+	if err := k.save(rec, nil); err != nil {
+		log.Printf("assistant: summary %s: %v", id, err)
+	}
+}
+
+// join3 leaves the message at most three proposals of both answers: those about facts, and at least
+// one about a record when there is one. A fact that gives way is left to "To do".
+func join3(m *Message) {
+	f := m.Found
+	if f == nil || len(f.Proposals) == 0 {
+		return
+	}
+	src := min(len(f.Proposals), max(1, maxProposals-len(m.Facts)))
+	for j := range f.Proposals {
+		f.Proposals[j].Top = j < src
+	}
+	keep := maxProposals - src
+	if len(m.Facts) <= keep {
+		return
+	}
+	m.More += len(m.Facts) - keep
+	m.Facts = m.Facts[:keep:keep]
+	if m.Said != nil {
+		s := *m.Said
+		s.Proposals = slices.DeleteFunc(slices.Clone(s.Proposals), func(p Proposal) bool {
+			return !slices.ContainsFunc(m.Facts, func(f Fact) bool { return f.Key == p.Key })
+		})
+		m.Said = &s
+	}
+}
+
+// Resume makes the second part of today's summary that an Agent that ended in between left open,
+// from the stored results, unless its call was claimed already.
+func (k *Keeper) Resume(ctx context.Context) error {
+	if k.MCP == nil || k.finding.Load() > 0 {
+		return nil
+	}
+	unlock, err := k.lock()
+	if err != nil {
+		return err
+	}
+	rec, err := k.load()
+	claims, err2 := k.claims()
+	unlock()
+	if err := errors.Join(err, err2); err != nil {
+		return err
+	}
+	today := k.localOf(k.Now()).Format(time.DateOnly)
+	for _, m := range rec.Messages {
+		if m.Found == nil || m.Found.State != SaidWriting || m.Day != today || m.lost(k.Now()) && m.Said != nil {
+			continue
+		}
+		if claims.sources(m.ID) {
+			k.storeFound(m.ID, Found{State: SaidFailed})
+			continue
+		}
+		list, err := k.MCP.List()
+		if err != nil {
+			return err
+		}
+		var out []assistsrc.Outcome
+		for _, s := range list {
+			o := assistsrc.Outcome{SourceID: s.ID, Server: s.Server, Tool: s.Tool, Status: assistsrc.StatusRead}
+			switch {
+			case s.Stopped != "":
+				o.Status, o.Reason = assistsrc.StatusStopped, s.Stopped
+			case s.Last != "":
+				o.Status, o.Reason = assistsrc.StatusFailed, s.Last
+			case s.RefreshOnly != "" && m.Press == "":
+				o.Status, o.Reason = assistsrc.StatusSkipped, s.RefreshOnly
+			}
+			out = append(out, o)
+		}
+		k.writeFound(ctx, m.ID, m.Press != "", out)
+	}
+	return nil
+}
+
+// usable are the records the sources give now, by key and version; ok is false when that cannot be
+// told, and then every draft has lapsed.
+func (k *Keeper) usable() (map[string]bool, bool) {
+	if k.MCP == nil {
+		return nil, false
+	}
+	items, err := k.MCP.Items(maxItemText)
+	if err != nil {
+		return nil, false
+	}
+	out := map[string]bool{}
+	for _, it := range items {
+		out[it.Key+"\n"+it.Version] = true
+	}
+	return out, true
+}
+
+// lapse is f as it is shown: without what is only kept, and with no draft of a record that cannot be
+// told to stand as it did.
+func lapse(f Found, now map[string]bool) *Found {
+	f.Seen = nil
+	f.Proposals = slices.Clone(f.Proposals)
+	for i := range f.Proposals {
+		s := &f.Proposals[i]
+		if !now[s.Key+"\n"+s.Version] {
+			s.Lapsed, s.Prompt = true, ""
+		}
+	}
+	return &f
+}
+
+// ErrLapsed: the draft may not be started from any more.
+var ErrLapsed = errors.New("the draft has lapsed")
+
+// Draft is what the launch dialog opens with.
+type Draft struct {
+	Title  string `json:"title"`
+	Prompt string `json:"prompt"`
+	// Quote is the part of the record the model was given, as it was when the draft was made.
+	Quote   string `json:"quote"`
+	Cut     bool   `json:"cut,omitempty"`
+	Link    string `json:"link,omitempty"`
+	Version string `json:"version"`
+}
+
+// draftOf is the suggestion of message for the record key, when it may be started from: its source
+// gives the same record now and the member did not turn the Assistant's sources away.
+func (k *Keeper) draftOf(message, key string) (Suggestion, error) {
+	unlock, err := k.lock()
+	if err != nil {
+		return Suggestion{}, err
+	}
+	rec, err := k.load()
+	unlock()
+	if err != nil {
+		return Suggestion{}, err
+	}
+	i := slices.IndexFunc(rec.Messages, func(m Message) bool { return m.ID == message && m.Found != nil })
+	if i < 0 {
+		return Suggestion{}, ErrUnknownMessage
+	}
+	j := slices.IndexFunc(rec.Messages[i].Found.Proposals, func(s Suggestion) bool { return s.Key == key })
+	if j < 0 {
+		return Suggestion{}, ErrUnknownMessage
+	}
+	s := rec.Messages[i].Found.Proposals[j]
+	now, ok := k.usable()
+	if !ok || !now[s.Key+"\n"+s.Version] {
+		return Suggestion{}, ErrLapsed
+	}
+	return s, nil
+}
+
+// Draft answers the draft of one suggestion, for the launch dialog that opens.
+func (k *Keeper) Draft(message, key string) (Draft, error) {
+	s, err := k.draftOf(message, key)
+	if err != nil {
+		return Draft{}, err
+	}
+	return Draft{Title: s.Title, Prompt: firstPrompt(k.Lang(), s), Quote: s.Quote, Cut: s.Cut, Link: s.Link, Version: s.Version}, nil
+}
+
+// firstPrompt is the draft with a link to its source and none of the source's text.
+func firstPrompt(lang string, s Suggestion) string {
+	at := s.Link
+	if at == "" {
+		at = s.Server + " (" + s.Tool + ")"
+	}
+	line := "出典: " + at
+	if lang == "en" {
+		line = "Source: " + at
+	}
+	return strings.TrimSpace(strings.TrimSpace(s.Prompt) + "\n\n" + line)
+}
+
+// StartingDraft is asked by the launch itself, so that a draft lapses where the session is started
+// and not only in the dialog. The returned function records the session that was started.
+func (k *Keeper) StartingDraft(message, key string) (func(session, created string), error) {
+	s, err := k.draftOf(message, key)
+	if err != nil {
+		return nil, err
+	}
+	return func(session, created string) {
+		if err := k.addDraftThread(s, session, created); err != nil {
+			log.Printf("assistant: the thread of session %s: %v", session, err)
+		}
+	}, nil
+}
+
+// addDraftThread records the session a draft started. Its From keeps what it was told out of the
+// extracts.
+func (k *Keeper) addDraftThread(s Suggestion, session, created string) error {
+	unlock, err := k.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	threads, err := k.loadThreads()
+	if err != nil {
+		return err
+	}
+	threads = append(threads, Thread{ID: newID(), Key: s.Key, Version: s.Version, Item: s.Title, State: ThreadRunning,
+		At: k.stamp(), Session: session, Created: created, From: []string{mcpResult}})
+	return k.saveThreads(threads)
+}

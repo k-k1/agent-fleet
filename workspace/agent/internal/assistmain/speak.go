@@ -80,8 +80,18 @@ func (k *Keeper) shown(messages []Message) []Message {
 		v = Voice{NoExtracts: true, hides: hides{Off: allSources}}
 	}
 	out := slices.Clone(messages)
+	var now map[string]bool
+	if slices.ContainsFunc(out, func(m Message) bool { return m.Found != nil && len(m.Found.Proposals) > 0 }) {
+		now, _ = k.usable() // what cannot be told has lapsed
+	}
 	for i := range out {
 		out[i].Zone, out[i].Covers = "", nil
+		if f := out[i].Found; f != nil {
+			out[i].Found = lapse(*f, now)
+			if at, err := time.Parse(time.RFC3339, out[i].At); f.State == SaidWriting && (err != nil || k.Now().Sub(at) > findFor) {
+				out[i].Found.State = SaidFailed
+			}
+		}
 		if out[i].lost(k.Now()) {
 			out[i].Said = &Said{State: SaidFailed}
 		}

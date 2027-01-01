@@ -21,7 +21,12 @@ Decide whether the Assistant may read MCP servers that members pick as sources, 
 
 Each change is recorded in the audit log as `tenant.assistant_sources`, with `enabled=true` or `enabled=false` ([Read the audit log](audit.md)).
 
-The Console has no screen for choosing a source yet, and what a source returns is not given to a model yet.
+The Console has no screen for choosing a source yet.
+
+## What happens with what a source returns
+
+- The daily summary and "**New summary**" read the sources. The results go to a model in a call of their own, apart from the call about Agent Fleet's own facts, so a model cannot pass off a mail as coming from somewhere else. It goes to the destination the first message named.
+- From them the Assistant suggests work. The only way to act on a suggestion is the launch dialog, and a draft stops working once the record it came from has changed or can no longer be checked.
 
 ## What a source is allowed to do
 

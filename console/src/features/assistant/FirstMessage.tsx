@@ -47,6 +47,7 @@ export function FirstMessage({ to, voice, turn }: { /** Absent when no model can
               <>
                 <li>{tr("asst.main.first.reads")}</li>
                 <li>{tr("asst.main.first.to", { to: destinationName(to) })}</li>
+                <li>{tr("asst.main.first.sources", { to: destinationName(to) })}</li>
                 <li>{day ? tr("asst.main.first.cost_day", { n: limit, quiet: hours }) : tr("asst.main.first.cost")}</li>
               </>
             ) : (

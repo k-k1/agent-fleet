@@ -206,6 +206,9 @@ func RunDay(ctx context.Context) {
 		if err := agentKeeper.Morning(ctx); err != nil {
 			log.Printf("assistant: the summary of the morning: %v", err)
 		}
+		if err := agentKeeper.Resume(ctx); err != nil {
+			log.Printf("assistant: the sources of the summary: %v", err)
+		}
 		if err := agentKeeper.Day(ctx); err != nil {
 			log.Printf("assistant: the day: %v", err)
 		}

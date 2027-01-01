@@ -38,6 +38,8 @@ type createRun struct {
 	r   *http.Request
 	req *CreateReq
 
+	// draftStarted records the session under the Assistant's draft the create names.
+	draftStarted func(session, created string)
 	// spawnParent names the session that raised this create (ADR 0073), "" for every other route.
 	spawnParent string
 	// spawnTask: that session gave a first task.
@@ -217,6 +219,9 @@ func (c *createRun) settleClaim() {
 // writeCreated finalizes a successful launch: cache the session for idempotent replay, mark the
 // key committed (so settleClaim won't clear it), then write the response.
 func (c *createRun) writeCreated(m session.Meta) {
+	if c.draftStarted != nil {
+		c.draftStarted(m.Name, m.CreatedAt)
+	}
 	body := wireSession(m, true)
 	if c.idemKey != "" {
 		if b, err := json.Marshal(body); err == nil {

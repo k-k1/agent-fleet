@@ -1,0 +1,93 @@
+package assistsrc
+
+// The records as they may leave this package: scanned whole, then cut.
+
+import (
+	"net/url"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpc"
+)
+
+// maxLink bounds a record's link to its source.
+const maxLink = 500
+
+// linkNames are the members of a record that name its page, most specific first.
+var linkNames = []string{"htmlLink", "html_url", "webLink", "permalink", "url", "link"}
+
+// Item is one record of a usable source. A record with a finding of the scanner is not among them.
+type Item struct {
+	SourceID, Server, Tool string
+	Key, Version           string
+	// KeyedByResult: the key holds only while the whole result stays the same.
+	KeyedByResult bool
+	Text          string
+	Cut           bool
+	// Link is an https page the record names, "" when it names none that can be shown.
+	Link string
+}
+
+// Items are the records of the latest results, each cut to max runes. A source that is stopped, whose
+// server or sign-in changed, whose last read failed, or with the tenant switch off gives none: what
+// it holds now cannot be told.
+func (s *Service) Items(max int) ([]Item, error) {
+	results, err := s.Results()
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	f, err := s.loadLocked()
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	var out []Item
+	for _, res := range results {
+		i := f.index(res.SourceID)
+		if i < 0 || f.Sources[i].SavedAt != res.SavedAt || f.Sources[i].Last != "" {
+			continue
+		}
+		src := f.Sources[i]
+		keyedBy, recs, _ := records(identity(src.ServerID, src.Tool, src.Args), answerOf(res))
+		for _, r := range recs {
+			p := s.preview(r)
+			if p.Withheld || p.Text == "" {
+				continue
+			}
+			it := Item{SourceID: src.ID, Server: src.Server, Tool: src.Tool, Key: r.Key, Version: r.Version,
+				KeyedByResult: keyedBy == KeyedByResult, Text: p.Text, Link: s.linkOf(r)}
+			if rs := []rune(it.Text); len(rs) > max {
+				it.Text, it.Cut = string(rs[:max]), true
+			}
+			out = append(out, it)
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) linkOf(r Record) string {
+	v, err := decode(r.body)
+	if err != nil {
+		return ""
+	}
+	o, ok := v.(map[string]any)
+	if !ok {
+		return ""
+	}
+	for _, name := range linkNames {
+		text, ok := o[name].(string)
+		if !ok || len(text) > maxLink || !utf8.ValidString(text) || strings.ContainsAny(text, " \t\r\n\"'<>`") {
+			continue
+		}
+		u, err := url.Parse(text)
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || s.secret([]byte(text)) {
+			continue
+		}
+		return text
+	}
+	return ""
+}
+
+// answerOf is the answer a stored result was made from.
+func answerOf(r Result) mcpc.Answer { return mcpc.Answer{Text: r.Text, Structured: r.Structured} }

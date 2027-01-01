@@ -19,6 +19,12 @@ type claim struct {
 	ID    string `json:"id"`
 	Day   string `json:"day,omitempty"`
 	Press string `json:"press,omitempty"`
+	// Sources: the claim is of the call for the MCP sources, the second of a summary.
+	Sources bool `json:"sources,omitempty"`
+}
+
+func (c claims) sources(id string) bool {
+	return slices.ContainsFunc(c, func(x claim) bool { return x.Sources && x.ID == id })
 }
 
 // claims are kept apart from the conversation, which starts over when it is damaged, drops its oldest
@@ -30,7 +36,7 @@ func (c claims) pressed(press string) bool {
 }
 
 func (c claims) day(day string) bool {
-	return day != "" && slices.ContainsFunc(c, func(x claim) bool { return x.Day == day })
+	return day != "" && slices.ContainsFunc(c, func(x claim) bool { return x.Day == day && !x.Sources })
 }
 
 func (k *Keeper) claimsPath() string { return filepath.Join(filepath.Dir(k.Path()), "claims.json") }

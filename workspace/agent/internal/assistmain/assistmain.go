@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
@@ -82,6 +83,8 @@ type Message struct {
 	Said *Said `json:"said,omitempty"`
 	// Press names the press on "New summary" that asked for it: one press writes one.
 	Press string `json:"press,omitempty"`
+	// Found is what the member's MCP sources gave a summary, nil without sources.
+	Found *Found `json:"found,omitempty"`
 }
 
 // Unsure is a source that did not tell everything, and the reasons its gaps gave.
@@ -166,6 +169,11 @@ type Keeper struct {
 
 	// FromCP asks the Control Plane for its half, for the summary that nobody opened the view for.
 	FromCP func(ctx context.Context) (Handed, error)
+
+	// MCP are the member's sources, nil where there are none to read.
+	MCP MCPSources
+	// finding counts the summaries whose sources are being read or written about.
+	finding atomic.Int32
 
 	// Zone is the member's time zone, OnScreen whether they look at a session now, and Notify puts the
 	// notification of a message during the day.
@@ -266,12 +274,13 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 	} else if len(now.hides.Off) > 0 {
 		return View{}, nil, errors.New("the view cannot tell which sources are off")
 	}
-	v.Hidden, v.Offers = now.hides.among(facts, k.Now()), k.offers(own.Facts, now.hides)
+	v.Offers = k.offers(own.Facts, now.hides)
 	waits := now.hides.inSight(facts, k.Now())
 	rec, err := k.load()
 	if err != nil {
 		return View{}, nil, err
 	}
+	v.Hidden = now.hides.among(append(slices.Clone(facts), suggested(rec.Messages)...), k.Now())
 	// Before the summary: what a thread did came first.
 	threadsChanged, unthreaded := false, false
 	if rec.Threads, err = k.loadThreads(); err != nil {
@@ -295,7 +304,7 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 		return View{}, nil, fmt.Errorf("the main conversation could not be written: %w", err)
 	}
 	var writing *Message
-	claimed := false
+	claimed, finding := false, ""
 	if day, due := rec.due(at, k.Now().In(at.Location()), press, hour); due && !look {
 		n := min(len(waits), maxProposals)
 		m := Message{ID: newID(), Kind: KindSummary, At: asked.UTC().Format(time.RFC3339), Day: day, Press: press,
@@ -316,6 +325,11 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 				claimed = true
 			}
 		}
+		// The daily run and "New summary" read the sources; opening the view at another time does not.
+		// Unasked, only with the member's yes to the first message and while nothing is paused.
+		if (handed.morning && may() || handed.signed && voice.speaks(press != "")) && k.hasSources() {
+			m.Found, finding = &Found{State: SaidWriting}, m.ID
+		}
 		if day != "" {
 			m.Zone, m.Covers = at.Location().String(), covers(own.Facts, k.Now())
 			daily = &m
@@ -334,16 +348,29 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 			return View{}, nil, err
 		}
 	}
-	if writing != nil {
+	if writing != nil || finding != "" {
 		// Taken here: v is the result, which a return below replaces.
-		in := material{facts: waits, offers: v.Offers, unsure: writing.Unsure, told: rec.told(writing.ID), morning: handed.morning, hides: now.hides}
-		if !unthreaded { // what the sessions were started with is not known then
-			in.extracts, in.bred = voice.extracts(own.Extracts, facts, rec.Threads, k.Now())
+		var in material
+		if writing != nil {
+			in = material{facts: waits, offers: v.Offers, unsure: writing.Unsure, told: rec.told(writing.ID), morning: handed.morning, hides: now.hides}
+			if !unthreaded { // what the sessions were started with is not known then
+				in.extracts, in.bred = voice.extracts(own.Extracts, facts, rec.Threads, k.Now())
+			}
 		}
 		k.writes.Add(1)
+		if finding != "" {
+			k.finding.Add(1)
+		}
+		// One after the other: the facts of the first do not wait for a slow source.
 		go func() {
 			defer k.writes.Done()
-			k.speak(writing.ID, *voice.Seen, press != "", in)
+			if writing != nil {
+				k.speak(writing.ID, *voice.Seen, press != "", in)
+			}
+			if finding != "" {
+				defer k.finding.Add(-1)
+				k.find(finding, press != "")
+			}
 		}()
 	}
 	// After the lines about them: the other way round, a request given up in between loses a line.
@@ -442,7 +469,8 @@ func (m Message) whole() bool {
 		!slices.ContainsFunc(m.Facts, func(f Fact) bool {
 			return f.Key == "" || f.Version == "" || f.Kind == "" || f.Seen == "" || f.Since == "" || f.ObservedAt == "" || len(f.Reasons) == 0
 		}) &&
-		!slices.ContainsFunc(m.Unsure, func(u Unsure) bool { return u.Source == "" || len(u.Reasons) == 0 })
+		!slices.ContainsFunc(m.Unsure, func(u Unsure) bool { return u.Source == "" || len(u.Reasons) == 0 }) &&
+		m.Found.whole()
 }
 
 func (k *Keeper) save(rec record, check func() error) error {
@@ -494,6 +522,18 @@ var ranks = [][]string{
 	{"working_copy:"},
 	{"work_item:in_progress"},
 	{"work_item:"},
+}
+
+// suggested are the records the messages propose, as hides knows things.
+func suggested(messages []Message) (out []Fact) {
+	for _, m := range messages {
+		if m.Found != nil {
+			for _, s := range m.Found.Proposals {
+				out = append(out, itemFact(s.Key, s.Version))
+			}
+		}
+	}
+	return out
 }
 
 // rank is the place of f's most pressing reason in ranks. An entry that ends in ":" takes every
