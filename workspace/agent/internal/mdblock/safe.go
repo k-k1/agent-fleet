@@ -49,6 +49,19 @@ func SetSafe(s, name, body string) (string, error) {
 	return Set(s, name, body), nil
 }
 
+// ErrBusy means a file kept changing while it was being edited; it is left as its writer has it.
+var ErrBusy = errors.New("mdblock: the file kept changing")
+
+const editTries = 4
+
+func readOrEmpty(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return "", err
+	}
+	return string(b), nil
+}
+
 // EditFile is the read-modify-write for a markdown file shared with the member. A symlink is
 // followed: the target is rewritten (keeping its mode) and the link stays, so a link into
 // persistent storage is never replaced by a copy. A dangling link is an error. When the edit
@@ -65,21 +78,33 @@ func EditFile(path string, perm, dirPerm os.FileMode, removeEmpty bool, edit fun
 		}
 		real, isLink = r, true
 	}
-	orig := ""
-	if b, err := os.ReadFile(real); err == nil {
-		orig = string(b)
+	var orig, out string
+	for try := 0; ; try++ {
+		var err error
+		if orig, err = readOrEmpty(real); err != nil {
+			return err
+		}
 		if fi, err := os.Stat(real); err == nil {
 			perm = fi.Mode().Perm()
 		}
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	out, err := edit(orig)
-	if err != nil {
-		return err
-	}
-	if out == orig {
-		return nil
+		if out, err = edit(orig); err != nil {
+			return err
+		}
+		if out == orig {
+			return nil
+		}
+		// The CLI that owns the file writes it too: when it did while the edit was made, start over
+		// from what it wrote rather than replace it. This narrows the window; it cannot close it.
+		now, err := readOrEmpty(real)
+		if err != nil {
+			return err
+		}
+		if now == orig {
+			break
+		}
+		if try == editTries-1 {
+			return ErrBusy
+		}
 	}
 	if out == "" && removeEmpty && !isLink {
 		if err := os.Remove(real); err != nil && !os.IsNotExist(err) {

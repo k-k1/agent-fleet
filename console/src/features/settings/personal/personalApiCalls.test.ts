@@ -24,6 +24,7 @@ describe("personal typed API layer", () => {
     for (const p of [
       '"api/me/login-methods"',
       '"api/user-notes"',
+      '"api/user-notes/edit"',
       '"api/skills/catalog"',
       '"api/ai-assist/resolution"',
     ]) {

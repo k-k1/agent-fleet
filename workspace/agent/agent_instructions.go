@@ -148,6 +148,10 @@ func reconcileAgentInstructions() {
 }
 
 func applyInstructionsLocked() {
+	// A save that stopped between its commit and the two files (the Agent was killed) is finished here.
+	if err := userinstr.Recover(); err != nil {
+		log.Printf("user instructions: an earlier save is not in its files yet: %v", err)
+	}
 	st := userinstr.Load()
 	fleet := userinstr.FleetNotes()
 	errs := map[string]string{}
@@ -332,51 +336,61 @@ func opencodeRefers(instrPath string) bool {
 }
 
 func handleUserNotesGet(w http.ResponseWriter, r *http.Request) {
+	// Under the lock, so the answer never holds one file from before a save and one from after.
+	instrMu.Lock()
+	defer instrMu.Unlock()
 	httpx.WriteJSON(w, http.StatusOK, instrState())
 }
 
-type userNotesReq struct {
-	Text    *string          `json:"text"`
-	Enabled *bool            `json:"enabled"`
-	Targets map[string]*bool `json:"targets"`
+// handleUserNotesPut refuses the save of whichever fields a request carries: it compares nothing, so
+// a page opened before the Console saved by edit would undo what was changed elsewhere since (ADR
+// 0160 decision 3). Such a page shows the reload message. The route stays registered and relayed: a
+// Console reads a missing edit route as an older Agent, which it saves to this way.
+func handleUserNotesPut(w http.ResponseWriter, r *http.Request) {
+	httpx.WriteErr(w, http.StatusGone, "reload_required", "this page is older than the workspace: reload it to save instructions")
 }
 
-func handleUserNotesPut(w http.ResponseWriter, r *http.Request) {
-	var req userNotesReq
-	if !httpx.DecodeJSON(w, r, &req) {
+// maxUserNotesEditBytes bounds an edit: the text travels twice, before and after, each byte of it
+// up to six as JSON, and the text seen may be one a session left over the limit.
+const maxUserNotesEditBytes = 1 << 20
+
+// handleUserNotesEdit is the member's own editing of the text, the switch and the targets. The route
+// is registered behind memberorigin.Require: agent instructions are the member's to decide, and
+// AGENT_TOKEN is in every session's shell.
+func handleUserNotesEdit(w http.ResponseWriter, r *http.Request) {
+	var c userinstr.Changes
+	if !httpx.DecodeJSON(w, r, &c) {
 		return
 	}
 	instrMu.Lock()
 	defer instrMu.Unlock()
-
-	if req.Text != nil {
-		if err := userinstr.SaveText(*req.Text); err != nil {
-			if errors.Is(err, userinstr.ErrTooLarge) {
-				httpx.WriteErr(w, http.StatusBadRequest, "too_large", "user instructions exceed the size limit")
-				return
-			}
-			httpx.WriteErr(w, http.StatusInternalServerError, "write_failed", err.Error())
-			return
-		}
+	if !writeInstructionsLocked(w, c) {
+		return
 	}
-	if req.Enabled != nil || req.Targets != nil {
-		p := userinstr.Load().Prefs
-		if req.Enabled != nil {
-			p.Enabled = req.Enabled
-		}
-		for kind, on := range req.Targets {
-			if p.Targets == nil {
-				p.Targets = map[string]*bool{}
-			}
-			p.Targets[kind] = on
-		}
-		if err := userinstr.SavePrefs(p); err != nil {
-			httpx.WriteErr(w, http.StatusInternalServerError, "write_failed", err.Error())
-			return
-		}
+	httpx.WriteJSON(w, http.StatusOK, instrState())
+}
+
+// writeInstructionsLocked is the one conditional write of the instructions: the check, the commit
+// and the delivery to each CLI. A route with other rules (restoring from a file) applies them first
+// and then writes through here. The caller holds instrMu; false means the refusal is answered.
+func writeInstructionsLocked(w http.ResponseWriter, c userinstr.Changes) bool {
+	switch err := userinstr.Edit(c); {
+	case err == nil:
+	case errors.Is(err, userinstr.ErrConflict):
+		httpx.WriteErr(w, http.StatusConflict, "instructions_conflict", "the instructions were changed since they were read")
+		return false
+	case errors.Is(err, userinstr.ErrTooLarge):
+		httpx.WriteErr(w, http.StatusBadRequest, "too_large", "user instructions exceed the size limit")
+		return false
+	case errors.Is(err, userinstr.ErrBadEdit):
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "the changes are not valid")
+		return false
+	default:
+		httpx.WriteErr(w, http.StatusInternalServerError, "write_failed", err.Error())
+		return false
 	}
 	applyInstructionsLocked()
-	httpx.WriteJSON(w, http.StatusOK, instrState())
+	return true
 }
 
 // handleUserNotesPreview shows what a kind will actually read — the composed file for
@@ -421,7 +435,7 @@ func handleUserNotesPreview(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// instrStateWire is the GET/PUT /instructions response (the Console's `Payload`,
+// instrStateWire is the GET /user-notes and POST /user-notes/edit response (the Console's `Payload`,
 // console/src/features/settings/personal/InstructionsTab.tsx).
 //
 // was: map[string]any{"text":…, "bytes":…, "max_bytes":…, "enabled":…, "path":…,
@@ -431,7 +445,7 @@ func handleUserNotesPreview(w http.ResponseWriter, r *http.Request) {
 // All seven keys are unconditional, so do NOT add omitempty: text can legitimately be the
 // empty string (nothing written yet), and omitempty would drop the key altogether and
 // change what the Console shows on first render.
-// One shape type, so both sites (GET and PUT) get their type from it.
+// One shape type, so both sites (GET and edit) get their type from it.
 type instrStateWire struct {
 	Text       string        `json:"text"`
 	Bytes      int           `json:"bytes"`

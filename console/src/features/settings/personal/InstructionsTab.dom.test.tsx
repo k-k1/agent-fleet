@@ -194,26 +194,102 @@ describe("InstructionsTab", () => {
     );
   });
 
-  it("PUTs the body on save", async () => {
+  const area = () => document.querySelector<HTMLTextAreaElement>("#instr-body")!;
+  const type = async (v: string) => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    await act(async () => {
+      setter.call(area(), v);
+      area().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  const button = (n: number) =>
+    document.querySelectorAll<HTMLButtonElement>(".instr-actions .ui-btn")[n];
+  const press = async (b: HTMLButtonElement) => {
+    await act(async () => {
+      b.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+  };
+  const conflict = { error: { code: "instructions_conflict", status: 409 } };
+
+  it("saves the text with the value the member saw", async () => {
     apiJSON.mockResolvedValue({ ...payload, text: "short\n" });
     await mount();
-    const ta = document.querySelector<HTMLTextAreaElement>("#instr-body")!;
-    const setter = Object.getOwnPropertyDescriptor(
-      HTMLTextAreaElement.prototype,
-      "value",
-    )!.set!;
-    await act(async () => {
-      setter.call(ta, "short\n");
-      ta.dispatchEvent(new Event("input", { bubbles: true }));
+    await type("short\n");
+    await press(button(0));
+    expect(apiJSON).toHaveBeenCalledWith("api/user-notes/edit", "POST", {
+      text: { was: payload.text, now: "short\n" },
     });
-    const save = Array.from(
-      document.querySelectorAll<HTMLButtonElement>(".instr-actions .ui-btn"),
-    )[0];
-    await act(async () => {
-      save.click();
+    expect(area().value).toBe("short\n");
+    expect(button(0).disabled).toBe(true);
+  });
+
+  it("names the switches with the value shown", async () => {
+    apiJSON.mockResolvedValue(payload);
+    await mount();
+    await press(rows()[0].querySelector<HTMLButtonElement>(".choice-seg .seg-btn:not(.seg-btn--active)")!);
+    expect(apiJSON).toHaveBeenCalledWith("api/user-notes/edit", "POST", {
+      targets: { claude: { was: true, now: false } },
     });
-    expect(apiJSON).toHaveBeenCalledWith("api/user-notes", "PUT", {
-      text: "short\n",
+  });
+
+  it("keeps what was typed on a conflict, shows what is saved now, and saves over that next", async () => {
+    await mount();
+    await type("mine\n");
+    apiJSON.mockResolvedValueOnce(conflict);
+    api.mockResolvedValue({ ...payload, text: "theirs\n" });
+    await press(button(0));
+    expect(area().value).toBe("mine\n");
+    expect(document.querySelector(".instr-conflict .instr-peek-body")?.textContent).toBe("theirs\n");
+    apiJSON.mockResolvedValueOnce({ ...payload, text: "mine\n" });
+    await press(button(0));
+    expect(apiJSON).toHaveBeenLastCalledWith("api/user-notes/edit", "POST", {
+      text: { was: "theirs\n", now: "mine\n" },
     });
+    expect(document.querySelector(".instr-conflict")).toBeNull();
+  });
+
+  it("keeps the base of the draft when another save's answer brings newer text", async () => {
+    await mount();
+    await type("mine\n");
+    apiJSON.mockResolvedValueOnce({ ...payload, text: "theirs\n", enabled: false });
+    await press(document.querySelector<HTMLButtonElement>('[data-settings-item="instructions.enabled"] .choice-seg .seg-btn:not(.seg-btn--active)')!);
+    expect(area().value).toBe("mine\n");
+    apiJSON.mockResolvedValueOnce(conflict);
+    await press(button(0));
+    expect(apiJSON).toHaveBeenLastCalledWith("api/user-notes/edit", "POST", {
+      text: { was: payload.text, now: "mine\n" },
+    });
+  });
+
+  it("saves the old way to an Agent without the edit route", async () => {
+    apiJSON.mockImplementation((url: string) =>
+      Promise.resolve(
+        url.endsWith("/edit") ? { error: { code: "http_404" } } : { ...payload, text: "short\n" },
+      ),
+    );
+    await mount();
+    await type("short\n");
+    await press(button(0));
+    expect(apiJSON).toHaveBeenLastCalledWith("api/user-notes", "PUT", { text: "short\n" });
+  });
+
+  it("sends the edit again when the workspace restarted in between", async () => {
+    apiJSON
+      .mockResolvedValueOnce({ error: { code: "http_404" } })
+      .mockResolvedValueOnce({ error: { code: "reload_required", status: 410 } })
+      .mockResolvedValueOnce({ ...payload, text: "short\n" });
+    await mount();
+    await type("short\n");
+    await press(button(0));
+    expect(apiJSON.mock.calls.map((c) => c[0])).toEqual([
+      "api/user-notes/edit",
+      "api/user-notes",
+      "api/user-notes/edit",
+    ]);
+    expect(area().value).toBe("short\n");
+    expect(button(0).disabled).toBe(true);
   });
 });

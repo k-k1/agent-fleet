@@ -211,6 +211,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.denied": "This file can't be accessed.",
   "err.not_file": "The target regular file was not found.",
   "err.prefs_conflict": "This setting was changed elsewhere first.",
+  "err.instructions_conflict": "These instructions were changed elsewhere first, so this change was not saved.",
   "err.revision_conflict": "The file changed after it was read.",
   "err.too_large": "The file or request is too large.",
   "err.binary_not_supported": "Binary files and unsupported text encodings can't be edited.",

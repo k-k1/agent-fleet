@@ -10,9 +10,10 @@ import { createRoot, type Root } from "react-dom/client";
 
 const api = vi.fn();
 const rawJSON = vi.fn();
+const apiJSON = vi.fn();
 vi.mock("../../../core/api/client.ts", () => ({
   api: (...args: unknown[]) => api(...args),
-  apiJSON: () => Promise.resolve({}),
+  apiJSON: (...args: unknown[]) => apiJSON(...args),
   raw: () => Promise.resolve(new Response("")),
   rawJSON: (...args: unknown[]) => rawJSON(...args),
   errText: (e: { message?: string }) => e?.message || "",
@@ -84,6 +85,8 @@ beforeEach(() => {
   gcpRows = [];
   api.mockReset();
   rawJSON.mockReset();
+  apiJSON.mockReset();
+  apiJSON.mockResolvedValue({});
   // Existing state: only the profile "kept" is registered, and there are no hosts.
   api.mockImplementation((path: string) => {
     if (path === "api/ssm/profiles") return Promise.resolve([{ id: "p-kept", label: "kept" }]);
@@ -231,5 +234,43 @@ describe("BackupTab", () => {
     expect(calls[0][2]).toMatchObject({ label: "dev", project: "my-dev-1", loginMethod: "google", region: "asia-northeast1" });
     expect(calls[0][2]).not.toHaveProperty("id");
     expect(calls[0][2]).not.toHaveProperty("name");
+  });
+
+  it("imports the instructions with the values this tab read, as one edit", async () => {
+    api.mockImplementation((path: string) => {
+      if (path === "api/user-notes") {
+        return Promise.resolve({
+          text: "seen\n",
+          enabled: true,
+          targets: [
+            { kind: "claude", supported: true, on: true },
+            { kind: "cursor", supported: false, on: false },
+          ],
+        });
+      }
+      return Promise.resolve([]);
+    });
+    apiJSON.mockResolvedValue({ error: { code: "instructions_conflict", message: "changed elsewhere", status: 409 } });
+    await mount();
+    await pickFile(
+      JSON.stringify({
+        ...bundle,
+        sections: { instructions: { text: "from file\n", enabled: false, targets: { claude: false, cursor: true } } },
+      }),
+    );
+    const apply = document.querySelector<HTMLButtonElement>(".backup-preview button.primary")!;
+    await act(async () => {
+      apply.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(apiJSON).toHaveBeenCalledWith("api/user-notes/edit", "POST", {
+      text: { was: "seen\n", now: "from file\n" },
+      enabled: { was: true, now: false },
+      targets: { claude: { was: true, now: false } },
+    });
+    // The refusal is reported, not counted as imported.
+    expect(document.querySelector(".backup-result")?.textContent).toContain("changed elsewhere");
   });
 });

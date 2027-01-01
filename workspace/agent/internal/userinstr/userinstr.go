@@ -65,6 +65,10 @@ func Load() State {
 	if b, err := os.ReadFile(prefsPath()); err == nil {
 		_ = json.Unmarshal(b, &s.Prefs)
 	}
+	// A save that has been committed but not yet copied into the files is the state.
+	if p, ok := pending(); ok {
+		p.over(&s)
+	}
 	return s
 }
 

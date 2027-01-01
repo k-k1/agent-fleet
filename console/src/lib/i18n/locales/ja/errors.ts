@@ -209,6 +209,7 @@ export const errors = {
   "err.denied": "このファイルは操作できません",
   "err.not_file": "対象の通常ファイルが見つかりません",
   "err.prefs_conflict": "この設定は、先に別の場所で変更されました。",
+  "err.instructions_conflict": "この指示は先に別の場所で変更されたので、今の変更は保存していません。",
   "err.revision_conflict": "ファイルが読み込み後に変更されています",
   "err.too_large": "ファイルまたはリクエストが大きすぎます",
   "err.binary_not_supported": "バイナリまたは未対応の文字コードのファイルは編集できません",

@@ -45,11 +45,13 @@ import {
   type ParseError,
   type SectionKey,
   type SettingsBundle,
+  type InstructionsSection,
 } from "./settingsBundle.ts";
 import { tCount, useT } from "../../../lib/i18n/index.ts";
 import { fmtDateTime, DATETIME_FULL } from "../../../lib/intl.ts";
 import { countOutcomes, executeSsmPlan, loadSsmLists } from "./ssmImportExec.ts";
 import { useSettingsUI } from "../store.ts";
+import { editUserNotes, type UserNotesEdit } from "../personal/personalApi.ts";
 import { isOk } from "../api.ts";
 import {
   createGcpProfile,
@@ -57,7 +59,6 @@ import {
   listGcpProfiles,
   listSsmHostRows,
   listSsmProfileRows,
-  putUserNotes,
   type BackupRow,
   type GcpProfileRow,
   type UserNotes,
@@ -71,6 +72,20 @@ interface Loaded {
   hosts: BackupRow[];
   gcpProfiles: GcpProfileRow[];
   instructions: UserNotes | null;
+}
+
+/** The edit that puts the file's instructions in place of the ones read. A kind the Agent does not
+ *  take instructions for is left out. */
+function instructionsEdit(seen: UserNotes, file: InstructionsSection): UserNotesEdit {
+  const targets: NonNullable<UserNotesEdit["targets"]> = {};
+  for (const t of seen.targets) {
+    if (t.supported && t.kind in file.targets) targets[t.kind] = { was: t.on, now: file.targets[t.kind] };
+  }
+  return {
+    text: { was: seen.text, now: file.text },
+    enabled: { was: seen.enabled, now: file.enabled },
+    targets,
+  };
 }
 
 export function BackupTab() {
@@ -188,16 +203,14 @@ export function BackupTab() {
         lines.push(...(await importGcp(s.gcpProfiles, tr)));
       }
       if (wantInstr && s.instructions) {
-        const res = await putUserNotes({
-          text: s.instructions.text,
-          enabled: s.instructions.enabled,
-          targets: s.instructions.targets,
-        });
-        if (res.ok) {
+        // The values this tab read are what the member saw: changed since, nothing is written.
+        const seen = loaded.instructions ?? (await getUserNotes());
+        const res = isOk(seen) ? await editUserNotes(instructionsEdit(seen as UserNotes, s.instructions)) : seen;
+        const failed = (res as { error?: Parameters<typeof errDetail>[0] } | null)?.error;
+        if (res && !failed) {
           lines.push(tr("backup.res_instructions", { bytes: utf8Bytes(s.instructions.text) }));
         } else {
-          const body = await res.json().catch(() => null);
-          lines.push(tr("backup.res_instructions_failed", { msg: body?.error ? errDetail(body.error) : String(res.status) }));
+          lines.push(tr("backup.res_instructions_failed", { msg: failed ? errDetail(failed) : "" }));
         }
       }
       setResult(lines);

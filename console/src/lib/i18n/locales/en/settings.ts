@@ -935,6 +935,8 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "instr.bytes": "{bytes} / {max} bytes",
   "instr.cost_hint": "This is a fixed cost in every session's context, so shorter works better.",
   "instr.too_large": "Over the limit. Shorten it to save.",
+  "instr.conflict_text": "Changed elsewhere first, so your text was not saved. It is still in the box; below is what is saved now. Save again to replace it, or Cancel to take it.",
+  "instr.conflict_empty": "(nothing is saved now)",
   "instr.saved": "Saved (applies to new sessions; lcpp from its next turn)",
   "instr.targets_head": "Where it goes",
   "instr.new_sessions_only": "Changes apply to sessions started from now on; running sessions keep what they already read. lcpp is the exception: it re-reads them every turn, running sessions included.",
