@@ -2,7 +2,9 @@ package assistmain
 
 import (
 	"context"
+	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -69,6 +71,73 @@ func TestAnHourMovedLaterDuringTheCollectionWritesNothing(t *testing.T) {
 	}
 }
 
+func TestAnHourMovedEarlierDuringTheCollectionWritesNothing(t *testing.T) {
+	f, calls := atEight(t)
+	collect := f.k.Collect
+	f.k.Collect = func(ctx context.Context, x bool) (assistfacts.Snapshot, error) {
+		f.change(hourOf(6))
+		return collect(ctx, x)
+	}
+	if ms := f.morning(); len(ms) != 0 || len(*calls) != 0 {
+		t.Errorf("messages = %+v", ms)
+	}
+}
+
+func TestARunThatCrossesMidnightKeepsItsDate(t *testing.T) {
+	f, calls := atEight(t)
+	f.change(hourOf(23))
+	f.at(23, 59)
+	f.own.Facts = []assistfacts.Fact{f.happened("pull_request", "checks_failed", "night", 5*time.Hour)}
+	pull := f.k.FromCP
+	f.k.FromCP = func(ctx context.Context) (Handed, error) {
+		f.now = f.now.Add(70 * time.Second)
+		return pull(ctx)
+	}
+	if ms := f.morning(); len(ms) != 1 || ms[0].Day != "2026-12-29" || len(*calls) != 1 {
+		t.Errorf("messages = %+v", ms)
+	}
+}
+
+// A settings file of the hour that cannot be read costs the hour alone.
+func TestAnUnreadableHourLeavesTheOtherSettings(t *testing.T) {
+	for name, spoil := range map[string]func(path string) error{
+		"not JSON":    func(p string) error { return os.WriteFile(p, []byte("{"), 0o600) },
+		"a directory": func(p string) error { return os.Mkdir(p, 0o700) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _ := byDay(t)
+			if err := spoil(f.k.summaryVoicePath()); err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			if handleVoiceNow(rec, httptest.NewRequest("GET", "/assistant/voice", nil), f.k); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"hour":8`) {
+				t.Errorf("%d %s", rec.Code, rec.Body)
+			}
+			f.own.Facts = []assistfacts.Fact{f.happened("pull_request", "checks_failed", "v1", 4*time.Minute)}
+			if ms := f.day(); len(ms) == 0 || ms[len(ms)-1].Kind != KindDay {
+				t.Errorf("messages = %+v", ms)
+			}
+			off := true
+			if v := f.change(VoiceChange{Off: &off}); !v.Off {
+				t.Errorf("voice = %+v", v)
+			}
+			if _, err := f.k.SetVoice(hourOf(9)); (err != nil) != (name == "a directory") {
+				t.Errorf("saving the hour: %v", err)
+			}
+		})
+	}
+}
+
+func TestTheHourComesAlone(t *testing.T) {
+	off, h := true, 6
+	if (VoiceChange{Hour: &h, Off: &off}).whole() || (VoiceChange{Hour: &h, Terms: dayTerms}).whole() {
+		t.Error("a change of two files is taken")
+	}
+	if !hourOf(6).whole() || !(VoiceChange{Seen: &home, Terms: dayTerms}).whole() {
+		t.Error("a change that was allowed is refused")
+	}
+}
+
 func TestTheHourOutlivesWhatElseIsSaved(t *testing.T) {
 	f, _ := byDay(t)
 	if v := f.change(VoiceChange{}); v.Hour != 8 {
@@ -87,25 +156,27 @@ func TestTheHourOutlivesWhatElseIsSaved(t *testing.T) {
 	}
 }
 
-func TestSummaryStartWhereSummerTimeSkipsTheHour(t *testing.T) {
+func TestSummaryStartWhereTheClockChanges(t *testing.T) {
 	for name, c := range map[string]struct {
 		zone       string
 		month, day int
 		hour       int
-		want       string
+		want       string // UTC
 	}{
-		"an ordinary day":   {"America/New_York", 3, 13, 2, "02:00"},
-		"the skipped hour":  {"America/New_York", 3, 14, 2, "03:00"},
-		"skipped midnight":  {"America/Santiago", 9, 5, 0, "01:00"},
-		"the repeated hour": {"America/New_York", 11, 7, 1, "01:00"},
+		"an ordinary day":       {"America/New_York", 3, 13, 2, "03-13 07:00"},
+		"the skipped hour":      {"America/New_York", 3, 14, 2, "03-14 07:00"},
+		"a gap of two hours":    {"Antarctica/Troll", 3, 28, 2, "03-28 01:00"},
+		"skipped midnight":      {"America/Santiago", 9, 5, 0, "09-05 04:00"},
+		"the first of two":      {"Europe/Paris", 10, 31, 2, "10-31 00:00"},
+		"after the hour twice":  {"Europe/Paris", 10, 31, 3, "10-31 02:00"},
+		"east of the date line": {"Pacific/Kiritimati", 3, 13, 0, "03-12 10:00"},
 	} {
 		zone, err := time.LoadLocation(c.zone)
 		if err != nil {
 			t.Fatal(err)
 		}
 		at := time.Date(2027, time.Month(c.month), c.day, 12, 0, 0, 0, zone)
-		got := summaryStart(at, c.hour)
-		if got.Day() != c.day || got.Format("15:04") != c.want {
+		if got := summaryStart(at, c.hour).UTC().Format("01-02 15:04"); got != c.want {
 			t.Errorf("%s: %s", name, got)
 		}
 	}

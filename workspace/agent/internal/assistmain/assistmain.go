@@ -104,9 +104,11 @@ type Handed struct {
 	// Plane or a session of the workspace, moves no model.
 	signed bool
 	// morning: the Agent's own run at the member's hour, which nobody asked for, and from the beginning
-	// (dayVoice.From) it is of.
+	// (dayVoice.From) it is of. began is when that run started: it decides the date and whether the
+	// hour has come, because the collection can run past midnight.
 	morning bool
 	from    string
+	began   time.Time
 }
 
 // View is the answer: the conversation, and everything that waits now.
@@ -209,7 +211,11 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Message, err error) {
 	asked := k.Now()
 	voice, voiceView := k.voiceNow()
-	at := k.localOf(asked)
+	of := asked // the instant whose date the summary is of
+	if handed.morning {
+		of = handed.began
+	}
+	at := k.localOf(of)
 	press, look := handed.Refresh, handed.Refresh == lookPress
 	if look {
 		press = ""
@@ -237,13 +243,13 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 		return View{}, nil, err
 	}
 	defer unlock()
-	at = k.localOf(asked) // a summary stored meanwhile can have settled the day
+	at = k.localOf(of) // a summary stored meanwhile can have settled the day
 	now, err := k.voice()
 	if handed.morning && (err != nil || !now.speaksByDay() || now.day.From != handed.from) {
 		return View{}, nil, err // turned off during the collection, and maybe on again
 	}
-	if handed.morning && at.Hour() < now.summaryHour() {
-		return View{}, nil, nil // moved to later during the collection
+	if handed.morning && !morningAt(at, now.summaryHour()) {
+		return View{}, nil, nil // the hour was moved during the collection
 	}
 	hour := now.summaryHour()
 	if err != nil {

@@ -176,6 +176,10 @@ type VoiceChange struct {
 }
 
 func (c VoiceChange) whole() bool {
+	// The hour comes alone: beside another file's change, one could be written and the other not.
+	if c.Hour != nil && c != (VoiceChange{Hour: c.Hour}) {
+		return false
+	}
 	return (c.Source == nil || c.Source.Off != nil && slices.Contains(allSources, c.Source.Name)) && (c.Seen == nil || c.Seen.Whole()) && (c.Limit == nil || *c.Limit >= 0 && *c.Limit <= maxLimit) && (c.Quiet == nil || c.Quiet.whole()) && (c.Hour == nil || *c.Hour >= 0 && *c.Hour < 24)
 }
 
@@ -205,20 +209,21 @@ func (k *Keeper) summaryVoicePath() string {
 	return filepath.Join(filepath.Dir(k.Path()), "summary-voice.json")
 }
 
-// readSummaryVoice reads a damaged file as nothing chosen.
-func (k *Keeper) readSummaryVoice(out *summaryVoice) error {
+// summaryVoice reads what was chosen, nothing when the file is damaged or cannot be read: the hour says
+// nothing about what may leave the workspace, so it must not take the other settings down with it.
+func (k *Keeper) summaryVoice() (out summaryVoice) {
 	b, err := os.ReadFile(k.summaryVoicePath())
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return out
+	}
+	if err == nil {
+		err = json.Unmarshal(b, &out)
 	}
 	if err != nil {
-		return fmt.Errorf("the voice of the summary could not be read: %w", err)
+		log.Printf("assistant: the voice of the summary is not used: %v", err)
+		return summaryVoice{}
 	}
-	if err := json.Unmarshal(b, out); err != nil {
-		log.Printf("assistant: the voice of the summary is damaged and starts over: %v", err)
-		*out = summaryVoice{}
-	}
-	return nil
+	return out
 }
 
 // voice is the record. A damaged one is silent until the member says otherwise: what it said about
@@ -236,9 +241,7 @@ func (k *Keeper) voice() (Voice, error) {
 		log.Printf("assistant: the voice is damaged and is taken for off: %v", err)
 		v = Voice{Off: true, NoExtracts: true}
 	}
-	if err := k.readSummaryVoice(&v.summary); err != nil {
-		return v, err
-	}
+	v.summary = k.summaryVoice()
 	if err := k.readDayVoice(&v.day); err != nil {
 		return v, err
 	}
@@ -327,9 +330,7 @@ func (k *Keeper) SetVoice(c VoiceChange) (*VoiceView, error) {
 		if err != nil {
 			return nil, fmt.Errorf("the voice of the summary could not be written: %w", err)
 		}
-		if c == (VoiceChange{Hour: c.Hour}) { // it holds now, like a source
-			return k.viewOf(v, to, known), nil
-		}
+		return k.viewOf(v, to, known), nil // it comes alone (whole)
 	}
 	if c.Source != nil {
 		v.hides.Off = slices.DeleteFunc(slices.Clone(v.hides.Off), func(s string) bool { return s == c.Source.Name })
