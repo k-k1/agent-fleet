@@ -487,3 +487,141 @@ func TestECSEC2PhaseWrittenAcrossAStopIsTakenBack(t *testing.T) {
 		t.Errorf("stopped = %v, phase = %q, want none", stopped, got)
 	}
 }
+
+// countSteps is a lease store that calls before ahead of, and after behind, the n-th read of the
+// start count, counted from 1. What they do reads the count too, and is not counted.
+type countSteps struct {
+	HomeLeaseStore
+	n             int
+	busy          bool
+	before, after func(n int)
+}
+
+func (s *countSteps) CPCounter(ctx context.Context, name string) (int64, error) {
+	if s.busy {
+		return s.HomeLeaseStore.CPCounter(ctx, name)
+	}
+	s.n++
+	s.busy = true
+	defer func() { s.busy = false }()
+	if s.before != nil {
+		s.before(s.n)
+	}
+	v, err := s.HomeLeaseStore.CPCounter(ctx, name)
+	if s.after != nil {
+		s.after(s.n)
+	}
+	return v, err
+}
+
+// A phase of a newer Start is neither overwritten nor taken back, whatever its text.
+func TestECSEC2OvertakenStartLeavesTheNewerPhase(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		first string // the older Start's phase before, "" for none
+		newer string
+		late  bool // the newer Start comes between the write and the second look at the count
+	}{
+		{"before the write, over nothing", "", "home: creating", false},
+		{"before the write, over the same text", "preparing", "preparing", false},
+		{"after the write, the same text", "preparing", "slot: creating", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			h := memberWipeHarness(t)
+			t.Cleanup(func() { h.rt.setPhase("") })
+			st := &countSteps{HomeLeaseStore: newFakeLeaseStore()}
+			h.rt.leases = st
+			gen, err := h.rt.beginStart(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.rt.setPhase(tc.first)
+			came := false
+			newer := func() {
+				if err := h.rt.Stop(ctx); err != nil {
+					t.Error(err)
+				}
+				g, err := h.rt.beginStart(ctx)
+				if err != nil {
+					t.Error(err)
+				}
+				h.rt.setPhaseOfStart(ctx, g, tc.newer)
+				came = true
+			}
+			if tc.late {
+				st.before = func(n int) {
+					if n == 2 {
+						newer()
+					}
+				}
+			} else {
+				st.after = func(n int) {
+					if n == 1 {
+						newer()
+					}
+				}
+			}
+			h.rt.setPhaseOfStart(ctx, gen, "slot: creating")
+			if got := h.rt.BootPhase(); !came || got != tc.newer {
+				t.Errorf("came = %v, phase = %q, want the newer Start's %q", came, got, tc.newer)
+			}
+		})
+	}
+}
+
+// slowTerminate takes 35 s over a TerminateInstances, and refuses tag writes on an ended context,
+// as the SDK does.
+type slowTerminate struct {
+	ec2API
+	seen bool
+}
+
+func (w *slowTerminate) TerminateInstances(ctx context.Context, in *ec2.TerminateInstancesInput, o ...func(*ec2.Options)) (*ec2.TerminateInstancesOutput, error) {
+	w.seen = true
+	if err := waitCtx(ctx, 35*time.Second); err != nil {
+		return nil, err
+	}
+	return w.ec2API.TerminateInstances(ctx, in, o...)
+}
+
+func (w *slowTerminate) CreateTags(ctx context.Context, in *ec2.CreateTagsInput, o ...func(*ec2.Options)) (*ec2.CreateTagsOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return w.ec2API.CreateTags(ctx, in, o...)
+}
+
+func (w *slowTerminate) DeleteTags(ctx context.Context, in *ec2.DeleteTagsInput, o ...func(*ec2.Options)) (*ec2.DeleteTagsOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return w.ec2API.DeleteTags(ctx, in, o...)
+}
+
+// A replacement that cannot be terminated in time is reserved instead, and the claim goes: the
+// Start has failed, and the member can start again at once.
+func TestECSEC2SlowTerminateDoesNotKeepTheClaim(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		h := reservedSlotHarness(t, true)
+		defer ownLocks(h)()
+		defer h.rt.setPhase("")
+		h.ssmc.fail["af-umount"] = true // the home stays on i-old, so i-new1 is of no use
+		w := &slowTerminate{ec2API: h.ec2}
+		h.rt.ec2 = w
+		if err := h.rt.Start(ctx); err == nil {
+			t.Error("Start succeeded with the home still on the reserved slot")
+		}
+		if !w.seen {
+			t.Fatal("positive control: nothing was terminated")
+		}
+		if got := h.rt.State(ctx); claimOn(h) != "" || got != "stopped" {
+			t.Errorf("State = %q, claim on %q, want stopped and none", got, claimOn(h))
+		}
+		if ec2TagValue(h.ec2.instances["i-new1"].Tags, ec2TagSlotReplace) == "" {
+			t.Error("i-new1 is neither terminated nor reserved")
+		}
+		synctest.Wait()
+	})
+}

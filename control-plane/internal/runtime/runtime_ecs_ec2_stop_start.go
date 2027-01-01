@@ -21,8 +21,8 @@ var errStartLockUnavailable = errors.New("claim lock unavailable")
 // errStartCountUnknown: the Start count could not be read, so ownership is unknown.
 var errStartCountUnknown = errors.New("start count unreadable")
 
-// claimLockWork bounds the undoing of a placement under the claim lock, which a Start and a
-// Stop wait for on a request.
+// claimLockWork bounds the slow call (a detach, a terminate) that undoes a placement under the
+// claim lock, which a Start and a Stop wait for on a request.
 const claimLockWork = 30 * time.Second
 
 // startSuperseded is the cheap, unlocked check at step boundaries. An unreadable count
@@ -85,16 +85,26 @@ func (e *ecsEC2Runtime) claimForStart(ctx context.Context, gen int64, volumeID, 
 // overtaken it. A Stop clears the phase once, so one written after it would stay.
 //
 // It takes no lock: a progress line is not worth a lease that the claim right after it may then
-// have to wait for. The second look is enough, because a Stop counts first and clears last: one
-// that it does not see has its clear still to come.
+// have to wait for. Instead it replaces only the value it found before it looked at the count, so
+// a newer Start's is never overwritten, and takes back only its own. The second look is enough,
+// because a Stop counts first and clears last: one that it does not see has its clear still to
+// come.
 func (e *ecsEC2Runtime) setPhaseOfStart(ctx context.Context, gen int64, phase string) {
 	p := ec2Placement{gen: gen}
+	found, had := startPhase.Load(e.base.name)
 	if e.superseded(ctx, p) {
 		return
 	}
-	e.setPhase(phase)
+	mine := &phase
+	if had {
+		if !startPhase.CompareAndSwap(e.base.name, found, mine) {
+			return
+		}
+	} else if _, taken := startPhase.LoadOrStore(e.base.name, mine); taken {
+		return
+	}
 	if e.superseded(ctx, p) {
-		startPhase.CompareAndDelete(e.base.name, phase)
+		startPhase.CompareAndDelete(e.base.name, mine)
 	}
 }
 

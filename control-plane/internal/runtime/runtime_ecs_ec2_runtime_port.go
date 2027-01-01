@@ -211,7 +211,7 @@ func (e *ecsEC2Runtime) clearBlockedPhase() {
 	if !ok {
 		return
 	}
-	if s, _ := v.(string); strings.HasPrefix(s, blockedPhasePrefix) {
+	if strings.HasPrefix(phaseText(v), blockedPhasePrefix) {
 		startPhase.CompareAndDelete(e.base.name, v)
 	}
 }

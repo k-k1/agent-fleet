@@ -511,7 +511,7 @@ func (e *ecsEC2Runtime) clearProgressPhase(ctx context.Context, gen int64) {
 			if !ok {
 				return nil
 			}
-			if s, _ := v.(string); !strings.HasPrefix(s, blockedPhasePrefix) {
+			if !strings.HasPrefix(phaseText(v), blockedPhasePrefix) {
 				startPhase.CompareAndDelete(e.base.name, v)
 			}
 			return nil
