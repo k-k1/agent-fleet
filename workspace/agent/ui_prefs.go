@@ -26,6 +26,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memoryx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/settingsbackup"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
 )
 
@@ -383,6 +384,7 @@ func editPrefsLocked(w http.ResponseWriter, r *http.Request, body []byte, change
 	if prefsNeedMark(prev, next) && !memberorigin.RequireBody(w, r, body) {
 		return nil, nil
 	}
+	done := settingsbackup.BeforePrefs(prev, broken, next)
 	var kept *uiprefs.Kept
 	if broken != nil {
 		// Nothing else holds these bytes: without a copy of them there is no save.
@@ -399,6 +401,7 @@ func editPrefsLocked(w http.ResponseWriter, r *http.Request, body []byte, change
 	if kept != nil {
 		log.Printf("ui-prefs: the preferences were not JSON (copy kept at %s)", kept.Commit())
 	}
+	done()
 	return next, nil
 }
 

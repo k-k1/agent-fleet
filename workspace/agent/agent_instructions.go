@@ -42,6 +42,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memoryx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/settingsbackup"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/userinstr"
 )
@@ -388,7 +389,7 @@ func handleUserNotesEdit(w http.ResponseWriter, r *http.Request) {
 // and the delivery to each CLI. A route with other rules (restoring from a file) applies them first
 // and then writes through here. The caller holds instrMu; false means the refusal is answered.
 func writeInstructionsLocked(w http.ResponseWriter, c userinstr.Changes) bool {
-	switch err := userinstr.Edit(c); {
+	switch err := userinstr.Edit(c, settingsbackup.BeforeInstructions); {
 	case err == nil:
 	case errors.Is(err, userinstr.ErrConflict):
 		httpx.WriteErr(w, http.StatusConflict, "instructions_conflict", "the instructions were changed since they were read")

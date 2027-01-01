@@ -25,6 +25,8 @@ var settingsRelays = []agentRelay{
 	{route: "GET /api/agents/rtk/gain"},
 	// User instructions (docs/log/60 / ADR 0042) — the source of truth and its
 	// destinations are both inside the container, so this is only an Agent relay.
+	{route: "GET /api/settings-backup"},
+	{route: "POST /api/settings-backup"},
 	{route: "GET /api/user-notes"},
 	// The save of whichever fields it carries. The Agent refuses it since every Console saves by the
 	// edit below; the Console still sends it to an Agent that has no edit yet.

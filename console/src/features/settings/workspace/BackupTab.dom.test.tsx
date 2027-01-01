@@ -271,7 +271,13 @@ describe("BackupTab", () => {
       }
       return Promise.resolve([]);
     });
-    apiJSON.mockResolvedValue({ error: { code: "instructions_conflict", message: "changed elsewhere", status: 409 } });
+    apiJSON.mockImplementation((path: string) =>
+      Promise.resolve(
+        path === "api/user-notes/edit"
+          ? { error: { code: "instructions_conflict", message: "changed elsewhere", status: 409 } }
+          : {},
+      ),
+    );
     await mount();
     await pickFile(
       JSON.stringify({
@@ -296,7 +302,9 @@ describe("BackupTab", () => {
   });
 
   it("reports what was applied and keeps the instructions to retry when the connection is lost", async () => {
-    apiJSON.mockRejectedValue(new TypeError("network"));
+    apiJSON.mockImplementation((path: string) =>
+      path === "api/user-notes/edit" ? Promise.reject(new TypeError("network")) : Promise.resolve({}),
+    );
     await mount();
     await pickFile(
       JSON.stringify({
@@ -364,7 +372,65 @@ describe("BackupTab", () => {
       await Promise.resolve();
     });
     expect(rawJSON).toHaveBeenCalledTimes(1);
-    expect(apiJSON).not.toHaveBeenCalled();
+    // The copy before the import is the one request, made before any of it.
+    expect(apiJSON.mock.calls.map((c) => c[0])).toEqual(["api/settings-backup"]);
     expect(document.querySelector(".backup-result")).toBeNull();
+  });
+
+  const importSections = async (sections: Record<string, unknown>) => {
+    await mount();
+    await pickFile(JSON.stringify({ ...bundle, sections }));
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>(".backup-preview button.primary")!.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+  };
+  const instructions = { text: "t\n", enabled: true, targets: {} };
+
+  it("asks the Agent for a copy before it imports, and imports nothing without one", async () => {
+    setSettings({ termSize: 12 });
+    apiJSON.mockResolvedValue({ error: { code: "backup_failed" } });
+    await importSections({ ...bundle.sections, instructions });
+    expect(apiJSON.mock.calls.map((c) => c[0])).toEqual(["api/settings-backup"]);
+    expect(rawJSON).not.toHaveBeenCalled();
+    expect(getSettings().termSize).toBe(12);
+    expect(document.querySelectorAll(".backup-result li")).toHaveLength(1);
+  });
+
+  it("imports when the Agent is from before the copies", async () => {
+    setSettings({ termSize: 12 });
+    apiJSON.mockImplementation((path: string) =>
+      Promise.resolve(path === "api/settings-backup" ? { error: { code: "http_404" } } : {}),
+    );
+    const base = api.getMockImplementation()!;
+    api.mockImplementation((path: string) =>
+      path === "api/settings-backup" ? Promise.resolve({ error: { code: "http_404" } }) : base(path),
+    );
+    await importSections({ prefs: { termSize: 15 } });
+    expect(getSettings().termSize).toBe(15);
+  });
+
+  it("asks for no copy when the import changes nothing the Agent holds", async () => {
+    setSettings({ termSize: 15 });
+    await importSections({ prefs: { termSize: 15 } });
+    expect(apiJSON).not.toHaveBeenCalled();
+  });
+
+  it("lists the copies with their reason, and says when one failed", async () => {
+    const base = api.getMockImplementation()!;
+    api.mockImplementation((path: string) =>
+      path === "api/settings-backup"
+        ? Promise.resolve({
+            dir: "/d",
+            copies: [{ name: "a", at: "2027-01-01T12:00:00Z", reason: "import" }],
+            failed: { at: "2027-01-01T13:00:00Z", reason: "change" },
+          })
+        : base(path),
+    );
+    await mount();
+    expect(document.querySelectorAll(".backup-copies li")).toHaveLength(1);
+    expect(document.querySelector(".form-err")).not.toBeNull();
   });
 });
