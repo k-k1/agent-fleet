@@ -533,22 +533,34 @@ const (
 	startCountPoll  = 2 * time.Second
 )
 
+// stillCurrent answers nil while the Start numbered gen has not been overtaken, and
+// errStartSuperseded once it has. A count that cannot be read is asked for again before the
+// answer is errStartCountUnknown.
+func (e *ecsEC2Runtime) stillCurrent(ctx context.Context, gen int64) error {
+	if gen == 0 {
+		return nil
+	}
+	for i := 0; ; i++ {
+		moved, err := e.startedSince(ctx, gen)
+		switch {
+		case err == nil && moved:
+			return errStartSuperseded
+		case err == nil:
+			return nil
+		case i == startCountPolls || e.sleep(ctx, startCountPoll) != nil:
+			return fmt.Errorf("%w: %w", errStartCountUnknown, err)
+		}
+	}
+}
+
 // supersededForSure is superseded for a Start that would be dropped on the answer: a count that
 // cannot be read is asked for again before it counts as "superseded".
 func (e *ecsEC2Runtime) supersededForSure(ctx context.Context, p ec2Placement) bool {
-	if p.gen == 0 {
-		return false
+	err := e.stillCurrent(ctx, p.gen)
+	if errors.Is(err, errStartCountUnknown) {
+		log.Printf("ecs-ec2 start: dropping the start of %s: %v", e.base.name, err)
 	}
-	for i := 0; ; i++ {
-		moved, err := e.startedSince(ctx, p.gen)
-		if err == nil {
-			return moved
-		}
-		if i == startCountPolls || e.sleep(ctx, startCountPoll) != nil {
-			log.Printf("ecs-ec2 start: dropping the start of %s: %v", e.base.name, err)
-			return true
-		}
-	}
+	return err != nil
 }
 
 // superseded reports whether a later Start has begun since p's. A Stop that counts as a

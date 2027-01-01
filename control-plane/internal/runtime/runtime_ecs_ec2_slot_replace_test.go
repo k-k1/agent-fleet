@@ -552,7 +552,7 @@ func TestECSEC2CleanupThatCannotRetireTheReplacementKeepsTheLinkAndTheRetryAdopt
 				}
 			case "terminate and reserve both fail":
 				h.ec2.terminateErr = errors.New("UnauthorizedOperation")
-				h.ec2.createTagsErr = map[string]error{ec2TagSlotReplace: errors.New("RequestLimitExceeded")}
+				h.ec2.createTagsErr = map[string]error{ec2TagSlotRetire: errors.New("RequestLimitExceeded")}
 			}
 
 			if err := h.rt.Start(ctx); err == nil {
@@ -972,7 +972,7 @@ func TestECSEC2ReplacementUnknownToTheCleanupIsAdoptedByTheRetry(t *testing.T) {
 	hideNewSlot(h, -1, false)
 	notFound := errors.New("InvalidInstanceID.NotFound")
 	h.ec2.terminateErr = notFound
-	h.ec2.createTagsErr = map[string]error{ec2TagSlotReplace: notFound}
+	h.ec2.createTagsErr = map[string]error{ec2TagSlotRetire: notFound}
 	if err := h.rt.Start(ctx); err == nil {
 		t.Fatal("Start succeeded with a slot nobody could read")
 	}

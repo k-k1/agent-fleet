@@ -28,7 +28,7 @@ type stopAfterCall struct {
 }
 
 func (w *stopAfterCall) fire(call string) {
-	if w.done || call != w.call || w.h.rt.generation().Load() == 0 || (w.armed != nil && !w.armed()) {
+	if gen, _ := w.h.rt.startGenNow(context.Background()); gen == 0 || w.done || call != w.call || (w.armed != nil && !w.armed()) {
 		return
 	}
 	w.done = true
@@ -641,8 +641,8 @@ func TestECSEC2PhaseSurvivesAnOlderOneTakenBack(t *testing.T) {
 	}
 }
 
-// slowUndo takes 75 s over the first call of the undo named slow, and refuses calls on an ended
-// context, as the SDK does.
+// slowUndo takes 75 s over the first call of the undo named slow. Like EC2 it has taken the
+// request by then: a caller that gives up does not keep it from taking effect.
 type slowUndo struct {
 	ec2API
 	slow string
@@ -650,49 +650,66 @@ type slowUndo struct {
 	seen bool
 }
 
-func (w *slowUndo) wait(ctx context.Context, call string) error {
-	if !w.seen && call == w.slow {
-		w.seen = true
-		if w.then != nil {
-			go w.then()
-		}
-		return waitCtx(ctx, 75*time.Second)
+func (w *slowUndo) do(ctx context.Context, call string, apply func(context.Context) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	return ctx.Err()
+	if w.seen || call != w.slow {
+		return apply(ctx)
+	}
+	w.seen = true
+	if w.then != nil {
+		go w.then()
+	}
+	done := make(chan error, 1)
+	go func() {
+		time.Sleep(75 * time.Second)
+		done <- apply(context.WithoutCancel(ctx))
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
-func (w *slowUndo) TerminateInstances(ctx context.Context, in *ec2.TerminateInstancesInput, o ...func(*ec2.Options)) (*ec2.TerminateInstancesOutput, error) {
-	if err := w.wait(ctx, "TerminateInstances"); err != nil {
-		return nil, err
-	}
-	return w.ec2API.TerminateInstances(ctx, in, o...)
+func (w *slowUndo) TerminateInstances(ctx context.Context, in *ec2.TerminateInstancesInput, o ...func(*ec2.Options)) (out *ec2.TerminateInstancesOutput, err error) {
+	err = w.do(ctx, "TerminateInstances", func(c context.Context) error {
+		out, err = w.ec2API.TerminateInstances(c, in, o...)
+		return err
+	})
+	return out, err
 }
 
-func (w *slowUndo) CreateTags(ctx context.Context, in *ec2.CreateTagsInput, o ...func(*ec2.Options)) (*ec2.CreateTagsOutput, error) {
+func (w *slowUndo) CreateTags(ctx context.Context, in *ec2.CreateTagsInput, o ...func(*ec2.Options)) (out *ec2.CreateTagsOutput, err error) {
 	call := ""
-	if aws.ToString(in.Tags[0].Key) == ec2TagSlotReplace {
+	if aws.ToString(in.Tags[0].Key) == ec2TagSlotRetire {
 		call = "CreateTags"
 	}
-	if err := w.wait(ctx, call); err != nil {
-		return nil, err
-	}
-	return w.ec2API.CreateTags(ctx, in, o...)
+	err = w.do(ctx, call, func(c context.Context) error {
+		out, err = w.ec2API.CreateTags(c, in, o...)
+		return err
+	})
+	return out, err
 }
 
-func (w *slowUndo) DeleteTags(ctx context.Context, in *ec2.DeleteTagsInput, o ...func(*ec2.Options)) (*ec2.DeleteTagsOutput, error) {
+func (w *slowUndo) DeleteTags(ctx context.Context, in *ec2.DeleteTagsInput, o ...func(*ec2.Options)) (out *ec2.DeleteTagsOutput, err error) {
 	call := ""
 	if aws.ToString(in.Tags[0].Key) == EC2TagClaim {
 		call = "DeleteTags"
 	}
-	if err := w.wait(ctx, call); err != nil {
-		return nil, err
-	}
-	return w.ec2API.DeleteTags(ctx, in, o...)
+	err = w.do(ctx, call, func(c context.Context) error {
+		out, err = w.ec2API.DeleteTags(c, in, o...)
+		return err
+	})
+	return out, err
 }
 
-// One slow call while a failed Start undoes its move neither leaves the claim, which would keep
-// the member from starting again, nor holds up a Stop past its request.
-func TestECSEC2SlowUndoDropsTheClaimAndLetsAStopThrough(t *testing.T) {
+// One slow call while a failed Start undoes its move does not leave the claim, which would keep
+// the member from starting again, and does not reach the next Start's. A Stop waits for the
+// delete of the claim alone: cut off, it could still land on a claim written later.
+func TestECSEC2SlowUndoDropsOnlyItsOwnClaim(t *testing.T) {
 	for _, call := range []string{"CreateTags", "DeleteTags", "TerminateInstances"} {
 		for _, stop := range []bool{false, true} {
 			t.Run(call+map[bool]string{false: "", true: ", with a Stop"}[stop], func(t *testing.T) {
@@ -721,7 +738,7 @@ func TestECSEC2SlowUndoDropsTheClaimAndLetsAStopThrough(t *testing.T) {
 					if !w.seen {
 						t.Fatal("positive control: the slow call never came")
 					}
-					if d := time.Duration(took.Load()); d > 30*time.Second {
+					if d := time.Duration(took.Load()); call != "DeleteTags" && d > time.Second {
 						t.Errorf("the Stop took %s", d)
 					}
 					if got := h.rt.State(ctx); claimOn(h) != "" || got != "stopped" {
@@ -733,8 +750,161 @@ func TestECSEC2SlowUndoDropsTheClaimAndLetsAStopThrough(t *testing.T) {
 					if !stop && len(terminatedInstances(h)) != 1 {
 						t.Errorf("terminated %v, want i-new1", terminatedInstances(h))
 					}
+
+					delete(h.ssmc.fail, "af-umount")
+					if err := h.rt.Start(ctx); err != nil {
+						t.Fatalf("the next Start: %v", err)
+					}
+					claimed := claimOn(h)
+					time.Sleep(2 * time.Minute)
+					if got := claimOn(h); claimed == "" || got != claimed {
+						t.Errorf("the next Start's claim on %q became %q", claimed, got)
+					}
 				})
 			})
 		}
+	}
+}
+
+// beforeTerminate calls hook once, right before the first TerminateInstances.
+type beforeTerminate struct {
+	ec2API
+	hook func()
+}
+
+func (w *beforeTerminate) TerminateInstances(ctx context.Context, in *ec2.TerminateInstancesInput, o ...func(*ec2.Options)) (*ec2.TerminateInstancesOutput, error) {
+	if f := w.hook; f != nil {
+		w.hook = nil
+		f()
+	}
+	return w.ec2API.TerminateInstances(ctx, in, o...)
+}
+
+// The box a failed Start gives up is fenced with a tag that lifting a reservation does not take
+// off, so a newer Start does not adopt it while it is being terminated.
+func TestECSEC2GivenUpReplacementIsNotAdopted(t *testing.T) {
+	ctx := context.Background()
+	h := reservedSlotHarness(t, true)
+	t.Cleanup(func() { h.rt.setPhase("") })
+	h.ssmc.fail["af-umount"] = true
+	came := false
+	h.rt.ec2 = &beforeTerminate{ec2API: h.ec2, hook: func() {
+		came = true
+		delete(h.ssmc.fail, "af-umount")
+		if _, err := h.factory().ReserveSlotReplacement(ctx, "i-new1", false, false); err != nil {
+			t.Error(err)
+		}
+		if err := h.rt.Start(ctx); err != nil {
+			t.Errorf("the newer Start: %v", err)
+		}
+	}}
+	if err := h.rt.Start(ctx); err == nil {
+		t.Error("Start succeeded with the home still on the reserved slot")
+	}
+	if got := claimOn(h); !came || got != "i-new2" {
+		t.Errorf("came = %v, claim on %q, want the newer Start's on i-new2", came, got)
+	}
+	for _, id := range terminatedInstances(h) {
+		if id == "i-new2" {
+			t.Error("the newer Start's slot was terminated")
+		}
+	}
+}
+
+// A count that cannot be read may hide a newer Start, whose home is then not taken off its slot.
+func TestECSEC2StepOffLeavesTheHomeOnAnUnreadCount(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		reads int
+		want  error
+	}{{"back at once", 1, errStartSuperseded}, {"stays unreadable", 1000, errStartCountUnknown}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			h := homelessHarness(t)
+			h.ci.registered["i-hot"] = false
+			st := &countBlinks{fakeLeaseStore: newFakeLeaseStore()}
+			h.rt.leases = st
+			w := stopAt(t, h, "DescribeInstances")
+			w.armed = func() bool { return claimOn(h) != "" }
+			w.then = func() {
+				if err := h.rt.Start(ctx); err != nil {
+					t.Errorf("the newer Start: %v", err)
+				}
+				h.ec2.setInstanceTag("i-hot", ec2TagSlotReplace, time.Now().UTC().Format(time.RFC3339))
+				st.left = tc.reads
+			}
+			if err := h.rt.Start(ctx); !errors.Is(err, tc.want) {
+				t.Errorf("Start = %v, want %v", err, tc.want)
+			}
+			if got := attachedInstance(h.ec2.volumes["vol-1"]); !w.done || got != "i-hot" || claimOn(h) != "i-hot" {
+				t.Errorf("stopped = %v, the home is on %q, claim on %q, want both on i-hot", w.done, got, claimOn(h))
+			}
+		})
+	}
+}
+
+// What comes between two steps of giving up a replacement keeps its box and its claim.
+func TestECSEC2GivingUpAReplacementLooksAgain(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		// after is the read of the count the other party follows; 0 is before the first.
+		after int
+		// claims is what it claims for the home vol, newer whether it is a newer Start of ours.
+		vol, claims     string
+		newer           bool
+		fenced, retired bool
+		claim           string
+	}{
+		{name: "nobody", claim: "", fenced: true, retired: true},
+		{name: "a newer Start before it", vol: "vol-1", claims: "i-new1", newer: true, claim: "i-new1"},
+		{name: "a newer Start before the fence", after: 1, vol: "vol-1", claims: "i-new1", newer: true, fenced: true, claim: "i-new1"},
+		{name: "a newer Start before the claim is dropped", after: 2, vol: "vol-1", claims: "i-new2", newer: true, fenced: true, retired: true, claim: "i-new2"},
+		{name: "another home before the terminate", after: 2, vol: "vol-2", claims: "i-new1", fenced: true, claim: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := reservedSlotHarness(t, true)
+			h.ec2.addSlot("i-new1", "ap-northeast-1a", "m7i.large", true, false)
+			h.ec2.addHomeVolume("vol-2", "M-2", "af-ws-acme-bob", "ap-northeast-1a")
+			h.rt.leases = hookedCount{newFakeLeaseStore()}
+			gen, err := h.rt.beginStart(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := h.rt.claim(ctx, "vol-1", "i-new1"); err != nil {
+				t.Fatal(err)
+			}
+			other := func() {
+				if tc.newer {
+					if _, err := h.rt.beginStart(ctx); err != nil {
+						t.Error(err)
+					}
+				}
+				if tc.vol != "" {
+					if err := h.rt.claim(ctx, tc.vol, tc.claims); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			k := &countHook{after: map[int]func(){tc.after: other}}
+			if tc.after == 0 {
+				other()
+			}
+			if got := h.rt.retireUnusedReplacement(context.WithValue(ctx, countHookKey{}, k), gen, "i-new1", "vol-1"); got != tc.newer {
+				t.Errorf("overtaken = %v, want %v", got, tc.newer)
+			}
+			if k.n < tc.after || k.n == 0 {
+				t.Fatalf("positive control: the count was read %d times", k.n)
+			}
+			if got := slotRetireTagged(*h.ec2.instances["i-new1"]); got != tc.fenced {
+				t.Errorf("fenced = %v, want %v", got, tc.fenced)
+			}
+			if got := len(terminatedInstances(h)) == 1; got != tc.retired {
+				t.Errorf("terminated %v, want it retired: %v", terminatedInstances(h), tc.retired)
+			}
+			if got := claimOn(h); got != tc.claim {
+				t.Errorf("claim on %q, want %q", got, tc.claim)
+			}
+		})
 	}
 }

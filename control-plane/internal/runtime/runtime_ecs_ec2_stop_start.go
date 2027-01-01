@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 )
@@ -20,29 +19,6 @@ var errStartLockUnavailable = errors.New("claim lock unavailable")
 
 // errStartCountUnknown: the Start count could not be read, so ownership is unknown.
 var errStartCountUnknown = errors.New("start count unreadable")
-
-// undoTries x claimLockWork bounds undoUnderStart.
-const (
-	undoTries     = 3
-	claimLockWork = 20 * time.Second
-)
-
-// undoUnderStart runs step, a few tag calls that undo a placement and may be repeated, under the
-// claim lock while the Start numbered gen has not been overtaken. A Start and a Stop wait for
-// that lock on a request, so a step that is slow is cut off and the lock given back before it is
-// tried again, with the owner asked again.
-func (e *ecsEC2Runtime) undoUnderStart(ctx context.Context, gen int64, step func(context.Context) error) error {
-	for i := 1; ; i++ {
-		err := e.underStart(ctx, ec2Placement{gen: gen}, func(c context.Context) error {
-			c, cancel := context.WithTimeout(c, claimLockWork)
-			defer cancel()
-			return step(c)
-		})
-		if err == nil || errors.Is(err, errStartSuperseded) || i == undoTries || e.sleep(ctx, startCountPoll) != nil {
-			return err
-		}
-	}
-}
 
 // startSuperseded is the cheap, unlocked check at step boundaries. An unreadable count
 // answers false: the locked check in underStart is the one that must not guess, and the
