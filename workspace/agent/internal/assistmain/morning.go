@@ -100,10 +100,6 @@ func (k *Keeper) Morning(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// After the facts, which take a while, and before the claim and the model.
-	if !k.summaryAllowed(ctx, at.Format(time.DateOnly)) {
-		return nil
-	}
 	handed.Refresh, handed.morning, handed.from, handed.began = "", true, v.day.From, at
 	ctx, cancel = context.WithTimeout(ctx, assistfacts.CollectTimeout)
 	defer cancel()

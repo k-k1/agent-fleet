@@ -6,6 +6,8 @@
 -- newest date a booking was taken for, and no date is taken twice.
 -- start_day and start_version are the booking a start was last decided for, which the Agent checks
 -- before it writes the summary of that day.
+-- zone_seq rises before the time zone can change and zone_read is the one the zone was read for. While
+-- they differ the booking may be in a zone the member left, and nothing is started.
 -- Forward compatible: a new table nothing older reads.
 -- NOTE the migrator splits on the semicolon, so comments must not contain one.
 CREATE TABLE IF NOT EXISTS assistant_wake(
@@ -19,5 +21,7 @@ CREATE TABLE IF NOT EXISTS assistant_wake(
   next_day      TEXT NOT NULL,
   last_day      TEXT NOT NULL DEFAULT '',
   start_day     TEXT NOT NULL DEFAULT '',
-  start_version INTEGER NOT NULL DEFAULT 0
+  start_version INTEGER NOT NULL DEFAULT 0,
+  zone_seq      INTEGER NOT NULL DEFAULT 0,
+  zone_read     INTEGER NOT NULL DEFAULT 0
 )

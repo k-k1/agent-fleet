@@ -99,15 +99,39 @@ func (f *WakeFirer) AssistantWakes(ctx context.Context, now time.Time) (out []fu
 		log.Printf("scheduler: list the Assistant's starts: %v", err)
 		return nil
 	}
+	// When now was the time: a start can wait for its turn behind the tick's other work, and that counts.
+	read := time.Now()
 	for _, w := range due {
-		out = append(out, func(ctx context.Context) { f.assistantWake(ctx, w, now) })
+		out = append(out, func(ctx context.Context) { f.assistantWake(ctx, w, now, read) })
+	}
+	unread, err := f.cp.Store().UnreadAssistantZones(ctx)
+	if err != nil {
+		log.Printf("scheduler: list the Assistant's unread time zones: %v", err)
+		return out
+	}
+	for _, w := range unread {
+		out = append(out, func(ctx context.Context) { f.readAssistantZone(ctx, w.MembershipID) })
 	}
 	return out
 }
 
-func (f *WakeFirer) assistantWake(ctx context.Context, w store.AssistantWake, now time.Time) {
+// readAssistantZone books anew for a time zone that could not be read when it changed, once the
+// workspace runs again.
+func (f *WakeFirer) readAssistantZone(ctx context.Context, membershipID string) {
+	identityID, ok, err := f.cp.Store().IdentityIDForMembership(ctx, membershipID)
+	if err != nil || !ok {
+		return
+	}
+	res, aerr := f.cp.Resolve(ctx, identityID, membershipID)
+	if aerr != nil || res.RT.State(ctx) != "running" {
+		return
+	}
+	s := AssistantSwitches{Store: f.cp.Store(), Client: f.cp.AgentClient(), Now: time.Now}
+	s.FollowZone(ctx, membershipID, AssistantAgent{RT: res.RT})
+}
+
+func (f *WakeFirer) assistantWake(ctx context.Context, w store.AssistantWake, now, read time.Time) {
 	st := f.cp.Store()
-	began := time.Now()
 	slot, err := time.Parse(time.RFC3339, w.NextRun)
 	nextRun, nextDay := bookAssistantWake(now, w.Hour, w.Zone, max(w.LastDay, w.NextDay))
 	if err != nil || w.NextDay <= w.LastDay {
@@ -127,7 +151,7 @@ func (f *WakeFirer) assistantWake(ctx context.Context, w store.AssistantWake, no
 		return // missed, and not made up
 	}
 	// The tick's clock carried forward: a start can wait long enough for the hour to pass.
-	expired := func() bool { return !now.Add(time.Since(began)).Before(slot.Add(assistantWakeFor)) }
+	expired := func() bool { return !now.Add(time.Since(read)).Before(slot.Add(assistantWakeFor)) }
 	if err := f.startForSummary(ctx, w, expired); err != nil {
 		log.Printf("scheduler: the Assistant's summary of %s for %s: %s", w.NextDay, w.MembershipID, err.Message)
 	}

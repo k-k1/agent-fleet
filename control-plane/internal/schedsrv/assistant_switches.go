@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
@@ -146,7 +147,7 @@ func (s AssistantSwitches) setWake(ctx context.Context, membershipID string, wak
 			return &APIError{http.StatusConflict, "assistant_wake_not_told", "open the Assistant first: nothing is written before its first message was shown"}
 		}
 		voice = &v
-	} else if !found || old.Zone == "" {
+	} else if !found || old.Zone == "" || old.ZoneSeq != old.ZoneRead {
 		return &APIError{http.StatusConflict, "assistant_wake_workspace", "the workspace must be running to allow this the first time"}
 	}
 	_, _, err = changeAssistantWake(ctx, s.Store, membershipID, s.Now(), true, func(x *store.AssistantWake) {
@@ -160,6 +161,9 @@ func (s AssistantSwitches) setWake(ctx context.Context, membershipID string, wak
 	})
 	if err != nil {
 		return internalErr(err)
+	}
+	if voice != nil {
+		s.FollowZone(ctx, membershipID, agent)
 	}
 	return nil
 }
@@ -176,29 +180,51 @@ func (s AssistantSwitches) setPaused(ctx context.Context, membershipID string, p
 	return nil
 }
 
+// voiceSwitches reads the pause switch and the hour out of a change of the voice. They come alone: the
+// Agent refuses some of what can stand beside them, and recording one of a request that is then refused
+// would change the booking by an invalid request. Keys are matched as encoding/json matches them.
+func voiceSwitches(body []byte) (off *bool, hour *int, ok bool) {
+	var keys map[string]json.RawMessage
+	if json.Unmarshal(body, &keys) != nil {
+		return nil, nil, false
+	}
+	for key, raw := range keys {
+		var target any
+		switch {
+		case strings.EqualFold(key, "off"):
+			target = &off
+		case strings.EqualFold(key, "hour"):
+			target = &hour
+		default:
+			continue
+		}
+		if len(keys) != 1 || json.Unmarshal(raw, target) != nil {
+			return nil, nil, false
+		}
+	}
+	return off, hour, hour == nil || *hour >= 0 && *hour <= 23
+}
+
 // Voice is POST /api/assistant/voice. What it sets of the pause switch and the hour is recorded here
-// first and then passed on with the rest.
+// first and then passed on.
 func (s AssistantSwitches) Voice(w http.ResponseWriter, r *http.Request, mv store.MembershipView, agent AssistantAgent) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxSwitchRequest))
-	var change struct {
-		Off  *bool `json:"off"`
-		Hour *int  `json:"hour"`
-	}
-	if err != nil || json.Unmarshal(body, &change) != nil || change.Hour != nil && (*change.Hour < 0 || *change.Hour > 23) {
-		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "invalid request"})
+	off, hour, ok := voiceSwitches(body)
+	if err != nil || !ok {
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "invalid request: off and hour are each sent alone"})
 		return
 	}
 	if !running(r.Context(), agent.RT) {
 		writeAPIErr(w, &APIError{http.StatusConflict, "workspace_starting", "the workspace must be running"})
 		return
 	}
-	if change.Off != nil || change.Hour != nil {
+	if off != nil || hour != nil {
 		if _, _, err := changeAssistantWake(r.Context(), s.Store, mv.MembershipID, s.Now(), false, func(x *store.AssistantWake) {
-			if change.Off != nil {
-				x.Paused = *change.Off
+			if off != nil {
+				x.Paused = *off
 			}
-			if change.Hour != nil {
-				x.Hour = *change.Hour
+			if hour != nil {
+				x.Hour = *hour
 			}
 		}); err != nil {
 			writeAPIErr(w, internalErr(err))
@@ -216,9 +242,25 @@ func (s AssistantSwitches) Voice(w http.ResponseWriter, r *http.Request, mv stor
 	_, _ = w.Write(raw)
 }
 
-// FollowZone books anew after a change of the member's time zone, read from the Agent that holds it.
+// MarkZone holds back the booked start before a change of the member's time zone is sent to the Agent,
+// so that one that is saved and not followed starts nothing in the zone the member left.
+func (s AssistantSwitches) MarkZone(ctx context.Context, membershipID string) error {
+	_, _, err := s.Store.MarkAssistantZone(ctx, membershipID)
+	return err
+}
+
+// FollowZone reads the member's time zone from the Agent that holds it and books anew. The mark it sets
+// first voids any reading that began before, so that an older answer that arrives late changes nothing.
+// A failure leaves the start held back, and the scheduler reads again.
 func (s AssistantSwitches) FollowZone(ctx context.Context, membershipID string, agent AssistantAgent) {
-	if _, found, err := s.Store.AssistantWakeOf(ctx, membershipID); err != nil || !found || !running(ctx, agent.RT) {
+	if !running(ctx, agent.RT) {
+		return
+	}
+	seq, found, err := s.Store.MarkAssistantZone(ctx, membershipID)
+	if err != nil || !found {
+		if err != nil {
+			log.Printf("assistant: the time zone of %s: %v", membershipID, err)
+		}
 		return
 	}
 	status, raw, err := s.askAgent(ctx, agent, http.MethodGet, "/assistant/voice", nil)
@@ -227,7 +269,15 @@ func (s AssistantSwitches) FollowZone(ctx context.Context, membershipID string, 
 		log.Printf("assistant: the time zone of %s was not read: status %d, %v", membershipID, status, err)
 		return
 	}
-	if _, _, err := changeAssistantWake(ctx, s.Store, membershipID, s.Now(), false, func(x *store.AssistantWake) { x.Zone = v.Zone }); err != nil {
+	row, _, err := changeAssistantWake(ctx, s.Store, membershipID, s.Now(), false, func(x *store.AssistantWake) {
+		if x.ZoneSeq == seq {
+			x.Zone = v.Zone
+		}
+	})
+	if err == nil && row.ZoneSeq == seq {
+		err = s.Store.SettleAssistantZone(ctx, membershipID, seq)
+	}
+	if err != nil {
 		log.Printf("assistant: book %s anew for its time zone: %v", membershipID, err)
 	}
 }

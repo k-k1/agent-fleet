@@ -240,6 +240,10 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 	if err != nil {
 		return View{}, nil, err
 	}
+	// After the facts, which take a while, and before the claim. Asked again right before the model.
+	if handed.morning && !k.summaryAllowed(ctx, at.Format(time.DateOnly)) {
+		return View{}, nil, nil
+	}
 	facts := append(asFacts(own.Facts), handed.Facts...)
 	slices.SortStableFunc(facts, func(a, b Fact) int { return rank(a) - rank(b) })
 	v = View{CollectedAt: own.CollectedAt, Facts: facts, Sources: append(slices.Clone(own.Sources), handed.Sources...), Voice: voiceView}
@@ -343,7 +347,7 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 	}
 	if writing != nil {
 		// Taken here: v is the result, which a return below replaces.
-		in := material{facts: waits, offers: v.Offers, unsure: writing.Unsure, told: rec.told(writing.ID), morning: handed.morning, hides: now.hides}
+		in := material{facts: waits, offers: v.Offers, unsure: writing.Unsure, told: rec.told(writing.ID), morning: handed.morning, date: at.Format(time.DateOnly), hides: now.hides}
 		if !unthreaded { // what the sessions were started with is not known then
 			in.extracts, in.bred = voice.extracts(own.Extracts, facts, rec.Threads, k.Now())
 		}

@@ -64,8 +64,17 @@ func switchesFromCP(ctx context.Context) (Switches, error) {
 	return out, nil
 }
 
+// errStaleSwitches: an answer older than what was applied here, with no newer one heard to use instead.
+var errStaleSwitches = errors.New("the Control Plane's switches: an older answer arrived late")
+
+// older reports whether s is an answer from before t. A start is decided without a new version, so the
+// day of it counts too.
+func (s Switches) older(t Switches) bool {
+	return s.Version < t.Version || s.Version == t.Version && s.StartDay < t.StartDay
+}
+
 // Sync takes over the pause switch and the hour from the Control Plane, which decides them where it
-// holds them.
+// holds them. It answers the newest switches heard: an answer that arrives late is not used for anything.
 func (k *Keeper) Sync(ctx context.Context) (Switches, error) {
 	if k.SwitchesFromCP == nil {
 		return Switches{}, nil
@@ -81,43 +90,54 @@ func (k *Keeper) Sync(ctx context.Context) (Switches, error) {
 	default:
 		k.bridged.Store(true)
 	}
+	stale := false
 	if s.Held {
-		if err := k.apply(s); err != nil {
+		if stale, err = k.apply(s); err != nil {
 			return s, err
 		}
 	}
-	k.heard.Store(&s)
-	return s, nil
+	for {
+		last := k.heard.Load()
+		if last != nil && (stale || s.older(*last)) {
+			return *last, nil
+		}
+		if stale {
+			return Switches{}, errStaleSwitches
+		}
+		if k.heard.CompareAndSwap(last, &s) {
+			return s, nil
+		}
+	}
 }
 
 // apply writes the switches s over the ones here, unless a newer version was applied: an answer that
-// arrives late takes back nothing. The check and the writes are under one lock.
-func (k *Keeper) apply(s Switches) error {
+// arrives late takes back nothing, and stale says so. The check and the writes are under one lock.
+func (k *Keeper) apply(s Switches) (stale bool, err error) {
 	unlock, err := k.lock()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer unlock()
 	v, err := k.voice()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if s.Version < v.summary.Held {
-		return nil
+		return true, nil
 	}
 	if v.Off != s.Paused {
 		if _, err := k.setVoice(VoiceChange{Off: &s.Paused}); err != nil {
-			return err
+			return false, err
 		}
 	}
 	record := k.summaryVoice()
 	if s.Hour != nil && *s.Hour >= 0 && *s.Hour <= 23 && *s.Hour != v.summaryHour() {
 		record.Hour = s.Hour
 	} else if record.Held == s.Version {
-		return nil
+		return false, nil
 	}
 	record.Held = s.Version
-	return k.saveSummaryVoice(record)
+	return false, k.saveSummaryVoice(record)
 }
 
 // mayStart reports whether the Agent may speak by itself: once it has heard the Control Plane's switches,
@@ -130,9 +150,10 @@ func (k *Keeper) mayStart(ctx context.Context) bool {
 	return true
 }
 
-// summaryAllowed asks, immediately before the day's summary is written, whether it still may be: on a
-// date the Control Plane started this workspace for, the permission and the version it started under
-// must still stand. It holds whether or not the Control Plane's call reached the Agent.
+// summaryAllowed asks whether the summary the Agent writes by itself may be written: on a date the
+// Control Plane started this workspace for, the permission and the version it started under must still
+// stand. It holds whether or not the Control Plane's call reached the Agent. What cannot be asked now is
+// not allowed. Not to be called under the keeper's lock.
 func (k *Keeper) summaryAllowed(ctx context.Context, day string) bool {
 	if k.SwitchesFromCP == nil {
 		return true
@@ -140,16 +161,9 @@ func (k *Keeper) summaryAllowed(ctx context.Context, day string) bool {
 	s, err := k.Sync(ctx)
 	if err != nil {
 		log.Printf("assistant: the Control Plane's switches: %v", err)
-		last := k.heard.Load()
-		if last == nil {
-			return false
-		}
-		s = *last
+		return false
 	}
-	if !s.Held {
-		return true
-	}
-	return !s.Paused && (s.StartDay != day || s.Wake && s.Version == s.StartVersion)
+	return !s.Held || !s.Paused && (s.StartDay != day || s.Wake && s.Version == s.StartVersion)
 }
 
 // HandleSummaryRun is POST /assistant/summary-run {date, version}: the Control Plane started the

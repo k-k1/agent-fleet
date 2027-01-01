@@ -301,6 +301,7 @@ func TestWorkspaceListenerServesKnownAgentCalls(t *testing.T) {
 		{"GET", "/git/t/r.git/info/lfs/objects/" + strings.Repeat("a", 64)},
 		{"POST", "/git/t/r.git/info/lfs/locks"},
 		{"GET", "/git/t/r.git/info/lfs/locks"},
+		{"GET", "/internal/assistant-switches"},
 		{"POST", "/git/t/r.git/info/lfs/locks/verify"},
 		{"POST", "/git/t/r.git/info/lfs/locks/l1/unlock"},
 	}

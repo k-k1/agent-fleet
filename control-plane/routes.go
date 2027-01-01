@@ -763,8 +763,14 @@ func registerAssistantFactRoutes(mux *http.ServeMux, cfg config, handoff session
 	// The time zone is a display preference the Agent holds, and the summary's start is booked in it.
 	proxy := newAgentProxyAPI(cfg.mgr)
 	prefs := proxy.withResolved(proxy.rest)
+	markZone := withAgent(func(w http.ResponseWriter, r *http.Request, mv store.MembershipView, agent schedsrv.AssistantAgent) {
+		if err := switches.MarkZone(r.Context(), mv.MembershipID); err != nil {
+			writeAPIErr(w, internalErr(err))
+		}
+	})
 	followZone := withAgent(func(_ http.ResponseWriter, r *http.Request, mv store.MembershipView, agent schedsrv.AssistantAgent) {
-		switches.FollowZone(r.Context(), mv.MembershipID, agent)
+		// The member's tab may be gone by now.
+		switches.FollowZone(context.WithoutCancel(r.Context()), mv.MembershipID, agent)
 	})
 	prefsThenZone := func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, memberOriginMaxBody))
@@ -773,10 +779,17 @@ func registerAssistantFactRoutes(mux *http.ServeMux, cfg config, handoff session
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
-		sw := &statusWriter{ResponseWriter: w}
-		prefs(sw, r)
 		// timeZone and browserTimeZone.
-		if sw.code() == http.StatusOK && bytes.Contains(body, []byte("imeZone")) {
+		zone := bytes.Contains(body, []byte("imeZone"))
+		if zone {
+			marked := &statusWriter{ResponseWriter: w}
+			markZone(marked, r)
+			if marked.status != 0 {
+				return // refused: a change that is not marked is not sent
+			}
+		}
+		prefs(w, r)
+		if zone {
 			followZone(discardResponse{}, r)
 		}
 	}

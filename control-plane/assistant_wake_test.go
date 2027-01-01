@@ -26,6 +26,8 @@ type assistantWakeFixture struct {
 	run   int // the status of /assistant/summary-run
 	reply string
 	onRun func()
+	// onVoice runs while /assistant/voice is being read.
+	onVoice func()
 	// voiceStatus of /assistant/voice, 0 for 200.
 	voiceStatus int
 }
@@ -50,6 +52,9 @@ func newAssistantWakeFixture(t *testing.T) *assistantWakeFixture {
 		case "/assistant/voice":
 			if r.Method == http.MethodPost {
 				f.told = append(f.told, "voice "+string(body))
+			}
+			if f.onVoice != nil {
+				f.onVoice()
 			}
 			if f.voiceStatus != 0 {
 				w.WriteHeader(f.voiceStatus)
@@ -271,6 +276,89 @@ func TestAssistantWakeFollowsTheTimeZone(t *testing.T) {
 		if err != nil || w.Code != http.StatusOK || row.Zone != c.want {
 			t.Errorf("%s: %d %s, zone %q, %v", c.body, w.Code, w.Body, row.Zone, err)
 		}
+	}
+}
+
+// A request the Agent would refuse changes nothing here, neither the switches nor the booking.
+func TestAssistantVoiceRefusesBeforeRecording(t *testing.T) {
+	f := newAssistantWakeFixture(t)
+	f.book()
+	f.rt.running.Store(true)
+	s := schedsrv.AssistantSwitches{Store: f.st, Available: func() bool { return true }, Client: agentHTTPClient, Now: time.Now}
+	call := func(body string) int {
+		w := httptest.NewRecorder()
+		s.Voice(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)), store.MembershipView{MembershipID: f.ws.MembershipID},
+			schedsrv.AssistantAgent{RT: f.rt, Sign: func([]byte) (string, string) { return "X-Test-Mark", "m" }})
+		return w.Code
+	}
+	before := f.row()
+	for _, body := range []string{
+		`{"hour":6,"off":true}`, `{"off":false,"quiet":{"from":-1,"to":8}}`, `{"Off":true,"limit":-1}`, `{"off":false,"Off":true}`,
+		`{"hour":24}`, `{"off":"yes"}`, `[]`,
+	} {
+		if status := call(body); status != http.StatusBadRequest {
+			t.Errorf("%s = %d", body, status)
+		}
+	}
+	if after := f.row(); after != before || len(f.sent()) != 0 {
+		t.Errorf("row = %+v, told %v", after, f.sent())
+	}
+	if status := call(`{"seen":{},"terms":2}`); status != http.StatusOK || len(f.sent()) != 1 {
+		t.Errorf("the first message: %d, told %v", status, f.sent())
+	}
+}
+
+// The hour can pass while the start waits for its turn in the tick.
+func TestAssistantWakeCountsTheWaitForItsTurn(t *testing.T) {
+	f := newAssistantWakeFixture(t)
+	f.book()
+	run := f.replica(assistantSlot.Add(time.Hour - 50*time.Millisecond))
+	time.Sleep(100 * time.Millisecond)
+	run()
+	if f.rt.starts.Load() != 0 {
+		t.Errorf("starts = %d", f.rt.starts.Load())
+	}
+}
+
+// A time zone that was changed and could not be read starts nothing until it is read, and a reading that
+// arrives after a newer one began changes nothing.
+func TestAssistantWakeUnreadTimeZone(t *testing.T) {
+	f := newAssistantWakeFixture(t)
+	f.book()
+	s := schedsrv.AssistantSwitches{Store: f.st, Client: agentHTTPClient, Now: time.Now}
+	agent := schedsrv.AssistantAgent{RT: f.rt}
+	mid := f.ws.MembershipID
+
+	if err := s.MarkZone(t.Context(), mid); err != nil {
+		t.Fatal(err)
+	}
+	f.replica(assistantSlot)()
+	// Nor is the date taken: it is still to be had once the zone is read.
+	if f.rt.starts.Load() != 0 || f.row().LastDay != "" {
+		t.Fatalf("started in a zone that may have been left: %+v", f.row())
+	}
+	f.rt.running.Store(true)
+	f.voiceStatus = http.StatusInternalServerError
+	s.FollowZone(t.Context(), mid, agent)
+	if w := f.row(); w.ZoneSeq == w.ZoneRead {
+		t.Errorf("a failed reading settled it: %+v", w)
+	}
+	// The scheduler reads it again.
+	f.voiceStatus, f.voice = 0, `{"zone":"Asia/Tokyo"}`
+	f.replica(assistantSlot)()
+	if w := f.row(); w.ZoneSeq != w.ZoneRead || w.Zone != "Asia/Tokyo" {
+		t.Errorf("row = %+v", w)
+	}
+	// A newer change is marked while this reading is on its way.
+	f.voice = `{"zone":"Europe/Paris"}`
+	f.onVoice = func() {
+		if _, _, err := f.st.MarkAssistantZone(t.Context(), mid); err != nil {
+			t.Error(err)
+		}
+	}
+	s.FollowZone(t.Context(), mid, agent)
+	if w := f.row(); w.ZoneSeq == w.ZoneRead || w.Zone != "Asia/Tokyo" {
+		t.Errorf("an older reading was applied: %+v", w)
 	}
 }
 

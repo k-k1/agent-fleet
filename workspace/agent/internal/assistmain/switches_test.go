@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
 )
 
 func switched(t *testing.T) (*fixture, *Switches, *error) {
@@ -66,24 +68,56 @@ func TestSyncFollowsTheNewestVersion(t *testing.T) {
 }
 
 // On a date the workspace was started for, the summary is written only while what it was started under
-// stands, whether or not the call about it arrived. A start by the member writes it as ever.
+// stands, whether or not the call about it arrived, and whenever during the run that changes. A start by
+// the member writes it as ever.
 func TestTheStartedDaysSummaryChecksTheBooking(t *testing.T) {
+	booked := Switches{Held: true, Wake: true, Version: 3, StartDay: "2026-12-29", StartVersion: 3}
+	withdrawn := Switches{Held: true, Version: 4, StartDay: "2026-12-29", StartVersion: 3}
+	type answer struct {
+		s    Switches
+		fail error
+	}
 	for name, c := range map[string]struct {
-		change Switches
-		calls  int
+		// What the Control Plane answers once the facts were read, and once the Agent collected its own.
+		facts, collected *answer
+		calls            int
+		// before is an answer the Agent heard before the run.
+		before *answer
 	}{
-		"as booked":         {Switches{Held: true, Wake: true, Version: 3, StartDay: "2026-12-29", StartVersion: 3}, 1},
-		"withdrawn":         {Switches{Held: true, Version: 4, StartDay: "2026-12-29", StartVersion: 3}, 0},
-		"moved":             {Switches{Held: true, Wake: true, Version: 4, StartDay: "2026-12-29", StartVersion: 3}, 0},
-		"paused":            {Switches{Held: true, Wake: true, Paused: true, Version: 4}, 0},
-		"started yesterday": {Switches{Held: true, Version: 4, StartDay: "2026-12-28", StartVersion: 3}, 1},
+		"as booked":                  {calls: 1},
+		"withdrawn":                  {facts: &answer{s: withdrawn}},
+		"moved":                      {facts: &answer{s: Switches{Held: true, Wake: true, Version: 4, StartDay: "2026-12-29", StartVersion: 3}}},
+		"paused":                     {facts: &answer{s: Switches{Held: true, Wake: true, Paused: true, Version: 4}}},
+		"withdrawn while collecting": {collected: &answer{s: withdrawn}},
+		"an older answer after":      {before: &answer{s: withdrawn}},
+		"cannot be asked":            {facts: &answer{fail: errors.New("unreachable")}},
+		"cannot be asked later":      {collected: &answer{fail: errors.New("unreachable")}},
+		"started yesterday":          {facts: &answer{s: Switches{Held: true, Version: 4, StartDay: "2026-12-28", StartVersion: 3}}, calls: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, calls := atEight(t)
-			// The permission stands when the run begins and changes while the facts are read.
-			now := Switches{Held: true, Wake: true, Version: 3, StartDay: "2026-12-29", StartVersion: 3}
-			f.k.SwitchesFromCP = func(context.Context) (Switches, error) { return now, nil }
-			f.k.FromCP = func(context.Context) (Handed, error) { now = c.change; return f.handed, nil }
+			now := answer{s: booked}
+			f.k.SwitchesFromCP = func(context.Context) (Switches, error) { return now.s, now.fail }
+			if c.before != nil {
+				now = *c.before
+				if _, err := f.k.Sync(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				now = answer{s: booked}
+			}
+			f.k.FromCP = func(context.Context) (Handed, error) {
+				if c.facts != nil {
+					now = *c.facts
+				}
+				return f.handed, nil
+			}
+			collect := f.k.Collect
+			f.k.Collect = func(ctx context.Context, extracts bool) (assistfacts.Snapshot, error) {
+				if c.collected != nil {
+					now = *c.collected
+				}
+				return collect(ctx, extracts)
+			}
 			if err := f.k.Morning(context.Background()); err != nil {
 				t.Fatal(err)
 			}
@@ -91,7 +125,26 @@ func TestTheStartedDaysSummaryChecksTheBooking(t *testing.T) {
 			if len(*calls) != c.calls {
 				t.Errorf("model calls = %d, want %d", len(*calls), c.calls)
 			}
+			// Refused before the claim: the day's summary is not taken by one that says it failed.
+			if rec, err := f.k.load(); err != nil || len(rec.Messages) != 1+c.calls {
+				t.Errorf("messages = %+v, %v", rec.Messages, err)
+			}
 		})
+	}
+}
+
+// The same is asked right before the text goes to the model.
+func TestTheModelCallChecksTheBooking(t *testing.T) {
+	f, calls := atEight(t)
+	now := Switches{Held: true, Wake: true, Version: 3, StartDay: "2026-12-29", StartVersion: 3}
+	f.k.SwitchesFromCP = func(context.Context) (Switches, error) { return now, nil }
+	f.probe = func() { now.Wake, now.Version = false, 4 }
+	if err := f.k.Morning(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.k.writes.Wait()
+	if len(*calls) != 0 {
+		t.Errorf("model calls = %d", len(*calls))
 	}
 }
 
