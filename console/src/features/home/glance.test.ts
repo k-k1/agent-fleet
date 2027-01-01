@@ -36,6 +36,11 @@ describe("limitRows", () => {
     expect(rows[0].windows.map((w) => w.pct)).toEqual([10, 20]);
     expect(rows[0].ageSec).toBe(90);
   });
+  it.each([["claude", "5h", "7d"], ["codex", "5h", "7d"], ["muse", "window", "weekly"]])("dates each window of %s by its own observation", (kind, five, week) => {
+    const units = [{ unit: five, usedPct: 10, observedAt: iso(NOW) }, { unit: week, usedPct: 20, observedAt: iso(NOW - HOUR) }];
+    const reading = { ok: true, ageSec: 0, fiveHour: { pct: 10, resetsAt: iso(NOW + HOUR) }, sevenDay: { pct: 20, resetsAt: iso(NOW + 9 * HOUR) }, limits: { kinds: { [kind]: { units } } } };
+    expect(limitRows({ [kind]: stored(reading) }, NOW, t)[0].windows.map((w) => w.observedAt)).toEqual([iso(NOW), iso(NOW - HOUR)]);
+  });
 });
 
 describe("recordUsageReading", () => {

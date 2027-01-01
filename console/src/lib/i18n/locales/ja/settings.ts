@@ -1047,6 +1047,7 @@ export const settings = {
   "agentpage.overview_table": "ログインと残り",
   "agentpage.col_left": "残り",
   "agentpage.left": "{label} 残り {pct}%",
+  "agentpage.left_undated": "取得時期は不明",
   "agentpage.runs_on_none": "なし",
   "agentpage.others": "ほか {n} 件",
   "agentpage.own": "専用に保存",

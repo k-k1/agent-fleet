@@ -22,6 +22,9 @@ export interface LimitWindowModel {
   pct: number | null;
   resetsAt?: string;
   note: LimitNote;
+  /** When this window was observed, where the Agent says it of the window by itself. A reading's
+   *  two windows can be hours apart, and the row's `ageSec` is not the older one's. */
+  observedAt?: string;
 }
 
 export interface LimitRowModel {
@@ -43,6 +46,16 @@ export function limitWindow(label: string, w: Pick<UsageWindow, "pct" | "stale">
   return { label, pct: Math.round(w.pct), resetsAt: w.resetsAt, note: "" };
 }
 
+/** The observation time of one window, from the Agent's per-window envelope (ADR 0148). Only of the
+ *  figure on screen: the envelope can hold a later one than the reading beside it. `names`: muse calls its two
+ *  windows otherwise than claude and codex do. */
+function observedOf(u: UsageReading, kind: string, names: string[], w: LimitWindowModel): LimitWindowModel {
+  const kinds = (u.limits as { kinds?: Record<string, { units?: { unit?: string; usedPct?: number; observedAt?: string }[] }> } | undefined)?.kinds;
+  const o = kinds?.[kind]?.units?.find((x) => names.includes(x.unit ?? ""));
+  if (!o || typeof o.usedPct !== "number" || Math.round(o.usedPct) !== w.pct || Number.isNaN(Date.parse(o.observedAt ?? ""))) return w;
+  return { ...w, observedAt: o.observedAt };
+}
+
 const ageOf = (s: StoredReading, now: number): number | null =>
   typeof s.reading.ageSec === "number" ? s.reading.ageSec + Math.max(0, (now - s.at) / 1000) : null;
 
@@ -55,8 +68,8 @@ export function limitRows(byKind: Record<string, StoredReading>, now: number, tr
     const u: UsageReading | undefined = s?.reading;
     if (!s || !u) continue;
     const windows = [
-      u.fiveHour && limitWindow(tr(src.fiveLabelKey as MsgKey), u.fiveHour, now),
-      u.sevenDay && limitWindow(tr(src.weekLabelKey as MsgKey), u.sevenDay, now),
+      u.fiveHour && observedOf(u, src.kind, ["5h", "window"], limitWindow(tr(src.fiveLabelKey as MsgKey), u.fiveHour, now)),
+      u.sevenDay && observedOf(u, src.kind, ["7d", "weekly"], limitWindow(tr(src.weekLabelKey as MsgKey), u.sevenDay, now)),
     ].filter((w): w is LimitWindowModel => !!w);
     if (!windows.length) continue;
     rows.push({ kind: src.kind, windows, ageSec: ageOf(s, now), live: src.live, manageURL: src.manageURL });

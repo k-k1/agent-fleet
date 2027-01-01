@@ -422,7 +422,7 @@ describe("the connection status", () => {
     it("is the limit that runs out first, and nothing for an agent without a reading", async () => {
       read({ ok: true, authed: true, fiveHour: { pct: 38, resetsAt: soon() }, sevenDay: { pct: 91, resetsAt: soon() } });
       await mount();
-      expect(left("claude")).toBe(t("agentpage.left", { label: t("wsbar.usage.claude.week"), pct: 9 }));
+      expect(left("claude")).toContain(t("agentpage.left", { label: t("wsbar.usage.claude.week"), pct: 9 }));
       expect(left("codex")).toBe("—");
     });
 
@@ -441,10 +441,31 @@ describe("the connection status", () => {
       }
     });
 
+    it("dates the figure by its own window, not by the one read last", async () => {
+      const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+      const units = [{ unit: "5h", usedPct: 20, observedAt: ago(0) }, { unit: "7d", usedPct: 80.4, observedAt: ago(90) }];
+      const windows = { fiveHour: { pct: 20, resetsAt: soon() }, sevenDay: { pct: 80, resetsAt: soon() } };
+      const figure = t("agentpage.left", { label: t("wsbar.usage.claude.week"), pct: 20 });
+      read({ ok: true, authed: true, ageSec: 3, ...windows, limits: { kinds: { claude: { units } } } });
+      await mount();
+      expect(left("claude")).toBe(figure + t("wsbar.usage.fetched", { ago: agoText(5400) }));
+      // The envelope holds another figure than the one shown, or there is none: no time is claimed.
+      act(() => read({ ok: true, authed: true, ageSec: 3, ...windows, limits: { kinds: { claude: { units: [units[0], { ...units[1], usedPct: 85 }] } } } }));
+      expect(left("claude")).toBe(figure + t("agentpage.left_undated"));
+      act(() => read({ ok: true, authed: true, ageSec: 3, ...windows }));
+      expect(left("claude")).toBe(figure + t("agentpage.left_undated"));
+    });
+
+    it("says so when the reading has no time", async () => {
+      read({ ok: true, authed: true, sevenDay: { pct: 40, resetsAt: soon() } });
+      await mount();
+      expect(left("claude")).toBe(t("agentpage.left", { label: t("wsbar.usage.claude.week"), pct: 60 }) + t("agentpage.left_undated"));
+    });
+
     it("leaves out a window whose figure is a guess", async () => {
       read({ ok: true, authed: true, fiveHour: { pct: 0, resetsAt: soon(), stale: true }, sevenDay: { pct: 40, resetsAt: soon() } });
       await mount();
-      expect(left("claude")).toBe(t("agentpage.left", { label: t("wsbar.usage.claude.week"), pct: 60 }));
+      expect(left("claude")).toContain(t("agentpage.left", { label: t("wsbar.usage.claude.week"), pct: 60 }));
     });
 
     it("is not given for a login that has expired", async () => {

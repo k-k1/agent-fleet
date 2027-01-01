@@ -3635,7 +3635,7 @@ export function statusUsage() {
   const at = (h) => new Date(now + h * 3600000).toISOString();
   return {
     kinds: {
-      claude: { ok: true, authed: true, ageSec: 40, fiveHour: { pct: 38, resetsAt: at(3) }, sevenDay: { pct: 21, resetsAt: at(90) } },
+      claude: { ok: true, authed: true, ageSec: 40, fiveHour: { pct: 38, resetsAt: at(3) }, sevenDay: { pct: 21, resetsAt: at(90) }, limits: { kinds: { claude: { units: [["5h", 38], ["7d", 21]].map(([unit, usedPct]) => ({ unit, usedPct, observedAt: at(-0.01) })) } } } },
       copilot: { ok: true, authed: true, ageSec: 40, resetsAt: at(300), quotas: [{ id: "premium_interactions", remainingPct: 41 }] },
       agy: { ok: true, authed: true, ageSec: 40, groups: [{ label: "Gemini", remainingPct: 83, resetsAt: at(70) }] },
     },

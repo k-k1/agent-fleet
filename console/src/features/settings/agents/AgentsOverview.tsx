@@ -129,7 +129,7 @@ export function AgentsOverview({ access }: { access: AgentAccess }) {
                       </td>
                       <td data-col="left">
                         {left ? tr("agentpage.left", { label: left.label, pct: left.pct }) : "—"}
-                        {left?.ageSec != null && <small>{tr("wsbar.usage.fetched", { ago: agoText(left.ageSec) })}</small>}
+                        {left && <small>{left.ageSec === null ? tr("agentpage.left_undated") : tr("wsbar.usage.fetched", { ago: agoText(left.ageSec) })}</small>}
                       </td>
                     </tr>
                   );

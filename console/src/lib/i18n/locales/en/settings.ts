@@ -1052,6 +1052,7 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "agentpage.overview_table": "Sign-ins and what is left",
   "agentpage.col_left": "Left",
   "agentpage.left": "{label}: {pct}% left",
+  "agentpage.left_undated": "Not known when it was read",
   "agentpage.runs_on_none": "Nothing",
   "agentpage.others": "Others ({n})",
   "agentpage.own": "Kept by one agent",
