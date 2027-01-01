@@ -129,8 +129,11 @@ function listState(id: ConnectId, { phase, lists }: Known): ConnectState | null 
     case "tokens":
       return ofList(lists.tokens, (v) => v.filter((x) => !x.revoked && !(x.expires_at && Date.parse(x.expires_at) <= Date.now())).length);
     case "connectedapps":
-      if (lists.apps.value?.enabled === false) return { is: "absent" };
       if (lists.apps.phase === "checking") return { is: "unknown", why: "checking", maybe: true };
+      if (lists.apps.value?.enabled === false) {
+        if (!lists.apps.doubt) return { is: "absent" };
+        return lists.apps.doubt === "failed" ? { is: "unknown", why: "failed" } : { is: "unknown", why: "checking", maybe: true };
+      }
       return ofList(lists.apps, (v) => v.grants.length);
     case "ssh":
       if (lists.sshServed === false) return { is: "absent" };

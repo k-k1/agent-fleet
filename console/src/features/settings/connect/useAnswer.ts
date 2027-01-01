@@ -16,7 +16,8 @@ export interface Answer<T> {
   again: () => void;
 }
 /** How a read ends. All reads of one `Answer` are in one order, whichever page, or visit to it, began them: what
- *  ends after a later one has succeeded is dropped, and so is what another tenant or member was asked for. */
+ *  ends after a later one has succeeded is dropped, and so is what another tenant or member was asked for. A
+ *  success that began before the newest failure does not settle what that one left open. */
 export interface Read<T> {
   ok: (v: T) => void;
   failed: () => void;
@@ -39,23 +40,28 @@ export function useAnswer<T>(on: boolean, who: string, read: () => Promise<T | n
   const now = useRef({ who, run });
   now.current = { who, run };
   const mine = got?.who === who ? got : null;
-  // Reads are numbered as they begin. `settled` is the newest that succeeded, or the last one before a change.
+  // Reads are numbered as they begin. `settled` is the newest that succeeded, or the last one before a change,
+  // and `failing` the newest that failed.
   const begun = useRef(0);
   const settled = useRef(0);
+  const failing = useRef(0);
   const begin = useCallback(
     (wrote = false) => {
+      // A page of another tenant or member may still end what it began. Nothing of it counts here.
+      if (now.current.who !== who) return { over: () => true, ok: () => {}, failed: () => {} };
       const me = ++begun.current;
       if (wrote) settled.current = me - 1;
       const from = now.current.run;
       const over = () => now.current.who !== who || me <= settled.current;
-      // What was asked for before the scope was entered again confirms nothing in it, and is no failure of it.
+      // With `from`, what was asked for before the scope was entered again confirms nothing in it.
       const end = (v: { value: T } | null) => {
         if (over()) return;
         if (v) settled.current = me;
-        const current = from === now.current.run;
+        else failing.current = Math.max(failing.current, me);
+        const last = me >= failing.current;
         setGot((cur) => {
           const was = cur?.who === who ? cur : null;
-          return { who, value: v ? v.value : (was?.value ?? null), run: v ? from : UNCONFIRMED, failedIn: !current ? (was?.failedIn ?? null) : v ? null : from };
+          return { who, value: v ? v.value : (was?.value ?? null), run: v && last ? from : UNCONFIRMED, failedIn: !last ? (was?.failedIn ?? null) : v ? null : from };
         });
       };
       return { over, ok: (value: T) => end({ value }), failed: () => end(null) };
@@ -64,7 +70,7 @@ export function useAnswer<T>(on: boolean, who: string, read: () => Promise<T | n
   );
   useEffect(() => {
     if (!on) return;
-    const mine = begin();
+    let mine = begin();
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     // An Agent that is still starting answers 502 for a moment.
@@ -74,7 +80,13 @@ export function useAnswer<T>(on: boolean, who: string, read: () => Promise<T | n
         .then((value) => {
           if (!live || mine.over()) return;
           if (value !== null) mine.ok(value);
-          else if (left > 0) timer = setTimeout(() => attempt(left - 1), RETRY_MS);
+          else if (left > 0)
+            timer = setTimeout(() => {
+              // A change, or another read, has settled it meanwhile. Otherwise the new try is a read of its own.
+              if (mine.over()) return;
+              mine = begin();
+              attempt(left - 1);
+            }, RETRY_MS);
           else mine.failed();
         });
     attempt(2);

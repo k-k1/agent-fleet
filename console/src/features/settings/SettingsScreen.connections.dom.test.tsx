@@ -494,6 +494,20 @@ describe("a list that could not be read again", () => {
     expect(await notJudged(t("set.tab_mcp"))).toBe(true);
   });
 
+  it("lists the apps when it is not known whether the deployment has them now", async () => {
+    answers["api/mcp-oauth/grants"] = { enabled: false, grants: [] };
+    await to("github");
+    expect(entry("connectedapps")).toBeUndefined();
+    answers["api/mcp-oauth/grants"] = BAD;
+    await to("addconnection");
+    await settle(2600);
+    expect(entry("connectedapps")).toBe(`connectedapps ${t("conn.check_failed")}`);
+    answers["api/mcp-oauth/grants"] = { enabled: true, grants: [APP] };
+    await to("connectedapps");
+    await press(t("conn.retry"));
+    expect(entry("connectedapps")).toBe(`connectedapps ${count(1)}`);
+  });
+
   it("keeps the form for the first server when only the look for its switch failed", async () => {
     await to("mcp");
     await act(async () => [...document.querySelectorAll<HTMLButtonElement>("[data-connect-page] button")].find((b) => b.textContent!.includes(t("mcp.add")))!.click());

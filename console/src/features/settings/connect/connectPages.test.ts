@@ -223,7 +223,11 @@ describe("the state of a service that is a list of its own", () => {
   });
 
   it("is absent where the deployment does not have it, and out of the list until that is known", () => {
-    expect(at("connectedapps", { apps: answer({ enabled: false, grants: [] }) })).toEqual({ is: "absent" });
+    const off = { enabled: false, grants: [] };
+    expect(at("connectedapps", { apps: answer(off) })).toEqual({ is: "absent" });
+    // It may have been turned on since. While that is read nothing appears, and a failure is said.
+    expect(isListed(at("connectedapps", { apps: answer(off, { doubt: "checking" }) }))).toBe(false);
+    expect(at("connectedapps", { apps: answer(off, { doubt: "failed" }) })).toEqual({ is: "unknown", why: "failed" });
     expect(at("ssh", { sshServed: false })).toEqual({ is: "absent" });
     expect(isListed(at("connectedapps", UNREAD as Lists))).toBe(false);
     expect(isListed(at("ssh", { sshServed: null }))).toBe(false);
