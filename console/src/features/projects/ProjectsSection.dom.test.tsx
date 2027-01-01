@@ -6,10 +6,11 @@ import type { Session } from "../../types/session.ts";
 
 const listProjects = vi.fn();
 vi.mock("./api.ts", async (orig) => ({ ...((await orig()) as object), listProjects: () => listProjects() }));
-const openProject = vi.fn();
-vi.mock("./open.ts", () => ({ openProject: (id: string) => openProject(id) }));
 vi.mock("../sessions/useSessionActions.tsx", () => ({ useSessionActions: () => ({ clearOrphans: vi.fn() }) }));
 
+const { useLayoutStore } = await import("../../layout/store.ts");
+const { useProjectFilter } = await import("../project/filter.ts");
+const { RETRY_MS } = await import("./useLeftProjects.ts");
 const { ProjectsSection } = await import("./ProjectsSection.tsx");
 const { OtherSessionsSection } = await import("../project/OtherSessionsSection.tsx");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
@@ -30,6 +31,10 @@ let root: Root;
 let host: HTMLDivElement;
 const rows = () => [...host.querySelectorAll("[data-project]")].map((e) => e.getAttribute("data-project"));
 const row = (id: string) => host.querySelector<HTMLElement>(`[data-project=${id}]`)!;
+const shownPanes = () => useLayoutStore.getState().layout.cols.flatMap((c) => c.cells.flatMap((x) => x.views.map((v) => v.content)));
+const others = () => [...host.querySelectorAll(".sess-btn")].map((e) => (e.getAttribute("title") || "").split("ID: ")[1]).sort();
+const search = (q: string) => act(async () => useProjectFilter.setState({ q }));
+const visible = () => act(async () => void document.dispatchEvent(new Event("visibilitychange")));
 const flush = () => act(async () => new Promise((r) => setTimeout(r, 5)));
 
 async function render(sessions: Session[]) {
@@ -42,7 +47,8 @@ beforeEach(() => {
   localStorage.clear();
   setSettings({ workingSets: [], workingSetActive: "" });
   setFoldScope({ user: "u", tenant: "t1" });
-  openProject.mockReset();
+  useProjectFilter.setState({ q: "" });
+  useLayoutStore.getState().openTarget({ content: { kind: "home" } });
   listProjects.mockReset().mockResolvedValue({ projects: [project("prj_1", "Shop"), project("prj_2", "Docs", { repos: [], pause: { at: "2026-12-01T00:00:00Z", lifted: "", stopping: false, stopped: [] } })] });
   useProjectsStore.setState({ owner: null, projects: null, error: "" });
   useWorkspaceStore.setState({ state: "running" });
@@ -63,7 +69,7 @@ it("lists every project with its coordinator's state, with or without a coordina
   expect(row("prj_2").textContent).toContain(t("pjx.no_coordinator"));
   expect(row("prj_2").textContent).toContain(t("pjx.paused_chip"));
   await act(async () => row("prj_1").querySelector("button")!.click());
-  expect(openProject).toHaveBeenCalledWith("prj_1");
+  expect(shownPanes()).toContainEqual({ kind: "project", projectId: "prj_1" });
 });
 
 it("takes a listed project's coordinator out of Other sessions, and no other session", async () => {
@@ -74,12 +80,119 @@ it("takes a listed project's coordinator out of Other sessions, and no other ses
   expect([...host.querySelectorAll(".sess-project-line")].map((e) => e.textContent)).toEqual(["Shop"]);
 });
 
-it("shows nothing while the workspace is stopped", async () => {
-  useWorkspaceStore.setState({ state: "stopped" });
-  await render([sess("home")]);
+it("finds a coordinator as a session, and never loses it between the two lists", async () => {
+  await render([{ ...lead, title: "Release train" }, sess("home")]);
+  for (const q of ["Release train", "lead", "Shop"]) {
+    await search(q);
+    expect(rows()).toEqual(["prj_1"]);
+    expect(others()).toEqual([]);
+  }
+  await search("");
+  expect(rows()).toEqual(["prj_2", "prj_1"]);
+  expect(others()).toEqual(["home"]);
+});
+
+it("keeps the coordinator under Other sessions until the list is read, and when it cannot be", async () => {
+  listProjects.mockReturnValue(new Promise(() => {}));
+  await render([lead]);
+  expect(others()).toEqual(["lead"]);
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  listProjects.mockResolvedValue({ error: "unclear" });
+  await render([lead]);
   expect(rows()).toEqual([]);
-  expect(listProjects).not.toHaveBeenCalled();
+  expect(others()).toEqual(["lead"]);
+});
+
+it("lists a coordinator the working set holds directly under its project", async () => {
+  setSettings({ workingSets: [{ id: "w", name: "W", repos: [], convs: [], sessions: ["lead"], schedules: [] }], workingSetActive: "w" });
+  await render([lead]);
+  expect(rows()).toEqual(["prj_1"]);
+  expect(others()).toEqual([]);
+});
+
+it("takes the list away while the workspace is stopped and reads it again on the restart", async () => {
+  const list = [lead, sess("w", { projectId: "prj_1" })];
+  await render(list);
+  expect(rows()).toHaveLength(2);
+  await act(async () => useWorkspaceStore.setState({ state: "stopped" }));
+  expect(rows()).toEqual([]);
   expect(host.querySelector(".sess-project-line")).toBeNull();
+  await visible();
+  expect(listProjects).toHaveBeenCalledTimes(1);
+  await act(async () => useWorkspaceStore.setState({ state: "running" }));
+  await flush();
+  expect(listProjects).toHaveBeenCalledTimes(2);
+  expect(rows()).toHaveLength(2);
+});
+
+it("tries a failed read again, a bounded number of times", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    listProjects.mockResolvedValue({ error: "unclear" });
+    useSessionsStore.setState({ sessions: [lead], owner: foldScopeKey(), loaded: true });
+    await act(async () => root.render(<ProjectsSection />));
+    for (const ms of RETRY_MS) await act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+    expect(listProjects).toHaveBeenCalledTimes(1 + RETRY_MS.length);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(10 * 60_000)));
+    expect(listProjects).toHaveBeenCalledTimes(1 + RETRY_MS.length);
+    listProjects.mockResolvedValue({ projects: [project("prj_1", "Shop")] });
+    await visible();
+    expect(rows()).toEqual(["prj_1"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("takes up a rename and a deletion made elsewhere when the tab is shown again", async () => {
+  await render([lead]);
+  listProjects.mockResolvedValue({ projects: [project("prj_1", "Store")] });
+  await visible();
+  expect(rows()).toEqual(["prj_1"]);
+  expect(row("prj_1").textContent).toContain("Store");
+});
+
+it("asks about each unknown project once, however the others come and go", async () => {
+  const a = sess("a", { projectId: "prj_gone" });
+  const b = sess("b", { projectId: "prj_other" });
+  await render([a]);
+  const before = listProjects.mock.calls.length;
+  for (const list of [[a, b], [a], [a, b], [a]]) await render(list);
+  expect(listProjects).toHaveBeenCalledTimes(before + 1);
+});
+
+it("does not apply a first read that answers after the switch to another tenant", async () => {
+  let late!: (v: unknown) => void;
+  listProjects.mockReturnValueOnce(new Promise((r) => (late = r)));
+  await render([]);
+  listProjects.mockResolvedValue({ projects: [project("prj_9", "Theirs")] });
+  await act(async () => setFoldScope({ tenant: "t2" }));
+  await render([]);
+  await act(async () => late({ projects: [project("prj_1", "Mine")] }));
+  expect(rows()).toEqual(["prj_9"]);
+});
+
+it("closes the drawer and hands over the focus even when the pane is already there, and arrows move between rows", async () => {
+  await render([lead]);
+  const closed = vi.fn();
+  window.addEventListener("af-nav-drawer-close", closed);
+  const pane = document.body.appendChild(document.createElement("div"));
+  pane.dataset.projectView = "prj_2";
+  pane.tabIndex = -1;
+  const button = row("prj_2").querySelector("button")!;
+  const key = (k: string) => act(async () => void document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true })));
+  button.focus();
+  await key("ArrowDown");
+  expect(document.activeElement).toBe(row("prj_1").querySelector("button"));
+  await key("ArrowUp");
+  expect(document.activeElement).toBe(button);
+  await act(async () => button.click());
+  await act(async () => button.click());
+  await act(async () => new Promise((r) => requestAnimationFrame(() => r(undefined))));
+  expect(closed).toHaveBeenCalledTimes(2);
+  expect(document.activeElement).toBe(pane);
+  window.removeEventListener("af-nav-drawer-close", closed);
+  pane.remove();
 });
 
 it("is narrowed by the working set through a repository or a session of the project", async () => {

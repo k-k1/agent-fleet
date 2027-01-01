@@ -35,7 +35,7 @@ import { queueLabel } from "../memo/queueLabel.ts";
 import { useViewShown } from "../../lib/viewShown.ts";
 import { IconButton } from "../../ui/Button.tsx";
 import { isPaused } from "../projects/api.ts";
-import { openProject } from "../projects/open.ts";
+import { openProjectFromRail } from "../projects/open.ts";
 import { useLeftProjects } from "../projects/useLeftProjects.ts";
 import { foldScopeKey } from "../../lib/foldStore.ts";
 import { AUTORUN_GROUP, activeGroups, activeLaunchCopies, isUnattendedKind, runsMovedInto, visibleRuns } from "./active.ts";
@@ -201,7 +201,7 @@ export const ActiveSection = memo(function ActiveSection() {
                     )}
                   </button>
                 </h3>
-                {g.kind === "project" && <IconButton icon="go-to-file" label={tr("pjx.open_pane", { name: g.label })} onClick={() => openProject(g.hint)} />}
+                {g.kind === "project" && <IconButton icon="go-to-file" label={tr("pjx.open_pane", { name: g.label })} onClick={(e) => openProjectFromRail(g.hint, e.detail === 0)} />}
                 {g.kind === "repo" && <ActiveRepoLaunch label={g.hint} copies={launchCopies.get(g.key) ?? []} running={running} kinds={rail.launchKinds} hasAgents={hasAgents} usedUp={usedUp} quickLaunch={quickLaunch} />}
                 {g.kind === "space" && <ActiveSpaceLaunch key={owner} folder={g.hint} label={g.label} space={spaces.find((x) => x.folder === g.hint)} stale={!listCurrent} owner={owner} running={running} launchKinds={rail.launchKinds} access={rail.access} quickLaunch={quickLaunch} />}
               </div>

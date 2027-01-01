@@ -4,11 +4,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { setTenant, setUser } from "../core/api/client.ts";
-import { allPanes } from "../layout/ops.ts";
+import { activePane, allPanes } from "../layout/ops.ts";
 import { useLayoutStore, wireLayoutHistory } from "../layout/store.ts";
 import type { OpenTarget } from "../layout/types.ts";
 import { MOBILE_QUERY } from "../lib/device.ts";
-import { useNavDrawer } from "./useNavDrawer.ts";
+import { closeNavDrawer, useNavDrawer } from "./useNavDrawer.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -90,4 +90,16 @@ it("closes on a navigation made from it after Back reached another user's drawer
   expect([drawer.open, files()]).toEqual([true, []]); // the drawer flag is not the previous user's layout
   await openFile("mine.txt");
   expect(drawer.open).toBe(false);
+});
+
+it("closes on request when what was chosen is on screen already", async () => {
+  await openFile("a.txt");
+  await setDrawer(true);
+  const layout = store().layout;
+  await openFile("a.txt");
+  expect(drawer.open).toBe(true); // the layout did not change, so nothing else closes it
+  const popped = new Promise<void>((r) => window.addEventListener("popstate", () => setTimeout(r, 0), { once: true }));
+  await act(async () => closeNavDrawer());
+  await act(async () => popped); // the drawer's own history entry is consumed
+  expect([drawer.open, files(), activePane(store().layout)?.id]).toEqual([false, ["a.txt"], activePane(layout)?.id]);
 });

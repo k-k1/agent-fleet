@@ -555,6 +555,32 @@ describe("project groups", () => {
     expect(shape(list, { set: set({ repos: ["elsewhere"] }) })).toEqual([]);
   });
 
+  it("cuts the coordinator's own parent in the group, and counts what waits three levels down", () => {
+    const list = [
+      s("opener", { projectId: "prj_b" }),
+      s("lead", { projectId: "prj_b", coordinator: true, originSession: "opener" }),
+      s("c1", { repo: "app", projectId: "prj_b", originSession: "lead" }),
+      s("c2", { repo: "app", projectId: "prj_b", originSession: "c1" }),
+      s("c3", { repo: "app", projectId: "prj_b", originSession: "c2", state: "question" }),
+    ];
+    const [open] = groupsOf(list);
+    expect(names(open.sessions)).toEqual(["lead", "c1", "c2", "c3", "opener"]);
+    expect(["lead", "c1", "c2", "c3", "opener"].map((n) => open.depth.get(n))).toEqual([0, 1, 2, 3, 0]);
+    const [folded] = groupsOf(list, { expanded: [] });
+    expect(names(folded.sessions)).toEqual(["lead", "opener"]);
+    expect([folded.hiddenWaiting.get("lead"), folded.waiting, folded.total]).toEqual([1, 1, 5]);
+  });
+
+  it("lists every session once with unattended runs in the mix", () => {
+    const list = [
+      s("lead", { projectId: "prj_b", coordinator: true }),
+      s("run", { repo: "app", origin: "queue" }),
+      s("kid", { repo: "app", origin: "session", originSession: "run", projectId: "prj_b" }),
+    ];
+    const listed = groupsOf(list).flatMap((g) => g.sessions.map((x) => `${g.key}/${x.name}`));
+    expect(listed).toEqual(["p:prj_b/lead", "u:autorun/run", "u:autorun/kid"]);
+  });
+
   it("does not change what the rail icon counts", () => {
     const list = [s("lead", { projectId: "prj_b", coordinator: true, state: "question" }), s("w", { repo: "app", projectId: "prj_b", state: "plan" })];
     expect(waitingSessions(list)).toBe(2);

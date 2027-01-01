@@ -6,40 +6,22 @@ import { Section } from "../../ui/Section.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { StateIcon } from "../../ui/WorkSpinner.tsx";
 import { useT } from "../../lib/i18n/index.ts";
-import { parseSearchQuery, matchesSearchText } from "../../lib/searchQuery.ts";
-import { sessionInWorkingSet } from "../../lib/workingSets.ts";
-import { useActiveWorkingSet } from "../../lib/workingSetsStore.ts";
 import { stateClass, stateInfo } from "../../lib/sessionview.ts";
-import { useProjectFilter } from "../project/filter.ts";
 import { useRailRoving } from "../project/useRailRoving.ts";
-import { useReposStore } from "../repos/store.ts";
-import { useSessionListIsCurrent, useSessionsStore } from "../sessions/store.ts";
 import { isWaiting } from "../sessions/waiting.ts";
 import { useUnreadSessions } from "../notifications/unread.ts";
 import { isPaused } from "./api.ts";
-import { openProject } from "./open.ts";
-import { useLeftProjects, useLoadLeftProjects } from "./useLeftProjects.ts";
+import { openProjectFromRail } from "./open.ts";
+import { useProjectRows } from "./useProjectRows.ts";
+import { useLoadLeftProjects } from "./useLeftProjects.ts";
 import "./projects.css";
 
 export const ProjectsSection = memo(function ProjectsSection() {
   const tr = useT();
   useLoadLeftProjects();
-  const { projects, labels } = useLeftProjects();
-  const listCurrent = useSessionListIsCurrent();
-  const all = useSessionsStore((s) => s.sessions);
-  const sessions = listCurrent ? all : [];
-  const repos = useReposStore((s) => s.repos);
-  const wset = useActiveWorkingSet();
-  const terms = parseSearchQuery(useProjectFilter((f) => f.q));
+  const rows = useProjectRows();
   const unreadSessions = useUnreadSessions();
   const rail = useRailRoving();
-  // A working set holds a project by one of its repositories or by one of its sessions.
-  const byFolder = new Map(repos.map((r) => [r.name, r]));
-  const rows = projects
-    .filter((p) => !wset || p.repos.some((r) => wset.repos.includes(r.folder)) || sessions.some((s) => s.projectId === p.id && sessionInWorkingSet(wset, s, byFolder)))
-    .map((p) => ({ p, label: labels.get(p.id) ?? p.name, coordinator: sessions.find((s) => s.coordinator && s.projectId === p.id) }))
-    .filter((r) => matchesSearchText(terms, r.label))
-    .sort((a, b) => a.label.localeCompare(b.label) || a.p.id.localeCompare(b.p.id));
   if (rows.length === 0) return null;
   const unread = rows.some((r) => r.coordinator && unreadSessions.has(r.coordinator.name));
 
@@ -57,7 +39,8 @@ export const ProjectsSection = memo(function ProjectsSection() {
                 className="pjx-rail-btn"
                 data-rail-row=""
                 title={[label, st ? tr("pjx.coordinator_state", { state: st.text }) : tr("pjx.no_coordinator"), paused ? tr("pjx.paused_chip") : ""].filter(Boolean).join("\n")}
-                onClick={() => openProject(p.id)}
+                // detail 0: pressed from the keyboard, so the focus follows to the pane.
+                onClick={(e) => openProjectFromRail(p.id, e.detail === 0)}
               >
                 <span className="sess-kic-wrap">
                   <Icon name="project" />

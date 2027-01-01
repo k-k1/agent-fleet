@@ -55,7 +55,7 @@ The **Sessions** view starts with a **Projects** section. It lists every project
 The **Active** view has a heading for each project, ahead of the repositories, with its running count and the number waiting for your answer. A project's sessions are listed only there, not again under their repository. The coordinator comes first, and stays listed after it stopped, however long ago; it is not counted as running. The button on the heading opens the project's pane, and the heading itself folds. See [Active view in the left pane](../fleet/overview.md#active-view-in-the-left-pane).
 
 - A [working set](../fleet/working-sets.md) narrows both views. The section shows a project when the set holds one of its repositories or sessions. In **Active**, a coordinator is listed only when the set holds that session itself; the heading's button still opens the pane.
-- Two projects with one name are told apart by their repositories.
+- Two projects with one name are told apart by their repositories, and by the end of their IDs when those are the same too.
 - A paused project says **Paused**.
 - While the workspace is stopped, neither view shows projects: sessions appear under their repository or in the session history.
 
