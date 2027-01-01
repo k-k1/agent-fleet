@@ -634,6 +634,8 @@ type threadHandle struct {
 	// dropped is set by DropHandle. A pump that committed an input just before it installs
 	// turnEnd after the teardown, which could no longer end its wait; runTurn reads this instead.
 	dropped bool
+	// stopAsked is a stop of the member's aimed at a turn still on its way out.
+	stopAsked bool
 	// q is the input queue and the whole of ADR 0105's stop rules (agents.TurnQueue); every
 	// call holds mu. Read it through tq.
 	q             *agents.TurnQueue
@@ -886,12 +888,12 @@ func (h *threadHandle) pump() {
 		// Nothing waits between taking and sending, so the entry is committed at once: from
 		// here a stop can only reach it through the turn it becomes (runTurn's Received).
 		// Refused: a drop reported it as not run (TurnQueue.Commit), so it never starts.
-		if !h.tq().Commit(t) {
+		if !h.tq().CommitKeeping(t) {
 			h.mu.Unlock()
 			lease.Release()
 			continue
 		}
-		h.running = true
+		h.running, h.stopAsked = true, false
 		gen := h.gen
 		h.mu.Unlock()
 
@@ -979,7 +981,11 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 	h.mu.Unlock()
 
 	var res json.RawMessage
+	lost := false // a drop claimed the input
 	err := h.afterProject(cl, func(admit func() bool) (err error) {
+		if lost {
+			return errUnsent
+		}
 		// A pause can have come since Commit, and the wait for the project's block can be long.
 		mark := agents.MarkHold()
 		h.mu.Lock()
@@ -996,14 +1002,21 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 			"threadId":            tid,
 			"input":               buildInput(in),
 			"clientUserMessageId": in.ClientMessageID,
-		}, 30*time.Second, func() bool { return mark.Stands() && (admit == nil || admit()) })
+		}, 30*time.Second, func() bool {
+			if !mark.Stands() || admit != nil && !admit() {
+				return false
+			}
+			lost = !h.tq().Claim(t)
+			return !lost
+		})
 		return err
 	})
-	if errors.Is(err, errHeldBack) {
+	if errors.Is(err, errHeldBack) || errors.Is(err, errUnsent) {
 		// Before the lease goes: a move must find the input queued or waiting.
 		h.unsend(t, gen, end)
 		return
 	}
+	h.tq().Claim(t) // also when the send ended before the writer: the start failed, and nothing resends it
 	lease.Release()
 	if err != nil {
 		_, refused := codexErrorFromRPC(err)
@@ -1104,14 +1117,17 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 	h.finishTurnChanges(tid, tr.Turn.ID, final)
 }
 
-var errHeldBack = errors.New("the project was paused before the turn was sent")
+var (
+	errHeldBack = errors.New("the project was paused before the turn was sent")
+	errUnsent   = errors.New("the input was dropped before the turn was sent")
+)
 
 const holdRetry = 10 * time.Millisecond
 
 // unsend takes back the turn of t, which was announced as starting and never written.
 func (h *threadHandle) unsend(t *agents.Taken, gen int, end chan agents.TurnState) {
 	h.mu.Lock()
-	h.tq().Unsend(t, h.dropped)
+	h.tq().Unsend(t, h.stopAsked)
 	if h.turnEnd == end {
 		h.turnEnd = nil
 	}
@@ -1172,6 +1188,8 @@ func (h *threadHandle) interrupt(opts agents.InterruptOpts, teardown bool) (agen
 	cl, tid, turnID := h.client, h.tid, h.turnID
 	running := h.running || turnID != "" // turnID only: a running turn taken over after an agent restart
 	out := h.tq().Interrupt(opts, running)
+	// Kept apart from the queue's pending stop, which a teardown sets too and must not be taken for it.
+	h.stopAsked = h.stopAsked || !teardown && out.Head == agents.HeadStopPending
 	h.withdrawAsks("")
 	h.withdrawDiscarded(out.Result.Discard)
 	if queued && !h.insteadQueued() {

@@ -1,6 +1,10 @@
 package codex
 
 import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -11,8 +15,17 @@ import (
 // A pause that comes after the pump committed the turn and before turn/start is written: the input
 // is not sent, is kept, and goes out once when the project goes on.
 func TestAPauseBeforeTurnStartHoldsTheTurn(t *testing.T) {
-	for _, what := range []string{"paused", "halted by the pause", "stopped by the member"} {
-		t.Run(what, func(t *testing.T) {
+	for _, c := range []struct{ what, origin string }{
+		{"paused", agents.OriginOperator},
+		{"paused", agents.OriginSpawn},
+		{"halted by the pause", agents.OriginOperator},
+		{"halted by the pause", agents.OriginSpawn},
+		{"stopped by the member", agents.OriginOperator},
+		{"stopped by the member, then halted", agents.OriginOperator},
+		{"stopped by the member, then halted", agents.OriginSpawn},
+	} {
+		what := c.what
+		t.Run(what+" "+c.origin, func(t *testing.T) {
 			var paused atomic.Bool
 			prev := agents.HeldBack
 			t.Cleanup(func() { agents.HeldBack = prev })
@@ -22,17 +35,26 @@ func TestAPauseBeforeTurnStartHoldsTheTurn(t *testing.T) {
 			h := newCodexTestHandle(t, cl, "codex-paused-before-send")
 			registerCodexTestHandle(t, h)
 			cl.wmu.Lock() // turn/start waits behind the connection's other writers
-			in := agents.TurnInput{Prompt: "do it", ClientMessageID: "af_held", Origin: agents.Origin{Kind: agents.OriginOperator}}
+			in := agents.TurnInput{Prompt: "do it", ClientMessageID: "af_held", Origin: agents.Origin{Kind: c.origin}}
 			if err := h.Send(in); err != nil {
 				t.Fatal(err)
 			}
 			waitAtTheWriter(t, cl)
+			// On disk through the wait, so that an Agent that dies here still has it.
+			if !heldFileThere(t, h.name) {
+				t.Fatal("no file while the turn waits")
+			}
 			done := agents.ChangeHold()
 			paused.Store(true)
 			done()
 			dropped := make(chan struct{})
+			if what == "stopped by the member, then halted" {
+				if _, err := h.Interrupt(agents.InterruptOpts{}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			switch what {
-			case "halted by the pause":
+			case "halted by the pause", "stopped by the member, then halted":
 				go func() { defer close(dropped); DropHandle(h.name) }()
 				for deadline := time.Now().Add(waitBackstop); ; time.Sleep(time.Millisecond) {
 					h.mu.Lock()
@@ -59,7 +81,7 @@ func TestAPauseBeforeTurnStartHoldsTheTurn(t *testing.T) {
 			if n := mock.callCount("turn/start"); n != 0 {
 				t.Fatalf("turn/start was sent %d times during a pause", n)
 			}
-			if what == "stopped by the member" {
+			if strings.HasPrefix(what, "stopped") {
 				h.mu.Lock()
 				discards := len(h.tq().Discards())
 				h.mu.Unlock()
@@ -85,9 +107,49 @@ func TestAPauseBeforeTurnStartHoldsTheTurn(t *testing.T) {
 			next.mu.Lock()
 			queued := len(next.tq().Items())
 			next.mu.Unlock()
-			if n := mock.callCount("turn/start"); n != 1 || queued > 1 || agents.HeldBackWaiting(next.name) {
+			if n := mock.callCount("turn/start"); n != 1 || queued > 1 || heldFileThere(t, next.name) {
 				t.Errorf("sent %d times, %d entries, waiting %v", n, queued, agents.HeldBackWaiting(next.name))
 			}
 		})
 	}
+}
+
+// What is sent leaves no file, and what a drop took during the wait is not sent.
+func TestTheHeldFileGoesWithTheWrite(t *testing.T) {
+	for _, what := range []string{"sent", "dropped"} {
+		t.Run(what, func(t *testing.T) {
+			mock, cl := newMockCodexServer(t)
+			h := newCodexTestHandle(t, cl, "codex-claim-"+what)
+			registerCodexTestHandle(t, h)
+			cl.wmu.Lock()
+			if err := h.Send(agents.TurnInput{Prompt: "do it", ClientMessageID: "af_claim", Origin: agents.Origin{Kind: agents.OriginSpawn}}); err != nil {
+				t.Fatal(err)
+			}
+			waitAtTheWriter(t, cl)
+			want := 1
+			if what == "dropped" {
+				want = 0
+				agents.DropHeld(h.name, agents.DropArchived)
+			}
+			cl.wmu.Unlock()
+			if want == 1 {
+				waitCodexState(t, h, agents.TurnRunning)
+				completeTurn(t, mock, h, 1)
+			}
+			waitPumpDone(t, h)
+			if n := mock.callCount("turn/start"); n != want || heldFileThere(t, h.name) {
+				t.Errorf("sent %d times, file left %v", n, heldFileThere(t, h.name))
+			}
+		})
+	}
+}
+
+func heldFileThere(t *testing.T, name string) bool {
+	t.Helper()
+	found := false
+	_ = filepath.WalkDir(os.Getenv("HOME"), func(path string, d fs.DirEntry, err error) error {
+		found = found || err == nil && !d.IsDir() && strings.Contains(path, "/"+name+"/") && strings.HasSuffix(path, ".json")
+		return nil
+	})
+	return found
 }

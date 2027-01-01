@@ -53,6 +53,8 @@ type TurnInput struct {
 	queuedAt time.Time
 	// restored marks a held input DeliverHeld sends again after a restart.
 	restored bool
+	// kept marks an input held whatever its origin says (TurnQueue.CommitKeeping).
+	kept bool
 	// onDisk: the input's held file was written. Whoever removes it first owns the input: the
 	// queue's Commit (it runs) or a drop (it is reported as not run), never both.
 	onDisk bool

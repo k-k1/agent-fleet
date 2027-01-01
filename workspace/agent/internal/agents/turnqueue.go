@@ -571,24 +571,49 @@ func (q *TurnQueue) Commit(t *Taken) bool {
 	return true
 }
 
-// Unsend takes back a committed t that was never written to the runtime because it is held back by
-// now. It ends as one Commit refused: its file, if it has one, waits for DeliverHeld. A stop pending
-// for it cancels it instead, unless torn: the stop of a teardown, which keeps what is queued waiting.
-func (q *TurnQueue) Unsend(t *Taken, torn bool) {
+// CommitKeeping is Commit for a driver that still waits before it writes the input: the held file
+// stays until Claim, so a restart or a pause in that wait finds the input. The opening task of a
+// spawned session gets a file here for the same reason.
+func (q *TurnQueue) CommitKeeping(t *Taken) bool {
+	if t == nil || t != q.head {
+		return false
+	}
+	held := q.heldBack(t.In)
+	if held {
+		q.letWait(t.In)
+	}
+	if held || t.In.onDisk && !heldExists(q.name, t.ID()) {
+		q.head, q.stopPending, q.pendingFirst = nil, false, false
+		q.maybeEndEpisode()
+		return false
+	}
+	t.phase = phaseCommitted
+	if t.In.Origin.Kind == OriginSpawn && !t.In.onDisk {
+		t.In.kept = true
+		if t.In.queuedAt.IsZero() {
+			t.In.queuedAt = q.now()
+		}
+		t.In.onDisk = putHeld(q.name, t.In)
+	}
+	return true
+}
+
+// Claim takes the file of a t from CommitKeeping, as the last act before its input is written. false:
+// a drop reported it as not run, and it must not be written. It is safe without the driver's lock.
+func (q *TurnQueue) Claim(t *Taken) bool { return q.releaseInput(t.In) }
+
+// Unsend takes back a t from CommitKeeping that was never written because it is held back by now.
+// It waits as one Commit refused; stopped, a stop of the member's, cancels it instead.
+func (q *TurnQueue) Unsend(t *Taken, stopped bool) {
 	if t != q.head || t.phase != phaseCommitted {
 		return
 	}
-	stopped := q.stopPending && !torn
 	q.head, q.stopPending, q.pendingFirst = nil, false, false
-	in := t.In
-	if isHeld(in) {
-		in.onDisk = putHeld(q.name, in) // Commit released it
-	}
 	if stopped {
 		var out InterruptOutcome
-		q.cancelForStop(&out, in, DiscardFirstStop)
+		q.cancelForStop(&out, t.In, DiscardFirstStop)
 	} else {
-		q.letWait(in)
+		q.letWait(t.In)
 	}
 	q.maybeEndEpisode()
 }
