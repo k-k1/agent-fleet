@@ -1,4 +1,4 @@
-// Vertical scrub on the activity bar: steps the left pane's view on a phone for as long as the
+// Vertical scrub on the activity bar: steps the left pane's view on a touch device for as long as the
 // finger slides (ADR 0140).
 //
 // Own listeners on the bar rather than a branch in installSwipeGestures: that module is
@@ -18,7 +18,7 @@ import { LONG_PRESS_MS } from "./swipeGestures.ts";
 import { zoom } from "./viewport.ts";
 
 export interface BarSwipeOptions {
-  /** Is the gesture live at all (phone width, drawer open)? Read at touchstart. */
+  /** Is the gesture live at all (touch device, left pane shown)? Read at touchstart. */
   enabled: boolean;
   /** Step the view by delta (+ next, - previous), clamped. Returns true when the selection
    * now sits on the end of the list in delta's direction, whether or not it moved. */
@@ -180,7 +180,7 @@ export function useBarSwipe(ref: RefObject<HTMLElement | null>, opts: BarSwipeOp
     const onClick = (e: MouseEvent) => {
       // Only the click a finger lifts into is swallowed. Keyboard / assistive-technology
       // activations (trusted, detail 0), mouse clicks, and any click once the gesture is off
-      // (rotated past phone width) are real and must go through.
+      // (the left pane was folded away) are real and must go through.
       const pt = (e as PointerEvent).pointerType;
       const notTouch = (pt !== undefined && pt !== "" && pt !== "touch") || (e.isTrusted && e.detail === 0);
       if (!optsRef.current.enabled || notTouch) {

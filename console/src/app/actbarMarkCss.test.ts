@@ -1,4 +1,4 @@
-// The phone's sliding selection mark: one marker at a time, and no slide under reduced motion.
+// The activity bar's sliding selection mark: one marker at a time, and no slide under reduced motion.
 // jsdom applies no media queries, so the rules are read from the stylesheet itself.
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
@@ -28,24 +28,25 @@ const rules = (body: string) =>
   [...body.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ selector: m[1]!.trim(), decls: m[2]!.trim() }));
 const { top, media } = split(css);
 const inMedia = (query: string) => media.filter((m) => m.query === query).flatMap((m) => rules(m.body));
-const phone = inMedia("(max-width: 760px)");
+// useBarSwipe sets data-fits only while the scrub is live (phone or touch tablet, column fits).
+const live = rules(top).filter((r) => r.selector.startsWith(".actbar[data-fits]"));
 
 describe("activity-bar selection mark", () => {
-  it("is off outside a phone column that fits, so the button keeps its own marker", () => {
+  it("is off without data-fits, so the button keeps its own marker", () => {
     expect(rules(top).find((r) => r.selector === ".actbar-indicator")?.decls).toBe("display: none;");
-    // Every rule that shows the mark or blanks the button is gated on the fitting column.
+    // Every rule that shows the mark or blanks the button is gated on data-fits.
     for (const r of rules(top)) {
-      if (r.selector.includes(".actbar-indicator")) expect(r.decls).toBe("display: none;");
+      if (r.selector.includes(".actbar-indicator") && !r.selector.startsWith(".actbar[data-fits]")) expect(r.decls).toBe("display: none;");
     }
     expect(rules(top).find((r) => r.selector === ".actbar-btn.actbar-btn--active")?.decls).toContain("background: var(--actbar-active-bg)");
   });
 
-  it("replaces the button's marker with the one mark on a phone column that fits", () => {
-    const mark = phone.find((r) => r.selector === ".actbar[data-fits] > .actbar-indicator:not([hidden])");
+  it("replaces the button's marker with the one mark on a column that is scrubbed, at any width", () => {
+    const mark = live.find((r) => r.selector === ".actbar[data-fits] > .actbar-indicator:not([hidden])");
     expect(mark?.decls).toContain("display: block");
     expect(mark?.decls).toContain("border-left: 2px solid var(--actbar-accent)");
     expect(mark?.decls).toContain("background: var(--actbar-active-bg)");
-    const button = phone.find((r) => r.selector === ".actbar[data-fits] > .actbar-btn.actbar-btn--active");
+    const button = live.find((r) => r.selector === ".actbar[data-fits] > .actbar-btn.actbar-btn--active");
     expect(button?.decls).toContain("border-left-color: transparent");
     expect(button?.decls).toContain("background: none");
   });
@@ -55,6 +56,6 @@ describe("activity-bar selection mark", () => {
       list.filter((r) => r.selector.includes(".actbar-indicator") && /transition|animation/.test(r.decls));
     expect(moving(inMedia("(prefers-reduced-motion: no-preference)"))).toHaveLength(1);
     expect(moving(rules(top))).toHaveLength(0);
-    expect(moving(phone)).toHaveLength(0);
+    expect(moving(live)).toHaveLength(0);
   });
 });

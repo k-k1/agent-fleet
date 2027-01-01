@@ -153,6 +153,7 @@ export const PaneHost = memo(function PaneHost() {
         <div
           key={`r${col.id}`}
           className="pane-divider row"
+          data-no-swipe=""
           style={{ left, width, top: `calc(${r} * ${Hb})`, height: `${D}px` }}
           onPointerDown={onRowDown(col.id)}
         />,
@@ -171,6 +172,7 @@ export const PaneHost = memo(function PaneHost() {
         <div
           key={`c${col.id}`}
           className="pane-divider col"
+          data-no-swipe=""
           style={{ left: `calc(${cum[i + 1]} * ${Wb} + ${i * D}px)`, top: 0, width: `${D}px`, height: "100%" }}
           onPointerDown={onColDown(i)}
         />,

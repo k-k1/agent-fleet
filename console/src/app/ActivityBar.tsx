@@ -42,6 +42,7 @@ import { ActivityBarMenu } from "./ActivityBarMenu.tsx";
 import type { BarMenuAnchor, BarMenuRow } from "./ActivityBarMenu.tsx";
 import { canResetOff, hiddenWaiting, menuEntries, resetOff, shownViews, toggleOff } from "./activity/visibility.ts";
 import { useBarSwipe } from "./useBarSwipe.ts";
+import { coarsePointer } from "../lib/device.ts";
 
 interface ViewDef {
   id: RailView;
@@ -177,9 +178,10 @@ export const ActivityBar = memo(function ActivityBar({ view, shown, foldable, sc
   }, [announced]);
   // The dot adds height without changing the icon count: it has to re-measure whether the column
   // still fits, or the bar keeps claiming touch-action that the swipe then refuses.
-  useBarSwipe(barRef, { enabled: !foldable && shown, step, atEnd, onEngage: menu.cancelPress }, [views.length, imagegenAvailable, waitingHidden.length > 0]);
+  // Live on a phone and on a touch device wider than one; a mouse machine keeps taps only.
+  useBarSwipe(barRef, { enabled: shown && (!foldable || coarsePointer()), step, atEnd, onEngage: menu.cancelPress }, [views.length, imagegenAvailable, waitingHidden.length > 0]);
 
-  // The phone's sliding selection mark (CSS shows it only while the scrub is live). Placed after
+  // The sliding selection mark (CSS shows it only while the scrub is live). Placed after
   // every render, since icons come and go above the active one.
   const markRef = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {

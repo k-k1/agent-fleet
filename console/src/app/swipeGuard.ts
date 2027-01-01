@@ -1,5 +1,5 @@
-// May a horizontal swipe be taken over as a screen gesture? Entry guard for the phone's
-// left-swipe (rotate through running sessions, App.tsx).
+// May a horizontal swipe be taken over as a screen gesture? Entry guard for the
+// horizontal swipes of swipeGestures.ts (rotate through running sessions, open the rail).
 //
 // The listener is a passive one on window, so touchmove arrives wherever the finger is.
 // Reacting unconditionally would misread things like "I meant to scroll a code block

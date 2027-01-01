@@ -218,29 +218,27 @@
 .actbar-indicator {
   display: none;
 }
-/* A column that fits and is steered by scrubbing (hook-maintained data-fits, phone width only)
+/* A column that fits and is steered by scrubbing (hook-maintained data-fits, touch devices only)
    takes horizontal pans only, so the browser's pull-to-refresh and rubber-banding do not
    fight a vertical swipe. An overflowing column never gets the attribute and scrolls. */
-@media (max-width: 760px) {
-  .actbar[data-fits] {
-    touch-action: pan-x;
-  }
-  /* One mark that slides between the icons stands in for the active button's own paint. */
-  .actbar[data-fits] > .actbar-indicator:not([hidden]) {
-    display: block;
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    height: 42px; /* .actbar-btn */
-    border-left: 2px solid var(--actbar-accent);
-    background: var(--actbar-active-bg);
-    pointer-events: none;
-  }
-  .actbar[data-fits] > .actbar-btn.actbar-btn--active {
-    border-left-color: transparent;
-    background: none;
-  }
+.actbar[data-fits] {
+  touch-action: pan-x;
+}
+/* One mark that slides between the icons stands in for the active button's own paint. */
+.actbar[data-fits] > .actbar-indicator:not([hidden]) {
+  display: block;
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 42px; /* .actbar-btn */
+  border-left: 2px solid var(--actbar-accent);
+  background: var(--actbar-active-bg);
+  pointer-events: none;
+}
+.actbar[data-fits] > .actbar-btn.actbar-btn--active {
+  border-left-color: transparent;
+  background: none;
 }
 @media (prefers-reduced-motion: no-preference) {
   .actbar > .actbar-indicator {

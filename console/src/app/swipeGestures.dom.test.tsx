@@ -15,7 +15,7 @@ function touchEvent(type: string, x: number, y: number, target: Element, extra: 
 interface Harness {
   surfaces: SwipeSurfaces;
   calls: string[];
-  state: { phone: boolean; coarse: boolean; modal: boolean; drawer: boolean; rail: boolean; rotatable: boolean };
+  state: { phone: boolean; coarse: boolean; modal: boolean; drawer: boolean; rail: boolean; rotatable: boolean; main: boolean };
   target: HTMLElement;
   uninstall: () => void;
 }
@@ -24,7 +24,7 @@ let h: Harness;
 
 function setup(over: Partial<Harness["state"]> = {}): Harness {
   const calls: string[] = [];
-  const state = { phone: true, coarse: true, modal: false, drawer: false, rail: false, rotatable: true, ...over };
+  const state = { phone: true, coarse: true, modal: false, drawer: false, rail: false, rotatable: true, main: false, ...over };
   const target = document.createElement("div");
   document.body.appendChild(target);
   const surfaces: SwipeSurfaces = {
@@ -37,6 +37,7 @@ function setup(over: Partial<Harness["state"]> = {}): Harness {
     setDrawer: (open) => calls.push(open ? "drawer:open" : "drawer:close"),
     openRailOverlay: () => calls.push("rail:open"),
     closeRail: () => calls.push("rail:close"),
+    inMain: () => state.main,
     rotateSession: (delta) => calls.push(delta > 0 ? "rotate:down" : "rotate:up"),
   };
   const uninstall = installSwipeGestures(window, surfaces);
@@ -155,7 +156,7 @@ describe("left pane show/hide", () => {
   });
 });
 
-describe("phone horizontal swipe = rotate through running sessions", () => {
+describe("horizontal swipe = rotate through running sessions", () => {
   it("a left swipe with the drawer closed moves to the session one row up in the rail", () => {
     h = setup();
     swipe([300, 300], -120);
@@ -279,11 +280,40 @@ describe("phone horizontal swipe = rotate through running sessions", () => {
     expect(h.calls).toEqual([]);
   });
 
-  it("a tablet does not rotate on left/right swipes; that is a phone-only gesture", () => {
-    h = setup({ phone: false, coarse: true });
-    swipe([500, 300], -120);
+  it("tablet: a swipe in the main area rotates, with the rail docked or folded", () => {
+    for (const rail of [true, false]) {
+      h = setup({ phone: false, rail, main: true });
+      swipe([500, 300], -120);
+      swipe([500, 300], 120);
+      expect(h.calls).toEqual(["rotate:up", "rotate:down"]);
+      h.uninstall();
+    }
+  });
+
+  it("tablet: outside the main area nothing rotates; a left swipe closes the open rail", () => {
+    h = setup({ phone: false, rail: true });
     swipe([500, 300], 120);
+    swipe([200, 300], -120);
+    expect(h.calls).toEqual(["rail:close"]);
+  });
+
+  it("tablet: a right swipe from the left edge of the main area opens the folded rail", () => {
+    h = setup({ phone: false, main: true });
+    swipe([60, 300], 120);
+    expect(h.calls).toEqual(["rail:open"]);
+  });
+
+  it("tablet: a table in the main area keeps its sideways scroll beside a docked rail", () => {
+    h = setup({ phone: false, rail: true, main: true });
+    swipe([500, 300], -120, 0, tableCell());
     expect(h.calls).toEqual([]);
+  });
+
+  it("hands over the element the gesture started on", () => {
+    h = setup({ phone: false, rail: true, main: true });
+    const from = vi.spyOn(h.surfaces, "rotateSession");
+    swipe([500, 300], -120);
+    expect(from).toHaveBeenCalledWith(-1, h.target);
   });
 
   it("after uninstall, events are no longer picked up", () => {
