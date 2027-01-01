@@ -42,6 +42,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memoryx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/settingsbackup"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/userinstr"
 )
@@ -298,6 +299,7 @@ func instrState() instrStateWire {
 		// overwritten.
 		FleetBytes: len(userinstr.FleetNotes()),
 		Edit:       true,
+		Backup:     true,
 		Unreadable: readErr != nil,
 		KeptSave:   userinstr.KeptSave(),
 	}
@@ -376,6 +378,7 @@ func handleUserNotesEdit(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeJSON(w, r, &c) {
 		return
 	}
+	defer settingsbackup.Serialize()()
 	instrMu.Lock()
 	defer instrMu.Unlock()
 	if !writeInstructionsLocked(w, c) {
@@ -386,9 +389,9 @@ func handleUserNotesEdit(w http.ResponseWriter, r *http.Request) {
 
 // writeInstructionsLocked is the one conditional write of the instructions: the check, the commit
 // and the delivery to each CLI. A route with other rules (restoring from a file) applies them first
-// and then writes through here. The caller holds instrMu; false means the refusal is answered.
+// and then writes through here. The caller holds settingsbackup.Serialize and instrMu; false means the refusal is answered.
 func writeInstructionsLocked(w http.ResponseWriter, c userinstr.Changes) bool {
-	switch err := userinstr.Edit(c); {
+	switch err := userinstr.Edit(c, settingsbackup.BeforeInstructions); {
 	case err == nil:
 	case errors.Is(err, userinstr.ErrConflict):
 		httpx.WriteErr(w, http.StatusConflict, "instructions_conflict", "the instructions were changed since they were read")
@@ -474,6 +477,9 @@ type instrStateWire struct {
 	// Edit says this Agent has POST /user-notes/edit: a Console that got a 404 from it sends the
 	// old whole save only to an Agent whose answer lacks this.
 	Edit bool `json:"edit"`
+	// Backup says this Agent copies the settings by itself (ADR 0160 decision 7): a Console that got a
+	// 404 asking for a copy goes on without one only with an Agent that does not say so.
+	Backup bool `json:"backup"`
 	// KeptSave is an unfinished save that was not applied (userinstr.KeptSave), absent for none.
 	KeptSave string `json:"kept_save,omitempty"`
 	// Unreadable says the saved state could not be read, so Text and the switches are not it.

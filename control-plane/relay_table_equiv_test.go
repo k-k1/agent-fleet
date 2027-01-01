@@ -201,6 +201,7 @@ var frozenMemberOriginRoutes = map[string]bool{
 	"PUT /api/env/ui-prefs":                              true,
 	"POST /api/env/ui-prefs/edit":                        true, // added after the freeze (ADR 0160 decision 3)
 	"POST /api/user-notes/edit":                          true, // added after the freeze (ADR 0160 decision 3)
+	"POST /api/settings-backup":                          true, // added after the freeze (ADR 0160 decision 7)
 	"POST /api/agents/memory/entries/pin":                true,
 	"POST /api/agents/memory/entries/lint-terms":         true, // added after the freeze (ADR 0130)
 	"POST /api/agents/memory/entries/supersede-document": true, // added after the freeze (ADR 0130 decision 11)

@@ -18,6 +18,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionsearch"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/settingsbackup"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/skillcurator"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/skillsx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
@@ -642,6 +643,9 @@ func buildMux() *http.ServeMux {
 	// rtk token-savings history (rtk gain) for the WsBar rtk-effect chip.
 	mux.HandleFunc("GET /agents/rtk/gain", handleAgentRTKGain)
 	// User instructions (docs/log/60) — the layer between fleet policy and project instructions.
+	// The Agent's own copies of the preferences and the instructions (ADR 0160 decision 7).
+	mux.HandleFunc("GET /settings-backup", settingsbackup.HandleGet)
+	mux.Handle("POST /settings-backup", memberorigin.Require(1<<10, http.HandlerFunc(settingsbackup.HandlePost)))
 	mux.HandleFunc("GET /user-notes", handleUserNotesGet)
 	mux.HandleFunc("PUT /user-notes", handleUserNotesPut)
 	mux.Handle("POST /user-notes/edit", memberorigin.Require(maxUserNotesEditBytes, http.HandlerFunc(handleUserNotesEdit)))

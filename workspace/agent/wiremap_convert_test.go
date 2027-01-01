@@ -55,12 +55,13 @@ func TestWireEquivInstrState(t *testing.T) {
 				"targets":     in.Targets,
 				"fleet_bytes": in.FleetBytes,
 				"edit":        true, // added after the conversion (ADR 0160 decision 3)
+				"backup":      true, // added after the conversion (ADR 0160 decision 7)
 			}
 		},
 		func(in instrStateIn) any {
 			return instrStateWire{
 				Text: in.Text, Bytes: len(in.Text), MaxBytes: in.MaxBytes,
-				Enabled: in.Enabled, Path: in.Path, Targets: in.Targets, FleetBytes: in.FleetBytes, Edit: true,
+				Enabled: in.Enabled, Path: in.Path, Targets: in.Targets, FleetBytes: in.FleetBytes, Edit: true, Backup: true,
 			}
 		})
 	t.Logf("comparison mode: %s", got)
