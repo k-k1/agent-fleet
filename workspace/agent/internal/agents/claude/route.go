@@ -130,6 +130,9 @@ func overridesExcept(own ...string) []string {
 	return out
 }
 
+// EffortsFor implements agents.EffortLister.
+func (agentImpl) EffortsFor(model string) []string { return EffortsFor(model) }
+
 // Routes implements agents.RouteAdapter.
 func (agentImpl) Routes() []string {
 	return []string{RouteAPI, RouteBedrock, RouteBedrockDeployment, RouteSubscription}
