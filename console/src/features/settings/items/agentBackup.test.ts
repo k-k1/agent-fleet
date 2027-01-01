@@ -33,6 +33,10 @@ describe("the part of the list the Agent's backup uses", () => {
     const never = rules.filter((r) => r.never).map((r) => r.id);
     expect(never).toContain("assistant.auto-pilot");
     expect(never).toContain("agents.claude.permission-prompts");
+    expect(never).toContain("agents.claude.hidden-models");
+    // Nothing the copy before a restore does not hold.
+    const kept = backupPrefs().map((e) => e.key);
+    expect(rules.filter((r) => !kept.includes(r.path[0]))).toEqual([]);
     expect(rules.filter((r) => r.path[0] === "agentLaunchDefaults" && r.path.length !== 3)).toEqual([]);
     expect(rules.filter((r) => r.path.some((p) => !p))).toEqual([]);
     expect(rules.find((r) => r.id === "agents.codex.model")!.path).toEqual(["agentLaunchDefaults", "codex", "model"]);

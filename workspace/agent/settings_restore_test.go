@@ -13,7 +13,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/userinstr"
 )
 
-const restoreStored = `{"termSize":12,"agentLaunchDefaults":{"claude":{"model":"a","skipPermissions":false}},"launchHistory":["x"]}`
+const restoreStored = `{"termSize":12,"agentLaunchDefaults":{"claude":{"model":"a","effort":"high","skipPermissions":false}},"launchHistory":["x"]}`
 
 func restoreEnv(t *testing.T) {
 	t.Helper()
@@ -36,7 +36,8 @@ func untouched(t *testing.T) {
 	}
 }
 
-const restoreBoth = `{"prefs":[{"path":["termSize"],"was":12,"now":15},{"path":["agentLaunchDefaults","claude","model"],"was":"a","now":"b"}],
+const restoreBoth = `{"prefs":[{"path":["termSize"],"was":12,"now":15},{"path":["agentLaunchDefaults","claude","model"],"was":"a","now":"b"},
+{"path":["agentLaunchDefaults","claude","effort"],"was":"high","now":""}],
 "instructions":{"text":{"was":"","now":"rule\n"}},"confirmed":["instructions.text"]}`
 
 func TestARestoreCopiesAndWritesBoth(t *testing.T) {
@@ -46,7 +47,7 @@ func TestARestoreCopiesAndWritesBoth(t *testing.T) {
 	}
 	prefs := uiprefs.Read()
 	claude := prefs["agentLaunchDefaults"].(map[string]any)["claude"].(map[string]any)
-	if prefs["termSize"] != 15.0 || claude["model"] != "b" || claude["skipPermissions"] != false {
+	if prefs["termSize"] != 15.0 || claude["model"] != "b" || claude["effort"] != "" || claude["skipPermissions"] != false {
 		t.Fatalf("preferences: %v", prefs)
 	}
 	if in, err := userinstr.Read(); err != nil || in.Text != "rule\n" {
@@ -87,11 +88,22 @@ func TestARestoreWritesNothingItRefuses(t *testing.T) {
 		{"below a listed key", change(`["termSize","x"]`, `1`), 400, "not_restorable"},
 		{"a value of another kind", change(`["wordWrap"]`, `"yes"`), 400, "not_restorable"},
 		{"a value out of range", change(`["assistantAutoTurnLimit"]`, `9000`), 400, "not_restorable"},
+		{"a model without its effort", `{"prefs":[{"path":["agentLaunchDefaults","claude","model"],"was":"a","now":"b"}]}`, 400, "not_restorable"},
+		{"the effort changed since", `{"prefs":[{"path":["agentLaunchDefaults","claude","model"],"was":"a","now":"b"},{"path":["agentLaunchDefaults","claude","effort"],"was":"low","now":""}]}`, 409, "prefs_conflict"},
+		{"hidden models", change(`["hiddenModels","claude"]`, `[]`), 400, "not_restorable"},
+		{"learned data", change(`["quickReplies"]`, `["a"]`), 400, "not_restorable"},
+		{"history", change(`["launchHistory"]`, `[]`), 400, "not_restorable"},
+		{"a model list of numbers", change(`["claudeCustomModels"]`, `[1]`), 400, "not_restorable"},
+		{"an unknown route", change(`["agentLaunchDefaults","claude","route"]`, `{"route":"nowhere"}`), 400, "not_restorable"},
+		{"a fraction", change(`["assistantAutoTurnLimit"]`, `2.5`), 400, "not_restorable"},
+		{"a target nothing is delivered to", `{"instructions":{"targets":{"nobody":{"was":true,"now":false}}},"confirmed":["instructions.targets"]}`, 400, "not_restorable"},
+		{"a marker in the text", `{"instructions":{"text":{"was":"","now":"a\n<!-- /agent-fleet:user -->\n"}},"confirmed":["instructions.text"]}`, 400, "not_restorable"},
+		{"instructions that are already the file's", `{"prefs":[{"path":["termSize"],"was":12,"now":15}],"instructions":{"text":{"was":"before","now":""}},"confirmed":["instructions.text"]}`, 409, "instructions_conflict"},
 		{"a removal", `{"prefs":[{"path":["termSize"],"was":12}]}`, 400, "not_restorable"},
 		{"more in a route", change(`["agentLaunchDefaults","claude","route"]`, `{"route":"x","skipPermissions":true}`), 400, "not_restorable"},
 		{"a member-only item unconfirmed", change(`["agentEnabled","claude"]`, `false`), 400, "needs_confirmation"},
 		{"instructions unconfirmed", `{"instructions":{"text":{"was":"","now":"rule"}}}`, 400, "needs_confirmation"},
-		{"one preference changed since", `{"prefs":[{"path":["termSize"],"was":12,"now":15},{"path":["agentLaunchDefaults","claude","model"],"was":"z","now":"b"}],"instructions":{"text":{"was":"","now":"rule"}},"confirmed":["instructions.text"]}`, 409, "prefs_conflict"},
+		{"one preference changed since", `{"prefs":[{"path":["termSize"],"was":12,"now":15},{"path":["agentLaunchDefaults","claude","model"],"was":"z","now":"b"},{"path":["agentLaunchDefaults","claude","effort"],"was":"high","now":""}],"instructions":{"text":{"was":"","now":"rule"}},"confirmed":["instructions.text"]}`, 409, "prefs_conflict"},
 		{"the instructions changed since", `{"prefs":[{"path":["termSize"],"was":12,"now":15}],"instructions":{"text":{"was":"other","now":"rule"}},"confirmed":["instructions.text"]}`, 409, "instructions_conflict"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -135,8 +147,20 @@ func TestARestoreHalfDoneSaysSoAndCanBeFinished(t *testing.T) {
 		t.Fatalf("instructions: %q (%v)", in.Text, err)
 	}
 	storeRestored = storePrefs
-	code, body = postSigned(t, "/settings-restore", restoreBoth)
-	if code != http.StatusOK || !strings.Contains(body, `"restored":["instructions","preferences"]`) || uiprefs.Read()["termSize"] != 15.0 {
+	if !strings.Contains(body, `"made":"settings-`) || uiprefs.Read()["termSize"] != 12.0 {
+		t.Fatalf("%s", body)
+	}
+	if got := backups(t); len(got) != 1 || got[0].Prefs["termSize"] != 12.0 || *got[0].Instructions.Text != "" {
+		t.Fatalf("copies: %+v", got)
+	}
+	// The same request no longer matches; what the screen reads anew does.
+	if code, body := postSigned(t, "/settings-restore", restoreBoth); code != http.StatusConflict {
+		t.Fatalf("%d %s", code, body)
+	}
+	rest := restoreBoth[:strings.Index(restoreBoth, `,
+"instructions"`)] + "}"
+	code, body = postSigned(t, "/settings-restore", rest)
+	if code != http.StatusOK || !strings.Contains(body, `"restored":["preferences"]`) || uiprefs.Read()["termSize"] != 15.0 {
 		t.Fatalf("%d %s", code, body)
 	}
 }
@@ -150,4 +174,42 @@ func TestTheRestoreRouteRefusesAnUnsignedRequest(t *testing.T) {
 		t.Fatalf("status %d", w.Code)
 	}
 	untouched(t)
+}
+
+// A value the secret scan keeps out of the copy is not replaced: nothing else would hold it.
+func TestARestoreDoesNotReplaceWhatTheCopyLeavesOut(t *testing.T) {
+	instrEnv(t)
+	secret := "ghp_" + strings.Repeat("a1B2c3D4", 5)
+	writeUIPrefsFile(t, `{"ttsUserDict":"`+secret+`"}`)
+	code, body := postSigned(t, "/settings-restore", `{"prefs":[{"path":["ttsUserDict"],"was":"`+secret+`","now":"x"}]}`)
+	if code != http.StatusBadRequest || !strings.Contains(body, "not_preserved") || uiprefs.Read()["ttsUserDict"] != secret {
+		t.Fatalf("%d %s", code, body)
+	}
+}
+
+// opencode's one preference is two member-only items: on or off, and used with what.
+func TestARestoreOfTheOpencodeChoice(t *testing.T) {
+	const on, use = `"credentials.opencode.enabled"`, `"credentials.opencode.usage"`
+	for _, tc := range []struct {
+		name, was, now, ids string
+		code                int
+	}{
+		{"turned off", "go", "off", on, http.StatusOK},
+		{"turned off unconfirmed", "go", "off", use, http.StatusBadRequest},
+		{"turned on", "off", "go", on + "," + use, http.StatusOK},
+		{"turned on with the usage only", "off", "go", use, http.StatusBadRequest},
+		{"another use", "go", "zen", use, http.StatusOK},
+		{"another use unconfirmed", "go", "zen", on, http.StatusBadRequest},
+		{"no such use", "go", "all", on + "," + use, http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			instrEnv(t)
+			writeUIPrefsFile(t, `{"opencodeCatalog":"`+tc.was+`"}`)
+			code, body := postSigned(t, "/settings-restore",
+				`{"prefs":[{"path":["opencodeCatalog"],"was":"`+tc.was+`","now":"`+tc.now+`"}],"confirmed":[`+tc.ids+`]}`)
+			if code != tc.code {
+				t.Fatalf("%d %s", code, body)
+			}
+		})
+	}
 }

@@ -1,12 +1,19 @@
 package settingsbackup
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mdblock"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/memoryx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/userinstr"
 )
@@ -30,6 +37,7 @@ type restoreRule struct {
 		Of   []any    `json:"of"`
 		Min  *float64 `json:"min"`
 		Max  *float64 `json:"max"`
+		Step *float64 `json:"step"`
 	} `json:"values"`
 	JSON  string `json:"json"`
 	Never bool   `json:"never"`
@@ -41,6 +49,19 @@ func CheckRestore(prefs []uiprefs.Change, in *userinstr.Changes, confirmed []str
 	for _, c := range prefs {
 		if err := checkPref(c, confirmed); err != nil {
 			return err
+		}
+	}
+	if err := checkEffortComes(prefs); err != nil {
+		return err
+	}
+	// The markers bound Fleet's own blocks in the files the text is delivered into: inside the
+	// member's text, the next delivery would cut at them.
+	if in != nil && in.Text != nil && in.Text.Now != nil {
+		start, end := mdblock.Markers("")
+		for _, m := range []string{start, end} {
+			if strings.Contains(*in.Text.Now, strings.TrimSuffix(m, " -->")) {
+				return fmt.Errorf("instructions.text holds a marker of Agent Fleet's own: %w", ErrNotRestorable)
+			}
 		}
 	}
 	if in == nil {
@@ -70,8 +91,24 @@ func CheckRestore(prefs []uiprefs.Change, in *userinstr.Changes, confirmed []str
 	return nil
 }
 
-// checkPref holds one change to the rules of its place. Two items may share a place: the value has
-// to suit one of them.
+// checkEffortComes holds a change of an agent's default model to carry the effort that goes with
+// it, as choosing a model in Settings resets it: otherwise the old one stays, unchecked.
+func checkEffortComes(prefs []uiprefs.Change) error {
+	for _, c := range prefs {
+		if len(c.Path) != 3 || c.Path[0] != "agentLaunchDefaults" || c.Path[2] != "model" || bytes.Equal(c.Was, c.Now) {
+			continue
+		}
+		effort := []string{c.Path[0], c.Path[1], "effort"}
+		has := func(p []string) bool { return slices.Equal(p, effort) }
+		if slices.ContainsFunc(items().Restore, func(r restoreRule) bool { return has(r.Path) }) &&
+			!slices.ContainsFunc(prefs, func(o uiprefs.Change) bool { return has(o.Path) }) {
+			return fmt.Errorf("%s comes with its effort: %w", strings.Join(c.Path, "."), ErrNotRestorable)
+		}
+	}
+	return nil
+}
+
+// checkPref holds one change to the rules of its place.
 func checkPref(c uiprefs.Change, confirmed []string) error {
 	at := strings.Join(c.Path, ".")
 	var now any
@@ -79,25 +116,65 @@ func checkPref(c uiprefs.Change, confirmed []string) error {
 	if len(c.Now) == 0 || json.Unmarshal(c.Now, &now) != nil || now == nil {
 		return fmt.Errorf("%s: %w", at, ErrNotRestorable)
 	}
-	err := ErrNotRestorable
+	if at == "opencodeCatalog" {
+		return checkCatalog(c, now, confirmed)
+	}
 	for _, r := range items().Restore {
 		if !slices.Equal(r.Path, c.Path) {
 			continue
 		}
-		if r.Never {
-			return fmt.Errorf("%s: %w", at, ErrNotRestorable)
-		}
-		if !r.holds(now) {
-			continue
+		if r.Never || !r.holds(now) {
+			break
 		}
 		// An item without one of the other two classes counts as member only.
 		if r.Class != "ordinary" && r.Class != "careful" && !slices.Contains(confirmed, r.ID) {
-			err = ErrUnconfirmed
-			continue
+			return fmt.Errorf("%s: %w", at, ErrUnconfirmed)
 		}
 		return nil
 	}
-	return fmt.Errorf("%s: %w", at, err)
+	return fmt.Errorf("%s: %w", at, ErrNotRestorable)
+}
+
+// checkCatalog is the one preference that holds two items: whether opencode may be used ("off" or
+// not) and what it is used with. Each one the change alters needs its confirmation.
+func checkCatalog(c uiprefs.Change, now any, confirmed []string) error {
+	was := "off" // what an unset one reads as
+	if len(c.Was) > 0 {
+		var v any
+		if json.Unmarshal(c.Was, &v) == nil {
+			if s, ok := v.(string); ok {
+				was = s
+			}
+		}
+	}
+	var enabled, usage restoreRule
+	for _, r := range items().Restore {
+		if slices.Equal(r.Path, c.Path) {
+			switch r.Values.Type {
+			case "switch":
+				enabled = r
+			case "choice":
+				usage = r
+			}
+		}
+	}
+	to, ok := now.(string)
+	if !ok || enabled.ID == "" || usage.ID == "" || to != "off" && !slices.Contains(usage.Values.Of, now) {
+		return fmt.Errorf("opencodeCatalog: %w", ErrNotRestorable)
+	}
+	var need []string
+	if (was == "off") != (to == "off") {
+		need = append(need, enabled.ID)
+	}
+	if to != "off" && to != was {
+		need = append(need, usage.ID)
+	}
+	for _, id := range need {
+		if !slices.Contains(confirmed, id) {
+			return fmt.Errorf("%s: %w", id, ErrUnconfirmed)
+		}
+	}
+	return nil
 }
 
 func jsonKind(v any) string {
@@ -116,56 +193,106 @@ func jsonKind(v any) string {
 	return ""
 }
 
+// What a model or effort name can look like. Which ones exist is read from the CLIs and their
+// services at the time of a launch, which is where a name that does not fails.
+var (
+	modelName  = regexp.MustCompile(`^[A-Za-z0-9._:/@\[\]+-]{0,200}$`)
+	effortName = regexp.MustCompile(`^[a-z-]{0,20}$`)
+)
+
 func (r restoreRule) holds(v any) bool {
 	if r.JSON != "" && jsonKind(v) != r.JSON {
 		return false
 	}
 	offered := func(v any) bool { return slices.ContainsFunc(r.Values.Of, func(o any) bool { return o == v }) }
 	switch r.Values.Type {
-	case "switch", "boolean":
+	case "switch":
 		return jsonKind(v) == "boolean"
 	case "number":
 		n, ok := v.(float64)
-		return ok && (r.Values.Min == nil || n >= *r.Values.Min) && (r.Values.Max == nil || n <= *r.Values.Max)
-	case "string":
+		whole := func(p *float64) bool { return p != nil && *p == math.Trunc(*p) }
+		return ok && (r.Values.Min == nil || n >= *r.Values.Min) && (r.Values.Max == nil || n <= *r.Values.Max) &&
+			(!whole(r.Values.Step) || !whole(r.Values.Min) || n == math.Trunc(n))
+	case "text":
 		return jsonKind(v) == "string"
 	case "choice":
-		k := jsonKind(v)
-		if k != "string" && k != "number" && k != "boolean" {
-			return false
-		}
-		return len(r.Values.Of) == 0 || offered(v)
+		return offered(v)
 	case "order":
 		all, ok := v.([]any)
-		return ok && !slices.ContainsFunc(all, func(e any) bool {
-			return jsonKind(e) != "string" || len(r.Values.Of) > 0 && !offered(e)
-		})
-	case "live": // a name the picker reads from elsewhere
+		return ok && !slices.ContainsFunc(all, func(e any) bool { return jsonKind(e) != "string" || !offered(e) })
+	case "live":
 		if r.Path[len(r.Path)-1] == "route" {
-			return isRoute(v)
+			return len(r.Path) == 3 && isRoute(r.Path[1], v)
 		}
-		return jsonKind(v) == "string"
-	case "list", "object", "array":
-		// A whole preference was held to its kind above; one agent's part of a list is a list.
-		if r.JSON == "" {
-			all, ok := v.([]any)
-			return ok && !slices.ContainsFunc(all, func(e any) bool { return jsonKind(e) != "string" })
+		s, ok := v.(string)
+		if r.Path[len(r.Path)-1] == "effort" {
+			return ok && effortName.MatchString(s)
 		}
-		return true
+		return ok && modelName.MatchString(s)
+	case "list":
+		return listHolds(r.Path[0], v)
 	}
 	return false
 }
 
-// isRoute is {route, connection?}, and nothing else that could ride along.
-func isRoute(v any) bool {
+// listHolds knows each list by name: one it does not know is not restored.
+func listHolds(key string, v any) bool {
+	isString := func(e any) bool { return jsonKind(e) == "string" }
+	each := func(ok func(any) bool) bool {
+		m, is := v.(map[string]any)
+		if !is {
+			return false
+		}
+		for _, e := range m {
+			if !ok(e) {
+				return false
+			}
+		}
+		return true
+	}
+	switch key {
+	case "claudeCustomModels":
+		all, ok := v.([]any)
+		return ok && !slices.ContainsFunc(all, func(e any) bool {
+			s, ok := e.(string)
+			return !ok || s == "" || !modelName.MatchString(s)
+		})
+	case "keybindings", "ssmHostColors":
+		return each(isString)
+	case "ttsVoicePool":
+		return each(func(e any) bool {
+			m, ok := e.(map[string]any)
+			for k, x := range m {
+				want := map[string]string{"use": "boolean", "style": "string", "speed": "number"}[k]
+				ok = ok && want != "" && jsonKind(x) == want
+			}
+			return ok
+		})
+	}
+	return false
+}
+
+// isRoute is {route} naming a route this agent can run on. A connection is an id of the member's own
+// that nothing here can check, so a route with one is not restored.
+func isRoute(kind string, v any) bool {
 	m, ok := v.(map[string]any)
-	if !ok || jsonKind(m["route"]) != "string" {
+	id, isString := m["route"].(string)
+	if !ok || !isString || len(m) != 1 {
 		return false
 	}
-	for k, x := range m {
-		if k != "route" && (k != "connection" || jsonKind(x) != "string") {
+	code, err := routes.CheckStatic(kind, &routes.Selection{Route: id}, nil)
+	return code == "" && err == nil
+}
+
+// Preserves reports whether the copy made of before keeps every value the write to after replaces:
+// the copy leaves out a field the secret scan flags, and that one must then stay as it is.
+func Preserves(before, after State) bool {
+	prefs, in := held(before)
+	next, nextIn := held(after)
+	for k, v := range prefs {
+		if !reflect.DeepEqual(v, next[k]) && flagged(k, v) {
 			return false
 		}
 	}
-	return true
+	return in.Text == nil || reflect.DeepEqual(in.Text, nextIn.Text) || !memoryx.LooksSecret(*in.Text)
 }

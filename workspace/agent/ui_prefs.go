@@ -462,6 +462,14 @@ func handleSettingsRestore(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "the changes are not valid")
 		return
 	}
+	if c := req.Instructions; c != nil {
+		for kind := range c.Targets {
+			if _, ok := instrOpsOf(kind); !ok {
+				httpx.WriteErr(w, http.StatusBadRequest, "not_restorable", "instructions are not delivered to "+kind)
+				return
+			}
+		}
+	}
 	switch err := settingsbackup.CheckRestore(req.Prefs, req.Instructions, req.Confirmed); {
 	case errors.Is(err, settingsbackup.ErrUnconfirmed):
 		httpx.WriteErr(w, http.StatusBadRequest, "needs_confirmation", err.Error())
@@ -507,8 +515,8 @@ func handleSettingsRestore(w http.ResponseWriter, r *http.Request) {
 		res.Restored = append(res.Restored, "instructions")
 	}
 	if out != nil {
-		// The same request again finishes the job: the instructions it wrote already are no
-		// conflict, and the preferences are still as it saw them.
+		// The preferences are still as the request saw them: asking again without the
+		// instructions, as the screen's fresh differences do, finishes the job.
 		if err := storeRestored(prev, next, out); err != nil {
 			log.Printf("settings restore: the preferences were not written: %v", err)
 			res.NotRestored = append(res.NotRestored, "preferences")
@@ -537,6 +545,12 @@ func restoreLocked(w http.ResponseWriter, prev, next map[string]any, c *userinst
 			writeInstructionsErr(w, err)
 			return "", false
 		}
+		// An edit takes a value that is already the wanted one; a restore writes only onto what the
+		// screen showed, so that one stale value refuses all of it.
+		if !sawAll(*c, old) {
+			writeInstructionsErr(w, userinstr.ErrConflict)
+			return "", false
+		}
 	} else {
 		old, unread = userinstr.Read()
 		after = old
@@ -545,6 +559,10 @@ func restoreLocked(w http.ResponseWriter, prev, next map[string]any, c *userinst
 	will := before
 	will.Prefs, will.Instructions = next, after
 	changes := settingsbackup.Differs(before, will)
+	if changes && !settingsbackup.Preserves(before, will) {
+		httpx.WriteErr(w, http.StatusBadRequest, "not_preserved", "a value the copy would leave out cannot be replaced")
+		return "", false
+	}
 	if changes {
 		if made, err = settingsbackup.Before(settingsbackup.ReasonRestore, before); err != nil {
 			httpx.WriteErr(w, http.StatusInternalServerError, "backup_failed", "no copy of the settings could be made")
@@ -558,6 +576,22 @@ func restoreLocked(w http.ResponseWriter, prev, next map[string]any, c *userinst
 		settingsbackup.Changed()
 	}
 	return made, true
+}
+
+// sawAll reports whether every value c says it saw is the one in s.
+func sawAll(c userinstr.Changes, s userinstr.State) bool {
+	if c.Text != nil && string([]rune(s.Text)) != *c.Text.Was {
+		return false
+	}
+	if c.Enabled != nil && s.Enabled() != *c.Enabled.Was {
+		return false
+	}
+	for kind, t := range c.Targets {
+		if s.TargetOn(kind) != *t.Was {
+			return false
+		}
+	}
+	return true
 }
 
 // storePrefs replaces the preferences prev with obj, whose JSON is body, and carries out what the

@@ -49,7 +49,7 @@ export interface RestoreRule {
   path: string[];
   id: string;
   class: string;
-  values: { type: string; of?: readonly (string | number)[]; min?: number; max?: number };
+  values: { type: string; of?: readonly (string | number)[]; min?: number; max?: number; step?: number };
   /** The kind of JSON value a whole preference holds, from its default. */
   json?: string;
   /** Never restored from a file. */
@@ -58,7 +58,9 @@ export interface RestoreRule {
 
 // Never from a file: skipping permission prompts and the Assistant's own approvals. Its sources,
 // extracts, unasked messages and pause are not preferences, so no rule reaches them.
-const never = (id: string) => id.endsWith(".permission-prompts") || id === "assistant.auto-pilot";
+// Hidden models are left out too: hiding one moves saved choices elsewhere, which one change of
+// this list would not carry.
+const never = (id: string) => id.endsWith(".permission-prompts") || id === "assistant.auto-pilot" || id.endsWith(".hidden-models");
 
 const LAUNCH_FIELD: Record<string, string> = {
   route: "route",
@@ -87,11 +89,12 @@ const kindOf = (v: unknown) => (Array.isArray(v) ? "array" : typeof v);
 
 export function restoreRules(): RestoreRule[] {
   const rules: RestoreRule[] = [];
-  const listed = new Set<string>();
+  // Only what the copy made before a restore holds: a value that cannot be kept is not replaced.
+  // Learned data and preferences no item names are therefore not restored.
+  const kept = new Set(backupPrefs().map((e) => e.key));
   for (const i of values) {
     for (const key of i.keys ?? []) {
-      listed.add(key);
-      if (i.holder !== "prefs" || i.file === "no") continue;
+      if (!kept.has(key)) continue;
       const path = [key, ...(BELOW[key]?.(i.id.split(".")) ?? [])];
       const v = i.values;
       rules.push({
@@ -101,18 +104,12 @@ export function restoreRules(): RestoreRule[] {
         values: {
           type: v.type,
           ...((v.type === "choice" || v.type === "order") && v.of && { of: v.of }),
-          ...(v.type === "number" && { min: v.min, max: v.max }),
+          ...(v.type === "number" && { min: v.min, max: v.max, step: v.step }),
         },
         ...(path.length === 1 && { json: kindOf(DEFAULTS[key as keyof typeof DEFAULTS]) }),
         ...(never(i.id) && { never: true as const }),
       });
     }
-  }
-  // A synced preference no item names counts as member only (decision 2). It can be in a file, and
-  // only its kind of value can be checked.
-  for (const key of Object.keys(DEFAULTS) as (keyof typeof DEFAULTS)[]) {
-    if (listed.has(key) || isDeviceLocalSetting(key)) continue;
-    rules.push({ path: [key], id: `prefs.${key}`, class: "member", values: { type: kindOf(DEFAULTS[key]) }, json: kindOf(DEFAULTS[key]) });
   }
   return rules.sort((a, b) => a.path.join("\0").localeCompare(b.path.join("\0"), "en") || a.id.localeCompare(b.id, "en"));
 }

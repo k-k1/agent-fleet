@@ -190,11 +190,16 @@ func scanLines(name string, v any, into []string) []string {
 	return into
 }
 
+// flagged reports that the secret scan finds something in the preference k.
+func flagged(k string, v any) bool {
+	return memoryx.LooksSecret(strings.Join(scanLines(k, v, nil), "\n"))
+}
+
 func build(before State, reason string, at time.Time) File {
 	prefs, in := held(before)
 	leftOut := slices.Clone(LeftOut)
 	for k, v := range prefs {
-		if memoryx.LooksSecret(strings.Join(scanLines(k, v, nil), "\n")) {
+		if flagged(k, v) {
 			delete(prefs, k)
 			leftOut = append(leftOut, "secret_scan:prefs."+k)
 		}
