@@ -1793,7 +1793,7 @@ func everyJSONL(sid string) (paths []string, whole bool) {
 	whole = true
 	at := map[string]time.Time{}
 	ids := []string{sid}
-	if live := sids.Read(sid); live != "" && live != sid {
+	if live := recordedID(sid); live != sid {
 		ids = append(ids, live)
 	}
 	for _, d := range dirs {

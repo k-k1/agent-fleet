@@ -112,6 +112,7 @@ func (agentImpl) BuildLaunch(m session.Meta, _ agents.LaunchOpts) (agents.Launch
 	// `--session-id` start under the old session (see ErrTranscriptLost). Checked before
 	// anything else so an older slot log cannot stand in for a deleted live one.
 	var notices []string
+	SaveUnsaved(sid)
 	if lostTranscript(sid) {
 		// The Agent's own copy of the log (backup.go) stands in for the deleted one. A restore
 		// that fails on I/O is returned as such: it is not evidence that there is no backup.
@@ -358,13 +359,13 @@ func (agentImpl) SubagentLogs(m session.Meta) [][]string {
 	slot := session.UUID(m.Dir, m.Name)
 	logs := SubagentLogs(slot)
 	// Claude files an agent under the id of the conversation that started it.
-	if chain, ok := chains.Read(slot); ok {
+	if chain, ok := readChain(slot); ok {
 		ids := []string{LiveSID(slot)}
 		for _, c := range chain.Left {
 			ids = append(ids, c.ID)
 		}
 		for _, id := range ids {
-			if id == slot {
+			if id == slot || !ownsConversation(slot, id) {
 				continue
 			}
 			for _, p := range SubagentLogs(id) {

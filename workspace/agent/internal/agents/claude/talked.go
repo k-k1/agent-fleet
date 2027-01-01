@@ -54,7 +54,7 @@ func NoteTalked(slot string) {
 // as talked under its slot id; a slot with neither is indistinguishable from one that never
 // talked and starts new.
 func talkedID(slot string) (string, bool) {
-	if id := talked.Read(slot); id != "" {
+	if id := talked.Read(slot); id != "" && ownsConversation(slot, id) {
 		return id, true
 	}
 	// The ledger's id is taken at face value, not through LiveSID: that falls back to the slot
@@ -72,21 +72,16 @@ func talkedID(slot string) (string, bool) {
 // HadConversation reports whether slot is known to have held a conversation.
 func HadConversation(slot string) bool { _, ok := talkedID(slot); return ok }
 
-// StartFresh is the user's explicit choice to begin a new conversation in this slot. Every log
-// still on disk under the slot id (the older half of a drifted conversation, in any project
-// directory) would be resumed by the very next launch, so each is set aside as
-// <name>.jsonl.superseded.<unixnano> — kept, never overwritten, outside claude's *.jsonl
-// lookup. Only when all of them are out of the way are the marker and the pre-marker evidence
-// dropped; on any error nothing is dropped, the conversation stays "lost", and the user can
-// press the button again.
+// StartFresh is the user's explicit choice to begin a new conversation in this slot. The
+// conversation ledger moves the slot to a new id, and that alone decides what the next launch
+// resumes: no log is moved or removed, and what a reset left stays above.
 //
-// The logs are enumerated with an exact-id sweep of every project directory, not
-// rawJSONLPathsIn: that returns a single cwd-guessed hit or a memoized answer, and a second
-// copy under another project would survive and be resumed.
+// The Agent's backup of the log is the one thing set aside, after the ledger is written: the next
+// backup would replace it, and it may be the only copy. A failure there does not stop the start;
+// BackupTranscript tries again before it writes.
 //
 // The whole fresh start holds the slot's backup lock, the one RestoreTranscript takes: a restore
-// slipping in between the set-aside of the logs and of the backup would resume the old
-// conversation on the next launch.
+// slipping in between would resume the old conversation on the next launch.
 func StartFresh(slot string) error {
 	defer lockBackup(slot)()
 	return startFreshLocked(slot)
@@ -109,68 +104,37 @@ func startFreshLocked(slot string) error {
 		return err
 	}
 	defer unlock()
-	// What was said before a reset stays: only the conversation that is current is set aside, and
-	// the new one takes an id of its own, since the slot's id may be one of those kept.
-	chain, _ := readChain(slot)
-	cur, keep := recordedID(slot), len(chain.Left) > 0
-	ids := map[string]bool{cur: true}
-	if !keep {
-		ids[slot] = true
-	}
-	var aside [][2]string // from, to
-	restore := func() {
-		for _, r := range aside {
-			if err := os.Rename(r[1], r[0]); err != nil {
-				log.Printf("claude: put %s back: %v", r[0], err)
-			}
-		}
-	}
-	for id := range ids {
-		paths, err := exactLogs(id)
-		if err != nil {
-			return err
-		}
-		for _, p := range paths {
-			to, err := setAside(p)
-			if err != nil {
-				return err
-			}
-			aside = append(aside, [2]string{p, to})
-		}
-		rest, err := exactLogs(id)
-		if err != nil {
-			return err
-		}
-		if len(rest) > 0 {
-			return fmt.Errorf("conversation log still present: %s", rest[0])
-		}
-	}
-	// The Agent's backup of the log (backup.go) would be restored by the next launch otherwise.
-	if err := supersedeBackup(slot); err != nil {
+	next := newConversationID()
+	if err := freshConversation(slot, recordedID(slot), next); err != nil {
 		return err
 	}
-	// The ledger is committed before anything else is dropped, and the logs go back if it cannot be.
-	next := ""
-	if keep {
-		next = newConversationID()
-		err = freshConversation(slot, cur, next)
-	} else {
-		err = forgetCurrent(slot)
-	}
-	if err != nil {
-		restore()
-		return err
-	}
+	saveSID(slot, next)
+	saved(slot)
+	forgetClaims()
 	talked.Remove(slot)
 	status.Remove(slot)
 	status.RemoveCompletionKey(slot)
-	if keep {
-		sids.Write(slot, next)
-	} else {
-		sids.Remove(slot)
-	}
-	// The notes describe the conversation just set aside; they must not label the new one.
+	// The notes describe the conversation left behind; they must not label the new one.
 	status.RemoveRestoreNotes(slot)
+	backupOwed.Write(slot, next)
+	if err := settleBackup(slot); err != nil {
+		log.Printf("claude: set aside the backup of %s, tried again before the next one: %v", slot, err)
+	}
+	return nil
+}
+
+// backupOwed marks a slot whose backup a fresh start has still to set aside.
+var backupOwed = agents.NewSidStore("claude-backup-owed")
+
+// settleBackup does it. The caller holds the slot's backup lock.
+func settleBackup(slot string) error {
+	if backupOwed.Read(slot) == "" {
+		return nil
+	}
+	if err := supersedeBackup(slot); err != nil {
+		return err
+	}
+	backupOwed.Remove(slot)
 	return nil
 }
 
@@ -182,16 +146,16 @@ func newConversationID() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
-// setAside renames p to a name that does not exist yet, and returns it.
-func setAside(p string) (string, error) {
+// setAside renames p to a name that does not exist yet.
+func setAside(p string) error {
 	for i := 0; i < 5; i++ {
 		dst := fmt.Sprintf("%s.superseded.%d", p, time.Now().UnixNano())
 		if _, err := os.Lstat(dst); err == nil {
 			continue
 		}
-		return dst, os.Rename(p, dst)
+		return os.Rename(p, dst)
 	}
-	return "", fmt.Errorf("no free name to set aside %s", p)
+	return fmt.Errorf("no free name to set aside %s", p)
 }
 
 // lostTranscript reports whether slot's conversation is known to have existed but its log

@@ -54,7 +54,7 @@ func NormalizeHookSID(live string) string { return NormalizeHookStartSID(live, "
 
 // NormalizeHookStartSID is NormalizeHookSID for a SessionStart hook, whose source says how the
 // conversation it announces began (moveConversation). "" means the hook is late, or its conversation
-// could not be recorded, and the caller does nothing.
+// could be neither recorded nor handed to the Agent, and the caller does nothing.
 func NormalizeHookStartSID(live, source string) string {
 	slot, name := hookSlotSID()
 	if live == "" || slot == "" {
@@ -64,8 +64,13 @@ func NormalizeHookStartSID(live, source string) string {
 		// No drift. Clear any earlier entry: once a relaunch has put --session-id back in
 		// effect, still pointing at the old id would resume that one instead.
 		if recordedID(slot) != slot {
-			if r := moveConversation(slot, live, source); r == moveStale || r == moveFailed {
+			switch moveConversation(slot, live, source) {
+			case moveStale:
 				return ""
+			case moveFailed:
+				if !HandOffSwitch(name, live, source, hookStartedAt) {
+					return ""
+				}
 			}
 		}
 		return live
@@ -77,8 +82,12 @@ func NormalizeHookStartSID(live, source string) string {
 		return live
 	}
 	switch moveConversation(slot, live, source) {
-	case moveStale, moveFailed:
+	case moveStale:
 		return ""
+	case moveFailed:
+		if !HandOffSwitch(name, live, source, hookStartedAt) {
+			return ""
+		}
 	case moveForeign:
 		return slot
 	}

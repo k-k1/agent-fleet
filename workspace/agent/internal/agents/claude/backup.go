@@ -188,6 +188,10 @@ func BackupTranscript(m session.Meta) error {
 	if _, ok := session.ReadMeta(m.Name); !ok {
 		return nil
 	}
+	// A backup that a fresh start left behind is moved first: writing would replace it.
+	if err := settleBackup(slot); err != nil {
+		return err
+	}
 	id := recordedLogID(slot)
 	have, haveProject, err := backupFile(slotDir, id)
 	if err != nil {
@@ -619,8 +623,7 @@ func supersedeBackup(slot string) error {
 	} else if err != nil {
 		return err
 	}
-	_, err = setAside(slotDir)
-	return err
+	return setAside(slotDir)
 }
 
 // RemoveTranscriptBackup deletes everything the backup holds for slot, superseded copies

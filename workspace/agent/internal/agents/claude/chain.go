@@ -71,29 +71,37 @@ var writeChain = func(slot string, c conversationChain) error { return chains.Wr
 // are later processes.
 var hookStartedAt = time.Now()
 
-// readChain is the ledger with what cannot be an id or a length left out.
+// readChain is the ledger with what cannot be an id or a length left out: the one on disk, or the
+// one the Agent holds while it is newer.
 func readChain(slot string) (conversationChain, bool) {
 	c, ok := chains.Read(slot)
+	if h, holds := heldChain(slot); holds {
+		if !ok || h.MovedAt > c.MovedAt {
+			c, ok = h, true
+		} else {
+			saved(slot) // a hook process wrote a newer one
+		}
+	}
 	if !ok {
 		return conversationChain{}, false
 	}
 	if !conversationID.MatchString(c.Current) {
 		c.Current = ""
 	}
-	c.Left = slices.DeleteFunc(c.Left, func(l leftConversation) bool { return !conversationID.MatchString(l.ID) })
+	c.Left = slices.DeleteFunc(slices.Clone(c.Left), func(l leftConversation) bool { return !conversationID.MatchString(l.ID) })
 	for i := range c.Left {
 		c.Left[i].Lines = min(max(c.Left[i].Lines, 0), maxLeftLines)
 	}
 	return c, true
 }
 
-// recordedID is the id claude last wrote slot's conversation under, taken at face value. The sid
+// recordedID is the id claude last wrote slot's conversation under, log or no log. The sid
 // ledger answers only for a slot the conversation ledger says nothing about.
 func recordedID(slot string) string {
-	if c, ok := readChain(slot); ok && c.Current != "" {
+	if c, ok := readChain(slot); ok && c.Current != "" && ownsConversation(slot, c.Current) {
 		return c.Current
 	}
-	if live := sids.Read(slot); conversationID.MatchString(live) {
+	if live := sids.Read(slot); ownsConversation(slot, live) {
 		return live
 	}
 	return slot
@@ -107,6 +115,7 @@ const (
 	moveStale                     // the hook is late: nothing it says may be acted on
 	moveFailed                    // the change could not be recorded: likewise, and the next hook tries again
 	moveForeign                   // the id is another session's: the hook is this pane's, the id is not recorded
+	moveHeld                      // the Agent holds the change in memory until it can be written
 )
 
 // moveConversation records that claude now writes slot's conversation under live. source is a
@@ -114,24 +123,34 @@ const (
 //
 // Hooks run as processes of their own, several at once, hence the file lock.
 func moveConversation(slot, live, source string) moveResult {
-	return moveConversationAt(slot, live, source, hookStartedAt)
+	return moveConversationAt(slot, live, source, hookStartedAt, false)
 }
 
-func moveConversationAt(slot, live, source string, at time.Time) moveResult {
+// moveConversationAt with keep holds in memory what cannot be written: the Agent's own call.
+func moveConversationAt(slot, live, source string, at time.Time, keep bool) moveResult {
 	if !conversationID.MatchString(live) {
 		return moveStale
 	}
 	unlock, err := fstore.Lock(chains.Path(slot) + ".lock")
 	if err != nil {
 		log.Printf("claude: conversation ledger of %s: %v", slot, err)
-		return moveFailed
+		if !keep {
+			unsaved.Write(slot, live)
+			return moveFailed
+		}
+	} else {
+		defer unlock()
 	}
-	defer unlock()
-	cur := LiveRecorded(slot)
+	forgetClaims()
+	cur := recordedID(slot)
 	if cur == live {
+		saveHeld(slot)
+		if _, still := heldChain(slot); still {
+			return moveHeld
+		}
 		return moveTaken
 	}
-	if otherSlot(slot, live) || claimedIDs(slot)[live] {
+	if !ownsConversation(slot, live) {
 		return moveForeign
 	}
 	chain, _ := readChain(slot)
@@ -158,23 +177,27 @@ func moveConversationAt(slot, live, source string, at time.Time) moveResult {
 	if err := writeChain(slot, chain); err != nil {
 		// The sid ledger stays as it was too, so that the two do not disagree.
 		log.Printf("claude: conversation ledger of %s: %v", slot, err)
-		return moveFailed
+		unsaved.Write(slot, live)
+		if !keep {
+			return moveFailed
+		}
+		hold(slot, chain)
+		forgetClaims()
+		return moveHeld
 	}
-	// Kept for an Agent from before the conversation ledger.
+	saveSID(slot, live)
+	saved(slot)
+	forgetClaims()
+	return moveTaken
+}
+
+// saveSID keeps the sid ledger in step, for an Agent from before the conversation ledger.
+func saveSID(slot, live string) {
 	if live == slot {
 		sids.Remove(slot)
 	} else {
 		sids.Write(slot, live)
 	}
-	return moveTaken
-}
-
-// LiveRecorded is recordedID without an id that belongs to another slot by its shape.
-func LiveRecorded(slot string) string {
-	if id := recordedID(slot); !otherSlot(slot, id) {
-		return id
-	}
-	return slot
 }
 
 // retire adds left to the retired ids and takes back, which is current again, out of them.
@@ -211,39 +234,9 @@ func plainLogs(paths []string) []string {
 
 // RemovableLogs are the logs among paths that a delete of slot's session may take.
 func RemovableLogs(slot string, paths []string) []string {
-	claimed := claimedIDs(slot)
 	return slices.DeleteFunc(plainLogs(paths), func(p string) bool {
-		id := strings.TrimSuffix(filepath.Base(p), ".jsonl")
-		return otherSlot(slot, id) || claimed[id]
+		return !ownsConversation(slot, strings.TrimSuffix(filepath.Base(p), ".jsonl"))
 	})
-}
-
-// otherSlot reports whether id is the shape of a slot's id (session.UUID is version 5, claude's own
-// ids are version 4) and not slot's.
-func otherSlot(slot, id string) bool { return id != slot && len(id) == 36 && id[14] == '5' }
-
-// claimedIDs are the ids the other claude sessions write or have left.
-func claimedIDs(slot string) map[string]bool {
-	out := map[string]bool{}
-	for _, m := range session.ListMetas() {
-		if m.Kind != session.KindClaude {
-			continue
-		}
-		other := session.UUID(m.Dir, m.Name)
-		if other == slot {
-			continue
-		}
-		out[other] = true
-		out[sids.Read(other)] = true
-		if c, ok := readChain(other); ok {
-			out[c.Current] = true
-			for _, l := range c.Left {
-				out[l.ID] = true
-			}
-		}
-	}
-	delete(out, "")
-	return out
 }
 
 // afterSidRead lets a test put a reset between snapshot's two reads.
@@ -256,10 +249,10 @@ func snapshot(slot string) (live string, chain conversationChain, ok bool) {
 	sid := sids.Read(slot)
 	afterSidRead()
 	chain, ok = readChain(slot)
-	if ok && chain.Current != "" && !otherSlot(slot, chain.Current) {
+	if ok && chain.Current != "" && ownsConversation(slot, chain.Current) {
 		return chain.Current, chain, ok
 	}
-	if sid != slot && conversationID.MatchString(sid) && !otherSlot(slot, sid) && len(rawJSONLPathsIn(sid, session.CWDForUUID(slot))) > 0 {
+	if sid != slot && ownsConversation(slot, sid) && len(rawJSONLPathsIn(sid, session.CWDForUUID(slot))) > 0 {
 		return sid, chain, ok
 	}
 	return slot, chain, ok
@@ -300,22 +293,13 @@ func holdsBlock(lines [][]byte) bool {
 	return false
 }
 
-// freshConversation moves a slot whose earlier conversations are kept to a new id, for a fresh
-// start: the slot's own id is one of them, or may become one. The caller holds the ledger's lock.
+// freshConversation moves a slot to a new id, for a fresh start. The caller holds the ledger's lock.
 func freshConversation(slot, cur, next string) error {
 	chain, _ := readChain(slot)
 	chain.Retired = retire(chain.Retired, cur, next)
 	chain.Current = next
 	chain.MovedAt = time.Now().UnixNano()
 	return writeChain(slot, chain)
-}
-
-// forgetCurrent drops the ledger of a slot with nothing to keep that is started over.
-func forgetCurrent(slot string) error {
-	if err := os.Remove(chains.Path(slot)); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	return nil
 }
 
 // segment is a left conversation as the mirror lays it out: n lines, then the divider. The lines
@@ -345,7 +329,7 @@ func (s segment) path() string {
 	return p
 }
 
-func segmentsOf(slot string, chain conversationChain, live string, claimed map[string]bool) []segment {
+func segmentsOf(slot string, chain conversationChain, live string) []segment {
 	var out []segment
 	total := 0
 	for _, c := range chain.Left {
@@ -354,7 +338,7 @@ func segmentsOf(slot string, chain conversationChain, live string, claimed map[s
 		}
 		s := segment{left: c, n: min(c.Lines, maxLeftLines-total)}
 		total += s.n
-		if !claimed[c.ID] && !otherSlot(slot, c.ID) {
+		if ownsConversation(slot, c.ID) {
 			s.paths = leftPaths(slot, c.ID)
 		}
 		out = append(out, s)
@@ -362,18 +346,13 @@ func segmentsOf(slot string, chain conversationChain, live string, claimed map[s
 	return out
 }
 
-// conversations is snapshot with the left conversations laid out, and with another session's id not
-// taken for the current one.
+// conversations is snapshot with the left conversations laid out.
 func conversations(slot string) (live string, segs []segment) {
 	live, chain, ok := snapshot(slot)
 	if !ok {
 		return live, nil
 	}
-	claimed := claimedIDs(slot)
-	if live != slot && claimed[live] {
-		live = slot
-	}
-	return live, segmentsOf(slot, chain, live, claimed)
+	return live, segmentsOf(slot, chain, live)
 }
 
 func segments(slot string) []segment {

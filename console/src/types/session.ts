@@ -182,6 +182,9 @@ export interface Session {
   /** A repository session whose project lets it merge now. */
   mayMerge?: boolean;
   /** The projects whose last pause, now over, still holds back messages or watches of it. */
+  /** claude's last change of conversation: "pending" while the Agent still tries to save it, "lost"
+   *  when it was lost and the session shows the conversation from before it. */
+  conversationUnsaved?: "pending" | "lost";
   heldByPause?: string[];
   /** On an archived row: it, or a session above it, belongs to a project. */
   underProject?: boolean;

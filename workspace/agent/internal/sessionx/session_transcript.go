@@ -91,6 +91,7 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 	sid := session.UUID(meta.Dir, name)
 	// What the session said before a reset (/clear) stands above what it says now, in one numbering.
 	// Whole-transcript figures below are of the current conversation.
+	claude.SaveUnsaved(sid)
 	lines, jpath, jmatched, hist := claude.ReadHistory(sid, true)
 	// A just-forked session's OWN jsonl isn't materialized until claude finishes copying
 	// the source conversation (buildProgram runs --fork-session on first launch).

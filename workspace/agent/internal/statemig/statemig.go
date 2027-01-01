@@ -178,6 +178,8 @@ var Entries = []string{
 	// Per-agent id ledgers and message rings (agents.NewSidStore / NewMsgLedger).
 	"claude-sid",
 	"claude-conversations",
+	"claude-unsaved",
+	"claude-backup-owed",
 	// Slots whose claude conversation has had a finished turn (claude.NoteTalked). Introduced
 	// directly under AgentStateDir.
 	"claude-talked",

@@ -3,8 +3,12 @@ package claude
 import (
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -251,7 +255,7 @@ func TestLateHooksOfRetiredConversationsAreIgnored(t *testing.T) {
 	writeConversation(t, cfg, testSlotSID, userRow("a1", "2027-01-01T00:00:00Z", "one"))
 	at := time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
 	move := func(id, source string, sec int) bool {
-		return moveConversationAt(testSlotSID, id, source, at.Add(time.Duration(sec)*time.Second)) == moveTaken
+		return moveConversationAt(testSlotSID, id, source, at.Add(time.Duration(sec)*time.Second), false) == moveTaken
 	}
 	// Two resets in a row: B never had anything in it.
 	move(convB, "clear", 1)
@@ -341,7 +345,7 @@ func TestALeftLogKeepsItsPlaceAndItsConversation(t *testing.T) {
 	}
 }
 
-// A fresh start after a reset sets aside the current conversation only, and takes an id of its own.
+// A fresh start after a reset keeps every log and takes an id of its own.
 func TestAFreshStartKeepsWhatAResetLeft(t *testing.T) {
 	cfg := isolateSlot(t)
 	kept := writeConversation(t, cfg, testSlotSID, userRow("a1", "2027-01-01T00:00:00Z", "one"))
@@ -359,8 +363,8 @@ func TestAFreshStartKeepsWhatAResetLeft(t *testing.T) {
 	if _, err := os.Stat(kept); err != nil {
 		t.Errorf("the conversation above the reset was set aside: %v", err)
 	}
-	if _, err := os.Stat(cur); !os.IsNotExist(err) {
-		t.Errorf("the current conversation is still there: %v", err)
+	if _, err := os.Stat(cur); err != nil {
+		t.Errorf("a log was moved: %v", err)
 	}
 	if got := leftIDs(testSlotSID); !slices.Equal(got, []string{testSlotSID}) {
 		t.Errorf("left = %v", got)
@@ -407,10 +411,13 @@ func TestAnotherSessionsIDsAreNotTaken(t *testing.T) {
 	session.WriteMeta(other)
 	theirs := session.UUID(other.Dir, other.Name)
 	writeConversation(t, cfg, convC, userRow("c1", "2027-01-01T00:00:00Z", "theirs now"))
+	// One they were in and said nothing in: retired, in no other list.
+	gone := "99999999-0000-4000-8000-00000000000e"
+	moveConversation(theirs, gone, "clear")
 	if moveConversation(theirs, convC, "clear") != moveTaken {
 		t.Fatal("setup")
 	}
-	for _, id := range []string{theirs, convC} {
+	for _, id := range []string{theirs, convC, gone} {
 		if got := moveConversation(testSlotSID, id, "resume"); got != moveForeign {
 			t.Errorf("%s: %v", id, got)
 		}
@@ -426,6 +433,20 @@ func TestAnotherSessionsIDsAreNotTaken(t *testing.T) {
 		if !strings.Contains(path, testSlotSID) || len(h.Load(0, len(h.Lines))) != 0 {
 			t.Errorf("%s: read %s", id, path)
 		}
+	}
+	if err := chains.Write(testSlotSID, conversationChain{Current: convC}); err != nil {
+		t.Fatal(err)
+	}
+	sids.Write(testSlotSID, convC)
+	talked.Write(testSlotSID, convC)
+	if id, _ := talkedID(testSlotSID); LiveSID(testSlotSID) != testSlotSID || recordedLogID(testSlotSID) != testSlotSID || id == convC {
+		t.Errorf("resume %q, backup %q, talked %q", LiveSID(testSlotSID), recordedLogID(testSlotSID), id)
+	}
+	if !strings.Contains(buildProgram(testSlotSID, "", "", "", "", "", true), "--resume '"+testSlotSID+"'") {
+		t.Error("the launch resumes another session's conversation")
+	}
+	if LiveSID(theirs) != convC {
+		t.Errorf("the owner lost it: %q", LiveSID(theirs))
 	}
 	if got := RemovableLogs(testSlotSID, rawJSONLPaths(convC)); len(got) != 0 {
 		t.Errorf("a delete would take %v", got)
@@ -469,8 +490,8 @@ func TestAnUnrecordedSwitchIsNotTaken(t *testing.T) {
 	}
 }
 
-// A fresh start whose ledger cannot be written leaves the conversation where it was.
-func TestAFreshStartThatCannotBeRecordedSetsNothingAside(t *testing.T) {
+// A fresh start whose ledger cannot be written changes nothing.
+func TestAFreshStartThatCannotBeRecordedChangesNothing(t *testing.T) {
 	cfg := isolateSlot(t)
 	writeConversation(t, cfg, testSlotSID, userRow("a1", "2027-01-01T00:00:00Z", "one"))
 	moveConversation(testSlotSID, convB, "clear")
@@ -482,6 +503,169 @@ func TestAFreshStartThatCannotBeRecordedSetsNothingAside(t *testing.T) {
 	}
 	if _, err := os.Stat(cur); err != nil || LiveSID(testSlotSID) != convB {
 		t.Errorf("current log %v, live %q", err, LiveSID(testSlotSID))
+	}
+}
+
+// The ledger alone starts a slot over: no log is moved, so nothing can be left half moved. The backup
+// is the one thing set aside; when that fails the start goes on, and the next backup tries again
+// before it writes.
+func TestAFreshStartGoesOnWhenTheBackupCannotBeMoved(t *testing.T) {
+	cfg := isolateSlot(t)
+	m := session.Meta{Name: "sess", Kind: session.KindClaude, Dir: "/tmp/repo"}
+	session.WriteMeta(m)
+	slot := session.UUID(m.Dir, m.Name)
+	log := writeConversation(t, cfg, slot, userRow("a1", "2027-01-01T00:00:00Z", "one"),
+		`{"type":"assistant","message":{"role":"assistant","content":"x"}}`)
+	if err := BackupTranscript(m); err != nil {
+		t.Fatal(err)
+	}
+	slotDir, err := backupSlotDir(slot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Dir(slotDir)
+	if err := os.Chmod(root, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(root, 0o700) })
+	if err := StartFresh(slot); err != nil {
+		t.Fatalf("the start stopped: %v", err)
+	}
+	if next := LiveSID(slot); next == slot {
+		t.Fatal("the slot did not move")
+	}
+	if _, err := os.Stat(log); err != nil {
+		t.Errorf("the log was moved: %v", err)
+	}
+	if backupOwed.Read(slot) == "" {
+		t.Fatal("the move of the backup is not owed")
+	}
+	if err := BackupTranscript(m); err == nil {
+		t.Error("a backup was written over the one not yet set aside")
+	}
+	_ = os.Chmod(root, 0o700)
+	if err := BackupTranscript(m); err != nil {
+		t.Fatal(err)
+	}
+	if kept, _ := filepath.Glob(slotDir + ".superseded.*"); len(kept) != 1 || backupOwed.Read(slot) != "" {
+		t.Errorf("kept = %v, owed %q", kept, backupOwed.Read(slot))
+	}
+}
+
+// A change the Agent cannot write is held, gone by and written at the next try. Only an Agent that
+// restarted before that has lost it, and says so.
+func TestAnUnwrittenSwitchIsHeldAndRetried(t *testing.T) {
+	cfg := isolateSlot(t)
+	writeConversation(t, cfg, testSlotSID, userRow("a1", "2027-01-01T00:00:00Z", "one"))
+	disk := failLedgerWrites(t)
+	if !HoldSwitch(testSlotSID, convB, "clear", time.Now()) {
+		t.Fatal("not held")
+	}
+	if LiveSID(testSlotSID) != convB || ConversationUnsaved(testSlotSID) != UnsavedPending || HistoryOf(testSlotSID, nil).Base != 2 {
+		t.Fatalf("held: live %q, %q", LiveSID(testSlotSID), ConversationUnsaved(testSlotSID))
+	}
+	// A later hook of the same conversation retries, and so does a poll.
+	if moveConversationAt(testSlotSID, convB, "", time.Now(), true) != moveHeld {
+		t.Error("the later hook lost the held change")
+	}
+	SaveUnsaved(testSlotSID)
+	if ConversationUnsaved(testSlotSID) != UnsavedPending {
+		t.Error("dropped while it cannot be written")
+	}
+	disk()
+	SaveUnsaved(testSlotSID)
+	if c, ok := chains.Read(testSlotSID); !ok || c.Current != convB || ConversationUnsaved(testSlotSID) != "" || LiveSID(testSlotSID) != convB {
+		t.Fatalf("after the disk recovered: %+v %q", c, ConversationUnsaved(testSlotSID))
+	}
+
+	// The next change fails too, and the Agent restarts before it can be written.
+	failLedgerWrites(t)
+	HoldSwitch(testSlotSID, convC, "clear", time.Now())
+	forgetHeld()
+	if LiveSID(testSlotSID) != convB || ConversationUnsaved(testSlotSID) != UnsavedLost {
+		t.Errorf("after a restart: live %q, %q", LiveSID(testSlotSID), ConversationUnsaved(testSlotSID))
+	}
+}
+
+// A hook process that cannot write hands the change to the Agent, and acts only if that took it.
+func TestAHookHandsOverWhatItCannotWrite(t *testing.T) {
+	cfg := isolateSlot(t)
+	writeConversation(t, cfg, testSlotSID, userRow("a1", "2027-01-01T00:00:00Z", "one"))
+	failLedgerWrites(t)
+	took, asked := false, ""
+	defer func(old func(string, string, string, time.Time) bool) { HandOffSwitch = old }(HandOffSwitch)
+	HandOffSwitch = func(_, live, _ string, _ time.Time) bool { asked = live; return took }
+	t.Setenv("AF_SESSION_NAME", "sess")
+	session.WriteMeta(session.Meta{Name: "sess", Kind: session.KindClaude, Dir: "/tmp/repo"})
+	slot := session.UUID("/tmp/repo", "sess")
+	if got := NormalizeHookStartSID(convB, "clear"); got != "" || asked != convB {
+		t.Errorf("not taken: %q, asked %q", got, asked)
+	}
+	took = true
+	if got := NormalizeHookStartSID(convB, "clear"); got != slot {
+		t.Errorf("taken: %q", got)
+	}
+}
+
+// Every function that takes an id from a ledger is listed here with how it answers "is it ours". A
+// new one fails until it is.
+func TestEveryReaderOfALedgerIsListed(t *testing.T) {
+	want := map[string]string{
+		"owner.go:ownsConversation":      "the answer itself",
+		"owner.go:claims":                "what the others hold: never used as ours",
+		"claude.go:SubagentLogs":         "asks ownsConversation for each left id",
+		"unsaved.go:SaveUnsaved":         "a yes or no, no id",
+		"chain.go:readChain":             "the one reader of the file",
+		"chain.go:recordedID":            "asks ownsConversation",
+		"chain.go:moveConversationAt":    "asks ownsConversation before it records",
+		"chain.go:freshConversation":     "takes the id recordedID gave",
+		"chain.go:NeedsBlock":            "compares with the id of the hook, which moveConversationAt passed",
+		"chain.go:snapshot":              "asks ownsConversation",
+		"chain.go:HasReset":              "a yes or no, no id",
+		"talked.go:NoteTalked":           "compares and stores what LiveSID gave",
+		"talked.go:talkedID":             "asks ownsConversation",
+		"talked.go:lostTranscript":       "compares with the chain of this slot, then talkedID",
+		"unsaved.go:saveHeld":            "writes back what moveConversationAt checked",
+		"unsaved.go:ConversationUnsaved": "a state, no id",
+	}
+	reads := regexp.MustCompile(`\b(sids|talked|chains|unsaved)\.Read\(|\breadChain\(|\bheldChain\(`)
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	fset := token.NewFileSet()
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tree, err := parser.ParseFile(fset, f, src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range tree.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Name.Name == "heldChain" {
+				continue
+			}
+			if reads.Match(src[fset.Position(fn.Body.Pos()).Offset:fset.Position(fn.Body.End()).Offset]) {
+				got[f+":"+fn.Name.Name] = true
+			}
+		}
+	}
+	for k := range got {
+		if want[k] == "" {
+			t.Errorf("%s reads an id from a ledger: route it through ownsConversation and list it", k)
+		}
+	}
+	for k := range want {
+		if !got[k] {
+			t.Errorf("%s is listed and reads none", k)
+		}
 	}
 }
 
@@ -538,9 +722,21 @@ func TestAPartOfTheBlockIsNotTheBlock(t *testing.T) {
 	}
 }
 
-func failLedgerWrites(t *testing.T) {
+// failLedgerWrites makes the ledger unwritable; the returned func lets it be written again.
+func failLedgerWrites(t *testing.T) func() {
 	t.Helper()
 	old := writeChain
 	writeChain = func(string, conversationChain) error { return errors.New("disk full") }
-	t.Cleanup(func() { writeChain = old })
+	restore := func() { writeChain = old }
+	t.Cleanup(func() { restore(); forgetHeld() })
+	return restore
 }
+
+// forgetHeld is what a restart of the Agent does to the changes it holds.
+func forgetHeld() {
+	held.Lock()
+	defer held.Unlock()
+	held.chains = nil
+}
+
+func init() { claimsTTL = 0 }

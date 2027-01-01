@@ -2,12 +2,15 @@ package sessionx
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
@@ -203,5 +206,29 @@ func TestAResetForkDoesNotPreviewItsSource(t *testing.T) {
 	claude.NormalizeHookStartSID(clearedSID, "clear")
 	if _, texts := pageOf(t, "f", "tail=1&limit=50"); !slices.Equal(texts, []string{"own", "Conversation reset"}) {
 		t.Errorf("after the reset: %q", texts)
+	}
+}
+
+// The route a hook process hands a change to: it records one of a claude session of this Workspace.
+func TestTheAgentTakesAChangeFromAHook(t *testing.T) {
+	c := newCarriedEnv(t, "")
+	_ = c
+	cfg := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	dir := t.TempDir()
+	session.WriteMeta(session.Meta{Name: "s", Kind: session.KindClaude, Dir: dir})
+	slot := session.UUID(dir, "s")
+	writeLog(t, cfg, slot, "one")
+	post := func(name string) (int, string) {
+		body := `{"name":"` + name + `","live":"` + clearedSID + `","source":"clear","at":` + strconv.FormatInt(time.Now().UnixNano(), 10) + `}`
+		rec := httptest.NewRecorder()
+		HandleClaudeConversation(rec, httptest.NewRequest(http.MethodPost, "/internal/claude/conversation", strings.NewReader(body)))
+		return rec.Code, rec.Body.String()
+	}
+	if code, _ := post("nobody"); code != http.StatusNotFound {
+		t.Errorf("an unknown session: %d", code)
+	}
+	if code, body := post("s"); code != http.StatusOK || !strings.Contains(body, `"held":true`) || claude.LiveSID(slot) != clearedSID {
+		t.Errorf("%d %s, live %q", code, body, claude.LiveSID(slot))
 	}
 }
