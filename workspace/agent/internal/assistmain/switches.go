@@ -176,19 +176,16 @@ func bookedFrom(value string) *booking {
 // mayUnasked is the one gate of a model call nobody asked for. summaryDay is the date of the day's
 // summary, "" for a message of the day.
 //
-// A workspace that was started for a summary writes by itself only while what it was booked for stands:
-// the permission, the version and the time zone, and for a summary the date, by that start or a later
-// HandleSummaryRun. Once the member opened the Assistant it counts as any other workspace, where a summary
-// goes by the pause switch and a message of the day by the voice alone. What cannot be asked now is not
-// allowed. Not to be called under the keeper's lock.
+// A workspace that was started for a summary writes by itself, for as long as it runs and whatever the
+// member opens in it, only while what it was booked for stands: the permission, the version and the time
+// zone, and for a summary the date, by that start or a later HandleSummaryRun. In any other workspace a
+// summary goes by the pause switch and a message of the day by the voice alone. What cannot be asked now is
+// not allowed. Not to be called under the keeper's lock.
 func (k *Keeper) mayUnasked(ctx context.Context, summaryDay string) bool {
 	if k.SwitchesFromCP == nil {
 		return true
 	}
 	b := k.booked.Load()
-	if k.engaged.Load() {
-		b = nil
-	}
 	if b == nil && summaryDay == "" {
 		return true
 	}

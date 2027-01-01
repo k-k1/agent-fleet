@@ -172,8 +172,6 @@ type Keeper struct {
 	SwitchesFromCP func(ctx context.Context, zone string) (Switches, error)
 	// booked is the summary this workspace was started for, nil for any other start.
 	booked atomic.Pointer[booking]
-	// engaged: the member opened the Assistant from the Console during this run of the Agent.
-	engaged atomic.Bool
 	// heard is the last answer of SwitchesFromCP, nil before the first.
 	heard atomic.Pointer[Switches]
 	// bridged: the Control Plane answered that question, so it can be told to start this workspace.

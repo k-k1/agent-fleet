@@ -274,19 +274,18 @@ func TestSummaryRunBooksAStartedWorkspaceAnew(t *testing.T) {
 }
 
 // Every unasked call passes the same gate: on a workspace started for a summary, the summary and the
-// messages of the day alike are made only while the booking stands, or once the member opened the view.
+// messages of the day alike are made only while the booking stands.
 func TestNothingIsSaidByItselfOnceABookingIsVoid(t *testing.T) {
 	void := Switches{Held: true, Version: 4, Zone: "Asia/Tokyo"}
 	for name, c := range map[string]struct {
-		s             Switches
-		boot          string
-		engaged, says bool
+		s    Switches
+		boot string
+		says bool
 	}{
 		"ordinary, whatever was booked": {s: void, says: true},
 		"booked and standing":           {s: asBooked, boot: "2026-12-29/3", says: true},
 		"withdrawn":                     {s: void, boot: "2026-12-29/3"},
 		"another zone":                  {s: Switches{Held: true, Wake: true, Version: 3, Zone: "Europe/Paris"}, boot: "2026-12-29/3"},
-		"withdrawn, and the view used":  {s: void, boot: "2026-12-29/3", engaged: true, says: true},
 	} {
 		for _, run := range []string{"morning", "day"} {
 			t.Run(run+": "+name, func(t *testing.T) {
@@ -299,7 +298,6 @@ func TestNothingIsSaidByItselfOnceABookingIsVoid(t *testing.T) {
 					f.own.Facts = []assistfacts.Fact{f.happened("pull_request", "checks_failed", "v1", 4*time.Minute)}
 				}
 				f.k.booked.Store(bookedFrom(c.boot))
-				f.k.engaged.Store(c.engaged)
 				f.k.SwitchesFromCP = func(context.Context, string) (Switches, error) { return c.s, nil }
 				before, err := f.k.load()
 				if err != nil {
@@ -327,20 +325,28 @@ func TestNothingIsSaidByItselfOnceABookingIsVoid(t *testing.T) {
 	}
 }
 
-// Only a request the Console signed as the member's is theirs being here.
-func TestOnlyASignedViewEngages(t *testing.T) {
+// Opening the view does not lift what a void booking holds back: the member looking on is not them asking
+// for the messages of the day.
+func TestALookDoesNotLiftAVoidBooking(t *testing.T) {
 	signer := memberorigintest.Install(t)
-	f := setup(t)
-	for _, signed := range []bool{false, true} {
-		r := httptest.NewRequest(http.MethodPost, "/assistant/main", strings.NewReader(`{}`))
-		if signed {
-			signer.Sign(r, []byte(`{}`))
-		}
-		handleOpen(httptest.NewRecorder(), r, f.k)
-		f.k.writes.Wait()
-		if f.k.engaged.Load() != signed {
-			t.Errorf("signed %v: engaged %v", signed, f.k.engaged.Load())
-		}
+	f, calls := byDay(t)
+	f.k.booked.Store(bookedFrom("2026-12-28/3"))
+	f.k.SwitchesFromCP = func(context.Context, string) (Switches, error) {
+		return Switches{Held: true, Version: 4, Zone: "Asia/Tokyo"}, nil
+	}
+	body := `{"refresh":"look"}`
+	r := httptest.NewRequest(http.MethodPost, "/assistant/main", strings.NewReader(body))
+	signer.Sign(r, []byte(body))
+	rec := httptest.NewRecorder()
+	handleOpen(rec, r, f.k)
+	f.k.writes.Wait()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	f.own.Facts = []assistfacts.Fact{f.happened("pull_request", "checks_failed", "v1", 4*time.Minute)}
+	f.day()
+	if len(*calls) != 0 {
+		t.Errorf("model calls = %d", len(*calls))
 	}
 }
 

@@ -61,9 +61,6 @@ func handleOpen(w http.ResponseWriter, r *http.Request, k *Keeper) {
 	}
 	_, err = memberorigin.Verify(r, body)
 	in.signed = err == nil
-	if in.signed {
-		k.engaged.Store(true)
-	}
 	if len(in.Refresh) > maxPress {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "refresh is too long")
 		return
