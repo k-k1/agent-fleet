@@ -227,6 +227,7 @@ export const settingsitems: Record<keyof typeof jaSettingsitems, string> = {
   "setw.voice": "voice,speaker,character,voicevox,polly",
   "setw.volume": "volume,loudness,quiet",
   "setw.watch": "watch,monitor,event source,notify",
+  "setw.assistant_sources": "assistant,source,calendar,mail,ticket",
   "setw.workspace_start": "auto start,on start,startup",
   "setw.wrap": "word wrap,long lines",
 };

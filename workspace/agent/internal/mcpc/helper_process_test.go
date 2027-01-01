@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -99,7 +100,11 @@ func handleFakeReq(mode string, req map[string]any, version *int, write func(any
 	case "notifications/initialized":
 		// no reply
 	case "tools/list":
-		write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"tools": fakeTools(*version)}})
+		tools := fakeTools(*version)
+		if mode == "twins" {
+			tools = append(tools, tools[0])
+		}
+		write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"tools": tools}})
 	case "tools/call":
 		handleFakeToolCall(id, req, version, write)
 	case "ping":
@@ -113,6 +118,22 @@ func handleFakeToolCall(id any, req map[string]any, version *int, write func(any
 	params, _ := req["params"].(map[string]any)
 	name, _ := params["name"].(string)
 	args, _ := params["arguments"].(map[string]any)
+	if ask, _ := args["msg"].(string); ask == "ask" {
+		// A server that wants a person's input and never answers the call.
+		write(map[string]any{"jsonrpc": "2.0", "id": 900, "method": "elicitation/create", "params": map[string]any{}})
+		return
+	}
+	switch msg, _ := args["msg"].(string); msg {
+	case "null-result":
+		write(map[string]any{"jsonrpc": "2.0", "id": id, "result": nil})
+		return
+	case "ask-then-answer":
+		write(map[string]any{"jsonrpc": "2.0", "id": 900, "method": "elicitation/create", "params": map[string]any{}})
+	case "stall":
+		// A request whose refusal does not fit the pipe, and then stdin is never read again.
+		write(map[string]any{"jsonrpc": "2.0", "id": strings.Repeat("i", 400<<10), "method": "roots/list"})
+		time.Sleep(time.Hour)
+	}
 	switch name {
 	case "echo":
 		write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{

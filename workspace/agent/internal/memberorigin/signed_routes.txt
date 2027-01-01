@@ -45,6 +45,10 @@ POST /agents/memory/import/apply relay
 POST /agents/memory/snapshots relay
 POST /assistant/answer relay
 POST /assistant/hide relay
+POST /assistant/sources/delete relay
+POST /assistant/sources/run relay
+POST /assistant/sources/save relay
+POST /assistant/sources/tools relay
 POST /assistant/main direct manager.signAssistantMain conditional
 POST /assistant/voice relay
 POST /assistant/voice direct manager.signAssistantVoice

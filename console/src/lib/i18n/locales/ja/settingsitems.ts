@@ -231,6 +231,7 @@ export const settingsitems = {
   "setw.voice": "声,話者,キャラクター,VOICEVOX,Polly",
   "setw.volume": "音量,ボリューム,静かに",
   "setw.watch": "ウォッチ,見張り,通知元,イベント",
+  "setw.assistant_sources": "アシスタント,ソース,カレンダー,メール,チケット",
   "setw.workspace_start": "自動起動,起動時,サインイン時",
   "setw.wrap": "折り返し,長い行",
 };

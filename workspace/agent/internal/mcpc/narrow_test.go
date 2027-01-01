@@ -17,7 +17,7 @@ func TestDialStdioNarrowEnvironment(t *testing.T) {
 		out := t.TempDir() + "/env"
 		def := mcpreg.ServerDef{Name: "w", Origin: mcpreg.OriginUser, Transport: mcpreg.TransportStdio, Command: "sh",
 			Args: []string{"-c", "env > $OUT"}, Env: map[string]string{"OUT": out}}
-		c, err := dialStdio(def, narrow)
+		c, err := dialStdio(def, narrow, 0)
 		if err != nil {
 			t.Fatal(err)
 		}

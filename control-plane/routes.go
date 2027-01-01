@@ -336,6 +336,8 @@ func registerTenantAdminRoutes(mux *http.ServeMux, cfg config) {
 	mux.HandleFunc("PUT /api/admin/tenants/{slug}/external-memory", adm.setTenantExternalMemory)
 	mux.HandleFunc("GET /api/admin/tenants/{slug}/watch-sources", adm.tenantWatchSources)
 	mux.HandleFunc("PUT /api/admin/tenants/{slug}/watch-sources", adm.setTenantWatchSources)
+	mux.HandleFunc("GET /api/admin/tenants/{slug}/assistant-sources", adm.tenantAssistantSources)
+	mux.HandleFunc("PUT /api/admin/tenants/{slug}/assistant-sources", adm.setTenantAssistantSources)
 	// The tenant-wide switch for memo queues (ADR 0137): off until every CP runs this binary.
 	mux.HandleFunc("GET /api/admin/tenants/{slug}/memo-queues", adm.tenantMemoQueues)
 	mux.HandleFunc("PUT /api/admin/tenants/{slug}/memo-queues", adm.setTenantMemoQueues)

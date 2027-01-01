@@ -975,6 +975,16 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "tenant.watch_src_off_hint": "Blocked (the default): no member can mark a server as a watch source, and workspaces run none, whatever was registered before.",
   "tenant.watch_src_load_failed": "Could not load the setting.",
   "tenant.watch_src_save_failed": "Could not save the setting.",
+  "tenant.tab_assistant_sources": "Assistant sources",
+  "tenant.assistant_src_title": "MCP servers as sources of the Assistant",
+  "tenant.assistant_src_note":
+    "Decides whether the Assistant may read MCP servers that members of this tenant picked as sources (calendar, mail, tickets). A member runs the call once by hand and saves it; the workspace then makes exactly that call, without a model choosing anything, and only with tools that read. Raw results stay in the member's workspace.",
+  "tenant.assistant_src_on": "Allow",
+  "tenant.assistant_src_off": "Block",
+  "tenant.assistant_src_on_hint": "Members may save MCP servers as sources of the Assistant.",
+  "tenant.assistant_src_off_hint": "Blocked (the default): workspaces read no source, whatever was saved before.",
+  "tenant.assistant_src_load_failed": "Could not load the setting.",
+  "tenant.assistant_src_save_failed": "Could not save the setting.",
   "tenant.tab_engine_access": "Engine access",
   "tenant.engine_access_title": "Who may use the inference engines",
   "tenant.engine_access_note":

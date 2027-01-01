@@ -67,6 +67,7 @@ const (
 	callerSessionKind = "session"
 	callerAssistant   = "assistant"
 	callerWatch       = "watch"
+	callerSource      = "assistant-source"
 )
 
 // RelayViaParam marks, in the relay URL the Agent writes into a config, which of its own
@@ -888,7 +889,7 @@ func answerOutcome(result, rpcErr json.RawMessage) string {
 // relayVia is the consumer a relay URL's via parameter names, "" for any other value.
 func relayVia(r *http.Request) string {
 	switch v := r.URL.Query().Get(RelayViaParam); v {
-	case callerAssistant, callerWatch:
+	case callerAssistant, callerWatch, callerSource:
 		return v
 	}
 	return ""

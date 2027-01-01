@@ -1,0 +1,239 @@
+package assistsrc
+
+// A fake Streamable HTTP MCP server, and a Service over it with a clock, a switch and a registry
+// the test moves.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
+)
+
+type fake struct {
+	mu    sync.Mutex
+	tools []string // raw tools/list entries
+	// result is the tools/call result object; elicit asks for input on an open stream instead.
+	result string
+	elicit bool
+	hang   bool
+	stream bool // opens an event stream and says nothing
+	// onCall runs while a call is held, before it is answered; onList before tools/list is.
+	onCall func()
+	onList func()
+	// redirect is where tools/call is sent on to.
+	redirect string
+	// announce sends tools/list_changed before the answer of a call.
+	announce bool
+	calls    []string // the arguments of each tools/call
+	hits     int      // requests of any kind
+
+	url string
+}
+
+const (
+	readTool   = `{"name":"events","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}}`
+	plainTool  = `{"name":"search","inputSchema":{"type":"object"}}`
+	writeTool  = `{"name":"send","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":false}}`
+	eventsText = `{"events":[{"id":"e1","title":"standup"},{"id":"e2","title":"review"}]}`
+)
+
+func textResult(text string) string {
+	b, _ := json.Marshal(map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}})
+	return string(b)
+}
+
+func newFake(t *testing.T) *fake {
+	f := &fake{tools: []string{readTool, plainTool, writeTool}, result: textResult(eventsText)}
+	srv := httptest.NewServer(http.HandlerFunc(f.serve))
+	t.Cleanup(srv.Close)
+	f.url = srv.URL
+	return f
+}
+
+func (f *fake) set(fn func()) { f.mu.Lock(); defer f.mu.Unlock(); fn() }
+
+func (f *fake) called() []string { f.mu.Lock(); defer f.mu.Unlock(); return slices.Clone(f.calls) }
+
+func (f *fake) requests() int { f.mu.Lock(); defer f.mu.Unlock(); return f.hits }
+
+func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	var req struct {
+		ID     json.RawMessage `json:"id"`
+		Method string          `json:"method"`
+		Params struct {
+			Arguments json.RawMessage `json:"arguments"`
+		} `json:"params"`
+	}
+	_ = json.Unmarshal(body, &req)
+	f.mu.Lock()
+	f.hits++
+	onList, redirect, announce := f.onList, f.redirect, f.announce
+	tools, result, elicit, hang, stream, onCall := strings.Join(f.tools, ","), f.result, f.elicit, f.hang, f.stream, f.onCall
+	if req.Method == "tools/call" {
+		f.calls = append(f.calls, string(req.Params.Arguments))
+	}
+	f.mu.Unlock()
+	answer := func(res string) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":%s}`, req.ID, res)
+	}
+	switch req.Method {
+	case "server/discover":
+		answer(`{}`)
+	case "tools/list":
+		if onList != nil {
+			onList()
+		}
+		answer(`{"tools":[` + tools + `]}`)
+	case "tools/call":
+		if onCall != nil {
+			onCall()
+		}
+		switch {
+		case redirect != "":
+			w.Header().Set("Location", redirect)
+			w.WriteHeader(http.StatusTemporaryRedirect)
+		case elicit:
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"elicitation/create\",\"params\":{}}\n\n")
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		case stream:
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		case hang:
+			<-r.Context().Done()
+		case announce:
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n"+
+				"data: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":%s}\n\n", req.ID, result)
+		default:
+			answer(result)
+		}
+	default:
+		w.WriteHeader(http.StatusAccepted)
+	}
+}
+
+type env struct {
+	*Service
+	fake *fake
+
+	mu      sync.Mutex
+	on      bool
+	at      time.Time
+	signIn  string
+	headers map[string]string
+	gone    bool
+	urlPath string
+}
+
+func (e *env) change(fn func()) { e.mu.Lock(); defer e.mu.Unlock(); fn() }
+
+// later moves the clock past the minimum interval between two reads.
+func (e *env) later() { e.change(func() { e.at = e.at.Add(2 * minInterval) }) }
+
+func newEnv(t *testing.T) *env {
+	e := &env{fake: newFake(t), on: true, at: time.Date(2027, 3, 10, 23, 30, 0, 0, time.UTC)}
+	zone := time.FixedZone("JST", 9*3600)
+	e.Service = &Service{
+		Dir: t.TempDir(),
+		Now: func() time.Time { e.mu.Lock(); defer e.mu.Unlock(); return e.at },
+		Allowed: func() bool {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			return e.on
+		},
+		Servers: func() (map[string]mcpreg.SourceServer, error) {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			if e.gone {
+				return map[string]mcpreg.SourceServer{}, nil
+			}
+			d := mcpreg.ServerDef{ID: "cal", Name: "calendar", Origin: mcpreg.OriginUser, Transport: mcpreg.TransportHTTP,
+				URL: e.fake.url + e.urlPath, Headers: e.headers}
+			return map[string]mcpreg.SourceServer{"cal": {Def: d, Dial: d, SignIn: e.signIn}}, nil
+		},
+		Problem: func(s string) string {
+			if strings.Contains(s, "SECRET-MARK") {
+				return "secret"
+			}
+			return ""
+		},
+		Zone: func() *time.Location { return zone },
+	}
+	return e
+}
+
+func call(tool, args string) Call {
+	return Call{ServerID: "cal", Tool: tool, Args: json.RawMessage(args)}
+}
+
+// saved runs c by hand and saves it.
+func (e *env) saved(t *testing.T, c Call) View {
+	t.Helper()
+	r, err := e.Run(context.Background(), c)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	v, err := e.Save(r.RunID, c)
+	if err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	e.later()
+	return v
+}
+
+func (e *env) refresh(t *testing.T) []Outcome {
+	t.Helper()
+	out, err := e.Refresh(context.Background())
+	if err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	return out
+}
+
+func (e *env) one(t *testing.T) Outcome {
+	t.Helper()
+	out := e.refresh(t)
+	if len(out) != 1 {
+		t.Fatalf("outcomes: %+v", out)
+	}
+	return out[0]
+}
+
+func (e *env) results(t *testing.T) []Result {
+	t.Helper()
+	r, err := e.Results()
+	if err != nil {
+		t.Fatalf("results: %v", err)
+	}
+	return r
+}
+
+func storedText(t *testing.T, dir string) string {
+	t.Helper()
+	var b strings.Builder
+	entries, _ := os.ReadDir(dir + "/results")
+	for _, f := range entries {
+		raw, err := os.ReadFile(dir + "/results/" + f.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.Write(raw)
+	}
+	return b.String()
+}

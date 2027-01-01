@@ -121,6 +121,9 @@ var Entries = []string{
 	"assistant-facts",
 	// The Assistant's main conversation (assistmain). Introduced directly under AgentStateDir.
 	"assistant-main",
+	// The MCP sources the member saved and their last results (assistsrc). Introduced directly
+	// under AgentStateDir.
+	"assistant-sources",
 	// The watch engine's subscriptions and per-subject cursors (sessionx watch_engine.go, ADR
 	// 0133). Introduced directly under AgentStateDir.
 	"watch",

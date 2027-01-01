@@ -776,6 +776,10 @@ A setting is changed by the reader, on its page. Never offer to change one, and 
 
 - `tenant.watch-sources.use` MCP サーバーをウォッチのソースにする / MCP servers as watch sources
 
+### アシスタントのソース / Assistant sources
+
+- `tenant.assistant-sources.use` MCP サーバーをアシスタントのソースにする / MCP servers as sources of the Assistant
+
 ### メモの自動実行 / Memo auto-run
 
 - `tenant.memo-queues.use` メモの自動実行 / Memo auto-run

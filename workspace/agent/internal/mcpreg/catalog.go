@@ -705,7 +705,7 @@ var errGrantMoved = errors.New("mcp oauth: the sign-in or the definition changed
 // A change of the definition does not wait for the answer: its write side cuts the send (write),
 // and a send that finds one wanted is not made. errGrantMoved then, as when the check fails;
 // nothing is sent after a change.
-func sendFenced(req *http.Request, serverID, gen, resource string, plain, catalog *http.Client) (*http.Response, error) {
+func sendFenced(req *http.Request, serverID, gen, resource string, plain, catalog *http.Client, checks ...func() error) (*http.Response, error) {
 	beforeFencedSend(serverID)
 	gate := catalogGate(serverID)
 	gate.RLock()
@@ -720,6 +720,11 @@ func sendFenced(req *http.Request, serverID, gen, resource string, plain, catalo
 	}
 	if r, ok := grantResource(g, d); !ok || r != resource || !relayBound(r, req.URL) {
 		return nil, errGrantMoved
+	}
+	for _, check := range checks {
+		if err := check(); err != nil {
+			return nil, err
+		}
 	}
 	client := plain
 	if d.CatalogRef != nil {
