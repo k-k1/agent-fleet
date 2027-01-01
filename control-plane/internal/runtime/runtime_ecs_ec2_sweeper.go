@@ -523,8 +523,12 @@ func (f *ecsEC2Factory) sweepFreeSlots(ctx context.Context, homes []ec2types.Vol
 const quarantineStopGrace = quarantineCleanupBudget + quarantineStopBudget
 
 // quarantineSweepBudget bounds sweepQuarantinedSlots as a whole. What it does not reach, the
-// next pass does.
-const quarantineSweepBudget = time.Minute
+// next pass does. quarantineSweepBoxBudget bounds one box in it, so that one AWS does not
+// answer for does not keep the ones after it running.
+const (
+	quarantineSweepBudget    = time.Minute
+	quarantineSweepBoxBudget = 15 * time.Second
+)
 
 // sweepQuarantinedSlots stops a quarantined slot that still runs with no home on it. The
 // quarantine keeps its progress in memory: a CP that exits between the detach and the stop,
@@ -550,31 +554,39 @@ func (f *ecsEC2Factory) sweepQuarantinedSlots(ctx context.Context) {
 		return
 	}
 	for _, id := range due {
-		// Both reads again for each box, right before its stop: the ones before it may have
-		// taken a while, and meanwhile another CP may have stopped this one and a person
-		// started it, or put it back to af-role=slot. The box is read last, because a home only
-		// lands on one that reads af-role=slot.
-		busy, err := f.probeRuntime().occupiedInstances(ctx)
-		if err != nil {
-			log.Printf("ecs-ec2 sweep: reading slot occupancy before stopping quarantined slots: %v", err)
-			return // unknown occupancy is never a reason to stop something
-		}
-		if busy[id] {
-			continue
-		}
-		still, err := f.quarantinedSlotsToStop(ctx, id)
-		if err != nil {
-			log.Printf("ecs-ec2 sweep: reading the quarantined slot %s before stopping it: %v", id, err)
-			return
-		}
-		if len(still) == 0 {
-			continue
-		}
-		log.Printf("ecs-ec2 sweep: the quarantined slot %s still runs with no home on it; stopping it", id)
-		if _, err := f.ec2.StopInstances(ctx, &ec2.StopInstancesInput{InstanceIds: []string{id}}); err != nil {
-			log.Printf("ecs-ec2 sweep: stopping the quarantined slot %s failed: %v", id, err)
+		if err := f.stopQuarantinedWithoutHome(ctx, id); err != nil {
+			log.Printf("ecs-ec2 sweep: the quarantined slot %s is not stopped in this pass: %v", id, err)
 		}
 	}
+}
+
+// stopQuarantinedWithoutHome stops one slot of sweepQuarantinedSlots, after both reads again:
+// the boxes before it may have taken a while, and meanwhile another CP may have stopped this
+// one and a person started it, or put it back to af-role=slot. The homes are read last. A box
+// back in service can take one at once, and the read of the box may still answer with the old
+// role (EC2 tags are eventually consistent).
+func (f *ecsEC2Factory) stopQuarantinedWithoutHome(ctx context.Context, id string) error {
+	ctx, cancel := context.WithTimeout(ctx, quarantineSweepBoxBudget)
+	defer cancel()
+	still, err := f.quarantinedSlotsToStop(ctx, id)
+	if err != nil {
+		return fmt.Errorf("read the slot: %w", err)
+	}
+	if len(still) == 0 {
+		return nil
+	}
+	busy, err := f.probeRuntime().occupiedInstances(ctx)
+	if err != nil {
+		return fmt.Errorf("read the slot occupancy: %w", err) // unknown is never a reason to stop
+	}
+	if busy[id] {
+		return nil
+	}
+	log.Printf("ecs-ec2 sweep: the quarantined slot %s still runs with no home on it; stopping it", id)
+	if _, err := f.ec2.StopInstances(ctx, &ec2.StopInstancesInput{InstanceIds: []string{id}}); err != nil {
+		return fmt.Errorf("stop it: %w", err)
+	}
+	return nil
 }
 
 // quarantinedSlotsToStop lists the running quarantined slots, or the ones of `only` that are

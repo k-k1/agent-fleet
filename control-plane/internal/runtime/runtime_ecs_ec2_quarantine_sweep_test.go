@@ -177,8 +177,35 @@ func TestECSEC2SweeperChoosesWhichQuarantinedSlotsToStop(t *testing.T) {
 	}
 }
 
+// twoOrphans is orphanHarness with a second box in the same state.
+func twoOrphans(t *testing.T) *ec2Harness {
+	t.Helper()
+	h := orphanHarness(t, time.Hour)
+	h.ec2.addSlot("i-bad2", "ap-northeast-1a", "m7i.large", true, false)
+	h.ec2.setInstanceTag("i-bad2", EC2TagRole, ec2RoleQuarantined)
+	h.ec2.instances["i-bad2"].LaunchTime = aws.Time(time.Now().Add(-24 * time.Hour))
+	quarantinedFor(h, "i-bad2", time.Hour)
+	return h
+}
+
+func otherOrphan(id string) string {
+	if id == "i-bad" {
+		return "i-bad2"
+	}
+	return "i-bad"
+}
+
+func (w *stopSpy) askedFor() []string {
+	var ids []string
+	for _, in := range w.asked {
+		ids = append(ids, in.InstanceIds...)
+	}
+	return ids
+}
+
 // Between the listing and a box's own stop another box's stop can take a while. What was true
-// of the listing is asked again.
+// of the listing is asked again, of that box: the first one is refused its stop, so it is
+// still there to be taken for the second.
 func TestECSEC2SweeperLooksAgainBeforeEachQuarantineStop(t *testing.T) {
 	for name, change := range map[string]func(*ec2Harness, string){
 		"nothing": nil,
@@ -193,34 +220,108 @@ func TestECSEC2SweeperLooksAgainBeforeEachQuarantineStop(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			h := orphanHarness(t, time.Hour)
-			h.ec2.addSlot("i-bad2", "ap-northeast-1a", "m7i.large", true, false)
-			h.ec2.setInstanceTag("i-bad2", EC2TagRole, ec2RoleQuarantined)
-			h.ec2.instances["i-bad2"].LaunchTime = aws.Time(time.Now().Add(-24 * time.Hour))
-			quarantinedFor(h, "i-bad2", time.Hour)
+			h := twoOrphans(t)
+			h.ec2.stopErr = errors.New("throttled")
 			f := h.factory()
 			spy := &stopSpy{ec2API: h.ec2}
 			spy.hook = func(_ context.Context, id string) {
-				if change == nil || len(spy.asked) > 1 {
-					return
+				if change != nil && len(spy.asked) == 1 {
+					change(h, otherOrphan(id))
 				}
-				other := "i-bad"
-				if id == other {
-					other = "i-bad2"
-				}
-				change(h, other)
 			}
 			f.ec2 = spy
 			f.sweepQuarantinedSlots(context.Background())
-			want := 1
+			got := spy.askedFor()
 			if change == nil {
-				want = 2
-			}
-			if len(spy.asked) != want {
-				t.Errorf("asked for %d stops, want %d: %q", len(spy.asked), want, h.ec2.calls)
+				slices.Sort(got)
+				if !slices.Equal(got, []string{"i-bad", "i-bad2"}) {
+					t.Errorf("asked to stop %v, want both", got)
+				}
+			} else if len(got) != 1 {
+				t.Errorf("asked to stop %v, want the first one alone", got)
 			}
 		})
 	}
+}
+
+// A box put back in service can take a home while the last look at it still answers with the
+// old role. The homes are read after that look.
+func TestECSEC2SweeperAsksForTheHomesAfterTheLastLookAtTheBox(t *testing.T) {
+	h := orphanHarness(t, time.Hour)
+	f := h.factory()
+	looks := 0
+	f.ec2 = describeWrap{ec2API: h.ec2, describe: func(ctx context.Context, in *ec2.DescribeInstancesInput) (*ec2.DescribeInstancesOutput, error, bool) {
+		out, err := h.ec2.DescribeInstances(ctx, in)
+		if looks++; looks == 2 {
+			h.ec2.attach("vol-1", "i-bad", time.Now())
+		}
+		return out, err, true
+	}}
+	f.sweepQuarantinedSlots(context.Background())
+	if looks != 2 {
+		t.Fatalf("positive control: looked at the box %d times, want the listing and the last look", looks)
+	}
+	if got := stoppedInstances(h); len(got) != 0 {
+		t.Errorf("StopInstances = %v although a home landed before the homes were read", got)
+	}
+}
+
+// One box AWS refuses or never answers for does not keep the other one running, whichever
+// comes first in the listing.
+func TestECSEC2SweeperOneStuckQuarantinedSlotDoesNotHoldTheNext(t *testing.T) {
+	look := func(in *ec2.DescribeInstancesInput) string {
+		for _, f := range in.Filters {
+			if aws.ToString(f.Name) == "instance-id" {
+				return f.Values[0]
+			}
+		}
+		return ""
+	}
+	for _, stuck := range []string{"i-bad", "i-bad2"} {
+		for _, tc := range []string{"its look is refused", "its stop is never answered"} {
+			t.Run(stuck+": "+tc, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					h := inBubble(t, twoOrphans(t))
+					f := h.factory()
+					asked := 0
+					f.ec2 = stuckStop{stuck: stuck, never: tc == "its stop is never answered", asked: &asked,
+						ec2API: describeWrap{ec2API: h.ec2, describe: func(_ context.Context, in *ec2.DescribeInstancesInput) (*ec2.DescribeInstancesOutput, error, bool) {
+							if tc == "its look is refused" && look(in) == stuck {
+								asked++
+								return nil, errors.New("throttled"), true
+							}
+							return nil, nil, false
+						}}}
+					f.sweepQuarantinedSlots(context.Background())
+					if asked != 1 {
+						t.Fatalf("positive control: %s was tried %d times, want 1", stuck, asked)
+					}
+					if got := stoppedInstances(h); !slices.Equal(got, []string{otherOrphan(stuck)}) {
+						t.Errorf("StopInstances = %v, want %s alone", got, otherOrphan(stuck))
+					}
+				})
+			})
+		}
+	}
+}
+
+// stuckStop never answers the stop of one box, and refuses an ended context as the SDK does.
+type stuckStop struct {
+	ec2API
+	stuck string
+	never bool
+	asked *int
+}
+
+func (w stuckStop) StopInstances(ctx context.Context, in *ec2.StopInstancesInput, o ...func(*ec2.Options)) (*ec2.StopInstancesOutput, error) {
+	if w.never && in.InstanceIds[0] == w.stuck {
+		*w.asked++
+		<-ctx.Done()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return w.ec2API.StopInstances(ctx, in, o...)
 }
 
 // A read that fails stops nothing, whichever of the three it is.
@@ -270,7 +371,7 @@ func (w freeSlotsHang) DescribeInstances(ctx context.Context, in *ec2.DescribeIn
 }
 
 // The stage has a budget of its own: an earlier stage that used up the pass does not cost it
-// its stop, and a stop that AWS never answers ends with the budget.
+// its stop, and a stop that AWS never answers ends with that box's share of it.
 func TestECSEC2SweeperQuarantineStageHasItsOwnBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := inBubble(t, orphanHarness(t, time.Hour))
@@ -284,12 +385,25 @@ func TestECSEC2SweeperQuarantineStageHasItsOwnBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := inBubble(t, orphanHarness(t, time.Hour))
 		f := h.factory()
-		spy := &stopSpy{ec2API: h.ec2, hook: func(ctx context.Context, _ string) { <-ctx.Done() }}
-		f.ec2 = spy
+		asked := 0
+		f.ec2 = stuckStop{ec2API: h.ec2, stuck: "i-bad", never: true, asked: &asked}
 		start := time.Now()
 		f.sweepQuarantinedSlots(context.Background())
-		if took := time.Since(start); len(spy.asked) != 1 || took != time.Minute {
-			t.Errorf("asked for %d stops and gave up after %s, want 1 and 1m", len(spy.asked), took)
+		if took := time.Since(start); asked != 1 || took != 15*time.Second {
+			t.Errorf("asked for %d stops and gave up after %s, want 1 and 15s", asked, took)
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		h := inBubble(t, orphanHarness(t, time.Hour))
+		f := h.factory()
+		f.ec2 = describeWrap{ec2API: h.ec2, describe: func(ctx context.Context, _ *ec2.DescribeInstancesInput) (*ec2.DescribeInstancesOutput, error, bool) {
+			<-ctx.Done()
+			return nil, ctx.Err(), true
+		}}
+		start := time.Now()
+		f.sweepQuarantinedSlots(context.Background())
+		if took := time.Since(start); took != time.Minute {
+			t.Errorf("gave up on the listing after %s, want 1m", took)
 		}
 	})
 }
