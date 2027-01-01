@@ -32,6 +32,7 @@ beforeEach(() => {
   out = {};
   api.mockReset();
   api.mockImplementation((url: string) => new Promise((r) => (out[url] ??= []).push(r)));
+  useReposStore.getState().clear(); // forgets a refresh that the last test left unanswered
   useReposStore.setState({ repos: [copy("wc_1")] as never, loadState: "ok" });
   useMySharesStore.setState({ shares: [] });
   root = createRoot(document.createElement("div"));
@@ -87,8 +88,9 @@ it("does not mind worktrees that come and go, and gives up on bases that do", as
   await show();
   await answer(IDS, ids(copy("wc_1"), { name: "api@x", workingCopyId: "wc_x", worktree: true }));
   await answer(SHARES, share("wc_1"));
-  await answer(IDS, ids(copy("wc_1")));
+  await answer(IDS, ids(copy("wc_1"), { name: "api@y", workingCopyId: "wc_y", worktree: true }));
   expect(seen()).toEqual(["known", ["api"]]);
+  expect(waiting(FULL)).toBe(0);
   await act(async () => now.checkSharing());
   await answer(IDS, ids(copy("wc_a0")));
   for (let i = 1; waiting(SHARES) && i < 20; i++) {
@@ -151,13 +153,27 @@ it("forgets its answer at a switch of tenant or account, also one away and back"
   expect(new Set(renders)).toEqual(new Set(["checking"])); // not for one render either
 });
 
-it("does not warn for a shared copy that the folder no longer holds, nor for a worktree in its place", async () => {
+it("warns for a shared copy the folder no longer holds only until the list has caught up", async () => {
   await show();
   await whole(share("wc_1"), copy("wc_2"));
+  expect(seen()).toEqual(["known", ["api"]]);
+  await answer(FULL, ids(copy("wc_2")));
   expect(seen()).toEqual(["known", []]);
-  await act(async () => now.checkSharing());
+});
+
+it("does not take a shared worktree for the base it replaced", async () => {
+  await show();
   await whole(share("wc_2"), copy("wc_2", { worktree: true }));
   expect(seen()).toEqual(["known", []]);
+});
+
+it("warns for a shared base that the ids missed and the list has", async () => {
+  await show();
+  await whole(share("wc_1")); // moved away for a moment
+  await answer(FULL, ids(copy("wc_1")));
+  await answer(FULL, ids(copy("wc_1")));
+  expect(seen()).toEqual(["known", ["api"]]);
+  expect(waiting(FULL)).toBe(0);
 });
 
 it("does not know while a share names no copy and a copy has no id", async () => {

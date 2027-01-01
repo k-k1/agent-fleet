@@ -32,7 +32,7 @@ function strangers(copies: Copy[], shares: MyShare[], repos: Repo[]): string[] {
 /** What can be picked and launched comes from the repository store, which is read again only when it
  *  is behind. Twice at most: a read that was out already may have begun too early. */
 async function catchUp(copies: Copy[], counts: () => boolean): Promise<void> {
-  for (let i = 0; i < 2 && counts() && !sameCopies(copies, useReposStore.getState().repos); i++) await useReposStore.getState().settle();
+  for (let i = 0; i < 2 && counts() && !sameCopies(bases(copies), bases(useReposStore.getState().repos)); i++) await useReposStore.getState().settle();
 }
 
 interface Answer {
@@ -116,7 +116,8 @@ export function useSharing(): { shared: Set<string>; sharing: SharingCheck; chec
   }, [check]);
 
   const sharing = settled === "checking" && late ? "failed" : settled;
-  // Until it is known, the store's list counts too: better one warning too many.
-  const copies = [...(sharing === "known" ? [] : repos), ...(ours ? answer.copies : [])];
+  // Both lists count, also once it is known: a copy that one of them missed is still warned about.
+  // The price is a warning for a copy made again until catchUp has read the store's list.
+  const copies = [...repos, ...(ours ? answer.copies : [])];
   return { shared: sharedFolders(copies, shares), sharing, checkSharing };
 }
