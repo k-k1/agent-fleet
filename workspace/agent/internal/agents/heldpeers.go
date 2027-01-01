@@ -422,6 +422,18 @@ func claimHeld(name, id string) bool {
 	return claimed
 }
 
+// claimHeldIf is claimHeld for a caller whose own condition must hold after the wait for the other
+// claims, right before the file goes.
+func claimHeldIf(name, id string, judge func() bool) (claimed, gone bool) {
+	heldClaimMu.Lock()
+	defer heldClaimMu.Unlock()
+	if judge != nil && !judge() {
+		return false, false
+	}
+	claimed, _ = claimHeldLocked(name, id)
+	return claimed, !claimed
+}
+
 func takeHeld(name, id string) (bool, error) {
 	heldClaimMu.Lock()
 	defer heldClaimMu.Unlock()

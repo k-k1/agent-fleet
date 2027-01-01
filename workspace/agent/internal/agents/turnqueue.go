@@ -578,6 +578,14 @@ func (q *TurnQueue) CommitKeeping(t *Taken) bool {
 	if t == nil || t != q.head {
 		return false
 	}
+	// Before the pause is asked about: one stored since Take must find the file.
+	if t.In.Origin.Kind == OriginSpawn && !t.In.onDisk {
+		t.In.kept = true
+		if t.In.queuedAt.IsZero() {
+			t.In.queuedAt = q.now()
+		}
+		t.In.onDisk = putHeld(q.name, t.In)
+	}
 	held := q.heldBack(t.In)
 	if held {
 		q.letWait(t.In)
@@ -588,19 +596,19 @@ func (q *TurnQueue) CommitKeeping(t *Taken) bool {
 		return false
 	}
 	t.phase = phaseCommitted
-	if t.In.Origin.Kind == OriginSpawn && !t.In.onDisk {
-		t.In.kept = true
-		if t.In.queuedAt.IsZero() {
-			t.In.queuedAt = q.now()
-		}
-		t.In.onDisk = putHeld(q.name, t.In)
-	}
 	return true
 }
 
-// Claim takes the file of a t from CommitKeeping, as the last act before its input is written. false:
-// a drop reported it as not run, and it must not be written. It is safe without the driver's lock.
-func (q *TurnQueue) Claim(t *Taken) bool { return q.releaseInput(t.In) }
+// Claim takes the file of a t from CommitKeeping, as the last act before its input is written.
+// judge, nil for yes, is asked once nothing is left to wait for; when it says no the file stays.
+// gone: a drop reported the input as not run, and it must not be written. It is safe without the
+// driver's lock.
+func (q *TurnQueue) Claim(t *Taken, judge func() bool) (write, gone bool) {
+	if !t.In.onDisk {
+		return judge == nil || judge(), false
+	}
+	return claimHeldIf(q.name, t.ID(), judge)
+}
 
 // Unsend takes back a t from CommitKeeping that was never written because it is held back by now.
 // It waits as one Commit refused; stopped, a stop of the member's, cancels it instead.

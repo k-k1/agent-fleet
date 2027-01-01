@@ -1003,11 +1003,9 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 			"input":               buildInput(in),
 			"clientUserMessageId": in.ClientMessageID,
 		}, 30*time.Second, func() bool {
-			if !mark.Stands() || admit != nil && !admit() {
-				return false
-			}
-			lost = !h.tq().Claim(t)
-			return !lost
+			write, gone := h.tq().Claim(t, func() bool { return mark.Stands() && (admit == nil || admit()) })
+			lost = gone
+			return write
 		})
 		return err
 	})
@@ -1016,7 +1014,7 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 		h.unsend(t, gen, end)
 		return
 	}
-	h.tq().Claim(t) // also when the send ended before the writer: the start failed, and nothing resends it
+	h.tq().Claim(t, nil) // also when the send ended before the writer: the start failed, and nothing resends it
 	lease.Release()
 	if err != nil {
 		_, refused := codexErrorFromRPC(err)

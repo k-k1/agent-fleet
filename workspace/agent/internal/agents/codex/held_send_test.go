@@ -144,6 +144,28 @@ func TestTheHeldFileGoesWithTheWrite(t *testing.T) {
 	}
 }
 
+// A pause stored between the pump's take and its commit: the opening task has no file yet and is
+// kept all the same.
+func TestAPauseAtTheCommitKeepsTheOpeningTask(t *testing.T) {
+	var asked atomic.Int32
+	prev := agents.HeldBack
+	t.Cleanup(func() { agents.HeldBack = prev })
+	var h *threadHandle
+	// Asked under h.mu; the head is taken and not yet committed the first time.
+	agents.HeldBack = func(string, time.Time) bool { asked.Add(1); return h.tq().Head() != nil }
+
+	mock, cl := newMockCodexServer(t)
+	h = newCodexTestHandle(t, cl, "codex-paused-at-commit")
+	registerCodexTestHandle(t, h)
+	if err := h.Send(agents.TurnInput{Prompt: "do it", ClientMessageID: "af_open", Origin: agents.Origin{Kind: agents.OriginSpawn}}); err != nil {
+		t.Fatal(err)
+	}
+	waitPumpDone(t, h)
+	if n := mock.callCount("turn/start"); n != 0 || asked.Load() == 0 || !heldFileThere(t, h.name) {
+		t.Errorf("sent %d times, asked %d times, kept %v", n, asked.Load(), heldFileThere(t, h.name))
+	}
+}
+
 func heldFileThere(t *testing.T, name string) bool {
 	t.Helper()
 	found := false
