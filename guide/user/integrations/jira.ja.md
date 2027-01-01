@@ -1,6 +1,6 @@
 ---
 audience: "エージェントに Jira の課題を扱ってもらいたい人"
-source_of_truth: "セッションの jira コマンド（Agent Fleet のラッパー）と、Console の設定 >「課題管理」"
+source_of_truth: "セッションの jira コマンド（Agent Fleet のラッパー）と、Console の設定 > 接続 >「Jira / Confluence」"
 ---
 
 # Jira を使う
@@ -13,7 +13,7 @@ Jira を接続しておくと、エージェントが `jira` コマンドを使�
 
 ## 前提条件
 
-**⚙設定** →「**課題管理**」で Jira を接続します。手順は [課題管理サービスを接続する](issue-tracker.ja.md#jira-を接続する)を参照してください。
+**⚙設定** → 接続 →「**Jira / Confluence**」で Jira を接続します。手順は [課題管理サービスを接続する](issue-tracker.ja.md#jira-を接続する)を参照してください。
 
 - 接続には OAuth と API トークンのどちらも使用できます。API トークンは classic トークン（「Create API token」）を使用してください。スコープ付きトークンは拒否されます。
 - 設定画面から接続できるのは Jira Cloud（`….atlassian.net`）のみです。Jira Data Center は [Jira Data Center を使う](#jira-data-center-を使う)の手順で設定します。
@@ -67,7 +67,7 @@ jira -c ~/.config/agent-fleet/jira/other-board.yml sprint list
 ```
 
 > [!NOTE]
-> OAuth で接続している場合、テナントの Atlassian アプリに Jira Software のスコープが必要です。スコープが不足していると、設定の「課題管理」の Jira カードに「**ボード・スプリント・エピック: 利用できません。**」と表示され、関連コマンドおよび `jira init` が失敗します。テナント管理者に追加を依頼したあと、Jira を再接続してください。
+> OAuth で接続している場合、テナントの Atlassian アプリに Jira Software のスコープが必要です。スコープが不足していると、設定 → 接続 →「Jira / Confluence」に「**ボード・スプリント・エピック: 利用できません。**」と表示され、関連コマンドおよび `jira init` が失敗します。テナント管理者に追加を依頼したあと、Jira を再接続してください。
 
 ## Atlassian の MCP ツールを使わせたいとき
 
@@ -93,7 +93,7 @@ jira issue view PROJ-1 --comments 5
 
 ### 「the Jira connection is unusable」と出る
 
-接続の有効期限が切れたか、取り消されています。**⚙設定** →「**課題管理**」で Jira を再接続してください。
+接続の有効期限が切れたか、取り消されています。**⚙設定** → 接続 →「**Jira / Confluence**」で Jira を再接続してください。
 
 ### 課題を作ったら終了コード 3 で終わった
 

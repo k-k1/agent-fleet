@@ -1195,10 +1195,7 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "tts.voice_default": "Configured speaker",
   "tts.voice_polly": "Polly ({voice})",
 
-  // --- Git connections (GitTab) ---
-  "git.ws_required_title": "External Git connections run inside the workspace",
-  "git.ws_required_hint": "External providers authenticate through the agent inside the container, so the workspace has to be running.",
-  "git.cat_hosting": "Git hosting",
+  // --- Git connections (GitCards) ---
   "git.cat_internal": "Internal repositories (within the fleet)",
   "git.internal_name": "Internal Git",
   "git.count": "{count}",
@@ -1222,9 +1219,7 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "git.identity_saved": "Saved the commit identity",
   "git.name_placeholder_ex": "name (e.g. Taro Yamada)",
   "git.identity_help": "Blank uses the connected account. It applies to terminal / claude commits too, and each repository can override it.",
-  // --- Subversion credentials (GitTab, docs/log/41 amendment) ---
-  "git.cat_svn": "Subversion",
-  "git.svn_saved_n": "{n} saved",
+  // --- Subversion credentials (GitCards, docs/log/41 amendment) ---
   "git.svn_no_user": "no account (certificate trust only)",
   "git.svn_trusted_cert": "certificate trusted",
   "git.svn_prefix_ph": "Repository URL",
@@ -1248,7 +1243,7 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "git.github_app_not_installed": "Connected, but the GitHub App is not installed on any account you can see, so no repository is reachable yet. Install it and choose the repositories.",
   "git.github_app_connected_hint": "If this connection went through the tenant's GitHub App, it reaches only the repositories the app is installed on. To add or change them:",
   "git.github_token_expires": "Connected, but this GitHub App issues tokens that expire in about eight hours, and this workspace's Agent is too old to renew them. Restart the workspace to update the Agent, then reconnect GitHub.",
-  "git.github_reconnect_needed": "GitHub could not renew this connection: the authorization has expired or was revoked. Disconnect and connect GitHub again.",
+  "git.github_reconnect_needed": "GitHub could not renew this connection: the authorization has expired or was revoked. Connect again under “Ways to connect” below.",
   // Shown when the OAuth option is not offered at all (docs/log/71). A button nobody can
   // make work is worse than no button: the setting belongs to their tenant admin.
   "git.oauth_unregistered": "Connecting with OAuth isn't offered because this tenant has no OAuth app registered. Ask a tenant administrator to add one under Tenant settings › Integrations › Integration OAuth apps.",
@@ -1324,7 +1319,7 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "tracker.jira_software_missing": "Boards, sprints and epics: not available. This connection lacks the Jira Software scopes. Ask the tenant administrator to add them to the Atlassian app and tick the Jira Software option on the tenant's Jira card, then reconnect Jira.",
   "tracker.confluence_missing": "Confluence: not available. This connection lacks the Confluence scopes, so the confluence CLI cannot be used. Ask the tenant administrator to add them to the Atlassian app and tick the Confluence option on the tenant's Jira card, then reconnect Jira.",
   "tracker.confluence_outdated": "Confluence: search works, but page commands need newer Confluence scopes than this connection has. Ask the tenant administrator to add them to the Atlassian app, then reconnect Jira.",
-  "tracker.intro": "Connections that feed the “Issue tracker” rail on the left. GitHub issues and PRs reuse the Git connection (Settings › Git), so only Jira appears here. Credentials are stored encrypted inside the workspace and never reach the Control Plane.",
+  "tracker.intro": "Connections that feed the “Issue tracker” rail on the left. Issues and PRs of GitHub and the other Git services use the connection of that service. Credentials are stored encrypted inside the workspace and never reach the Control Plane.",
 
   // === Repository settings modal (docs/log/56 P0 + docs/log/57, features/repos/ProjectModal.tsx) ===
   "pmcp.title": "Repository settings — {repo}",

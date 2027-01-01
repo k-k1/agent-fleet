@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
-import { useT } from "../../../lib/i18n/index.ts";
-import { SettingRow, SettingsDisclosure } from "../parts/cardSettings.tsx";
+import { ConnectBox, ConnectSection } from "../connect/ConnectFrame.tsx";
+import { SettingRow } from "../parts/cardSettings.tsx";
 
 // The toggleable notification event groups (mirror the backend's bridge.EventKeys).
 export const CHAT_EVENTS: [string, string][] = [
@@ -12,13 +12,14 @@ export const CHAT_EVENTS: [string, string][] = [
 ];
 export const ALL_EVENTS = CHAT_EVENTS.map(([k]) => k);
 
-// SettingsPanel — the notification-settings disclosure shown on a connected card.
-export function SettingsPanel({ service, children }: { service: "discord" | "slack"; children?: ReactNode }) {
-  const tr = useT();
+/** The notification settings of a connected service. */
+export function SettingsPanel({ children }: { children?: ReactNode }) {
   return (
-    <SettingsDisclosure label={tr("chat.settings")} holds={(item) => item.startsWith(`chat.${service}.`)}>
-      {children}
-    </SettingsDisclosure>
+    <ConnectSection title="connpage.settings">
+      <ConnectBox>
+        <div className="p-settings conn-rows">{children}</div>
+      </ConnectBox>
+    </ConnectSection>
   );
 }
 

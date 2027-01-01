@@ -3,7 +3,8 @@
 // page of the settings needs an entry here and an element naming it with `data-settings-item`;
 // settingsItems.test.ts fails without them.
 import { AGENT_ITEMS, AGENT_SECTIONS } from "./agents.ts";
-import { CHAT, CREDENTIALS, GCP, GIT, MCP, OPS, PROVIDER_SECTIONS, SSH, SSM, TOKENS, TRACKER } from "./connections.ts";
+import { ADD, CHAT, CONNECT_SECTIONS, CREDENTIALS, GCP, GIT, MCP, OPS, PROVIDER_SECTIONS, SSH, SSM, TOKENS, TRACKER } from "./connections.ts";
+import { ADD_CONNECTION } from "../connect/connectPages.ts";
 import {
   ABOUT, ACCOUNT, AIASSIST, ASSISTANT, DISPLAY, IMAGEGEN, INSTRUCTIONS, KEYS, LIMITS, MEMORY, MEMORY_SNAPSHOTS, NOTIFICATIONS, SESSIONS, SKILLS, TTS,
 } from "./personal.ts";
@@ -32,13 +33,12 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { key: "agents", label: "set.tab_agents", words: "setw.page_agents" },
   ...AGENT_SECTIONS,
   ...PROVIDER_SECTIONS,
-  { key: "git", label: "set.tab_git", words: "setw.page_git" },
+  { key: ADD_CONNECTION, label: "connpage.add", words: "setw.page_addconnection" },
+  ...CONNECT_SECTIONS,
   { key: "ops", label: "set.tab_ops", words: "setw.page_ops" },
-  { key: "tracker", label: "set.tab_tracker", words: "setw.page_tracker" },
-  { key: "chat", label: "set.tab_chat", words: "setw.page_chat" },
-  { key: "mcp", label: "set.tab_mcp", words: "setw.page_mcp" },
   { key: "ssm", label: "set.tab_ssm", words: "setw.page_ssm" },
   { key: "gcp", label: "set.tab_gcp", words: "setw.page_gcp" },
+  { key: "mcp", label: "set.tab_mcp", words: "setw.page_mcp" },
   { key: "tokens", label: "set.tab_tokens", words: "setw.page_tokens" },
   { key: "ssh", label: "set.tab_ssh", words: "setw.page_ssh" },
   { key: "machine", label: "set.tab_machine", words: "setw.page_machine" },
@@ -58,6 +58,6 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 export const SETTINGS_ITEMS: readonly SettingsItem[] = [
   ...DISPLAY, ...ACCOUNT, ...KEYS, ...TTS, ...NOTIFICATIONS, ...LIMITS, ...SESSIONS, ...ASSISTANT, ...AIASSIST, ...IMAGEGEN, ...INSTRUCTIONS,
   ...SKILLS, ...MEMORY, ...MEMORY_SNAPSHOTS, ...ABOUT,
-  ...CREDENTIALS, ...AGENT_ITEMS, ...GIT, ...OPS, ...TRACKER, ...CHAT, ...MCP, ...SSM, ...GCP, ...TOKENS, ...SSH,
+  ...CREDENTIALS, ...AGENT_ITEMS, ...ADD, ...GIT, ...CHAT, ...TRACKER, ...OPS, ...SSM, ...GCP, ...MCP, ...TOKENS, ...SSH,
   ...REPORTS, ...SUBSCRIPTION, ...MACHINE, ...ENV, ...DATABASE, ...PREVIEW, ...INTERNAL_REPOS, ...BACKUP, ...DANGER,
 ];

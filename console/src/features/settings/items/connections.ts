@@ -3,6 +3,7 @@ import { AGENT_ITEMS, agentName } from "./agents.ts";
 import { PROVIDER_IDS, type ProviderId } from "../agents/agentPages.ts";
 import { LIST, NONE, SWITCH, TEXT, held, oneOf, pref } from "./define.ts";
 import type { ItemText, SettingsItem, SettingsSection } from "./types.ts";
+import { ADD_CONNECTION, CONNECT_IDS, type ConnectId } from "../connect/connectPages.ts";
 
 // A connection card is one item: its form is typed and sent as a whole, and nothing in it can be
 // proposed or written to a file. A switch the card saves by itself is an item of its own.
@@ -45,12 +46,28 @@ export const CREDENTIALS: SettingsItem[] = [
   held("control-plane", "credentials.af-engine", PROVIDER_NAME["af-engine"], "member", NONE, ["setw.engine"], { section: "af-engine" }),
 ];
 
+const CONNECT_TEXT: Record<ConnectId, [ItemText, MsgKey]> = {
+  github: [{ name: "GitHub" }, "setw.page_git"],
+  bitbucket: [{ name: "Bitbucket" }, "setw.page_git"],
+  forges: ["git.forge_add_title", "setw.page_git"],
+  svn: [{ name: "Subversion" }, "setw.page_git"],
+  gitidentity: ["connpage.identity", "setw.git_identity"],
+  slack: [{ name: "Slack" }, "setw.page_chat"],
+  discord: [{ name: "Discord" }, "setw.page_chat"],
+  teams: [{ name: "Microsoft Teams" }, "setw.page_chat"],
+  jira: [{ name: "Jira / Confluence" }, "setw.page_tracker"],
+};
+/** The pages of the connected services, in the order of the rail. */
+export const CONNECT_SECTIONS: (SettingsSection & { key: ConnectId })[] = CONNECT_IDS.map((key) => ({ key, label: CONNECT_TEXT[key][0], words: CONNECT_TEXT[key][1] }));
+
+export const ADD: SettingsItem[] = [held("browser", `${ADD_CONNECTION}.page`, "connpage.add", "ordinary", NONE, [`setw.page_${ADD_CONNECTION}`], { page: true })];
+
 export const GIT: SettingsItem[] = [
-  card("git.github", { name: "GitHub" }, ["setw.git_host"]),
-  card("git.bitbucket", { name: "Bitbucket" }, ["setw.git_host"]),
-  card("git.forge", "git.forge_add_title", ["setw.git_host"]),
-  card("git.svn", { name: "Subversion" }, ["setw.svn"]),
-  card("git.identity", "git.global_identity_cat", ["setw.git_identity"]),
+  card("git.github", { name: "GitHub" }, ["setw.git_host"], undefined, "github"),
+  card("git.bitbucket", { name: "Bitbucket" }, ["setw.git_host"], undefined, "bitbucket"),
+  card("git.forge", "git.forge_add_title", ["setw.git_host"], undefined, "forges"),
+  card("git.svn", { name: "Subversion" }, ["setw.svn"], undefined, "svn"),
+  card("git.identity", "git.global_identity_cat", ["setw.git_identity"], undefined, "gitidentity"),
 ];
 
 export const OPS: SettingsItem[] = [
@@ -63,7 +80,7 @@ export const OPS: SettingsItem[] = [
   held("agent", "ops.aws.write", "ops.aws_write", "member", SWITCH, ["setw.aws"], { under: { name: "Agent Toolkit for AWS" }, needs: "ops.aws" }),
 ];
 
-export const TRACKER: SettingsItem[] = [card("tracker.jira", { name: "Jira" }, ["setw.tracker"])];
+export const TRACKER: SettingsItem[] = [card("tracker.jira", { name: "Jira" }, ["setw.tracker"], undefined, "jira")];
 
 const CHAT_EVENTS = [
   ["answer-ready", "ops.ev_answer_ready"],
@@ -76,9 +93,9 @@ const CHAT_EVENTS = [
 function chatService(kind: "discord" | "slack", name: string): SettingsItem[] {
   const under = { name };
   const row = (id: string, label: MsgKey, values = SWITCH as SettingsItem["values"]) =>
-    held("agent", `chat.${kind}.${id}`, label, "member", values, ["setw.chat_notify"], { under, needs: `chat.${kind}${id === "mirror" ? ".threads" : ""}` });
+    held("agent", `chat.${kind}.${id}`, label, "member", values, ["setw.chat_notify"], { section: kind, under, needs: `chat.${kind}${id === "mirror" ? ".threads" : ""}` });
   return [
-    card(`chat.${kind}`, under, ["setw.chat_notify"]),
+    card(`chat.${kind}`, under, ["setw.chat_notify"], undefined, kind),
     row("threads", "ops.dc_threads_label"),
     kind === "discord" ? row("mention", "ops.dc_mention_label", TEXT) : row("member-id", "ops.sl_user_label", TEXT),
     row("receive", "ops.dc_receive_label"),
@@ -91,7 +108,7 @@ function chatService(kind: "discord" | "slack", name: string): SettingsItem[] {
 export const CHAT: SettingsItem[] = [
   ...chatService("discord", "Discord"),
   ...chatService("slack", "Slack"),
-  card("chat.teams", { name: "Microsoft Teams" }, ["setw.chat_notify"]),
+  card("chat.teams", { name: "Microsoft Teams" }, ["setw.chat_notify"], undefined, "teams"),
 ];
 
 export const MCP: SettingsItem[] = [

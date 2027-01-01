@@ -750,14 +750,14 @@ const SCENES = [
     settle: 2500,
   },
   {
-    // Settings › Issue tracker before Jira is connected: the two ways in.
+    // Settings › Jira / Confluence before Jira is connected: the two ways in.
     name: "tracker-settings",
     guide: true,
-    // The tab holds one card, so the whole modal would be mostly blank.
+    // The page is short, so the whole modal would be mostly blank.
     clip: ".conns",
-    pad: 0,
+    pad: 10,
     sections: FOCUS_TREE,
-    settings: "tracker",
+    settings: "jira",
     width: 1500,
     height: 900,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
@@ -770,14 +770,14 @@ const SCENES = [
     settle: 4000,
   },
   {
-    // Settings › Chat: a connected Discord card with its notification settings open, Slack not yet.
+    // Settings › Discord, connected, with its notification settings.
     name: "chat-settings",
     guide: true,
     stubEnv: { SHOT_CHAT: "1" },
     clip: ".conns",
-    pad: 0,
+    pad: 10,
     sections: FOCUS_TREE,
-    settings: "chat",
+    settings: "discord",
     width: 1500,
     height: 2000,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
@@ -787,8 +787,7 @@ const SCENES = [
       const items = [...document.querySelectorAll(".acct-item")];
       items.find((el) => /設定|Settings/.test(el.textContent || ""))?.click();
       await new Promise((r) => setTimeout(r, 2000));
-      document.querySelector(".ps-disclosure")?.click();
-      // The tab is longer than the modal's fixed height: let the modal grow so nothing scrolls away.
+      // The page is longer than the modal's fixed height: let the modal grow so nothing scrolls away.
       const m = document.querySelector(".settings-modal");
       if (m) { m.style.height = "auto"; m.style.maxHeight = "none"; }
     })()`,
@@ -1648,27 +1647,23 @@ const SCENES = [
     settle: 2500,
   },
   {
-    // Settings › Git hosting for the user guide's code pages: GitHub not connected yet (its two
-    // ways in), Bitbucket connected with its commit identity, and the saved Subversion servers.
+    // Settings › GitHub for the user guide's code pages: not connected yet (its two ways in), beside
+    // the list with the state of the services that are.
     name: "code-git-hosting",
     guide: true,
     stubEnv: { SHOT_CODE_GUIDE: "1" },
-    clip: ".conns",
+    clip: ".settings-layout",
     pad: 0,
     sections: FOCUS_TREE,
-    settings: "git",
-    width: 1500,
-    height: 1800,
+    settings: "github",
+    width: 1100,
+    height: 680,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
     action: `(async () => {
       document.querySelector(".acct-btn")?.click();
       await new Promise((r) => setTimeout(r, 500));
       const items = [...document.querySelectorAll(".acct-item")];
       items.find((el) => /設定|Settings/.test(el.textContent || ""))?.click();
-      await new Promise((r) => setTimeout(r, 2000));
-      // The tab is longer than the modal's fixed height: let the modal grow so nothing scrolls away.
-      const m = document.querySelector(".settings-modal");
-      if (m) { m.style.height = "auto"; m.style.maxHeight = "none"; }
     })()`,
     settle: 3000,
   },

@@ -102,7 +102,7 @@ af start
 
 ### private リポジトリのクローン（git プロバイダ OAuth）
 
-**設定 → Git ホスティング**から GitHub、Bitbucket、GitLab、Gitea、Forgejo に接続できます。
+**設定 → 接続**から GitHub、Bitbucket、GitLab、Gitea、Forgejo に接続できます。
 GitLab、Gitea、Forgejo は、サーバーの HTTPS URL と個人アクセストークンを使います。
 必要な権限や独自の証明書を使う場合の手順は、[Git のサービスを接続する](https://github.com/k-k1/agent-fleet/blob/main/guide/user/code/connect-git.ja.md)を参照してください。
 

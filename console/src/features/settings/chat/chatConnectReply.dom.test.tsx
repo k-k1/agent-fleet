@@ -50,7 +50,7 @@ const click = async (b: HTMLButtonElement) => {
 // The shared reload as another card on the tab would start it.
 let sharedReload: () => void;
 
-/** The card fed from the shared snapshot, as ChatTab does. */
+/** The card fed from the shared snapshot, as the page of the service does. */
 function Tab({ kind, Card }: { kind: "slack" | "discord"; Card: typeof SlackCard }) {
   const { conns, reload: read } = useConnections();
   sharedReload = read;
@@ -180,7 +180,6 @@ describe.each(cases)("$name connect", ({ kind, Card, put, sent }) => {
       .mockResolvedValue({ [kind]: { connected: true, mode: "channel", channelId: "C-b" } });
     await verify(Card, kind);
     await click(button(t("conn.connect"))!);
-    await click(host!.querySelector<HTMLButtonElement>("button.ps-disclosure")!);
     const ons = Array.from(host!.querySelectorAll("button")).filter((b) => b.textContent?.trim() === t("common.on"));
     await click(ons[ons.length - 1]); // the full-text row
     expect(put.mock.calls.at(-1)![0]).toMatchObject({ channelId: "C-b", fullText: true });
@@ -206,7 +205,7 @@ describe.each(cases)("$name auto-save", ({ kind, Card, put }) => {
   const pressed = () => fullTextButtons().find((b) => b.classList.contains("seg-btn--active"))?.textContent?.trim();
   const press = async (label: string) => click(fullTextButtons().find((b) => b.textContent?.trim() === label)!);
 
-  /** A connected card with its settings open and full text off. */
+  /** A connected card with full text off. */
   async function open() {
     getConnections.mockResolvedValue(saved(false));
     host = document.createElement("div");
@@ -220,7 +219,6 @@ describe.each(cases)("$name auto-save", ({ kind, Card, put }) => {
       ),
     );
     await act(async () => sharedReload());
-    await click(host.querySelector<HTMLButtonElement>("button.ps-disclosure")!);
     expect(pressed()).toBe(t("common.off"));
   }
 

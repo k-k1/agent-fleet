@@ -1,6 +1,6 @@
 ---
 audience: "anyone who wants agents to work with GitLab merge requests or Gitea / Forgejo pull requests"
-source_of_truth: "the glab and tea commands in a session (Agent Fleet's wrappers) and the Console's Settings > \"Git hosting\""
+source_of_truth: "the glab and tea commands in a session (Agent Fleet's wrappers) and the Console's Settings > Connections > \"GitLab / Gitea / Forgejo\""
 ---
 
 # Use the GitLab and Gitea CLIs
@@ -13,7 +13,7 @@ Each call reads your saved connection, so a token you replace in Settings applie
 
 ## Prerequisites
 
-Connect the server in **⚙ Settings → "Git hosting"** ([Connect GitLab, Gitea or Forgejo](../code/connect-git.md#connect-gitlab-gitea-or-forgejo)). The CLIs use the same connection git uses to clone and push, including a server under a sub-path and a [certificate you trusted](../code/connect-git.md#a-server-with-its-own-certificate).
+Connect the server in **⚙ Settings → Connections → "GitLab / Gitea / Forgejo"** ([Connect GitLab, Gitea or Forgejo](../code/connect-git.md#connect-gitlab-gitea-or-forgejo)). The CLIs use the same connection git uses to clone and push, including a server under a sub-path and a [certificate you trusted](../code/connect-git.md#a-server-with-its-own-certificate).
 
 - `glab` uses a **GitLab** connection, `tea` a **Gitea / Forgejo** connection.
 - The command is sent to the server of the repository it is about: the `-R` / `--repo` (glab) or `--remote` / `--repo` (tea) it names, otherwise the working copy's remotes. glab uses `origin` first.

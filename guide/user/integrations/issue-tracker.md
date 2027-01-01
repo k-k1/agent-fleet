@@ -1,6 +1,6 @@
 ---
 audience: "anyone who wants to start work from a Jira issue or a GitHub issue"
-source_of_truth: "the Console's Settings > \"Issue tracker\" and the Issue tracker view's \"Saved queries\""
+source_of_truth: "the Console's Settings > Connections > \"Jira / Confluence\" and the Issue tracker view's \"Saved queries\""
 ---
 
 # Connect an issue tracker
@@ -13,16 +13,16 @@ Agent Fleet fetches the list directly; agents never read the list themselves.
 
 | Source | Where to connect |
 |---|---|
-| Jira | **⚙ Settings** → "**Issue tracker**" |
-| GitHub issues and pull requests | Reuses the GitHub connection in **⚙ Settings** → "**Git hosting**". |
-| Bitbucket pull requests | Reuses the Bitbucket connection in **⚙ Settings** → "**Git hosting**". |
-| GitLab issues and merge requests, Gitea / Forgejo issues and pull requests | Reuses each server's connection in **⚙ Settings** → "**Git hosting**" ([Connect GitLab, Gitea or Forgejo](../code/connect-git.md#connect-gitlab-gitea-or-forgejo)). On Gitea / Forgejo the token also needs `read:issue`. |
+| Jira | **⚙ Settings** → Connections → "**Jira / Confluence**" |
+| GitHub issues and pull requests | Reuses the GitHub connection in **⚙ Settings** → Connections → "**GitHub**". |
+| Bitbucket pull requests | Reuses the Bitbucket connection in **⚙ Settings** → Connections → "**Bitbucket**". |
+| GitLab issues and merge requests, Gitea / Forgejo issues and pull requests | Reuses each server's connection in **⚙ Settings** → Connections → "**GitLab / Gitea / Forgejo**" ([Connect GitLab, Gitea or Forgejo](../code/connect-git.md#connect-gitlab-gitea-or-forgejo)). On Gitea / Forgejo the token also needs `read:issue`. |
 
 ## Connect Jira
 
-Open **⚙ Settings → "Issue tracker"**. If the workspace is stopped, select "**Start workspace**" first (connection credentials are stored inside the workspace).
+Open **⚙ Settings → Connections → "Jira / Confluence"**. If the workspace is stopped, select "**Start workspace**" first (connection credentials are stored inside the workspace).
 
-![The "Issue tracker" tab of Settings. The Jira card, not yet connected, has the buttons "Connect with OAuth" and "Use an API token"](../../assets/tracker-settings-en-light.webp)
+![The Jira / Confluence page of Settings. Jira is not connected yet, and "Ways to connect" has the buttons "Connect with OAuth" and "Use an API token"](../../assets/tracker-settings-en-light.webp)
 
 Two connection methods are available:
 
@@ -33,7 +33,7 @@ Two connection methods are available:
 
 - Create the API token in your Atlassian account settings using "Create API token". Tokens created with "Create API token with scopes" are rejected ("Jira rejected the credentials"); Agent Fleet connects to the site URL, which only accepts classic tokens.
 - If "**Connect with OAuth**" is disabled, the tenant has no Jira OAuth app registered. Ask a tenant administrator to register one or connect with an API token.
-- If one approval covers multiple sites, select the target site under "**Site**" on the card.
+- If one approval covers multiple sites, select the target site under "**Site**" in "**Settings of this connection**".
 - To disconnect, select "**Disconnect**" on the card. Stored credentials are removed from the workspace.
 
 ### When the card shows a warning

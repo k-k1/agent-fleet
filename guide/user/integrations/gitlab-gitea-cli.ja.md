@@ -1,6 +1,6 @@
 ---
 audience: "エージェントに GitLab のマージリクエストや Gitea / Forgejo のプルリクエストを扱ってもらいたい人"
-source_of_truth: "セッションの glab・tea コマンド（Agent Fleet のラッパー）と、Console の設定 >「Git ホスティング」"
+source_of_truth: "セッションの glab・tea コマンド（Agent Fleet のラッパー）と、Console の設定 > 接続 >「GitLab / Gitea / Forgejo」"
 ---
 
 # GitLab と Gitea の CLI を使う
@@ -13,7 +13,7 @@ GitLab、Gitea、Forgejo のサーバーを接続しておくと、エージェ�
 
 ## 前提条件
 
-**⚙ 設定 →「Git ホスティング」** でサーバーを接続します（[GitLab・Gitea・Forgejo を接続する](../code/connect-git.ja.md#gitlabgiteaforgejo-を接続する)）。git がクローンと push に使う接続をそのまま使います。サブパスで公開されたサーバーや、[信頼した証明書](../code/connect-git.ja.md#独自の証明書を使うサーバー)にも対応します。
+**⚙ 設定 → 接続 →「GitLab / Gitea / Forgejo」** でサーバーを接続します（[GitLab・Gitea・Forgejo を接続する](../code/connect-git.ja.md#gitlabgiteaforgejo-を接続する)）。git がクローンと push に使う接続をそのまま使います。サブパスで公開されたサーバーや、[信頼した証明書](../code/connect-git.ja.md#独自の証明書を使うサーバー)にも対応します。
 
 - `glab` は **GitLab**の接続を、`tea` は **Gitea / Forgejo**の接続を使います。
 - コマンドは、対象のリポジトリがあるサーバーに送られます。`-R` / `--repo`（glab）や `--remote` / `--repo`（tea）で指定したもの、なければ作業コピーの remote です。glab は `origin` を優先します。

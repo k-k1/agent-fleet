@@ -14,8 +14,9 @@ import { en } from "../../../lib/i18n/locales/en.ts";
 import { DEFAULTS, TTS_RESET, type Settings } from "../../../lib/settings/prefs.ts";
 import { SettingsScan, unexplained, type NotItem } from "../../../test/settingsItemScan.ts";
 import { CARD_KINDS, PROVIDER_IDS } from "../agents/agentPages.ts";
+import { ADD_CONNECTION, CONNECT_GROUPS, CONNECT_IDS, type ConnectGroup } from "../connect/connectPages.ts";
 import { AGENT_SECTIONS } from "./agents.ts";
-import { PROVIDER_SECTIONS } from "./connections.ts";
+import { CONNECT_SECTIONS, PROVIDER_SECTIONS } from "./connections.ts";
 import { DEPLOYMENT_ITEMS, DEPLOYMENT_SECTIONS } from "./deployment.ts";
 import { SETTINGS_ITEMS, SETTINGS_SECTIONS, type SettingsItem } from "./index.ts";
 import { TENANT_ITEMS, TENANT_SECTIONS } from "./tenant.ts";
@@ -51,10 +52,7 @@ const NOT_ITEMS: NotItem[] = [
     "agents/AccessNotice.tsx#AccessNotice",
     "personal/InstructionsTab.tsx#InstructionsTab",
     "personal/SkillsTab.tsx#SkillsTab",
-    "connect/GitTab.tsx#GitTab",
     "connect/OpsTab.tsx#OpsTab",
-    "connect/TrackerTab.tsx#TrackerTab",
-    "chat/ChatTab.tsx#ChatTab",
     "mcp/McpTab.tsx#McpTab",
     "memory/MemoryTab.tsx#MemoryTab",
     "memory/MemorySnapshotsTab.tsx#MemorySnapshotsTab",
@@ -68,6 +66,7 @@ const NOT_ITEMS: NotItem[] = [
   { at: S + "agents/AgentMapView.tsx#AgentMapView", source: "open(", why: "goes to another page" },
   { at: S + "agents/AgentMapView.tsx#AgentMapView", source: "setAll(", why: "picks what the diagram shows; nothing is saved" },
   { at: S + "agents/AgentProviders.tsx#AgentProviders", source: 'openSettings(shared)', why: "goes to another page" },
+  { at: S + "connect/ConnectFilter.tsx#ConnectFilter", source: "<Choice", why: "picks what the list shows; nothing is saved" },
   { at: S + "credentials/ProviderPage.tsx#ProviderPage", source: "openSettings(kind)", why: "goes to another page" },
   { at: S + "memory/ExternalMemoryHelpLink.tsx#ExternalMemoryHelpLink", source: 'openSettings("tokens")', why: "goes to another page" },
   { at: S + "connect/TokenCapabilities.tsx#TokenCapabilities", source: 'openSettings("memory:settings")', why: "goes to another page" },
@@ -144,7 +143,7 @@ describe("every control in personal settings has an entry", () => {
   });
 
   it("reads every page of the dialog", () => {
-    const pages = [...scan.pages(DIALOG).keys()].filter(Boolean).flatMap((k) => (k === "isAgentPage" ? CARD_KINDS : k === "isProviderPage" ? PROVIDER_IDS : [k]));
+    const pages = [...scan.pages(DIALOG).keys()].filter(Boolean).flatMap((k) => (k === "isAgentPage" ? CARD_KINDS : k === "isProviderPage" ? PROVIDER_IDS : k === "isConnectPage" ? CONNECT_IDS : [k]));
     expect(pages.sort()).toEqual(SETTINGS_SECTIONS.map((s) => s.key).sort());
   });
 });
@@ -275,7 +274,12 @@ describe("the entries", () => {
 
   it("are on a page of the rail, whose order and names the list repeats", () => {
     const rail = /export const GROUPS[\s\S]*?\n\];/.exec(read(DIALOG)!)![0];
-    const items = [...rail.matchAll(/\["(\w+)", "([\w.]+)"\]|(AGENT_SECTIONS|PROVIDER_SECTIONS)\.map/g)].flatMap((m) => (m[3] ? (m[3] === "AGENT_SECTIONS" ? AGENT_SECTIONS : PROVIDER_SECTIONS).map((s) => [s.key, s.label]) : [[m[1], m[2]]]));
+    const lists = { AGENT_SECTIONS, PROVIDER_SECTIONS };
+    const items = [...rail.matchAll(/\[(?:"(\w+)"|(ADD_CONNECTION)), "([\w.]+)"\]|(AGENT_SECTIONS|PROVIDER_SECTIONS)\.map|connectItems\("(\w+)"\)/g)].flatMap(([, key, add, label, list, group]) => {
+      if (list) return lists[list as keyof typeof lists].map((s) => [s.key, s.label]);
+      if (group) return CONNECT_GROUPS[group as ConnectGroup].map((id) => [id, CONNECT_SECTIONS.find((s) => s.key === id)!.label]);
+      return [[add ? ADD_CONNECTION : key, label]];
+    });
     expect(items.length).toBeGreaterThan(30);
     expect(SETTINGS_SECTIONS.map((s) => [s.key, s.label])).toEqual(items);
     const keys = new Set(SETTINGS_SECTIONS.map((s) => s.key));
@@ -318,12 +322,12 @@ describe("the entries", () => {
   });
 
   it("put nothing but the member's own class on a sign-in, a connection or an action", () => {
-    const loose = SETTINGS_ITEMS.filter((i) => i.class !== "member" && ["credentials", "git", "ops", "tracker", "chat", "mcp", "gcp", "tokens", "ssh", "danger", "skills", "instructions"].includes(i.id.startsWith("credentials.") ? "credentials" : i.section));
+    const loose = SETTINGS_ITEMS.filter((i) => i.class !== "member" && ["credentials", ...CONNECT_IDS, "ops", "mcp", "gcp", "tokens", "ssh", "danger", "skills", "instructions"].includes(i.id.startsWith("credentials.") ? "credentials" : i.section));
     expect(loose.map((i) => i.id)).toEqual([]);
   });
 
   it("keep connections, tokens and keys out of a file", () => {
-    const secret = SETTINGS_ITEMS.filter((i) => i.file !== "no" && ["git", "ops", "tracker", "chat", "mcp", "tokens", "ssh"].includes(i.section));
+    const secret = SETTINGS_ITEMS.filter((i) => i.file !== "no" && ([...CONNECT_IDS, "ops", "mcp", "tokens", "ssh"] as string[]).includes(i.section));
     expect(secret.map((i) => i.id)).toEqual([]);
     expect(SETTINGS_ITEMS.filter((i) => i.file !== "no" && i.id.startsWith("assistant.source.")).map((i) => i.id)).toEqual([]);
   });

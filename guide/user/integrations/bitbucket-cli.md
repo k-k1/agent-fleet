@@ -1,6 +1,6 @@
 ---
 audience: "anyone who wants agents to work with Bitbucket pull requests and pipelines"
-source_of_truth: "the bkt command in a session (Agent Fleet's wrapper) and the Console's Settings > \"Git hosting\""
+source_of_truth: "the bkt command in a session (Agent Fleet's wrapper) and the Console's Settings > Connections > \"Bitbucket\""
 ---
 
 # Use the Bitbucket CLI
@@ -13,7 +13,7 @@ Connect Bitbucket Cloud so agents can create, read, and comment on pull requests
 
 ## Prerequisites
 
-Connect Bitbucket Cloud (bitbucket.org) in **⚙ Settings → "Git hosting"**. It shares the same connection git uses to clone and push; see [Connect a Git service](../code/connect-git.md#connect-bitbucket).
+Connect Bitbucket Cloud (bitbucket.org) in **⚙ Settings → Connections → "Bitbucket"**. It shares the same connection git uses to clone and push; see [Connect a Git service](../code/connect-git.md#connect-bitbucket).
 
 - Bitbucket Data Center cannot be connected from Settings; configure it manually under [Use your own setup](#use-your-own-setup).
 - When connecting with "**Connect with an app token**", include the scopes `bkt` requires ([Scopes](#scopes)).
@@ -72,14 +72,14 @@ When you configure `bkt` yourself, it uses that configuration instead.
 
 The connection lacks the permission needed for that command. The error message names the missing permission.
 
-- **OAuth connection**: Ask a tenant administrator to add the permission, then reconnect Bitbucket in **⚙ Settings → "Git hosting"**.
+- **OAuth connection**: Ask a tenant administrator to add the permission, then reconnect Bitbucket in **⚙ Settings → Connections → "Bitbucket"**.
 - **API token connection**: Create a new token with the required scope and paste it into Settings.
 
 Retrying with another credential does not resolve this. A token without pull request scopes can still list repositories, but `bkt pr list` returns `403 Forbidden`.
 
 ### `bkt` says you are not logged in
 
-No connection exists, or the connection is no longer valid. Check that the Bitbucket card in **⚙ Settings → "Git hosting"** reads "**Connected**".
+No connection exists, or the connection is no longer valid. Check that the Bitbucket card in **⚙ Settings → Connections → "Bitbucket"** reads "**Connected**".
 
 - If Bitbucket was connected with a non-email username (a legacy app password), git works but `bkt` does not. Reconnect using "**Connect with an app token**".
 - While [your own setup](#use-your-own-setup) is present, the Agent Fleet connection is not used.

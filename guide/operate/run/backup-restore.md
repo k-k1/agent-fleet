@@ -149,7 +149,7 @@ kubectl -n "$PREFIX-cp" delete pod af-cp-suspend-teams
 
 ### Restored homes
 
-A restored workspace home can likewise bring back a Teams sign-in the member had disconnected. Ask members to check **Settings → "Chat"** after such a restore.
+A restored workspace home can likewise bring back a Teams sign-in the member had disconnected. Ask members to check **Settings → Connections → "Microsoft Teams"** after such a restore.
 
 ## Other deployment types
 

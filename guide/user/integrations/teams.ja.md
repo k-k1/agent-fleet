@@ -1,6 +1,6 @@
 ---
 audience: "エージェントに Microsoft Teams のチャネルを読んだり、投稿したりしてもらいたい人"
-source_of_truth: "Console の設定 >「チャット連携」、投稿の確認カード、スケジュールの「詳細・編集」"
+source_of_truth: "Console の設定 > 接続 >「Microsoft Teams」、投稿の確認カード、スケジュールの「詳細・編集」"
 search_keywords: "チームズ, Microsoft 365, Entra, チャネル, スレッド, 返信"
 ---
 
@@ -16,7 +16,7 @@ Microsoft Teams に一度サインインすると、エージェントが、ユ�
 
 ## 接続する
 
-1. **⚙設定** →「**チャット連携**」を開き、Microsoft Teams のカードで「**Microsoft にサインイン**」を押します。
+1. **⚙設定** → 接続 →「**Microsoft Teams**」を開き、Microsoft Teams のカードで「**Microsoft にサインイン**」を押します。
 2. 開いたタブで、職場のアカウントを使ってサインインします。
 3. 開いたタブを閉じて設定に戻り、カードに自分のアカウントが表示されていることを確かめます。
 

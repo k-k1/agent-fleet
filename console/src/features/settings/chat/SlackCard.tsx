@@ -3,13 +3,14 @@ import { useEffect, useRef, useState } from "react";
 import { errText, raw } from "../../../core/api/client.ts";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { OnOff } from "../parts/controls.tsx";
-import { ProviderCard, StatusPill, Hint, DisconnectButton, IssueLink } from "../parts/providerCard.tsx";
+import { Hint, DisconnectButton, IssueLink } from "../parts/providerCard.tsx";
 import { useTenantStore } from "../../../core/store/tenant.ts";
 import { getLocale, useT } from "../../../lib/i18n/index.ts";
 import { assertBody } from "../workspace/workspaceApi.ts";
 import { getConnections } from "../connect/connectApi.ts";
 import { isOk } from "../api.ts";
 import { inspectSlack, listSlackChannels, putSlackConn, type ChatConn } from "./chatApi.ts";
+import { ConnectBox, ConnectSection } from "../connect/ConnectFrame.tsx";
 import { SettingsPanel, PsRow, CHAT_EVENTS, ALL_EVENTS } from "./chatCardParts.tsx";
 import { useGuardedPoll } from "../../../lib/readGuard.ts";
 import { useReportDirty } from "../parts/dirtyScope.tsx";
@@ -185,14 +186,9 @@ export function SlackCard({ st, reload }: { st: ChatConn | undefined; reload: ()
   };
 
   return (
-    <ProviderCard
-      id="slack"
-      data-settings-item="chat.slack"
-      name="Slack"
-      status={<StatusPill on={!!view}>{view ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
-    >
-      {view ? (
-        <>
+    <>
+      {view && (
+        <ConnectBox>
           <div className="p-who">
             <span className="p-em">{tr(view.mode === "channel" ? "ops.dc_connected_channel" : "ops.dc_connected_dm")}</span>
             {view.botName && <span className="p-pl">{view.botName}</span>}
@@ -200,117 +196,126 @@ export function SlackCard({ st, reload }: { st: ChatConn | undefined; reload: ()
             {view.operator && <span className="p-pl">{tr("ops.dc_pill_operator")}</span>}
             <DisconnectButton onClick={disconnect} />
           </div>
-          <SettingsPanel service="slack">
-            {view.mode === "channel" && (
-              <>
-                <PsRow data-settings-item="chat.slack.threads" label={tr("ops.dc_threads_label")} sub={tr("ops.dc_threads_sub")}>
-                  <OnOff value={threads} onChange={(v) => (setThreads(v), persist({ threads: v }))} />
-                </PsRow>
-                <PsRow data-settings-item="chat.slack.member-id" label={tr("ops.sl_user_label")} sub={tr("ops.sl_user_sub")}>
+        </ConnectBox>
+      )}
+      {!view && (
+        <ConnectSection title="connpage.ways">
+          <ConnectBox>
+            {!insp ? (
+              <div className="p-body">
+                <div className="flow">
                   <input {...NO_AUTOFILL}
                     className="cinput"
-                    type="text"
-                    style={{ maxWidth: "12em" }}
-                    placeholder={tr("ops.sl_user_placeholder")}
-                    value={userId}
-                    onChange={(e) => setUserId(e.target.value)}
-                    onBlur={() => persist()}
+                    type="password"
+                    placeholder={tr("ops.sl_bot_placeholder")}
+                    value={botToken}
+                    onChange={(e) => setBotToken(e.target.value)}
                   />
-                </PsRow>
-                <PsRow data-settings-item="chat.slack.receive" label={tr("ops.dc_receive_label")} sub={tr("ops.sl_receive_sub")}>
-                  <OnOff value={receive} onChange={(v) => (setReceive(v), persist({ receive: v }))} />
-                </PsRow>
-                {threads && (
-                  <PsRow data-settings-item="chat.slack.mirror" label={tr("ops.dc_mirror_label")} sub={tr("ops.dc_mirror_sub")}>
-                    <OnOff value={mirror} onChange={(v) => (setMirror(v), persist({ mirrorInput: v }))} />
-                  </PsRow>
+                </div>
+                <div className="flow">
+                  <input {...NO_AUTOFILL}
+                    className="cinput"
+                    type="password"
+                    placeholder={tr("ops.sl_app_placeholder")}
+                    value={appToken}
+                    onChange={(e) => setAppToken(e.target.value)}
+                  />
+                  <button disabled={busy || !botToken.trim()} onClick={verify}>
+                    {tr("ops.dc_verify")}
+                  </button>
+                </div>
+                <Hint>{tr("ops.sl_hint")}</Hint>
+                <IssueLink url="https://api.slack.com/apps" />
+              </div>
+            ) : (
+              <div className="p-body">
+                <div className="flow">
+                  <span className="p-em">{insp.botName}</span>
+                  {insp.teamName && <span className="p-pl">{insp.teamName}</span>}
+                </div>
+                {dm ? (
+                  <div className="flow">
+                    <input {...NO_AUTOFILL}
+                      className="cinput"
+                      type="text"
+                      placeholder={tr("ops.sl_user_placeholder")}
+                      value={userId}
+                      onChange={(e) => setUserId(e.target.value)}
+                    />
+                    <button disabled={busy || !userId.trim()} onClick={connect}>
+                      {tr("conn.connect")}
+                    </button>
+                  </div>
+                ) : !found ? (
+                  <p className="muted">{tr("ops.sl_waiting_channel")}</p>
+                ) : (
+                  <div className="flow">
+                    <select className="cinput" value={channel} onChange={(e) => setChannel(e.target.value)}>
+                      <option value="">{tr("ops.dc_channel_select")}</option>
+                      {chans!.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.label}
+                        </option>
+                      ))}
+                    </select>
+                    <button disabled={busy || !channel} onClick={connect}>
+                      {tr("conn.connect")}
+                    </button>
+                  </div>
                 )}
-              </>
+                <button className="linklike" onClick={() => setDm(!dm)}>
+                  {tr(dm ? "ops.dc_advanced_channel" : "ops.dc_advanced_dm")}
+                </button>
+              </div>
             )}
-            {CHAT_EVENTS.map(([key, label]) => (
-              <PsRow data-settings-item={`chat.slack.event.${key}`} key={key} label={tr(label as Parameters<typeof tr>[0])}>
-                <OnOff
-                  value={events.includes(key)}
-                  onChange={(on) => {
-                    const next = on ? [...events.filter((k) => k !== key), key] : events.filter((k) => k !== key);
-                    setEvents(next);
-                    persist({ events: next });
-                  }}
+          </ConnectBox>
+        </ConnectSection>
+      )}
+      {view && (
+        <SettingsPanel>
+          {view.mode === "channel" && (
+            <>
+              <PsRow data-settings-item="chat.slack.threads" label={tr("ops.dc_threads_label")} sub={tr("ops.dc_threads_sub")}>
+                <OnOff value={threads} onChange={(v) => (setThreads(v), persist({ threads: v }))} />
+              </PsRow>
+              <PsRow data-settings-item="chat.slack.member-id" label={tr("ops.sl_user_label")} sub={tr("ops.sl_user_sub")}>
+                <input {...NO_AUTOFILL}
+                  className="cinput"
+                  type="text"
+                  style={{ maxWidth: "12em" }}
+                  placeholder={tr("ops.sl_user_placeholder")}
+                  value={userId}
+                  onChange={(e) => setUserId(e.target.value)}
+                  onBlur={() => persist()}
                 />
               </PsRow>
-            ))}
-            <PsRow data-settings-item="chat.slack.full-text" label={tr("ops.dc_fulltext_label")} sub={tr("ops.dc_fulltext_sub")}>
-              <OnOff value={fullText} onChange={(v) => (setFullText(v), persist({ fullText: v }))} />
-            </PsRow>
-          </SettingsPanel>
-        </>
-      ) : !insp ? (
-        <div className="p-body">
-          <div className="flow">
-            <input {...NO_AUTOFILL}
-              className="cinput"
-              type="password"
-              placeholder={tr("ops.sl_bot_placeholder")}
-              value={botToken}
-              onChange={(e) => setBotToken(e.target.value)}
-            />
-          </div>
-          <div className="flow">
-            <input {...NO_AUTOFILL}
-              className="cinput"
-              type="password"
-              placeholder={tr("ops.sl_app_placeholder")}
-              value={appToken}
-              onChange={(e) => setAppToken(e.target.value)}
-            />
-            <button disabled={busy || !botToken.trim()} onClick={verify}>
-              {tr("ops.dc_verify")}
-            </button>
-          </div>
-          <Hint>{tr("ops.sl_hint")}</Hint>
-          <IssueLink url="https://api.slack.com/apps" />
-        </div>
-      ) : (
-        <div className="p-body">
-          <div className="flow">
-            <span className="p-em">{insp.botName}</span>
-            {insp.teamName && <span className="p-pl">{insp.teamName}</span>}
-          </div>
-          {dm ? (
-            <div className="flow">
-              <input {...NO_AUTOFILL}
-                className="cinput"
-                type="text"
-                placeholder={tr("ops.sl_user_placeholder")}
-                value={userId}
-                onChange={(e) => setUserId(e.target.value)}
-              />
-              <button disabled={busy || !userId.trim()} onClick={connect}>
-                {tr("conn.connect")}
-              </button>
-            </div>
-          ) : !found ? (
-            <p className="muted">{tr("ops.sl_waiting_channel")}</p>
-          ) : (
-            <div className="flow">
-              <select className="cinput" value={channel} onChange={(e) => setChannel(e.target.value)}>
-                <option value="">{tr("ops.dc_channel_select")}</option>
-                {chans!.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.label}
-                  </option>
-                ))}
-              </select>
-              <button disabled={busy || !channel} onClick={connect}>
-                {tr("conn.connect")}
-              </button>
-            </div>
+              <PsRow data-settings-item="chat.slack.receive" label={tr("ops.dc_receive_label")} sub={tr("ops.sl_receive_sub")}>
+                <OnOff value={receive} onChange={(v) => (setReceive(v), persist({ receive: v }))} />
+              </PsRow>
+              {threads && (
+                <PsRow data-settings-item="chat.slack.mirror" label={tr("ops.dc_mirror_label")} sub={tr("ops.dc_mirror_sub")}>
+                  <OnOff value={mirror} onChange={(v) => (setMirror(v), persist({ mirrorInput: v }))} />
+                </PsRow>
+              )}
+            </>
           )}
-          <button className="linklike" onClick={() => setDm(!dm)}>
-            {tr(dm ? "ops.dc_advanced_channel" : "ops.dc_advanced_dm")}
-          </button>
-        </div>
+          {CHAT_EVENTS.map(([key, label]) => (
+            <PsRow data-settings-item={`chat.slack.event.${key}`} key={key} label={tr(label as Parameters<typeof tr>[0])}>
+              <OnOff
+                value={events.includes(key)}
+                onChange={(on) => {
+                  const next = on ? [...events.filter((k) => k !== key), key] : events.filter((k) => k !== key);
+                  setEvents(next);
+                  persist({ events: next });
+                }}
+              />
+            </PsRow>
+          ))}
+          <PsRow data-settings-item="chat.slack.full-text" label={tr("ops.dc_fulltext_label")} sub={tr("ops.dc_fulltext_sub")}>
+            <OnOff value={fullText} onChange={(v) => (setFullText(v), persist({ fullText: v }))} />
+          </PsRow>
+        </SettingsPanel>
       )}
-    </ProviderCard>
+    </>
   );
 }

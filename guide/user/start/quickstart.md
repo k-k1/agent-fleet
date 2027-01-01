@@ -70,7 +70,7 @@ Each onboarding step corresponds to a permanent location in the Console:
 | Start workspace | Power button on the workspace action bar |
 | Connect an agent | ⚙ Settings → Agents |
 | Start chatting | the **+** icon (**"New chat"**) in the **"Assistants"** view (on the activity bar) |
-| Connect a git provider | ⚙ Settings → Git hosting |
+| Connect a git provider | ⚙ Settings → Connections |
 | Clone a repository and start a session | **"Start"** on the workspace action bar |
 
 ## Troubleshooting

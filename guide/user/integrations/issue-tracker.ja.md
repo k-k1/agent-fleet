@@ -1,6 +1,6 @@
 ---
 audience: "Jira の課題や GitHub の Issue から作業を始めたい人"
-source_of_truth: "Console の設定 >「課題管理」と、「課題管理」ビューの「保存したクエリ」"
+source_of_truth: "Console の設定 > 接続 >「Jira / Confluence」と、「課題管理」ビューの「保存したクエリ」"
 ---
 
 # 課題管理サービスを接続する
@@ -13,16 +13,16 @@ Jira を接続してクエリを保存すると、左ペインの「**課題管�
 
 | 取得元 | 接続設定の場所 |
 |---|---|
-| Jira | **⚙設定** →「**課題管理**」 |
-| GitHub の Issue とプルリクエスト | **⚙設定** →「**Git ホスティング**」の GitHub 接続を共用します。 |
-| Bitbucket のプルリクエスト | **⚙設定** →「**Git ホスティング**」の Bitbucket 接続を共用します。 |
-| GitLab の Issue とマージリクエスト、Gitea / Forgejo の Issue とプルリクエスト | **⚙設定** →「**Git ホスティング**」の各サーバーの接続を共用します（[GitLab・Gitea・Forgejo を接続する](../code/connect-git.ja.md#gitlabgiteaforgejo-を接続する)）。Gitea / Forgejo では、トークンに `read:issue` も必要です。 |
+| Jira | **⚙設定** → 接続 →「**Jira / Confluence**」 |
+| GitHub の Issue とプルリクエスト | **⚙設定** → 接続 →「**GitHub**」の GitHub 接続を共用します。 |
+| Bitbucket のプルリクエスト | **⚙設定** → 接続 →「**Bitbucket**」の Bitbucket 接続を共用します。 |
+| GitLab の Issue とマージリクエスト、Gitea / Forgejo の Issue とプルリクエスト | **⚙設定** → 接続 →「**GitLab / Gitea / Forgejo**」の各サーバーの接続を共用します（[GitLab・Gitea・Forgejo を接続する](../code/connect-git.ja.md#gitlabgiteaforgejo-を接続する)）。Gitea / Forgejo では、トークンに `read:issue` も必要です。 |
 
 ## Jira を接続する
 
-**⚙設定** →「**課題管理**」を開きます。ワークスペースが停止している場合は、先に「**ワークスペースを起動**」を押します（接続情報はワークスペース内に保存されます）。
+**⚙設定** → 接続 →「**Jira / Confluence**」を開きます。ワークスペースが停止している場合は、先に「**ワークスペースを起動**」を押します（接続情報はワークスペース内に保存されます）。
 
-![設定の「課題管理」タブ。まだ接続していない Jira のカードに「OAuth で接続」と「API トークンで接続」のボタンがある](../../assets/tracker-settings-ja-light.webp)
+![設定の Jira / Confluence のページ。Jira は未接続で、「つなぎ方」に「OAuth で接続」と「API トークンで接続」のボタンがある](../../assets/tracker-settings-ja-light.webp)
 
 接続方法は 2 種類あります。
 
@@ -33,7 +33,7 @@ Jira を接続してクエリを保存すると、左ペインの「**課題管�
 
 - API トークンは、Atlassian のアカウント設定で「Create API token」から発行します。「Create API token with scopes」で作成したトークンは「Jira rejected the credentials」で拒否されます（Agent Fleet はサイトの URL に接続しますが、サイトの URL は classic トークンのみ受け付けます）。
 - 「**OAuth で接続**」が押せない場合は、テナントに Jira の OAuth アプリが登録されていません。テナント管理者に登録を依頼するか、API トークンで接続してください。
-- 1 回の承認で複数のサイトにアクセスできる場合は、カードの「**対象のサイト**」から課題を取得するサイトを選択します。
+- 1 回の承認で複数のサイトにアクセスできる場合は、「**この接続の設定**」の「**対象のサイト**」から課題を取得するサイトを選択します。
 - 接続を解除する場合は、カードの「**切断**」を押します。保存された認証情報はワークスペースから削除されます。
 
 ### カードに注意が出たとき

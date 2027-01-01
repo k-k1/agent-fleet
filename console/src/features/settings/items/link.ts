@@ -2,6 +2,7 @@
 // carries no value, and nothing on the way may save a setting. It gives no access either: the Control
 // Plane answers a page as it does without a link.
 import { FORMER_CREDENTIALS } from "../agents/agentPages.ts";
+import { isFormerConnectPage } from "../connect/connectPages.ts";
 import { useSettingsUI } from "../store.ts";
 import { DEPLOYMENT_ITEMS, DEPLOYMENT_SECTIONS } from "./deployment.ts";
 import { SETTINGS_ITEMS, SETTINGS_SECTIONS } from "./index.ts";
@@ -46,6 +47,6 @@ export function openSettingsItem(id: string, tenant = ""): void {
   }
   const item = settingsItemOf(id);
   // The store knows where the page that is gone leads.
-  const page = item?.section ?? (first === FORMER_CREDENTIALS ? first : SETTINGS_SECTIONS.find((s) => s.key === first)?.key);
+  const page = item?.section ?? (first === FORMER_CREDENTIALS || isFormerConnectPage(first) ? first : SETTINGS_SECTIONS.find((s) => s.key === first)?.key);
   ui.openSettings(page && item?.view ? `${page}:${item.view}` : page, { item: id });
 }

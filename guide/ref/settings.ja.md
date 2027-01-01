@@ -28,7 +28,12 @@ source_of_truth: "個人/テナント設定は Console、デプロイメント�
 | エージェント | | 接続状態 |
 | エージェント | 使っているエージェント・ほかのエージェント | エージェントごとに 1 つのタブ |
 | エージェント | 共有のキーと提供元 | 組織が許可している提供元ごとに 1 つのタブ |
-| 接続 | 接続 | Git ホスティング・運用・監視・課題管理・チャット連携・MCP サーバー（セッションで使う）・AWS プロファイル/SSM・Google Cloud |
+| 接続 | | 接続を追加（まだ接続していないサービスを同じ分類で並べる） |
+| 接続 | Git | サービスごとに 1 ページ: GitHub・Bitbucket・GitLab / Gitea / Forgejo・Subversion・デフォルトのコミット identity |
+| 接続 | チャットと課題 | サービスごとに 1 ページ: Slack・Discord・Microsoft Teams（テナントが提供している場合）・Jira / Confluence |
+| 接続 | 運用と監視 | 運用・監視 |
+| 接続 | クラウド | AWS プロファイル/SSM・Google Cloud |
+| 接続 | ツール | MCP サーバー（セッションで使う） |
 | 接続 | 外部からのアクセス | MCP トークン・接続アプリ・Workspace SSH（デプロイメントが提供している場合） |
 | レポート | | エージェント使用量・サブスク使用量・クラウド費用・稼働時間・MCP 呼び出し数 |
 
@@ -61,10 +66,11 @@ source_of_truth: "個人/テナント設定は Console、デプロイメント�
 | 接続状態 | 期限が切れたログイン。エージェントと使えるモデルの提供元の図。エージェントの表（使える・要対応・未接続・オフの状態、今使える提供元、サブスクリプションの残り）。組織のポリシーで使えない保存済みの認証情報の削除と、自分のスイッチのリセット | [エージェントを選ぶ](../user/agents/choose.ja.md#接続する) |
 | Claude Code・Codex・OpenCode・Antigravity・GitHub Copilot・Pi・Cursor・Grok Build・Kiro・Muse Code・llama.cpp | 組織が許可しているエージェントごとに 1 つのタブ。使っているものが先に並ぶ：オン／オフ、導入と更新（Grok Build・Kiro・Muse Code）、そのエージェントのログイン（OpenCode は課金の選択と OpenCode だけが使うキーも、llama.cpp は自分のサーバーも）、使えるモデルの提供元と支払い方・状態、動作設定：デフォルトの経路、起動時のデフォルト値（モデル・effort・開始モード・権限確認）、使わないモデル、思考とストリーミングの表示、自動再開、Remote Control、通知、アイドル時の圧縮、約 40 万トークンでの自動圧縮、RTK、Muse Code の contributor モード | [エージェントを選ぶ](../user/agents/choose.ja.md#動作設定を選ぶ)、[認証情報を安全に扱う](../user/security/credentials.ja.md) |
 | Anthropic API キー・OpenAI API キー・Gemini API キー・Amazon Bedrock・このデプロイメントのエンジン | 複数のエージェントが使えるキーと接続ごとに 1 つのタブ。支払い方と、使えるエージェントの一覧（読み取り専用）を表示。キーはここで保存・削除する。モデルの経路の印を付けた AWS プロファイルとデプロイメントのエンジンは表示のみ | [エージェントを選ぶ](../user/agents/choose.ja.md#接続する)、[認証情報を安全に扱う](../user/security/credentials.ja.md) |
-| Git ホスティング | GitHub、Bitbucket、GitLab、Gitea、Forgejo の接続、Subversion の認証情報、コミットの作者情報 | [Git のサービスを接続する](../user/code/connect-git.ja.md) |
+| GitHub・Bitbucket・GitLab / Gitea / Forgejo・Subversion・デフォルトのコミット identity | 接続または認証情報と、そのサービスでのコミットの作者情報。ほかに設定がないリポジトリで使う作者情報 | [Git のサービスを接続する](../user/code/connect-git.ja.md) |
 | 運用・監視 | 監視連携 | [監視ツールとつなぐ](../user/integrations/ops-monitoring.ja.md) |
-| 課題管理 | Jira ほか作業項目の取得元 | [課題管理サービスを接続する](../user/integrations/issue-tracker.ja.md) |
-| チャット連携 | Discord / Slack のブリッジ | [Discord・Slack とつなぐ](../user/integrations/chat-bridge.ja.md) |
+| Jira / Confluence | 「課題管理」ビューに課題を出す Jira の接続と、対象のサイト | [課題管理サービスを接続する](../user/integrations/issue-tracker.ja.md) |
+| Slack・Discord | チャットブリッジの接続と、投稿する内容 | [Discord・Slack とつなぐ](../user/integrations/chat-bridge.ja.md) |
+| Microsoft Teams | Microsoft へのサインイン。テナントにアプリがない場合は出ない | [Microsoft Teams を使う](../user/integrations/teams.ja.md) |
 | MCP サーバー（セッションで使う） | エージェントが使える連携サーバーと、カタログが有効な場合の検索と追加 | [セッションに MCP サーバーを追加する](../user/integrations/mcp-servers.ja.md) |
 | AWS プロファイル/SSM | AWS プロファイルとリモートログイン先 | [AWS SSO を使う](../user/integrations/aws-sso.ja.md)・[SSM で EC2 にログインする](../user/integrations/aws-ssm.ja.md) |
 | Google Cloud | `af-gcloud-exec` がコマンドの実行に使う Google Cloud のプロファイル | [Google Cloud を使う](../user/integrations/gcloud.ja.md) |
@@ -116,10 +122,10 @@ source_of_truth: "個人/テナント設定は Console、デプロイメント�
 | エージェントが学んだことを種類をまたいで共有したい | エージェントメモリ（設定） |
 | セッションにほかのセッションの状況を見せたい | 設定不要（全セッションで利用可能）（[セッションに全体を見せる](../user/fleet/fleet-visibility.ja.md)） |
 | 作業中に気づいたことをメモに残させたい | 設定不要（全セッションで利用可能）（[セッションに全体を見せる](../user/fleet/fleet-visibility.ja.md)） |
-| private リポジトリを clone したい | Git ホスティング |
+| private リポジトリを clone したい | 接続 → GitHub など、リポジトリのあるサービス |
 | インシデントの調査を手伝わせたい | 運用・監視 |
-| チケットや Issue から作業を始めたい | 課題管理 |
-| 席を外しても進捗を受け取りたい | チャット連携 |
+| チケットや Issue から作業を始めたい | 接続 → Jira / Confluence |
+| 席を外しても進捗を受け取りたい | 接続 → Slack または Discord |
 | 社内ツールを AI から使わせたい | MCP サーバー（セッションで使う） |
 | 手元の Claude から操作したい | 接続 → MCP トークン・接続アプリ |
 | ワークスペースに SSH で接続したい、紛失したパソコンをサインアウトさせたい | 接続 → Workspace SSH |

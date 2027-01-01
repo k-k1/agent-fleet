@@ -1,6 +1,6 @@
 ---
 audience: "anyone who wants agents to work with Confluence pages"
-source_of_truth: "the confluence command in a session (Agent Fleet's wrapper) and the Console's Settings > \"Issue tracker\""
+source_of_truth: "the confluence command in a session (Agent Fleet's wrapper) and the Console's Settings > Connections > \"Jira / Confluence\""
 ---
 
 # Use Confluence
@@ -13,7 +13,7 @@ Connect Jira so agents can search, read, create, and update Confluence pages wit
 
 ## Prerequisites
 
-Connect Jira in **⚙ Settings → "Issue tracker"**. See [Connect an issue tracker](issue-tracker.md#connect-jira) for the steps.
+Connect Jira in **⚙ Settings → Connections → "Jira / Confluence"**. See [Connect an issue tracker](issue-tracker.md#connect-jira) for the steps.
 
 - With an API token connection, no extra setup is required.
 - With an OAuth connection, the tenant's Atlassian app must include the Confluence scopes. Without them, the Jira card displays a warning.
@@ -62,7 +62,7 @@ confluence --help
 
 ### "Reconnect Jira in Settings"
 
-The connection has expired, was revoked, or lacks Confluence scopes. Check the Jira card in **⚙ Settings → "Issue tracker"** and reconnect Jira.
+The connection has expired, was revoked, or lacks Confluence scopes. Check the Jira card in **⚙ Settings → Connections → "Jira / Confluence"** and reconnect Jira.
 
 ### "may or may not have been …"
 

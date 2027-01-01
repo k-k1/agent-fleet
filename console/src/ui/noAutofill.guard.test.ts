@@ -203,12 +203,12 @@ describe("autofill opt-out guard", () => {
     // one of them back on NO_AUTOFILL, before or after the literal, lowers its count, so each field
     // is pinned on its own.
     const want: Record<string, Record<string, number>> = {
-      "src/features/settings/connect/GitTab.tsx": { username: 1, name: 1, email: 2 },
+      "src/features/settings/connect/GitCards.tsx": { username: 1, name: 1, email: 2 },
       "src/features/settings/connect/IdentityFields.tsx": { name: 1, email: 1 },
       "src/features/scm/ChangesView.tsx": { name: 1, email: 1 },
       "src/features/settings/tenant/tenantMembers.tsx": { email: 1 },
       "src/features/settings/workspace/GcpTab.tsx": { email: 1 },
-      "src/features/settings/connect/TrackerTab.tsx": { email: 1 },
+      "src/features/settings/connect/JiraCard.tsx": { email: 1 },
     };
     for (const [f, counts] of Object.entries(want)) {
       const got: Record<string, number> = {};

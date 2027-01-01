@@ -42,8 +42,8 @@ import { useReportDirty } from "../parts/dirtyScope.tsx";
 // (encrypted secrets) and injected into the MCP server at spawn by `workspace-agent
 // mcp-run` — they never reach the CP. (The two AWS cards store no secret at all: they
 // ride the AWS cred chain.)
-// The chat-bridge connections (Discord / Slack) moved to their own chat integrations tab
-// (ChatTab) — they're notification destinations, not monitoring providers.
+// The chat-bridge connections (Discord / Slack) have pages of their own — they're notification
+// destinations, not monitoring providers.
 export function OpsTab() {
   const tr = useT();
   const wsState = useWorkspaceStore((s) => s.state);

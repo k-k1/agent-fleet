@@ -267,15 +267,6 @@
   margin: 4px 0 6px;
 }
 
-.ps-caret {
-  font-size: 9px;
-  opacity: 0.8;
-}
-
-.ps-body {
-  margin-top: 2px;
-}
-
 /* Stopped-workspace hint above the agent cards: the note + a start button, inline. */
 .agents-ws-hint {
   display: flex;

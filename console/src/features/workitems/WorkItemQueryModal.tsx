@@ -13,7 +13,7 @@ import { useToast } from "../../ui/ToastProvider.tsx";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { t, useT } from "../../lib/i18n/index.ts";
 import { api, errText } from "../../core/api/client.ts";
-import { forgeConns } from "../settings/connect/ForgeCards.tsx";
+import { forgeConns } from "../settings/connect/connLists.ts";
 import { useReposStore } from "../repos/store.ts";
 import { setSetting, useSettings } from "../../lib/settings.ts";
 import { bitbucketRepoList, forgeRepoList, workItemQueryCreate, workItemQueryDelete, workItemQueryUpdate } from "./api.ts";

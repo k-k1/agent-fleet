@@ -1,0 +1,94 @@
+import { DiscordCard } from "../chat/DiscordCard.tsx";
+import { SlackCard } from "../chat/SlackCard.tsx";
+import { TeamsCard } from "../chat/TeamsCard.tsx";
+import type { TeamsConn } from "../chat/chatApi.ts";
+import { ConnectFrame } from "./ConnectFrame.tsx";
+import { svnServers } from "./connLists.ts";
+import type { ConnectAccess } from "./connectAccess.ts";
+import type { JiraConn } from "./connectApi.ts";
+import type { ConnectId } from "./connectPages.ts";
+import { connectState } from "./connectState.ts";
+import { ForgeSection } from "./ForgeCards.tsx";
+import { BitbucketCard, GithubCard, GlobalIdentity, SvnCard } from "./GitCards.tsx";
+import { JiraCard } from "./JiraCard.tsx";
+
+/** ConnectPage is one connected service, or the default commit identity (ADR 0162 decision 8). */
+export function ConnectPage({ id, access }: { id: ConnectId; access: ConnectAccess }) {
+  return (
+    <ConnectFrame id={id} access={access}>
+      <Service id={id} access={access} />
+    </ConnectFrame>
+  );
+}
+
+// Not drawn before the answer is in: a form over a connection that is only not read yet would offer to
+// connect it again.
+function Service({ id, access }: { id: ConnectId; access: ConnectAccess }) {
+  const { conns, apps, reload } = access;
+  if (id === "gitidentity") {
+    return access.identity && (
+      <div data-settings-item="git.identity">
+        <GlobalIdentity identity={access.identity} onSaved={access.setIdentity} />
+      </div>
+    );
+  }
+  if (!conns) return null;
+  // While the tenant's apps are not known the OAuth button is offered: hiding it because the read failed
+  // would leave a screen with no button though the app is registered.
+  const oauth = (app: string) => apps?.[app]?.configured !== false;
+  switch (id) {
+    case "github":
+      return (
+        <div data-settings-item="git.github">
+          <GithubCard
+            st={conns.github}
+            reload={reload}
+            oauthAvailable={oauth("github")}
+            installURL={apps?.github?.app_type === "github_app" ? apps.github.install_url || "" : undefined}
+          />
+        </div>
+      );
+    case "bitbucket":
+      return (
+        <div data-settings-item="git.bitbucket">
+          <BitbucketCard st={conns.bitbucket} reload={reload} oauthAvailable={oauth("bitbucket")} />
+        </div>
+      );
+    case "forges":
+      return (
+        <div data-settings-item="git.forge">
+          <ForgeSection conns={conns} reload={reload} />
+        </div>
+      );
+    case "svn":
+      return (
+        <div data-settings-item="git.svn">
+          <SvnCard servers={svnServers(conns)} reload={reload} />
+        </div>
+      );
+    case "slack":
+      return (
+        <div data-settings-item="chat.slack">
+          <SlackCard st={conns.slack} reload={reload} />
+        </div>
+      );
+    case "discord":
+      return (
+        <div data-settings-item="chat.discord">
+          <DiscordCard st={conns.discord} reload={reload} />
+        </div>
+      );
+    case "teams":
+      return connectState(id, access).is === "absent" ? null : (
+        <div data-settings-item="chat.teams">
+          <TeamsCard st={conns.teams as TeamsConn | undefined} reload={reload} available={!apps || apps.teams?.configured === true} />
+        </div>
+      );
+    case "jira":
+      return (
+        <div data-settings-item="tracker.jira">
+          <JiraCard st={conns.jira as JiraConn | undefined} reload={reload} oauthAvailable={oauth("jira")} />
+        </div>
+      );
+  }
+}

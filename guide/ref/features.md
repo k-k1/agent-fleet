@@ -58,7 +58,7 @@ This catalog lists Agent Fleet features, the minimum [role](roles.md) required t
 | Use `gh`, `bkt`, `glab` and `tea` in a session, already signed in | member | any session | [Use the GitHub CLI](../user/integrations/github-cli.md), [Use the Bitbucket CLI](../user/integrations/bitbucket-cli.md), [Use the GitLab and Gitea CLIs](../user/integrations/gitlab-gitea-cli.md); the list of signed-in CLIs is in [Commands](cli/README.md#cli-authentication) |
 | Use `jira` in a session, already signed in | member | any session | [Use Jira](../user/integrations/jira.md) |
 | Use `confluence` in a session, already signed in (the Jira connection) | member | any session | [Use Confluence](../user/integrations/confluence.md) |
-| Read Microsoft Teams channels and chats, post, send and reply after a confirmation | member | Settings → Chat, then any session | [Use Microsoft Teams](../user/integrations/teams.md) |
+| Read Microsoft Teams channels and chats, post, send and reply after a confirmation | member | Settings → Connections → Microsoft Teams, then any session | [Use Microsoft Teams](../user/integrations/teams.md) |
 | Have a session watch a Teams channel for mentions of you. Claude Code in Terminal (CLI) can reply without a card once you allow it for the watch | member | ask a session with the Teams tools. Replies without a card require the tenant setting | [Use Microsoft Teams](../user/integrations/teams.md#have-a-session-watch-a-channel) |
 | Let a schedule post to one Teams channel or thread without a confirmation (Claude Code, Terminal (CLI)) | member | Schedules → Details / edit | [Use Microsoft Teams](../user/integrations/teams.md#let-a-schedule-post-by-itself) |
 | Edit and delete Jira comments (`jira issue comment edit` / `delete`) | member | any session | [Use Jira](../user/integrations/jira.md#ask-an-agent) |
@@ -105,7 +105,7 @@ This catalog lists Agent Fleet features, the minimum [role](roles.md) required t
 | Engine pills — is the chat / image engine up | member | top bar | [Use lcpp](../user/agents/lcpp.md) |
 | Assistant chat | member | Assistants | [Ask an assistant](../user/chat/assistant.md) |
 | Assistant's daily summary, messages during the day and To do — what waits for you, with buttons to start or answer | member | Assistants → Assistant | [See what waits for you](../user/chat/assistant.md#see-what-waits-for-you) |
-| Chat bridge — Discord / Slack | member | Settings → Chat | [Connect Discord and Slack](../user/integrations/chat-bridge.md) |
+| Chat bridge — Discord / Slack | member | Settings → Connections → Slack, Discord | [Connect Discord and Slack](../user/integrations/chat-bridge.md) |
 | Reply suggestions | member | mirror composer | [Reply to a session](../user/sessions/reply.md#use-reply-suggestions) |
 | Deletion lock | member | session ⋯ menu | [Clear away finished sessions](../user/sessions/cleanup.md#lock-something-against-deletion) |
 | Cleanup and the trash | member | Clean up | [Clear away finished sessions](../user/sessions/cleanup.md#tidy-up-in-bulk-cleanup) |
@@ -126,7 +126,7 @@ Open these options from their tabs in **Settings**. See the [settings reference]
 | Version history of agents' own memory | member | Memory snapshots ([Restore memory from a snapshot](../user/memory/snapshots.md)) |
 | Agent Fleet memory from an agent outside Agent Fleet (off by default) | member | Agent memory → Settings ([Use memory from an external agent](../user/memory/external.md)) |
 | Muse Code contributor mode (off by default) | member | Agents → Muse Code → Behaviour ([Connect Muse Code](../user/agents/muse.md#behavior)) |
-| Git hosting connections | member | Git hosting |
+| Git hosting connections | member | Connections |
 | Internal repositories | member | Internal repos |
 | AWS profiles and SSM | member | AWS profiles/SSM ([Use AWS SSO](../user/integrations/aws-sso.md), [Log in to EC2 with SSM](../user/integrations/aws-ssm.md)) |
 | Google Cloud profiles | member | Google Cloud ([Use Google Cloud](../user/integrations/gcloud.md)) |

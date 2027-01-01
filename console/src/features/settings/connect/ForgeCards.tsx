@@ -5,6 +5,8 @@ import { useToast } from "../../../ui/ToastProvider.tsx";
 import { ProviderCard, StatusPill, DisconnectButton, IssueLink, Hint } from "../parts/providerCard.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { isOk } from "../api.ts";
+import { ConnectBox, ConnectSection } from "./ConnectFrame.tsx";
+import { forgeConns } from "./connLists.ts";
 import { IdentityFields } from "./IdentityFields.tsx";
 import { connectionsProgress, connectionsResetSeq, useConnections } from "../parts/useConnections.ts";
 import type { ProviderConn } from "../../../types/session.ts";
@@ -33,13 +35,6 @@ export const forgeKindLabel = (k: string): string => (k === "gitlab" ? "GitLab" 
 /** The card title: "GitLab" for gitlab.com, otherwise the kind and the server it names. */
 export const forgeName = (f: Pick<ForgeConn, "kind" | "host">): string =>
   f.kind === "gitlab" && f.host === "gitlab.com" ? "GitLab" : `${forgeKindLabel(f.kind)} (${f.host})`;
-
-/** `forges` rides on GET /connections as a LIST, which ConnectionsStatus's index signature (one
- *  ProviderConn per key) cannot express; an Agent from before #5793 sends none. */
-export function forgeConns(c: unknown): ForgeConn[] {
-  const list = (c as { forges?: ForgeConn[] } | null)?.forges;
-  return Array.isArray(list) ? list : [];
-}
 
 // Forge writes out now, and all started so far, across every card.
 let writesOut = 0;
@@ -98,13 +93,17 @@ function tokenPage(kind: ForgeKind, base: string): { url: string; narrow?: strin
 }
 
 export function ForgeSection({ conns, reload }: { conns: unknown; reload: () => void }) {
+  const tr = useT();
   const forges = forgeConns(conns);
   return (
     <>
+      {forges.length === 0 && <p className="muted ds-note">{tr("connpage.no_entries")}</p>}
       {forges.map((f) => (
         <ForgeCard key={f.host} f={f} reload={reload} />
       ))}
-      <ForgeAddCard reload={reload} />
+      <ConnectSection title="git.forge_add_status">
+        <ForgeAddCard reload={reload} />
+      </ConnectSection>
     </>
   );
 }
@@ -118,7 +117,7 @@ function ForgeCard({ f, reload }: { f: ForgeConn; reload: () => void }) {
     reload();
   };
   return (
-    <ProviderCard data-settings-item="git.forge" id={f.kind} name={forgeName(f)} status={<StatusPill on>{tr("conn.connected")}</StatusPill>}>
+    <ProviderCard id={f.kind} name={forgeName(f)} status={<StatusPill on>{tr("conn.connected")}</StatusPill>}>
       <div className="p-who">
         <span className="p-em" title={f.email || f.username || ""}>
           {f.username || tr("conn.connected")}
@@ -218,29 +217,26 @@ function ForgeAddCard({ reload }: { reload: () => void }) {
 
   const link = tokenPage(kind, base);
   return (
-    <ProviderCard data-settings-item="git.forge" id={stage.at === "idle" ? "forge" : kind} name={tr("git.forge_add_title")} status={<StatusPill>{tr("git.forge_add_status")}</StatusPill>}>
+    <ConnectBox>
       {stage.at === "idle" ? (
-        <>
-          <div className="p-desc">{tr("git.forge_desc")}</div>
-          <div className="p-body">
-            <div className="p-opts">
-              <button type="button" className="p-opt" onClick={() => open("gitlab")}>
-                <span className="p-opt-t">
-                  <Icon name="brand:gitlab" />
-                  GitLab
-                </span>
-                <span className="p-opt-s">{tr("git.forge_gitlab_sub")}</span>
-              </button>
-              <button type="button" className="p-opt" onClick={() => open("gitea")}>
-                <span className="p-opt-t">
-                  <Icon name="brand:gitea" />
-                  Gitea / Forgejo
-                </span>
-                <span className="p-opt-s">{tr("git.forge_gitea_sub")}</span>
-              </button>
-            </div>
+        <div className="p-body">
+          <div className="p-opts">
+            <button type="button" className="p-opt" onClick={() => open("gitlab")}>
+              <span className="p-opt-t">
+                <Icon name="brand:gitlab" />
+                GitLab
+              </span>
+              <span className="p-opt-s">{tr("git.forge_gitlab_sub")}</span>
+            </button>
+            <button type="button" className="p-opt" onClick={() => open("gitea")}>
+              <span className="p-opt-t">
+                <Icon name="brand:gitea" />
+                Gitea / Forgejo
+              </span>
+              <span className="p-opt-s">{tr("git.forge_gitea_sub")}</span>
+            </button>
           </div>
-        </>
+        </div>
       ) : stage.at === "form" ? (
         <div className="p-body">
           <div className="flow">
@@ -330,6 +326,6 @@ function ForgeAddCard({ reload }: { reload: () => void }) {
           </div>
         </div>
       )}
-    </ProviderCard>
+    </ConnectBox>
   );
 }

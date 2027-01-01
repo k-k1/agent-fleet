@@ -112,7 +112,7 @@ See [Use read-aloud](read-aloud.md) for how to choose a voice.
 
 Under "**Service notifications**", you can pause forwarding to Discord or Slack without removing the connection.
 
-- Disconnected services show "**Connect in Chat**".
+- Disconnected services show "**Connect**".
 - Switches cannot be toggled while the workspace is stopped.
 - For setup instructions and per-event filtering, see [Connect Discord and Slack](../integrations/chat-bridge.md#choose-which-notifications-arrive).
 

@@ -45,8 +45,8 @@ export function CopilotCard({
           {!st?.connected && (
             <p className="ps-note p-card-note">
               {tr("agents.copilot_not_connected")}{" "}
-              {/* Copilot rides GitHub auth — jump straight to the Git hosting tab. */}
-              <button type="button" className="linklike" onClick={() => useSettingsUI.getState().openSettings("git")}>
+              {/* Copilot rides GitHub auth — jump straight to its page. */}
+              <button type="button" className="linklike" onClick={() => useSettingsUI.getState().openSettings("github")}>
                 {tr("agents.copilot_open_git")}
               </button>
             </p>

@@ -40,7 +40,7 @@ If you did not save credentials during checkout, you do not need to check out ag
 - Entered credentials are verified against the server before saving.
 - If an update fails due to authentication, this dialog opens automatically.
 
-Saved credentials are listed on the Subversion card under **⚙ Settings → Git hosting**.
+Saved credentials are listed on the Subversion card under **⚙ Settings → Connections → Subversion**.
 
 - Add new entries or click **Disconnect** from that card.
 - URLs can be registered at either the repository level or the server level. Longest-prefix matching applies, so repository-specific credentials take precedence over server-wide entries.

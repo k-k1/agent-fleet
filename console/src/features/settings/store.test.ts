@@ -31,13 +31,13 @@ describe("settings modal — last-opened section persistence", () => {
   });
 
   it("restores the last-opened section on a plain open", () => {
-    store.rememberSettingsSection("git");
+    store.rememberSettingsSection("github");
     store.useSettingsUI.getState().openSettings();
-    expect(store.useSettingsUI.getState().settingsSection).toBe("git");
+    expect(store.useSettingsUI.getState().settingsSection).toBe("github");
   });
 
   it("an explicit requested section wins over the remembered one (deep-link)", () => {
-    store.rememberSettingsSection("git");
+    store.rememberSettingsSection("github");
     store.useSettingsUI.getState().openSettings("ssm");
     expect(store.useSettingsUI.getState().settingsSection).toBe("ssm");
   });
@@ -74,7 +74,7 @@ describe("settings modal — section:view requests", () => {
     store.rememberSectionView("memorysnapshots", "targets");
     expect(store.lastSectionView("memory")).toBe("settings");
     expect(store.lastSectionView("memorysnapshots")).toBe("targets");
-    expect(store.lastSectionView("git")).toBe("");
+    expect(store.lastSectionView("github")).toBe("");
   });
 
   it("reads a corrupt stored value as nothing remembered", () => {

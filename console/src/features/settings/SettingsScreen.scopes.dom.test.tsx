@@ -110,7 +110,9 @@ describe("the scopes", () => {
       for (const [key] of g.items) {
         await act(async () => ui.getState().openSettings(key));
         // No catalogue is served here, and without one the rail names no agent and no shared provider.
-        expect([page(), scope()]).toEqual([isCatalogPage(key) ? undefined : key, g.scope]);
+        // The workspace is stopped, so every service stays in the list, but this tenant has no app for Teams.
+        const marked = isCatalogPage(key) ? undefined : key === "teams" ? "addconnection" : key;
+        expect([page(), scope()]).toEqual([marked, g.scope]);
       }
     }
   });
@@ -118,7 +120,7 @@ describe("the scopes", () => {
   it("opens the page last open in the scope, and its first one before that", async () => {
     await open("display");
     await pickScope("connections");
-    expect(page()).toBe("git");
+    expect(page()).toBe("addconnection");
     await pick("mcp");
     await pickScope("me");
     expect(page()).toBe("display");

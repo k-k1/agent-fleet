@@ -1,6 +1,6 @@
 ---
 audience: "エージェントに Confluence のページを扱ってもらいたい人"
-source_of_truth: "セッションの confluence コマンド（Agent Fleet のラッパー）と、Console の設定 >「課題管理」"
+source_of_truth: "セッションの confluence コマンド（Agent Fleet のラッパー）と、Console の設定 > 接続 >「Jira / Confluence」"
 ---
 
 # Confluence を使う
@@ -13,7 +13,7 @@ Jira を接続しておくと、同じ Atlassian の接続を使用して、エ�
 
 ## 前提条件
 
-**⚙設定** →「**課題管理**」で Jira を接続します。手順は [課題管理サービスを接続する](issue-tracker.ja.md#jira-を接続する)を参照してください。
+**⚙設定** → 接続 →「**Jira / Confluence**」で Jira を接続します。手順は [課題管理サービスを接続する](issue-tracker.ja.md#jira-を接続する)を参照してください。
 
 - API トークンで接続している場合、追加の準備は不要です。
 - OAuth で接続している場合は、テナントの Atlassian アプリに Confluence のスコープが必要です。不足していると Jira のカードに警告が表示されます。
@@ -62,7 +62,7 @@ confluence --help
 
 ### 「Reconnect Jira in Settings」と出る
 
-接続の有効期限が切れたか、取り消されているか、Confluence のスコープが不足しています。**⚙設定** →「**課題管理**」の Jira カードを確認し、Jira を再接続してください。
+接続の有効期限が切れたか、取り消されているか、Confluence のスコープが不足しています。**⚙設定** → 接続 →「**Jira / Confluence**」の Jira カードを確認し、Jira を再接続してください。
 
 ### 「may or may not have been …」と出る
 

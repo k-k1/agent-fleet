@@ -47,7 +47,7 @@ The **Changes** pane displays the active commit author. Click it to open **Chang
 
 - Author identity resolves in this order: "Repo override" → "Provider default" → "Global default".
 - Click **Clear** to revert to the provider default.
-- Provider and global defaults are configured under **⚙ Settings → Git hosting** ([Connect a Git service](connect-git.md#choose-the-commit-author)).
+- Provider and global defaults are configured under **⚙ Settings → Connections** ([Connect a Git service](connect-git.md#choose-the-commit-author)).
 
 ## Read the history and diffs
 
