@@ -228,8 +228,9 @@ func discardPreparedTrash(id string) {
 func finishTrashedSession(m session.Meta) {
 	gitx.ReleaseFromDelete(m.Name) // settled; a restore cannot bring the name back before this returns
 	if keepsLocalTranscript(m) {
-		_, _, matched := claude.TranscriptRead(session.UUID(m.Dir, m.Name))
-		for _, p := range append(claude.ConversationLogs(session.UUID(m.Dir, m.Name)), matched...) {
+		slot := session.UUID(m.Dir, m.Name)
+		_, _, matched := claude.TranscriptRead(slot)
+		for _, p := range append(claude.ConversationLogs(slot), claude.RemovableLogs(slot, matched)...) {
 			_ = os.Remove(p)
 		}
 		// The Agent's backup of the log goes with the session; the archive above carries the

@@ -619,7 +619,8 @@ func supersedeBackup(slot string) error {
 	} else if err != nil {
 		return err
 	}
-	return setAside(slotDir)
+	_, err = setAside(slotDir)
+	return err
 }
 
 // RemoveTranscriptBackup deletes everything the backup holds for slot, superseded copies

@@ -1,6 +1,8 @@
 package claude
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -46,7 +48,7 @@ func TestOneLedgerEntryPerChangeOfConversation(t *testing.T) {
 	writeConversation(t, cfg, convB, userRow("b1", "2027-01-01T01:00:00Z", "two"))
 
 	for _, source := range []string{"clear", "clear", "compact", "resume", ""} {
-		if !moveConversation(testSlotSID, convB, source) {
+		if moveConversation(testSlotSID, convB, source) != moveTaken {
 			t.Fatalf("source %q refused", source)
 		}
 	}
@@ -54,7 +56,7 @@ func TestOneLedgerEntryPerChangeOfConversation(t *testing.T) {
 		t.Fatalf("left = %v, want the first conversation once", got)
 	}
 	for _, source := range []string{"", "clear", "compact"} {
-		if moveConversation(testSlotSID, testSlotSID, source) {
+		if moveConversation(testSlotSID, testSlotSID, source) == moveTaken {
 			t.Errorf("a late %q hook of the left conversation was taken", source)
 		}
 	}
@@ -62,7 +64,7 @@ func TestOneLedgerEntryPerChangeOfConversation(t *testing.T) {
 		t.Fatalf("LiveSID = %q after late hooks, want %q", got, convB)
 	}
 	// The member resumes the earlier one: it is current again, and the one left is above it.
-	if !moveConversation(testSlotSID, testSlotSID, "resume") {
+	if moveConversation(testSlotSID, testSlotSID, "resume") != moveTaken {
 		t.Fatal("a resume back was refused")
 	}
 	if got := leftIDs(testSlotSID); !slices.Equal(got, []string{convB}) || LiveSID(testSlotSID) != testSlotSID {
@@ -249,7 +251,7 @@ func TestLateHooksOfRetiredConversationsAreIgnored(t *testing.T) {
 	writeConversation(t, cfg, testSlotSID, userRow("a1", "2027-01-01T00:00:00Z", "one"))
 	at := time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
 	move := func(id, source string, sec int) bool {
-		return moveConversationAt(testSlotSID, id, source, at.Add(time.Duration(sec)*time.Second))
+		return moveConversationAt(testSlotSID, id, source, at.Add(time.Duration(sec)*time.Second)) == moveTaken
 	}
 	// Two resets in a row: B never had anything in it.
 	move(convB, "clear", 1)
@@ -287,7 +289,7 @@ func TestTheLedgerReadsOnlyThisSessionsLogs(t *testing.T) {
 	session.WriteMeta(other)
 	theirs := session.UUID(other.Dir, other.Name)
 	writeConversation(t, cfg, theirs, userRow("t", "2027-01-01T00:00:00Z", "theirs"))
-	if moveConversation(testSlotSID, "../../x", "clear") || moveConversation(testSlotSID, "*", "clear") {
+	if moveConversation(testSlotSID, "../../x", "clear") == moveTaken || moveConversation(testSlotSID, "*", "clear") == moveTaken {
 		t.Error("something that is no id was taken")
 	}
 	if err := chains.Write(testSlotSID, conversationChain{Current: "../x", Left: []leftConversation{
@@ -395,4 +397,150 @@ func forgetPaths() {
 	jsonlMemo.mu.Lock()
 	defer jsonlMemo.mu.Unlock()
 	jsonlMemo.seen = nil
+}
+
+// Ids borrowed from another session are not recorded, and a ledger that names one reads nothing of it.
+func TestAnotherSessionsIDsAreNotTaken(t *testing.T) {
+	cfg := isolateSlot(t)
+	writeConversation(t, cfg, testSlotSID, userRow("a1", "2027-01-01T00:00:00Z", "one"))
+	other := session.Meta{Name: "other", Kind: session.KindClaude, Dir: t.TempDir()}
+	session.WriteMeta(other)
+	theirs := session.UUID(other.Dir, other.Name)
+	writeConversation(t, cfg, convC, userRow("c1", "2027-01-01T00:00:00Z", "theirs now"))
+	if moveConversation(theirs, convC, "clear") != moveTaken {
+		t.Fatal("setup")
+	}
+	for _, id := range []string{theirs, convC} {
+		if got := moveConversation(testSlotSID, id, "resume"); got != moveForeign {
+			t.Errorf("%s: %v", id, got)
+		}
+	}
+	if LiveSID(testSlotSID) != testSlotSID {
+		t.Errorf("live = %q", LiveSID(testSlotSID))
+	}
+	for _, id := range []string{theirs, convC} {
+		if err := chains.Write(testSlotSID, conversationChain{Current: id, Left: []leftConversation{{ID: id, Lines: 1}}}); err != nil {
+			t.Fatal(err)
+		}
+		_, path, _, h := ReadHistory(testSlotSID, false)
+		if !strings.Contains(path, testSlotSID) || len(h.Load(0, len(h.Lines))) != 0 {
+			t.Errorf("%s: read %s", id, path)
+		}
+	}
+	if got := RemovableLogs(testSlotSID, rawJSONLPaths(convC)); len(got) != 0 {
+		t.Errorf("a delete would take %v", got)
+	}
+}
+
+// A project directory that is a link out of the projects directory is neither read as a left
+// conversation nor removed.
+func TestALogBehindALinkedDirectoryIsLeftAlone(t *testing.T) {
+	cfg := isolateSlot(t)
+	outside := t.TempDir()
+	p := filepath.Join(outside, convC+".jsonl")
+	if err := os.WriteFile(p, []byte(userRow("c", "2027-01-01T00:00:00Z", "x")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeConversation(t, cfg, convB, userRow("b", "2027-01-01T00:00:00Z", "kept"))
+	if err := os.Symlink(outside, filepath.Join(cfg, "projects", "-elsewhere")); err != nil {
+		t.Fatal(err)
+	}
+	if err := chains.Write(testSlotSID, conversationChain{Left: []leftConversation{{ID: convB, Lines: 1}, {ID: convC, Lines: 1}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ConversationLogs(testSlotSID); len(got) != 1 {
+		t.Errorf("logs = %v", got)
+	}
+	if got := RemovableLogs(testSlotSID, []string{filepath.Join(cfg, "projects", "-elsewhere", convC+".jsonl")}); len(got) != 0 {
+		t.Errorf("a delete would take %v", got)
+	}
+}
+
+// A change that cannot be recorded is not one: the caller drops the hook.
+func TestAnUnrecordedSwitchIsNotTaken(t *testing.T) {
+	cfg := isolateSlot(t)
+	writeConversation(t, cfg, testSlotSID, userRow("a1", "2027-01-01T00:00:00Z", "one"))
+	failLedgerWrites(t)
+	if got := moveConversation(testSlotSID, convB, "clear"); got != moveFailed {
+		t.Errorf("result %v", got)
+	}
+	if LiveSID(testSlotSID) != testSlotSID || sids.Read(testSlotSID) != "" {
+		t.Errorf("live %q sid %q", LiveSID(testSlotSID), sids.Read(testSlotSID))
+	}
+}
+
+// A fresh start whose ledger cannot be written leaves the conversation where it was.
+func TestAFreshStartThatCannotBeRecordedSetsNothingAside(t *testing.T) {
+	cfg := isolateSlot(t)
+	writeConversation(t, cfg, testSlotSID, userRow("a1", "2027-01-01T00:00:00Z", "one"))
+	moveConversation(testSlotSID, convB, "clear")
+	cur := writeConversation(t, cfg, convB, userRow("b1", "2027-01-01T01:00:00Z", "two"))
+	forgetPaths()
+	failLedgerWrites(t)
+	if err := StartFresh(testSlotSID); err == nil {
+		t.Fatal("no error")
+	}
+	if _, err := os.Stat(cur); err != nil || LiveSID(testSlotSID) != convB {
+		t.Errorf("current log %v, live %q", err, LiveSID(testSlotSID))
+	}
+}
+
+// The first reset arriving between the two reads gives the old conversation alone or the new one with
+// it above, never the new one alone.
+func TestAResetDuringAReadKeepsTheHistory(t *testing.T) {
+	cfg := isolateSlot(t)
+	writeConversation(t, cfg, testSlotSID, userRow("a1", "2027-01-01T00:00:00Z", "one"))
+	writeConversation(t, cfg, convB, userRow("b1", "2027-01-01T01:00:00Z", "two"))
+	defer func(old func()) { afterSidRead = old }(afterSidRead)
+	afterSidRead = func() {
+		afterSidRead = func() {}
+		moveConversation(testSlotSID, convB, "clear")
+	}
+	_, path, _, h := ReadHistory(testSlotSID, false)
+	if !strings.Contains(path, convB) || h.Base != 2 {
+		t.Errorf("read %s above %d lines", path, h.Base)
+	}
+}
+
+// A window of the current conversation opens no left log, whatever their number.
+func TestALiveReadOpensNoLeftLog(t *testing.T) {
+	cfg := isolateSlot(t)
+	chain := conversationChain{Current: convB}
+	for i := range 20 {
+		id := fmt.Sprintf("11111111-0000-4000-8000-%012d", i)
+		writeConversation(t, cfg, id, userRow("u"+id, "2027-01-01T00:00:00Z", "x"))
+		chain.Left = append(chain.Left, leftConversation{ID: id, Lines: 1})
+	}
+	if err := chains.Write(testSlotSID, chain); err != nil {
+		t.Fatal(err)
+	}
+	writeConversation(t, cfg, convB, userRow("b1", "2027-01-01T01:00:00Z", "two"))
+	opened := 0
+	defer func(old func(string) [][]byte) { readLeft = old }(readLeft)
+	readLeft = func(p string) [][]byte { opened++; return readJSONLLines(p) }
+	_, _, _, h := ReadHistory(testSlotSID, true)
+	h.Load(h.Base, len(h.Lines))
+	if opened != 0 || h.Base != 40 {
+		t.Errorf("opened %d, base %d", opened, h.Base)
+	}
+}
+
+// Parts of a block that arrived in part only are all given again.
+func TestAPartOfTheBlockIsNotTheBlock(t *testing.T) {
+	part := func(n int) []byte {
+		return []byte(fmt.Sprintf(`{"attachment":{"type":"hook_additional_context","content":["%s, part %d of 2)"]}}`, ResetBlockMarker, n))
+	}
+	if holdsBlock([][]byte{part(1)}) || holdsBlock([][]byte{part(2), part(2)}) {
+		t.Error("one part counted as the block")
+	}
+	if !holdsBlock([][]byte{part(2), part(1)}) {
+		t.Error("both parts not counted")
+	}
+}
+
+func failLedgerWrites(t *testing.T) {
+	t.Helper()
+	old := writeChain
+	writeChain = func(string, conversationChain) error { return errors.New("disk full") }
+	t.Cleanup(func() { writeChain = old })
 }

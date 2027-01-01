@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"log"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
@@ -61,6 +64,9 @@ const ResetBlockMarker = "(project context, given again"
 // An id goes into a path and a glob: no separator and no metacharacter.
 var conversationID = regexp.MustCompile(`^[0-9A-Za-z-]{1,64}$`)
 
+// writeChain is the ledger's commit, a variable so that a test can make it fail.
+var writeChain = func(slot string, c conversationChain) error { return chains.Write(slot, c) }
+
 // hookStartedAt stands for when claude sent the event a hook process handles. Hooks of later events
 // are later processes.
 var hookStartedAt = time.Now()
@@ -93,36 +99,47 @@ func recordedID(slot string) string {
 	return slot
 }
 
-// moveConversation records that claude now writes slot's conversation under live. false: the hook
-// that says so is late, and nothing it announces may be acted on. source is a SessionStart hook's,
-// "" for every other hook; only a resume goes back to a conversation already left.
+// moveResult is what a hook's announcement of an id came to.
+type moveResult int
+
+const (
+	moveTaken   moveResult = iota // the slot is under the id now, recorded
+	moveStale                     // the hook is late: nothing it says may be acted on
+	moveFailed                    // the change could not be recorded: likewise, and the next hook tries again
+	moveForeign                   // the id is another session's: the hook is this pane's, the id is not recorded
+)
+
+// moveConversation records that claude now writes slot's conversation under live. source is a
+// SessionStart hook's, "" for every other hook; only a resume goes back to a conversation already left.
 //
 // Hooks run as processes of their own, several at once, hence the file lock.
-func moveConversation(slot, live, source string) bool {
+func moveConversation(slot, live, source string) moveResult {
 	return moveConversationAt(slot, live, source, hookStartedAt)
 }
 
-func moveConversationAt(slot, live, source string, at time.Time) bool {
+func moveConversationAt(slot, live, source string, at time.Time) moveResult {
 	if !conversationID.MatchString(live) {
-		return false
+		return moveStale
 	}
 	unlock, err := fstore.Lock(chains.Path(slot) + ".lock")
 	if err != nil {
-		// Nothing is known and nothing is changed: the next hook records it.
 		log.Printf("claude: conversation ledger of %s: %v", slot, err)
-		return true
+		return moveFailed
 	}
 	defer unlock()
-	cur := recordedID(slot)
+	cur := LiveRecorded(slot)
 	if cur == live {
-		return true
+		return moveTaken
+	}
+	if otherSlot(slot, live) || claimedIDs(slot)[live] {
+		return moveForeign
 	}
 	chain, _ := readChain(slot)
 	left := func(id string) int {
 		return slices.IndexFunc(chain.Left, func(c leftConversation) bool { return c.ID == id })
 	}
 	if at.UnixNano() < chain.MovedAt || (source != "resume" && slices.Contains(chain.Retired, live)) {
-		return false
+		return moveStale
 	}
 	// A conversation nothing was said in leaves no divider: there is nothing above it.
 	lines, _, _ := readConversation(byMtime(leftPaths(slot, cur)), false)
@@ -138,10 +155,10 @@ func moveConversationAt(slot, live, source string, at time.Time) bool {
 	chain.Retired = retire(chain.Retired, cur, live)
 	chain.Current = live
 	chain.MovedAt = at.UnixNano()
-	if err := chains.Write(slot, chain); err != nil {
+	if err := writeChain(slot, chain); err != nil {
 		// The sid ledger stays as it was too, so that the two do not disagree.
 		log.Printf("claude: conversation ledger of %s: %v", slot, err)
-		return true
+		return moveFailed
 	}
 	// Kept for an Agent from before the conversation ledger.
 	if live == slot {
@@ -149,7 +166,15 @@ func moveConversationAt(slot, live, source string, at time.Time) bool {
 	} else {
 		sids.Write(slot, live)
 	}
-	return true
+	return moveTaken
+}
+
+// LiveRecorded is recordedID without an id that belongs to another slot by its shape.
+func LiveRecorded(slot string) string {
+	if id := recordedID(slot); !otherSlot(slot, id) {
+		return id
+	}
+	return slot
 }
 
 // retire adds left to the retired ids and takes back, which is current again, out of them.
@@ -159,29 +184,85 @@ func retire(ids []string, left, back string) []string {
 	return ids[max(0, len(ids)-maxRetired):]
 }
 
-// leftPaths are the logs under id that may be read and removed as a conversation of slot: plain
-// files, so that a link cannot point either at something else.
+// leftPaths are the logs under id that may be read and removed as a conversation of slot.
 func leftPaths(slot, id string) []string {
+	return plainLogs(rawJSONLPathsIn(id, session.CWDForUUID(slot)))
+}
+
+// plainLogs keeps the plain files that really are under claude's projects directory: a link, theirs
+// or a directory's above them, must not point a read or a removal at something else.
+func plainLogs(paths []string) []string {
+	root, err := filepath.EvalSymlinks(filepath.Join(ConfigDir(), "projects"))
+	if err != nil {
+		return nil
+	}
 	var out []string
-	for _, p := range rawJSONLPathsIn(id, session.CWDForUUID(slot)) {
-		if fi, err := os.Lstat(p); err == nil && fi.Mode().IsRegular() {
+	for _, p := range paths {
+		fi, err := os.Lstat(p)
+		if err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		if real, err := filepath.EvalSymlinks(p); err == nil && strings.HasPrefix(real, root+string(filepath.Separator)) {
 			out = append(out, p)
 		}
 	}
 	return out
 }
 
-// claimedByOther reports whether another claude session owns id: its own, or the one it writes now.
-func claimedByOther(slot, id string) bool {
+// RemovableLogs are the logs among paths that a delete of slot's session may take.
+func RemovableLogs(slot string, paths []string) []string {
+	claimed := claimedIDs(slot)
+	return slices.DeleteFunc(plainLogs(paths), func(p string) bool {
+		id := strings.TrimSuffix(filepath.Base(p), ".jsonl")
+		return otherSlot(slot, id) || claimed[id]
+	})
+}
+
+// otherSlot reports whether id is the shape of a slot's id (session.UUID is version 5, claude's own
+// ids are version 4) and not slot's.
+func otherSlot(slot, id string) bool { return id != slot && len(id) == 36 && id[14] == '5' }
+
+// claimedIDs are the ids the other claude sessions write or have left.
+func claimedIDs(slot string) map[string]bool {
+	out := map[string]bool{}
 	for _, m := range session.ListMetas() {
 		if m.Kind != session.KindClaude {
 			continue
 		}
-		if other := session.UUID(m.Dir, m.Name); other != slot && (other == id || recordedID(other) == id) {
-			return true
+		other := session.UUID(m.Dir, m.Name)
+		if other == slot {
+			continue
+		}
+		out[other] = true
+		out[sids.Read(other)] = true
+		if c, ok := readChain(other); ok {
+			out[c.Current] = true
+			for _, l := range c.Left {
+				out[l.ID] = true
+			}
 		}
 	}
-	return false
+	delete(out, "")
+	return out
+}
+
+// afterSidRead lets a test put a reset between snapshot's two reads.
+var afterSidRead = func() {}
+
+// snapshot is which conversation slot is in and what it left, from one reading. The sid ledger is
+// read first: it is written after the conversation ledger, so a value of it that is new comes with a
+// ledger that is new too.
+func snapshot(slot string) (live string, chain conversationChain, ok bool) {
+	sid := sids.Read(slot)
+	afterSidRead()
+	chain, ok = readChain(slot)
+	if ok && chain.Current != "" && !otherSlot(slot, chain.Current) {
+		return chain.Current, chain, ok
+	}
+	if sid != slot && conversationID.MatchString(sid) && !otherSlot(slot, sid) && len(rawJSONLPathsIn(sid, session.CWDForUUID(slot))) > 0 {
+		return sid, chain, ok
+	}
+	return slot, chain, ok
 }
 
 // NeedsBlock reports whether slot's current conversation id was started by leaving another, has no
@@ -192,77 +273,124 @@ func NeedsBlock(slot, id string) bool {
 		return false
 	}
 	lines, _, _ := readConversation(byMtime(leftPaths(slot, id)), false)
-	return !slices.ContainsFunc(lines, func(ln []byte) bool {
-		return bytesContains(ln, `"hook_additional_context"`) && bytesContains(ln, ResetBlockMarker)
-	})
+	return !holdsBlock(lines)
+}
+
+var blockPart = regexp.MustCompile(regexp.QuoteMeta(ResetBlockMarker) + `, part (\d+) of (\d+)\)`)
+
+// holdsBlock reports whether every part of a block given again is in the log. A hook that failed
+// left a part out, and then the whole block is given again.
+func holdsBlock(lines [][]byte) bool {
+	seen := map[string]map[string]bool{} // number of parts → the parts found
+	for _, ln := range lines {
+		if !bytesContains(ln, `"hook_additional_context"`) {
+			continue
+		}
+		for _, m := range blockPart.FindAllSubmatch(ln, -1) {
+			total := string(m[2])
+			if seen[total] == nil {
+				seen[total] = map[string]bool{}
+			}
+			seen[total][string(m[1])] = true
+			if strconv.Itoa(len(seen[total])) == total {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // freshConversation moves a slot whose earlier conversations are kept to a new id, for a fresh
-// start: the slot's own id is one of them, or may become one.
+// start: the slot's own id is one of them, or may become one. The caller holds the ledger's lock.
 func freshConversation(slot, cur, next string) error {
 	chain, _ := readChain(slot)
 	chain.Retired = retire(chain.Retired, cur, next)
 	chain.Current = next
 	chain.MovedAt = time.Now().UnixNano()
-	return chains.Write(slot, chain)
+	return writeChain(slot, chain)
 }
 
 // forgetCurrent drops the ledger of a slot with nothing to keep that is started over.
-func forgetCurrent(slot string) {
+func forgetCurrent(slot string) error {
 	if err := os.Remove(chains.Path(slot)); err != nil && !os.IsNotExist(err) {
-		log.Printf("claude: conversation ledger of %s: %v", slot, err)
+		return err
 	}
+	return nil
 }
 
 // segment is a left conversation as the mirror lays it out: n lines, then the divider. The lines
-// are those of the log at path; with no path (the log is gone, or is another session's) they stay
-// empty, so that no line after them changes its number.
+// are those of its log; with none (it is gone, or is another session's) they stay empty, so that no
+// line after them changes its number. A log is opened only for a window that reaches it.
 type segment struct {
-	left leftConversation
-	path string
-	n    int
+	left  leftConversation
+	paths []string
+	n     int
 }
 
-func segmentsOf(slot string, chain conversationChain, live string) []segment {
+// readLeft reads a left log, a variable so that a test can see which are opened.
+var readLeft = readJSONLLines
+
+func (s segment) gone() bool { return len(s.paths) == 0 }
+
+// path is the log that holds the conversation: the choice made when it was left, since the newest
+// may be a stub beside it.
+func (s segment) path() string {
+	switch len(s.paths) {
+	case 0:
+		return ""
+	case 1:
+		return s.paths[0]
+	}
+	_, p, _ := readConversationWith(byMtime(s.paths), func(p string) ([][]byte, error) { return readLeft(p), nil })
+	return p
+}
+
+func segmentsOf(slot string, chain conversationChain, live string, claimed map[string]bool) []segment {
 	var out []segment
+	total := 0
 	for _, c := range chain.Left {
 		if c.ID == live {
 			continue
 		}
-		s := segment{left: c, n: c.Lines}
-		if !claimedByOther(slot, c.ID) {
-			switch paths := byMtime(leftPaths(slot, c.ID)); len(paths) {
-			case 0:
-			case 1:
-				s.path = paths[0]
-			default:
-				// The same choice as when it was left: the newest may be a stub beside the conversation.
-				_, s.path, _ = readConversation(paths, false)
-			}
+		s := segment{left: c, n: min(c.Lines, maxLeftLines-total)}
+		total += s.n
+		if !claimed[c.ID] && !otherSlot(slot, c.ID) {
+			s.paths = leftPaths(slot, c.ID)
 		}
 		out = append(out, s)
 	}
 	return out
 }
 
-func segments(slot string) []segment {
-	chain, ok := readChain(slot)
+// conversations is snapshot with the left conversations laid out, and with another session's id not
+// taken for the current one.
+func conversations(slot string) (live string, segs []segment) {
+	live, chain, ok := snapshot(slot)
 	if !ok {
-		return nil
+		return live, nil
 	}
-	return segmentsOf(slot, chain, LiveSID(slot))
+	claimed := claimedIDs(slot)
+	if live != slot && claimed[live] {
+		live = slot
+	}
+	return live, segmentsOf(slot, chain, live, claimed)
 }
 
-func (s segment) lines() [][]byte {
+func segments(slot string) []segment {
+	_, segs := conversations(slot)
+	return segs
+}
+
+func (s segment) lines(path string) [][]byte {
 	out := make([][]byte, s.n)
-	if s.n > 0 && s.path != "" {
-		copy(out, readJSONLLines(s.path))
+	if s.n > 0 && path != "" {
+		copy(out, readLeft(path))
 	}
 	return out
 }
 
 func (s segment) divider() []byte {
-	b, _ := json.Marshal(map[string]any{"type": resetLineType, "timestamp": s.left.At, "gone": s.path == ""})
+	b, _ := json.Marshal(map[string]any{"type": resetLineType, "timestamp": s.left.At, "gone": s.gone()})
 	return b
 }
 
@@ -282,25 +410,17 @@ type History struct {
 // HistoryOf lays current, the live conversation's lines, after the slot's left ones.
 func HistoryOf(slot string, current [][]byte) History { return historyOf(segments(slot), current) }
 
-// ReadHistory reads the current conversation and lays it after the left ones, both from one reading
-// of the ledger: a reset between two readings would put a conversation in both places. read is
-// TranscriptRead's or TranscriptPoll's line reader.
+// ReadHistory reads the current conversation and lays it after the left ones, both from one
+// snapshot: a reset between two readings would put a conversation in both places, or drop one. poll
+// says to read as TranscriptPoll does.
 func ReadHistory(slot string, poll bool) (current [][]byte, path string, matched []string, h History) {
-	chain, ok := readChain(slot)
-	live := chain.Current
-	if live == "" {
-		live = LiveSID(slot)
-	}
+	live, segs := conversations(slot)
 	matched = byMtime(rawJSONLPathsIn(live, session.CWDForUUID(slot)))
 	read := func(p string) ([][]byte, error) { return readJSONLLinesErr(p, false) }
 	if poll {
 		read = readPolled
 	}
 	current, path, _ = readConversationWith(matched, read)
-	var segs []segment
-	if ok {
-		segs = segmentsOf(slot, chain, live)
-	}
 	return current, path, matched, historyOf(segs, current)
 }
 
@@ -331,7 +451,7 @@ func historyOf(segs []segment, current [][]byte) History {
 // hold nothing, and a client paging back through them would fetch empty pages.
 func (h History) Widen(lo int) int {
 	for i, s := range h.segs {
-		if s.path == "" && lo > h.starts[i] && lo < h.starts[i]+s.n {
+		if s.gone() && lo > h.starts[i] && lo < h.starts[i]+s.n {
 			return h.starts[i]
 		}
 	}
@@ -350,12 +470,13 @@ func (h History) Load(lo, hi int) []HistorySeg {
 	var out []HistorySeg
 	for i, s := range h.segs {
 		start := h.starts[i]
-		if s.path == "" || s.n == 0 || start >= hi || start+s.n <= lo {
+		if s.gone() || s.n == 0 || start >= hi || start+s.n <= lo {
 			continue
 		}
-		lines := s.lines()
+		path := s.path()
+		lines := s.lines(path)
 		copy(h.Lines[start:], lines)
-		out = append(out, HistorySeg{Start: start, Path: s.path, Lines: lines})
+		out = append(out, HistorySeg{Start: start, Path: path, Lines: lines})
 	}
 	return out
 }
@@ -399,8 +520,8 @@ func wholeHistory(h History) History {
 func ConversationLogs(slot string) []string {
 	var out []string
 	for _, s := range segments(slot) {
-		if s.path != "" {
-			out = append(out, s.path)
+		if p := s.path(); p != "" {
+			out = append(out, p)
 		}
 	}
 	return out

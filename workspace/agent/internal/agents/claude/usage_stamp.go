@@ -20,8 +20,15 @@ var _ agents.UsageSourcer = agentImpl{}
 // describes the files the turns came from. A session with no transcript gets a source with no
 // stamp and no turns, and costs no second search.
 func (agentImpl) UsageSource(m session.Meta) (agents.UsageSource, bool) {
-	paths := jsonlPaths(session.UUID(m.Dir, m.Name))
-	left := ConversationLogs(session.UUID(m.Dir, m.Name))
+	slot := session.UUID(m.Dir, m.Name)
+	live, segs := conversations(slot)
+	paths := rawJSONLPathsIn(live, session.CWDForUUID(slot))
+	var left []string
+	for _, s := range segs {
+		if p := s.path(); p != "" {
+			left = append(left, p)
+		}
+	}
 	// A conversation that was just reset has no log yet, and what was said before it is still spend.
 	if len(paths) == 0 && len(left) == 0 {
 		return agents.UsageSource{Turns: func() ([]transcript.Turn, bool) { return nil, true }}, true

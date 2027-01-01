@@ -4,11 +4,13 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
@@ -102,6 +104,11 @@ func StartFreshIfLost(slot string) (bool, error) {
 }
 
 func startFreshLocked(slot string) error {
+	unlock, err := fstore.Lock(chains.Path(slot) + ".lock")
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	// What was said before a reset stays: only the conversation that is current is set aside, and
 	// the new one takes an id of its own, since the slot's id may be one of those kept.
 	chain, _ := readChain(slot)
@@ -110,15 +117,25 @@ func startFreshLocked(slot string) error {
 	if !keep {
 		ids[slot] = true
 	}
+	var aside [][2]string // from, to
+	restore := func() {
+		for _, r := range aside {
+			if err := os.Rename(r[1], r[0]); err != nil {
+				log.Printf("claude: put %s back: %v", r[0], err)
+			}
+		}
+	}
 	for id := range ids {
 		paths, err := exactLogs(id)
 		if err != nil {
 			return err
 		}
 		for _, p := range paths {
-			if err := setAside(p); err != nil {
+			to, err := setAside(p)
+			if err != nil {
 				return err
 			}
+			aside = append(aside, [2]string{p, to})
 		}
 		rest, err := exactLogs(id)
 		if err != nil {
@@ -132,18 +149,25 @@ func startFreshLocked(slot string) error {
 	if err := supersedeBackup(slot); err != nil {
 		return err
 	}
+	// The ledger is committed before anything else is dropped, and the logs go back if it cannot be.
+	next := ""
+	if keep {
+		next = newConversationID()
+		err = freshConversation(slot, cur, next)
+	} else {
+		err = forgetCurrent(slot)
+	}
+	if err != nil {
+		restore()
+		return err
+	}
 	talked.Remove(slot)
 	status.Remove(slot)
 	status.RemoveCompletionKey(slot)
 	if keep {
-		next := newConversationID()
-		if err := freshConversation(slot, cur, next); err != nil {
-			return err
-		}
 		sids.Write(slot, next)
 	} else {
 		sids.Remove(slot)
-		forgetCurrent(slot)
 	}
 	// The notes describe the conversation just set aside; they must not label the new one.
 	status.RemoveRestoreNotes(slot)
@@ -158,16 +182,16 @@ func newConversationID() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
-// setAside renames p to a name that does not exist yet.
-func setAside(p string) error {
+// setAside renames p to a name that does not exist yet, and returns it.
+func setAside(p string) (string, error) {
 	for i := 0; i < 5; i++ {
 		dst := fmt.Sprintf("%s.superseded.%d", p, time.Now().UnixNano())
 		if _, err := os.Lstat(dst); err == nil {
 			continue
 		}
-		return os.Rename(p, dst)
+		return dst, os.Rename(p, dst)
 	}
-	return fmt.Errorf("no free name to set aside %s", p)
+	return "", fmt.Errorf("no free name to set aside %s", p)
 }
 
 // lostTranscript reports whether slot's conversation is known to have existed but its log

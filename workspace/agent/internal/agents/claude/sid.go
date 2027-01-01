@@ -36,13 +36,8 @@ var sids = agents.NewSidStore("claude-sid")
 // The conversation ledger's current id is taken as it is, log or no log (chain.go). The sid ledger
 // alone, from before it, counts only while its id has a log, so a stale entry does no harm.
 func LiveSID(slot string) string {
-	if c, ok := readChain(slot); ok && c.Current != "" {
-		return c.Current
-	}
-	if live := sids.Read(slot); live != "" && live != slot && len(rawJSONLPathsIn(live, session.CWDForUUID(slot))) > 0 {
-		return live
-	}
-	return slot
+	live, _, _ := snapshot(slot)
+	return live
 }
 
 // NormalizeHookSID maps the session_id a claude hook announced back onto our slot sid,
@@ -58,8 +53,8 @@ func LiveSID(slot string) string {
 func NormalizeHookSID(live string) string { return NormalizeHookStartSID(live, "") }
 
 // NormalizeHookStartSID is NormalizeHookSID for a SessionStart hook, whose source says how the
-// conversation it announces began (moveConversation). "" means the hook is late, of a conversation
-// already left, and the caller does nothing.
+// conversation it announces began (moveConversation). "" means the hook is late, or its conversation
+// could not be recorded, and the caller does nothing.
 func NormalizeHookStartSID(live, source string) string {
 	slot, name := hookSlotSID()
 	if live == "" || slot == "" {
@@ -68,8 +63,10 @@ func NormalizeHookStartSID(live, source string) string {
 	if slot == live {
 		// No drift. Clear any earlier entry: once a relaunch has put --session-id back in
 		// effect, still pointing at the old id would resume that one instead.
-		if recordedID(slot) != slot && !moveConversation(slot, live, source) {
-			return ""
+		if recordedID(slot) != slot {
+			if r := moveConversation(slot, live, source); r == moveStale || r == moveFailed {
+				return ""
+			}
 		}
 		return live
 	}
@@ -79,8 +76,11 @@ func NormalizeHookStartSID(live, source string) string {
 	if hookOriginOf(name) == hookOriginNested {
 		return live
 	}
-	if !moveConversation(slot, live, source) {
+	switch moveConversation(slot, live, source) {
+	case moveStale, moveFailed:
 		return ""
+	case moveForeign:
+		return slot
 	}
 	// This IS the drift ADR 0096 decision 13 names: claude relaunched itself, --session-id
 	// dropped out of argv, and it is now writing under a fresh random id. `live` is exactly
