@@ -202,7 +202,7 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 	// de-duplication below needs to know what was surfaced, and may withdraw it.
 	pending := map[string]any{}
 	if alive {
-		sweepAnsweredPermission(sid, name, lines)
+		sweepAnsweredPermission(sid, name, func() [][]byte { return lines })
 	}
 	permTok := permissionToken(sid) // taken before the payload is read (surfacePermissionPrompt)
 	hookPlan := surfacePendingPayloads(pending, sid, state, agg.Settled)

@@ -76,7 +76,11 @@ func surfacePermissionPrompt(pending map[string]any, sid, before string) {
 // ParsePermissionMenu cannot read. The sid lock and the record's Rev keep a newer prompt,
 // written between these reads and the removal, from being retired. A turn still running is set
 // back to working by the next poll's pane heal, as after sweepSettledState.
-func sweepAnsweredPermission(sid, name string, lines [][]byte) {
+//
+// It runs for the session list too, not only for an open chat: nobody opens the chat of an
+// unattended run, and its row would say "waiting for an answer" with nothing to answer. read
+// returns the transcript and is called last, since a list poll repeats while a dialog is up.
+func sweepAnsweredPermission(sid, name string, read func() [][]byte) {
 	at, ok := status.PendingPermissionAt(sid)
 	if !ok {
 		return
@@ -95,14 +99,14 @@ func sweepAnsweredPermission(sid, name string, lines [][]byte) {
 	if !ok {
 		return
 	}
-	if res, _, found := claude.ToolResultWindow(lines, id); !found || !res.After(at) {
-		return
-	}
 	pane := capturePermissionPane(tmuxx.SessionPaneID(session.TmuxName(name)))
 	if strings.TrimSpace(pane) == "" {
 		return
 	}
 	if _, up := claude.ParsePermissionMenu(pane); up {
+		return
+	}
+	if res, _, found := claude.ToolResultWindow(read(), id); !found || !res.After(at) {
 		return
 	}
 	status.RetirePermissionIf(sid, st.Rev, at)

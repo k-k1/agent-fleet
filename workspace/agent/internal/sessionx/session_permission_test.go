@@ -269,7 +269,7 @@ func TestSweepAnsweredPermission(t *testing.T) {
 				status.WritePendingPlan(sid, "the plan")
 			}
 			status.WritePendingPermissionCall(sid, "Bash · echo hi", "echo hi", c.toolUseID)
-			sweepAnsweredPermission(sid, name, c.lines)
+			sweepAnsweredPermission(sid, name, func() [][]byte { return c.lines })
 			_, kept := status.ReadPendingPermission(sid)
 			st, _ := status.Read(sid)
 			if c.swept && (kept || st.State != "idle") {
@@ -277,6 +277,42 @@ func TestSweepAnsweredPermission(t *testing.T) {
 			}
 			if !c.swept && (!kept || st.State != "permission") {
 				t.Fatalf("swept a live prompt: payload kept=%v state=%q", kept, st.State)
+			}
+		})
+	}
+}
+
+// A run nobody opens is read only through the session list, so the list itself has to retire a
+// prompt claude denied on its own, and must leave one that is still up.
+func TestSessionListSweepsADeniedPermission(t *testing.T) {
+	const id = "toolu_01ListSweep"
+	for _, c := range []struct {
+		name, pane string
+		want       string
+	}{
+		{"denied and closed", "❯ \n  ⏵⏵ bypass permissions on\n", "idle"},
+		{"still up", permFixture(t, "bash_ask_rule_af_label.txt"), "permission"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fakeTmux(t)
+			withTempHome(t)
+			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+			stubPane(t, c.pane)
+			const name = "perm-list"
+			sid := permissionSession(t, name)
+			status.WritePendingPermissionCall(sid, "Bash · rm", "rm", id)
+			m, _ := session.ReadMeta(name)
+			dir := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects", "p")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			line := `{"type":"user","timestamp":"` + time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano) +
+				`","message":{"content":[{"type":"tool_result","tool_use_id":"` + id + `","is_error":true,"content":"denied"}]}}` + "\n"
+			if err := os.WriteFile(filepath.Join(dir, sid+".jsonl"), []byte(line), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got := wireSession(m, true).State; got != c.want {
+				t.Fatalf("list state = %q, want %q", got, c.want)
 			}
 		})
 	}

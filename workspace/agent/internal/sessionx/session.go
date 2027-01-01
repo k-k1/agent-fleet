@@ -130,6 +130,14 @@ func wireSession(m session.Meta, alive bool) session.Session {
 	if alive {
 		reconcileInputDelivery(m)
 		polled = beginPolledRead(m)
+		if m.Kind == session.KindClaude || m.Kind == "" {
+			sid := session.UUID(m.Dir, m.Name)
+			// Before WireLive, whose pane heal puts a turn still running back to working.
+			sweepAnsweredPermission(sid, m.Name, func() [][]byte {
+				lines, _, _ := claude.TranscriptRead(sid)
+				return lines
+			})
+		}
 	}
 	li := AgentOf(m.Kind).WireLive(m, alive)
 	if alive && li.State == "idle" {
