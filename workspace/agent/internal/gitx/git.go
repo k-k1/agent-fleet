@@ -768,8 +768,7 @@ func HandleListRepos(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"repos": repos})
 }
 
-// listRepoIDs lists the folders listRepos does. It knows a linked worktree by the rule of
-// linkedWorktreeByGitDir, on the path the gitfile spells instead of the one git prints.
+// listRepoIDs lists the folders listRepos does.
 func listRepoIDs() ([]repoIDWire, error) {
 	rows := []repoIDWire{}
 	entries, err := os.ReadDir(ReposRoot())
@@ -781,8 +780,7 @@ func listRepoIDs() ([]repoIDWire, error) {
 		if !e.IsDir() || repoJobActive(e.Name()) || (!IsGitRepo(dir) && !isSvnRepo(dir)) {
 			continue
 		}
-		marker, _ := workingCopyMarkerPath(dir)
-		linked := strings.Contains(filepath.ToSlash(marker), "/.git/worktrees/")
+		_, _, linked := linkedGitDirs(dir)
 		rows = append(rows, repoIDWire{Name: e.Name(), WorkingCopyID: WorkingCopyID(dir), Worktree: linked})
 	}
 	return rows, nil

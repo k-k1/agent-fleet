@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -13,6 +14,13 @@ import (
 func TestListRepoIDsMatchesTheListWithoutGit(t *testing.T) {
 	f := newCacheFixture(t)
 	mustGit(t, f.copyDir, "worktree", "add", "-b", "wt", filepath.Join(ReposRoot(), "copy@wt"))
+	// A worktree of a bare repository, and a copy of its own whose git directory only looks like one.
+	mustGit(t, f.origin, "worktree", "add", "-b", "wt2", filepath.Join(ReposRoot(), "bare@wt"))
+	lookalike := filepath.Join(t.TempDir(), ".git", "worktrees")
+	if err := os.MkdirAll(lookalike, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, ReposRoot(), "init", "--separate-git-dir", filepath.Join(lookalike, "own"), "own")
 	if err := os.MkdirAll(filepath.Join(ReposRoot(), "plain"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +59,7 @@ func TestListRepoIDsMatchesTheListWithoutGit(t *testing.T) {
 		ids := map[string]string{}
 		for _, r := range got.Repos {
 			ids[r.Name] = r.WorkingCopyID
-			if r.Worktree != (r.Name == "copy@wt") {
+			if r.Worktree != strings.HasSuffix(r.Name, "@wt") {
 				t.Errorf("GET /repos%s: %s has worktree %v", query, r.Name, r.Worktree)
 			}
 		}
@@ -66,8 +74,8 @@ func TestListRepoIDsMatchesTheListWithoutGit(t *testing.T) {
 	if calls() == 0 {
 		t.Error("the full list ran no git: the counter is not in the way")
 	}
-	if len(ids) != 3 || len(full) != 3 {
-		t.Fatalf("want copy, copy@wt and svn: ids %v, full %v", ids, full)
+	if len(ids) != 5 || len(full) != 5 {
+		t.Fatalf("want copy, copy@wt, bare@wt, own and svn: ids %v, full %v", ids, full)
 	}
 	for name, id := range full {
 		if id == "" || ids[name] != id {

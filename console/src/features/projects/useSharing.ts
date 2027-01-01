@@ -7,6 +7,8 @@ import { copyShares, sharedFolders, type Copy, type SharingCheck } from "./share
 
 /** How long the sharing check may keep a save waiting. */
 const SHARING_TIMEOUT_MS = 15_000;
+/** How many times one check reads the lists while the copies keep changing. */
+const MAX_READS = 5;
 
 /** Which working copy each folder holds now, null when that could not be read. Not the repository
  *  store's refresh: that runs git status in every copy (measured: up to 8 s with 96 of them). */
@@ -15,6 +17,7 @@ async function readCopies(): Promise<Copy[] | null> {
   return !d?.error && Array.isArray(d?.repos) ? d.repos : null;
 }
 
+const bases = <T extends Copy>(copies: T[]) => copies.filter((c) => !c.worktree);
 const rowKey = (c: Copy) => JSON.stringify([c.name, c.workingCopyId || ""]);
 const sameCopies = (a: Copy[], b: Copy[]) => a.map(rowKey).sort().join() === b.map(rowKey).sort().join();
 
@@ -23,7 +26,7 @@ const sameCopies = (a: Copy[], b: Copy[]) => a.map(rowKey).sort().join() === b.m
 function strangers(copies: Copy[], shares: MyShare[], repos: Repo[]): string[] {
   const ids = new Set(copies.map((c) => c.workingCopyId));
   const rows = new Set(copies.map(rowKey));
-  return [...[...copyShares(shares)].filter((id) => !ids.has(id)), ...repos.filter((r) => !r.worktree).map(rowKey).filter((k) => !rows.has(k))];
+  return [...[...copyShares(shares)].filter((id) => !ids.has(id)), ...bases(repos).map(rowKey).filter((k) => !rows.has(k))];
 }
 
 /** What can be picked and launched comes from the repository store, which is read again only when it
@@ -60,17 +63,24 @@ export function useSharing(): { shared: Set<string>; sharing: SharingCheck; chec
     say("checking");
     // The shares are only good for the copies that were there before and after they were read.
     let copies = await readCopies();
-    for (let settled = false; copies && !settled; ) {
+    let settled = false;
+    let shares: MyShare[] = [];
+    let repos: Repo[] = [];
+    for (let i = 0; copies && !settled && i < MAX_READS; i++) {
       const read: boolean = counts() && (await useMySharesStore.getState().refresh().catch(() => false));
+      shares = useMySharesStore.getState().shares;
+      repos = useReposStore.getState().repos;
       const after: Copy[] | null = read && counts() ? await readCopies() : null;
-      settled = !!after && sameCopies(copies, after);
+      settled = !!after && sameCopies(bases(copies), bases(after));
       copies = after;
     }
     if (!counts()) return;
-    if (!copies) return say("failed");
-    const unplaced = strangers(copies, useMySharesStore.getState().shares, useReposStore.getState().repos);
+    if (!copies || !settled) return say("failed");
+    // Of what the page held before the last read only: what came during it may be newer than the
+    // ids, and has to ask again.
+    const unplaced = strangers(copies, shares, repos);
     // A copy whose id cannot be read may be the one that a share names.
-    const ids = copyShares(useMySharesStore.getState().shares);
+    const ids = copyShares(shares);
     const unsure = copies.some((c) => !c.workingCopyId) && unplaced.some((s) => ids.has(s));
     setAnswer({ scope: from, sharing: unsure ? "failed" : "known", copies, strangers: unplaced });
     void catchUp(copies, counts);

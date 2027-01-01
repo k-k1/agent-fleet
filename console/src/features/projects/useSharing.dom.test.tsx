@@ -69,6 +69,36 @@ it("reads the shares again when a copy was made again meanwhile", async () => {
   expect(seen()).toEqual(["known", ["api"]]);
 });
 
+it("asks again for what the page learned while the last ids were under way", async () => {
+  await show();
+  await answer(IDS, ids(copy("wc_1")));
+  await answer(SHARES, { shares: [] });
+  await act(async () => {
+    useReposStore.setState({ repos: [copy("wc_2")] as never });
+    useMySharesStore.setState(share("wc_2") as never);
+  });
+  await answer(IDS, ids(copy("wc_1"))); // read before the copy was made again
+  expect(now.sharing).toBe("checking");
+  await whole(share("wc_2"), copy("wc_2"));
+  expect(seen()).toEqual(["known", ["api"]]);
+});
+
+it("does not mind worktrees that come and go, and gives up on bases that do", async () => {
+  await show();
+  await answer(IDS, ids(copy("wc_1"), { name: "api@x", workingCopyId: "wc_x", worktree: true }));
+  await answer(SHARES, share("wc_1"));
+  await answer(IDS, ids(copy("wc_1")));
+  expect(seen()).toEqual(["known", ["api"]]);
+  await act(async () => now.checkSharing());
+  await answer(IDS, ids(copy("wc_a0")));
+  for (let i = 1; waiting(SHARES) && i < 20; i++) {
+    await answer(SHARES, { shares: [] });
+    await answer(IDS, ids(copy("wc_a" + i)));
+  }
+  expect(now.sharing).toBe("failed");
+  expect([waiting(IDS), waiting(SHARES)]).toEqual([0, 0]);
+});
+
 it("brings the list to pick from up to date, by the refresh that is out when there is one", async () => {
   useReposStore.setState({ repos: [copy("wc_1"), { name: "gone", workingCopyId: "wc_g" }] as never });
   await show();
