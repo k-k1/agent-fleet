@@ -218,7 +218,7 @@ func TestMemberOriginRoutesAgreeWithTheControlPlane(t *testing.T) {
 		method, path, ok := strings.Cut(strings.TrimSpace(line), " ")
 		// The held-call list is the one signed read (a GET, no body).
 		isRead := method == http.MethodGet && path == "/mcp-elicitations"
-		if !ok || !isRead && (method != http.MethodPost || !(strings.HasPrefix(path, "/agents/memory/") || strings.HasPrefix(path, "/agents/memory-review/") || strings.HasPrefix(path, "/agents/memory-consolidation/") || path == "/connections/unusable/remove" || path == "/mcp-elicitations/answer" || strings.HasPrefix(path, "/projects/") || path == "/assistant/start" || path == "/assistant/answer" || path == "/assistant/hide" || path == "/assistant/voice" || path == "/mcp-servers/catalog-issuer" || path == "/connections/teams/confirm")) {
+		if !ok || !isRead && (method != http.MethodPost || !(strings.HasPrefix(path, "/agents/memory/") || strings.HasPrefix(path, "/agents/memory-review/") || strings.HasPrefix(path, "/agents/memory-consolidation/") || path == "/connections/unusable/remove" || path == "/mcp-elicitations/answer" || strings.HasPrefix(path, "/projects/") || path == "/assistant/start" || path == "/assistant/answer" || path == "/assistant/hide" || path == "/assistant/voice" || strings.HasPrefix(path, "/assistant/sources/") || path == "/mcp-servers/catalog-issuer" || path == "/connections/teams/confirm")) {
 			continue
 		}
 		var reqBody io.Reader = strings.NewReader("not json")

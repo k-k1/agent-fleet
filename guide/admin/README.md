@@ -70,5 +70,6 @@ For member workflows, see [Find what you want to do](../user/README.md).
 | [Check Google's terms before you distribute Google Workspace](google-workspace-mcp.md) | Google's AI tool requirements for app publishing, memory, and deletion |
 | [Allow memory use from outside](memory-outside.md) | Member access to memory from external agents |
 | [Allow MCP servers as watch sources](watch-sources.md) | Member MCP servers as sources for the `watch` tool |
+| [Allow MCP servers as sources of the Assistant](assistant-sources.md) | Whether the Assistant may read members' MCP servers |
 
 For a complete permissions reference, see [Roles and what they may do](../ref/roles.md).

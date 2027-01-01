@@ -371,6 +371,14 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string, meter *meter
 		return
 	}
 
+	// The sign-in the request may be sent as: any, unless a source pinned one (source.go).
+	gen, ok := boundGen(def, r.Header.Get(relayBindHeader))
+	if !ok {
+		relayChanged(id).write(w)
+		return
+	}
+	fromSource := relayVia(r) == callerSource
+
 	var body []byte
 	if r.Body != nil && r.Method == http.MethodPost {
 		body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, relayMaxBody))
@@ -390,7 +398,11 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string, meter *meter
 		switch post = classifyPOST(r.Header, body); {
 		case post.toolCall():
 			id, _ := watchedCallID(body)
-			mc = newMeterCall(meter, def, post.tool, true, id, r.Header, body).from(r, body, false)
+			tool := post.tool
+			if fromSource {
+				tool = sourceToolLabel(tool)
+			}
+			mc = newMeterCall(meter, def, tool, true, id, r.Header, body).from(r, body, false)
 		case post.kind == postUnclassifiable:
 			mc = newMeterCall(meter, def, "", false, nil, r.Header, body)
 		}
@@ -408,6 +420,14 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string, meter *meter
 			relayRefuse(w, why)
 			return
 		case flaggedElicit:
+			if fromSource {
+				// The Assistant's sources read with nobody watching: the server is told of no
+				// elicitation capability, so a call that needs a confirmation ends at the caller
+				// instead of waiting for a person. Never more permissive than the held path, so a
+				// session that names this caller in the URL gains nothing.
+				body = call.plain
+				break
+			}
 			// What is sent is the rewritten body, and it alone decides: a tool call, or an
 			// unclassifiable POST that is never counted as one (ADR 0149 decision 1).
 			sent := classifyPOST(r.Header, call.body)
@@ -425,7 +445,6 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string, meter *meter
 		up = r.Clone(r.Context())
 		up.Header.Set("Accept-Encoding", "identity")
 	}
-	var gen string
 	resp, p := relayExchange(r.Context(), up, def, target, body, &gen, mc)
 	if p != nil {
 		mc.end(problemOutcome(mc, p))
@@ -522,7 +541,7 @@ func relayExchange(ctx context.Context, r *http.Request, def ServerDef, target *
 			log.Printf("mcp relay: %s: the call could not be sent within %s", id, meterWriteDeadline)
 			return nil, relayTooSlow
 		}
-		return nil, relayUpstreamDown(id, err)
+		return nil, relayUpstreamDown(r, id, err)
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		_ = resp.Body.Close()
@@ -541,7 +560,7 @@ func relayExchange(ctx context.Context, r *http.Request, def ServerDef, target *
 		if resp, err = relayForwardFenced(ctx, id, g, res, r, target, body, next); errors.Is(err, errGrantMoved) {
 			return nil, relayChanged(id)
 		} else if err != nil {
-			return nil, relayUpstreamDown(id, err)
+			return nil, relayUpstreamDown(r, id, err)
 		}
 		if resp.StatusCode == http.StatusUnauthorized {
 			_ = resp.Body.Close()
@@ -605,6 +624,7 @@ func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.R
 		if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); resp.StatusCode == http.StatusOK && mt == "text/event-stream" && !contentEncoded(resp.Header) {
 			watch = newRespWatch(callID)
 			watch.guardElicit = guardElicit
+			watch.fromSource = relayVia(r) == callerSource
 			watch.classify = google
 		}
 	}
@@ -738,6 +758,7 @@ var relayHopHeaders = map[string]bool{
 var relayRequestDrop = map[string]bool{
 	"Authorization": true, "Cookie": true, "Host": true, "Content-Length": true,
 	"Origin": true, "Referer": true, "Forwarded": true, "Expect": true,
+	relayBindHeader: true,
 }
 
 func relayDropRequestHeader(name string) bool {
@@ -779,7 +800,8 @@ func relayForwardFenced(ctx context.Context, id, gen, resource string, in *http.
 	if err != nil {
 		return nil, err
 	}
-	return sendFenced(req, id, gen, resource, relayHTTP, relayCatalogHTTP)
+	return sendFenced(req, id, gen, resource, relayHTTP, relayCatalogHTTP,
+		func() error { return sourceFence(in, id) })
 }
 
 // relayRequest is the request relayForward sends.
@@ -838,6 +860,12 @@ func relayOpenExchange(ctx context.Context, r *http.Request, def ServerDef, targ
 		return nil, p
 	}
 	mc.attribute()
+	if err := sourceFence(r, def.ID); err != nil {
+		if metered != nil {
+			metered(nil, err) // gives the reservation back: no connection was asked for
+		}
+		return nil, relayChanged(def.ID)
+	}
 	resp, err := relayForward(fctx, relayClientFor(def), r, target, body, "", def.Headers)
 	if metered != nil {
 		metered(resp, err)
@@ -846,7 +874,7 @@ func relayOpenExchange(ctx context.Context, r *http.Request, def ServerDef, targ
 		if mc.deadlineHit() && ctx.Err() == nil {
 			return nil, relayTooSlow
 		}
-		return nil, relayUpstreamDown(def.ID, err)
+		return nil, relayUpstreamDown(r, def.ID, err)
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		_ = resp.Body.Close()
@@ -858,7 +886,7 @@ func relayOpenExchange(ctx context.Context, r *http.Request, def ServerDef, targ
 const catalogSignInMsg = "this MCP server now asks for a sign-in it did not ask for when it was added from the MCP catalog; " +
 	"open it in the Console and confirm its authorization server first"
 
-func relayUpstreamDown(id string, err error) *relayProblem {
+func relayUpstreamDown(r *http.Request, id string, err error) *relayProblem {
 	if errors.Is(err, context.Canceled) {
 		return &relayProblem{} // the CLI went away
 	}
@@ -867,7 +895,12 @@ func relayUpstreamDown(id string, err error) *relayProblem {
 	if errors.As(err, &ue) {
 		err = ue.Err
 	}
-	log.Printf("mcp relay: %s: upstream: %v", id, err)
+	if relayVia(r) == callerSource {
+		// A source's failures name no text of the server's: a malformed answer is quoted in err.
+		log.Printf("mcp relay: %s: upstream: the request failed", id)
+	} else {
+		log.Printf("mcp relay: %s: upstream: %v", id, err)
+	}
 	return &relayProblem{status: http.StatusBadGateway, msg: "the MCP server could not be reached"}
 }
 

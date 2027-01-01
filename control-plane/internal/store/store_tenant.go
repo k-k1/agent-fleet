@@ -71,6 +71,11 @@ type TenantStore interface {
 	// GetTenantWatchSources / SetTenantWatchSources: the tenant-wide switch for member-added watch
 	// sources (ADR 0133 §8, #3631). Off by default. Unknown tenant = error.
 	GetTenantWatchSources(ctx context.Context, tenantID string) (bool, error)
+	// GetTenantAssistantSources / SetTenantAssistantSources: the tenant-wide switch for the MCP
+	// sources of the Assistant (ADR 0159 decision 7). Off by default. Set writes the audit row in
+	// the same transaction.
+	GetTenantAssistantSources(ctx context.Context, tenantID string) (bool, error)
+	SetTenantAssistantSources(ctx context.Context, tenantID string, enabled bool, audit AuditLog) error
 	SetTenantWatchSources(ctx context.Context, tenantID string, enabled bool) error
 	// GetTenantMemoQueues / SetTenantMemoQueues: the tenant-wide switch that lets a member make
 	// a memo category a queue (ADR 0137). Off by default. Unknown tenant = error.
@@ -210,6 +215,34 @@ func (s *SQL) SetTenantWatchSources(ctx context.Context, tenantID string, enable
 func (s *SQL) GetTenantWatchSources(ctx context.Context, tenantID string) (bool, error) {
 	var v int
 	err := s.db.QueryRowContext(ctx, `SELECT watch_sources FROM tenant WHERE id=?`, tenantID).Scan(&v)
+	return v != 0, err
+}
+
+// SetTenantAssistantSources writes the tenant-wide switch for the Assistant's MCP sources and its
+// audit row together: a switch that cannot be recorded is not changed.
+func (s *SQL) SetTenantAssistantSources(ctx context.Context, tenantID string, enabled bool, audit AuditLog) error {
+	v := 0
+	if enabled {
+		v = 1
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE tenant SET assistant_sources=? WHERE id=?`, v, tenantID); err != nil {
+		return err
+	}
+	if err := insertAuditRow(ctx, tx, audit); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// GetTenantAssistantSources reads it. An unknown tenant is an error, never "enabled".
+func (s *SQL) GetTenantAssistantSources(ctx context.Context, tenantID string) (bool, error) {
+	var v int
+	err := s.db.QueryRowContext(ctx, `SELECT assistant_sources FROM tenant WHERE id=?`, tenantID).Scan(&v)
 	return v != 0, err
 }
 

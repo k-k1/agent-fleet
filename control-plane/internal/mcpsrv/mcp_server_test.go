@@ -603,6 +603,32 @@ func TestDistributeCarriesTheWatchSourcesSwitch(t *testing.T) {
 	}
 }
 
+// The Assistant's switch rides on the same poll as its own key, apart from the watch sources'.
+func TestDistributeCarriesTheAssistantSourcesSwitch(t *testing.T) {
+	a, ctx := newMCPServerAPITest(t, true)
+	st := a.cp.Store()
+	on, _ := st.CreateTenant(ctx, "on", "On")
+	off, _ := st.CreateTenant(ctx, "off", "Off")
+	if err := st.SetTenantAssistantSources(ctx, on.ID, true, store.AuditLog{ID: store.NewID(), TenantID: on.ID, At: store.NowTS()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetTenantWatchSources(ctx, off.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	read := func(tenant string) any {
+		rec := httptest.NewRecorder()
+		a.Distribute(rec, httptest.NewRequest(http.MethodGet, "/internal/mcp-servers", nil), store.MembershipView{TenantID: tenant})
+		var out map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out["assistantSources"]
+	}
+	if read(on.ID) != true || read(off.ID) != false || read("unknown-tenant") != false {
+		t.Errorf("assistantSources: on=%v off=%v unknown=%v", read(on.ID), read(off.ID), read("unknown-tenant"))
+	}
+}
+
 func TestSetsWatchTarget(t *testing.T) {
 	for body, want := range map[string]bool{
 		`{"targets":{"watch":true}}`:                true,

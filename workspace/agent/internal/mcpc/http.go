@@ -42,6 +42,11 @@ type httpConn struct {
 	streamDone   chan struct{}
 
 	closed atomic.Bool
+
+	// max above 0 is a strict connection (once.go).
+	max     int
+	limit   atomic.Int64
+	changed atomic.Bool
 }
 
 func dialHTTP(def mcpreg.ServerDef) (*httpConn, error) {
@@ -111,6 +116,10 @@ func (h *httpConn) post(ctx context.Context, m rpcMsg, stateless bool, method st
 		h.mu.Lock()
 		h.session = sid
 		h.mu.Unlock()
+	}
+
+	if h.max > 0 {
+		return h.readStrict(resp, m.ID)
 	}
 
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxHTTPBody))

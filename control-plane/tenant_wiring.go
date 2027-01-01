@@ -177,6 +177,14 @@ func (a adminAPI) setTenantWatchSources(w http.ResponseWriter, r *http.Request) 
 	a.srv().SetTenantWatchSources(w, r)
 }
 
+func (a adminAPI) tenantAssistantSources(w http.ResponseWriter, r *http.Request) {
+	a.srv().TenantAssistantSources(w, r)
+}
+
+func (a adminAPI) setTenantAssistantSources(w http.ResponseWriter, r *http.Request) {
+	a.srv().SetTenantAssistantSources(w, r)
+}
+
 func (a adminAPI) tenantMemoQueues(w http.ResponseWriter, r *http.Request) {
 	a.srv().TenantMemoQueues(w, r)
 }

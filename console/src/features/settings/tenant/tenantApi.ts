@@ -54,6 +54,10 @@ export const getTenantWatchSources = (slug: string): Promise<Reply<EnabledReply>
   rawApi(`api/admin/tenants/${T(slug)}/watch-sources`);
 export const putTenantWatchSources = (slug: string, enabled: boolean): Promise<Reply<EnabledReply> | null> =>
   rawApiJSON(`api/admin/tenants/${T(slug)}/watch-sources`, "PUT", { enabled });
+export const getTenantAssistantSources = (slug: string): Promise<Reply<EnabledReply> | null> =>
+  rawApi(`api/admin/tenants/${T(slug)}/assistant-sources`);
+export const putTenantAssistantSources = (slug: string, enabled: boolean): Promise<Reply<EnabledReply> | null> =>
+  rawApiJSON(`api/admin/tenants/${T(slug)}/assistant-sources`, "PUT", { enabled });
 export const getTenantMemoQueues = (slug: string): Promise<Reply<EnabledReply> | null> =>
   rawApi(`api/admin/tenants/${T(slug)}/memo-queues`);
 export const putTenantMemoQueues = (slug: string, enabled: boolean): Promise<Reply<EnabledReply> | null> =>
