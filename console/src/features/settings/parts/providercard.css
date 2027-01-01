@@ -75,42 +75,6 @@
 
 .p-badge.p-badge--kind { background: var(--kind); }
 
-.p-badge.pb-github { background: #c9d1d9; }
-
-.p-badge.pb-bitbucket { background: #4a90e2; }
-
-.p-badge.pb-pagerduty { background: #06ac38; }
-
-.p-badge.pb-discord { background: #5865f2; }
-
-.p-badge.pb-slack { background: #4a154b; }
-
-.p-badge.pb-teams { background: #5059c9; }
-
-.p-badge.pb-grafana { background: #f46800; }
-
-.p-badge.pb-jira { background: #0052cc; }
-
-/* Atlassian blue — dark in both themes, so it takes the white monogram below (6.8:1 measured) */
-.p-badge.pb-cloudwatch { background: #d1126f; }
-
-/* brand pink, one step down: the stock #e7157b left neither a white nor a black monogram at 4.5:1 */
-.p-badge.pb-aws { background: #ff9900; }
-
-/* AWS orange — light enough that the default near-black monogram clears 4.5:1 in both themes */
-/* Brand fills that are dark in BOTH themes — Slack aubergine, Discord blurple,
-   CloudWatch pink — carried a near-black monogram at 1.4–4.4:1. */
-.p-badge.pb-zabbix { background: #d40000; }
-
-.p-badge.pb-slack,
-.p-badge.pb-teams,
-.p-badge.pb-zabbix,
-.p-badge.pb-discord,
-.p-badge.pb-cloudwatch,
-.p-badge.pb-jira {
-  --pb-fg: #fff;
-}
-
 /* The agent-kind fills follow --kind, which flips with the theme: light hues in the
    dark theme (near-black label reads), dark hues in the light theme (it did not — the
    claude/codex/cursor/kiro badges sat at 2.8–3.2:1). */
@@ -368,19 +332,14 @@
   border-radius: inherit;
 }
 
-/* Subversion — the project's own logo blue. Light enough for the default near-black
-   monogram (7:1 measured against #0c0c0c). */
-.p-badge.pb-svn { background: #809cc9; }
-
 /* Internal repositories: not a brand, so a neutral grey that still carries the near-black
    monogram; without a fill the badge was an empty square. */
 .p-badge.pb-internal { background: #9aa3ad; }
 
 /* GitLab and Gitea / Forgejo: marks on each project's own colour, both light enough for
-   the near-black label. The add card covers either, so it takes the neutral fill. */
+   the near-black label. */
 .p-badge.pb-gitlab { background: #fc6d26; }
 .p-badge.pb-gitea { background: #609926; }
-.p-badge.pb-forge { background: #9aa3ad; }
 
 /* Shared providers: Bedrock takes the AWS orange, the deployment's own engine is not a brand. */
 .p-badge.pb-amazon-bedrock { background: #ff9900; }
