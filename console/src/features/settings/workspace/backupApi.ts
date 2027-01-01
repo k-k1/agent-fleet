@@ -46,6 +46,8 @@ export type UserNotesTarget = {
 
 /** GET /api/user-notes (workspace/agent/agent_instructions.go instrStateWire). */
 export type UserNotes = {
+  /** The saved state could not be read: text and switches are not it. */
+  unreadable?: boolean;
   text: string;
   bytes: number;
   max_bytes: number;
@@ -55,17 +57,11 @@ export type UserNotes = {
   fleet_bytes: number;
 };
 
-/** PUT /api/user-notes: the Agent applies only the members that are present. Import sends all
- *  three, exactly as the bundle carries them. */
-export type UserNotesPut = { text: string; enabled: boolean; targets: Record<string, boolean> };
-
 export const listSsmProfileRows = (): Promise<Reply<BackupRow[]>> => api("api/ssm/profiles");
 export const listSsmHostRows = (): Promise<Reply<BackupRow[]>> => api("api/ssm/hosts");
 export const listGcpProfiles = (): Promise<Reply<GcpProfileRow[]>> => api("api/gcp/profiles");
 export const getUserNotes = (): Promise<Reply<UserNotes>> => api("api/user-notes");
 
-/** Returns the raw Response: the import reads `ok` / `status` and the error body itself. */
-export const putUserNotes = (body: UserNotesPut): Promise<Response> => rawJSON("api/user-notes", "PUT", body);
-/** Same: one POST per profile, each answered (and counted) on its own. */
+/** Returns the raw Response: one POST per profile, each answered (and counted) on its own. */
 export const createGcpProfile = (profile: GcpProfileEntry): Promise<Response> =>
   rawJSON("api/gcp/profiles", "POST", profile);

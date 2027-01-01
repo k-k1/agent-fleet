@@ -50,7 +50,7 @@ const S = "features/settings/";
 const NOT_ITEMS: NotItem[] = [
   ...[
     "agents/AccessNotice.tsx#AccessNotice",
-    "personal/InstructionsTab.tsx#InstructionsTab",
+    "personal/InstructionsTab.tsx#Instructions",
     "personal/SkillsTab.tsx#SkillsTab",
     "memory/MemoryTab.tsx#MemoryTab",
     "memory/MemorySnapshotsTab.tsx#MemorySnapshotsTab",
@@ -81,7 +81,7 @@ const NOT_ITEMS: NotItem[] = [
   { at: DIALOG + "#SettingsScreen", source: "onClick={toRail}", why: "goes back to the list of pages" },
   { at: DIALOG + "#SettingsScreen", source: "<SectionBoundary", why: "draws a retry when a page fails" },
   { at: S + "PrefsSyncBanner.tsx#PrefsSyncBanner", source: "retryPrefsSync", why: "sends the changes again" },
-  { at: S + "personal/InstructionsTab.tsx#InstructionsTab", source: "setPeek(null)", why: "closes the text shown" },
+  { at: S + "personal/InstructionsTab.tsx#Instructions", source: "setPeek(null)", why: "closes the text shown" },
   { at: S + "personal/TtsTab.tsx#EngineState", source: "onClick={wake}", why: "wakes the sleeping speech engine, as reading aloud does" },
   { at: "lib/authExpiredToast.tsx#AuthExpiredToast", source: "openAgentsSettings(kind)", why: "a toast, reached through its trigger" },
   ...["setFwId", "setVariantByFw((m)", "onChange={(e) => setVariantByFw", "setPortPick", "setPreview(", "setValues("].map((source) => ({
