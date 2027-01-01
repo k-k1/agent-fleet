@@ -381,6 +381,10 @@ func (e *ecsEC2Runtime) startFrom(ctx context.Context, gen int64) error {
 		// yet (just started, waking, or gone dark).
 		return e.finishInBackground(ctx, place, prep)
 	}
+	if place.rev, err = e.prepareRevision(ctx, place, prep); err != nil {
+		e.setPhase("")
+		return err
+	}
 	if err := e.launch(ctx, place, prep, true); err != nil {
 		if errors.Is(err, errSlotNotRegistered) {
 			// The slot answered placeHome and was gone by the time launch looked again.

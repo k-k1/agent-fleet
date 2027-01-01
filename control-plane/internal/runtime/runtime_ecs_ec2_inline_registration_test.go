@@ -7,6 +7,10 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/ecs"
+	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 )
 
 // goneAfterTheFirstLook makes the slot of wedgedSlotHarness answer placeHome's look at the
@@ -29,10 +33,13 @@ func TestECSEC2StartHandsOverASlotThatLeftTheCluster(t *testing.T) {
 	}{{"the slot is replaced", true}, {"the home cannot be moved", false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				h := wedgedSlotHarness(t)
+				// twoReplicas for its keys in the process-wide lock maps: a lock made in one
+				// bubble cannot be used in another.
+				h, _, _, _ := twoReplicas(t)
+				wedgeSlot(h)
 				h.rt.pool.slotLostAfter = 5 * time.Minute
 				h.rt.sleep = sleepCtx
-				h.rt.bg = backgroundWithin(30 * time.Minute)
+				h.rt.bg = backgroundWithin(10 * time.Minute) // the default of AF_ECS_EC2_WAIT_SEC
 				h.ec2.addSlot("i-good", "ap-northeast-1a", "m7i.large", true, false)
 				h.ci.registered["i-good"] = true
 				if !tc.stops {
@@ -80,48 +87,185 @@ func TestECSEC2StartHandsOverASlotThatLeftTheCluster(t *testing.T) {
 	}
 }
 
+// firstUpdateFails is an ECS whose first UpdateService, the move to the new revision, fails.
+type firstUpdateFails struct {
+	ecsAPI
+	failed bool
+}
+
+func (w *firstUpdateFails) UpdateService(ctx context.Context, in *ecs.UpdateServiceInput, o ...func(*ecs.Options)) (*ecs.UpdateServiceOutput, error) {
+	if !w.failed {
+		w.failed = true
+		return nil, errors.New("throttled")
+	}
+	return w.ecsAPI.UpdateService(ctx, in, o...)
+}
+
 // A look that says nothing lasting about the slot (the agent reconnects, the call fails, the
-// client hangs up during it) costs the hand-over alone: the Start ends on the same slot, with
-// the revision the request registered.
+// client hangs up during it) costs the hand-over alone: the Start ends on the same slot, and
+// goes on from what the request did to the service instead of doing it again.
 func TestECSEC2StartFinishesOnASlotThatCameBack(t *testing.T) {
 	for name, second := range map[string]func(h *ec2Harness, hangUp func()){
 		"the agent reconnects": func(h *ec2Harness, _ func()) { h.ci.registered["i-hot"] = false },
 		"the look fails":       func(h *ec2Harness, _ func()) { h.ci.describeErr = errors.New("throttled") },
 		"the client hangs up":  func(h *ec2Harness, hangUp func()) { h.ci.describeErr = context.Canceled; hangUp() },
 	} {
-		t.Run(name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			h := newEC2Harness(t)
-			homeOnSlot(h)
-			h.ci.registered["i-hot"] = true
-			looks := 0
-			h.ci.onDescribeCI = func() {
-				h.ci.registered["i-hot"] = true
-				if looks++; looks == 2 {
-					second(h, cancel)
+		for _, pointed := range []bool{true, false} {
+			t.Run(name+map[bool]string{true: "", false: ", the service not moved yet"}[pointed], func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				h := newEC2Harness(t)
+				homeOnSlot(h)
+				h.ecs.services["af-ws-acme-alice"] = ecstypes.Service{
+					Status: aws.String("ACTIVE"), DesiredCount: 0, TaskDefinition: aws.String("arn:task/old:1"),
 				}
+				if !pointed {
+					h.rt.base.ecs = &firstUpdateFails{ecsAPI: h.ecs}
+				}
+				h.ci.registered["i-hot"] = true
+				looks := 0
+				h.ci.onDescribeCI = func() {
+					h.ci.registered["i-hot"] = true
+					if looks++; looks == 2 {
+						second(h, cancel)
+					}
+				}
+				if err := h.rt.Start(ctx); err != nil {
+					t.Fatalf("Start: %v", err)
+				}
+				if len(h.deferred) != 1 || scaledUp(h) {
+					t.Fatalf("%d background steps, scaled up %v: want the rest handed over", len(h.deferred), scaledUp(h))
+				}
+				byRequest := len(h.ecs.updateCalls)
+				if want := map[bool]int{true: 1, false: 0}[pointed]; byRequest != want {
+					t.Fatalf("positive control: %d service updates by the request, want %d", byRequest, want)
+				}
+				h.runDeferred(context.Background())
+
+				if on := attachedInstance(h.ec2.volumes["vol-1"]); on != "i-hot" {
+					t.Errorf("home on %q, want i-hot", on)
+				}
+				if callIndex(h, "StopInstances") >= 0 {
+					t.Errorf("the slot was stopped: %q", h.ec2.calls)
+				}
+				if n := len(h.ecs.regCalls); n != 1 {
+					t.Errorf("%d task definitions registered, want 1", n)
+				}
+				svc := h.ecs.services["af-ws-acme-alice"]
+				if got := aws.ToString(svc.TaskDefinition); got == "arn:task/old:1" || h.ecs.taskDefs[got] == nil || svc.DesiredCount != 1 {
+					t.Errorf("service on %q at %d, want the registered revision at 1", got, svc.DesiredCount)
+				}
+				late := h.ecs.updateCalls[byRequest:]
+				if len(late) != 1 {
+					t.Fatalf("%d service updates in the background, want 1", len(late))
+				}
+				// A service already moved takes the count alone: a second deployment would retire
+				// the one that has just been made.
+				if moved := late[0].TaskDefinition != nil; moved == pointed || late[0].ForceNewDeployment == pointed {
+					t.Errorf("the background update names a revision: %v, forces a deployment: %v; the request had moved the service: %v",
+						moved, late[0].ForceNewDeployment, pointed)
+				}
+				if phase := h.rt.BootPhase(); phase != "" {
+					t.Errorf("phase = %q after the Start ended", phase)
+				}
+			})
+		}
+	}
+}
+
+// A cluster that does not answer says nothing about the slot, which may be healthy. The Start
+// ends with that reason and leaves the slot and the home alone.
+func TestECSEC2StartGivesUpNoSlotItCouldNotLookAt(t *testing.T) {
+	h := wedgedSlotHarness(t)
+	t.Cleanup(func() { h.rt.setPhase("") })
+	h.ci.registered["i-dead"] = true
+	looks := 0
+	h.ci.onDescribeCI = func() {
+		if looks++; looks > 1 {
+			h.ci.describeErr = errors.New("AccessDeniedException")
+		}
+	}
+	if err := h.rt.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	h.runDeferred(context.Background())
+	if looks < 3 {
+		t.Fatalf("positive control: %d looks, want the background to have looked too", looks)
+	}
+	if callIndex(h, "StopInstances") >= 0 || callIndex(h, "DetachVolume") >= 0 || len(h.ci.deregistered) > 0 {
+		t.Errorf("the slot was given up: %q, deregistered %v", h.ec2.calls, h.ci.deregistered)
+	}
+	if role := instTag(h, "i-dead", EC2TagRole); role != ec2RoleSlot {
+		t.Errorf("af-role = %q, want %q", role, ec2RoleSlot)
+	}
+	if got := ec2TagValue(h.ec2.volumes["vol-1"].Tags, EC2TagClaim); got != "" {
+		t.Errorf("the claim on %s was kept, so the member cannot start again", got)
+	}
+	if phase := h.rt.BootPhase(); !strings.HasPrefix(phase, blockedPhasePrefix+registrationUnknownWhy) {
+		t.Errorf("phase = %q, want the reason", phase)
+	}
+}
+
+// stopAfterRead is a lease store that runs stop once, right after the nth read of the start
+// count made outside a lock (a Stop needs the lock itself). That read answers the old count.
+type stopAfterRead struct {
+	*fakeLeaseStore
+	n    int
+	stop func()
+}
+
+func (s *stopAfterRead) CPCounter(ctx context.Context, name string) (int64, error) {
+	got, err := s.fakeLeaseStore.CPCounter(ctx, name)
+	if homeGuardOf(ctx) == nil && s.stop != nil {
+		if s.n--; s.n == 0 {
+			stop := s.stop
+			s.stop = nil
+			stop()
+		}
+	}
+	return got, err
+}
+
+// A Stop may land between any look at the start count and the step that follows it. It clears
+// the phase once, so the background half must write none after it: the Console shows a stopped
+// workspace that has one as preparing.
+func TestECSEC2StopAfterTheHandOverLeavesNoPhase(t *testing.T) {
+	ctx := context.Background()
+	for n := 1; ; n++ {
+		h := newEC2Harness(t)
+		homeOnSlot(h)
+		st := &stopAfterRead{fakeLeaseStore: newFakeLeaseStore()}
+		h.rt.leases = st
+		looks := 0
+		h.ci.onDescribeCI = func() {
+			looks++
+			h.ci.registered["i-hot"] = looks != 2
+		}
+		h.ci.registered["i-hot"] = true
+		if err := h.rt.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if len(h.deferred) != 1 {
+			t.Fatalf("positive control: %d background steps, want 1", len(h.deferred))
+		}
+		st.n, st.stop = n, func() {
+			if err := h.rt.Stop(ctx); err != nil {
+				t.Error(err)
 			}
-			if err := h.rt.Start(ctx); err != nil {
-				t.Fatalf("Start: %v", err)
+		}
+		h.runDeferred(ctx)
+		if st.stop != nil {
+			if n < 4 {
+				t.Errorf("positive control: only %d reads of the start count", n-1)
 			}
-			if len(h.deferred) != 1 || scaledUp(h) {
-				t.Fatalf("%d background steps, scaled up %v: want the rest handed over", len(h.deferred), scaledUp(h))
-			}
-			h.runDeferred(context.Background())
-			if on := attachedInstance(h.ec2.volumes["vol-1"]); on != "i-hot" || !scaledUp(h) {
-				t.Errorf("home on %q, scaled up %v: want the workspace up on i-hot", on, scaledUp(h))
-			}
-			if callIndex(h, "StopInstances") >= 0 {
-				t.Errorf("the slot was stopped: %q", h.ec2.calls)
-			}
-			if n := len(h.ecs.regCalls); n != 1 {
-				t.Errorf("%d task definitions registered, want 1", n)
-			}
-			if phase := h.rt.BootPhase(); phase != "" {
-				t.Errorf("phase = %q after the Start ended", phase)
-			}
-		})
+			return // n is past the last read
+		}
+		if phase := h.rt.BootPhase(); phase != "" {
+			t.Errorf("a Stop after read %d: phase = %q, want none", n, phase)
+		}
+		if got := h.rt.State(ctx); got != "stopped" {
+			t.Errorf("a Stop after read %d: state = %q, want stopped", n, got)
+		}
 	}
 }
 
