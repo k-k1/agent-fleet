@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
-	"strings"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
@@ -61,25 +61,25 @@ func surfacePermissionPrompt(pending map[string]any, sid, before string) {
 // on, nothing retires the payload until Stop, and the card keeps live buttons whose answers
 // all fail with menu_unreadable.
 //
+// It runs for the session list too, not only for an open chat: nobody opens the chat of an
+// unattended run, and its row would say "waiting for an answer" with nothing to answer.
+//
 // Retiring a live prompt is the dangerous direction: with the state gone, free text reaches
 // the dialog and Enter answers it. So every one of these must hold:
 //   - no question or plan payload. AskUserQuestion / ExitPlanMode raise their own permission
 //     prompt, which no permtool hook precedes, so its payload carries a stale id; their menu
 //     does not parse as a permission dialog either.
-//   - the transcript holds the payload call's tool_result, written after the payload. The id is
-//     the last PreToolUse's, which may be an earlier call's (no prompt, already finished) or a
-//     parallel sibling's; an older result is that earlier call's.
-//   - the pane was captured and shows no dialog. An empty capture is a tmux failure, not an
-//     absent dialog.
+//   - the transcript holds the payload call's tool_result, written after the payload. An older
+//     result is an earlier call's that needed no prompt.
+//   - no other tracked call that started before the payload is still open (permissionCallsSettled):
+//     the payload's id is the last PreToolUse's, which may be a parallel sibling's.
+//   - a pane captured after the result was read draws the input box. A dialog replaces it, one
+//     the menu parser cannot read included, and an empty capture is a tmux failure.
 //
-// Left open: a sibling that finishes after the prompt was raised, while the real dialog is one
-// ParsePermissionMenu cannot read. The sid lock and the record's Rev keep a newer prompt,
-// written between these reads and the removal, from being retired. A turn still running is set
-// back to working by the next poll's pane heal, as after sweepSettledState.
-//
-// It runs for the session list too, not only for an open chat: nobody opens the chat of an
-// unattended run, and its row would say "waiting for an answer" with nothing to answer. read
-// returns the transcript and is called last, since a list poll repeats while a dialog is up.
+// Left open: a prompt of a tool with no permtool hook, raised beside a tracked call that finishes
+// later, is told apart by the pane alone. A subagent's denied call is never retired here: its
+// result is in the subagent's own log. RetirePermissionIf keeps a newer prompt, written between
+// these reads and the removal.
 func sweepAnsweredPermission(sid, name string, read func() [][]byte) {
 	at, ok := status.PendingPermissionAt(sid)
 	if !ok {
@@ -99,17 +99,54 @@ func sweepAnsweredPermission(sid, name string, read func() [][]byte) {
 	if !ok {
 		return
 	}
+	lines := read()
+	if res, _, found := claude.ToolResultWindow(lines, id); !found || !res.After(at) {
+		return
+	}
+	if !permissionCallsSettled(sid, at, lines) {
+		return
+	}
 	pane := capturePermissionPane(tmuxx.SessionPaneID(session.TmuxName(name)))
-	if strings.TrimSpace(pane) == "" {
-		return
-	}
-	if _, up := claude.ParsePermissionMenu(pane); up {
-		return
-	}
-	if res, _, found := claude.ToolResultWindow(read(), id); !found || !res.After(at) {
+	if _, up := claude.ParsePermissionMenu(pane); up || !tmuxx.ComposerShown(pane) {
 		return
 	}
 	status.RetirePermissionIf(sid, st.Rev, at)
+}
+
+// sweepListedPermission is sweepAnsweredPermission for a list row. While a prompt is up claude
+// writes nothing to the log, so the repeated poll stops at a stat.
+func sweepListedPermission(m session.Meta) {
+	sid := session.UUID(m.Dir, m.Name)
+	at, ok := status.PendingPermissionAt(sid)
+	if !ok || !claude.TranscriptWrittenSince(sid, at) {
+		return
+	}
+	sweepAnsweredPermission(sid, m.Name, func() [][]byte {
+		lines, _, _ := claude.TranscriptPoll(sid)
+		return lines
+	})
+}
+
+// permissionCallsSettled reports whether every tracked call that started before the prompt at
+// `at` has ended: by its hook, or by a result in the transcript (a denied call fires no hook).
+// An entry that cannot be placed counts as open.
+func permissionCallsSettled(sid string, at time.Time, lines [][]byte) bool {
+	calls, err := status.ReadToolCallLog(sid)
+	if err != nil {
+		return false
+	}
+	for _, c := range calls.InFlight {
+		if !c.StartedAt.IsZero() && c.StartedAt.After(at) {
+			continue // the turn has moved on to it
+		}
+		if c.ID == "?" {
+			return false
+		}
+		if _, _, found := claude.ToolResultWindow(lines, c.ID); !found {
+			return false
+		}
+	}
+	return true
 }
 
 // HandleSessionPermissionRespond classifies replies from older Console cards. Keep the route

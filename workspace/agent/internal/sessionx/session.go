@@ -130,13 +130,9 @@ func wireSession(m session.Meta, alive bool) session.Session {
 	if alive {
 		reconcileInputDelivery(m)
 		polled = beginPolledRead(m)
-		if m.Kind == session.KindClaude || m.Kind == "" {
-			sid := session.UUID(m.Dir, m.Name)
-			// Before WireLive, whose pane heal puts a turn still running back to working.
-			sweepAnsweredPermission(sid, m.Name, func() [][]byte {
-				lines, _, _ := claude.TranscriptRead(sid)
-				return lines
-			})
+		// The sweep's evidence is in claude's raw log. Before WireLive, which reads the state.
+		if normalizedTerminalTraits(m.Kind).TranscriptLines {
+			sweepListedPermission(m)
 		}
 	}
 	li := AgentOf(m.Kind).WireLive(m, alive)

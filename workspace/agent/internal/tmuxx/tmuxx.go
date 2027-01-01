@@ -995,6 +995,10 @@ func atIdlePrompt(s string) bool {
 	return !modalActive(s) && atPromptFooter(s)
 }
 
+// ComposerShown reports whether a captured claude frame draws the input box with no modal in its
+// place, in a running turn or an idle one. False means "not seen", not "a modal is up".
+func ComposerShown(s string) bool { return !modalActive(s) && atPromptFooter(s) }
+
 // rateLimitOptionRe matches the usage-limit menu's numbered option lines. claude draws it
 // when a turn is cut off by a usage limit:
 //

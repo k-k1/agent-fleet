@@ -13,6 +13,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/bridge"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
 
 // stubPane supplies a captured pane without running tmux.
@@ -241,12 +242,22 @@ func TestSweepAnsweredPermission(t *testing.T) {
 		name, toolUseID, pane string
 		lines                 [][]byte
 		question, plan        bool
+		calls                 func(sid string)
 		swept                 bool
 	}{
 		{name: "answered and closed", toolUseID: id, pane: noDialog, lines: answered, swept: true},
 		// The id can be a parallel sibling's that finished while the real prompt is still up.
 		{name: "a dialog is still up", toolUseID: id, pane: dialog, lines: answered},
-		// The dialog may not be drawn yet, or be one the parser cannot read.
+		// A dialog the parser cannot read still replaces the input box.
+		{name: "no input box", toolUseID: id, pane: "  Some new dialog\n ❯ 1. Yes\n   2. No\n", lines: answered},
+		// The id is a parallel sibling's: the call the prompt is for has no result yet.
+		{name: "another call is open", toolUseID: id, pane: noDialog, lines: answered,
+			calls: func(sid string) { status.NoteCallStart(sid, "toolu_01Asking"); status.NoteCallStart(sid, id) }},
+		{name: "a call without an id", toolUseID: id, pane: noDialog, lines: answered,
+			calls: func(sid string) { status.NoteCallStart(sid, "") }},
+		// A denied call fires no end hook; its result is its end.
+		{name: "the denied call is still logged", toolUseID: id, pane: noDialog, lines: answered, swept: true,
+			calls: func(sid string) { status.NoteCallStart(sid, id) }},
 		{name: "no result yet", toolUseID: id, pane: noDialog, lines: [][]byte{use}},
 		{name: "result older than the payload", toolUseID: id, pane: noDialog, lines: stale},
 		{name: "payload without an id", pane: noDialog, lines: answered},
@@ -268,11 +279,15 @@ func TestSweepAnsweredPermission(t *testing.T) {
 			if c.plan {
 				status.WritePendingPlan(sid, "the plan")
 			}
+			if c.calls != nil {
+				c.calls(sid)
+				time.Sleep(10 * time.Millisecond) // file times are coarser than the log's
+			}
 			status.WritePendingPermissionCall(sid, "Bash · echo hi", "echo hi", c.toolUseID)
 			sweepAnsweredPermission(sid, name, func() [][]byte { return c.lines })
 			_, kept := status.ReadPendingPermission(sid)
 			st, _ := status.Read(sid)
-			if c.swept && (kept || st.State != "idle") {
+			if c.swept && (kept || st.State != "working") {
 				t.Fatalf("not swept: payload kept=%v state=%q", kept, st.State)
 			}
 			if !c.swept && (!kept || st.State != "permission") {
@@ -282,37 +297,107 @@ func TestSweepAnsweredPermission(t *testing.T) {
 	}
 }
 
+// The call after the denied one is running: that is the turn moving on, not an open prompt.
+func TestSweepAnsweredPermissionIgnoresALaterCall(t *testing.T) {
+	withTempHome(t)
+	const id = "toolu_01Denied"
+	stubPane(t, "❯ \n  ⏵⏵ bypass permissions on\n")
+	sid := permissionSession(t, "perm-later")
+	status.WritePendingPermissionCall(sid, "Bash · rm", "rm", id)
+	time.Sleep(10 * time.Millisecond)
+	status.NoteCallStart(sid, "toolu_01Next")
+	line := []byte(`{"type":"user","timestamp":"` + time.Now().Add(time.Second).UTC().Format(time.RFC3339Nano) +
+		`","message":{"content":[{"type":"tool_result","tool_use_id":"` + id + `","is_error":true}]}}`)
+	sweepAnsweredPermission(sid, "perm-later", func() [][]byte { return [][]byte{line} })
+	if st, _ := status.Read(sid); st.State != "working" {
+		t.Fatalf("state %q", st.State)
+	}
+}
+
+// Every recorded permission dialog replaces the input box, so none passes for a closed one.
+func TestNoPermissionDialogShowsTheComposer(t *testing.T) {
+	files, _ := filepath.Glob(filepath.Join("..", "agents", "claude", "testdata", "permmenu", "*.txt"))
+	if len(files) < 10 {
+		t.Fatalf("only %d recorded dialogs", len(files))
+	}
+	for _, f := range files {
+		if tmuxx.ComposerShown(permFixture(t, filepath.Base(f))) {
+			t.Errorf("%s reads as an input box", filepath.Base(f))
+		}
+	}
+	for _, f := range []string{"idle_bypass_hint.txt", "busy_tokens_early.txt"} {
+		b, err := os.ReadFile(filepath.Join("..", "tmuxx", "testdata", "footers", f))
+		if err != nil || !tmuxx.ComposerShown(string(b)) {
+			t.Errorf("%s does not read as an input box (%v)", f, err)
+		}
+	}
+}
+
 // A run nobody opens is read only through the session list, so the list itself has to retire a
-// prompt claude denied on its own, and must leave one that is still up.
+// prompt claude denied on its own. The turn goes on: its start and the queue's first turn stay.
 func TestSessionListSweepsADeniedPermission(t *testing.T) {
 	const id = "toolu_01ListSweep"
 	for _, c := range []struct {
 		name, pane string
+		denied     bool
 		want       string
+		captures   int
 	}{
-		{"denied and closed", "❯ \n  ⏵⏵ bypass permissions on\n", "idle"},
-		{"still up", permFixture(t, "bash_ask_rule_af_label.txt"), "permission"},
+		{"denied and closed", "❯ \n  ⏵⏵ bypass permissions on\n", true, "working", 1},
+		// The log is quiet while the prompt is up: the poll must not get as far as the pane.
+		{"still up", "", false, "permission", 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			fakeTmux(t)
 			withTempHome(t)
 			t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
-			stubPane(t, c.pane)
+			captures := 0
+			prev := capturePermissionPane
+			capturePermissionPane = func(string) string { captures++; return c.pane }
+			t.Cleanup(func() { capturePermissionPane = prev })
+
 			const name = "perm-list"
-			sid := permissionSession(t, name)
-			status.WritePendingPermissionCall(sid, "Bash · rm", "rm", id)
+			dir := t.TempDir()
+			session.WriteMeta(session.Meta{Name: name, Dir: dir, Kind: session.KindClaude})
 			m, _ := session.ReadMeta(name)
-			dir := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects", "p")
-			if err := os.MkdirAll(dir, 0o755); err != nil {
+			sid := session.UUID(dir, name)
+			projects := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects", "p")
+			if err := os.MkdirAll(projects, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			line := `{"type":"user","timestamp":"` + time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano) +
-				`","message":{"content":[{"type":"tool_result","tool_use_id":"` + id + `","is_error":true,"content":"denied"}]}}` + "\n"
-			if err := os.WriteFile(filepath.Join(dir, sid+".jsonl"), []byte(line), 0o600); err != nil {
+			log := filepath.Join(projects, sid+".jsonl")
+			if err := os.WriteFile(log, []byte(`{"type":"user","message":{"content":"go"}}`+"\n"), 0o600); err != nil {
 				t.Fatal(err)
+			}
+			status.Persist(sid, "idle")
+			status.Persist(sid, "working")
+			start := status.LastTurnStart(sid)
+			if start == "" {
+				t.Fatal("no turn start recorded")
+			}
+			time.Sleep(20 * time.Millisecond)
+			status.Persist(sid, "permission")
+			status.WritePendingPermissionCall(sid, "Bash · rm", "rm", id)
+			if c.denied {
+				time.Sleep(20 * time.Millisecond)
+				f, err := os.OpenFile(log, os.O_APPEND|os.O_WRONLY, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = f.WriteString(`{"type":"user","timestamp":"` + time.Now().UTC().Format(time.RFC3339Nano) +
+					`","message":{"content":[{"type":"tool_result","tool_use_id":"` + id + `","is_error":true,"content":"denied"}]}}` + "\n")
+				if cerr := f.Close(); err != nil || cerr != nil {
+					t.Fatal(err, cerr)
+				}
 			}
 			if got := wireSession(m, true).State; got != c.want {
 				t.Fatalf("list state = %q, want %q", got, c.want)
+			}
+			if captures != c.captures {
+				t.Errorf("%d pane captures, want %d", captures, c.captures)
+			}
+			if got := status.LastTurnStart(sid); got != start {
+				t.Errorf("turn start moved: %q to %q", start, got)
 			}
 		})
 	}

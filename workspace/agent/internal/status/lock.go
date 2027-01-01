@@ -196,16 +196,20 @@ func PersistWorkingSince(sid string, before SendBaseline, input bool) (rev strin
 	return rev
 }
 
-// RetirePermissionIf retires a permission prompt the Agent itself answered with a deny: it
-// removes the pending-permission payload and records idle, but only while the record is still
-// the write wasRev and the payload is still the one captured at wasAt. claude fires no hook
-// after a denied tool interrupts the turn, so nothing else would retire them.
+// RetirePermissionIf retires a permission prompt that closed without a hook: it removes the
+// pending-permission payload and records working, but only while the record is still the write
+// wasRev and the payload is still the one captured at wasAt.
 //
-// Both checks and both writes happen under the per-sid lock. The hook persists the state
-// (under the lock, minting a new Rev) before it writes a new prompt's payload, so a newer
-// prompt, a working or a turn-end write either fails the Rev check or waits until the stale
-// payload is gone; it is never the one removed or overwritten. Like PersistIf it gives way on
-// a lock it could not take or held too long.
+// working, not idle: only the prompt is known to be over. The turn usually goes on after the
+// denial, and an idle in between makes the next working count as a new turn (it voids the queue's
+// first turn and moves the turn's start). A turn that did end is settled by the pane's idle heal,
+// which looks for a failure or an interruption first.
+//
+// The hook persists the state (under the lock, minting a new Rev) before it writes the prompt's
+// payload. So a payload older than the record is an earlier prompt's, and the record belongs to a
+// new one whose payload is still to come: nothing is retired then. Otherwise the checks and the
+// writes, all under the per-sid lock, leave a newer prompt, a working or a turn end alone. Like
+// PersistIf it gives way on a lock it could not take or held too long.
 func RetirePermissionIf(sid, wasRev string, wasAt time.Time) bool {
 	unlock, ok := lockSid(sid)
 	defer unlock()
@@ -220,11 +224,14 @@ func RetirePermissionIf(sid, wasRev string, wasAt time.Time) bool {
 	if at, ok := PendingPermissionAt(sid); !ok || !at.Equal(wasAt) {
 		return false
 	}
+	if at, ok := StateAt(sid); !ok || wasAt.Before(at) {
+		return false
+	}
 	afterCheck()
 	if time.Since(acquired) > lockWait/2 {
 		return false
 	}
 	RemovePendingPermission(sid)
-	persistLocked(sid, SessionStatus{State: "idle"})
+	persistLocked(sid, SessionStatus{State: "working"})
 	return true
 }
