@@ -762,19 +762,11 @@ func registerAssistantFactRoutes(mux *http.ServeMux, cfg config, handoff session
 			switches.Internal(w, r, mv.MembershipID)
 		}
 	})
-	// The time zone is a display preference the Agent holds, and the summary's start is booked in it.
+	// The time zone is a display preference the Agent holds, and the summary's start is booked in it. An
+	// edit answers the preferences as it stored them.
 	proxy := newAgentProxyAPI(cfg.mgr)
 	prefs := proxy.withResolved(proxy.rest)
-	markZone := withAgent(func(w http.ResponseWriter, r *http.Request, mv store.MembershipView, agent schedsrv.AssistantAgent) {
-		if err := switches.MarkZone(r.Context(), mv.MembershipID); err != nil {
-			writeAPIErr(w, internalErr(err))
-		}
-	})
-	followZone := withAgent(func(_ http.ResponseWriter, r *http.Request, mv store.MembershipView, agent schedsrv.AssistantAgent) {
-		// The member's tab may be gone by now.
-		switches.FollowZone(context.WithoutCancel(r.Context()), mv.MembershipID, agent)
-	})
-	prefsThenZone := func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/env/ui-prefs/edit", func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, memberOriginMaxBody))
 		if err != nil {
 			writeAPIErr(w, &apiError{http.StatusRequestEntityTooLarge, "bad_request", "the request is too large"})
@@ -782,21 +774,22 @@ func registerAssistantFactRoutes(mux *http.ServeMux, cfg config, handoff session
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		// timeZone and browserTimeZone.
-		zone := bytes.Contains(body, []byte("imeZone"))
-		if zone {
-			marked := &statusWriter{ResponseWriter: w}
-			markZone(marked, r)
-			if marked.status != 0 {
-				return // refused: a change that is not marked is not sent
-			}
+		if !bytes.Contains(body, []byte("imeZone")) {
+			prefs(w, r)
+			return
 		}
-		prefs(w, r)
-		if zone {
-			followZone(discardResponse{}, r)
+		r.Header.Del("Accept-Encoding") // the answer is read here
+		answer := &prefsAnswer{statusWriter: statusWriter{ResponseWriter: w}}
+		prefs(answer, r)
+		if answer.code() != http.StatusOK {
+			return
 		}
-	}
-	mux.HandleFunc("PUT /api/env/ui-prefs", prefsThenZone)
-	mux.HandleFunc("POST /api/env/ui-prefs/edit", prefsThenZone)
+		zone := schedsrv.ZoneOfPrefs(answer.body.Bytes())
+		// The member's tab may be gone by now.
+		withAgent(func(_ http.ResponseWriter, r *http.Request, mv store.MembershipView, _ schedsrv.AssistantAgent) {
+			switches.SetZone(context.WithoutCancel(r.Context()), mv.MembershipID, zone)
+		})(discardResponse{}, r)
+	})
 	mux.HandleFunc("POST /api/assistant/answer", handoff.withExisting(handoff.assistantAnswer))
 	mux.HandleFunc("POST /api/assistant/start", handoff.withExisting(handoff.assistantStart))
 }
@@ -838,6 +831,17 @@ type discardResponse struct{}
 func (discardResponse) Header() http.Header         { return http.Header{} }
 func (discardResponse) Write(b []byte) (int, error) { return len(b), nil }
 func (discardResponse) WriteHeader(int)             {}
+
+// prefsAnswer keeps what a relayed answer held.
+type prefsAnswer struct {
+	statusWriter
+	body bytes.Buffer
+}
+
+func (w *prefsAnswer) Write(b []byte) (int, error) {
+	w.body.Write(b)
+	return w.statusWriter.Write(b)
+}
 
 func registerMemoRoutes(mux *http.ServeMux, cfg config) {
 	memosrv.RegisterRoutes(mux, newMemoCP(cfg.mgr))

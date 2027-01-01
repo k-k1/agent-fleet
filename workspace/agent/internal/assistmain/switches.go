@@ -31,6 +31,8 @@ type Switches struct {
 	Paused  bool  `json:"paused"`
 	// Hour of the daily summary, nil from nothing held.
 	Hour *int `json:"hour"`
+	// Zone the Control Plane's booking is made in.
+	Zone string `json:"zone"`
 }
 
 // switchesFromCP is GET /internal/assistant-switches of the Control Plane. A Control Plane from before
@@ -63,80 +65,77 @@ func switchesFromCP(ctx context.Context) (Switches, error) {
 	return out, nil
 }
 
-// errStaleSwitches: an answer older than what was applied here, with no newer one heard to use instead.
+// errStaleSwitches: an answer from before one that was heard or applied. It is used for nothing.
 var errStaleSwitches = errors.New("the Control Plane's switches: an older answer arrived late")
 
 // Sync takes over the pause switch and the hour from the Control Plane, which decides them where it
-// holds them. It answers the newest switches heard: an answer that arrives late is not used for anything.
-func (k *Keeper) Sync(ctx context.Context) (Switches, error) {
+// holds them. A nil error means that k.heard holds an answer at least as new as this one.
+func (k *Keeper) Sync(ctx context.Context) error {
 	if k.SwitchesFromCP == nil {
-		return Switches{}, nil
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, switchesWait)
 	defer cancel()
 	s, err := k.SwitchesFromCP(ctx)
 	switch {
 	case errors.Is(err, errNoBridge):
-		s, err = Switches{}, nil
+		s = Switches{}
 	case err != nil:
-		return Switches{}, err
+		return err
 	default:
 		k.bridged.Store(true)
 	}
-	stale := false
-	if s.Held {
-		if stale, err = k.apply(s); err != nil {
-			return s, err
-		}
-	}
-	for {
-		last := k.heard.Load()
-		if last != nil && (stale || s.Version < last.Version) {
-			return *last, nil
-		}
-		if stale {
-			return Switches{}, errStaleSwitches
-		}
-		if k.heard.CompareAndSwap(last, &s) {
-			return s, nil
-		}
-	}
+	return k.apply(s)
 }
 
-// apply writes the switches s over the ones here, unless a newer version was applied: an answer that
-// arrives late takes back nothing, and stale says so. The check and the writes are under one lock.
-func (k *Keeper) apply(s Switches) (stale bool, err error) {
+// apply writes the switches s over the ones here and publishes them as heard, unless they are older than
+// what was: the check, the writes and the publishing are under one lock, so that what is heard is always
+// the newest of what was applied.
+func (k *Keeper) apply(s Switches) error {
 	unlock, err := k.lock()
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer unlock()
+	last := k.heard.Load()
+	if last != nil && last.Held && (!s.Held || s.Version < last.Version) {
+		return errStaleSwitches
+	}
+	if !s.Held {
+		k.heard.Store(&s)
+		return nil
+	}
 	v, err := k.voice()
 	if err != nil {
-		return false, err
+		return err
 	}
 	if s.Version < v.summary.Held {
-		return true, nil
+		return errStaleSwitches
 	}
 	if v.Off != s.Paused {
 		if _, err := k.setVoice(VoiceChange{Off: &s.Paused}); err != nil {
-			return false, err
+			return err
 		}
 	}
 	record := k.summaryVoice()
-	if s.Hour != nil && *s.Hour >= 0 && *s.Hour <= 23 && *s.Hour != v.summaryHour() {
+	hour := s.Hour != nil && *s.Hour >= 0 && *s.Hour <= 23 && *s.Hour != v.summaryHour()
+	if hour {
 		record.Hour = s.Hour
-	} else if record.Held == s.Version {
-		return false, nil
 	}
-	record.Held = s.Version
-	return false, k.saveSummaryVoice(record)
+	if hour || record.Held != s.Version {
+		record.Held = s.Version
+		if err := k.saveSummaryVoice(record); err != nil {
+			return err
+		}
+	}
+	k.heard.Store(&s)
+	return nil
 }
 
 // mayStart reports whether the Agent may speak by itself: once it has heard the Control Plane's switches,
 // which may have been turned off while the workspace was stopped.
 func (k *Keeper) mayStart(ctx context.Context) bool {
-	if _, err := k.Sync(ctx); err != nil {
+	if err := k.Sync(ctx); err != nil {
 		log.Printf("assistant: the Control Plane's switches: %v", err)
 		return k.heard.Load() != nil
 	}
@@ -168,20 +167,20 @@ func bookedFrom(value string) *booking {
 
 // summaryAllowed asks whether the summary the Agent writes by itself may be written for day. A workspace
 // that was started for a summary writes by itself only what it was booked for, by that start or by a
-// later HandleSummaryRun, while the permission and the version of the booking stand: this holds whether
-// or not a call reached it. A workspace started any other way goes by the pause switch alone. What cannot
+// later HandleSummaryRun, while the permission and the version of the booking stand, and in the time zone
+// the booking was made in: this holds whether or not a call reached it. A workspace started any other way goes by the pause switch alone. What cannot
 // be asked now is not allowed. Not to be called under the keeper's lock.
 func (k *Keeper) summaryAllowed(ctx context.Context, day string) bool {
 	if k.SwitchesFromCP == nil {
 		return true
 	}
-	s, err := k.Sync(ctx)
-	if err != nil {
+	if err := k.Sync(ctx); err != nil {
 		log.Printf("assistant: the Control Plane's switches: %v", err)
 		return false
 	}
+	s := k.heard.Load() // the newest, which another run may have heard meanwhile
 	if b := k.booked.Load(); b != nil {
-		return day == b.date && s.Held && s.Wake && !s.Paused && s.Version == b.version
+		return day == b.date && s.Held && s.Wake && !s.Paused && s.Version == b.version && s.Zone == k.zoneName()
 	}
 	return !s.Held || !s.Paused
 }
@@ -200,8 +199,7 @@ func handleSummaryRun(w http.ResponseWriter, r *http.Request, k *Keeper) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "date and version are required")
 		return
 	}
-	s, err := k.Sync(r.Context())
-	if err != nil {
+	if err := k.Sync(r.Context()); err != nil {
 		log.Printf("assistant: summary run: %v", err)
 		httpx.WriteErr(w, http.StatusBadGateway, "assistant_main_failed", "the switches could not be read")
 		return
@@ -212,7 +210,8 @@ func handleSummaryRun(w http.ResponseWriter, r *http.Request, k *Keeper) {
 		httpx.WriteErr(w, http.StatusInternalServerError, "assistant_main_failed", "the Assistant's settings could not be read")
 		return
 	}
-	accepted := s.Held && s.Wake && !s.Paused && s.Version == in.Version && k.localOf(k.Now()).Format(time.DateOnly) == in.Date
+	s := k.heard.Load()
+	accepted := s != nil && s.Held && s.Wake && !s.Paused && s.Version == in.Version && k.localOf(k.Now()).Format(time.DateOnly) == in.Date
 	if accepted {
 		// A workspace an earlier summary started is booked for this one too.
 		if k.booked.Load() != nil {

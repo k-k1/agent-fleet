@@ -115,35 +115,7 @@ func (f *WakeFirer) AssistantWakes(ctx context.Context, now time.Time) (out []fu
 	for _, w := range due {
 		out = append(out, func(ctx context.Context) { f.assistantWake(ctx, w, now) })
 	}
-	unread, err := f.cp.Store().UnreadAssistantZones(ctx, now.UTC().Format(time.RFC3339))
-	if err != nil {
-		log.Printf("scheduler: list the Assistant's unread time zones: %v", err)
-		return out
-	}
-	for _, w := range unread {
-		out = append(out, func(ctx context.Context) { f.readAssistantZone(ctx, w) })
-	}
 	return out
-}
-
-// readAssistantZone books anew for a time zone that could not be read when it changed, once the
-// workspace runs again.
-func (f *WakeFirer) readAssistantZone(ctx context.Context, w store.AssistantWake) {
-	membershipID := w.MembershipID
-	identityID, ok, err := f.cp.Store().IdentityIDForMembership(ctx, membershipID)
-	if err != nil || !ok {
-		return
-	}
-	res, aerr := f.cp.Resolve(ctx, identityID, membershipID)
-	if aerr != nil || res.RT.State(ctx) != "running" {
-		return
-	}
-	s := AssistantSwitches{Store: f.cp.Store(), Client: f.cp.AgentClient(), Now: time.Now}
-	if s.FollowZone(ctx, membershipID, AssistantAgent{RT: res.RT}) && w.ZoneHold != "" {
-		if err := f.cp.Store().ReleaseAssistantZone(ctx, membershipID, w.ZoneHold); err != nil {
-			log.Printf("scheduler: the time zone of %s: %v", membershipID, err)
-		}
-	}
 }
 
 func (f *WakeFirer) assistantWake(ctx context.Context, w store.AssistantWake, now time.Time) {
@@ -161,13 +133,13 @@ func (f *WakeFirer) assistantWake(ctx context.Context, w store.AssistantWake, no
 }
 
 // commitAssistantStart takes the date of the booking w if, now, everything it was made under still
-// stands: the permission, no pause, the version, a time zone that was read, and the date's hour.
+// stands: the permission, no pause, the version and the date's hour.
 func (f *WakeFirer) commitAssistantStart(ctx context.Context, w store.AssistantWake) (bool, error) {
 	return f.cp.Store().CommitAssistantStart(ctx, w.MembershipID, func(row store.AssistantWake) (string, string, bool) {
 		now := f.clock()
 		run, day := bookAssistantWake(now, row.Hour, row.Zone, row.LastDay)
 		due, err := time.Parse(time.RFC3339, run)
-		if !row.Wake || row.Paused || row.Version != w.Version || row.ZoneSeq != row.ZoneRead ||
+		if !row.Wake || row.Paused || row.Version != w.Version ||
 			err != nil || day != w.NextDay || run != row.NextRun || now.Before(due) {
 			return "", "", false
 		}

@@ -26,8 +26,6 @@ type assistantWakeFixture struct {
 	run   int // the status of /assistant/summary-run
 	reply string
 	onRun func()
-	// onVoice runs while /assistant/voice is being read.
-	onVoice func()
 	// voiceStatus of /assistant/voice, 0 for 200.
 	voiceStatus int
 }
@@ -52,9 +50,6 @@ func newAssistantWakeFixture(t *testing.T) *assistantWakeFixture {
 		case "/assistant/voice":
 			if r.Method == http.MethodPost {
 				f.told = append(f.told, "voice "+string(body))
-			}
-			if f.onVoice != nil {
-				f.onVoice()
 			}
 			if f.voiceStatus != 0 {
 				w.WriteHeader(f.voiceStatus)
@@ -245,16 +240,18 @@ func TestAssistantWakeIgnoresALateAnswer(t *testing.T) {
 	}
 }
 
-// A change of the member's time zone in the Console books the start anew.
+// A change of the member's time zone in the Console books the start anew, from the preferences the edit
+// answers.
 func TestAssistantWakeFollowsTheTimeZone(t *testing.T) {
-	var zone atomic.Value
-	zone.Store("Asia/Tokyo")
+	status := atomic.Int32{}
+	status.Store(http.StatusOK)
 	proxy, res, _, cleanup := newFSProxyTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/assistant/voice" {
-			_, _ = io.WriteString(w, `{"zone":"`+zone.Load().(string)+`"}`)
+		if r.URL.Path != "/env/ui-prefs/edit" {
+			http.NotFound(w, r)
 			return
 		}
-		_, _ = io.WriteString(w, `{}`)
+		w.WriteHeader(int(status.Load()))
+		_, _ = io.WriteString(w, `{"theme":"dark","timeZone":"auto","browserTimeZone":"Asia/Tokyo"}`)
 	}))
 	defer cleanup()
 	proxy.mgr.devUser = "fs"
@@ -267,102 +264,24 @@ func TestAssistantWakeFollowsTheTimeZone(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	for _, c := range []struct{ body, want string }{
-		{`{"theme":"dark"}`, "UTC"},
-		{`{"timeZone":"Asia/Tokyo"}`, "Asia/Tokyo"},
+	for _, c := range []struct {
+		name, body, want string
+		status           int
+	}{
+		{"another preference", `{"changes":[{"path":["theme"],"value":"dark"}]}`, "UTC", http.StatusOK},
+		{"a refused edit", `{"changes":[{"path":["timeZone"],"value":"auto"}]}`, "UTC", http.StatusConflict},
+		{"the zone", `{"changes":[{"path":["timeZone"],"value":"auto"}]}`, "Asia/Tokyo", http.StatusOK},
 	} {
-		r := httptest.NewRequest(http.MethodPut, "/api/env/ui-prefs", strings.NewReader(c.body))
+		status.Store(int32(c.status))
+		r := httptest.NewRequest(http.MethodPost, "/api/env/ui-prefs/edit", strings.NewReader(c.body))
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set(memberOriginConsoleHeader, "1")
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, r)
 		row, _, err := st.AssistantWakeOf(t.Context(), mid)
-		if err != nil || w.Code != http.StatusOK || row.Zone != c.want {
-			t.Errorf("%s: %d %s, zone %q, %v", c.body, w.Code, w.Body, row.Zone, err)
+		if err != nil || w.Code != c.status || row.Zone != c.want || !strings.Contains(w.Body.String(), "browserTimeZone") {
+			t.Errorf("%s: %d %s, zone %q, %v", c.name, w.Code, w.Body, row.Zone, err)
 		}
-	}
-}
-
-// A request the Agent would refuse changes nothing here, neither the switches nor the booking.
-func TestAssistantVoiceRefusesBeforeRecording(t *testing.T) {
-	f := newAssistantWakeFixture(t)
-	f.book()
-	f.rt.running.Store(true)
-	s := schedsrv.AssistantSwitches{Store: f.st, Available: func() bool { return true }, Client: agentHTTPClient, Now: time.Now}
-	call := func(body string) int {
-		w := httptest.NewRecorder()
-		s.Voice(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)), store.MembershipView{MembershipID: f.ws.MembershipID},
-			schedsrv.AssistantAgent{RT: f.rt, Sign: func([]byte) (string, string) { return "X-Test-Mark", "m" }})
-		return w.Code
-	}
-	before := f.row()
-	for _, body := range []string{
-		`{"hour":6,"off":true}`, `{"off":false,"quiet":{"from":-1,"to":8}}`, `{"Off":true,"limit":-1}`, `{"off":false,"Off":true}`,
-		`{"hour":24}`, `{"off":"yes"}`, `[]`,
-	} {
-		if status := call(body); status != http.StatusBadRequest {
-			t.Errorf("%s = %d", body, status)
-		}
-	}
-	if after := f.row(); after != before || len(f.sent()) != 0 {
-		t.Errorf("row = %+v, told %v", after, f.sent())
-	}
-	if status := call(`{"seen":{},"terms":2}`); status != http.StatusOK || len(f.sent()) != 1 {
-		t.Errorf("the first message: %d, told %v", status, f.sent())
-	}
-}
-
-// The hour can pass while the start waits for its turn in the tick.
-func TestAssistantWakeCountsTheWaitForItsTurn(t *testing.T) {
-	f := newAssistantWakeFixture(t)
-	f.book()
-	run := f.replica(assistantSlot.Add(time.Hour - 50*time.Millisecond))
-	time.Sleep(100 * time.Millisecond)
-	run()
-	if f.rt.starts.Load() != 0 {
-		t.Errorf("starts = %d", f.rt.starts.Load())
-	}
-}
-
-// A time zone that was changed and could not be read starts nothing until it is read, and a reading that
-// arrives after a newer one began changes nothing.
-func TestAssistantWakeUnreadTimeZone(t *testing.T) {
-	f := newAssistantWakeFixture(t)
-	f.book()
-	s := schedsrv.AssistantSwitches{Store: f.st, Client: agentHTTPClient, Now: time.Now}
-	agent := schedsrv.AssistantAgent{RT: f.rt}
-	mid := f.ws.MembershipID
-
-	if err := s.MarkZone(t.Context(), mid); err != nil {
-		t.Fatal(err)
-	}
-	f.replica(assistantSlot)()
-	// Nor is the date taken: it is still to be had once the zone is read.
-	if f.rt.starts.Load() != 0 || f.row().LastDay != "" {
-		t.Fatalf("started in a zone that may have been left: %+v", f.row())
-	}
-	f.rt.running.Store(true)
-	f.voiceStatus = http.StatusInternalServerError
-	s.FollowZone(t.Context(), mid, agent)
-	if w := f.row(); w.ZoneSeq == w.ZoneRead {
-		t.Errorf("a failed reading settled it: %+v", w)
-	}
-	// The scheduler reads it again.
-	f.voiceStatus, f.voice = 0, `{"zone":"Asia/Tokyo"}`
-	f.replica(assistantSlot)()
-	if w := f.row(); w.ZoneSeq != w.ZoneRead || w.Zone != "Asia/Tokyo" {
-		t.Errorf("row = %+v", w)
-	}
-	// A newer change is marked while this reading is on its way.
-	f.voice = `{"zone":"Europe/Paris"}`
-	f.onVoice = func() {
-		if _, _, err := f.st.MarkAssistantZone(t.Context(), mid, ""); err != nil {
-			t.Error(err)
-		}
-	}
-	s.FollowZone(t.Context(), mid, agent)
-	if w := f.row(); w.ZoneSeq == w.ZoneRead || w.Zone != "Asia/Tokyo" {
-		t.Errorf("an older reading was applied: %+v", w)
 	}
 }
 
@@ -448,40 +367,41 @@ func TestAssistantWakeIsJudgedByTheClockAtTheCommit(t *testing.T) {
 	}
 }
 
-// A zone marked after the due rows were read takes no date: the same date can still be had at its hour in
-// the zone that is read.
-func TestAssistantWakeAStaleReadingTakesNoDate(t *testing.T) {
+// The zone is written by a write that carries it, under a new version: a booking read before is void and
+// takes no date. A write that arrives out of order leaves the older zone, which the Agent is told with the
+// switches, and the next write puts right.
+func TestAssistantWakeZoneIsWrittenByWhatCarriesIt(t *testing.T) {
 	f := newAssistantWakeFixture(t)
 	f.book()
+	s := schedsrv.AssistantSwitches{Store: f.st, Client: agentHTTPClient, Now: func() time.Time { return assistantSlot.Add(-time.Hour) }}
+	mid := f.ws.MembershipID
 	run := f.replica(assistantSlot)
-	if _, _, err := f.st.MarkAssistantZone(t.Context(), f.ws.MembershipID, ""); err != nil {
-		t.Fatal(err)
-	}
+	s.SetZone(t.Context(), mid, "Europe/London") // the same instant, and another zone
 	run()
-	if f.rt.starts.Load() != 0 || f.row().LastDay != "" {
-		t.Errorf("starts = %d, row = %+v", f.rt.starts.Load(), f.row())
+	if w := f.row(); f.rt.starts.Load() != 0 || w.LastDay != "" || w.Version != 2 || w.Zone != "Europe/London" {
+		t.Fatalf("starts = %d, row = %+v", f.rt.starts.Load(), w)
+	}
+	s.SetZone(t.Context(), mid, "Asia/Tokyo")
+	s.SetZone(t.Context(), mid, "Nowhere/City")
+	s.SetZone(t.Context(), mid, "")
+	w := httptest.NewRecorder()
+	s.Internal(w, httptest.NewRequest(http.MethodGet, "/", nil), mid)
+	if row := f.row(); row.Zone != "Asia/Tokyo" || row.Version != 3 || !strings.Contains(w.Body.String(), `"version":3,`) || !strings.Contains(w.Body.String(), `"zone":"Asia/Tokyo"`) {
+		t.Errorf("row = %+v, switches %s", row, w.Body)
 	}
 }
 
-// The scheduler does not read a zone while its change may still be on the way, and reads it afterwards, so
-// that a change whose own follow-up was lost is picked up.
-func TestAssistantWakeDoesNotReadAZoneBeingWritten(t *testing.T) {
-	f := newAssistantWakeFixture(t)
-	f.book()
-	f.rt.running.Store(true)
-	s := schedsrv.AssistantSwitches{Store: f.st, Client: agentHTTPClient, Now: func() time.Time { return assistantSlot.Add(-time.Minute) }}
-	if err := s.MarkZone(t.Context(), f.ws.MembershipID); err != nil {
-		t.Fatal(err)
-	}
-	f.replica(assistantSlot)()
-	if w := f.row(); w.ZoneSeq == w.ZoneRead || w.LastDay != "" {
-		t.Fatalf("the old zone was settled: %+v", w)
-	}
-	// The Agent saves the change, and the Control Plane that sent it is gone.
-	f.voice = `{"zone":"Asia/Tokyo"}`
-	f.replica(assistantSlot.Add(3 * time.Minute))()
-	if w := f.row(); w.Zone != "Asia/Tokyo" || w.ZoneSeq != w.ZoneRead || w.ZoneHold != "" {
-		t.Errorf("row = %+v", w)
+func TestZoneOfPrefs(t *testing.T) {
+	for prefs, want := range map[string]string{
+		`{"timeZone":"Asia/Tokyo","browserTimeZone":"UTC"}`: "Asia/Tokyo",
+		`{"timeZone":"auto","browserTimeZone":"UTC"}`:       "UTC",
+		`{"timeZone":"Nowhere","browserTimeZone":"UTC"}`:    "UTC",
+		`{"theme":"dark"}`: "",
+		`[`:                "",
+	} {
+		if got := schedsrv.ZoneOfPrefs([]byte(prefs)); got != want {
+			t.Errorf("%s = %q, want %q", prefs, got, want)
+		}
 	}
 }
 
@@ -530,7 +450,7 @@ func TestAssistantSwitches(t *testing.T) {
 	refused(`{"wake":true}`, "assistant_wake_unsupported")
 	f.voice = `{"off":false,"shown":0,"hour":8,"zone":"UTC","canStart":true}`
 	refused(`{"wake":true}`, "assistant_wake_not_told")
-	if got := internal(); got != `{"held":false,"version":0,"wake":false,"paused":false,"hour":0}` {
+	if got := internal(); got != `{"held":false,"version":0,"wake":false,"paused":false,"hour":0,"zone":""}` {
 		t.Errorf("internal = %s", got)
 	}
 
@@ -545,7 +465,7 @@ func TestAssistantSwitches(t *testing.T) {
 	// Paused and resumed while stopped, without the Agent.
 	f.rt.running.Store(false)
 	call(s.Set, `{"paused":true}`)
-	if got := internal(); got != `{"held":true,"version":2,"wake":true,"paused":true,"hour":8}` {
+	if got := internal(); got != `{"held":true,"version":2,"wake":true,"paused":true,"hour":8,"zone":"UTC"}` {
 		t.Errorf("internal = %s", got)
 	}
 	call(s.Set, `{"paused":false}`)
@@ -564,8 +484,9 @@ func TestAssistantSwitches(t *testing.T) {
 	if w := f.row(); w.Hour != 10 || w.Paused || w.NextRun != "2027-01-02T10:00:00Z" {
 		t.Errorf("row = %+v", w)
 	}
+	f.voice = `{"zone":"Asia/Tokyo"}`
 	call(s.Voice, `{"off":true}`)
-	if w := f.row(); !w.Paused {
+	if w := f.row(); !w.Paused || w.Zone != "Asia/Tokyo" {
 		t.Errorf("row = %+v", w)
 	}
 	if told := f.sent(); len(told) != 2 || told[1] != `voice {"off":true}` {

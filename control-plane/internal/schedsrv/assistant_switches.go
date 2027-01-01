@@ -26,10 +26,8 @@ var errAssistantWakeBusy = errors.New("the Assistant's switches kept changing")
 
 const (
 	maxSwitchRequest = 4 << 10
-	// zoneWriteHold is longer than a relayed change of the settings may take to reach the Agent.
-	zoneWriteHold   = 3 * time.Minute
-	maxVoiceAnswer  = 64 << 10
-	switchAgentWait = 20 * time.Second
+	maxVoiceAnswer   = 64 << 10
+	switchAgentWait  = 20 * time.Second
 )
 
 // AssistantSwitches answers those requests. The caller has checked who asks and from where.
@@ -55,6 +53,8 @@ type switchesReply struct {
 	Wake    bool  `json:"wake"`
 	Paused  bool  `json:"paused"`
 	Hour    int   `json:"hour"`
+	// Zone the booking is made in: a workspace started for it writes nothing by itself in another.
+	Zone string `json:"zone"`
 }
 
 type assistantWakeView struct {
@@ -146,7 +146,7 @@ func (s AssistantSwitches) setWake(ctx context.Context, membershipID string, wak
 			return &APIError{http.StatusConflict, "assistant_wake_not_told", "open the Assistant first: nothing is written before its first message was shown"}
 		}
 		voice = &v
-	} else if !found || old.Zone == "" || old.ZoneSeq != old.ZoneRead {
+	} else if !found || old.Zone == "" {
 		return &APIError{http.StatusConflict, "assistant_wake_workspace", "the workspace must be running to allow this the first time"}
 	}
 	_, _, err = changeAssistantWake(ctx, s.Store, membershipID, s.Now(), true, func(x *store.AssistantWake) {
@@ -160,9 +160,6 @@ func (s AssistantSwitches) setWake(ctx context.Context, membershipID string, wak
 	})
 	if err != nil {
 		return internalErr(err)
-	}
-	if voice != nil {
-		s.FollowZone(ctx, membershipID, agent)
 	}
 	return nil
 }
@@ -236,53 +233,43 @@ func (s AssistantSwitches) Voice(w http.ResponseWriter, r *http.Request, mv stor
 		writeAPIErr(w, &APIError{http.StatusBadGateway, "agent_unavailable", "the workspace did not answer"})
 		return
 	}
+	var v agentVoice
+	if status == http.StatusOK && json.Unmarshal(raw, &v) == nil {
+		s.SetZone(r.Context(), mv.MembershipID, v.Zone)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = w.Write(raw)
 }
 
-// MarkZone holds back the booked start before a change of the member's time zone is sent to the Agent,
-// so that one that is saved and not followed starts nothing in the zone the member left.
-func (s AssistantSwitches) MarkZone(ctx context.Context, membershipID string) error {
-	_, _, err := s.Store.MarkAssistantZone(ctx, membershipID, s.Now().Add(zoneWriteHold).UTC().Format(time.RFC3339))
-	return err
-}
-
-// FollowZone reads the member's time zone from the Agent that holds it and books anew. The mark it sets
-// first voids any reading that began before, so that an older answer that arrives late changes nothing.
-// A failure leaves the start held back, and the scheduler reads again. false: nothing was settled.
-//
-// The hold that MarkZone set stays: the scheduler reads once more after it, for a change that reached the
-// Agent after this reading.
-func (s AssistantSwitches) FollowZone(ctx context.Context, membershipID string, agent AssistantAgent) bool {
-	if !running(ctx, agent.RT) {
-		return false
+// SetZone records the member's time zone, as a request or its answer carried it, and books anew under a
+// new version. Nothing reads a zone later to catch up: a write that arrives out of order can leave an older
+// one here, which the Agent notices at the start it leads to (the zone is part of the switches it reads),
+// and the next write of the settings or the switches puts right.
+func (s AssistantSwitches) SetZone(ctx context.Context, membershipID, zone string) {
+	if _, err := time.LoadLocation(zone); err != nil || zone == "" {
+		return
 	}
-	seq, found, err := s.Store.MarkAssistantZone(ctx, membershipID, "")
-	if err != nil || !found {
-		if err != nil {
-			log.Printf("assistant: the time zone of %s: %v", membershipID, err)
-		}
-		return false
-	}
-	status, raw, err := s.askAgent(ctx, agent, http.MethodGet, "/assistant/voice", nil)
-	var v agentVoice
-	if err != nil || status != http.StatusOK || json.Unmarshal(raw, &v) != nil || v.Zone == "" {
-		log.Printf("assistant: the time zone of %s was not read: status %d, %v", membershipID, status, err)
-		return false
-	}
-	row, _, err := changeAssistantWake(ctx, s.Store, membershipID, s.Now(), false, func(x *store.AssistantWake) {
-		if x.ZoneSeq == seq {
-			x.Zone = v.Zone
-		}
-	})
-	if err == nil && row.ZoneSeq == seq {
-		err = s.Store.SettleAssistantZone(ctx, membershipID, seq)
-	}
-	if err != nil {
+	if _, _, err := changeAssistantWake(ctx, s.Store, membershipID, s.Now(), false, func(x *store.AssistantWake) { x.Zone = zone }); err != nil {
 		log.Printf("assistant: book %s anew for its time zone: %v", membershipID, err)
 	}
-	return err == nil && row.ZoneSeq == seq
+}
+
+// ZoneOfPrefs is the time zone the Agent goes by under those preferences, "" when they name none: as
+// uiprefs.ZoneName in workspace/agent.
+func ZoneOfPrefs(prefs []byte) string {
+	var p map[string]any
+	if json.Unmarshal(prefs, &p) != nil {
+		return ""
+	}
+	for _, key := range []string{"timeZone", "browserTimeZone"} {
+		if v, _ := p[key].(string); v != "" && v != "auto" {
+			if _, err := time.LoadLocation(v); err == nil {
+				return v
+			}
+		}
+	}
+	return ""
 }
 
 func (s AssistantSwitches) askAgent(ctx context.Context, agent AssistantAgent, method, path string, body []byte) (int, []byte, error) {
@@ -317,5 +304,5 @@ func (s AssistantSwitches) Internal(w http.ResponseWriter, r *http.Request, memb
 		writeAPIErr(w, internalErr(err))
 		return
 	}
-	writeJSON(w, http.StatusOK, switchesReply{found, x.Version, x.Wake, x.Paused, x.Hour})
+	writeJSON(w, http.StatusOK, switchesReply{found, x.Version, x.Wake, x.Paused, x.Hour, x.Zone})
 }

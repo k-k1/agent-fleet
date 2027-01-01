@@ -68,7 +68,7 @@ var settingsRelays = []agentRelay{
 	{route: "GET /api/env/ui-prefs"},
 	// The save of the whole object. The Agent refuses it since every Console saves by the edit below;
 	// the Console still sends it to an Agent that has no edit yet.
-	{route: "PUT /api/env/ui-prefs", sign: signBody, wrapped: true},
+	{route: "PUT /api/env/ui-prefs", sign: signBody},
 	// Only what changed, refused when it was changed elsewhere since (ADR 0160 decision 3).
 	{route: "POST /api/env/ui-prefs/edit", sign: signBody, wrapped: true},
 	// AI assist per-feature resolution (docs/log/103 §103.6) — proxied to the Agent. Owner-only

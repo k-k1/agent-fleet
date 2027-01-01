@@ -7,13 +7,14 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
 )
 
 func switched(t *testing.T) (*fixture, *Switches, *error) {
 	f := setup(t)
-	s, fail := &Switches{Held: true, Version: 1, Wake: true}, new(error)
+	s, fail := &Switches{Held: true, Version: 1, Wake: true, Zone: "Asia/Tokyo"}, new(error)
 	f.k.wake = make(chan struct{}, 1) // as the Agent's own
 	f.k.SwitchesFromCP = func(context.Context) (Switches, error) { return *s, *fail }
 	return f, s, fail
@@ -28,42 +29,67 @@ func (f *fixture) off() bool {
 	return v.Off
 }
 
-// What the Control Plane holds is taken over, and an answer older than the last one is not.
+// What the Control Plane holds is taken over, and an answer older than the last one is refused.
 func TestSyncFollowsTheNewestVersion(t *testing.T) {
 	f, s, _ := switched(t)
 	nine := 9
-	sync := func(version int64, paused bool) {
+	sync := func(version int64, paused bool) error {
 		t.Helper()
 		s.Version, s.Paused, s.Hour = version, paused, &nine
-		if _, err := f.k.Sync(context.Background()); err != nil {
-			t.Fatal(err)
-		}
+		return f.k.Sync(context.Background())
 	}
-	sync(2, true)
+	if err := sync(2, true); err != nil {
+		t.Fatal(err)
+	}
 	if v, _ := f.k.voice(); !v.Off || v.summaryHour() != 9 {
 		t.Fatalf("not taken over: %+v", v)
 	}
 	// The answer of a version before arrives late.
-	sync(1, false)
-	if !f.off() {
-		t.Error("an older answer resumed")
+	if err := sync(1, false); err == nil || !f.off() || f.k.heard.Load().Version != 2 {
+		t.Errorf("an older answer was taken: %v, %+v", err, f.k.heard.Load())
+	}
+	// A restarted Agent heard nothing, and the file still says what was applied.
+	f.k.heard.Store(nil)
+	if err := sync(1, false); err == nil || !f.off() || f.k.heard.Load() != nil {
+		t.Errorf("an older answer after a restart: %v", err)
 	}
 	// A change here that the Control Plane does not hold, as a failed one, is put right.
 	no := false
 	f.change(VoiceChange{Off: &no})
-	sync(2, true)
-	if !f.off() {
-		t.Error("the switch was not put right")
+	if err := sync(2, true); err != nil || !f.off() {
+		t.Errorf("the switch was not put right: %v", err)
 	}
-	sync(3, false)
-	if f.off() {
-		t.Error("a newer version was not applied")
+	if err := sync(3, false); err != nil || f.off() {
+		t.Errorf("a newer version was not applied: %v", err)
 	}
-	// Nothing is held: nothing is changed.
+	// "Nothing is held" after something was is a late answer too.
 	s.Held = false
-	sync(4, true)
-	if f.off() {
-		t.Error("switches that are not held were applied")
+	if err := sync(4, true); err == nil || f.off() {
+		t.Errorf("switches that are not held: %v", err)
+	}
+}
+
+// Checking an answer, writing it and publishing it are one step under the record's lock: otherwise an older
+// answer that passed its check before a newer one was applied is written and heard over it.
+func TestSyncAppliesAndPublishesUnderTheLock(t *testing.T) {
+	f, _, _ := switched(t)
+	unlock, err := f.k.lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- f.k.apply(Switches{Held: true, Version: 4, Paused: true}) }()
+	select {
+	case <-done:
+		t.Fatal("applied while another writer held the lock")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if f.k.heard.Load() != nil || f.off() {
+		t.Errorf("published or written early: %+v, off %v", f.k.heard.Load(), f.off())
+	}
+	unlock()
+	if err := <-done; err != nil || f.k.heard.Load().Version != 4 || !f.off() {
+		t.Errorf("heard %+v, off %v, %v", f.k.heard.Load(), f.off(), err)
 	}
 }
 
@@ -74,7 +100,7 @@ func booked(t *testing.T) (*fixture, *[]asked) {
 	return f, calls
 }
 
-var asBooked = Switches{Held: true, Wake: true, Version: 3}
+var asBooked = Switches{Held: true, Wake: true, Version: 3, Zone: "Asia/Tokyo"}
 
 // A workspace that was started for a summary writes that one by itself, and only while what it was booked
 // under stands, whether or not the call about it arrived and whenever during the run that changes. One
@@ -97,6 +123,7 @@ func TestAStartedWorkspaceWritesOnlyItsBooking(t *testing.T) {
 		"withdrawn":                     {facts: &answer{s: withdrawn}},
 		"moved":                         {facts: &answer{s: Switches{Held: true, Wake: true, Version: 4}}},
 		"paused":                        {facts: &answer{s: Switches{Held: true, Wake: true, Paused: true, Version: 4}}},
+		"booked in another zone":        {facts: &answer{s: Switches{Held: true, Wake: true, Version: 3, Zone: "Europe/Paris"}}},
 		"withdrawn while collecting":    {collected: &answer{s: withdrawn}},
 		"an older answer after":         {before: &answer{s: withdrawn}},
 		"cannot be asked":               {facts: &answer{fail: errors.New("unreachable")}},
@@ -120,7 +147,7 @@ func TestAStartedWorkspaceWritesOnlyItsBooking(t *testing.T) {
 			f.k.SwitchesFromCP = func(context.Context) (Switches, error) { return now.s, now.fail }
 			if c.before != nil {
 				now = *c.before
-				if _, err := f.k.Sync(context.Background()); err != nil {
+				if err := f.k.Sync(context.Background()); err != nil {
 					t.Fatal(err)
 				}
 				now = answer{s: asBooked}
