@@ -206,7 +206,7 @@ export function TokensTab({ lists, fresh }: { lists?: Pick<ConnectLists, "tokens
               <tbody key={t.id}>
                 <tr className={t.revoked ? "pat-revoked" : ""}>
                   <td>{t.name || tr("tokens.unnamed")}</td>
-                  <td>{endpointLabel(tr, t.endpoint)}</td>
+                  <td className="conn-wrap">{endpointLabel(tr, t.endpoint)}</td>
                   <td>{t.scope}</td>
                   <td>{fmtDate(t.expires_at) || tr("tokens.ttl_never")}</td>
                   <td>{fmtDate(t.last_used_at) || "—"}</td>

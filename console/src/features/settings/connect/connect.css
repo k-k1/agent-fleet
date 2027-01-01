@@ -139,6 +139,29 @@
   margin-bottom: 28px;
 }
 
+/* Dates, states and buttons stay whole, and the name and the endpoint give way. Otherwise a narrow table breaks
+   every column, down to one character per line in Japanese. The recent calls are a table in a cell of this one. */
+.conn-table > table > * > tr > * {
+  white-space: nowrap;
+}
+
+.conn-table > table > * > tr > :is(:first-child, .conn-wrap) {
+  white-space: normal;
+}
+
+/* What the row offers stays in sight while the rest scrolls under it. */
+.conn-table > table > * > tr > :last-child:not(:first-child) {
+  position: sticky;
+  right: 0;
+  background: var(--bg);
+}
+
+/* A note or a key's fingerprint under the name. The fingerprint is one long word. */
+.conn-table td:first-child > small {
+  min-width: 13em;
+  overflow-wrap: anywhere;
+}
+
 /* Recent /mcp calls of one token or connection (RecentCalls.tsx). */
 .calls {
   margin: 2px 0 8px;

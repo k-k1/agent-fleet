@@ -89,7 +89,7 @@ const SETTINGS_W = 1100;
 // Every state in the list of connections has been read: each fills in on its own.
 const CONNECTIONS_READ = `(() => {
   const states = [...document.querySelectorAll("[data-connect-page] .agent-state, .settings-rail .agent-state")].map((e) => e.textContent);
-  return states.length > 0 && !states.some((t) => /^(Checking|確認中)/.test(t));
+  return states.length > 0 && !states.some((t) => /^(Checking|確認中|Status unknown|状態を取得できません)/.test(t));
 })()`;
 const TENANT_W = 1042;
 const ADMIN_W = 1142;

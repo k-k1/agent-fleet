@@ -643,7 +643,7 @@ const exact = {
   // The outside-access pages (SHOT_OUTSIDE_GUIDE): two tokens, a connected app, and an issue that
   // answers with a once-shown token. Without it the tab stays empty, as it always was.
   "/api/pat": (q, method) =>
-    process.env.SHOT_OUTSIDE_GUIDE ? (method === "POST" ? fx.outsidePatIssued() : fx.outsidePats()) : {},
+    process.env.SHOT_OUTSIDE_GUIDE ? (method === "POST" ? fx.outsidePatIssued() : fx.outsidePats()) : { tokens: [] },
   ...(process.env.SHOT_OUTSIDE_GUIDE
     ? {
         "/api/mcp-oauth/grants": () => fx.outsideGrants(),
@@ -654,7 +654,7 @@ const exact = {
     : {
         // A deployment without MCP OAuth and Workspace SSH: an unanswered read would put both in the
         // list of connections as "status unknown".
-        "/api/mcp-oauth/grants": () => ({ enabled: false }),
+        "/api/mcp-oauth/grants": () => ({ enabled: false, grants: [] }),
         "/api/ssh/devices": () => ({ error: { code: "http_404" } }),
       }),
   "/api/tts/dict": () => ({ entries: [] }),

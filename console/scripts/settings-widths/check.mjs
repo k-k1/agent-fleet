@@ -37,8 +37,6 @@ if (OUT) fs.mkdirSync(OUT, { recursive: true });
 const WIDTHS = [390, 585, 800, 1280];
 const BROWSERS = 5;
 const SCOPES = ["me", "agents", "connections", "tenant", "deployment", "reports"];
-// Crushed today, and rebuilt by part 2 of #7569, which takes them off this list. Printed, not failed.
-const REBUILT = new Set(["ssm", "gcp", "tokens", "ssh"]);
 const STUB_ENV = Object.fromEntries(
   [
     "SHOT_WIDE_SETTINGS", "SHOT_AGENTS_GUIDE", "SHOT_WS_GUIDE", "SHOT_OPS", "SHOT_CHAT", "SHOT_GCP", "SHOT_SSM_HOSTS", "SHOT_MCP_GUIDE",
@@ -188,8 +186,7 @@ async function measurePage(cdp, scope, key, check) {
     check(texts > 0, `${name} at ${width}: has text to measure`, `${texts}`);
     if (key === "subscription") check(axes > 0, `${name} at ${width}: has a chart to measure`, `${axes}`);
     const said = found.map((f) => f.filter(Boolean).join(" | ")).join("\n         ");
-    if (REBUILT.has(key) && said) console.log(`  #7569 ${name} at ${width} — ${said}`);
-    else check(found.length === 0, `${name} at ${width}`, said);
+    check(found.length === 0, `${name} at ${width}`, said);
     if (OUT) await shoot(cdp, width, `${scope}-${key.replace(/[^\w-]/g, "_")}`);
   }
   await setWidth(cdp, 1280);

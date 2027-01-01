@@ -82,7 +82,7 @@ export function ConnectedApps({ lists, fresh }: { lists?: Pick<ConnectLists, "ap
             </tr></thead>
             {view.grants.map((g) => <tbody key={g.id}><tr>
               <td>{g.client_name || tr("tokens.unnamed")}<small className="muted" style={{ display: "block" }}>{tr("tokens.apps_self_declared")}</small></td>
-              <td>{g.redirect_host}</td><td>{g.tenant}</td><td>{endpointLabel(tr, g.endpoint)}</td><td>{g.scope}</td>
+              <td>{g.redirect_host}</td><td>{g.tenant}</td><td className="conn-wrap">{endpointLabel(tr, g.endpoint)}</td><td>{g.scope}</td>
               <td>{date(g.created_at)}</td><td>{date(g.last_used_at)}</td>
               <td><button type="button" className="btn-ghost" disabled={busy !== null} onClick={() => revoke(g)}>{tr("tokens.revoke")}</button></td>
             </tr><tr><td colSpan={8}><RecentCalls url={`api/mcp-oauth/grants/${encodeURIComponent(g.id)}/calls`} /></td></tr></tbody>)}
