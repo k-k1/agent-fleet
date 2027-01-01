@@ -143,6 +143,9 @@ export interface AgentDescriptor {
   routeModelPrefix?: Record<string, string>;
   // The selected route has its own catalog and may return a credential binding.
   routeScopedModels?: boolean;
+  // The connection whose `username` names the account this kind is signed in to, for a kind with no
+  // login of its own. Unset: the kind's own connection names it, by `email`.
+  accountFrom?: "github";
   // The route a create with no route selection runs on, for a kind whose CLI picks it the same
   // way every time (ADR 0138 D11b). Its available() checks that route's login alone, so the
   // launch menus judge such a kind on the catalogue's usable routes instead, and a launch with no
@@ -471,6 +474,7 @@ const PRESENTATION: Record<SessionKind, Presentation> = {
     assistantName: "Copilot",
     short: "cp",
     cssClass: "copilot",
+    accountFrom: "github",
     launchHintKey: "agent.launch_hint.copilot",
     launchSuffix: "-cp",
     planCycleKey: "", // the TUI's Shift+Tab cycles 3 modes (including autopilot) — no key-driven toggle
