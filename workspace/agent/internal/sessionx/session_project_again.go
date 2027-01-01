@@ -109,8 +109,9 @@ func blockAfterReset(name string, keep bool) (string, error) {
 // about, and never fails: a hook's error is shown to the member.
 func RunProjectBlockHook(args []string) {
 	in := decodeHookStdin()
-	// "startup" is hooked only to the launch of a conversation a reset left without a log.
-	if len(args) != 1 || (in.source != "compact" && in.source != "clear" && in.source != "startup") {
+	// "startup" and "resume" are hooked only to the launch of a conversation that a reset started and
+	// that does not hold the block yet.
+	if len(args) != 1 || (in.source != "compact" && in.source != "clear" && in.source != "startup" && in.source != "resume") {
 		return
 	}
 	n, err := strconv.Atoi(args[0])
@@ -126,7 +127,7 @@ func RunProjectBlockHook(args []string) {
 		switch {
 		case in.source == "compact":
 			block, err = blockAfterCompaction(m.Name)
-		case in.source == "clear" || claude.ClearedFresh(sid, in.sessionID):
+		case in.source == "clear" || claude.NeedsBlock(sid, in.sessionID):
 			block, err = blockAfterReset(m.Name, n == 0)
 		}
 		if err != nil {

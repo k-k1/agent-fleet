@@ -233,8 +233,8 @@ func (agentImpl) AttentionViaHooks() bool { return true }
 // FullTurns is agents.FullTranscriptReader: the whole jsonl, as the export reads it.
 func (agentImpl) FullTurns(m session.Meta) []transcript.Turn {
 	slot := session.UUID(m.Dir, m.Name)
-	lines, _, _ := TranscriptRead(slot)
-	return CollectAllTurns(wholeHistory(slot, lines).Lines)
+	_, _, _, history := ReadHistory(slot, false)
+	return CollectAllTurns(wholeHistory(history).Lines)
 }
 
 // FullMoveSource is agents.FullTranscriptReader.

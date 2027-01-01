@@ -94,10 +94,7 @@ func backupFile(slotDir, id string) (path, project string, err error) {
 // (LiveSID would fall back to the slot id when the log is missing and could point the backup at
 // an older log).
 func recordedLogID(slot string) string {
-	if live := sids.Read(slot); live != "" {
-		return live
-	}
-	return slot
+	return recordedID(slot)
 }
 
 // errSourceChanged marks a copy abandoned because its source changed underneath it.

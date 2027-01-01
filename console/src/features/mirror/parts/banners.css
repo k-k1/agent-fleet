@@ -76,13 +76,20 @@ suggestions, and the collapsed compaction summary left in the transcript (.mirro
 /* A rule across the chat where one conversation of the session ended. */
 .mirror-reset {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  justify-content: center;
-  gap: 6px;
+  gap: 8px;
   margin: 14px 16px;
   color: var(--muted);
   font-size: var(--fs-12);
+}
+.mirror-reset .mr-label {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0 6px;
+  min-width: 0;
 }
 .mirror-reset::before,
 .mirror-reset::after {

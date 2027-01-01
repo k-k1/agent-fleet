@@ -339,8 +339,8 @@ func (agentImpl) UsageTurns(m session.Meta) []transcript.Turn {
 // TextTurns implements agents.TextReader: the chat view's capped parse (newest 1 MiB of text).
 func (agentImpl) TextTurns(m session.Meta) []transcript.Turn {
 	slot := session.UUID(m.Dir, m.Name)
-	lines, _, _ := TranscriptRead(slot)
-	h := wholeHistory(slot, lines)
+	_, _, _, history := ReadHistory(slot, false)
+	h := wholeHistory(history)
 	// The left conversations are read whole, the current one under the cap; the numbers are the
 	// mirror's, so that a search hit can be paged to.
 	var turns []transcript.Turn

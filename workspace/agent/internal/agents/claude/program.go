@@ -179,8 +179,7 @@ func buildProgramPinned(pin []string, sid, model, effort, mode, label, forkFrom 
 	settings := pinnedSettings(launchSettings(), pin)
 	if coordinator != "" || repository {
 		live := LiveSID(sid)
-		emptied := live != sid && len(rawJSONLPathsIn(live, session.CWDForUUID(sid))) == 0
-		settings = withProjectHooks(settings, coordinator, emptied)
+		settings = withProjectHooks(settings, coordinator, NeedsBlock(sid, live))
 	}
 	if len(limitMode) > 0 {
 		var doc map[string]json.RawMessage

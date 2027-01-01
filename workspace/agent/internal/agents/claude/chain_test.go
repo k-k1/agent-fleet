@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
@@ -90,8 +91,8 @@ func TestTheLedgerOutranksAMissingLog(t *testing.T) {
 	if lostTranscript(testSlotSID) {
 		t.Error("a conversation with no turn counts as a lost one")
 	}
-	if !ClearedFresh(testSlotSID, convB) {
-		t.Error("ClearedFresh = false for the empty new conversation")
+	if !NeedsBlock(testSlotSID, convB) {
+		t.Error("NeedsBlock = false for the empty new conversation")
 	}
 	// Also when claude has since deleted the log that was left: that is not this conversation.
 	if err := os.Remove(filepath.Join(cfg, "projects", "-tmp-repo", testSlotSID+".jsonl")); err != nil {
@@ -101,8 +102,8 @@ func TestTheLedgerOutranksAMissingLog(t *testing.T) {
 		t.Error("the deleted earlier log stops the new conversation")
 	}
 	NoteTalked(testSlotSID)
-	if ClearedFresh(testSlotSID, convB) {
-		t.Error("ClearedFresh = true after a turn")
+	if NeedsBlock(testSlotSID, convB) {
+		t.Error("NeedsBlock = true after a turn")
 	}
 }
 
@@ -208,7 +209,190 @@ func TestOnlyAnEmptiedLaunchHooksStartup(t *testing.T) {
 		t.Errorf("an ordinary resume hooks startup: %s", got)
 	}
 	moveConversation(testSlotSID, convB, "clear")
-	if got := launch(); !strings.Contains(got, "compact|clear|startup") {
+	if got := launch(); !strings.Contains(got, "compact|clear|startup|resume") {
 		t.Errorf("an emptied launch does not hook startup: %s", got)
 	}
+}
+
+// A switch is one write of the conversation ledger: whatever the sid ledger says after a stop between
+// the two, the conversation left is not resumed, nor taken for the backup.
+func TestTheConversationLedgerIsTheCommitPoint(t *testing.T) {
+	cfg := isolateSlot(t)
+	writeConversation(t, cfg, testSlotSID, userRow("a1", "2027-01-01T00:00:00Z", "one"))
+	moveConversation(testSlotSID, convB, "clear")
+	sids.Remove(testSlotSID)
+	if LiveSID(testSlotSID) != convB || recordedLogID(testSlotSID) != convB {
+		t.Errorf("without the sid ledger: live %q, backup %q", LiveSID(testSlotSID), recordedLogID(testSlotSID))
+	}
+	sids.Write(testSlotSID, convC) // an older value left behind
+	if LiveSID(testSlotSID) != convB {
+		t.Errorf("a stale sid ledger won: %q", LiveSID(testSlotSID))
+	}
+	// A ledger that cannot be written changes neither.
+	if err := os.Remove(chains.Path(testSlotSID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(chains.Path(testSlotSID), "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sids.Remove(testSlotSID)
+	moveConversation(testSlotSID, convB, "clear")
+	if got := sids.Read(testSlotSID); got != "" {
+		t.Errorf("the sid ledger moved without the conversation ledger: %q", got)
+	}
+}
+
+// Conversations with nothing to show are retired too, and no late hook goes back to any of them: not
+// a resume either, when its process is older than the last change.
+func TestLateHooksOfRetiredConversationsAreIgnored(t *testing.T) {
+	cfg := isolateSlot(t)
+	writeConversation(t, cfg, testSlotSID, userRow("a1", "2027-01-01T00:00:00Z", "one"))
+	at := time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
+	move := func(id, source string, sec int) bool {
+		return moveConversationAt(testSlotSID, id, source, at.Add(time.Duration(sec)*time.Second))
+	}
+	// Two resets in a row: B never had anything in it.
+	move(convB, "clear", 1)
+	move(convC, "clear", 3)
+	for _, c := range []struct {
+		id, source string
+		sec        int
+	}{{convB, "clear", 4}, {convB, "compact", 4}, {convB, "", 4}, {testSlotSID, "", 4}, {testSlotSID, "resume", 2}, {convB, "resume", 2},
+		{"99999999-0000-4000-8000-00000000000f", "clear", 2}} {
+		if move(c.id, c.source, c.sec) {
+			t.Errorf("%s %q of second %d was taken", c.id, c.source, c.sec)
+		}
+	}
+	if LiveSID(testSlotSID) != convC {
+		t.Fatalf("live = %q", LiveSID(testSlotSID))
+	}
+	t.Setenv("AF_SESSION_NAME", "nobody")
+	if !move(testSlotSID, "resume", 5) || LiveSID(testSlotSID) != testSlotSID {
+		t.Errorf("the member's resume was refused: %q", LiveSID(testSlotSID))
+	}
+}
+
+// What the ledger names is an id, its logs are plain files of this session, and its lengths are bounded.
+func TestTheLedgerReadsOnlyThisSessionsLogs(t *testing.T) {
+	cfg := isolateSlot(t)
+	secret := filepath.Join(t.TempDir(), "secret.jsonl")
+	if err := os.WriteFile(secret, []byte(userRow("s", "2027-01-01T00:00:00Z", "secret")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeConversation(t, cfg, convB, userRow("b", "2027-01-01T00:00:00Z", "kept"))
+	if err := os.Symlink(secret, filepath.Join(cfg, "projects", "-tmp-repo", convC+".jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	other := session.Meta{Name: "other", Kind: session.KindClaude, Dir: t.TempDir()}
+	session.WriteMeta(other)
+	theirs := session.UUID(other.Dir, other.Name)
+	writeConversation(t, cfg, theirs, userRow("t", "2027-01-01T00:00:00Z", "theirs"))
+	if moveConversation(testSlotSID, "../../x", "clear") || moveConversation(testSlotSID, "*", "clear") {
+		t.Error("something that is no id was taken")
+	}
+	if err := chains.Write(testSlotSID, conversationChain{Current: "../x", Left: []leftConversation{
+		{ID: "*", Lines: 1}, {ID: convC, Lines: 1}, {ID: theirs, Lines: 1}, {ID: convB, Lines: 1 << 40}, {ID: "nothing-here", Lines: -5},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ConversationLogs(testSlotSID); len(got) != 1 || !strings.Contains(got[0], convB) {
+		t.Errorf("logs = %v, want B alone", got)
+	}
+	if LiveSID(testSlotSID) != testSlotSID {
+		t.Errorf("live = %q", LiveSID(testSlotSID))
+	}
+	if h := HistoryOf(testSlotSID, nil); h.Base > maxLeftLines+10 {
+		t.Errorf("base = %d", h.Base)
+	}
+}
+
+// A log that is gone keeps its place, a window does not start inside it, and of two logs under one id
+// the conversation is read, not the newer stub.
+func TestALeftLogKeepsItsPlaceAndItsConversation(t *testing.T) {
+	cfg := isolateSlot(t)
+	p := writeConversation(t, cfg, testSlotSID, userRow("a1", "2027-01-01T00:00:00Z", "one"), userRow("a2", "2027-01-01T00:00:01Z", "two"))
+	moveConversation(testSlotSID, convB, "clear")
+	stub := writeSlotJSONL(t, cfg, "-tmp-other", testSlotSID)
+	if err := os.WriteFile(stub, []byte(`{"type":"bridge-session"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	later := time.Now().Add(time.Hour)
+	_ = os.Chtimes(stub, later, later)
+	forgetPaths()
+	if got := ConversationLogs(testSlotSID); len(got) != 1 || got[0] != p {
+		t.Errorf("logs = %v, want the conversation %s", got, p)
+	}
+	before := HistoryOf(testSlotSID, nil).Base
+	_, _ = os.Remove(p), os.Remove(stub)
+	forgetPaths()
+	h := HistoryOf(testSlotSID, nil)
+	if h.Base != before || h.Widen(1) != 0 || h.Widen(before) != before {
+		t.Errorf("base %d -> %d, widen %d %d", before, h.Base, h.Widen(1), h.Widen(before))
+	}
+	// The current conversation has no log yet: the left one is still counted.
+	writeConversation(t, cfg, testSlotSID, userRow("a1", "2027-01-01T00:00:00Z", "one"))
+	forgetPaths()
+	src, ok := (agentImpl{}).UsageSource(session.Meta{Name: "sess", Kind: session.KindClaude, Dir: "/tmp/repo"})
+	_ = ok
+	if src.Turns == nil {
+		t.Fatal("no source")
+	}
+}
+
+// A fresh start after a reset sets aside the current conversation only, and takes an id of its own.
+func TestAFreshStartKeepsWhatAResetLeft(t *testing.T) {
+	cfg := isolateSlot(t)
+	kept := writeConversation(t, cfg, testSlotSID, userRow("a1", "2027-01-01T00:00:00Z", "one"))
+	moveConversation(testSlotSID, convB, "clear")
+	cur := writeConversation(t, cfg, convB, userRow("b1", "2027-01-01T01:00:00Z", "two"))
+	forgetPaths()
+	if err := StartFresh(testSlotSID); err != nil {
+		t.Fatal(err)
+	}
+	forgetPaths()
+	next := LiveSID(testSlotSID)
+	if next == testSlotSID || next == convB || !conversationID.MatchString(next) {
+		t.Fatalf("the fresh conversation is %q", next)
+	}
+	if _, err := os.Stat(kept); err != nil {
+		t.Errorf("the conversation above the reset was set aside: %v", err)
+	}
+	if _, err := os.Stat(cur); !os.IsNotExist(err) {
+		t.Errorf("the current conversation is still there: %v", err)
+	}
+	if got := leftIDs(testSlotSID); !slices.Equal(got, []string{testSlotSID}) {
+		t.Errorf("left = %v", got)
+	}
+	if !strings.Contains(buildProgram(testSlotSID, "", "", "", "", "", true), "--session-id '"+next+"'") {
+		t.Error("the launch does not start the new id")
+	}
+}
+
+// The block is owed to a conversation until its log holds it: a stop between the new log and the hook
+// leaves a "resume" that has to give it.
+func TestAResumeIsHookedUntilTheBlockArrived(t *testing.T) {
+	cfg := isolateSlot(t)
+	writeConversation(t, cfg, testSlotSID, userRow("a1", "2027-01-01T00:00:00Z", "one"))
+	moveConversation(testSlotSID, convB, "clear")
+	writeConversation(t, cfg, convB, userRow("b1", "2027-01-01T01:00:00Z", "/clear"))
+	forgetPaths()
+	launch := func() string {
+		return buildProgramPinned(nil, testSlotSID, "", "", "", "", "", true, false, "coord", false)
+	}
+	if !NeedsBlock(testSlotSID, convB) || !strings.Contains(launch(), "compact|clear|startup|resume") {
+		t.Errorf("a conversation without its block: %s", launch())
+	}
+	writeConversation(t, cfg, convB, userRow("b1", "2027-01-01T01:00:00Z", "/clear"),
+		`{"type":"attachment","attachment":{"type":"hook_additional_context","content":["x (project context, given again, part 1 of 1)"]}}`)
+	forgetPaths()
+	if NeedsBlock(testSlotSID, convB) || strings.Contains(launch(), "resume|") || strings.Contains(launch(), "|startup") {
+		t.Errorf("a conversation that has it: %s", launch())
+	}
+}
+
+// forgetPaths drops the memo of log paths, for a test that adds a second log under an id.
+func forgetPaths() {
+	jsonlMemo.mu.Lock()
+	defer jsonlMemo.mu.Unlock()
+	jsonlMemo.seen = nil
 }

@@ -21,7 +21,9 @@ var _ agents.UsageSourcer = agentImpl{}
 // stamp and no turns, and costs no second search.
 func (agentImpl) UsageSource(m session.Meta) (agents.UsageSource, bool) {
 	paths := jsonlPaths(session.UUID(m.Dir, m.Name))
-	if len(paths) == 0 {
+	left := ConversationLogs(session.UUID(m.Dir, m.Name))
+	// A conversation that was just reset has no log yet, and what was said before it is still spend.
+	if len(paths) == 0 && len(left) == 0 {
 		return agents.UsageSource{Turns: func() ([]transcript.Turn, bool) { return nil, true }}, true
 	}
 	type file struct {
@@ -50,7 +52,6 @@ func (agentImpl) UsageSource(m session.Meta) (agents.UsageSource, bool) {
 	sort.SliceStable(files, func(i, j int) bool { return files[i].mod.After(files[j].mod) })
 	// What was said before a reset is still the session's spend, and what of it the ledger had not
 	// folded is counted from here.
-	left := ConversationLogs(session.UUID(m.Dir, m.Name))
 	for _, p := range left {
 		fi, err := os.Stat(p)
 		if err != nil {

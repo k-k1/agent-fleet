@@ -162,3 +162,46 @@ func TestTheRepositorySessionGetsItsBlockAfterAReset(t *testing.T) {
 		t.Errorf("after /clear the repository session got %q", out)
 	}
 }
+
+// A stop after the new log appeared and before the block did: the resume gives it, once.
+func TestAResumeOfAClearedConversationGivesTheBlock(t *testing.T) {
+	project := repoSessionEnv(t)
+	writeCoordinatorRef(project, coordinatorRef{})
+	cfg := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	m := readChildMeta(t, "repo")
+	m.Kind = session.KindClaude
+	saveMeta(t, m)
+	if err := repositoryBlocks.Write("repo", repositoryBlock{Project: project, Block: "Look after app."}); err != nil {
+		t.Fatal(err)
+	}
+	writeLog(t, cfg, session.UUID(m.Dir, m.Name), "one")
+	t.Setenv("AF_SESSION_NAME", "repo")
+	claude.NormalizeHookStartSID(clearedSID, "clear")
+	writeLog(t, cfg, clearedSID, "/clear")
+	if out := runHook(t, clearedSID, "resume", "0"); !strings.Contains(out, "Look after app.") || !strings.Contains(out, claude.ResetBlockMarker) {
+		t.Errorf("the resume got %q", out)
+	}
+}
+
+// A fork that was reset shows its own empty conversation, not its source's again.
+func TestAResetForkDoesNotPreviewItsSource(t *testing.T) {
+	c := newCarriedEnv(t, "")
+	_ = c
+	cfg := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	dir := t.TempDir()
+	source := "44444444-0000-4000-8000-00000000000d"
+	writeLog(t, cfg, source, "from the source")
+	session.WriteMeta(session.Meta{Name: "f", Kind: session.KindClaude, Dir: dir, ForkFrom: source})
+	slot := session.UUID(dir, "f")
+	if _, texts := pageOf(t, "f", "tail=1&limit=50"); !slices.Equal(texts, []string{"from the source"}) {
+		t.Fatalf("before the fork wrote anything: %q", texts)
+	}
+	writeLog(t, cfg, slot, "own")
+	t.Setenv("AF_SESSION_NAME", "f")
+	claude.NormalizeHookStartSID(clearedSID, "clear")
+	if _, texts := pageOf(t, "f", "tail=1&limit=50"); !slices.Equal(texts, []string{"own", "Conversation reset"}) {
+		t.Errorf("after the reset: %q", texts)
+	}
+}

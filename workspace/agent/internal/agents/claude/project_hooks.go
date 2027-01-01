@@ -32,12 +32,12 @@ const (
 // not in settings.json: every other session would run them for nothing, and a fault in the guard would
 // reach all of them.
 //
-// emptied is the launch of a conversation a reset left without a log: it starts like a new one, so
-// the block has to come from a "startup" hook.
-func withProjectHooks(settings, guarded string, emptied bool) string {
+// pending is the launch of a conversation a reset started and that does not hold the block yet: to
+// claude it is a "startup" with no log, and a "resume" with one.
+func withProjectHooks(settings, guarded string, pending bool) string {
 	sources := "compact|clear"
-	if emptied {
-		sources += "|startup"
+	if pending {
+		sources += "|startup|resume"
 	}
 	var doc map[string]any
 	if json.Unmarshal([]byte(settings), &doc) != nil {

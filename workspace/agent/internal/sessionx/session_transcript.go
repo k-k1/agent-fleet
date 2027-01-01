@@ -89,23 +89,24 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sid := session.UUID(meta.Dir, name)
-	lines, jpath, jmatched := claude.TranscriptPoll(sid)
+	// What the session said before a reset (/clear) stands above what it says now, in one numbering.
+	// Whole-transcript figures below are of the current conversation.
+	lines, jpath, jmatched, hist := claude.ReadHistory(sid, true)
 	// A just-forked session's OWN jsonl isn't materialized until claude finishes copying
 	// the source conversation (buildProgram runs --fork-session on first launch).
 	// Until then, show the source's history (identical up to the fork point) instead of an
 	// empty chat. Served as a reset with an out-of-range cursor, so the first poll that
 	// sees the fork's own jsonl trips the `since > len(lines)` reset below and swaps to it.
 	forkPreview := false
-	if meta.ForkFrom != "" && !claude.HasConversation(lines) {
+	// A fork that was reset has its own conversations, empty as the current one may be.
+	if meta.ForkFrom != "" && !claude.HasConversation(lines) && !claude.HasReset(sid) {
 		if srcLines, srcPath, srcMatched := claude.TranscriptPoll(meta.ForkFrom); claude.HasConversation(srcLines) {
 			lines, jpath, jmatched = srcLines, srcPath, srcMatched
 			forkPreview = true
+			hist = claude.History{Lines: srcLines}
 		}
 	}
-	// What the session said before a reset (/clear) stands above what it says now, in one numbering.
-	// Whole-transcript figures below are of the current conversation.
 	current := lines
-	hist := claude.HistoryOf(sid, current)
 	lines = hist.Lines
 	// Resolve which window [lo,hi) of lines to return and how the client treats it. cursor
 	// is normally the new line count; firstLine (>=0) marks a windowed read whose oldest
@@ -175,6 +176,10 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 		} else {
 			resume = since > 0
 		}
+	}
+	if firstLine >= 0 {
+		lo = hist.Widen(lo)
+		firstLine = lo
 	}
 	loaded := hist.Load(lo, hi)
 	rewound = hist.Rewound(agg.Rewound, loaded)

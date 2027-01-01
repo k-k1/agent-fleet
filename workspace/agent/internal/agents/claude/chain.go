@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log"
 	"os"
+	"regexp"
 	"slices"
 	"time"
 
@@ -27,11 +28,19 @@ type leftConversation struct {
 	Lines int `json:"lines"`
 }
 
+// conversationChain is the one record of a change of conversation: it is written in one piece and
+// read before anything else (recordedID), so a stop between two writes cannot split a switch.
 type conversationChain struct {
 	// Current is the id the last change moved to. It is what makes a conversation that has no log
 	// yet the current one: without it a resume would fall back to the conversation just left.
 	Current string             `json:"current,omitempty"`
 	Left    []leftConversation `json:"left,omitempty"`
+	// Retired is every id moved off, the ones with nothing to show included: a hook of one of them
+	// is late.
+	Retired []string `json:"retired,omitempty"`
+	// MovedAt is when the hook process of the last change started (Unix nanoseconds). A hook
+	// process started before it saw an earlier conversation.
+	MovedAt int64 `json:"movedAt,omitempty"`
 }
 
 var chains = fstore.JSON[conversationChain](paths.AgentStateDir, "claude-conversations", ".json")
@@ -39,34 +48,84 @@ var chains = fstore.JSON[conversationChain](paths.AgentStateDir, "claude-convers
 // resetLineType marks the synthetic line the mirror puts where a conversation ended.
 const resetLineType = "af-conversation-reset"
 
-// moveConversation records that claude now writes slot's conversation under live, and reports whether
-// it did. source is a SessionStart hook's, "" for every other hook: a hook of a conversation already
-// left is late, and only a resume by the member goes back to one.
+const (
+	maxRetired = 500
+	// maxLeftLines bounds what a ledger can make the reader allocate.
+	maxLeftLines = 1 << 21
+)
+
+// ResetBlockMarker is what a project block given again starts each part with (projectx.Again), as
+// claude's log keeps it.
+const ResetBlockMarker = "(project context, given again"
+
+// An id goes into a path and a glob: no separator and no metacharacter.
+var conversationID = regexp.MustCompile(`^[0-9A-Za-z-]{1,64}$`)
+
+// hookStartedAt stands for when claude sent the event a hook process handles. Hooks of later events
+// are later processes.
+var hookStartedAt = time.Now()
+
+// readChain is the ledger with what cannot be an id or a length left out.
+func readChain(slot string) (conversationChain, bool) {
+	c, ok := chains.Read(slot)
+	if !ok {
+		return conversationChain{}, false
+	}
+	if !conversationID.MatchString(c.Current) {
+		c.Current = ""
+	}
+	c.Left = slices.DeleteFunc(c.Left, func(l leftConversation) bool { return !conversationID.MatchString(l.ID) })
+	for i := range c.Left {
+		c.Left[i].Lines = min(max(c.Left[i].Lines, 0), maxLeftLines)
+	}
+	return c, true
+}
+
+// recordedID is the id claude last wrote slot's conversation under, taken at face value. The sid
+// ledger answers only for a slot the conversation ledger says nothing about.
+func recordedID(slot string) string {
+	if c, ok := readChain(slot); ok && c.Current != "" {
+		return c.Current
+	}
+	if live := sids.Read(slot); conversationID.MatchString(live) {
+		return live
+	}
+	return slot
+}
+
+// moveConversation records that claude now writes slot's conversation under live. false: the hook
+// that says so is late, and nothing it announces may be acted on. source is a SessionStart hook's,
+// "" for every other hook; only a resume goes back to a conversation already left.
 //
 // Hooks run as processes of their own, several at once, hence the file lock.
 func moveConversation(slot, live, source string) bool {
+	return moveConversationAt(slot, live, source, hookStartedAt)
+}
+
+func moveConversationAt(slot, live, source string, at time.Time) bool {
+	if !conversationID.MatchString(live) {
+		return false
+	}
 	unlock, err := fstore.Lock(chains.Path(slot) + ".lock")
 	if err != nil {
+		// Nothing is known and nothing is changed: the next hook records it.
 		log.Printf("claude: conversation ledger of %s: %v", slot, err)
-	} else {
-		defer unlock()
+		return true
 	}
-	cur := sids.Read(slot)
-	if cur == "" {
-		cur = slot
-	}
+	defer unlock()
+	cur := recordedID(slot)
 	if cur == live {
 		return true
 	}
-	chain, _ := chains.Read(slot)
+	chain, _ := readChain(slot)
 	left := func(id string) int {
 		return slices.IndexFunc(chain.Left, func(c leftConversation) bool { return c.ID == id })
 	}
-	if left(live) >= 0 && source != "resume" {
+	if at.UnixNano() < chain.MovedAt || (source != "resume" && slices.Contains(chain.Retired, live)) {
 		return false
 	}
 	// A conversation nothing was said in leaves no divider: there is nothing above it.
-	lines, _, _ := readConversation(byMtime(rawJSONLPathsIn(cur, session.CWDForUUID(slot))), false)
+	lines, _, _ := readConversation(byMtime(leftPaths(slot, cur)), false)
 	if HasConversation(lines) {
 		if i := left(cur); i >= 0 {
 			chain.Left = slices.Delete(chain.Left, i, i+1)
@@ -76,10 +135,15 @@ func moveConversation(slot, live, source string) bool {
 	if i := left(live); i >= 0 {
 		chain.Left = slices.Delete(chain.Left, i, i+1)
 	}
+	chain.Retired = retire(chain.Retired, cur, live)
 	chain.Current = live
+	chain.MovedAt = at.UnixNano()
 	if err := chains.Write(slot, chain); err != nil {
+		// The sid ledger stays as it was too, so that the two do not disagree.
 		log.Printf("claude: conversation ledger of %s: %v", slot, err)
+		return true
 	}
+	// Kept for an Agent from before the conversation ledger.
 	if live == slot {
 		sids.Remove(slot)
 	} else {
@@ -88,53 +152,92 @@ func moveConversation(slot, live, source string) bool {
 	return true
 }
 
-// currentByLedger reports whether the ledger, rather than a log on disk, says id is current.
-func currentByLedger(slot, id string) bool {
-	chain, ok := chains.Read(slot)
-	return ok && chain.Current == id
+// retire adds left to the retired ids and takes back, which is current again, out of them.
+func retire(ids []string, left, back string) []string {
+	ids = slices.DeleteFunc(ids, func(id string) bool { return id == left || id == back })
+	ids = append(ids, left)
+	return ids[max(0, len(ids)-maxRetired):]
 }
 
-// ClearedFresh reports whether slot's current conversation sid was started by leaving another and no
-// turn of it has finished: a launch of it starts from nothing.
-func ClearedFresh(slot, sid string) bool {
-	chain, ok := chains.Read(slot)
-	return ok && chain.Current == sid && len(chain.Left) > 0 && talked.Read(slot) != sid
+// leftPaths are the logs under id that may be read and removed as a conversation of slot: plain
+// files, so that a link cannot point either at something else.
+func leftPaths(slot, id string) []string {
+	var out []string
+	for _, p := range rawJSONLPathsIn(id, session.CWDForUUID(slot)) {
+		if fi, err := os.Lstat(p); err == nil && fi.Mode().IsRegular() {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
-// forgetCurrent keeps the conversations left but stops naming a current one, for a slot that is
-// started over.
+// claimedByOther reports whether another claude session owns id: its own, or the one it writes now.
+func claimedByOther(slot, id string) bool {
+	for _, m := range session.ListMetas() {
+		if m.Kind != session.KindClaude {
+			continue
+		}
+		if other := session.UUID(m.Dir, m.Name); other != slot && (other == id || recordedID(other) == id) {
+			return true
+		}
+	}
+	return false
+}
+
+// NeedsBlock reports whether slot's current conversation id was started by leaving another, has no
+// finished turn and does not yet hold the block: a launch of it has to give it.
+func NeedsBlock(slot, id string) bool {
+	chain, ok := readChain(slot)
+	if !ok || chain.Current != id || len(chain.Retired) == 0 || talked.Read(slot) == id {
+		return false
+	}
+	lines, _, _ := readConversation(byMtime(leftPaths(slot, id)), false)
+	return !slices.ContainsFunc(lines, func(ln []byte) bool {
+		return bytesContains(ln, `"hook_additional_context"`) && bytesContains(ln, ResetBlockMarker)
+	})
+}
+
+// freshConversation moves a slot whose earlier conversations are kept to a new id, for a fresh
+// start: the slot's own id is one of them, or may become one.
+func freshConversation(slot, cur, next string) error {
+	chain, _ := readChain(slot)
+	chain.Retired = retire(chain.Retired, cur, next)
+	chain.Current = next
+	chain.MovedAt = time.Now().UnixNano()
+	return chains.Write(slot, chain)
+}
+
+// forgetCurrent drops the ledger of a slot with nothing to keep that is started over.
 func forgetCurrent(slot string) {
-	if chain, ok := chains.Read(slot); ok && chain.Current != "" {
-		chain.Current = ""
-		_ = chains.Write(slot, chain)
+	if err := os.Remove(chains.Path(slot)); err != nil && !os.IsNotExist(err) {
+		log.Printf("claude: conversation ledger of %s: %v", slot, err)
 	}
 }
 
-// segment is a left conversation as the mirror lays it out: n lines of the log at path (none when the
-// log is gone), then the divider.
+// segment is a left conversation as the mirror lays it out: n lines, then the divider. The lines
+// are those of the log at path; with no path (the log is gone, or is another session's) they stay
+// empty, so that no line after them changes its number.
 type segment struct {
 	left leftConversation
 	path string
 	n    int
 }
 
-func segments(slot string) []segment {
-	chain, ok := chains.Read(slot)
-	if !ok {
-		return nil
-	}
-	cwd := session.CWDForUUID(slot)
-	live := LiveSID(slot)
+func segmentsOf(slot string, chain conversationChain, live string) []segment {
 	var out []segment
 	for _, c := range chain.Left {
 		if c.ID == live {
 			continue
 		}
-		s := segment{left: c}
-		for _, p := range byMtime(rawJSONLPathsIn(c.ID, cwd)) {
-			if _, err := os.Stat(p); err == nil {
-				s.path, s.n = p, c.Lines
-				break
+		s := segment{left: c, n: c.Lines}
+		if !claimedByOther(slot, c.ID) {
+			switch paths := byMtime(leftPaths(slot, c.ID)); len(paths) {
+			case 0:
+			case 1:
+				s.path = paths[0]
+			default:
+				// The same choice as when it was left: the newest may be a stub beside the conversation.
+				_, s.path, _ = readConversation(paths, false)
 			}
 		}
 		out = append(out, s)
@@ -142,9 +245,17 @@ func segments(slot string) []segment {
 	return out
 }
 
+func segments(slot string) []segment {
+	chain, ok := readChain(slot)
+	if !ok {
+		return nil
+	}
+	return segmentsOf(slot, chain, LiveSID(slot))
+}
+
 func (s segment) lines() [][]byte {
 	out := make([][]byte, s.n)
-	if s.n > 0 {
+	if s.n > 0 && s.path != "" {
 		copy(out, readJSONLLines(s.path))
 	}
 	return out
@@ -169,8 +280,37 @@ type History struct {
 }
 
 // HistoryOf lays current, the live conversation's lines, after the slot's left ones.
-func HistoryOf(slot string, current [][]byte) History {
-	segs := segments(slot)
+func HistoryOf(slot string, current [][]byte) History { return historyOf(segments(slot), current) }
+
+// ReadHistory reads the current conversation and lays it after the left ones, both from one reading
+// of the ledger: a reset between two readings would put a conversation in both places. read is
+// TranscriptRead's or TranscriptPoll's line reader.
+func ReadHistory(slot string, poll bool) (current [][]byte, path string, matched []string, h History) {
+	chain, ok := readChain(slot)
+	live := chain.Current
+	if live == "" {
+		live = LiveSID(slot)
+	}
+	matched = byMtime(rawJSONLPathsIn(live, session.CWDForUUID(slot)))
+	read := func(p string) ([][]byte, error) { return readJSONLLinesErr(p, false) }
+	if poll {
+		read = readPolled
+	}
+	current, path, _ = readConversationWith(matched, read)
+	var segs []segment
+	if ok {
+		segs = segmentsOf(slot, chain, live)
+	}
+	return current, path, matched, historyOf(segs, current)
+}
+
+// HasReset reports whether slot's conversation was ever left for another.
+func HasReset(slot string) bool {
+	chain, ok := readChain(slot)
+	return ok && (chain.Current != "" || len(chain.Left) > 0)
+}
+
+func historyOf(segs []segment, current [][]byte) History {
 	if len(segs) == 0 {
 		return History{Lines: current}
 	}
@@ -187,6 +327,17 @@ func HistoryOf(slot string, current [][]byte) History {
 	return h
 }
 
+// Widen moves a window's start out of a conversation that is gone, to where it began: its lines
+// hold nothing, and a client paging back through them would fetch empty pages.
+func (h History) Widen(lo int) int {
+	for i, s := range h.segs {
+		if s.path == "" && lo > h.starts[i] && lo < h.starts[i]+s.n {
+			return h.starts[i]
+		}
+	}
+	return lo
+}
+
 // HistorySeg is a left conversation that Load read, at Start in History.Lines.
 type HistorySeg struct {
 	Start int
@@ -199,7 +350,7 @@ func (h History) Load(lo, hi int) []HistorySeg {
 	var out []HistorySeg
 	for i, s := range h.segs {
 		start := h.starts[i]
-		if s.n == 0 || start >= hi || start+s.n <= lo {
+		if s.path == "" || s.n == 0 || start >= hi || start+s.n <= lo {
 			continue
 		}
 		lines := s.lines()
@@ -238,8 +389,7 @@ func (h History) StripForkAnchors(turns []transcript.Turn) {
 }
 
 // wholeHistory is History with everything read.
-func wholeHistory(slot string, current [][]byte) History {
-	h := HistoryOf(slot, current)
+func wholeHistory(h History) History {
 	h.Load(0, len(h.Lines))
 	return h
 }

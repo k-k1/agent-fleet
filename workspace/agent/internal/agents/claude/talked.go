@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -56,12 +57,7 @@ func talkedID(slot string) (string, bool) {
 	}
 	// The ledger's id is taken at face value, not through LiveSID: that falls back to the slot
 	// when the live log is missing, which is exactly the deletion being looked for.
-	recorded := func() string {
-		if live := sids.Read(slot); live != "" {
-			return live
-		}
-		return slot
-	}
+	recorded := func() string { return recordedID(slot) }
 	if st, _ := status.Read(slot); st.TurnEnd {
 		return recorded(), true
 	}
@@ -106,9 +102,13 @@ func StartFreshIfLost(slot string) (bool, error) {
 }
 
 func startFreshLocked(slot string) error {
-	ids := map[string]bool{slot: true}
-	if live := sids.Read(slot); live != "" {
-		ids[live] = true
+	// What was said before a reset stays: only the conversation that is current is set aside, and
+	// the new one takes an id of its own, since the slot's id may be one of those kept.
+	chain, _ := readChain(slot)
+	cur, keep := recordedID(slot), len(chain.Left) > 0
+	ids := map[string]bool{cur: true}
+	if !keep {
+		ids[slot] = true
 	}
 	for id := range ids {
 		paths, err := exactLogs(id)
@@ -135,11 +135,27 @@ func startFreshLocked(slot string) error {
 	talked.Remove(slot)
 	status.Remove(slot)
 	status.RemoveCompletionKey(slot)
-	sids.Remove(slot)
-	forgetCurrent(slot)
+	if keep {
+		next := newConversationID()
+		if err := freshConversation(slot, cur, next); err != nil {
+			return err
+		}
+		sids.Write(slot, next)
+	} else {
+		sids.Remove(slot)
+		forgetCurrent(slot)
+	}
 	// The notes describe the conversation just set aside; they must not label the new one.
 	status.RemoveRestoreNotes(slot)
 	return nil
+}
+
+// newConversationID is a random version 4 UUID, the only shape --session-id takes.
+func newConversationID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
 // setAside renames p to a name that does not exist yet.
@@ -158,7 +174,7 @@ func setAside(p string) error {
 // (under the id it was last written under) is gone or holds nothing resumable.
 func lostTranscript(slot string) bool {
 	// A conversation the slot was just moved to that never finished a turn has nothing to lose.
-	if chain, found := chains.Read(slot); found && chain.Current != "" && talked.Read(slot) != chain.Current &&
+	if chain, found := readChain(slot); found && chain.Current != "" && talked.Read(slot) != chain.Current &&
 		!resumableAt(chain.Current, session.CWDForUUID(slot)) {
 		return false
 	}
