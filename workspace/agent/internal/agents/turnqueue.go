@@ -571,6 +571,61 @@ func (q *TurnQueue) Commit(t *Taken) bool {
 	return true
 }
 
+// CommitKeeping is Commit for a driver that still waits before it writes the input: the held file
+// stays until Claim, so a restart or a pause in that wait finds the input. The opening task of a
+// spawned session gets a file here for the same reason.
+func (q *TurnQueue) CommitKeeping(t *Taken) bool {
+	if t == nil || t != q.head {
+		return false
+	}
+	// Before the pause is asked about: one stored since Take must find the file.
+	if t.In.Origin.Kind == OriginSpawn && !t.In.onDisk {
+		t.In.kept = true
+		if t.In.queuedAt.IsZero() {
+			t.In.queuedAt = q.now()
+		}
+		t.In.onDisk = putHeld(q.name, t.In)
+	}
+	held := q.heldBack(t.In)
+	if held {
+		q.letWait(t.In)
+	}
+	if held || t.In.onDisk && !heldExists(q.name, t.ID()) {
+		q.head, q.stopPending, q.pendingFirst = nil, false, false
+		q.maybeEndEpisode()
+		return false
+	}
+	t.phase = phaseCommitted
+	return true
+}
+
+// Claim takes the file of a t from CommitKeeping, as the last act before its input is written.
+// judge, nil for yes, is asked once nothing is left to wait for; when it says no the file stays.
+// gone: a drop reported the input as not run, and it must not be written. It is safe without the
+// driver's lock.
+func (q *TurnQueue) Claim(t *Taken, judge func() bool) (write, gone bool) {
+	if !t.In.onDisk {
+		return judge == nil || judge(), false
+	}
+	return claimHeldIf(q.name, t.ID(), judge)
+}
+
+// Unsend takes back a t from CommitKeeping that was never written because it is held back by now.
+// It waits as one Commit refused; stopped, a stop of the member's, cancels it instead.
+func (q *TurnQueue) Unsend(t *Taken, stopped bool) {
+	if t != q.head || t.phase != phaseCommitted {
+		return
+	}
+	q.head, q.stopPending, q.pendingFirst = nil, false, false
+	if stopped {
+		var out InterruptOutcome
+		q.cancelForStop(&out, t.In, DiscardFirstStop)
+	} else {
+		q.letWait(t.In)
+	}
+	q.maybeEndEpisode()
+}
+
 // SaveUnconfirmedStart keeps a committed input in the spool until its driver can check history.
 func (q *TurnQueue) SaveUnconfirmedStart(t *Taken, start *UnconfirmedStart) {
 	if t != nil && t == q.head {

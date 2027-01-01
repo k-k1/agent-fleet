@@ -106,7 +106,7 @@ func isRun(kind string) bool { return kind == OriginSchedule || kind == OriginSc
 // heldBack says that hp must not be sent now. A scheduled prompt whose run is over is dropped, and one
 // of which that cannot be found out waits.
 func heldBack(name string, hp heldPeer) bool {
-	held := isHeldOrigin(hp.origin()) && HeldBack(name, hp.QueuedAt)
+	held := hp.held() && HeldBack(name, hp.QueuedAt)
 	over, err := dropOverRun(name, hp) // asked last, as in TurnQueue.heldBack
 	return held || over || err != nil
 }
@@ -169,7 +169,7 @@ func HeldBackWaiting(name string) bool {
 // for none. It leaves the asking to a caller that knows the pauses already.
 func OldestHoldable(name string) (since time.Time, ok bool) {
 	for _, hp := range loadHeld(name) { // oldest first
-		if waitsForMember(hp) && isHeldOrigin(hp.origin()) {
+		if waitsForMember(hp) && hp.held() {
 			return hp.QueuedAt, true
 		}
 	}
@@ -206,6 +206,7 @@ type heldPeer struct {
 	Unconfirmed *UnconfirmedStart `json:"unconfirmed,omitempty"`
 	steering    bool
 	declined    bool
+	Kept        bool `json:"kept,omitempty"`
 }
 
 func (hp heldPeer) origin() string {
@@ -244,7 +245,9 @@ func isHeldOrigin(kind string) bool {
 	return false
 }
 
-func isHeld(in TurnInput) bool { return isHeldOrigin(in.Origin.Kind) }
+func isHeld(in TurnInput) bool { return in.kept || isHeldOrigin(in.Origin.Kind) }
+
+func (hp heldPeer) held() bool { return hp.Kept || isHeldOrigin(hp.origin()) }
 
 // Reasons a held input goes without running (HeldDrop.Reason).
 const (
@@ -384,7 +387,7 @@ func putHeldStart(name string, in TurnInput, start *UnconfirmedStart) bool {
 	hp := heldPeer{
 		ID: in.ClientMessageID, Prompt: in.Prompt, Attachments: in.Attachments,
 		From: in.Origin.From, QueuedAt: in.queuedAt, Seq: heldSeq.Add(1),
-		Origin: origin, Schedule: in.Schedule, RunAt: in.RunAt, Instr: in.Instr, Unconfirmed: start,
+		Origin: origin, Schedule: in.Schedule, RunAt: in.RunAt, Instr: in.Instr, Unconfirmed: start, Kept: in.kept,
 	}
 	path := heldFile(name, in.ClientMessageID)
 	if start != nil {
@@ -417,6 +420,18 @@ func saveHeldPeer(path string, hp heldPeer) error {
 func claimHeld(name, id string) bool {
 	claimed, _ := takeHeld(name, id)
 	return claimed
+}
+
+// claimHeldIf is claimHeld for a caller whose own condition must hold after the wait for the other
+// claims, right before the file goes.
+func claimHeldIf(name, id string, judge func() bool) (claimed, gone bool) {
+	heldClaimMu.Lock()
+	defer heldClaimMu.Unlock()
+	if judge != nil && !judge() {
+		return false, false
+	}
+	claimed, _ = claimHeldLocked(name, id)
+	return claimed, !claimed
 }
 
 func takeHeld(name, id string) (bool, error) {
@@ -871,6 +886,7 @@ func restoredInput(hp heldPeer) TurnInput {
 		Instr:           hp.Instr,
 		queuedAt:        hp.QueuedAt,
 		restored:        true,
+		kept:            hp.Kept,
 		onDisk:          true,
 	}
 }
