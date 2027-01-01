@@ -202,9 +202,7 @@ func TestECSEC2StartRecoversAKeptHomeWithAStuckTask(t *testing.T) {
 		ContainerInstanceArn: aws.String("arn:ci/i-bad"),
 	}}
 	h.ec2.stopErr = errors.New("throttled")
-	if err := h.rt.Start(ctx); err == nil {
-		t.Fatal("positive control: the first Start must fail; the mount does")
-	}
+	startFailsToMount(t, ctx, h)
 	if got := instTag(h, "i-bad", EC2TagRole); got != ec2RoleQuarantined || attachedInstance(h.ec2.volumes["vol-1"]) != "i-bad" {
 		t.Fatalf("positive control: role %q, home on %q", got, attachedInstance(h.ec2.volumes["vol-1"]))
 	}

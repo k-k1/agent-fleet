@@ -222,6 +222,7 @@ func TestECSEC2FailedEFSMountDoesNotQuarantineTheSlot(t *testing.T) {
 	if err := h.rt.Start(ctx); err == nil {
 		t.Fatal("Start returned nil although the access points could not be mounted")
 	}
+	h.runDeferred(ctx) // a quarantine would run here
 	if got := ec2TagValue(h.ec2.instances["i-hot"].Tags, EC2TagRole); got == ec2RoleQuarantined {
 		t.Fatal("the slot was quarantined for a failed EFS mount")
 	}

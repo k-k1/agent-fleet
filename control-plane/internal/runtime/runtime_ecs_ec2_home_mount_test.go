@@ -647,9 +647,7 @@ func TestECSEC2QuarantineUnmountsBeforeDetach(t *testing.T) {
 	h.ci.registered["i-bad"] = true
 	h.ssmc.fail["af-mount"] = true
 
-	if err := h.rt.Start(ctx); err == nil {
-		t.Fatal("Start returned nil although the home could not be mounted")
-	}
+	startFailsToMount(t, ctx, h)
 	if got := ec2TagValue(h.ec2.instances["i-bad"].Tags, EC2TagRole); got != ec2RoleQuarantined {
 		t.Fatalf("af-role = %q, want quarantined", got)
 	}
