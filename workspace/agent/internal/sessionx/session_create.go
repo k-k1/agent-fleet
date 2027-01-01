@@ -1207,9 +1207,11 @@ func (c *createRun) launch(meta session.Meta) {
 		if req.AssistantDraft != nil {
 			initialGates.Store(name, c.draftStillHolds)
 		}
+		// Read here, not in the goroutine: what it was when the launch was made is what delivers.
+		deliver, prompt, raised := deliverInitialPromptFn, req.InitialPrompt, c.initialRaised
 		go func() {
 			defer initialGates.Delete(name)
-			deliverInitialPromptFn(name, req.InitialPrompt, c.initialRaised)
+			deliver(name, prompt, raised)
 		}()
 	}
 
