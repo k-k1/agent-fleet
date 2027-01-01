@@ -117,35 +117,34 @@ func (s *Service) readOne(ctx context.Context, src Source, daily bool) (status, 
 			return Failure(ReasonTool)
 		}
 		return allowedMode(toolMode(def), src.ReadOnly)
-	})
-	if err == nil {
-		// The definition or the sign-in may have moved while the call ran: its answer is then not
-		// this source's.
-		err = s.same(src.ServerID, src.ServerHash, src.SignIn)
+	}, func() error { return s.same(src.ServerID, src.ServerHash, src.SignIn) })
+	// The definition or the sign-in may have moved while the call ran: its answer is then not
+	// this source's, and a failure is not the server's.
+	if moved := s.same(src.ServerID, src.ServerHash, src.SignIn); moved != nil &&
+		(err == nil || reasonOf(moved) == ReasonServer || reasonOf(moved) == ReasonSignIn) {
+		err = moved
 	}
 	if err != nil {
-		switch why := reasonOf(err); why {
-		case ReasonTool, ReasonNoTool, ReasonWrites, ReasonUndeclared, ReasonServer, ReasonSignIn:
-			return s.stop(src, why)
-		case ReasonTenantOff:
-			return StatusSkipped, why
-		case ReasonUnavailable:
-			return StatusSkipped, why
-		default:
-			if ctx.Err() != nil {
-				return StatusSkipped, why // the caller gave up, which says nothing about the server
-			}
-			return s.failed(src, why)
-		}
+		return s.ended(ctx, src, reasonOf(err))
 	}
-	keyedBy, recs, truncated := records(src.ServerID+"\x00"+src.Tool, a)
+	keyedBy, recs, truncated := records(identity(src.ServerID, src.Tool, src.Args), a)
 	res := Result{SourceID: src.ID, SavedAt: src.SavedAt, ReadAt: s.now().Unix(), Text: a.Text,
 		Structured: a.Structured, KeyedBy: keyedBy, Records: recs, Truncated: truncated}
 	kept, err := s.update(src, func(x *Source) error {
+		// The last look before the commit: the wait for the lock may have been long.
+		if !s.allowed() {
+			return Failure(ReasonTenantOff)
+		}
+		if err := s.same(x.ServerID, x.ServerHash, x.SignIn); err != nil {
+			return err
+		}
 		x.Fails, x.Last = 0, ""
-		return writeJSONFile(s.resultPath(x.ID), res)
+		return writeJSONFile(s.resultPath(x.ID, x.SavedAt), res)
 	})
+	var why Failure
 	switch {
+	case errors.As(err, &why):
+		return s.ended(ctx, src, string(why))
 	case err != nil:
 		s.logf("a result could not be saved: %v", err)
 		return StatusFailed, ReasonFailed
@@ -153,6 +152,20 @@ func (s *Service) readOne(ctx context.Context, src Source, daily bool) (status, 
 		return StatusSkipped, ReasonBusy
 	}
 	return StatusRead, ""
+}
+
+// ended is what a read of src that gave no result leaves behind.
+func (s *Service) ended(ctx context.Context, src Source, why string) (string, string) {
+	switch why {
+	case ReasonTool, ReasonNoTool, ReasonWrites, ReasonUndeclared, ReasonServer, ReasonSignIn:
+		return s.stop(src, why)
+	case ReasonTenantOff, ReasonUnavailable:
+		return StatusSkipped, why
+	}
+	if ctx.Err() != nil {
+		return StatusSkipped, why // the caller gave up, which says nothing about the server
+	}
+	return s.failed(src, why)
 }
 
 // claim marks src as being read and notes the time, or says why it is not to be read now.
@@ -298,13 +311,17 @@ func (s *Service) Results() ([]Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []Result
-	for _, x := range f.Sources {
+	usable := func(servers map[string]mcpreg.SourceServer, x Source) bool {
 		srv, ok := servers[x.ServerID]
-		if x.Stopped != "" || !ok || serverHash(srv.Def) != x.ServerHash || srv.SignIn != x.SignIn {
+		return x.Stopped == "" && ok && serverHash(srv.Def) == x.ServerHash && srv.SignIn == x.SignIn
+	}
+	var read []Result
+	var of []Source
+	for _, x := range f.Sources {
+		if !usable(servers, x) {
 			continue
 		}
-		b, err := os.ReadFile(s.resultPath(x.ID))
+		b, err := os.ReadFile(s.resultPath(x.ID, x.SavedAt))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -315,7 +332,21 @@ func (s *Service) Results() ([]Result, error) {
 		if err := json.Unmarshal(b, &r); err != nil || r.SavedAt != x.SavedAt {
 			continue
 		}
-		out = append(out, r)
+		read, of = append(read, r), append(of, x)
+	}
+	// Asked again with the results in hand: reading them takes long enough for a switch or a
+	// sign-in to change.
+	if servers, err = s.Servers(); err != nil {
+		return nil, err
+	}
+	if !s.allowed() {
+		return nil, nil
+	}
+	var out []Result
+	for i, r := range read {
+		if usable(servers, of[i]) {
+			out = append(out, r)
+		}
 	}
 	return out, nil
 }

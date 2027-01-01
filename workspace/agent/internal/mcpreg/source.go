@@ -5,7 +5,9 @@ package mcpreg
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"strconv"
 	"strings"
 
@@ -38,23 +40,63 @@ func SourceServers() (map[string]SourceServer, error) {
 			continue
 		}
 		s := SourceServer{Def: d, Dial: d}
-		if viaRelay(d) {
-			rd, ok := relayDefFor(d, callerSource)
-			if !ok {
-				continue
-			}
-			s.Dial = rd
-		}
+		gen := ""
 		if d.Auth == AuthOAuth {
 			g := currentGrant(d.ID)
 			if g == nil {
 				continue
 			}
-			s.SignIn = signInMark(g)
+			s.SignIn, gen = signInMark(g), grantGeneration(g)
+		}
+		if viaRelay(d) {
+			rd, ok := relayDefFor(d, callerSource)
+			if !ok {
+				continue
+			}
+			// The relay reads the registry again for every request. It sends only while both are
+			// still what SignIn and Def were read from.
+			rd.Headers[relayBindHeader] = relayBind(d, gen)
+			s.Dial = rd
 		}
 		out[d.ID] = s
 	}
 	return out, nil
+}
+
+// relayBindHeader pins a source's request through the relay to the definition and the sign-in it
+// was made from. It holds no secret and never leaves the relay.
+const relayBindHeader = "X-Agent-Fleet-Relay-Bind"
+
+// relayBind is the digest of where d's requests go and with what, and the sign-in (grantGeneration,
+// "" for none).
+func relayBind(d ServerDef, gen string) string {
+	b, err := json.Marshal([]any{d.URL, d.Headers, d.Auth})
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:]) + "." + base64.RawURLEncoding.EncodeToString([]byte(gen))
+}
+
+// boundGen is the sign-in a request with the bind header want may be sent as, "" for any. ok is
+// false when def is no longer the one the header was made from.
+func boundGen(def ServerDef, want string) (gen string, ok bool) {
+	if want == "" {
+		return "", true
+	}
+	_, enc, found := strings.Cut(want, ".")
+	raw, err := base64.RawURLEncoding.DecodeString(enc)
+	if !found || err != nil || relayBind(def, string(raw)) != want {
+		return "", false
+	}
+	return string(raw), true
+}
+
+// sourceToolLabel is what the call log keeps for a source's tool: the name is the server's text,
+// so only its digest.
+func sourceToolLabel(name string) string {
+	sum := sha256.Sum256([]byte(name))
+	return "tool-" + hex.EncodeToString(sum[:6])
 }
 
 func signInMark(g *secrets.MCPOAuthGrant) string {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 )
@@ -55,7 +56,10 @@ type file struct {
 
 func (s *Service) path() string { return filepath.Join(s.Dir, "sources.json") }
 
-func (s *Service) resultPath(id string) string { return filepath.Join(s.Dir, "results", id+".json") }
+// resultPath is one save's result: saving a source again writes beside the earlier one.
+func (s *Service) resultPath(id string, savedAt int64) string {
+	return filepath.Join(s.Dir, "results", id+"."+strconv.FormatInt(savedAt, 10)+".json")
+}
 
 // loadLocked reads the sources. A file that cannot be read is an error, never "no sources":
 // writing over it would drop what the member saved.
@@ -85,10 +89,21 @@ func writeJSONFile(path string, v any) error {
 
 func (s *Service) saveLocked(f file) error { return writeJSONFile(s.path(), f) }
 
-// dropResult removes the raw result of a source that is gone or stopped.
-func (s *Service) dropResult(id string) {
-	if err := os.Remove(s.resultPath(id)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		s.logf("a result could not be removed: %v", err)
+// dropResult removes the raw results of a source that is gone or stopped.
+func (s *Service) dropResult(id string) { s.dropResultsExcept(id, "") }
+
+func (s *Service) dropResultsExcept(id, keep string) {
+	all, err := filepath.Glob(filepath.Join(s.Dir, "results", id+".*"))
+	if err != nil {
+		s.logf("a result could not be looked up: %v", err)
+	}
+	for _, p := range all {
+		if p == keep {
+			continue
+		}
+		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			s.logf("a result could not be removed: %v", err)
+		}
 	}
 }
 

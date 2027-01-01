@@ -163,7 +163,7 @@ func (s *Service) fail(w http.ResponseWriter, err error) {
 		httpx.WriteErr(w, http.StatusBadRequest, "assistant_source_secret_args", err.Error())
 	case errors.Is(err, ErrFull):
 		httpx.WriteErr(w, http.StatusConflict, "assistant_source_full", err.Error())
-	case errors.Is(err, ErrRequest), errors.Is(err, errArgs), errors.Is(err, errPlaceholder):
+	case errors.Is(err, ErrRequest), errors.Is(err, errArgs), errors.Is(err, errPlaceholder), errors.Is(err, errNoDay):
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", err.Error())
 	default:
 		s.logf("request failed: %v", err)

@@ -41,8 +41,15 @@ func checkTenantAssistantSources(t *testing.T, st *SQL) {
 	if on, err := st.GetTenantAssistantSources(ctx, a.ID); err != nil || on {
 		t.Fatalf("new tenant = %v %v, want off", on, err)
 	}
-	if err := st.SetTenantAssistantSources(ctx, a.ID, true); err != nil {
+	audit := func(id string) AuditLog {
+		return AuditLog{ID: id, TenantID: a.ID, Action: "tenant.assistant_sources", At: NowTS()}
+	}
+	if err := st.SetTenantAssistantSources(ctx, a.ID, true, audit("as-1")); err != nil {
 		t.Fatal(err)
+	}
+	// The row cannot be written a second time under the same id: the switch stays as it was.
+	if err := st.SetTenantAssistantSources(ctx, a.ID, false, audit("as-1")); err == nil {
+		t.Fatal("a change whose audit row failed was accepted")
 	}
 	if on, _ := st.GetTenantAssistantSources(ctx, a.ID); !on {
 		t.Error("switch on did not stick")

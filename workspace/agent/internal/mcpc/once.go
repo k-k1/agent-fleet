@@ -22,9 +22,39 @@ import (
 var (
 	// ErrConfirmation: the server asked for a person's confirmation or input.
 	ErrConfirmation = errors.New("mcpc: the server asked for a confirmation")
+	// ErrToolList: tools/list cannot be relied on: two tools share a name, or it changed and the
+	// new list was not taken.
+	ErrToolList = errors.New("mcpc: the server's tool list cannot be relied on")
 	// ErrTooLarge: one message was longer than the connection's bound.
 	ErrTooLarge = errors.New("mcpc: the server's answer is too large")
 )
+
+const toolsChanged = "notifications/tools/list_changed"
+
+// strictConn is what a strict connection adds to conn.
+type strictConn interface {
+	setLimit(n int)
+	toolsDirty() bool
+	toolsListed()
+}
+
+// ListChanged reports a tools/list_changed seen since the list was last fetched. A change the
+// server does not announce cannot be seen.
+func (s *Server) ListChanged() bool {
+	c, ok := s.c.(strictConn)
+	return ok && s.strict && c.toolsDirty()
+}
+
+// Reload fetches tools/list again.
+func (s *Server) Reload(ctx context.Context) error { return s.fetchTools(ctx) }
+
+// LimitCall bounds the messages read from here on, for a tools/call after a handshake that may be
+// longer.
+func (s *Server) LimitCall(n int) {
+	if c, ok := s.c.(strictConn); ok && s.strict {
+		c.setLimit(max(n, 1))
+	}
+}
 
 // asksForPerson are the server requests a call with nobody watching cannot answer.
 func asksForPerson(method string) bool {
@@ -74,6 +104,9 @@ func (s *Server) ReadTool(ctx context.Context, name string, args json.RawMessage
 	if !s.hasTool(name) {
 		return Answer{}, fmt.Errorf("mcpc: %q is not in %s's tools/list", name, s.def.Name)
 	}
+	if s.ListChanged() {
+		return Answer{}, ErrToolList
+	}
 	m, err := s.c.call(ctx, "tools/call", map[string]any{"name": name, "arguments": args}, s.stateless)
 	if err != nil {
 		return Answer{}, err
@@ -102,41 +135,61 @@ func (s *Server) ReadTool(ctx context.Context, name string, args json.RawMessage
 }
 
 // readStrict reads the answer to the request id as it arrives, so that a server which asks for
-// input and holds the stream open is seen at once.
+// input and holds the stream open is seen at once. id is nil for a notification.
 func (h *httpConn) readStrict(resp *http.Response, id json.RawMessage) (rpcMsg, error) {
-	body := &countingReader{r: io.LimitReader(resp.Body, int64(h.max)+1)}
+	limit := int(h.limit.Load())
+	body := &countingReader{r: io.LimitReader(resp.Body, int64(limit)+1)}
 	over := func(err error) error {
-		if body.n > h.max {
+		if body.n > limit {
 			return ErrTooLarge
 		}
 		return err
 	}
+	// Redirects are not followed (strictClient), so one lands here as its status.
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return rpcMsg{}, fmt.Errorf("mcpc: HTTP %d", resp.StatusCode)
+	}
 	ct, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	ok := resp.StatusCode >= 200 && resp.StatusCode < 300
-	if ok && ct == "text/event-stream" {
+	if ct == "text/event-stream" {
 		sc := bufio.NewScanner(body)
-		sc.Buffer(make([]byte, 0, 64<<10), h.max+1)
-		for sc.Scan() {
-			line := strings.TrimSpace(sc.Text())
-			if !strings.HasPrefix(line, "data:") {
-				continue
-			}
+		sc.Buffer(make([]byte, 0, 64<<10), limit+1)
+		var data []string
+		// An event's data lines are one message, ended by a blank line or the stream's end.
+		event := func() (rpcMsg, bool, error) {
+			joined := strings.Join(data, "\n")
+			data = data[:0]
 			var m rpcMsg
-			if json.Unmarshal([]byte(strings.TrimSpace(line[len("data:"):])), &m) != nil {
+			if joined == "" || json.Unmarshal([]byte(joined), &m) != nil {
+				return m, false, nil
+			}
+			done, err := h.take(m, id)
+			return m, done, err
+		}
+		for sc.Scan() {
+			line := strings.TrimRight(sc.Text(), "\r")
+			if v, ok := strings.CutPrefix(line, "data:"); ok {
+				data = append(data, strings.TrimPrefix(v, " "))
 				continue
 			}
-			switch {
-			case m.Method != "" && isRequest(m) && asksForPerson(m.Method):
-				return rpcMsg{}, ErrConfirmation
-			case m.Method == "" && id != nil && bytes.Equal(m.ID, id):
+			if line != "" {
+				continue
+			}
+			if m, done, err := event(); err != nil {
+				return rpcMsg{}, err
+			} else if done {
 				return m, over(nil)
 			}
 		}
+		if err := sc.Err(); err != nil && id != nil {
+			return rpcMsg{}, over(err) // a deadline while the stream was held open is a timeout
+		}
+		if m, done, err := event(); err != nil {
+			return rpcMsg{}, err
+		} else if done {
+			return m, over(nil)
+		}
 		if id == nil {
 			return rpcMsg{}, nil // a notification's acknowledgement
-		}
-		if err := sc.Err(); err != nil {
-			return rpcMsg{}, over(err) // a deadline while the stream was held open is a timeout
 		}
 		return rpcMsg{}, over(fmt.Errorf("mcpc: SSE response carried no answer"))
 	}
@@ -144,16 +197,46 @@ func (h *httpConn) readStrict(resp *http.Response, id json.RawMessage) (rpcMsg, 
 	if err != nil {
 		return rpcMsg{}, err
 	}
-	if body.n > h.max {
+	if body.n > limit {
 		return rpcMsg{}, ErrTooLarge
 	}
-	if !ok {
-		return rpcMsg{}, fmt.Errorf("mcpc: HTTP %d", resp.StatusCode)
-	}
-	if resp.StatusCode == http.StatusAccepted || len(bytes.TrimSpace(b)) == 0 {
+	if id == nil {
 		return rpcMsg{}, nil
 	}
-	return decodeHTTPPayload(ct, b)
+	var m rpcMsg
+	if err := json.Unmarshal(bytes.TrimSpace(b), &m); err != nil {
+		return rpcMsg{}, fmt.Errorf("mcpc: cannot decode response: %w", err)
+	}
+	done, err := h.take(m, id)
+	if err == nil && !done {
+		err = fmt.Errorf("mcpc: the response is not an answer to the request")
+	}
+	return m, err
+}
+
+// take sorts one message of a strict connection: whether it is the answer to id.
+func (h *httpConn) take(m rpcMsg, id json.RawMessage) (bool, error) {
+	switch {
+	case m.Method == toolsChanged:
+		h.changed.Store(true)
+	case m.Method != "":
+		if isRequest(m) && asksForPerson(m.Method) {
+			return false, ErrConfirmation
+		}
+	case id != nil && bytes.Equal(m.ID, id):
+		return m.Result != nil || m.Error != nil, nil
+	}
+	return false, nil
+}
+
+func (h *httpConn) setLimit(n int)   { h.limit.Store(int64(n)) }
+func (h *httpConn) toolsDirty() bool { return h.changed.Load() }
+func (h *httpConn) toolsListed()     { h.changed.Store(false) }
+
+// strictClient follows no redirect: the arguments and a key in a header go to the registered URL
+// or nowhere.
+func strictClient() *http.Client {
+	return &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
 type countingReader struct {

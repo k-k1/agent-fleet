@@ -609,7 +609,7 @@ func TestDistributeCarriesTheAssistantSourcesSwitch(t *testing.T) {
 	st := a.cp.Store()
 	on, _ := st.CreateTenant(ctx, "on", "On")
 	off, _ := st.CreateTenant(ctx, "off", "Off")
-	if err := st.SetTenantAssistantSources(ctx, on.ID, true); err != nil {
+	if err := st.SetTenantAssistantSources(ctx, on.ID, true, store.AuditLog{ID: store.NewID(), TenantID: on.ID, At: store.NowTS()}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.SetTenantWatchSources(ctx, off.ID, true); err != nil {

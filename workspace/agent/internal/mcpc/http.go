@@ -44,7 +44,9 @@ type httpConn struct {
 	closed atomic.Bool
 
 	// max above 0 is a strict connection (once.go).
-	max int
+	max     int
+	limit   atomic.Int64
+	changed atomic.Bool
 }
 
 func dialHTTP(def mcpreg.ServerDef) (*httpConn, error) {

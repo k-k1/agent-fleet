@@ -18,12 +18,15 @@ import (
 
 // Budget of ADR 0133 §8, fixed.
 const (
-	maxResult   = 256 << 10 // bytes of one result's text, and of its structured form
-	maxMessage  = 4 << 20   // bytes of one protocol message (tools/list included)
-	maxFailures = 5
-	minInterval = time.Minute
-	maxRecords  = 20
-	maxSources  = 10
+	maxResult  = 256 << 10 // bytes of one result: its text and its structured form together
+	maxMessage = 4 << 20   // bytes of one message of the handshake (tools/list included)
+	// maxCallMessage bounds what is read for a tools/call: a result at its limit, escaped as
+	// JSON, and the envelope.
+	maxCallMessage = 2*maxResult + 64<<10
+	maxFailures    = 5
+	minInterval    = time.Minute
+	maxRecords     = 20
+	maxSources     = 10
 )
 
 // callTimeout bounds the handshake, and again the call. A var for the tests, as switchPoll is.
@@ -68,6 +71,8 @@ func reasonOf(err error) string {
 		return string(f)
 	case errors.Is(err, mcpc.ErrConfirmation):
 		return ReasonConfirm
+	case errors.Is(err, mcpc.ErrToolList):
+		return ReasonTool
 	case errors.Is(err, mcpc.ErrTooLarge):
 		return ReasonTooLarge
 	case errors.Is(err, context.DeadlineExceeded):
@@ -87,6 +92,11 @@ func digest(parts ...[]byte) string {
 		h.Write(p)
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// identity names one saved call, so that the same id under another one is another record.
+func identity(serverID, tool string, args json.RawMessage) string {
+	return digest([]byte(serverID), []byte(tool), args)
 }
 
 // canonical is v re-marshalled with sorted keys, numbers kept as written.

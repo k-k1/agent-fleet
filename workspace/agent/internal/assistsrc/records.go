@@ -47,7 +47,12 @@ func records(source string, a mcpc.Answer) (keyedBy string, recs []Record, trunc
 	if len(whole) == 0 {
 		return KeyedByResult, nil, false
 	}
-	d := digest([]byte(source), whole)
+	// Each part apart from the other, and from an id's spelling of the same bytes.
+	var structured []byte
+	if a.Structured != nil {
+		structured = whole[len(a.Text):]
+	}
+	d := digest([]byte(source), []byte(KeyedByResult), []byte(a.Text), structured)
 	return KeyedByResult, []Record{{Key: d[:32], Version: d[:32], body: whole}}, false
 }
 
@@ -107,7 +112,7 @@ func byID(source string, list []any) ([]Record, bool) {
 			return nil, false
 		}
 		out = append(out, Record{
-			Key:     digest([]byte(source), []byte(id))[:32],
+			Key:     digest([]byte(source), []byte(KeyedByID), []byte(id))[:32],
 			Version: digest(body)[:32],
 			body:    body,
 		})

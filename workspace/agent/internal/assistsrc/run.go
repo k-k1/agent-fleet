@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -121,7 +122,7 @@ func (s *Service) prepare(c Call) (Call, error) {
 		return c, err
 	}
 	// Arguments are stored and sent on every read: a secret belongs in the server's definition.
-	if s.Problem != nil && s.Problem(string(args)) != "" {
+	if s.secret(args) {
 		return c, ErrSecret
 	}
 	c.Args = args
@@ -173,24 +174,60 @@ func cause(ctx context.Context, err error) error {
 }
 
 // read calls tool with the dated arguments after check has accepted the tool's definition as this
-// connection lists it.
-func (s *Service) read(ctx context.Context, srv mcpreg.SourceServer, tool string, args json.RawMessage, check func(def json.RawMessage) error) (mcpc.Answer, error) {
+// connection lists it. pin is the last look before the arguments are sent: the server and sign-in
+// may have changed since the caller took srv.
+func (s *Service) read(ctx context.Context, srv mcpreg.SourceServer, tool string, args json.RawMessage, check func(def json.RawMessage) error, pin func() error) (mcpc.Answer, error) {
 	var none mcpc.Answer
 	ctx, c, done, err := s.session(ctx, srv)
 	if err != nil {
 		return none, err
 	}
 	defer done()
-	def, ok := c.Tool(tool)
-	if !ok {
-		return none, Failure(ReasonNoTool)
-	}
-	if err := check(def); err != nil {
-		return none, err
-	}
 	cctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
+	// settle checks the tool in the list as it stands, fetched again when the server said it
+	// changed.
+	settle := func() error {
+		for i := 0; ; i++ {
+			def, ok := c.Tool(tool)
+			if !ok {
+				return Failure(ReasonNoTool)
+			}
+			if err := check(def); err != nil {
+				return err
+			}
+			if !c.ListChanged() {
+				return nil
+			}
+			if i == 2 {
+				return Failure(ReasonFailed) // it does not hold still
+			}
+			if err := c.Reload(cctx); err != nil {
+				return cause(ctx, err)
+			}
+		}
+	}
+	if err := settle(); err != nil {
+		return none, err
+	}
+	if err := pin(); err != nil {
+		return none, err
+	}
+	if !s.allowed() {
+		return none, Failure(ReasonTenantOff)
+	}
+	c.LimitCall(maxCallMessage)
 	a, err := c.ReadTool(cctx, tool, args)
+	if err == nil && c.ListChanged() {
+		// Announced while the call ran: the answer counts only if the tool is still the same.
+		c.LimitCall(maxMessage)
+		if err := c.Reload(cctx); err != nil {
+			return none, cause(ctx, err)
+		}
+		if err := settle(); err != nil {
+			return none, err
+		}
+	}
 	switch {
 	case err != nil:
 		return none, cause(ctx, err)
@@ -198,7 +235,7 @@ func (s *Service) read(ctx context.Context, srv mcpreg.SourceServer, tool string
 		return none, Failure(ReasonTenantOff)
 	case a.IsError:
 		return none, Failure(ReasonToolError)
-	case len(a.Text) > maxResult || len(a.Structured) > maxResult:
+	case len(a.Text)+len(a.Structured) > maxResult:
 		return none, Failure(ReasonTooLarge)
 	}
 	return a, nil
@@ -242,26 +279,30 @@ func (s *Service) Run(ctx context.Context, in Call) (RunResult, error) {
 		}
 		p.toolHash, mode = digest(b), toolMode(def)
 		return allowedMode(mode, c.ReadOnly)
-	})
-	if err == nil {
-		err = s.same(c.ServerID, p.serverHash, p.signIn)
-	}
+	}, func() error { return s.same(c.ServerID, p.serverHash, p.signIn) })
 	if err != nil {
 		return none, Failure(reasonOf(err))
 	}
-	keyedBy, recs, truncated := records(c.ServerID+"\x00"+c.Tool, a)
+	keyedBy, recs, truncated := records(identity(c.ServerID, c.Tool, c.Args), a)
 	p.result = Result{Text: a.Text, Structured: a.Structured, KeyedBy: keyedBy, Records: recs,
 		Truncated: truncated, ReadAt: s.now().Unix()}
 	p.at = s.now()
-	id := newID()
-	s.mu.Lock()
-	s.keepLocked(id, p)
-	s.mu.Unlock()
-	out := RunResult{RunID: id, Args: args, KeyedBy: keyedBy, Records: []Preview{}, Truncated: truncated,
+	out := RunResult{Args: args, KeyedBy: keyedBy, Records: []Preview{}, Truncated: truncated,
 		Declared: mode, RefreshOnly: refreshOnly(srv.Def)}
 	for _, r := range recs {
 		out.Records = append(out.Records, s.preview(r))
 	}
+	// Last, so that a switch or a sign-in changed since the answer came shows nothing of it.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.allowed() {
+		return none, Failure(ReasonTenantOff)
+	}
+	if err := s.same(c.ServerID, p.serverHash, p.signIn); err != nil {
+		return none, err
+	}
+	out.RunID = newID()
+	s.keepLocked(out.RunID, p)
 	return out, nil
 }
 
@@ -271,7 +312,7 @@ func (s *Service) preview(r Record) Preview {
 	if !utf8.ValidString(text) {
 		text = strings.ToValidUTF8(text, "�")
 	}
-	if s.Problem != nil && s.Problem(text) != "" {
+	if s.secret(r.body) {
 		return Preview{Key: r.Key, Withheld: true}
 	}
 	if rs := []rune(text); len(rs) > maxPreview {
@@ -328,10 +369,6 @@ func (s *Service) Save(runID string, in Call) (View, error) {
 	if err := s.same(c.ServerID, p.serverHash, p.signIn); err != nil {
 		return none, err
 	}
-	srv, err := s.server(c.ServerID)
-	if err != nil {
-		return none, err
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.pending[runID]; !ok {
@@ -349,20 +386,37 @@ func (s *Service) Save(runID string, in Call) (View, error) {
 	})
 	if i >= 0 {
 		src.ID = f.Sources[i].ID
+		// SavedAt names the result's file, so a second save never reuses the first one's.
+		src.SavedAt = max(src.SavedAt, f.Sources[i].SavedAt+1)
 		f.Sources[i] = src
 	} else if len(f.Sources) >= maxSources {
 		return none, ErrFull
 	} else {
 		f.Sources = append(f.Sources, src)
 	}
+	// The last look before the commit: the wait for the lock may have been long.
+	if !s.allowed() {
+		return none, Failure(ReasonTenantOff)
+	}
+	if err := s.same(c.ServerID, p.serverHash, p.signIn); err != nil {
+		return none, err
+	}
+	srv, err := s.server(c.ServerID)
+	if err != nil {
+		return none, err
+	}
 	res := p.result
 	res.SourceID, res.SavedAt = src.ID, src.SavedAt
-	if err := writeJSONFile(s.resultPath(src.ID), res); err != nil {
+	// Beside the earlier save's result, which stays until the metadata names the new one.
+	path := s.resultPath(src.ID, src.SavedAt)
+	if err := writeJSONFile(path, res); err != nil {
 		return none, err
 	}
 	if err := s.saveLocked(f); err != nil {
+		_ = os.Remove(path)
 		return none, err
 	}
+	s.dropResultsExcept(src.ID, path)
 	delete(s.pending, runID)
 	return view(src, srv.Def), nil
 }

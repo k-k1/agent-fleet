@@ -56,9 +56,13 @@ type stdioConn struct {
 	// max above 0 is a strict connection (once.go): one message longer than it ends the
 	// connection, and a server that asks for a person's input fails the calls in flight.
 	max      int
+	limit    atomic.Int64 // the bound in force: max, or the smaller one of a call
 	tooLarge atomic.Bool
 	askedCh  chan struct{}
 	askOnce  sync.Once
+	changed  atomic.Bool    // notifications/tools/list_changed seen since the last tools/list
+	writers  sync.WaitGroup // writes of a strict connection, which can block
+	replies  chan struct{}  // bounds the refusals in flight
 
 	closeOnce sync.Once
 }
@@ -139,7 +143,9 @@ func dialStdio(def mcpreg.ServerDef, narrow bool, maxMessage int) (*stdioConn, e
 		stderrBuf: errBuf,
 		max:       maxMessage,
 		askedCh:   make(chan struct{}),
+		replies:   make(chan struct{}, 4),
 	}
+	c.limit.Store(int64(maxMessage))
 	go c.readLoop(stdout)
 	return c, nil
 }
@@ -170,7 +176,7 @@ func (c *stdioConn) readLine(rd *bufio.Reader) ([]byte, error) {
 	var line []byte
 	for {
 		part, err := rd.ReadSlice('\n')
-		if len(line)+len(part) > c.max {
+		if len(line)+len(part) > int(c.limit.Load()) {
 			c.tooLarge.Store(true)
 			c.killGroup()
 			return nil, ErrTooLarge
@@ -208,14 +214,35 @@ func (c *stdioConn) dispatch(m rpcMsg) {
 		return
 	}
 	if isRequest(m) && c.max > 0 && asksForPerson(m.Method) {
+		// Nobody answers: the server ends here, before it can act on anything else.
 		c.askOnce.Do(func() { close(c.askedCh) })
+		c.killGroup()
+		return
 	}
 	if isRequest(m) {
 		// A server-initiated request. This client implements none (no sampling, no
 		// roots) — answer politely so the server does not hang waiting, rather than
 		// silently dropping it.
-		c.writeLine(rpcMsg{JSONRPC: "2.0", ID: m.ID, Error: &rpcErr{Code: errMethodNotFound, Message: "not supported by this client"}})
+		reply := rpcMsg{JSONRPC: "2.0", ID: m.ID, Error: &rpcErr{Code: errMethodNotFound, Message: "not supported by this client"}}
+		if c.max <= 0 {
+			_ = c.writeLine(reply)
+			return
+		}
+		// Never from the reader: a server that does not read its stdin would stop it here.
+		select {
+		case c.replies <- struct{}{}:
+			c.writers.Add(1)
+			go func() {
+				defer c.writers.Done()
+				defer func() { <-c.replies }()
+				_ = c.writeLine(reply)
+			}()
+		default:
+		}
 		return
+	}
+	if m.Method == toolsChanged {
+		c.changed.Store(true)
 	}
 	select {
 	case c.notifCh <- m.Method:
@@ -237,6 +264,44 @@ func (c *stdioConn) writeLine(m rpcMsg) error {
 	return err
 }
 
+// send is writeLine that a strict connection can give up on: a server that stops reading leaves
+// the pipe full, and only closing it ends the write.
+func (c *stdioConn) send(ctx context.Context, m rpcMsg) error {
+	if c.max <= 0 {
+		return c.writeLine(m)
+	}
+	res := make(chan error, 1)
+	c.writers.Add(1)
+	go func() {
+		defer c.writers.Done()
+		res <- c.writeLine(m)
+	}()
+	var err error
+	select {
+	case err = <-res:
+		if err == nil || !c.asked() {
+			return err
+		}
+		return ErrConfirmation
+	case <-ctx.Done():
+		err = ctx.Err()
+	case <-c.askedCh:
+		err = ErrConfirmation
+	}
+	c.killGroup()
+	_ = c.stdin.Close()
+	return err
+}
+
+func (c *stdioConn) asked() bool {
+	select {
+	case <-c.askedCh:
+		return true
+	default:
+		return false
+	}
+}
+
 func (c *stdioConn) call(ctx context.Context, method string, params any, stateless bool) (rpcMsg, error) {
 	if stateless {
 		params = withMeta(toParamsMap(params))
@@ -251,7 +316,7 @@ func (c *stdioConn) call(ctx context.Context, method string, params any, statele
 	c.pending[id] = ch
 	c.mu.Unlock()
 
-	if err := c.writeLine(rpcMsg{JSONRPC: "2.0", ID: idJSON(id), Method: method, Params: params}); err != nil {
+	if err := c.send(ctx, rpcMsg{JSONRPC: "2.0", ID: idJSON(id), Method: method, Params: params}); err != nil {
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
@@ -260,6 +325,10 @@ func (c *stdioConn) call(ctx context.Context, method string, params any, statele
 
 	select {
 	case m := <-ch:
+		// A request for a person that arrived first wins over an answer that is ready too.
+		if c.asked() {
+			return rpcMsg{}, ErrConfirmation
+		}
 		return m, nil
 	case <-ctx.Done():
 		c.mu.Lock()
@@ -269,6 +338,9 @@ func (c *stdioConn) call(ctx context.Context, method string, params any, statele
 	case <-c.askedCh:
 		return rpcMsg{}, ErrConfirmation
 	case <-c.doneCh:
+		if c.asked() {
+			return rpcMsg{}, ErrConfirmation
+		}
 		if c.tooLarge.Load() {
 			return rpcMsg{}, ErrTooLarge
 		}
@@ -276,14 +348,18 @@ func (c *stdioConn) call(ctx context.Context, method string, params any, statele
 	}
 }
 
-func (c *stdioConn) notify(_ context.Context, method string, params any, stateless bool) error {
+func (c *stdioConn) notify(ctx context.Context, method string, params any, stateless bool) error {
 	if stateless {
 		params = withMeta(toParamsMap(params))
 	}
-	return c.writeLine(rpcMsg{JSONRPC: "2.0", Method: method, Params: params})
+	return c.send(ctx, rpcMsg{JSONRPC: "2.0", Method: method, Params: params})
 }
 
 func (c *stdioConn) notifications() <-chan string { return c.notifCh }
+
+func (c *stdioConn) setLimit(n int)   { c.limit.Store(int64(n)) }
+func (c *stdioConn) toolsDirty() bool { return c.changed.Load() }
+func (c *stdioConn) toolsListed()     { c.changed.Store(false) }
 
 // close shuts the connection down: stdin closes first (the clean-shutdown signal
 // RunStdio's own loop already understands — mcp_stdio.go:191 "stdin closed"), and only
@@ -321,6 +397,7 @@ func (c *stdioConn) close() error {
 			}
 		}
 		_ = c.cmd.Wait()
+		c.writers.Wait() // the pipe is closed and the process gone, so each has returned
 		if c.max <= 0 {
 			close(c.notifCh) // a strict connection has no watcher, and its reader may still run
 		}

@@ -47,17 +47,16 @@ func (a Admin) SetTenantAssistantSources(w http.ResponseWriter, r *http.Request)
 		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "enabled (true or false) is required"})
 		return
 	}
-	if err := a.cp.Store().SetTenantAssistantSources(r.Context(), t.ID, *body.Enabled); err != nil {
-		writeAPIErr(w, internalErr(err))
-		return
-	}
 	detail := "enabled=false"
 	if *body.Enabled {
 		detail = "enabled=true"
 	}
-	_ = a.cp.Store().InsertAudit(r.Context(), store.AuditLog{
+	if err := a.cp.Store().SetTenantAssistantSources(r.Context(), t.ID, *body.Enabled, store.AuditLog{
 		ID: store.NewID(), TenantID: t.ID, ActorKind: "user", ActorID: ident.ID,
 		Action: "tenant.assistant_sources", Target: t.Slug, Detail: detail, At: store.NowTS(),
-	})
+	}); err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
 	writeJSON(w, http.StatusOK, tenantAssistantSourcesWire{Tenant: t.Slug, Enabled: *body.Enabled})
 }

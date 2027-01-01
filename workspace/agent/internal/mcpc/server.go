@@ -39,6 +39,7 @@ type Server struct {
 
 	closeOnce sync.Once
 	watchDone chan struct{}
+	strict    bool
 }
 
 // Connect dials def and runs the handshake (era detection, tools/list). ctx bounds
@@ -70,6 +71,10 @@ func connectWith(ctx context.Context, def mcpreg.ServerDef, narrow bool, maxMess
 		var h *httpConn
 		if h, err = dialHTTP(def); err == nil {
 			h.max = maxMessage
+			h.limit.Store(int64(maxMessage))
+			if maxMessage > 0 {
+				h.client = strictClient()
+			}
 			c = h
 		}
 	default:
@@ -79,7 +84,7 @@ func connectWith(ctx context.Context, def mcpreg.ServerDef, narrow bool, maxMess
 		return nil, err
 	}
 
-	s := &Server{def: def, c: c, watchDone: make(chan struct{})}
+	s := &Server{def: def, c: c, watchDone: make(chan struct{}), strict: maxMessage > 0}
 	if err := s.handshake(ctx); err != nil {
 		_ = c.close()
 		return nil, fmt.Errorf("mcpc: %s: %w", def.Name, err)
@@ -146,6 +151,9 @@ func (s *Server) handshake(ctx context.Context) error {
 }
 
 func (s *Server) fetchTools(ctx context.Context) error {
+	if c, ok := s.c.(strictConn); ok && s.strict {
+		c.toolsListed()
+	}
 	m, err := s.c.call(ctx, "tools/list", map[string]any{}, s.stateless)
 	if err != nil {
 		return err
@@ -156,6 +164,17 @@ func (s *Server) fetchTools(ctx context.Context) error {
 	var tr toolsListResult
 	if err := json.Unmarshal(m.Result, &tr); err != nil {
 		return fmt.Errorf("cannot decode tools/list: %w", err)
+	}
+	if s.strict {
+		// Which of two namesakes a call by name would run is the server's choice, not what was
+		// checked.
+		seen := map[string]bool{}
+		for _, t := range tr.Tools {
+			if seen[t.Name] {
+				return ErrToolList
+			}
+			seen[t.Name] = true
+		}
 	}
 	s.mu.Lock()
 	s.tools = tr.Tools

@@ -28,10 +28,13 @@ type fake struct {
 	elicit bool
 	hang   bool
 	stream bool // opens an event stream and says nothing
-	// onCall runs while a call is held, before it is answered.
+	// onCall runs while a call is held, before it is answered; onList before tools/list is.
 	onCall func()
-	calls  []string // the arguments of each tools/call
-	hits   int      // requests of any kind
+	onList func()
+	// redirect is where tools/call is sent on to.
+	redirect string
+	calls    []string // the arguments of each tools/call
+	hits     int      // requests of any kind
 
 	url string
 }
@@ -74,6 +77,7 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 	_ = json.Unmarshal(body, &req)
 	f.mu.Lock()
 	f.hits++
+	onList, redirect := f.onList, f.redirect
 	tools, result, elicit, hang, stream, onCall := strings.Join(f.tools, ","), f.result, f.elicit, f.hang, f.stream, f.onCall
 	if req.Method == "tools/call" {
 		f.calls = append(f.calls, string(req.Params.Arguments))
@@ -87,12 +91,18 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 	case "server/discover":
 		answer(`{}`)
 	case "tools/list":
+		if onList != nil {
+			onList()
+		}
 		answer(`{"tools":[` + tools + `]}`)
 	case "tools/call":
 		if onCall != nil {
 			onCall()
 		}
 		switch {
+		case redirect != "":
+			w.Header().Set("Location", redirect)
+			w.WriteHeader(http.StatusTemporaryRedirect)
 		case elicit:
 			w.Header().Set("Content-Type", "text/event-stream")
 			fmt.Fprint(w, "data: {\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"elicitation/create\",\"params\":{}}\n\n")
