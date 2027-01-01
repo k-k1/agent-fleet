@@ -284,10 +284,24 @@ func (f *WakeFirer) sendToSession(ctx context.Context, rt runtime.Runtime, name 
 	if pausedAnswer(status, respBody) {
 		return errProjectPaused
 	}
+	if quotaAnswer(status, respBody) {
+		return retryableFireErr(startRefusalError(status, respBody))
+	}
 	if status >= 300 {
 		return fmt.Errorf("send_to_session %d: %s", status, strings.TrimSpace(string(respBody)))
 	}
 	return nil
+}
+
+// codeQuotaSessions is the Agent's code for a start refused at the member's session limit.
+const codeQuotaSessions = "quota_sessions"
+
+// quotaAnswer reports the Agent's refusal at the member's session limit, from /start or from an
+// input that would have started the session. Nothing was delivered, and a place can free up, so the
+// fire is retried on the same slot: a booked resume must not be lost to it.
+func quotaAnswer(status int, body []byte) bool {
+	code, _ := agentError(body)
+	return status == http.StatusTooManyRequests && code == codeQuotaSessions
 }
 
 // startOriginAutomaticQuery is how a start that fires by itself says so to the Agent (its
@@ -304,6 +318,8 @@ func (f *WakeFirer) resumeAndSend(ctx context.Context, rt runtime.Runtime, name,
 		return fmt.Errorf("resume: %w", err)
 	} else if pausedAnswer(status, startBody) {
 		return errProjectPaused
+	} else if quotaAnswer(status, startBody) {
+		return retryableFireErr(startRefusalError(status, startBody))
 	} else if status >= 300 {
 		return startRefusalError(status, startBody)
 	}
@@ -320,6 +336,9 @@ func (f *WakeFirer) resumeAndSend(ctx context.Context, rt runtime.Runtime, name,
 	}
 	if pausedAnswer(status, respBody) {
 		return errProjectPaused
+	}
+	if quotaAnswer(status, respBody) {
+		return retryableFireErr(startRefusalError(status, respBody))
 	}
 	if status >= 300 {
 		return fmt.Errorf("send after resume %d: %s", status, strings.TrimSpace(string(respBody)))

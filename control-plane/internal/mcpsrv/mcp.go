@@ -598,7 +598,7 @@ func memberToolsHiding(hidden hiddenKinds, unsettled bool, routes allowedRoutes)
 			desc:   "Resume a stopped session (relaunches it from its saved state; the conversation history is kept; a live session is left as-is). Drive it afterwards with send_to_session.",
 			schema: nameArg,
 			run: func(ctx context.Context, a API, res *Resolved, args map[string]any) (string, error) {
-				return a.cp.AgentText(ctx, res.RT, "POST", "/sessions/"+url.PathEscape(argStr(args, "name"))+"/start", nil)
+				return a.cp.AgentText(ctx, res.RT, "POST", "/sessions/"+url.PathEscape(argStr(args, "name"))+"/start?by_tool=1", nil)
 			},
 		},
 		{

@@ -545,3 +545,15 @@ func (c cpRoutePolicy) VerifyBridge(ctx context.Context, signKey []byte, token s
 func (c cpRoutePolicy) IsSystemTenantSlug(slug string) bool { return isSystemTenantSlug(slug) }
 
 func (c cpRoutePolicy) SigningRoot() []byte { return c.mgr.tokenSigningRoot() }
+
+// cpSessionLimit is internal/sessionlimitsrv's seam.
+type cpSessionLimit struct{ cpRoutePolicy }
+
+// SessionLimit is the limit the Console's own check applies (sessionQuotaExceeded): none for the
+// native runtime.
+func (c cpSessionLimit) SessionLimit(ctx context.Context, membershipID, tenantID string) (int, error) {
+	if c.mgr.nativeRuntime {
+		return 0, nil
+	}
+	return c.mgr.memberSessionLimit(ctx, membershipID, tenantID)
+}

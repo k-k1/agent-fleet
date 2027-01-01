@@ -461,11 +461,11 @@ func AgentSendToSession(name string, body []byte) (out string, resumed bool, err
 }
 
 func agentResumeAndSend(name, inputPath string, body []byte) (out string, resumed bool, err error) {
-	startPath := "/sessions/" + url.PathEscape(name) + "/start"
+	startPath := "/sessions/" + url.PathEscape(name) + "/start?" + StartByToolQuery + "=1"
 	// A peer message says who sends it, so the Agent can refuse a start that only an automatic
 	// sender (a plan review's reviewer) asks for on a retired session. Anything else is deliberate.
 	if from := peerFrom(body); from != "" {
-		startPath += "?peer_from=" + url.QueryEscape(from)
+		startPath += "&peer_from=" + url.QueryEscape(from)
 	}
 	if _, err = AgentPOST(startPath, nil); err != nil {
 		// Older messages wait there for the member: this one queues behind them, and starts nothing.
@@ -487,6 +487,10 @@ func agentResumeAndSend(name, inputPath string, body []byte) (out string, resume
 	}
 	return out, true, nil
 }
+
+// StartByToolQuery says on POST /sessions/{name}/start that a tool call asks for the start, not a
+// person: the member's session limit applies to it. An older Agent ignores it.
+const StartByToolQuery = "by_tool"
 
 // CodeHeldBack is the Agent's refusal to start a session for another one's message.
 const CodeHeldBack = "held_back"

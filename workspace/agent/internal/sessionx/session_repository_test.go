@@ -367,3 +367,28 @@ func TestARightLostDuringTheCreateRefusesTheLaunch(t *testing.T) {
 		t.Errorf("%d sessions, %d before", n, before)
 	}
 }
+
+// A start refused under the member's session limit keeps neither the child slot nor the count.
+func TestTheSessionLimitGivesBothReservationsBack(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	boss := p.starting(nil)
+	deliverInitialPromptFn = func(string, string, initialRaise) {}
+	repo := p.child(boss.Name, nil)
+	key := projectStartsKey + p.project.ID
+	before, _ := startsOf(key)
+	useQuota(t, 1, boss.Name)
+	code, out := p.spawn(repo.Name, map[string]any{"title": "late"})
+	if code != http.StatusTooManyRequests || errCode(out) != errCodeQuotaSessions {
+		t.Fatalf("%d %v", code, out)
+	}
+	if n, _ := startsOf(key); n != before {
+		t.Errorf("counted %d, %d before", n, before)
+	}
+	spawnInflight.mu.Lock()
+	slots, starts := spawnInflight.n[repo.Name], spawnInflight.starts[key]
+	spawnInflight.mu.Unlock()
+	if slots != 0 || starts != 0 {
+		t.Errorf("still held: %d slots, %d starts", slots, starts)
+	}
+	wantNoPlacesHeld(t)
+}

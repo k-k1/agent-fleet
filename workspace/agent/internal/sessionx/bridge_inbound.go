@@ -411,10 +411,8 @@ func injectManagedPrompt(lease *lifegate.Lease, meta session.Meta, prompt string
 		}
 		defer release()
 		h, err = liveManagedHandle(d, meta)
-	} else if deliberateOrigin(origin) {
-		h, err = resumeManagedDeliberate(d, meta)
 	} else {
-		h, err = resumeManaged(d, meta)
+		h, err = resumeManagedJudged(d, meta, true, deliberateOrigin(origin), !origin.IsMember())
 	}
 	if err != nil {
 		return err

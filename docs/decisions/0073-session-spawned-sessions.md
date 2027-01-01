@@ -841,3 +841,16 @@ Decision 5 lets sessions extend the tree by one generation. By the owner's decis
 ## Note 2027-01-02 (third): #7626 review
 
 The count of a project's tree is stored under the project. The count on a coordinator's record, which no release has carried, is not taken over: it starts at zero once after the update. Only a message to the current coordinator counts again; without one the refusal asks for a coordinator. A child of a project given no task gets the block with an opening of the Agent's own.
+
+## Note 2027-01-02: the member's session limit covers what sessions start (#7628)
+
+Decided by the owner on 2027-01-01. The child cap (decision 6) bounds one parent, not a Workspace. The member's concurrent-session
+limit now also applies to starts that the Control Plane does not see.
+
+- The Control Plane owns the number and serves it (`GET /internal/session-limit`, token `AF_SESSION_LIMIT_TOKEN`, 0 for none and for the
+  native runtime). The Agent pulls it every minute, and again before it refuses.
+- The Agent judges and reserves in one step, for every launch, so that two starts cannot take the last place. It refuses a create (a
+  schedule's excepted, as before), a tool's or automatic `/start`, and input to a stopped Managed session that the member did not type
+  (`429 quota_sessions`). The member's own Start and typing go over the limit, as resuming always has in the Console.
+- **Unknown is no limit**: an older Control Plane, an unreachable one before the first answer, and a deployment without the bridge keep
+  the earlier behaviour. A failed pull keeps the last answer. This matches the Control Plane's own check, which passes when it cannot count.

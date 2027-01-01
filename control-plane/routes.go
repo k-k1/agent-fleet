@@ -24,6 +24,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/sessionlimitsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/teamsauth"
 	"github.com/k-k1/agent-fleet/control-plane/internal/teamssignin"
@@ -51,6 +52,8 @@ func buildMux(cfg config) *http.ServeMux {
 	registerProvidedRouteRoutes(mux, cfg)
 	// The credential policy's administration (ADR 0138 M1, internal/routepolicysrv).
 	routepolicysrv.Register(mux, cpRoutePolicy{memberAuth{cfg.mgr}})
+	// The Agent's pull of the member's session limit (internal/sessionlimitsrv).
+	sessionlimitsrv.Register(mux, cpSessionLimit{cpRoutePolicy{memberAuth{cfg.mgr}}})
 	registerEventsRoutes(mux, cfg)
 	registerSessionRoutes(mux, cfg)
 	registerAgentRelays(mux, cfg)
