@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -547,8 +548,9 @@ func TestAReadNamesItsResult(t *testing.T) {
 	}
 }
 
-// Asking whether the daily run may still go takes a while, and the server can change in it.
-func TestAChangeWhileTheDailyRunIsAskedStopsTheCall(t *testing.T) {
+// What is decided here while the Control Plane is asked stops the call. A change of the registry or the
+// sign-in at that moment is not seen: a known limit.
+func TestADecisionWhileTheDailyRunIsAskedStopsTheCall(t *testing.T) {
 	e := newEnv(t)
 	e.saved(t, call("events", `{}`))
 	calls := len(e.fake.called())
@@ -556,12 +558,37 @@ func TestAChangeWhileTheDailyRunIsAskedStopsTheCall(t *testing.T) {
 	var asks atomic.Int32
 	out, err := e.Daily(context.Background(), func() bool {
 		if asks.Add(1) == 2 {
-			e.change(func() { e.signIn = "switched" })
+			sendgen.Decide()()
 		}
 		return false
 	})
-	if err != nil || out[0].Reason != ReasonSignIn || len(e.fake.called()) != calls {
+	if err != nil || out[0].Status != StatusSkipped || out[0].Reason != ReasonBusy || len(e.fake.called()) != calls {
 		t.Errorf("daily: %+v %v, called %v", out, err, e.fake.called())
+	}
+	// A read beside it writing its result is no decision.
+	e.later()
+	out, err = e.Daily(context.Background(), func() bool { sendgen.Write()(); return false })
+	if err != nil || out[0].Status != StatusRead {
+		t.Errorf("beside a write: %+v %v", out, err)
+	}
+}
+
+// A save, a delete and a read's result are counted.
+func TestTheStoreCountsItsWrites(t *testing.T) {
+	e := newEnv(t)
+	was := sendgen.Decisions()
+	v := e.saved(t, call("events", `{}`))
+	if sendgen.Decisions() == was {
+		t.Error("a save is not counted")
+	}
+	e.later()
+	all, was := sendgen.All(), sendgen.Decisions()
+	e.one(t)
+	if sendgen.All() == all || sendgen.Decisions() != was {
+		t.Errorf("a read: all %d -> %d, decisions %d -> %d", all, sendgen.All(), was, sendgen.Decisions())
+	}
+	if err := e.Delete(v.ID); err != nil || sendgen.Decisions() == was {
+		t.Errorf("a delete is not counted: %v", err)
 	}
 }
 

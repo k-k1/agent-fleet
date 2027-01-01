@@ -10,6 +10,7 @@ import (
 	"strconv"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 )
 
 // Source is one saved call, with what it was bound to when the member ran it.
@@ -106,7 +107,7 @@ func (s *Service) sweepLocked(f file) {
 	}
 	for _, e := range all {
 		if p := filepath.Join(dir, e.Name()); !named[p] {
-			if err := os.Remove(p); err != nil {
+			if err := removeFile(p); err != nil {
 				s.logf("a result could not be removed: %v", err)
 			}
 		}
@@ -117,6 +118,7 @@ func writeJSONFile(path string, v any) error { return writeJSONChecked(path, v, 
 
 // writeJSONChecked publishes v at path only if check, run once v is staged beside it, agrees.
 func writeJSONChecked(path string, v any, check func() error) error {
+	defer sendgen.Write()()
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -125,6 +127,12 @@ func writeJSONChecked(path string, v any, check func() error) error {
 		return err
 	}
 	return fstore.WriteFileAtomicChecked(path, b, 0o600, check)
+}
+
+// removeFile is the one removal of the store, as writeJSONChecked is the one write.
+func removeFile(path string) error {
+	defer sendgen.Write()()
+	return os.Remove(path)
 }
 
 func (s *Service) saveLocked(f file) error { return writeJSONFile(s.path(), f) }
@@ -141,7 +149,7 @@ func (s *Service) dropResultsExcept(id, keep string) {
 		if p == keep {
 			continue
 		}
-		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := removeFile(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			s.logf("a result could not be removed: %v", err)
 		}
 	}

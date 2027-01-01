@@ -13,6 +13,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 )
 
 // Voice is what the member was told and chose about the Assistant's own messages (ADR 0159 decisions
@@ -248,6 +249,7 @@ func (k *Keeper) summaryVoice() (out summaryVoice) {
 }
 
 func (k *Keeper) saveSummaryVoice(s summaryVoice) error {
+	defer sendgen.Decide()()
 	b, err := json.Marshal(s)
 	if err == nil {
 		err = fstore.WriteFileAtomic(k.summaryVoicePath(), b, 0o600)
@@ -402,6 +404,7 @@ func (k *Keeper) setVoice(c VoiceChange) (*VoiceView, error) {
 			}
 		}()
 	}
+	defer sendgen.Decide()()
 	// The day's file first: with it alone the switch still has its old value.
 	for _, f := range []struct {
 		path string

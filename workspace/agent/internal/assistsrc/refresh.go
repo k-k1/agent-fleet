@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 )
 
 // What became of one source in a read.
@@ -122,11 +123,20 @@ func (s *Service) readOne(ctx context.Context, src Source, daily bool, paused fu
 		}
 		return allowedMode(toolMode(def), src.ReadOnly)
 	}, func() error {
-		if paused != nil && paused() {
+		// The daily run: what can wait first, the Control Plane (paused) last, and after its answer
+		// only the count of what was decided here meanwhile. A change of the registry or the
+		// sign-in at the moment of that call is not seen (ADR 0159's note).
+		decided := sendgen.Decisions()
+		if err := s.bound(src.ServerID, src.ServerHash, src.SignIn); err != nil || paused == nil {
+			return err
+		}
+		if paused() {
 			return Failure(ReasonDailyPaused)
 		}
-		// After it: asking takes long enough for the server or the sign-in to be changed.
-		return s.same(src.ServerID, src.ServerHash, src.SignIn)
+		if sendgen.Decisions() != decided {
+			return Failure(ReasonBusy)
+		}
+		return nil
 	})
 	// The definition or the sign-in may have moved while the call ran: its answer is then not
 	// this source's, and a failure is not the server's.
@@ -168,7 +178,7 @@ func (s *Service) ended(ctx context.Context, src Source, why string) (string, st
 	switch why {
 	case ReasonTool, ReasonNoTool, ReasonWrites, ReasonUndeclared, ReasonServer, ReasonSignIn:
 		return s.stop(src, why)
-	case ReasonTenantOff, ReasonUnavailable, ReasonDailyPaused:
+	case ReasonTenantOff, ReasonUnavailable, ReasonDailyPaused, ReasonBusy:
 		return StatusSkipped, why
 	}
 	if ctx.Err() != nil {

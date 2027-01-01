@@ -11,19 +11,21 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistsrc"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 )
 
 type fakeMCP struct {
 	// during happens while the sources are read.
 	during func()
 	// onItems happens as the records are read back.
-	onItems  func()
-	after    bool
-	sources  []assistsrc.View
-	items    []assistsrc.Item
-	outcomes []assistsrc.Outcome
-	refresh  int
-	daily    int
+	onItems    func()
+	onReadable func()
+	after      bool
+	sources    []assistsrc.View
+	items      []assistsrc.Item
+	outcomes   []assistsrc.Outcome
+	refresh    int
+	daily      int
 	// paused is what the daily run was told.
 	paused bool
 }
@@ -43,6 +45,9 @@ func (m *fakeMCP) Daily(_ context.Context, paused func() bool) ([]assistsrc.Outc
 	return m.outcomes, nil
 }
 func (m *fakeMCP) Readable() (map[string]int64, error) {
+	if m.onReadable != nil {
+		m.onReadable()
+	}
 	out := map[string]int64{}
 	for _, v := range m.sources {
 		out[v.ID] = v.SavedAt
@@ -552,7 +557,7 @@ func TestAWithdrawnBookingStopsTheSources(t *testing.T) {
 			if c.when == "off" {
 				f.k.SwitchesFromCP = func(context.Context, string) (Switches, error) {
 					if all, err := f.k.claims(); err == nil && slices.ContainsFunc(all, func(x claim) bool { return x.Sources }) {
-						m.sources = nil
+						sendgen.Decide()() // a source turned off
 					}
 					return now, nil
 				}
@@ -720,6 +725,7 @@ func TestNothingSlowFollowsTheControlPlanesAnswer(t *testing.T) {
 		outcomes: []assistsrc.Outcome{{SourceID: "s1", Server: "mail", Tool: "list", Status: assistsrc.StatusRead, Mark: "r1"}},
 	}
 	m.onItems = func() { order = append(order, "items") }
+	m.onReadable = func() { order = append(order, "sources") }
 	f.k.MCP = m
 	var atSend []string
 	f.ask = func(_ context.Context, to chatx.Destination, trigger, persona, prompt string) (string, error) {
@@ -748,5 +754,48 @@ func TestAListedRecordStandsOnlyWithItsSource(t *testing.T) {
 	f.refresh("press-1")
 	if got := f.last(); got.Found == nil || len(got.Found.Listed)+len(got.Found.Others) != 0 {
 		t.Errorf("found: %+v", got.Found)
+	}
+}
+
+// A result written while the Control Plane is asked, by another read of the same save, leaves what is
+// about to go out behind: nothing is sent, and the call is not made later either.
+func TestAWriteWhileTheControlPlaneIsAskedRefusesTheSend(t *testing.T) {
+	for name, write := range map[string]func(){
+		"another read": func() { sendgen.Write()() },
+		"a hide":       func() { sendgen.Decide()() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, calls := atEight(t)
+			f.change(VoiceChange{Seen: &home, Terms: sourceTerms})
+			f.k.booked.Store(bookedFrom("2026-12-29/3"))
+			claimed := func() bool {
+				all, err := f.k.claims()
+				return err == nil && slices.ContainsFunc(all, func(x claim) bool { return x.Sources })
+			}
+			f.k.SwitchesFromCP = func(context.Context, string) (Switches, error) {
+				if claimed() {
+					write()
+				}
+				return asBooked, nil
+			}
+			m := &fakeMCP{
+				sources:  []assistsrc.View{{ID: "s1", SavedAt: 1, Server: "mail", Tool: "list"}},
+				items:    []assistsrc.Item{{SourceID: "s1", SavedAt: 1, Mark: "r1", Server: "mail", Tool: "list", Key: "k1", Version: "v1", Text: mailText}},
+				outcomes: []assistsrc.Outcome{{SourceID: "s1", Server: "mail", Tool: "list", Status: assistsrc.StatusRead, Mark: "r1"}},
+			}
+			f.k.MCP = m
+			f.ask = func(_ context.Context, to chatx.Destination, trigger, persona, prompt string) (string, error) {
+				*calls = append(*calls, asked{to, trigger, prompt})
+				return aboutOne, nil
+			}
+			f.morning()
+			got := f.last()
+			if len(*calls) != 1 || got.Found == nil || len(got.Found.Proposals) != 0 {
+				t.Errorf("calls %d, found %+v", len(*calls), got.Found)
+			}
+			if err := f.k.Resume(context.Background()); err != nil || len(*calls) != 1 {
+				t.Errorf("made later: %d %v", len(*calls), err)
+			}
+		})
 	}
 }

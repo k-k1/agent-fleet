@@ -17,6 +17,8 @@ import (
 	"unicode"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistsrc"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagex"
 )
 
@@ -374,39 +376,11 @@ func (k *Keeper) suggest(ctx context.Context, id string, by run, items []assists
 	}
 	// Right before the text goes out: the member's choices, the tenant switch and the records, which
 	// the store gives only while their sources may be used.
-	// mine is what the member and the records say, as the files stand.
-	mine := func() error {
-		v, err := k.voice()
-		if err != nil {
-			return err
-		}
-		if !v.speaks(pressed) || !v.sourcesTo(to) {
-			return errors.New("the member changed what the Assistant may send")
-		}
-		for _, it := range ids {
-			if v.hides.hidden(itemFact(it.Key, it.Version), k.Now()) {
-				return errors.New("a record that would go out was hidden")
-			}
-		}
-		return nil
-	}
-	// fence is the look right before the records leave: nothing in it reads a result or waits for
-	// the network, so nothing long can pass between the Control Plane's answer and the send.
-	fence := func() error {
-		sources, err := k.MCP.Readable()
-		if err != nil {
-			return errors.New("whether the records may be used cannot be told")
-		}
-		for _, it := range ids {
-			if saved, ok := sources[it.SourceID]; !ok || saved != it.SavedAt {
-				return errors.New("a source of what would go out may not be used any more")
-			}
-		}
-		return mine()
-	}
 	refused := false
+	// allowed reads everything that can wait first, asks the Control Plane last, and after its answer
+	// only compares the count of writes made here meanwhile: any of them refuses, for good.
 	allowed := func() error {
-		// What can take long comes first: reading the records back, and the keeper's lock.
+		at := sendgen.All()
 		now, ok := k.usable()
 		if !ok {
 			return errors.New("whether the records may be used cannot be told")
@@ -416,21 +390,14 @@ func (k *Keeper) suggest(ctx context.Context, id string, by run, items []assists
 				return errors.New("a record that would go out may not be used any more")
 			}
 		}
-		unlock, err := k.lock()
-		if err != nil {
+		if err := k.stillWants(pressed, to, ids); err != nil {
 			return err
 		}
-		err = mine()
-		unlock()
-		if err != nil {
-			return err
-		}
-		// Then the Control Plane, not under the lock, and the fence for what changed here meanwhile.
-		if !k.mayFind(ctx, by) {
+		if !k.mayFind(ctx, by) || sendgen.All() != at { // not under the lock
 			refused = true
 			return errNoCall
 		}
-		return fence()
+		return nil
 	}
 	trigger := usagex.TriggerAuto
 	if pressed {
@@ -447,6 +414,28 @@ func (k *Keeper) suggest(ctx context.Context, id string, by run, items []assists
 		return nil, err
 	}
 	return k.readSuggestions(reply, ids)
+}
+
+// stillWants is what the member says of this send, as the files stand, under the lock of SetVoice.
+func (k *Keeper) stillWants(pressed bool, to chatx.Destination, ids map[string]assistsrc.Item) error {
+	unlock, err := k.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	v, err := k.voice()
+	if err != nil {
+		return err
+	}
+	if !v.speaks(pressed) || !v.sourcesTo(to) {
+		return errors.New("the member changed what the Assistant may send")
+	}
+	for _, it := range ids {
+		if v.hides.hidden(itemFact(it.Key, it.Version), k.Now()) {
+			return errors.New("a record that would go out was hidden")
+		}
+	}
+	return nil
 }
 
 var errFindClaimed = errors.New("the call for these sources was made or may have been")
