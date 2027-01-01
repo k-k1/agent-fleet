@@ -793,13 +793,13 @@ func TestV2RunTurnLandsTheExplicitOutcome(t *testing.T) {
 			tk := h.tq().Take()
 			h.running = true
 			h.mu.Unlock()
-			if !okOf(h.commit(tk)) {
+			if !h.commit(tk) {
 				t.Fatal("commit refused")
 			}
 			h.mu.Lock()
 			h.abortAsked = tc.asked
 			h.mu.Unlock()
-			h.runTurn(tk, pumpLease(t, h), agents.MarkSend(tk.In))
+			h.runTurn(tk, pumpLease(t, h))
 			h.mu.Lock()
 			h.tq().Settle(tk)
 			h.running = false

@@ -76,10 +76,6 @@ func take(ctx context.Context, all bool) (Mark, error) {
 	}
 }
 
-// Now is All for a caller that must not wait: a write under way fails Stayed until it is through,
-// and after that too.
-func Now() Mark { return Mark{decisions.done.Load(), writes.done.Load(), true} }
-
 // Stayed reports whether nothing the mark covers was written or is being written. It waits for
 // nothing, not even a lock: it follows the Control Plane's answer.
 func (m Mark) Stayed() bool {

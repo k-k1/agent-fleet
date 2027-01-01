@@ -787,7 +787,6 @@ func (h *streamHandle) runTurn(t *agents.Taken, lease *lifegate.Lease, gen int) 
 	// stop retired it) is replaced; a fresh child that died before its first prompt is a runtime
 	// that does not start, and is not respawned.
 	var c *streamChild
-	var mark agents.SendMark
 	for {
 		h.mu.Lock()
 		if h.q.Head() != t {
@@ -824,7 +823,6 @@ func (h *streamHandle) runTurn(t *agents.Taken, lease *lifegate.Lease, gen int) 
 			continue
 		}
 		// The last act under the lock before the child sees the input (ADR 0105 decision 3).
-		mark = agents.MarkSend(t.In)
 		if !h.q.Commit(t) {
 			return h.landLocked(t, agents.TurnCancelled), ""
 		}
@@ -843,13 +841,6 @@ func (h *streamHandle) runTurn(t *agents.Taken, lease *lifegate.Lease, gen int) 
 
 	retried := false
 	for {
-		// A retry on a new child is asked again: starting one takes long.
-		if !mark.Stands() {
-			time.Sleep(agents.SendRetry)
-			h.mu.Lock()
-			h.q.Requeue(t)
-			return h.landLocked(t, agents.TurnCancelled), ""
-		}
 		_, werr := c.stdin.Write(userLine(t.In.Prompt))
 		if werr == nil {
 			break

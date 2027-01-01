@@ -226,14 +226,7 @@ func (c *Client) dead() bool {
 	}
 }
 
-func (c *Client) write(v any) error { return c.writeIf(v, nil) }
-
-// ErrNotAdmitted means nothing was written.
-var ErrNotAdmitted = errors.New("the message was held back")
-
-// writeIf is write for a message whose condition can end while it waits for the other writers:
-// admit is asked right before the write, nil for always. It must not call the client.
-func (c *Client) writeIf(v any, admit func() bool) error {
+func (c *Client) write(v any) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -243,9 +236,6 @@ func (c *Client) writeIf(v any, admit func() bool) error {
 	if c.dead() {
 		return ErrClosed
 	}
-	if admit != nil && !admit() {
-		return ErrNotAdmitted
-	}
 	_, err = c.stdin.Write(append(b, '\n'))
 	return err
 }
@@ -254,11 +244,6 @@ func (c *Client) writeIf(v any, admit func() bool) error {
 // right posture for a command that fronts a turn: a turn legitimately runs for hours, and a
 // dead child closes the connection rather than hanging.
 func (c *Client) Call(method string, params any, timeout time.Duration) (json.RawMessage, error) {
-	return c.CallAdmitted(method, params, timeout, nil)
-}
-
-// CallAdmitted is Call that writes only while admit, asked under the writer lock, says yes.
-func (c *Client) CallAdmitted(method string, params any, timeout time.Duration, admit func() bool) (json.RawMessage, error) {
 	c.mu.Lock()
 	c.nextID++
 	id := c.nextID
@@ -270,7 +255,7 @@ func (c *Client) CallAdmitted(method string, params any, timeout time.Duration, 
 	if params != nil {
 		req["params"] = params
 	}
-	if err := c.writeIf(req, admit); err != nil {
+	if err := c.write(req); err != nil {
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()

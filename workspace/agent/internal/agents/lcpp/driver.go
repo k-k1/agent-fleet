@@ -595,7 +595,6 @@ func (h *threadHandle) runTurn(t *agents.Taken, lease *lifegate.Lease) {
 	h.mu.Lock()
 	// The last act under the lock before the input reaches the loop (ADR 0105 decision 3): a
 	// stop or a removal that took the lock first has cancelled it, and it never starts.
-	mark := agents.MarkSend(t.In)
 	if !h.q.Commit(t) {
 		h.mu.Unlock()
 		cancel()
@@ -619,15 +618,6 @@ func (h *threadHandle) runTurn(t *agents.Taken, lease *lifegate.Lease) {
 	}()
 
 	st := h.store
-	// The prompt is sent once it is in the conversation: the loop reads it from there.
-	if !mark.Stands() {
-		time.Sleep(agents.SendRetry)
-		h.mu.Lock()
-		h.q.Requeue(t)
-		h.mu.Unlock()
-		h.finishTurn(agents.TurnCancelled)
-		return
-	}
 	if _, err := st.AppendUser(t.In.Prompt); err != nil {
 		log.Printf("lcpp: persisting user turn: %v", err)
 		h.finishTurn(agents.TurnFailed)

@@ -252,7 +252,7 @@ func TestStopBetweenCommitAndSendIsNotSent(t *testing.T) {
 	tk := h.tq().Take()
 	h.running = true
 	h.mu.Unlock()
-	if !okOf(h.commit(tk)) {
+	if !h.commit(tk) {
 		t.Fatal("commit refused an entry nothing had cancelled")
 	}
 	if _, err := h.RemoveQueued("msg_c"); !errors.Is(err, agents.ErrAlreadyStarted) {
@@ -271,7 +271,7 @@ func TestStopBetweenCommitAndSendIsNotSent(t *testing.T) {
 	if aborts != 0 {
 		t.Fatalf("the stop aborted serve %d times before the input was sent", aborts)
 	}
-	h.runTurn(tk, pumpLease(t, h), agents.MarkSend(tk.In))
+	h.runTurn(tk, pumpLease(t, h))
 	h.mu.Lock()
 	h.tq().Settle(tk)
 	h.running = false

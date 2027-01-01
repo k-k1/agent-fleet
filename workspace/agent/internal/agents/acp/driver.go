@@ -770,7 +770,6 @@ func (h *Handle) runTurn(t *agents.Taken, lease *lifegate.Lease) {
 	}
 	// The last act under the lock before the runtime sees the input (ADR 0105 decision 3): a
 	// stop or a removal that took the lock first has cancelled it, and it never starts.
-	mark := agents.MarkSend(t.In)
 	if !h.q.Commit(t) {
 		h.mu.Unlock()
 		h.setState(agents.TurnCancelled)
@@ -780,6 +779,12 @@ func (h *Handle) runTurn(t *agents.Taken, lease *lifegate.Lease) {
 	h.state = agents.TurnRunning
 	h.mu.Unlock()
 	stream := h.kind.StreamState
+	if stream {
+		// ACP emits no user_message_chunk during a live turn (measured), so the user turn is
+		// committed to the transcript here — a separate path from the replay's
+		// user_message_chunk. Only after Commit: a cancelled entry never became a turn.
+		h.buf.AddUserTurn(t.In.Prompt)
+	}
 	h.emit(agents.Event{Kind: "turn_state", TurnState: agents.TurnRunning})
 	var outcome func() string
 	if h.hooks.TurnWatch != nil {
@@ -789,21 +794,10 @@ func (h *Handle) runTurn(t *agents.Taken, lease *lifegate.Lease) {
 	if stream {
 		h.calls.Reset() // a turn boundary on a live connection: nothing from before it is open
 	}
-	res, err := cl.callAdmitted("session/prompt", map[string]any{
+	res, err := cl.CallWritten("session/prompt", map[string]any{
 		"sessionId": sid,
 		"prompt":    []map[string]any{{"type": "text", "text": t.In.Prompt}},
-	}, 0, func() bool {
-		if !mark.Stands() {
-			return false
-		}
-		if stream {
-			// ACP emits no user_message_chunk during a live turn (measured), so the user turn is
-			// committed to the transcript here — a separate path from the replay's
-			// user_message_chunk. Ahead of the bytes, so that it stands before the answer.
-			h.buf.AddUserTurn(t.In.Prompt)
-		}
-		return true
-	}, func() {
+	}, 0, func() {
 		written = true
 		// The runtime has the input now. A write that fails keeps the lease (the deferred release)
 		// until the entry is requeued below, so a move never snapshots it in neither place.
@@ -818,14 +812,6 @@ func (h *Handle) runTurn(t *agents.Taken, lease *lifegate.Lease) {
 	interrupted := h.stopping
 	h.inter, h.permID, h.permOpts = nil, nil, nil // the turn ended = nothing is waiting
 	h.mu.Unlock()
-	if errors.Is(err, ErrNotAdmitted) {
-		time.Sleep(agents.SendRetry)
-		h.mu.Lock()
-		h.q.Requeue(t)
-		h.mu.Unlock()
-		h.setState(agents.TurnCancelled)
-		return
-	}
 	if err != nil && !written && cl.Dead() {
 		// The child died before it got the prompt: put it back for resumePump after the
 		// respawn, unless a stop was aimed at it.

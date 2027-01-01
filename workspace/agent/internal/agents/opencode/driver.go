@@ -24,13 +24,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"net/http/httptrace"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -814,8 +812,8 @@ func (h *threadHandle) pump() {
 		if serveSessionBusy(addr, ses) {
 			waitIdle(addr, ses, 60*time.Second)
 		}
-		if mark, ok := h.commit(t); ok {
-			h.runTurn(t, lease, mark)
+		if h.commit(t) {
+			h.runTurn(t, lease)
 		} else {
 			h.setState(agents.TurnCancelled) // stopped before it was sent: it never becomes a turn
 		}
@@ -877,17 +875,16 @@ func (h *threadHandle) resumePump() {
 // a discard or a removal cannot cross (ADR 0105 decision 3). false means a stop or a removal
 // took the input back and it must not be sent. It also starts the input's own abort record:
 // an abort asked before this point was aimed at the other client's turn, not at this input.
-func (h *threadHandle) commit(t *agents.Taken) (agents.SendMark, bool) {
+func (h *threadHandle) commit(t *agents.Taken) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.tq().Hold(t, false)
-	mark := agents.MarkSend(t.In)
 	if !h.tq().Commit(t) {
-		return mark, false
+		return false
 	}
 	h.abortAsked = false
 	h.retry, h.retryFailed, h.retryStop = nil, nil, ""
-	return mark, true
+	return true
 }
 
 // runTurn executes ONE turn to its end (sendTurn) and lands the terminal state.
@@ -898,7 +895,7 @@ func (h *threadHandle) commit(t *agents.Taken) (agents.SendMark, bool) {
 //
 // lease is the entry's hold on the lifecycle gate (pump), released once the request carrying the
 // input is written to serve; a turn can run for hours and must not hold a move off.
-func (h *threadHandle) runTurn(t *agents.Taken, lease *lifegate.Lease, mark agents.SendMark) {
+func (h *threadHandle) runTurn(t *agents.Taken, lease *lifegate.Lease) {
 	defer lease.Release()
 	in := t.In
 	agents.MarkTurnStartRun(h.ocSid, in)
@@ -950,18 +947,7 @@ func (h *threadHandle) runTurn(t *agents.Taken, lease *lifegate.Lease, mark agen
 			}
 		},
 	}))
-	held := gateBody(req, mark)
 	res, err := sendTurn(addr, ses, req, st)
-	if err != nil && held() {
-		// serve never had the whole request. Back in the queue, whose next Take judges it again.
-		time.Sleep(agents.SendRetry)
-		h.mu.Lock()
-		h.turnSent = false
-		h.tq().Requeue(t)
-		h.mu.Unlock()
-		h.setState(agents.TurnCancelled)
-		return
-	}
 	if err != nil {
 		// A transport break means the daemon is gone or the turn was interrupted: fall
 		// to unknown honestly and leave it to §6.
@@ -1481,36 +1467,3 @@ func handleBySes(ses string) *threadHandle {
 	}
 	return nil
 }
-
-// gateBody keeps the prompt request's body back once mark no longer stands. It is asked at the
-// body's first read, after the connection was got: a body that fails there leaves serve with less
-// than the request says it holds, which it does not run. held says that this happened.
-func gateBody(req *http.Request, mark agents.SendMark) (held func() bool) {
-	g := &gatedBody{body: req.Body, mark: mark}
-	if req.Body != nil {
-		req.Body, req.GetBody = g, nil
-	}
-	return g.held.Load
-}
-
-type gatedBody struct {
-	body  io.ReadCloser
-	mark  agents.SendMark
-	asked bool
-	held  atomic.Bool
-}
-
-var errHeldBody = errors.New("the prompt was held back")
-
-func (g *gatedBody) Read(p []byte) (int, error) {
-	if !g.asked {
-		g.asked = true
-		g.held.Store(!g.mark.Stands())
-	}
-	if g.held.Load() {
-		return 0, errHeldBody
-	}
-	return g.body.Read(p)
-}
-
-func (g *gatedBody) Close() error { return g.body.Close() }

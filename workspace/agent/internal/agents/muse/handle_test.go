@@ -662,7 +662,7 @@ func TestClearEffortLeavesTheNextTurnWithoutOne(t *testing.T) {
 
 	// The control first: with an effort held, the turn carries it. Without this arm a turn
 	// that never carried one would pass the assertion below.
-	if _, err := h.startTurn(agents.TurnInput{Prompt: "one"}, msp.NewCommandID(), agents.MarkSend(agents.TurnInput{})); err != nil {
+	if _, err := h.startTurn(agents.TurnInput{Prompt: "one"}, msp.NewCommandID()); err != nil {
 		t.Fatalf("startTurn: %v", err)
 	}
 	if got := (<-turns)["reasoningEffort"]; got != "max" {
@@ -672,7 +672,7 @@ func TestClearEffortLeavesTheNextTurnWithoutOne(t *testing.T) {
 	if err := h.UpdateSettings(agents.ThreadSettings{ClearEffort: true}); err != nil {
 		t.Fatalf("UpdateSettings: %v", err)
 	}
-	if _, err := h.startTurn(agents.TurnInput{Prompt: "two"}, msp.NewCommandID(), agents.MarkSend(agents.TurnInput{})); err != nil {
+	if _, err := h.startTurn(agents.TurnInput{Prompt: "two"}, msp.NewCommandID()); err != nil {
 		t.Fatalf("startTurn: %v", err)
 	}
 	if raw := <-turns; raw["reasoningEffort"] != nil {

@@ -195,3 +195,5 @@ A write that can take a send back is marked while it is under way, so it is neve
 ## Note (2027-01-02): what the Console shows of the sources (#7643, the rest of step 2)
 
 A suggestion opens a dialog of its own, not the Start hub seeded with the draft: the hub's seed is shared, and another launch could then send the text without the draft's name the Agent checks. The member chooses the place there (a repository, a project, home or a new space). The Console shows nothing of the sources unless the Control Plane's answer says that it relays drafts, so an older one leaves the section out. Hidden records are no longer taken out of the Agent's answer: "To do" shows them again.
+
+A limit of the draft check: a draft is judged when its turn leaves the queue. One that lapses while a Managed driver waits for its writer or credential lock is still sent; the member has seen and started that text (#7665).
