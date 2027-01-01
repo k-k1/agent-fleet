@@ -212,6 +212,8 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.not_file": "The target regular file was not found.",
   "err.prefs_conflict": "This setting was changed elsewhere first.",
   "err.instructions_conflict": "These instructions were changed elsewhere first, so this change was not saved.",
+  "err.instructions_unreadable": "The saved instructions cannot be read, so nothing was saved. Check user-notes.json and user-notes.pending.json in ~/.config/agent-fleet.",
+  "err.scope_changed": "Not saved: the tenant or account was switched.",
   "err.revision_conflict": "The file changed after it was read.",
   "err.too_large": "The file or request is too large.",
   "err.binary_not_supported": "Binary files and unsupported text encodings can't be edited.",

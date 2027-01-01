@@ -273,4 +273,24 @@ describe("BackupTab", () => {
     // The refusal is reported, not counted as imported.
     expect(document.querySelector(".backup-result")?.textContent).toContain("changed elsewhere");
   });
+
+  it("reports what was applied and keeps the instructions to retry when the connection is lost", async () => {
+    apiJSON.mockRejectedValue(new TypeError("network"));
+    await mount();
+    await pickFile(
+      JSON.stringify({
+        ...bundle,
+        sections: { prefs: { termSize: 15 }, instructions: { text: "t\n", enabled: true, targets: {} } },
+      }),
+    );
+    const apply = document.querySelector<HTMLButtonElement>(".backup-preview button.primary")!;
+    await act(async () => {
+      apply.click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(document.querySelectorAll(".backup-result li").length).toBe(2);
+    expect(picks().map((p) => p.checked)).toEqual([false, true]);
+  });
 });

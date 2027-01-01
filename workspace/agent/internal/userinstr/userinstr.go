@@ -16,11 +16,14 @@
 package userinstr
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 )
@@ -55,46 +58,94 @@ type State struct {
 	Prefs Prefs
 }
 
-// Load reads the body and prefs. Absent files are not an error — they mean
-// "the user has not written anything yet", which is the normal state.
+// mu is the snapshot boundary: a read sees the state before a save or after it, never the text of
+// one and the switches of the other, and the writers do not interleave.
+var mu sync.RWMutex
+
+// ErrUnreadable is a file of the instructions that is there but cannot be read or understood. It
+// is not "nothing written yet", and nothing is saved over it.
+var ErrUnreadable = errors.New("the instructions cannot be read")
+
+// Load reads the body and prefs for delivery. Absent files are not an error — they mean
+// "the user has not written anything yet", which is the normal state. Unreadable ones deliver
+// nothing: a body whose switches are unknown may be one the member turned off.
 func Load() State {
-	s := State{}
-	if b, err := os.ReadFile(notesPath()); err == nil {
-		s.Text = string(b)
-	}
-	if b, err := os.ReadFile(prefsPath()); err == nil {
-		_ = json.Unmarshal(b, &s.Prefs)
-	}
-	// A save that has been committed but not yet copied into the files is the state.
-	if p, ok := pending(); ok {
-		p.over(&s)
+	s, err := Read()
+	if err != nil {
+		return State{}
 	}
 	return s
+}
+
+// Read is Load for a caller that has to tell: on an error the state holds what could be read.
+func Read() (State, error) {
+	mu.RLock()
+	defer mu.RUnlock()
+	s, err := snapshot()
+	return s.State, err
 }
 
 // SaveText writes the body (empty text removes the file, so "clear it" leaves no
 // stale artifact behind).
 func SaveText(text string) error {
-	text = normalize(text)
-	if len(text) > MaxBytes {
+	mu.Lock()
+	defer mu.Unlock()
+	if len(normalize(text)) > MaxBytes {
 		return ErrTooLarge
 	}
-	if strings.TrimSpace(text) == "" {
-		if err := os.Remove(notesPath()); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-		return nil
-	}
-	return writeFile(notesPath(), []byte(text), 0o600)
+	return writeOrRemove(notesPath(), textBytes(text))
 }
 
 // SavePrefs replaces the pref document (the caller merges).
 func SavePrefs(p Prefs) error {
-	b, err := json.MarshalIndent(p, "", "  ")
+	mu.Lock()
+	defer mu.Unlock()
+	b, err := prefsBytes(p)
 	if err != nil {
 		return err
 	}
-	return writeFile(prefsPath(), append(b, '\n'), 0o600)
+	return writeFile(prefsPath(), b, 0o600)
+}
+
+// textBytes is what the body file holds for text, nil for no file.
+func textBytes(text string) []byte {
+	if t := stored(text); t != "" {
+		return []byte(t)
+	}
+	return nil
+}
+
+func prefsBytes(p Prefs) ([]byte, error) {
+	b, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
+}
+
+// readIfThere answers nil for a file that does not exist.
+func readIfThere(path string) ([]byte, error) {
+	b, err := os.ReadFile(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("%w: %w", ErrUnreadable, err)
+	case b == nil:
+		b = []byte{}
+	}
+	return b, nil
+}
+
+// decodeObject is json.Unmarshal that also refuses a document that is no object, null included.
+func decodeObject(path string, b []byte, v any) error {
+	if t := bytes.TrimSpace(b); len(t) == 0 || t[0] != '{' {
+		return fmt.Errorf("%w: %s is not a JSON object", ErrUnreadable, path)
+	}
+	if err := json.Unmarshal(b, v); err != nil {
+		return fmt.Errorf("%w: %s: %w", ErrUnreadable, path, err)
+	}
+	return nil
 }
 
 // Enabled reports the master switch (unset ⇒ on: a user who wrote a body meant it).
@@ -164,13 +215,52 @@ func boolOr(p *bool, def bool) bool {
 	return *p
 }
 
+// writeFile replaces path in one rename, on disk before it returns: the order of a save (journal,
+// files, journal removed) has to survive a host that stops, not only a killed process.
 func writeFile(path string, b []byte, mode os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	tmp := path + ".af-tmp"
-	if err := os.WriteFile(tmp, b, mode); err != nil {
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(path))
+}
+
+// writeOrRemove writes b to path, or removes the file for a nil b.
+func writeOrRemove(path string, b []byte) error {
+	if b != nil {
+		return writeFile(path, b, 0o600)
+	}
+	if err := os.Remove(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	return syncDir(filepath.Dir(path))
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }

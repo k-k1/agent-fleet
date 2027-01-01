@@ -25,7 +25,7 @@ const reads: [string, () => Promise<unknown>, unknown[]][] = [
 ];
 const writes: [string, () => Promise<unknown>, unknown[]][] = [
   ["detachLoginMethod", () => A.detachLoginMethod("provider=p&subject=s"), ["api/me/login-methods?provider=p&subject=s", "DELETE"]],
-  ["editUserNotes", () => A.editUserNotes({ text: { was: "", now: "t" } }), ["api/user-notes/edit", "POST", { text: { was: "", now: "t" } }]],
+  ["editUserNotes", () => A.editUserNotes({ text: { was: "", now: "t" } }, () => true), ["api/user-notes/edit", "POST", { text: { was: "", now: "t" } }]],
 ];
 
 describe("personal wrappers send what the components used to", () => {

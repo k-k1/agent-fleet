@@ -17,12 +17,13 @@
 //      retroactively changed. lcpp is the exception: it has no file (delivery "prompt", no
 //      path), and its harness re-reads the text every turn, which its row's wording says.
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { errText, isTransientErr } from "../../../core/api/client.ts";
 import { assertBody } from "../workspace/workspaceApi.ts";
 import { editUserNotes, getUserNotePreview, getUserNotes, type UserNotesEdit } from "./personalApi.ts";
 import { useRetryLoad } from "../../../lib/retryLoad.ts";
 import { useWorkspaceStore, wsStartBusy } from "../../../core/store/workspace.ts";
+import { holdScope, useScopeSwitches } from "../../../core/store/tenant.ts";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { Button } from "../../../ui/Button.tsx";
 import { EmptyState } from "../../../ui/EmptyState.tsx";
@@ -49,11 +50,19 @@ export interface Payload {
   path: string;
   targets: Target[];
   fleet_bytes: number;
+  /** A save the Agent could not finish and did not apply; its content is kept there. */
+  kept_save?: string;
 }
 
 const utf8Bytes = (s: string) => new TextEncoder().encode(s).byteLength;
 
 export function InstructionsTab() {
+  // Another tenant's or member's instructions start over: the draft was typed over these ones.
+  const switches = useScopeSwitches((s) => s.n);
+  return <Instructions key={switches} />;
+}
+
+function Instructions() {
   const tr = useT();
   const toast = useToast();
   const wsState = useWorkspaceStore((s) => s.state);
@@ -67,6 +76,8 @@ export function InstructionsTab() {
   // The saved text a save was refused over, shown beside the draft.
   const [changedTo, setChangedTo] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // One save at a time: an earlier one's answer arriving last would show its older state.
+  const saving = useRef(false);
   // The actually-read file currently being peeked at. null = closed.
   const [peek, setPeek] = useState<{
     kind: string;
@@ -112,22 +123,30 @@ export function InstructionsTab() {
 
   // Returns the saved state, or the current one with `conflict` set; null when neither is known.
   const put = async (edit: UserNotesEdit, okMsg?: string): Promise<{ now: Payload; conflict: boolean } | null> => {
+    if (saving.current) return null;
+    saving.current = true;
     setBusy(true);
+    const held = holdScope();
     try {
-      const res = await editUserNotes(edit);
+      const res = await editUserNotes(edit, held);
       if (res?.error) {
         toast(errText(res.error));
-        if ((res.error as { code?: string }).code !== "instructions_conflict") return null;
+        if ((res.error as { code?: string }).code !== "instructions_conflict" || !held()) return null;
         const now = await getUserNotes();
-        if (!now || now.error) return null;
+        if (!now || now.error || !held()) return null;
         setData(now);
         return { now, conflict: true };
       }
       assertBody(res);
+      if (!held()) return null;
       setData(res);
       if (okMsg) toast(okMsg, { kind: "success" });
       return { now: res, conflict: false };
+    } catch {
+      toast(tr("instr.save_unknown"));
+      return null;
     } finally {
+      saving.current = false;
       setBusy(false);
     }
   };
@@ -181,6 +200,7 @@ export function InstructionsTab() {
     <div className="instr-tab">
       <p className="ds-hint">{tr("instr.intro")}</p>
       {err && <div className="form-err">{err}</div>}
+      {data?.kept_save && <div className="form-err">{tr("instr.kept_save", { path: data.kept_save })}</div>}
 
       <Row data-settings-item="instructions.enabled" label={tr("instr.enabled")}>
         <OnOff
@@ -199,6 +219,7 @@ export function InstructionsTab() {
         spellCheck={false}
         rows={12}
         value={text}
+        readOnly={busy}
         placeholder={tr("instr.placeholder")}
         onChange={(e) => type(e.target.value)}
       />
@@ -215,7 +236,7 @@ export function InstructionsTab() {
           </Button>
           <Button
             variant="ghost"
-            disabled={!dirty}
+            disabled={!dirty || busy}
             onClick={discard}
           >
             {tr("common.cancel")}

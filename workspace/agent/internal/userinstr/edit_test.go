@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func change(was, now string, enabled bool) Changes {
@@ -110,5 +111,99 @@ func TestEditRefusesAFileItCannotRead(t *testing.T) {
 	}
 	if _, err := os.Stat(pendingPath()); !os.IsNotExist(err) {
 		t.Fatalf("nothing may be committed: %v", err)
+	}
+}
+
+// A broken or empty journal, or broken switches, are kept and refuse the save.
+func TestEditKeepsWhatItCannotUnderstand(t *testing.T) {
+	for name, path := range map[string]func() string{"switches": prefsPath, "journal": pendingPath} {
+		for _, content := range []string{"", `{"text":"cut off`, "null", `{"x":`} {
+			t.Run(name+" "+content, func(t *testing.T) {
+				t.Setenv("HOME", t.TempDir())
+				if err := writeFile(path(), []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				was, now := "", "new\n"
+				if err := Edit(Changes{Text: &TextChange{Was: &was, Now: &now}}); !errors.Is(err, ErrUnreadable) {
+					t.Fatalf("want ErrUnreadable, got %v", err)
+				}
+				b, err := os.ReadFile(path())
+				if err != nil || string(b) != content {
+					t.Fatalf("the file was not kept: %q %v", b, err)
+				}
+			})
+		}
+	}
+	t.Run("journal {}", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		if err := writeFile(pendingPath(), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := Recover(); !errors.Is(err, ErrUnreadable) {
+			t.Fatalf("want ErrUnreadable, got %v", err)
+		}
+		if _, err := os.Stat(pendingPath()); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// A save that stopped between its two files, and a value written since: the later one stands and
+// the unfinished save is kept aside.
+func TestRecoverDoesNotUndoALaterWrite(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if err := Edit(change("", "old\n", true)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(prefsPath()+".af-tmp", "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := Edit(change("old\n", "unfinished\n", false)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(prefsPath() + ".af-tmp"); err != nil {
+		t.Fatal(err)
+	}
+	// An older Agent, or a session, writes the text without knowing of the journal.
+	if err := os.WriteFile(notesPath(), []byte("later\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s := Load(); s.Text != "later\n" || !s.Enabled() {
+		t.Fatalf("before recovery: %+v", s)
+	}
+	if err := Recover(); err != nil {
+		t.Fatal(err)
+	}
+	if s := Load(); s.Text != "later\n" || !s.Enabled() {
+		t.Fatalf("after recovery: %+v", s)
+	}
+	kept := KeptSave()
+	if b, err := os.ReadFile(kept); err != nil || !strings.Contains(string(b), "unfinished") {
+		t.Fatalf("the unfinished save is gone: %q %q %v", kept, b, err)
+	}
+}
+
+// A save that lands while a read is under way is not mixed into it.
+func TestLoadIsOneState(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if err := Edit(change("", "old\n", true)); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	betweenReads = func() {
+		betweenReads = nil
+		go func() { done <- Edit(change("old\n", "new\n", false)) }()
+		select {
+		case err := <-done:
+			done <- err
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	s := Load()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if (s.Text == "old\n") != s.Enabled() {
+		t.Fatalf("a mixed state: %q enabled=%v", s.Text, s.Enabled())
 	}
 }

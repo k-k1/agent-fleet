@@ -7,15 +7,21 @@ package userinstr
 // pendingPath. That one rename is the commit: Load answers it from then on, and the files are
 // brought up to it afterwards (here, or by the next Recover after a failure).
 //
-// Every writer (Edit, Recover, SaveText, SavePrefs) must be serialised by the caller.
+// The journal also records what each file it changes held before. A file holding neither that nor
+// the new content was written since (by an older Agent, which does not read the journal, or by a
+// session), and the journal is then set aside instead of written over it.
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 )
@@ -50,51 +56,162 @@ var ErrConflict = errors.New("instructions changed since they were read")
 
 func pendingPath() string { return filepath.Join(paths.AgentConfigDir(), "user-notes.pending.json") }
 
+func keptPath() string {
+	return filepath.Join(paths.AgentConfigDir(), "user-notes.not-applied.json")
+}
+
 // pendingState holds only the halves a save changes: a file it does not change is left as whoever
 // wrote it last has it, and is not held to the size limit again.
 type pendingState struct {
-	Text  *string `json:"text,omitempty"`
-	Prefs *Prefs  `json:"prefs,omitempty"`
+	Text     *string `json:"text,omitempty"`
+	TextWas  string  `json:"text_was,omitempty"`
+	Prefs    *Prefs  `json:"prefs,omitempty"`
+	PrefsWas string  `json:"prefs_was,omitempty"`
 }
 
-func (p pendingState) over(s *State) {
-	if p.Text != nil {
-		s.Text = *p.Text
+// fingerprint tells one file content from another; "" is no file.
+func fingerprint(b []byte) string {
+	if b == nil {
+		return ""
 	}
-	if p.Prefs != nil {
-		s.Prefs = *p.Prefs
-	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
-func pending() (pendingState, bool) {
-	var p pendingState
-	b, err := os.ReadFile(pendingPath())
-	if err != nil || json.Unmarshal(b, &p) != nil {
-		return pendingState{}, false
-	}
-	return p, true
+type files struct {
+	State
+	textRaw, prefsRaw []byte
+	// pending is the journal, and stale says its files were written since.
+	pending *pendingState
+	stale   bool
 }
 
-// Recover finishes a save that stopped after its commit. Nothing to do is not an error.
+// betweenReads is a test hook, called between the reads of one snapshot.
+var betweenReads func()
+
+// snapshot reads the two files and the journal. The caller holds mu.
+func snapshot() (files, error) {
+	var f files
+	var errs []error
+	var err error
+	if f.textRaw, err = readIfThere(notesPath()); err != nil {
+		errs = append(errs, err)
+	}
+	f.Text = string(f.textRaw)
+	if betweenReads != nil {
+		betweenReads()
+	}
+	if f.prefsRaw, err = readIfThere(prefsPath()); err != nil {
+		errs = append(errs, err)
+	} else if f.prefsRaw != nil {
+		if err = decodeObject(prefsPath(), f.prefsRaw, &f.Prefs); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	raw, err := readIfThere(pendingPath())
+	if err == nil && raw != nil {
+		var p pendingState
+		if err = decodeObject(pendingPath(), raw, &p); err == nil && p.Text == nil && p.Prefs == nil {
+			err = fmt.Errorf("%w: %s holds no save", ErrUnreadable, pendingPath())
+		}
+		if err == nil {
+			f.pending = &p
+		}
+	}
+	if err != nil {
+		errs = append(errs, err)
+	}
+	if p := f.pending; p != nil && len(errs) == 0 {
+		var after []byte
+		if p.Text != nil {
+			if h := fingerprint(f.textRaw); h != p.TextWas && h != fingerprint(textBytes(*p.Text)) {
+				f.stale = true
+			}
+		}
+		if p.Prefs != nil {
+			if after, err = prefsBytes(*p.Prefs); err != nil {
+				return f, err
+			}
+			if h := fingerprint(f.prefsRaw); h != p.PrefsWas && h != fingerprint(after) {
+				f.stale = true
+			}
+		}
+		if !f.stale {
+			if p.Text != nil {
+				f.Text = string(textBytes(*p.Text))
+			}
+			if p.Prefs != nil {
+				f.Prefs = *p.Prefs
+			}
+		}
+	}
+	return f, errors.Join(errs...)
+}
+
+// Recover finishes a save that stopped after its commit. Nothing to do is not an error. Files that
+// cannot be read are left as they are, the journal with them.
 func Recover() error {
-	p, ok := pending()
-	if !ok {
-		return nil
-	}
-	if p.Text != nil {
-		if err := SaveText(*p.Text); err != nil {
-			return err
-		}
-	}
-	if p.Prefs != nil {
-		if err := SavePrefs(*p.Prefs); err != nil {
-			return err
-		}
-	}
-	if err := os.Remove(pendingPath()); err != nil && !os.IsNotExist(err) {
+	mu.Lock()
+	defer mu.Unlock()
+	return recoverLocked()
+}
+
+func recoverLocked() error {
+	f, err := snapshot()
+	if err != nil || f.pending == nil {
 		return err
 	}
-	return nil
+	if f.stale {
+		return setAside()
+	}
+	p := f.pending
+	if p.Text != nil {
+		if err := writeOrRemove(notesPath(), textBytes(*p.Text)); err != nil {
+			return err
+		}
+	}
+	if p.Prefs != nil {
+		b, err := prefsBytes(*p.Prefs)
+		if err != nil {
+			return err
+		}
+		if err := writeFile(prefsPath(), b, 0o600); err != nil {
+			return err
+		}
+	}
+	return writeOrRemove(pendingPath(), nil)
+}
+
+// setAside keeps a journal that no longer applies under its own name, dated now (see KeptSave).
+func setAside() error {
+	kept := keptPath()
+	if _, err := os.Lstat(kept); err == nil {
+		kept = strings.TrimSuffix(kept, ".json") + "-" + time.Now().UTC().Format("20060102T150405.000000000") + ".json"
+	}
+	now := time.Now()
+	if err := os.Chtimes(pendingPath(), now, now); err != nil {
+		return err
+	}
+	if err := os.Rename(pendingPath(), kept); err != nil {
+		return err
+	}
+	log.Printf("user instructions: the files were written after an unfinished save; it was not applied and is kept in %s", kept)
+	return syncDir(filepath.Dir(kept))
+}
+
+// KeptSave is the path of a save that was set aside and that the member has not saved over since,
+// "" for none.
+func KeptSave() string {
+	kept, err := os.Stat(keptPath())
+	if err != nil {
+		return ""
+	}
+	for _, path := range []string{notesPath(), prefsPath()} {
+		if fi, err := os.Stat(path); err == nil && fi.ModTime().After(kept.ModTime()) {
+			return ""
+		}
+	}
+	return keptPath()
 }
 
 // Edit applies c when every value it names still is what its sender saw, and writes all of it or
@@ -105,17 +222,16 @@ func Edit(c Changes) error {
 	if err := c.check(); err != nil {
 		return err
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	// An earlier save must be in the files before they are compared with and written over.
-	if err := Recover(); err != nil {
+	if err := recoverLocked(); err != nil {
 		return err
 	}
-	// Load answers empty for a file it cannot read, and a save compared with that would erase it.
-	for _, path := range []string{notesPath(), prefsPath()} {
-		if _, err := os.ReadFile(path); err != nil && !os.IsNotExist(err) {
-			return err
-		}
+	cur, err := snapshot()
+	if err != nil {
+		return err
 	}
-	cur := Load()
 	var next pendingState
 	if t := c.Text; t != nil {
 		now := stored(*t.Now)
@@ -126,7 +242,7 @@ func Edit(c Changes) error {
 		if len(now) > MaxBytes {
 			return ErrTooLarge
 		}
-		next.Text = &now
+		next.Text, next.TextWas = &now, fingerprint(cur.textRaw)
 	}
 	if c.Enabled != nil || len(c.Targets) > 0 {
 		prefs := Prefs{Enabled: cur.Prefs.Enabled, Targets: map[string]*bool{}}
@@ -145,7 +261,7 @@ func Edit(c Changes) error {
 			}
 			prefs.Targets[kind] = t.Now
 		}
-		next.Prefs = &prefs
+		next.Prefs, next.PrefsWas = &prefs, fingerprint(cur.prefsRaw)
 	}
 	b, err := json.MarshalIndent(next, "", "  ")
 	if err != nil {
@@ -156,7 +272,7 @@ func Edit(c Changes) error {
 	}
 	// Committed: from here the new state is what Load answers, so a failure to copy it into the
 	// two files is not a failed save.
-	if err := Recover(); err != nil {
+	if err := recoverLocked(); err != nil {
 		log.Printf("user instructions: the save is kept in %s until the files can be written: %v", pendingPath(), err)
 	}
 	return nil

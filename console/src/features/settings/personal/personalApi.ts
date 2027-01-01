@@ -34,11 +34,23 @@ export type UserNotesEdit = {
 const noEditRoute = (r: unknown): boolean =>
   /^http_40[45]$/.test(String((r as { error?: { code?: string } } | null)?.error?.code));
 
-/** Saves `edit`; refused with `instructions_conflict` when a value it names was changed elsewhere. */
-export async function editUserNotes(edit: UserNotesEdit): Promise<Rep<Payload> | null> {
+// The API client sends a request to the tenant selected when it is sent: nothing follows a late
+// answer once the tenant or the account was switched.
+const movedOn = { error: { code: "scope_changed" } } as unknown as Rep<Payload>;
+
+/** Saves `edit`; refused with `instructions_conflict` when a value it names was changed elsewhere.
+ *  `held` (holdScope) says whether the tenant and account the values were read in are still selected. */
+export async function editUserNotes(edit: UserNotesEdit, held: () => boolean): Promise<Rep<Payload> | null> {
   const send = (): Promise<Rep<Payload> | null> => apiJSON("api/user-notes/edit", "POST", edit);
+  if (!held()) return movedOn;
   const res = await send();
   if (!noEditRoute(res)) return res;
+  if (!held()) return movedOn;
+  // A 404 can also be a proxy's page or a redirect. Only an Agent that answers for its
+  // instructions and names no edit route is older than it.
+  const state = (await api("api/user-notes")) as (Partial<Payload> & { edit?: boolean }) | null;
+  if (!held()) return movedOn;
+  if (!Array.isArray(state?.targets) || state.edit) return res;
   // The save of an older Agent: it compares nothing, and the last writer wins.
   const targets = edit.targets && Object.fromEntries(Object.entries(edit.targets).map(([k, c]) => [k, c.now]));
   const old: Rep<Payload> | null = await apiJSON("api/user-notes", "PUT", {
@@ -46,8 +58,9 @@ export async function editUserNotes(edit: UserNotesEdit): Promise<Rep<Payload> |
     enabled: edit.enabled?.now,
     targets,
   });
+  if ((old?.error as { code?: string } | undefined)?.code !== "reload_required") return old;
   // The workspace restarted in between: its Agent refuses that save, and takes edits.
-  return (old?.error as { code?: string } | undefined)?.code === "reload_required" ? send() : old;
+  return held() ? send() : movedOn;
 }
 export type NotePreview = { path: string; content: string };
 export const getUserNotePreview = (kind: string): Promise<Rep<NotePreview> | null> =>

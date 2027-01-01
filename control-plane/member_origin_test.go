@@ -81,6 +81,7 @@ func TestMemberOriginRoutesAreTheMemberWrites(t *testing.T) {
 		"POST /api/projects/resume",
 		"POST /api/projects/take-up",
 		"POST /api/projects/update",
+		"POST /api/user-notes/edit",
 		"PUT /api/env/ui-prefs",
 	}
 	var got []string

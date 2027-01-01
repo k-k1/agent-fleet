@@ -152,7 +152,7 @@ func applyInstructionsLocked() {
 	if err := userinstr.Recover(); err != nil {
 		log.Printf("user instructions: an earlier save is not in its files yet: %v", err)
 	}
-	st := userinstr.Load()
+	st, readErr := userinstr.Read()
 	fleet := userinstr.FleetNotes()
 	errs := map[string]string{}
 	note := func(kind string, err error) {
@@ -173,8 +173,10 @@ func applyInstructionsLocked() {
 	// muse shares ONE file between both apply paths (ADR 0095 decision 12), so its fleet and
 	// user notes are two marker blocks in the same AGENTS.md rather than two artefacts; the
 	// order they land in is the step order, which is why fleet stays above user here.
+	// Skipped with the user step when the instructions cannot be read: writing the fleet block
+	// alone would move it below the member's block, which is then not rewritten after it.
 	for _, kind := range instrSupportedKinds {
-		if ops, ok := instrOpsOf(kind); ok && ops.Fleet != nil {
+		if ops, ok := instrOpsOf(kind); ok && ops.Fleet != nil && readErr == nil {
 			note(kind, ops.Fleet(fleet))
 		}
 	}
@@ -193,8 +195,14 @@ func applyInstructionsLocked() {
 
 	// 2. The user's own instructions. lcpp has nothing to write: harness.SystemPrompt reads
 	// userinstr on every turn.
+	// With the state unknown each CLI keeps what it has: an empty body would remove it.
+	if readErr != nil {
+		log.Printf("user instructions: not delivered: %v", readErr)
+	}
 	for _, kind := range instrSupportedKinds {
-		if ops, ok := instrOpsOf(kind); ok && ops.User != nil {
+		if readErr != nil {
+			errs[kind] = "read_failed"
+		} else if ops, ok := instrOpsOf(kind); ok && ops.User != nil {
 			note(kind, ops.User(st.Body(kind)))
 		}
 	}
@@ -261,10 +269,13 @@ func errCode(err error) string {
 // instrState builds the REST snapshot, checking each artifact on disk so "applied"
 // is measured rather than assumed.
 func instrState() instrStateWire {
-	st := userinstr.Load()
+	st, readErr := userinstr.Read()
 	targets := make([]instrTarget, 0, len(instrSupportedKinds)+len(instrUnsupportedKinds()))
 	for _, kind := range instrSupportedKinds {
 		t := instrTarget{Kind: kind, Supported: true, On: st.TargetOn(kind), Error: instrErrs[kind]}
+		if readErr != nil {
+			t.Error = "read_failed"
+		}
 		want := st.Body(kind) != ""
 		if ops, ok := instrOpsOf(kind); ok {
 			shape := ops.Shape()
@@ -286,6 +297,8 @@ func instrState() instrStateWire {
 		// A read-only way into the fleet policy, so the screen can show why it cannot be
 		// overwritten.
 		FleetBytes: len(userinstr.FleetNotes()),
+		Edit:       true,
+		KeptSave:   userinstr.KeptSave(),
 	}
 }
 
@@ -382,6 +395,9 @@ func writeInstructionsLocked(w http.ResponseWriter, c userinstr.Changes) bool {
 	case errors.Is(err, userinstr.ErrTooLarge):
 		httpx.WriteErr(w, http.StatusBadRequest, "too_large", "user instructions exceed the size limit")
 		return false
+	case errors.Is(err, userinstr.ErrUnreadable):
+		httpx.WriteErr(w, http.StatusInternalServerError, "instructions_unreadable", err.Error())
+		return false
 	case errors.Is(err, userinstr.ErrBadEdit):
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "the changes are not valid")
 		return false
@@ -454,6 +470,11 @@ type instrStateWire struct {
 	Path       string        `json:"path"`
 	Targets    []instrTarget `json:"targets"`
 	FleetBytes int           `json:"fleet_bytes"`
+	// Edit says this Agent has POST /user-notes/edit: a Console that got a 404 from it sends the
+	// old whole save only to an Agent whose answer lacks this.
+	Edit bool `json:"edit"`
+	// KeptSave is an unfinished save that was not applied (userinstr.KeptSave), absent for none.
+	KeptSave string `json:"kept_save,omitempty"`
 }
 
 // skillRoots is the user skills root of every agent kind that has one, de-duplicated, with the

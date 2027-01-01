@@ -16,6 +16,7 @@ vi.mock("../../../core/api/client.ts", () => ({
   apiJSON: (...args: unknown[]) => apiJSON(...args),
   errText: (e: { message?: string }) => e?.message || "",
   isTransientErr: () => false,
+  getTenant: () => "",
   raw: () => Promise.resolve(new Response("")),
 }));
 vi.mock("../../../core/store/workspace.ts", () => ({
@@ -26,6 +27,7 @@ vi.mock("../../../core/store/workspace.ts", () => ({
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 
 import { InstructionsTab } from "./InstructionsTab.tsx";
+import { useScopeSwitches, useTenantStore } from "../../../core/store/tenant.ts";
 import { t } from "../../../lib/i18n/index.ts";
 
 const payload = {
@@ -82,6 +84,7 @@ async function mount() {
 beforeEach(() => {
   api.mockReset();
   apiJSON.mockReset();
+  useTenantStore.setState({ tenant: "" });
   api.mockResolvedValue(payload);
 });
 
@@ -262,6 +265,66 @@ describe("InstructionsTab", () => {
     expect(apiJSON).toHaveBeenLastCalledWith("api/user-notes/edit", "POST", {
       text: { was: payload.text, now: "mine\n" },
     });
+  });
+
+  const switchTenant = () => {
+    useTenantStore.setState({ tenant: "other-tenant" });
+    useScopeSwitches.setState((s) => ({ n: s.n + 1 }));
+  };
+
+  it.each([
+    ["a 404", { error: { code: "http_404" } }],
+    ["a conflict", conflict],
+  ])("sends nothing more after the tenant is switched while %s is on its way", async (_, answer) => {
+    let reply!: (v: unknown) => void;
+    apiJSON.mockImplementation(() => new Promise((r) => (reply = r)));
+    await mount();
+    await type("mine\n");
+    await press(button(0));
+    api.mockClear();
+    api.mockResolvedValue({ ...payload, text: "other tenant\n" });
+    await act(async () => {
+      switchTenant();
+    });
+    await act(async () => {
+      reply(answer);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(apiJSON).toHaveBeenCalledTimes(1);
+    // The one read is the new tab's own load; the draft typed for the other tenant is gone.
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(area().value).toBe("other tenant\n");
+  });
+
+  it.each([
+    ["the Agent has the route", { ...payload, edit: true }],
+    ["the read is not an Agent's answer", { error: { code: "http_404" } }],
+  ])("does not send the old save after a 404 when %s", async (_, state) => {
+    apiJSON.mockResolvedValue({ error: { code: "http_404" } });
+    await mount();
+    api.mockResolvedValue(state);
+    await type("short\n");
+    await press(button(0));
+    expect(apiJSON.mock.calls.map((c) => c[1])).toEqual(["POST"]);
+    expect(area().value).toBe("short\n");
+  });
+
+  it("takes one save at a time and holds the text while it is out", async () => {
+    let reply!: (v: unknown) => void;
+    apiJSON.mockImplementation(() => new Promise((r) => (reply = r)));
+    await mount();
+    await type("mine\n");
+    await press(button(0));
+    expect(area().readOnly).toBe(true);
+    expect(button(1).disabled).toBe(true);
+    await press(rows()[0].querySelector<HTMLButtonElement>(".choice-seg .seg-btn:not(.seg-btn--active)")!);
+    expect(apiJSON).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      reply({ ...payload, text: "mine\n" });
+    });
+    expect(area().readOnly).toBe(false);
   });
 
   it("saves the old way to an Agent without the edit route", async () => {

@@ -8,7 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin/memberorigintest"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/userinstr"
 )
@@ -151,3 +153,44 @@ func interruptSave(t *testing.T, text string) {
 }
 
 func boolp(b bool) *bool { return &b }
+
+// The Control Plane's mark is what the real route takes: the member's edit goes through it.
+func TestEditRouteTakesASignedRequest(t *testing.T) {
+	instrEnv(t)
+	signer := memberorigintest.Install(t)
+	body := `{"text":{"was":"","now":"from the member"}}`
+	r := httptest.NewRequest("POST", "/user-notes/edit", strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	signer.Sign(r, []byte(body))
+	w := httptest.NewRecorder()
+	buildMux().ServeHTTP(w, r)
+	if w.Code != http.StatusOK || userinstr.Load().Text != "from the member\n" {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// Switches that cannot be understood are not "all on": nothing is saved over them or delivered.
+func TestUnreadableSwitchesRefuseTheSaveAndTheDelivery(t *testing.T) {
+	instrEnv(t)
+	editNotes(t, `{"text":{"was":"","now":"KEEPME\n"},"targets":{"claude":{"was":true,"now":false}}}`, http.StatusOK)
+	prefs := filepath.Join(paths.AgentConfigDir(), "user-notes.json")
+	if err := os.WriteFile(prefs, []byte(`{"targets":{"claude":fal`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := read(t, codex.AgentsPath())
+	got := editNotes(t, `{"targets":{"codex":{"was":true,"now":false}}}`, http.StatusInternalServerError)
+	if !strings.Contains(got, "instructions_unreadable") {
+		t.Fatalf("want instructions_unreadable: %s", got)
+	}
+	if read(t, prefs) != `{"targets":{"claude":fal` {
+		t.Fatal("the broken file was written over")
+	}
+	reconcileAgentInstructions()
+	if read(t, codex.AgentsPath()) != before || strings.Contains(read(t, claude.UserInstructionsPath()), "KEEPME") {
+		t.Fatal("delivery changed a CLI's file from an unknown state")
+	}
+	w := doJSON(t, "GET", "/user-notes", "")
+	if !strings.Contains(w.Body.String(), "read_failed") {
+		t.Fatalf("the screen should say so: %s", w.Body.String())
+	}
+}

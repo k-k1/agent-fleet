@@ -51,6 +51,7 @@ import { tCount, useT } from "../../../lib/i18n/index.ts";
 import { fmtDateTime, DATETIME_FULL } from "../../../lib/intl.ts";
 import { countOutcomes, executeSsmPlan, loadSsmLists } from "./ssmImportExec.ts";
 import { useSettingsUI } from "../store.ts";
+import { holdScope, useScopeSwitches } from "../../../core/store/tenant.ts";
 import { editUserNotes, type UserNotesEdit } from "../personal/personalApi.ts";
 import { isOk } from "../api.ts";
 import {
@@ -89,6 +90,12 @@ function instructionsEdit(seen: UserNotes, file: InstructionsSection): UserNotes
 }
 
 export function BackupTab() {
+  // What was read and the file picked belong to one tenant and member: a switch starts over.
+  const switches = useScopeSwitches((s) => s.n);
+  return <Backup key={switches} />;
+}
+
+function Backup() {
   const tr = useT();
   const toast = useToast();
   const askConfirm = useConfirm();
@@ -171,6 +178,7 @@ export function BackupTab() {
     const wantGcp = importPick.gcpProfiles && !!s.gcpProfiles;
     const wantInstr = importPick.instructions && !!s.instructions;
     if (!wantPrefs && !wantSsm && !wantGcp && !wantInstr) return;
+    const held = holdScope();
     const ok = await askConfirm({
       title: tr("backup.confirm_title"),
       body: (
@@ -185,6 +193,7 @@ export function BackupTab() {
 
     setBusy(true);
     const lines: string[] = [];
+    let instructionsLeft = false;
     try {
       if (wantPrefs && s.prefs) {
         const { patch, skipped } = sanitizeImportedPrefs(s.prefs, settingsDefaults());
@@ -203,20 +212,32 @@ export function BackupTab() {
         lines.push(...(await importGcp(s.gcpProfiles, tr)));
       }
       if (wantInstr && s.instructions) {
-        // The values this tab read are what the member saw: changed since, nothing is written.
-        const seen = loaded.instructions ?? (await getUserNotes());
-        const res = isOk(seen) ? await editUserNotes(instructionsEdit(seen as UserNotes, s.instructions)) : seen;
-        const failed = (res as { error?: Parameters<typeof errDetail>[0] } | null)?.error;
-        if (res && !failed) {
-          lines.push(tr("backup.res_instructions", { bytes: utf8Bytes(s.instructions.text) }));
-        } else {
-          lines.push(tr("backup.res_instructions_failed", { msg: failed ? errDetail(failed) : "" }));
+        // A request that dies here must not take the report of the sections already applied along.
+        try {
+          // The values this tab read are what the member saw: changed since, nothing is written.
+          const seen = loaded.instructions ?? (await getUserNotes());
+          const res = isOk(seen) ? await editUserNotes(instructionsEdit(seen as UserNotes, s.instructions), held) : seen;
+          const failed = (res as { error?: Parameters<typeof errDetail>[0] } | null)?.error;
+          instructionsLeft = !res || !!failed;
+          if (!instructionsLeft) {
+            lines.push(tr("backup.res_instructions", { bytes: utf8Bytes(s.instructions.text) }));
+          } else {
+            lines.push(tr("backup.res_instructions_failed", { msg: failed ? errDetail(failed) : "" }));
+          }
+        } catch {
+          instructionsLeft = true;
+          lines.push(tr("backup.res_instructions_unknown"));
         }
       }
       setResult(lines);
-      setBundle(null);
-      toast(tr("backup.import_done"), { kind: "success", persist: true });
-      await reload();
+      if (instructionsLeft) {
+        // The file stays, with only the part that is left ticked.
+        setImportPick({ prefs: false, ssm: false, gcpProfiles: false, instructions: true });
+      } else {
+        setBundle(null);
+        toast(tr("backup.import_done"), { kind: "success", persist: true });
+      }
+      await reload().catch(() => {});
     } finally {
       setBusy(false);
     }
