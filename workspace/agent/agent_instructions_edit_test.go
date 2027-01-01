@@ -195,4 +195,7 @@ func TestUnreadableSwitchesRefuseTheSaveAndTheDelivery(t *testing.T) {
 	if !strings.Contains(w.Body.String(), "read_failed") {
 		t.Fatalf("the screen should say so: %s", w.Body.String())
 	}
+	if !instrState().Unreadable {
+		t.Fatal("the state does not say it could not be read")
+	}
 }

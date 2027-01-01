@@ -46,6 +46,8 @@ export type UserNotesTarget = {
 
 /** GET /api/user-notes (workspace/agent/agent_instructions.go instrStateWire). */
 export type UserNotes = {
+  /** The saved state could not be read: text and switches are not it. */
+  unreadable?: boolean;
   text: string;
   bytes: number;
   max_bytes: number;

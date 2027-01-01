@@ -104,6 +104,7 @@ function Backup() {
 
   const [loaded, setLoaded] = useState<Loaded>({ profiles: [], hosts: [], gcpProfiles: [], instructions: null });
   const [busy, setBusy] = useState(false);
+  const [instrUnreadable, setInstrUnreadable] = useState(false);
   const [exportPick, setExportPick] = useState<Picked>({ prefs: true, ssm: true, gcpProfiles: true, instructions: true });
   const [bundle, setBundle] = useState<SettingsBundle | null>(null);
   const [importPick, setImportPick] = useState<Picked>({ prefs: true, ssm: true, gcpProfiles: true, instructions: true });
@@ -123,8 +124,11 @@ function Backup() {
       profiles: Array.isArray(profiles) ? profiles : [],
       hosts: Array.isArray(hosts) ? hosts : [],
       gcpProfiles: Array.isArray(gcpProfiles) ? gcpProfiles : [],
-      instructions: isOk(instructions) ? instructions : null,
+      // What could not be read is not the member's instructions: exported, its default switches
+      // would turn things on in the workspace it is imported into.
+      instructions: isOk(instructions) && !instructions.unreadable ? instructions : null,
     });
+    setInstrUnreadable(!!(instructions as UserNotes | null)?.unreadable);
   }, [running]);
   useEffect(() => {
     void reload();
@@ -281,7 +285,11 @@ function Backup() {
             disabled={!loaded.instructions}
             onChange={(v) => setExportPick((p) => ({ ...p, instructions: v }))}
             label={tr("backup.cat_instructions")}
-            note={loaded.instructions ? tCount("backup.n_bytes", instrBytes) : tr("backup.needs_ws")}
+            note={
+              loaded.instructions
+                ? tCount("backup.n_bytes", instrBytes)
+                : tr(instrUnreadable ? "instr.err_read_failed" : "backup.needs_ws")
+            }
           />
         </ul>
         <div className="flow">

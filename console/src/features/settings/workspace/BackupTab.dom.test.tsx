@@ -123,6 +123,21 @@ describe("BackupTab", () => {
     expect(boxes[3].checked).toBe(false);
   });
 
+  it.each([
+    ["the saved state cannot be read", { unreadable: true }, false],
+    ["only one CLI failed to receive them", { targets: [{ kind: "claude", error: "read_failed" }] }, true],
+  ])("offers the instructions for export according to whether %s", async (_, state, offered) => {
+    const base = api.getMockImplementation()!;
+    api.mockImplementation((path: string) =>
+      path === "api/user-notes"
+        ? Promise.resolve({ text: "hi", enabled: true, targets: [], ...state })
+        : base(path),
+    );
+    await mount();
+    const box = document.querySelectorAll<HTMLInputElement>(".ds-group .backup-picks input[type=checkbox]")[3];
+    expect(box.disabled).toBe(!offered);
+  });
+
   it("offers only the categories present in the file as import options", async () => {
     await mount();
     await pickFile(JSON.stringify(bundle));

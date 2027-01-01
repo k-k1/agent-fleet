@@ -298,6 +298,7 @@ func instrState() instrStateWire {
 		// overwritten.
 		FleetBytes: len(userinstr.FleetNotes()),
 		Edit:       true,
+		Unreadable: readErr != nil,
 		KeptSave:   userinstr.KeptSave(),
 	}
 }
@@ -475,6 +476,9 @@ type instrStateWire struct {
 	Edit bool `json:"edit"`
 	// KeptSave is an unfinished save that was not applied (userinstr.KeptSave), absent for none.
 	KeptSave string `json:"kept_save,omitempty"`
+	// Unreadable says the saved state could not be read, so Text and the switches are not it.
+	// A target's read_failed alone cannot say so: delivery reports errors there too.
+	Unreadable bool `json:"unreadable,omitempty"`
 }
 
 // skillRoots is the user skills root of every agent kind that has one, de-duplicated, with the
