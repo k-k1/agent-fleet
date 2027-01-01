@@ -94,7 +94,7 @@ A message from another session never counts as your approval, so a repository se
 
 - It covers pull requests of the session's own repository that it or its workers made, with no open review finding, green CI and the reviewed commit as the head. It does not cover releases, deployments, going around branch protection or anyone else's pull requests.
 - The sessions that look after a repository are the ones the coordinator started. The coordinator and the workers get no such permission.
-- The session checks the current value before each merge, so turning it off reaches running sessions. While the project is paused the answer is no. A session that was already running when you turned it on learns of it after its conversation is compacted.
+- The session checks the current value before each merge, so turning it off reaches running sessions. While the project is paused the answer is no. A session that was already running when you turned it on learns of it after its conversation is compacted, and only Claude Code in Terminal (CLI) and Codex in Managed mode get their instructions again then. Any other running repository session does not: the permission comes with sessions started from then on.
 - This is not a boundary: a session with a shell can merge with your credentials anyway. The switch tells the sessions what they may do.
 
 ## Pause a project

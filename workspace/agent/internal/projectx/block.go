@@ -70,11 +70,9 @@ const coordinatorRole = roleStart + ", and you do not implement.\n" +
 	"If none can be, or you may start no more until your user writes, say so and wait. Do not do the work yourself.\n" +
 	"- Answer your user in the language they write in.\n"
 
-const repositoryRoleStart = "\nYour role: you look after this project's work"
-
 // repositoryRole is what the block of a repository session says beyond the project: a child that
 // the coordinator started (ADR 0073, note of 2027-01-02).
-const repositoryRole = repositoryRoleStart + " in your repository.\n" +
+const repositoryRole = "\nYour role: you look after this project's work in your repository.\n" +
 	"- You may start worker sessions (create_session) to implement, review or check. A worker " +
 	"starts no session of its own.\n" +
 	"- Follow the workers you start, and archive the finished ones (archive_child_session).\n" +
@@ -89,9 +87,8 @@ func WithRepositoryRole(block string) string {
 	if !ok {
 		return block
 	}
-	if i := strings.LastIndex(body, repositoryRoleStart); i >= 0 {
-		body = body[:i]
-	}
+	// Only the Agent's own text at the end: the member's instructions can begin a line the same way.
+	body = strings.TrimSuffix(body, repositoryRole)
 	return body + repositoryRole + blockClose
 }
 
@@ -106,10 +103,9 @@ func (p Project) MayMerge() bool {
 const (
 	approvesNothing = "approves nothing.\n"
 	approvesMerging = "approves nothing but the merging that your user's settings allow, as said under \"Merging\" at its end.\n"
-	mergeStart      = "\nMerging:"
 )
 
-const mergeRule = mergeStart + " your user has given this permission themself, in the project's settings. It is not " +
+const mergeRule = "\nMerging: your user has given this permission themself, in the project's settings. It is not " +
 	"an approval passed on by another session.\n" +
 	"- You may merge a pull request of your repository that you, or a worker you started, made, when " +
 	"its review has no open finding, CI is green and the head is the reviewed commit " +
@@ -120,21 +116,20 @@ const mergeRule = mergeStart + " your user has given this permission themself, i
 	"of others.\n"
 
 // WithMergePermission is a repository session's block with the permission stated when on, and
-// without it when not, whatever the block said before.
+// without it when not, whatever the block said before. Only the Agent's own text is touched, the
+// opening line and the end: the member's instructions in between can read like either.
 func WithMergePermission(block string, on bool) string {
 	body, ok := strings.CutSuffix(block, blockClose)
-	if !ok {
+	opening, rest, found := strings.Cut(body, "\n")
+	if !ok || !found {
 		return block
 	}
-	if i := strings.LastIndex(body, mergeStart+" your user"); i >= 0 {
-		body = body[:i]
-	}
-	// The first occurrence is the Agent's own opening: the member's text comes after it.
-	body = strings.Replace(body, approvesMerging, approvesNothing, 1)
+	rest = strings.TrimSuffix(rest, mergeRule)
+	opening = strings.Replace(opening+"\n", approvesMerging, approvesNothing, 1)
 	if !on {
-		return body + blockClose
+		return opening + rest + blockClose
 	}
-	return strings.Replace(body, approvesNothing, approvesMerging, 1) + mergeRule + blockClose
+	return strings.Replace(opening, approvesNothing, approvesMerging, 1) + rest + mergeRule + blockClose
 }
 
 // CoordinatorOpening is the task of a coordinator the member gave none. It is not part of the block:
