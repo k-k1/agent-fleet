@@ -33,7 +33,7 @@ What could not be checked is listed under "**Not fully known**". The reload butt
 
 | Message | When |
 |---|---|
-| Daily summary | At about 08:00 in your time zone while the workspace runs, or else when you first open the pane after that. Before 08:00 you see the previous summary, if there is one. It names up to three things and how many more there are. |
+| Daily summary | At about 08:00 in your time zone, or the hour you choose, while the workspace runs, or else when you first open the pane after that. Before that hour you see the previous summary, if there is one. It names up to three things and how many more there are. |
 | Message during the day | When something happens: failed checks or a conflict, a pull request that is ready to merge, a sign-in that ended, a failed turn, or a session that has waited for you for 15 minutes. At most five a day, and none from 22:00 to 08:00, unless you change that. |
 | "**New summary**" | When you press it. |
 
@@ -66,6 +66,7 @@ Under **⚙ Settings → Assistant**, while the workspace is running:
 | Setting | Description |
 |---|---|
 | Let the Assistant write by itself | When off, there are no messages during the day, and the daily summary has fixed wording and is written only when you open the pane. "**New summary**" still works. |
+| Daily summary at | The hour of the daily summary, in your time zone. The default is 08:00. A day has one summary: when today's is already written, a new time counts from tomorrow. In the quiet hours its notification waits until they end. |
 | Messages during the day, at most | What happens beyond the limit stands in "**To do**" alone. A new limit counts from the next day. |
 | Quiet hours from / until | No message is written during the day in these hours. |
 | Let it read your sessions' questions and last answers | When off, none of that text goes to a model, and the answer buttons stay: the Assistant knows that a session waits, but not what it asks. |

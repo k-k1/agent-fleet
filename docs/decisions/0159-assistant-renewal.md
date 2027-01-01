@@ -165,3 +165,7 @@ hostile text in what the Assistant reads from turning into changes without the m
 - Members spend model calls on messages they did not ask for one by one. The limit, the first message and the switch of decision 12 are what keeps that in check.
 - These records get a note when the part that changes them is built: 0021 (scheduled turns of the Assistant, approval by the card, delivery to the notification center), 0061 (facts handed down for the messages; its rule against reading lists over MCP is about work items), 0073 (the Assistant is no parent), 0108 (approval for the Assistant's writes), 0113 (the new signed routes),
   0117 (a second user of the route without tools) and 0133 (its limits used outside watches).
+
+## Note (2027-01-01): the hour of the daily summary can be chosen (#7621, first part)
+
+Decision 5's "set time" is now the member's to choose, in whole hours; 08:00 stays the default. The Agent keeps it in a file of its own, so that an older Agent cannot drop it while saving the other settings. A date has one summary whatever the hour is moved to. Where summer time skips the chosen hour, the summary is written when the clock passes it. Starting a stopped workspace for the summary (decisions 5 and 12) is not built yet.

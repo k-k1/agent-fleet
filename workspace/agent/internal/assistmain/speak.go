@@ -116,11 +116,11 @@ func (k *Keeper) Message(id string) (Message, error) {
 }
 
 // due says whether a summary is to be written: the day's own, or the one press asks for. day is set
-// for the first alone, and a press before it takes its place. Before summaryHour the day has none of its
+// for the first alone, and a press before it takes its place. Before hour the day has none of its
 // own, unless there never was one: the view shows the last. Today's counts for a day that ended
 // meanwhile: yesterday's summary has no place after it. So does tomorrow's, for a member who travelled
 // west. A press writes nothing beside a summary that is being written.
-func (r record) due(asked, now time.Time, press string) (day string, due bool) {
+func (r record) due(asked, now time.Time, press string, hour int) (day string, due bool) {
 	day = asked.Format(time.DateOnly)
 	taken := []string{day, now.Format(time.DateOnly), asked.AddDate(0, 0, 1).Format(time.DateOnly)}
 	summary := func(m Message) bool { return m.Kind == KindSummary }
@@ -131,7 +131,7 @@ func (r record) due(asked, now time.Time, press string) (day string, due bool) {
 		}
 		return slices.Contains(taken, day)
 	}
-	if (asked.Hour() >= summaryHour || !slices.ContainsFunc(r.Messages, summary)) &&
+	if (asked.Hour() >= hour || !slices.ContainsFunc(r.Messages, summary)) &&
 		!slices.ContainsFunc(r.Messages, func(m Message) bool { return summary(m) && ofDay(m) }) {
 		return day, true
 	}
@@ -157,7 +157,7 @@ func (r record) pressed(press string) bool {
 }
 
 // due is a first look without the lock, so that the extracts are read only for a summary.
-func (k *Keeper) due(at time.Time, press string) bool {
+func (k *Keeper) due(at time.Time, press string, hour int) bool {
 	rec, err := k.load()
 	claims, err2 := k.claims()
 	if err != nil || err2 != nil {
@@ -166,7 +166,7 @@ func (k *Keeper) due(at time.Time, press string) bool {
 	if rec.pressed(press) || claims.pressed(press) {
 		press = ""
 	}
-	_, due := rec.due(at, k.Now().In(at.Location()), press)
+	_, due := rec.due(at, k.Now().In(at.Location()), press, hour)
 	return due
 }
 

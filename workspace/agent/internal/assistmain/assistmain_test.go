@@ -227,12 +227,12 @@ func TestARequestThatWasGivenUpWritesNothing(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	path, asked := f.k.Path(), 0
 	f.k.Path = func() string {
-		if asked++; asked == 19 { // the write, after the voice twice, what is hidden, the day of the last summary and of the messages three times, the claims of the day, the answers, the lock, the claims and both reads
+		if asked++; asked == 21 { // the write, after the voice twice, what is hidden, the day of the last summary and of the messages three times, the claims of the day, the answers, the lock, the claims and both reads
 			cancel()
 		}
 		return path
 	}
-	if _, err := f.k.Open(ctx, Handed{}); !errors.Is(err, context.Canceled) || asked != 19 {
+	if _, err := f.k.Open(ctx, Handed{}); !errors.Is(err, context.Canceled) || asked != 21 {
 		t.Errorf("err = %v after %d paths", err, asked)
 	}
 	if _, err := os.Stat(f.k.Path()); !errors.Is(err, os.ErrNotExist) {

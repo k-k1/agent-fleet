@@ -17,9 +17,6 @@ import (
 )
 
 const (
-	// summaryHour is when the day's summary is written, in the member's time zone. The Console names it in
-	// the first message.
-	summaryHour = 8
 	// morningFor is how long after that the Agent still writes it by itself. For a workspace that starts
 	// later it waits for the member to open the view.
 	morningFor = time.Hour
@@ -52,7 +49,18 @@ func (k *Keeper) localOf(t time.Time) time.Time {
 	return t.In(k.Zone())
 }
 
-// Morning writes the day's summary at summaryHour without an open view, once the member was told of it.
+// summaryStart is the first instant of at's date on which the clock has reached hour. Where summer
+// time skips that hour, time.Date can answer one before it, and the run would be over before the clock
+// got there.
+func summaryStart(at time.Time, hour int) time.Time {
+	start := time.Date(at.Year(), at.Month(), at.Day(), hour, 0, 0, 0, at.Location())
+	if start.Day() != at.Day() || start.Hour() < hour {
+		start = start.Add(time.Hour)
+	}
+	return start
+}
+
+// Morning writes the day's summary at the hour the member chose without an open view, once the member was told of it.
 // Without the Control Plane's facts it writes none: a summary of one half would take the day's place.
 // It is tried again at the next look, and in the end the opened view writes it.
 func (k *Keeper) Morning(ctx context.Context) error {
@@ -61,7 +69,7 @@ func (k *Keeper) Morning(ctx context.Context) error {
 		return err
 	}
 	at := k.localOf(k.Now())
-	if start := time.Date(at.Year(), at.Month(), at.Day(), summaryHour, 0, 0, 0, at.Location()); at.Before(start) || at.Sub(start) >= morningFor || !k.due(at, "") {
+	if start := summaryStart(at, v.summaryHour()); at.Before(start) || at.Sub(start) >= morningFor || !k.due(at, "", v.summaryHour()) {
 		return nil
 	}
 	pull, cancel := context.WithTimeout(ctx, pullWait)
