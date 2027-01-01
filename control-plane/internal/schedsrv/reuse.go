@@ -290,6 +290,9 @@ func (f *WakeFirer) sendToSession(ctx context.Context, rt runtime.Runtime, name 
 	return nil
 }
 
+// codeQuotaSessions is the Agent's code for a start refused at the member's session limit.
+const codeQuotaSessions = "quota_sessions"
+
 // startOriginAutomaticQuery is how a start that fires by itself says so to the Agent (its
 // StartOriginQuery). The Agent then records no act for it and refuses it on a retired session
 // with 409 session_retired; a caller that says nothing is a person's start, which is what the
@@ -304,6 +307,10 @@ func (f *WakeFirer) resumeAndSend(ctx context.Context, rt runtime.Runtime, name,
 		return fmt.Errorf("resume: %w", err)
 	} else if pausedAnswer(status, startBody) {
 		return errProjectPaused
+	} else if code, _ := agentError(startBody); status == http.StatusTooManyRequests && code == codeQuotaSessions {
+		// The member's session limit (the Agent's refusal). Nothing was delivered, and a place can
+		// free up, so the same slot is tried again: a booked resume must not be lost to it.
+		return retryableFireErr(startRefusalError(status, startBody))
 	} else if status >= 300 {
 		return startRefusalError(status, startBody)
 	}

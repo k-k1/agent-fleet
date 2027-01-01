@@ -213,6 +213,8 @@ type fakeAgent struct {
 	// Agent refuses to start (the body it answers 409 with).
 	startQueries []string
 	startRefuse  map[string]string
+	// startStatus is the status of such a refusal; 0 is 409.
+	startStatus int
 	// shelf names the archived sessions GET /sessions/archived lists; shelfDown makes it answer 500.
 	shelf     []string
 	shelfDown bool
@@ -290,7 +292,11 @@ func (a *fakeAgent) handler() http.Handler {
 		case r.Method == http.MethodPost && strings.HasSuffix(p, "/start"):
 			a.startQueries = append(a.startQueries, r.URL.RawQuery)
 			if body, refused := a.startRefuse[sessionSeg(p)]; refused {
-				w.WriteHeader(http.StatusConflict)
+				status := a.startStatus
+				if status == 0 {
+					status = http.StatusConflict
+				}
+				w.WriteHeader(status)
 				_, _ = io.WriteString(w, body)
 				return
 			}
@@ -709,6 +715,43 @@ type reuseFirer struct {
 
 func (r reuseFirer) Fire(ctx context.Context, sch store.Schedule, slot time.Time) (string, string, error) {
 	return r.f.fireReuse(ctx, r.res, sch, slot)
+}
+
+// A start refused at the member's session limit is not the run's outcome while a place can still
+// free up: the same slot is tried again, and delivers once it can.
+func TestScheduleRunRetriesAStartAtTheSessionLimit(t *testing.T) {
+	a := &fakeAgent{
+		sessions:    []agentsession.Session{{Name: "pinned", Alive: false, State: "stopped"}},
+		startRefuse: map[string]string{"pinned": `{"error":{"code":"quota_sessions","message":"limit"}}`},
+		startStatus: http.StatusTooManyRequests,
+	}
+	st, ctx := newSchedTestStore(t)
+	mid := realMembership(t, st, ctx)
+	slot := time.Date(2026, 8, 31, 0, 1, 0, 0, time.UTC)
+	sch := store.Schedule{
+		ID: "sch_quota", MembershipID: mid, TenantID: "default", SessionMode: "reuse", ReuseTarget: "pinned",
+		OwnerConv: "conv1", Prompt: "go", SpecKind: "cron", Spec: "0 9 * * *", TZ: "Asia/Tokyo", Enabled: true,
+		SpecLabel: "daily", NextRun: slot.Format(time.RFC3339), CreatedAt: store.NowTS(), UpdatedAt: store.NowTS(),
+	}
+	if err := st.CreateSchedule(ctx, sch); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(a.handler())
+	t.Cleanup(srv.Close)
+	f := &WakeFirer{cp: scheduleCPOn(st), readyInterval: time.Millisecond}
+	sched := New(st, reuseFirer{f: f, res: &Workspace{RT: stubRuntime{endpoint: srv.URL}}}, time.Minute)
+
+	sched.TickAt(ctx, slot.Add(30*time.Second))
+
+	got, _, _ := st.GetSchedule(ctx, "sch_quota")
+	if got.NextRun != sch.NextRun || got.LastStatus != "" {
+		t.Fatalf("the slot was settled: next=%q status=%q", got.NextRun, got.LastStatus)
+	}
+	delete(a.startRefuse, "pinned")
+	sched.TickAt(ctx, slot.Add(90*time.Second))
+	if len(a.inputs) != 1 {
+		t.Fatalf("inputs = %v, want the prompt delivered once a place is free", a.inputs)
+	}
 }
 
 // A retired session the Agent refuses to start is the schedule's failure, and the reason is in the

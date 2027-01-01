@@ -48,7 +48,7 @@ The limit covers sessions that sessions start, not only what a member opens in t
 |---|---|
 | A member creates or forks a session, or hands one off. | Refused. |
 | A session or the assistant starts a new session, or resumes a stopped one (a message to a stopped session included). | Refused. The session that asked is told why, and to wait, stop a child session or tell the member. |
-| A watch, a pull request notice, an automatic plan review or a scheduled send wakes a stopped session. | Not started. A watch or a notice waits and tries again. A scheduled run into an existing session is retried for a while and then recorded as skipped. |
+| A watch, a pull request notice, an automatic plan review or a scheduled send wakes a stopped session. | Not started. A watch or a notice waits and tries again. A scheduled run into an existing session is retried for a while and then recorded as failed. |
 | A member presses Start, or sends a message to a stopped session. | **Allowed**, even over the limit. |
 | A schedule opens a new session. | Allowed, as before. |
 
