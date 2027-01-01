@@ -105,7 +105,6 @@ func reserveSpawnSlot(parent string) (*spawnSlot, error) {
 	slot := &spawnSlot{parent: parent}
 	_, counted, err := updateSessionMetaChecked(parent, func(m *session.Meta) bool {
 		m.ChildStarts++
-		slot.epoch = m.ChildStartsEpoch
 		return true
 	})
 	if err != nil {
@@ -147,9 +146,8 @@ func stoppedTTLPhrase(d time.Duration) string {
 type spawnSlot struct {
 	parent string
 	done   bool
-	// counted and epoch say which count this create's start was added to (Meta.ChildStarts).
+	// counted says that this create's start was added to the parent's Meta.ChildStarts.
 	counted bool
-	epoch   int
 }
 
 // publish writes the child's meta and hands the slot back **in one critical section**.
@@ -183,7 +181,7 @@ func (s *spawnSlot) release() {
 	defer spawnInflight.mu.Unlock()
 	if !s.done && s.counted { // no child came of it: give the start back
 		UpdateSessionMeta(s.parent, func(m *session.Meta) bool {
-			if m.ChildStartsEpoch != s.epoch || m.ChildStarts == 0 {
+			if m.ChildStarts == 0 {
 				return false
 			}
 			m.ChildStarts--

@@ -1437,6 +1437,10 @@ func HandleForkSession(w http.ResponseWriter, r *http.Request) {
 				msgDriverUnavailable)
 			return
 		}
+		if err := forgetFinishedStop(meta.Name, false); err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, "write_failed", err.Error())
+			return
+		}
 		if _, err := mcpx.StartManagedSession(d, meta); err != nil {
 			discardUnpublishedLaunch(ag, meta)
 			writeRuntimeErr(w, err)

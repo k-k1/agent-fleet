@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -191,7 +193,9 @@ func TestAHaltRecordsAFinishedTurn(t *testing.T) {
 	if m := readChildMeta(t, "idle1"); !turnFinished(m) {
 		t.Errorf("a second stop lost the proof: %+v", m)
 	}
-	recordProcessStarted(readChildMeta(t, "idle1"))
+	if err := forgetFinishedStop("idle1", true); err != nil {
+		t.Fatal(err)
+	}
 	if m := readChildMeta(t, "idle1"); turnFinished(m) {
 		t.Errorf("the proof outlived a new process: %+v", m)
 	}
@@ -281,17 +285,17 @@ func TestAStartIsCountedBeforeTheLaunch(t *testing.T) {
 	if starts() != 0 {
 		t.Fatalf("a failed create left %d", starts())
 	}
-	old, err := reserveSpawnSlot("boss")
+	inFlight, err := reserveSpawnSlot("boss")
 	if err != nil {
 		t.Fatal(err)
 	}
 	memberWrote("boss")
-	if _, err := reserveSpawnSlot("boss"); err != nil {
-		t.Fatal(err)
-	}
-	old.release()
 	if starts() != 1 {
-		t.Errorf("a create from before the member wrote lowered the new count to %d", starts())
+		t.Errorf("a child still being created is not in the new count: %d", starts())
+	}
+	inFlight.release()
+	if starts() != 0 {
+		t.Errorf("its failure left %d", starts())
 	}
 	meta := filepath.Join(session.MetaDir(), "boss.json")
 	if err := os.WriteFile(meta, []byte("{not json"), 0o600); err != nil {
@@ -315,6 +319,12 @@ func TestTypingAndSendingInTheTerminalCounts(t *testing.T) {
 		{[]string{"\x1b[200~a\rb\x1b[201~"}, 7},
 		{[]string{"ab", "\x1b\r"}, 7},
 		{[]string{"ab", "\x15", "\r"}, 7},
+		{[]string{"\x1b[200~a", "b", "\r", "c"}, 7},
+		{[]string{"a", "\x7f", "\r"}, 7},
+		{[]string{"続", "\x7f", "\r"}, 7},
+		{[]string{"ab", "\x17", "\r"}, 7},
+		{[]string{"\x1b[200~a", "\r", "b\x1b[201~", "\r"}, 0},
+		{[]string{"ab", "\x7f", "\r"}, 0},
 		{[]string{"g", "o", "\r"}, 0},
 		{[]string{"\x1b[200~go on\x1b[201~", "\r"}, 0},
 		{[]string{"続けて\r"}, 0},
@@ -385,4 +395,90 @@ func readChildMeta(t *testing.T, name string) session.Meta {
 		t.Fatalf("no session %s", name)
 	}
 	return m
+}
+
+// A mark that cannot be cleared keeps the session stopped.
+func TestNothingStartsWhileTheStopMarkStands(t *testing.T) {
+	childEnv(t)
+	m := managedChild(t, "marked")
+	UpdateSessionMeta("marked", func(m *session.Meta) bool { m.StoppedAt, m.FinishedStopAt = childStopped, childStopped; return true })
+	if err := os.Chmod(session.MetaDir(), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(session.MetaDir(), 0o700) })
+	d := &launchCounter{}
+	if _, err := resumeManagedFor(d, readChildMeta(t, m.Name), true); err == nil || d.resumed != 0 {
+		t.Errorf("resumed %d times, err %v", d.resumed, err)
+	}
+}
+
+type launchCounter struct {
+	agents.Driver
+	resumed int
+}
+
+func (d *launchCounter) Resume(session.Meta) (agents.ThreadHandle, error) {
+	d.resumed++
+	return nil, errors.New("launched")
+}
+
+// An armed stop judges again once it holds the gate.
+func TestAnArmReleasedWhileTheStopWaitsStopsNothing(t *testing.T) {
+	childEnv(t)
+	f := fakeCodex(t)
+	m := managedChild(t, "armed")
+	f.name, f.alive = "armed", true
+	arm := time.Now().Format(time.RFC3339)
+	UpdateSessionMeta("armed", func(m *session.Meta) bool { m.StopAfterTurnAt = arm; return true })
+	lease, err := lifegate.Enter(context.Background(), "armed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- StopArmedSession("armed") }()
+	for lifegate.WritersWaiting("armed") == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	UpdateSessionMeta("armed", func(m *session.Meta) bool { m.StopAfterTurnAt = ""; return true })
+	lease.Release()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if after := readChildMeta(t, m.Name); after.StoppedAt != "" {
+		t.Errorf("stopped by an arm that was released: %+v", after)
+	}
+	// Nor by an arm set while it waited: that one is for the turn that is beginning.
+	UpdateSessionMeta("armed", func(m *session.Meta) bool { m.StopAfterTurnAt = arm; return true })
+	if lease, err = lifegate.Enter(context.Background(), "armed"); err != nil {
+		t.Fatal(err)
+	}
+	go func() { done <- StopArmedSession("armed") }()
+	for lifegate.WritersWaiting("armed") == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	later := time.Now().Add(time.Second).Format(time.RFC3339)
+	UpdateSessionMeta("armed", func(m *session.Meta) bool { m.StopAfterTurnAt = later; return true })
+	lease.Release()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if after := readChildMeta(t, m.Name); after.StoppedAt != "" || after.StopAfterTurnAt != later {
+		t.Errorf("stopped by a newer arm: %+v", after)
+	}
+	// Without the gate it stops nothing and keeps the arm.
+	UpdateSessionMeta("armed", func(m *session.Meta) bool { m.StopAfterTurnAt = arm; return true })
+	lease, err = lifegate.Enter(context.Background(), "armed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	prev := haltProveWait
+	haltProveWait = 10 * time.Millisecond
+	defer func() { haltProveWait = prev }()
+	if err := StopArmedSession("armed"); err == nil {
+		t.Error("the stop went ahead without the gate")
+	}
+	if after := readChildMeta(t, "armed"); after.StoppedAt != "" || after.StopAfterTurnAt != arm {
+		t.Errorf("%+v", after)
+	}
 }

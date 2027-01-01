@@ -3,8 +3,10 @@ package sessionx
 import (
 	"bytes"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -55,46 +57,67 @@ func NotePersonKeys(name string, b []byte) {
 	}
 }
 
-// typedUnsent holds the sessions whose member typed text into the terminal that no Enter has sent.
-var typedUnsent = map[string]bool{} // under typedMu
+// typedBoxes holds, per session, what the member typed into the terminal and no Enter has sent, as
+// far as the bytes tell. The frames of one paste and of one line arrive apart.
+var typedBoxes = map[string]*typedBox{} // under typedMu
+
+type typedBox struct {
+	text  []rune
+	paste bool // inside a bracketed paste
+}
+
+// typedBoxCap bounds what is remembered of one line; past it a long run of Backspace reads as an
+// empty box, which is the safe side.
+const typedBoxCap = 64 << 10
 
 var terminalSequence = regexp.MustCompile("\x1b(\\[[0-?]*[ -/]*[@-~]|[\\]P^_][^\x07\x1b]*(\x07|\x1b\\\\)?|O.|(?s:.))")
 
 // NoteMemberTyped is called with the bytes the member typed into name's terminal, after they were
-// written. An Enter that follows typed text is the member writing to the session (memberWrote); an
+// written. An Enter that sends typed text is the member writing to the session (memberWrote); an
 // Enter alone, keys that answer a menu and the terminal's own replies are not. A line break inside
-// a bracketed paste sends nothing, and Alt-Enter is a line break in the box.
+// a bracketed paste sends nothing, and Alt-Enter is a line break in the box. Backspace takes the
+// last character back; a key that deletes more, or ahead of the cursor, empties what is remembered,
+// so that a doubt does not count as a message.
 func NoteMemberTyped(name string, b []byte) {
-	const pasteStart, pasteEnd = "\x1b[200~", "\x1b[201~"
 	typedMu.Lock()
-	text, sent, paste := typedUnsent[name], false, false
+	box := typedBoxes[name]
+	if box == nil {
+		box = &typedBox{}
+		typedBoxes[name] = box
+	}
+	sent := false
 	for s := string(b); s != ""; {
 		if loc := terminalSequence.FindStringIndex(s); loc != nil && loc[0] == 0 {
 			switch s[:loc[1]] {
-			case pasteStart:
-				paste = true
-			case pasteEnd:
-				paste = false
+			case "\x1b[200~":
+				box.paste = true
+			case "\x1b[201~":
+				box.paste = false
+			case "\x1b[3~", "\x1b\x7f", "\x1b\x1b": // Delete, Alt-Backspace, Esc Esc
+				box.text = nil
 			}
 			s = s[loc[1]:]
 			continue
 		}
-		switch c := s[0]; {
+		c, n := utf8.DecodeRuneInString(s)
+		s = s[n:]
+		switch {
 		case c == '\r' || c == '\n':
-			if !paste && text {
-				sent, text = true, false
+			if !box.paste && strings.TrimSpace(string(box.text)) != "" {
+				sent, box.text = true, nil
 			}
-		case c == 0x03 || c == 0x15: // Ctrl-C, Ctrl-U: the box is cleared
-			text = false
-		case c > ' ' && c != 0x7f:
-			text = true
+		case c == 0x7f || c == 0x08:
+			if len(box.text) > 0 {
+				box.text = box.text[:len(box.text)-1]
+			}
+		case c == 0x03 || c == 0x0b || c == 0x15 || c == 0x17: // Ctrl-C, -K, -U, -W
+			box.text = nil
+		case c >= ' ' && len(box.text) < typedBoxCap:
+			box.text = append(box.text, c)
 		}
-		s = s[1:]
 	}
-	if text {
-		typedUnsent[name] = true
-	} else {
-		delete(typedUnsent, name)
+	if len(box.text) == 0 && !box.paste {
+		delete(typedBoxes, name)
 	}
 	typedMu.Unlock()
 	if sent {
@@ -211,7 +234,7 @@ func forgetTypedInput(name string) {
 	typedMu.Lock()
 	defer typedMu.Unlock()
 	delete(typedInputs, name)
-	delete(typedUnsent, name)
+	delete(typedBoxes, name)
 }
 
 // latestTurnStart is when m's latest turn started, "" when none was seen, and whether a send is

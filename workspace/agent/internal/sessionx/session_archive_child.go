@@ -11,6 +11,7 @@ package sessionx
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -106,6 +107,28 @@ func childSkipReason(m session.Meta, parent string) string {
 	return ""
 }
 
+// haltArmed is the stop of an arm that came due. Unlike a person's halt it stops only while that arm
+// still stands once the gate is held: an input let in ahead of it may have released it and begun a
+// turn. Without the gate it stops nothing and leaves the arm for the next sweep.
+func haltArmed(m session.Meta) (halted session.Meta, stopped bool, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), haltProveWait)
+	defer cancel()
+	x, err := lifegate.Lock(ctx, m.Name)
+	if err != nil {
+		return m, false, fmt.Errorf("stop after the turn: input is on its way in: %w", err)
+	}
+	defer x.Unlock()
+	cur, ok := session.ReadMeta(m.Name)
+	if !ok || cur.StopAfterTurnAt != m.StopAfterTurnAt {
+		return m, false, nil
+	}
+	if _, live := session.StopArmedAt(cur, time.Now()); !live {
+		return m, false, nil
+	}
+	halted, err = haltSession(cur, true, true)
+	return halted, err == nil, err
+}
+
 // queuedInputFor reports input the session has not been given yet. An error means it could not be
 // told, which refuses the archive: archiving drops what is queued.
 func queuedInputFor(name string) (bool, error) { return agents.QueuedInput(name) }
@@ -136,15 +159,28 @@ func idleAtHalt(m session.Meta) bool {
 	return status.LatestTurnEndExact(session.UUID(m.Dir, m.Name)).At != ""
 }
 
-// forgetFinishedStop drops the proof an earlier stop left: the session runs again.
-func forgetFinishedStop(name string) {
-	UpdateSessionMeta(name, func(m *session.Meta) bool {
+// forgetFinishedStop drops the proof an earlier stop left. Every path that starts a process calls it
+// before the start and starts nothing when it fails: a mark that outlives a new process would let an
+// Agent that dies later take that process for finished. A meta that cannot be read refuses only a
+// start (starting), not input to a runtime already running.
+//
+// It looks without the meta lock first: every input to a live runtime passes here, and that lock is
+// held across tmux calls by unrelated sessions' deletes.
+func forgetFinishedStop(name string, starting bool) error {
+	if cur, st := session.ReadMetaState(name); st == session.MetaAbsent || (st == session.MetaOK && cur.FinishedStopAt == "") {
+		return nil
+	}
+	_, _, err := updateSessionMetaChecked(name, func(m *session.Meta) bool {
 		if m.FinishedStopAt == "" {
 			return false
 		}
 		m.FinishedStopAt = ""
 		return true
 	})
+	if err != nil && (starting || !errors.Is(err, errMetaUnreadable)) {
+		return fmt.Errorf("could not record that the session runs again: %w", err)
+	}
+	return nil
 }
 
 // haltProveWait bounds the wait for the gate ahead of a halt. A halt that cannot have it stops the
@@ -193,8 +229,9 @@ func memberWrote(name string) {
 		return
 	}
 	UpdateSessionMeta(name, func(m *session.Meta) bool {
-		m.ChildStarts = 0
-		m.ChildStartsEpoch++ // a create in flight must not give its start back into the new count
+		// A create still in flight starts its child after this message: it stays counted, and
+		// gives the start back to this count if it fails.
+		m.ChildStarts = spawnInflight.n[name]
 		return true
 	})
 }

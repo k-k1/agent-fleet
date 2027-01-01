@@ -28,6 +28,9 @@ import (
 // jsonl exists); for shell it runs a login bash.
 func startSessionTmux(m session.Meta, ssmForce bool) error {
 	defer markLaunching(m.Name)()
+	if err := forgetFinishedStop(m.Name, false); err != nil { // a first launch has no meta to clear
+		return err
+	}
 	// Write the MCP registry into this kind's own config before the CLI reads it
 	// (docs/log/48 §8.3). Doing it here rather than in BuildLaunch keeps it out of the
 	// per-kind agents, and covers every tui launch — create, start, recreate, handoff.
@@ -174,6 +177,9 @@ func ensureSessionTmuxUnder(lease *lifegate.Lease, name string, ssmForce bool, s
 			return &StartRefusalError{ref}
 		}
 		defer release()
+		if err := forgetFinishedStop(name, true); err != nil {
+			return err
+		}
 		if _, err := mcpx.StartManagedSession(d, m); err != nil {
 			log.Printf("managed resume %s: %v", name, err)
 			return err
