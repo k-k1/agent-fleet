@@ -76,7 +76,8 @@ func TestTheTreeSharesOneCountOfStarts(t *testing.T) {
 			t.Errorf("%s took one more than the tree may", parent)
 		}
 	}
-	if _, err := reserveSpawnSlot("repo"); err == nil || !strings.Contains(err.Error(), "coord") {
+	UpdateSessionMeta("coord", func(m *session.Meta) bool { m.Title = "Checkout lead"; return true })
+	if _, err := reserveSpawnSlot("repo"); err == nil || !strings.Contains(err.Error(), "「Checkout lead」へ書いて") {
 		t.Errorf("the refusal does not name the coordinator: %v", err)
 	}
 	// Writing to a repository session does not count again; writing to the coordinator does, and
@@ -130,6 +131,9 @@ func TestTheThreeLevelsThroughTheCreate(t *testing.T) {
 	if text := <-typed; !strings.Contains(text, "you look after this project's work") {
 		t.Errorf("the repository session's prompt is %q", text)
 	}
+	if block, err := blockAfterCompaction(repo.Name); err != nil || !strings.Contains(block, "you look after this project's work") || strings.Contains(block, "you do not implement") {
+		t.Errorf("after a compaction the repository session gets %q, %v", block, err)
+	}
 	if repo.RepositorySessionOf != p.project.ID {
 		t.Fatalf("the coordinator's child is %+v", repo)
 	}
@@ -140,8 +144,75 @@ func TestTheThreeLevelsThroughTheCreate(t *testing.T) {
 	if worker.ProjectID != p.project.ID || worker.RepositorySessionOf != "" || worker.OriginSession != repo.Name {
 		t.Errorf("the worker is %+v", worker)
 	}
+	if block, err := blockAfterCompaction(worker.Name); err != nil || block != "" {
+		t.Errorf("a worker gets %q, %v", block, err)
+	}
 	if code, out := p.spawn(worker.Name, map[string]any{"title": "deeper"}); code != http.StatusConflict {
 		t.Errorf("a worker started a session: %d %v", code, out)
+	}
+}
+
+// A repository session with a worker still being created is not archived by its parent, and an
+// archived one reserves nothing.
+func TestAnArchiveWaitsForAWorkerBeingCreated(t *testing.T) {
+	repoSessionEnv(t)
+	UpdateSessionMeta("work", func(m *session.Meta) bool { m.Archived = true; return true })
+	slot, err := reserveSpawnSlot("repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if skipped, err := markWithin(context.Background(), "repo", "coord"); skipped != archiveSkipChildren || err != nil {
+		t.Errorf("with a create in flight: %q %v", skipped, err)
+	}
+	slot.release()
+	if skipped, err := markWithin(context.Background(), "repo", "coord"); skipped != "" || err != nil {
+		t.Errorf("without one: %q %v", skipped, err)
+	}
+	if _, err := reserveSpawnSlot("repo"); err == nil {
+		t.Error("an archived session reserved a slot")
+	}
+}
+
+// The right is judged again where the slot is taken.
+func TestAReservationJudgesTheRightAgain(t *testing.T) {
+	repoSessionEnv(t)
+	for _, name := range []string{"work", "repo"} {
+		if name == "repo" {
+			if err := os.WriteFile(filepath.Join(session.MetaDir(), "coord.json"), []byte("{not json"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := reserveSpawnSlot(name); err == nil {
+			t.Errorf("%s reserved a slot", name)
+		}
+	}
+}
+
+// A change of coordinator is no message of the member: the tree's count goes over.
+func TestAReplacementKeepsTheCount(t *testing.T) {
+	project := repoSessionEnv(t)
+	if err := writeCoordinatorRef(project, coordinatorRef{Session: "coord", Key: "key1"}); err != nil {
+		t.Fatal(err)
+	}
+	UpdateSessionMeta("coord", func(m *session.Meta) bool { m.ChildStarts = session.SpawnStartsPerMember; return true })
+	saveMeta(t, session.Meta{Name: "coord2", Kind: session.KindClaude, Dir: t.TempDir(), Origin: session.OriginUser,
+		ProjectID: project, CoordinatorKey: "key2"})
+	if err := carryStarts(project, "coord2", coordinatorRef{Session: "coord2", Key: "key2"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reserveSpawnSlot("repo"); err == nil {
+		t.Error("the replacement started the count again")
+	}
+}
+
+// A moved child stays a child.
+func TestAMovedWorkerStartsNothing(t *testing.T) {
+	repoSessionEnv(t)
+	for _, name := range []string{"work", "repo"} {
+		req := moveCreateReq(readChildMeta(t, name), moveRecord{Target: "moved_" + name, Kind: session.KindCodex})
+		if req.lineage != readChildMeta(t, name).OriginSession {
+			t.Errorf("%s moves with lineage %q", name, req.lineage)
+		}
 	}
 }
 

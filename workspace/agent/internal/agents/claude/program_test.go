@@ -150,7 +150,7 @@ func launchSettingsOf(t *testing.T, program string) map[string]any {
 func TestLaunchPinsUsageLimitContinuation(t *testing.T) {
 	t.Setenv("AGENT_SESSION_CMD", "")
 	for _, mode := range []string{"af", "native", "off"} {
-		settings := launchSettingsOf(t, buildProgramPinned([]string{"TEST_ROUTE=kept"}, "sid", "", "", "", "", "", true, false, "", mode))
+		settings := launchSettingsOf(t, buildProgramPinned([]string{"TEST_ROUTE=kept"}, "sid", "", "", "", "", "", true, false, "", false, mode))
 		if got := settings["autoContinueAtUsageLimit"]; got != (mode == "native") {
 			t.Errorf("mode %s: autoContinueAtUsageLimit = %v", mode, got)
 		}
@@ -250,8 +250,8 @@ func TestBuildProgramPermissionsOnFreshVersusResume(t *testing.T) {
 		{"whole-conversation fork, first launch", buildProgram(newSID, "", "", "", "", "99999999-9999-4999-8999-999999999999", false), true},
 		{"ordinary resume", buildProgram(resumeSID, "", "", "", "", "", false), false},
 		{"restart of a fork (ForkFrom set, transcript exists)", buildProgram(resumeSID, "", "", "", "", "99999999-9999-4999-8999-999999999999", false), false},
-		{"point fork, first launch", buildProgramPinned(nil, pointSID, "", "", "", "", "99999999-9999-4999-8999-999999999999", false, true, ""), true},
-		{"point fork, later restart", buildProgramPinned(nil, pointSID, "", "", "", "", "99999999-9999-4999-8999-999999999999", false, false, ""), false},
+		{"point fork, first launch", buildProgramPinned(nil, pointSID, "", "", "", "", "99999999-9999-4999-8999-999999999999", false, true, "", false), true},
+		{"point fork, later restart", buildProgramPinned(nil, pointSID, "", "", "", "", "99999999-9999-4999-8999-999999999999", false, false, "", false), false},
 	}
 	for _, c := range cases {
 		if strings.Contains(c.got, want) != c.has {

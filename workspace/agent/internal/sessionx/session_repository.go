@@ -30,6 +30,15 @@ func repositorySessionOf(m session.Meta) string {
 	return project
 }
 
+// parentMeta is name's record, the zero Meta when it cannot be read.
+func parentMeta(name string) session.Meta {
+	m, st := session.ReadMetaState(name)
+	if st != session.MetaOK {
+		return session.Meta{}
+	}
+	return m
+}
+
 // startsRoot is the session whose count of starts (Meta.ChildStarts) a start by parent goes on: the
 // root of its tree. For a repository session that is the project's coordinator now, as that is the
 // one its member writes to, and the one that started it while there is no other.
@@ -38,9 +47,10 @@ func startsRoot(parent session.Meta) string {
 	if project == "" {
 		return parent.Name
 	}
-	if now, err := coordinatorOf(project); err == nil && now != "" {
-		if _, ok := session.ReadMeta(now); ok {
-			return now
+	// The last one appointed, current or not: its count has those before it (carryStarts).
+	if ref, err := readCoordinatorRef(project); err == nil && ref.Session != "" {
+		if _, ok := session.ReadMeta(ref.Session); ok {
+			return ref.Session
 		}
 	}
 	return parent.OriginSession

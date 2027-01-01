@@ -189,7 +189,8 @@ func wireSession(m session.Meta, alive bool) session.Session {
 		// for a spawned session's first turn.
 		Origin: session.OriginOf(m), OriginSession: m.OriginSession, ScheduleID: m.ScheduleID, QueueCategoryID: m.QueueCategoryID,
 		ProjectID: m.ProjectID, ProjectPrompt: projectPromptWire(m), Coordinator: wiredCoordinator(m),
-		Studio: m.Studio, InitialPromptState: promptStateWire(m), InitialPromptReason: m.InitialPromptReason,
+		RepositorySession: m.RepositorySessionOf != "" && m.RepositorySessionOf == m.ProjectID,
+		Studio:            m.Studio, InitialPromptState: promptStateWire(m), InitialPromptReason: m.InitialPromptReason,
 		InitialPromptDetail: m.InitialPromptDetail, Moving: m.Moving, MovedTo: m.MovedTo, Retired: m.RetiredAt != "", QueueDelivery: m.QueueDelivery,
 		// An outstanding handoff proposal is work this session has already described and
 		// handed on, and it is the row's only trace: the card lives in the mirror and nothing

@@ -346,8 +346,32 @@ func appoint(ctx context.Context, name string, p projectPrompt) error {
 			prev.Prev = nil
 			ref.Prev = &prev
 		}
-		return writeCoordinatorRef(p.Project, ref)
+		return carryStarts(p.Project, name, ref)
 	})
+}
+
+// carryStarts appoints name with the starts counted on the coordinator before it: only a message of
+// the member counts again, and a replacement is none. Both happen under the reservations' lock, so no
+// start lands on the old count in between.
+func carryStarts(project, name string, ref coordinatorRef) error {
+	spawnInflight.mu.Lock()
+	defer spawnInflight.mu.Unlock()
+	before, err := readCoordinatorRef(project)
+	if err != nil {
+		return err
+	}
+	if old, ok := session.ReadMeta(before.Session); ok && before.Session != name && old.ChildStarts > 0 {
+		if _, _, err := updateSessionMetaChecked(name, func(m *session.Meta) bool {
+			if m.ChildStarts >= old.ChildStarts {
+				return false
+			}
+			m.ChildStarts = old.ChildStarts
+			return true
+		}); err != nil {
+			return err
+		}
+	}
+	return writeCoordinatorRef(project, ref)
 }
 
 // unappoint gives the role back when the attempt that took it certainly sent nothing. It runs before

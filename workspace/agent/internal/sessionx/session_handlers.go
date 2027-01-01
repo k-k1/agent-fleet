@@ -695,7 +695,9 @@ type CreateReq struct {
 	// projectID, projectStill and projectPrompt are what that route checked and composed. Unexported
 	// like mcp.
 	projectID     string
-	underProjects []string    // a move's, from its source (session.Meta.UnderProjects)
+	underProjects []string // a move's, from its source (session.Meta.UnderProjects)
+	// lineage is the unattended parent a move carries to its target (forkLineage).
+	lineage       string
 	projectStill  func() bool // projectx.Launch.Still
 	projectPrompt *projectPrompt
 	coordinator   bool

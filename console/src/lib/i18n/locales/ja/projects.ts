@@ -82,6 +82,8 @@ export const projects = {
   "pjx.view_open": "開く",
   "pjx.view_open_of": "{name} の画面を開く",
   "pjx.view_talk": "会話",
+  "pjx.level_repository": "リポジトリ担当",
+  "pjx.level_worker": "{name} の作業役",
   "pjx.view_sessions": "セッション",
   "pjx.view_switch": "表示の切り替え",
   "pjx.view_empty": "セッションはまだありません。",

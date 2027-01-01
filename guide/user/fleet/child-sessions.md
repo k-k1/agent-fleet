@@ -147,13 +147,14 @@ Outside projects a session you started may have children, and they start none. A
 | Repository session | A session the coordinator started into the project. It looks after one repository and may start sessions |
 | Worker | A session a repository session started. It implements, reviews or checks, and starts none |
 
+- The session list and the project pane label a repository session, and each worker with the repository session it works under.
 - A repository session has the same **Children per session** limit as any session; its workers take none of the coordinator's slots.
 - Each level steers, stops and archives only what it started. The coordinator sees its workers' states in its child list.
 - A repository session with children that are not archived cannot be archived by the coordinator: cleaning up goes from the bottom.
 - The [cap on starts](#a-parent-archives-a-finished-child) counts the whole tree. Write to the coordinator to count again; a message to another session of the tree does not.
 - A worker that runs in a repository of the project belongs to the project, and a pause reaches it.
-- A fork of any of them and a session you move start nothing on the strength of this rule, and a recreated repository session stays one. Without the coordinator's record (you deleted it) a repository session starts no more.
-- After you replace the coordinator, the repository sessions keep starting workers. The new coordinator did not start them, so it cannot steer or archive them; their starts count on the new one.
+- A fork or a moved copy of a repository session or a worker starts nothing, and a recreated repository session stays one. Without the coordinator's record (you deleted it) a repository session starts no more.
+- After you replace the coordinator, the repository sessions keep starting workers. The new coordinator did not start them, so it cannot steer or archive them; their starts count on the new one, which takes over the count.
 
 ## A parent archives a finished child
 

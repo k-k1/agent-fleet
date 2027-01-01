@@ -299,6 +299,9 @@ type Session struct {
 	ProjectPrompt *ProjectPrompt `json:"projectPrompt,omitempty"`
 	// Coordinator: this session is the current coordinator of its project.
 	Coordinator bool `json:"coordinator,omitempty"`
+	// RepositorySession: the coordinator started it into its project, and it still belongs to it. The
+	// Console tells it from a worker by this.
+	RepositorySession bool `json:"repositorySession,omitempty"`
 	// HeldByPause has the projects whose last pause, now over, still holds back messages or watches
 	// of this session, until the member takes them up (ADR 0158 decision 15). Only a list sets it.
 	HeldByPause []string `json:"heldByPause,omitempty"`

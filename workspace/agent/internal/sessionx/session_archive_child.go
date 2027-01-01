@@ -216,8 +216,12 @@ func spawnStartsRefusal(have int, root, parent string) error {
 		return nil
 	}
 	if root != parent {
-		return fmt.Errorf("利用者がまとめ役 %s へ最後に書いてから、このプロジェクトの木全体で子セッションを %d 本起動しました（上限 %d）。"+
-			"まとめ役に伝えて待ってください。利用者がまとめ役に書くと数え直します", root, have, session.SpawnStartsPerMember)
+		title := root
+		if m, ok := session.ReadMeta(root); ok && m.Title != "" {
+			title = m.Title
+		}
+		return fmt.Errorf("利用者がまとめ役「%s」へ最後に書いてから、このプロジェクトの木全体で子セッションを %d 本起動しました（上限 %d）。"+
+			"利用者に、まとめ役「%s」へ書いてもらうよう頼んで待ってください。このセッションに書いても数え直しません", title, have, session.SpawnStartsPerMember, title)
 	}
 	return fmt.Errorf("このセッションは、利用者が最後にこのセッションへ書いてから子セッションを %d 本起動しました（上限 %d）。"+
 		"利用者に状況を伝えて、返事を待ってください。利用者がこのセッションに書くと数え直します",

@@ -831,3 +831,9 @@ Decision 5 lets sessions extend the tree by one generation. By the owner's decis
 - **Starts.** The cap of #7101 is counted on the root: the project's current coordinator, or the one that started the repository session while there is none. One lock covers the reservation, and only the member writing to that root resets it.
 - **After a change of coordinator** the repository sessions keep their right. Steering, stopping and archiving follow the lineage as before (#7101), so the new coordinator may do none of them to those sessions; the old one still can, and the member.
 - **Seeing.** `list_child_sessions` shows a coordinator the workers under each child, state only.
+
+## Note 2027-01-02 (later): what the review of #7626 changed
+
+- A move keeps an unattended lineage, as a fork does: its route asks for no proof of a person, so a moved child would have become a session of the member's own.
+- A change of coordinator takes the count of starts over to the new one.
+- A parent's archive is decided with the reservations held still, and a reservation judges the depth again and refuses an archived session.

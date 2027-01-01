@@ -27,9 +27,11 @@ const (
 	projectGuardTimeout = 10
 )
 
-// withProjectHooks adds a coordinator's hooks to its `--settings`. They are not in settings.json:
-// every other session would run them for nothing, and a fault in the guard would reach all of them.
-func withProjectHooks(settings, name string) string {
+// withProjectHooks adds the hooks of a project role to a session's `--settings`: the block after a
+// compaction, and for a coordinator (guarded is its name) the refusal of an edit. They are not in
+// settings.json: every other session would run them for nothing, and a fault in the guard would reach
+// all of them.
+func withProjectHooks(settings, guarded string) string {
 	var doc map[string]any
 	if json.Unmarshal([]byte(settings), &doc) != nil {
 		return settings
@@ -39,14 +41,15 @@ func withProjectHooks(settings, name string) string {
 		list = append(list, map[string]any{"type": "command",
 			"command": fmt.Sprintf("%s %s %d", session.ShellQuote(paths.ConfigExePath()), ProjectHookSubcommand, i)})
 	}
-	// `|| true`: exit 2 refuses the call, and an Agent from before the guard answers an unknown
-	// subcommand with it. A refusal is on stdout with exit 0.
-	guard := map[string]any{"type": "command", "timeout": projectGuardTimeout,
-		"command": fmt.Sprintf("%s %s %s || true", session.ShellQuote(paths.ConfigExePath()), ProjectGuardSubcommand, session.ShellQuote(name))}
-	doc["hooks"] = map[string]any{
-		"SessionStart": []any{map[string]any{"matcher": "compact", "hooks": list}},
-		"PreToolUse":   []any{map[string]any{"matcher": projectGuardTools, "hooks": []any{guard}}},
+	hooks := map[string]any{"SessionStart": []any{map[string]any{"matcher": "compact", "hooks": list}}}
+	if guarded != "" {
+		// `|| true`: exit 2 refuses the call, and an Agent from before the guard answers an unknown
+		// subcommand with it. A refusal is on stdout with exit 0.
+		guard := map[string]any{"type": "command", "timeout": projectGuardTimeout,
+			"command": fmt.Sprintf("%s %s %s || true", session.ShellQuote(paths.ConfigExePath()), ProjectGuardSubcommand, session.ShellQuote(guarded))}
+		hooks["PreToolUse"] = []any{map[string]any{"matcher": projectGuardTools, "hooks": []any{guard}}}
 	}
+	doc["hooks"] = hooks
 	b, err := json.Marshal(doc)
 	if err != nil {
 		return settings

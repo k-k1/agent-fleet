@@ -110,6 +110,13 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
   const isShared = myShares.some((sh) => sh.scope.type === "session" && sh.scope.key === s.name);
   const lineage = useSessionsStore((st) => lineageColorOf(st.sessions, s.name));
 
+  // A project's levels: the indent alone does not say which is which, and the project pane has none.
+  const workerOf = useSessionsStore((st) => {
+    const over = s.projectId && s.originSession ? st.sessions.find((x) => x.name === s.originSession) : undefined;
+    return over?.repositorySession && over.projectId === s.projectId ? displayName(over) : "";
+  });
+  const level = s.repositorySession ? tr("pjx.level_repository") : workerOf ? tr("pjx.level_worker", { name: workerOf }) : "";
+
   const dead = !s.alive && s.resumable === false;
   const inert = dead && !agentOf(s.kind).caps.transcript;
   const st = stateInfo(s);
@@ -151,7 +158,7 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
   const budgetStopped = !s.alive && !!s.spendCapHitAt;
   const ords = rail ? opens : [];
   const hasIcons = !!(s.locked || awake || (s.alive && s.stopAfterTurnAt) || budgetStopped || isShared);
-  const where = !rail || showPlace || !!wt || !!repo?.integration || !!s.branchDrift || hasIcons || ords.length > 0;
+  const where = !rail || showPlace || !!wt || !!level || !!repo?.integration || !!s.branchDrift || hasIcons || ords.length > 0;
 
   // newPane = the modifier was held (or the wheel was clicked): open in another pane whatever
   // the screen. Without it, `beside` decides.
@@ -307,6 +314,11 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
         )}
         <span className="ovw-where-main">
         {(!rail || showPlace) && <span className="ovw-project">{project || folder || tr("pj.other_sessions")}</span>}
+        {level && (
+          <span className="ui-badge ovw-level" title={level}>
+            {level}
+          </span>
+        )}
         {wt && (
           <span className="ovw-wt" title={branch || wt}>
             <Icon name="git-branch" />

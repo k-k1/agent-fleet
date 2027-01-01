@@ -175,6 +175,8 @@ export interface Session {
   };
   /** It is the project's current coordinator. */
   coordinator?: boolean;
+  /** A coordinator started it into its project: it looks after a repository and may start workers. */
+  repositorySession?: boolean;
   /** The projects whose last pause, now over, still holds back messages or watches of it. */
   heldByPause?: string[];
   /** On an archived row: it, or a session above it, belongs to a project. */

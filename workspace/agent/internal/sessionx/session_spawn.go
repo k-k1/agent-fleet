@@ -88,6 +88,21 @@ func reserveSpawnSlot(parent string) (*spawnSlot, error) {
 	// decision 6 refuses to have.
 	// Read under the same lock retire's wait takes, so a create either sees the mark and is
 	// refused, or is counted before retire looks for creates in flight.
+	// Judged again under the lock: the parent's record can have gone, or the parent been archived,
+	// since the create was let in.
+	cur, state := session.ReadMetaState(parent)
+	if state == session.MetaUnreadable {
+		return nil, fmt.Errorf("セッション %s の記録を読めないため、子セッションを作れません", parent)
+	}
+	// Only an archive a parent decided: one by the member is answered further on, by its own checks.
+	if state == session.MetaOK && cur.Archived && cur.ArchivedBy != "" {
+		return nil, errors.New("このセッションはアーカイブされているため、子セッションを作れません")
+	}
+	if state == session.MetaOK {
+		if ref := spawnDepthRefusal(parent); ref != nil {
+			return nil, errors.New(ref.Message)
+		}
+	}
 	if m, ok := session.ReadMeta(parent); ok && isRetired(m) {
 		return nil, errors.New("このセッションは retire 済みのため、子セッションを作れません（Console で再開すると解除されます）")
 	}
