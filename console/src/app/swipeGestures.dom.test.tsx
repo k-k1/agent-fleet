@@ -309,6 +309,13 @@ describe("horizontal swipe = rotate through running sessions", () => {
     expect(h.calls).toEqual([]);
   });
 
+  it("tablet: with rotating off, a left swipe in the main area closes the rail again", () => {
+    h = setup({ phone: false, rail: true, main: true, rotatable: false });
+    swipe([500, 300], 120);
+    swipe([500, 300], -120);
+    expect(h.calls).toEqual(["rail:close"]);
+  });
+
   it("hands over the element the gesture started on", () => {
     h = setup({ phone: false, rail: true, main: true });
     const from = vi.spyOn(h.surfaces, "rotateSession");

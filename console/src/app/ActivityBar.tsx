@@ -42,6 +42,7 @@ import { ActivityBarMenu } from "./ActivityBarMenu.tsx";
 import type { BarMenuAnchor, BarMenuRow } from "./ActivityBarMenu.tsx";
 import { canResetOff, hiddenWaiting, menuEntries, resetOff, shownViews, toggleOff } from "./activity/visibility.ts";
 import { useBarSwipe } from "./useBarSwipe.ts";
+import { swipeSwitches } from "./swipeSwitch.ts";
 import { coarsePointer } from "../lib/device.ts";
 
 interface ViewDef {
@@ -94,7 +95,7 @@ export const ActivityBar = memo(function ActivityBar({ view, shown, foldable, sc
   const onScreen = shown ? view : null;
   const usable = useMemo(() => (schedulerEnabled ? VIEWS : VIEWS.filter((v) => v.id !== "schedules")), [schedulerEnabled]);
   // The icons the member left on (its context menu). The swipe steps through these only.
-  const { railViewsOff: off } = useSettings();
+  const { railViewsOff: off, swipeSwitch } = useSettings();
   const views = useMemo(() => {
     const ids = shownViews(
       usable.map((v) => v.id),
@@ -178,8 +179,7 @@ export const ActivityBar = memo(function ActivityBar({ view, shown, foldable, sc
   }, [announced]);
   // The dot adds height without changing the icon count: it has to re-measure whether the column
   // still fits, or the bar keeps claiming touch-action that the swipe then refuses.
-  // Live on a phone and on a touch device wider than one; a mouse machine keeps taps only.
-  useBarSwipe(barRef, { enabled: shown && (!foldable || coarsePointer()), step, atEnd, onEngage: menu.cancelPress }, [views.length, imagegenAvailable, waitingHidden.length > 0]);
+  useBarSwipe(barRef, { enabled: shown && swipeSwitches(swipeSwitch, !foldable || coarsePointer()), step, atEnd, onEngage: menu.cancelPress }, [views.length, imagegenAvailable, waitingHidden.length > 0]);
 
   // The sliding selection mark (CSS shows it only while the scrub is live). Placed after
   // every render, since icons come and go above the active one.

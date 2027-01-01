@@ -16,6 +16,7 @@ A setting is changed by the reader, on its page. Never offer to change one, and 
 - `display.region-format` 地域の形式 / Region format
 - `display.time-zone` タイムゾーン / Time zone
 - `display.pane-layout` メイン領域の配置 / Main area layout
+- `display.swipe-switch` スワイプで切り替え / Switch by swiping
 - `display.theme` テーマ / Theme
 - `display.text-contrast` 文字のコントラスト / Text contrast
 - `display.session-theme` セッションのテーマ / Session theme

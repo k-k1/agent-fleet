@@ -45,6 +45,7 @@ async function fresh(local: Obj | null, storedOwner = "", owner = ""): Promise<M
 const VALID_OVERRIDES: Obj = {
   theme: "light",
   paneLayout: "split",
+  swipeSwitch: "off",
   textContrast: "strong",
   mirrorTheme: "dark",
   sharedTheme: "light",

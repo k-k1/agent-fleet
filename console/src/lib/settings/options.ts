@@ -122,6 +122,15 @@ export const PANE_LAYOUTS: { id: "split" | "tabs"; labelKey: MsgKey }[] = [
   { id: "tabs", labelKey: "display.pane_layout_tabs" },
 ];
 
+// Whether swiping switches views and sessions. "auto" goes by what the device reports, which is
+// wrong for some (a touch laptop, a tablet that reports a mouse), hence the two overrides.
+export type SwipeSwitch = "auto" | "on" | "off";
+export const SWIPE_SWITCH_MODES: { id: SwipeSwitch; labelKey: MsgKey }[] = [
+  { id: "auto", labelKey: "display.swipe_switch_auto" },
+  { id: "on", labelKey: "common.on" },
+  { id: "off", labelKey: "common.off" },
+];
+
 // UI display language (docs/log/28 / ADR 0016). The labels are each language's endonym and are
 // never translated, so the list reads in native names whatever the UI language is. The ids must
 // match the i18n catalogues / SUPPORTED_LOCALES.

@@ -96,6 +96,7 @@ import { useReleaseNotice } from "../features/settings/admin/useReleaseNotice.ts
 import { consumeSessionDeepLink } from "../lib/sessionDeepLink.ts";
 import { layoutModeFor, popoutMode, usePopoutMode } from "../lib/popoutMode.ts";
 import { installSwipeGestures } from "./swipeGestures.ts";
+import { swipeSwitches } from "./swipeSwitch.ts";
 import { rotateRunningSession } from "../features/sessions/open.ts";
 import { displayName } from "../lib/sessionview.ts";
 import { takePendingPopout, takeStalePopoutLink } from "../features/panes/popout.ts";
@@ -201,14 +202,15 @@ export function App() {
     const mq = window.matchMedia(MOBILE_QUERY);
     return installSwipeGestures(window, {
       phone: () => mq.matches,
-      coarse: coarsePointer,
+      // Turned on by hand, swiping works on a tablet-width device that does not report touch.
+      coarse: () => coarsePointer() || getSettings().swipeSwitch === "on",
       // While a modal is up, don't let an edge swipe open the rail behind it.
       modal: () => useSettingsUI.getState().settingsOpen,
       drawerOpen: () => navOpenRef.current,
       railOpen: () => useLeftRail.getState().open,
       // A popped-out tab is a minimal single-pane UI; switching session is outside what
       // it is for.
-      rotatable: () => popoutMode() !== "popout",
+      rotatable: () => popoutMode() !== "popout" && swipeSwitches(getSettings().swipeSwitch, mq.matches || coarsePointer()),
       setDrawer: setNavOpen,
       openRailOverlay: () => useLeftRail.getState().openOverlay(),
       closeRail: () => useLeftRail.getState().close(),

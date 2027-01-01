@@ -112,7 +112,9 @@ step distance and the animation still need a check on a phone.
 Revised 2027-01-01: a touch tablet scrubs the column too while the left pane is shown, and a
 horizontal swipe there rotates sessions when it starts in the main area. With the left pane docked, a
 left swipe therefore closes it only when it starts outside the main area. Mouse machines keep clicks
-only.
+only. What a device reports can be wrong, so Settings > Display > Switch by swiping (`swipeSwitch`,
+device-local: auto / on / off) overrides it for both gestures (#7617). Off gives the main area's left
+swipe back to closing the left pane.
 
 ## Note, 2026-11-20: memos waiting for approval are a waiting badge (#4607)
 

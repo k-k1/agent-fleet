@@ -151,6 +151,7 @@ export const settingsitems: Record<keyof typeof jaSettingsitems, string> = {
   "setw.page_uptime": "uptime,heatmap",
   "setw.page_usage": "tokens,usage,statistics",
   "setw.panes": "pane,split,tabs,layout",
+  "setw.swipe": "swipe,touch,gesture,tablet,phone",
   "setw.peer": "message,between sessions,peer",
   "setw.per_tenant": "tenant,organisation,organization,switch",
   "setw.permissions": "permission prompts,allow,approve,skip,bypass,dangerous",

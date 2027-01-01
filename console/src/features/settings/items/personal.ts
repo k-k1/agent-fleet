@@ -1,7 +1,7 @@
 import {
   APPEARANCE_SHUFFLE_MODES, ASSISTANT_AGENT_KINDS, CHAT_FONTS, CJK_FONTS, CODE_FONTS, ICON_SETS, LOCALES, MIRROR_SEND_MODES, OUTPUT_LANGUAGES,
   PANE_LAYOUTS, READER_FONTS, REGION_FORMATS, REGION_THEMES, SPAWN_CHILD_LIMITS, STOPPED_ARCHIVE_DAYS, STOPPED_ARCHIVE_NEVER, SURFACE_COLORS,
-  SURFACE_TARGETS, TEXT_CONTRASTS, THEMES, TTS_BACKGROUND_PLAYBACK_MODES, TTS_CACHE_SIZES, TTS_LANGS, TTS_POLLY_VOICES, TTS_PROVIDERS,
+  SURFACE_TARGETS, SWIPE_SWITCH_MODES, TEXT_CONTRASTS, THEMES, TTS_BACKGROUND_PLAYBACK_MODES, TTS_CACHE_SIZES, TTS_LANGS, TTS_POLLY_VOICES, TTS_PROVIDERS,
   TTS_SPEEDS, TTS_WORK_READ_MODES, VOICEVOX_ZUNDAMON,
 } from "../../../lib/settings/options.ts";
 import { FONT_MAX, FONT_MIN } from "../../../lib/viewFont.ts";
@@ -26,6 +26,7 @@ export const DISPLAY: SettingsItem[] = [
   pref("display.region-format", "settings.region_format", "ordinary", oneOf(["auto", ...REGION_FORMATS.map((r) => r.id)]), ["setw.region"], "regionFormat"),
   pref("display.time-zone", "settings.time_zone", "ordinary", TEXT, ["setw.time_zone"], "timeZone"),
   pref("display.pane-layout", "display.pane_layout", "ordinary", ids(PANE_LAYOUTS), ["setw.panes"], "paneLayout"),
+  pref("display.swipe-switch", "display.swipe_switch", "ordinary", ids(SWIPE_SWITCH_MODES), ["setw.swipe"], "swipeSwitch"),
   pref("display.theme", "display.theme", "ordinary", ids(THEMES), ["setw.theme"], "theme"),
   pref("display.text-contrast", "display.text_contrast", "ordinary", ids(TEXT_CONTRASTS), ["setw.contrast"], "textContrast"),
   pref("display.session-theme", "display.session_theme", "ordinary", ids(REGION_THEMES), ["setw.theme", "setw.session_view"], "mirrorTheme"),

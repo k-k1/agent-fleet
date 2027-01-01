@@ -33,6 +33,7 @@ The same swipes work on a tablet.
 - Swipe right or left in the main area to switch sessions. With several panes open, the pane you swipe on changes.
 - To close the left pane with a swipe, start the left swipe on the left pane itself.
 - Slide a finger up or down the activity bar to switch views while the left pane is open.
+- To turn these swipes on or off for a device, use [Switch by swiping](../settings/display.md#switch-by-swiping).
 
 ## Operate the terminal
 

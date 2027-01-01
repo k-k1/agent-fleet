@@ -83,7 +83,7 @@ async function mount(props: BarProps = {}) {
 beforeEach(() => {
   device.coarse = false;
   localStorage.clear();
-  setSettings({ railViewsOff: [] });
+  setSettings({ railViewsOff: [], swipeSwitch: "auto" });
   useLeftRail.setState({ open: true, view: "assistant", swipeOverlay: false });
 });
 afterEach(async () => {
@@ -459,6 +459,23 @@ describe("activity bar swipe", () => {
     await act(async () => btn("workitems").click());
     expect(useLeftRail.getState().open).toBe(true);
     await rerender({ foldable: true, shown: false });
+    await swipe(bar(), true);
+    expect(view()).toBe("workitems");
+  });
+
+  it("follows the setting over what the device reports, without a remount", async () => {
+    await mount({ foldable: true });
+    await swipe(bar(), true);
+    expect(view()).toBe("assistant");
+    await act(async () => setSettings({ swipeSwitch: "on" }));
+    await swipe(bar(), true);
+    expect(view()).toBe("workitems");
+    device.coarse = true;
+    await act(async () => setSettings({ swipeSwitch: "off" }));
+    expect(bar().hasAttribute("data-fits")).toBe(false);
+    await swipe(bar(), true);
+    expect(view()).toBe("workitems");
+    await rerender({ foldable: false });
     await swipe(bar(), true);
     expect(view()).toBe("workitems");
   });

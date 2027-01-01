@@ -20,11 +20,13 @@ import {
   LOCALES,
   REGION_FORMATS,
   PANE_LAYOUTS,
+  SWIPE_SWITCH_MODES,
 } from "../../../lib/settings.ts";
 import { FONT_MIN, FONT_MAX } from "../../../lib/viewFont.ts";
 import { browserTimeZone, FORMAT_AUTO, isValidTimeZone } from "../../../lib/intl.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 import type { MsgKey } from "../../../lib/i18n/index.ts";
+import type { SwipeSwitch } from "../../../lib/settings/options.ts";
 import FileIcon from "../../../ui/FileIcon.tsx";
 import { SwatchGrid } from "../../../ui/SwatchGrid.tsx";
 import { ShuffleControl } from "../../../ui/ShuffleControl.tsx";
@@ -78,6 +80,14 @@ export function DisplayTab() {
           />
         </Row>
         <p className="muted ds-note">{tr("display.pane_layout_note")}</p>
+        <Row data-settings-item="display.swipe-switch" label={tr("display.swipe_switch")}>
+          <Choice
+            value={s.swipeSwitch}
+            options={SWIPE_SWITCH_MODES.map((m) => [m.id, tr(m.labelKey)])}
+            onChange={(v) => setSetting("swipeSwitch", v as SwipeSwitch)}
+          />
+        </Row>
+        <p className="muted ds-note">{tr("display.swipe_switch_note")}</p>
       </section>
       <section className="ds-group">
         <h4 className="ds-title">{tr("display.color_theme")}</h4>

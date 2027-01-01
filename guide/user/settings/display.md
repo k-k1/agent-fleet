@@ -19,6 +19,7 @@ Open **⚙ Settings → "Display"**. Changes take effect immediately.
 |---|---|
 | Language and region | "**Language**", "**Region format**" (date and number formatting), "**Time zone**" |
 | Main area layout | "**Split panes**" or "**Tabbed grid**" |
+| Swiping | "**Switch by swiping**" (Automatic, On, Off) |
 | Color theme | Application "**Theme**", "**Text contrast**" (Standard, Strong, Strongest), "**Session theme**", "**Shared session theme**", and background colors for the top bar, left pane, and other areas |
 | Japanese font | Japanese font used to render symbols such as ①②③ and ㈱ |
 | Terminal | Font and size, "**Ctrl+C / Ctrl+V copy and paste**" |
@@ -41,6 +42,12 @@ Open **⚙ Settings → "Display"**. Changes take effect immediately.
 
 The clock of the shell and agents (`TZ`) is configured separately under [Choose your toolchains](../workspace/toolchains.md).
 
+### Switch by swiping
+
+- Swipe up or down the activity bar to switch views, and left or right in the main area to switch sessions.
+- "**Automatic**" (the default) turns this on at phone width and on touch devices. If a device is detected wrongly, choose "**On**" or "**Off**" on that device.
+- When off, tapping, **≡**, and swiping the left pane open or closed still work.
+
 ### Copy and paste in the terminal
 
 - When "**Ctrl+C / Ctrl+V copy and paste**" is on, Ctrl+C copies if text is selected and interrupts the running program otherwise. When off, both keys are sent directly to the program.
@@ -53,7 +60,7 @@ Settings are stored in two locations depending on the option.
 
 | Storage location | Settings |
 |---|---|
-| This browser only | Theme, text contrast, session and shared session themes, background colors, main area layout, and per-tenant appearance setting |
+| This browser only | Theme, text contrast, session and shared session themes, background colors, main area layout, switch by swiping, and per-tenant appearance setting |
 | Server (shared across browsers and devices) | Language, region format, time zone, fonts and sizes, and all other settings |
 
 - Keeping themes per browser lets you use different themes on different devices (for example, office and home monitors).

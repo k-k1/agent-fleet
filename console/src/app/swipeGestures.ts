@@ -45,7 +45,7 @@ export interface SwipeSurfaces {
   modal(): boolean;
   drawerOpen(): boolean;
   railOpen(): boolean;
-  /** May sessions be rotated here? False in a popped-out tab. */
+  /** May sessions be rotated here? False in a popped-out tab, or when the member turned it off. */
   rotatable(): boolean;
   setDrawer(open: boolean): void;
   openRailOverlay(): void;
@@ -111,7 +111,8 @@ export function installSwipeGestures(win: Window, s: SwipeSurfaces): () => void 
     drawer = phone;
     if (touch && (phone || tablet) && !s.modal()) {
       const isOpen = phone ? s.drawerOpen() : s.railOpen();
-      const inMain = tablet && s.inMain(e.target);
+      // Where rotating is off, the main area has no swipe of its own and closes the rail too.
+      const inMain = tablet && s.rotatable() && s.inMain(e.target);
       from = e.target;
       if (isOpen && !inMain) {
         mode = "close";
@@ -120,7 +121,7 @@ export function installSwipeGestures(win: Window, s: SwipeSurfaces): () => void 
         // whether this screen gesture may exist at all.
         const blocked = swipeBlocked(e.target);
         if (!isOpen && !blocked && touch.clientX < Math.min(win.innerWidth * 0.33, 160)) mode = "open";
-        rotate = (phone || inMain) && s.rotatable() && !blocked;
+        rotate = (inMain || (phone && s.rotatable())) && !blocked;
       }
     }
     if (touch) {
