@@ -291,10 +291,34 @@ func listHolds(key string, v any, offered []any) bool {
 	return false
 }
 
+// Normalize puts the route selections of a restore into the form routes reads them in, in place.
+// Called once, before CheckRestore, so that every check and the write see the same value: one check
+// trimming and another not lets a padded name through.
+func Normalize(prefs []uiprefs.Change) {
+	for i, c := range prefs {
+		var m map[string]any
+		if !isRoutePath(c.Path) || json.Unmarshal(c.Now, &m) != nil {
+			continue
+		}
+		for k, v := range m {
+			if s, ok := v.(string); ok {
+				m[k] = strings.TrimSpace(s)
+			}
+		}
+		if b, err := json.Marshal(m); err == nil {
+			prefs[i].Now = b
+		}
+	}
+}
+
+func isRoutePath(path []string) bool {
+	return len(path) == 3 && path[0] == "agentLaunchDefaults" && path[2] == "route"
+}
+
 // needsAWSProfile reports a default route that runs on an AWS profile: without its connection a
 // launch fails.
 func needsAWSProfile(path []string, v any) bool {
-	if len(path) != 3 || path[0] != "agentLaunchDefaults" || path[2] != "route" {
+	if !isRoutePath(path) {
 		return false
 	}
 	m, _ := v.(map[string]any)

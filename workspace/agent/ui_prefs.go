@@ -472,6 +472,7 @@ func handleSettingsRestore(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	settingsbackup.Normalize(req.Prefs)
 	local := settingsbackup.Local{RoutesOf: sessionx.RoutesOf, Catalog: opencode.CatalogPref}
 	switch err := settingsbackup.CheckRestore(req.Prefs, req.Instructions, req.Confirmed, local); {
 	case errors.Is(err, settingsbackup.ErrUnconfirmed):
