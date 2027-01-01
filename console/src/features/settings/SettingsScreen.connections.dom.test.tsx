@@ -401,6 +401,56 @@ describe("the filter", () => {
     expect(q(".conn-filter [role=status]")!.textContent).not.toContain(t("connpage.filter_none"));
     expect(q(".conn-filter [role=status]")!.textContent).toContain(t("conn.checking_note"));
   });
+
+  const status = () => q(".conn-filter [role=status]")!.textContent!;
+  const BAD = { error: { code: "http_502" } };
+
+  it.each([
+    ["is out", () => new Promise(() => {}), 0, "conn.checking_note"],
+    ["failed", () => BAD, 2600, "conn.check_failed_note"],
+  ] as const)("names the services it cannot tell of while the first read %s", async (_how, read, wait, note) => {
+    answers["api/connections"] = read;
+    await to("addconnection");
+    await press(t("agentpage.state_attention"), ".conn-filter");
+    await settle(wait);
+    for (const s of ["GitHub", "Slack", t("set.tab_ops")]) expect(status()).toContain(s);
+    expect(status()).toContain(t(note));
+    expect(status()).not.toContain(t("connpage.filter_none"));
+    answers["api/connections"] = { github: { connected: true } };
+    await to("github");
+    await to("addconnection");
+    expect(status()).not.toContain("GitHub");
+    expect(status()).toContain(t("connpage.filter_none"));
+  });
+
+  it("does not wait for the default identity, which never needs the member", async () => {
+    answers["api/connections"] = {};
+    answers["api/git/identity"] = () => new Promise(() => {});
+    await to("addconnection");
+    await press(t("agentpage.state_attention"), ".conn-filter");
+    expect(status()).toContain(t("connpage.filter_none"));
+    expect(status()).not.toContain(t("conn.checking_note"));
+  });
+
+  it("names the one service whose sign-in just ended until that is read", async () => {
+    answers["api/connections"] = { github: { connected: true, reconnect_needed: true } };
+    answers["api/connections/git/github/oauth/start"] = { flow_id: "f", user_code: "AB-12", verification_uri: "https://example.com/device", interval: 0.05 };
+    put.mockImplementation(async () => ({ connected: true }));
+    await to("github");
+    await press(t("agentpage.state_attention"), ".conn-filter");
+    expect(rail()).toEqual([[t("connpage.group_git"), `github ${t("connpage.state_sign_in")}`]]);
+    await act(async () => [...document.querySelectorAll<HTMLButtonElement>("[data-connect-page] button")].find((b) => b.textContent!.includes(t("git.connect_oauth")))!.click());
+    let answer: (v: unknown) => void = () => {};
+    answers["api/connections"] = () => new Promise((r) => (answer = r));
+    await settle(150);
+    expect(status()).toContain("GitHub");
+    expect(status()).not.toContain("Slack");
+    expect(status()).toContain(t("conn.checking_note"));
+    expect(status()).not.toContain(t("connpage.filter_none"));
+    await act(async () => answer({ github: { connected: true } }));
+    expect(status()).not.toContain("GitHub");
+    expect(status()).toContain(t("connpage.filter_none"));
+  });
 });
 
 describe("the page of a service", () => {

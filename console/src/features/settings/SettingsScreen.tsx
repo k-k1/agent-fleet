@@ -78,7 +78,7 @@ import { AddConnectionPage } from "./connect/AddConnectionPage.tsx";
 import { ConnectFilter, type ConnectShow } from "./connect/ConnectFilter.tsx";
 import { ConnectStateLabel } from "./connect/ConnectStateLabel.tsx";
 import { useConnectAccess, type ConnectAccess } from "./connect/connectAccess.ts";
-import { connectState, isListed, listPhase, needsAttention, type ConnectState } from "./connect/connectState.ts";
+import { connectState, isListed, needsAttention, type ConnectState } from "./connect/connectState.ts";
 import { ADD_CONNECTION, CONNECT_GROUPS, connectPageFor, isConnectPage, type ConnectGroup } from "./connect/connectPages.ts";
 import { SsmTab } from "./workspace/SsmTab.tsx";
 import { GcpTab } from "./workspace/GcpTab.tsx";
@@ -308,6 +308,11 @@ const connectGroups = (groups: RailGroup[], access: ConnectAccess, show: Connect
     .filter((g) => g.items.length > 0);
 /** A section key from before its page was split, as browsers still hold it, in today's terms. */
 const todaysPage = (section: string): string => connectPageFor(section, undefined)?.section ?? section;
+/** Why it is not known whether a service needs the member, or null. The default identity never does. */
+const unreadState = (key: string, access: ConnectAccess) => {
+  const state = isConnectPage(key) && key !== "gitidentity" ? connectState(key, access) : null;
+  return state?.is === "unknown" ? state.why : null;
+};
 /** Whether a link may look for its setting on the page. Until the state is known the page draws nothing of the
  *  service, or keeps what it drew hidden, so the link waits. Of a read that failed the page says so itself, with a
  *  retry. */
@@ -571,11 +576,11 @@ export function SettingsScreen() {
                 <ConnectFilter
                   show={show}
                   onShow={setShow}
-                  phase={listPhase(connect)}
+                  phase={scopeGroups.flatMap((g) => g.items).map(([key]) => unreadState(key, connect)).find(Boolean) ?? "ok"}
                   found={groups.length}
                   unread={scopeGroups
                     .flatMap((g) => g.items)
-                    .filter(([key]) => key !== ADD_CONNECTION && !isConnectPage(key) && inRail(key))
+                    .filter(([key]) => (isConnectPage(key) ? unreadState(key, connect) : key !== ADD_CONNECTION && inRail(key)))
                     .map(([, label]) => itemText(tr, label))}
                 />
               )}
