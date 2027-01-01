@@ -94,6 +94,12 @@ func TestARestoreWritesNothingItRefuses(t *testing.T) {
 		{"learned data", change(`["quickReplies"]`, `["a"]`), 400, "not_restorable"},
 		{"history", change(`["launchHistory"]`, `[]`), 400, "not_restorable"},
 		{"a model list of numbers", change(`["claudeCustomModels"]`, `[1]`), 400, "not_restorable"},
+		{"another agent's route", change(`["agentLaunchDefaults","claude","route"]`, `{"route":"openai-api"}`), 400, "not_restorable"},
+		{"an effort the model does not take", `{"prefs":[{"path":["agentLaunchDefaults","claude","model"],"was":"a","now":"claude-haiku-4-5"},{"path":["agentLaunchDefaults","claude","effort"],"was":"high","now":"low"}]}`, 400, "not_restorable"},
+		{"an effort alone that no model takes", `{"prefs":[{"path":["agentLaunchDefaults","claude","effort"],"was":"high","now":"extreme"}]}`, 400, "not_restorable"},
+		{"off the step", change(`["assistantAutoTurnDelay"]`, `16`), 400, "not_restorable"},
+		{"a speed that is not offered", change(`["ttsVoicePool"]`, `{"x":{"speed":-1}}`), 400, "not_restorable"},
+		{"an unknown image provider", change(`["imageProviderOrder"]`, `["nobody"]`), 400, "not_restorable"},
 		{"an unknown route", change(`["agentLaunchDefaults","claude","route"]`, `{"route":"nowhere"}`), 400, "not_restorable"},
 		{"a fraction", change(`["assistantAutoTurnLimit"]`, `2.5`), 400, "not_restorable"},
 		{"a target nothing is delivered to", `{"instructions":{"targets":{"nobody":{"was":true,"now":false}}},"confirmed":["instructions.targets"]}`, 400, "not_restorable"},
@@ -200,6 +206,9 @@ func TestARestoreOfTheOpencodeChoice(t *testing.T) {
 		{"turned on with the usage only", "off", "go", use, http.StatusBadRequest},
 		{"another use", "go", "zen", use, http.StatusOK},
 		{"another use unconfirmed", "go", "zen", on, http.StatusBadRequest},
+		{"an old spelling turned to another use", "hide-zen", "zen", use, http.StatusOK},
+		{"an unknown value reads as off", "someday", "go", use, http.StatusBadRequest},
+		{"an unknown value turned on", "someday", "go", on + "," + use, http.StatusOK},
 		{"no such use", "go", "all", on + "," + use, http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -211,5 +220,26 @@ func TestARestoreOfTheOpencodeChoice(t *testing.T) {
 				t.Fatalf("%d %s", code, body)
 			}
 		})
+	}
+}
+
+// The values the screens offer are restored.
+func TestARestoreTakesWhatTheScreensOffer(t *testing.T) {
+	instrEnv(t)
+	writeUIPrefsFile(t, `{}`)
+	code, body := postSigned(t, "/settings-restore", `{"prefs":[
+{"path":["agentLaunchDefaults","claude","route"],"now":{"route":"anthropic-subscription"}},
+{"path":["agentLaunchDefaults","claude","effort"],"now":"high"},
+{"path":["assistantAutoTurnDelay"],"now":45},
+{"path":["ttsBackgroundVolume"],"now":0.3},
+{"path":["ttsVoicePool"],"now":{"x":{"use":true,"speed":1.25}}},
+{"path":["imageProviderOrder"],"now":["codex","agy"]}
+],"confirmed":[]}`)
+	if code != http.StatusOK {
+		t.Fatalf("%d %s", code, body)
+	}
+	row := uiprefs.Read()["agentLaunchDefaults"].(map[string]any)["claude"].(map[string]any)
+	if row["route"].(map[string]any)["route"] != "anthropic-subscription" || row["effort"] != "high" {
+		t.Fatalf("%v", row)
 	}
 }

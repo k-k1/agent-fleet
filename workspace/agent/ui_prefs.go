@@ -14,9 +14,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/muse"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/opencode"
@@ -470,7 +472,8 @@ func handleSettingsRestore(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	switch err := settingsbackup.CheckRestore(req.Prefs, req.Instructions, req.Confirmed); {
+	local := settingsbackup.Local{RoutesOf: sessionx.RoutesOf, Catalog: opencode.CatalogPref}
+	switch err := settingsbackup.CheckRestore(req.Prefs, req.Instructions, req.Confirmed, local); {
 	case errors.Is(err, settingsbackup.ErrUnconfirmed):
 		httpx.WriteErr(w, http.StatusBadRequest, "needs_confirmation", err.Error())
 		return
@@ -499,6 +502,10 @@ func handleSettingsRestore(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "the changes are not valid")
+			return
+		}
+		if !claudeEffortFits(req.Prefs, next) {
+			httpx.WriteErr(w, http.StatusBadRequest, "not_restorable", "the model does not take that effort")
 			return
 		}
 		if len(out) > uiprefs.MaxBytes {
@@ -576,6 +583,21 @@ func restoreLocked(w http.ResponseWriter, prev, next map[string]any, c *userinst
 		settingsbackup.Changed()
 	}
 	return made, true
+}
+
+// claudeEffortFits holds a restore that touches Claude's default model or effort to a pair Claude
+// takes: the one local list of efforts there is. The other agents' are read from their CLIs.
+func claudeEffortFits(changes []uiprefs.Change, next map[string]any) bool {
+	if !slices.ContainsFunc(changes, func(c uiprefs.Change) bool {
+		return len(c.Path) == 3 && c.Path[0] == "agentLaunchDefaults" && c.Path[1] == session.KindClaude
+	}) {
+		return true
+	}
+	all, _ := next["agentLaunchDefaults"].(map[string]any)
+	row, _ := all[session.KindClaude].(map[string]any)
+	model, _ := row["model"].(string)
+	effort, _ := row["effort"].(string)
+	return effort == "" || slices.Contains(claude.EffortsFor(model), effort)
 }
 
 // sawAll reports whether every value c says it saw is the one in s.

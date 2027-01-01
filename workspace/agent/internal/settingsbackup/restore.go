@@ -43,11 +43,21 @@ type restoreRule struct {
 	Never bool   `json:"never"`
 }
 
+// Local is what the Agent can tell by itself about a value, given by the caller so that this
+// package need not know the agents.
+type Local struct {
+	// RoutesOf are the routes a kind of agent takes.
+	RoutesOf func(kind string) []string
+	// Catalog is what a stored opencode catalogue value means: an old or unknown one is read as
+	// another.
+	Catalog func(stored string) string
+}
+
 // CheckRestore reports the first change of a restore that may not be written. confirmed are the ids
 // of the member-only items the member confirmed.
-func CheckRestore(prefs []uiprefs.Change, in *userinstr.Changes, confirmed []string) error {
+func CheckRestore(prefs []uiprefs.Change, in *userinstr.Changes, confirmed []string, local Local) error {
 	for _, c := range prefs {
-		if err := checkPref(c, confirmed); err != nil {
+		if err := checkPref(c, confirmed, local); err != nil {
 			return err
 		}
 	}
@@ -109,7 +119,7 @@ func checkEffortComes(prefs []uiprefs.Change) error {
 }
 
 // checkPref holds one change to the rules of its place.
-func checkPref(c uiprefs.Change, confirmed []string) error {
+func checkPref(c uiprefs.Change, confirmed []string, local Local) error {
 	at := strings.Join(c.Path, ".")
 	var now any
 	// No value would remove the setting, which no file says.
@@ -117,13 +127,13 @@ func checkPref(c uiprefs.Change, confirmed []string) error {
 		return fmt.Errorf("%s: %w", at, ErrNotRestorable)
 	}
 	if at == "opencodeCatalog" {
-		return checkCatalog(c, now, confirmed)
+		return checkCatalog(c, now, confirmed, local.Catalog)
 	}
 	for _, r := range items().Restore {
 		if !slices.Equal(r.Path, c.Path) {
 			continue
 		}
-		if r.Never || !r.holds(now) {
+		if r.Never || !r.holds(now, local) {
 			break
 		}
 		// An item without one of the other two classes counts as member only.
@@ -137,16 +147,16 @@ func checkPref(c uiprefs.Change, confirmed []string) error {
 
 // checkCatalog is the one preference that holds two items: whether opencode may be used ("off" or
 // not) and what it is used with. Each one the change alters needs its confirmation.
-func checkCatalog(c uiprefs.Change, now any, confirmed []string) error {
-	was := "off" // what an unset one reads as
+func checkCatalog(c uiprefs.Change, now any, confirmed []string, meaning func(string) string) error {
+	stored := ""
 	if len(c.Was) > 0 {
 		var v any
 		if json.Unmarshal(c.Was, &v) == nil {
-			if s, ok := v.(string); ok {
-				was = s
-			}
+			stored, _ = v.(string)
 		}
 	}
+	// Judged by what the stored value means, as the Agent and the screen read it.
+	was := meaning(stored)
 	var enabled, usage restoreRule
 	for _, r := range items().Restore {
 		if slices.Equal(r.Path, c.Path) {
@@ -200,7 +210,7 @@ var (
 	effortName = regexp.MustCompile(`^[a-z-]{0,20}$`)
 )
 
-func (r restoreRule) holds(v any) bool {
+func (r restoreRule) holds(v any, local Local) bool {
 	if r.JSON != "" && jsonKind(v) != r.JSON {
 		return false
 	}
@@ -210,9 +220,14 @@ func (r restoreRule) holds(v any) bool {
 		return jsonKind(v) == "boolean"
 	case "number":
 		n, ok := v.(float64)
-		whole := func(p *float64) bool { return p != nil && *p == math.Trunc(*p) }
-		return ok && (r.Values.Min == nil || n >= *r.Values.Min) && (r.Values.Max == nil || n <= *r.Values.Max) &&
-			(!whole(r.Values.Step) || !whole(r.Values.Min) || n == math.Trunc(n))
+		if !ok || r.Values.Min != nil && n < *r.Values.Min || r.Values.Max != nil && n > *r.Values.Max {
+			return false
+		}
+		if r.Values.Min == nil || r.Values.Step == nil {
+			return true
+		}
+		steps := (n - *r.Values.Min) / *r.Values.Step
+		return math.Abs(steps-math.Round(steps)) < 1e-6
 	case "text":
 		return jsonKind(v) == "string"
 	case "choice":
@@ -222,7 +237,7 @@ func (r restoreRule) holds(v any) bool {
 		return ok && !slices.ContainsFunc(all, func(e any) bool { return jsonKind(e) != "string" || !offered(e) })
 	case "live":
 		if r.Path[len(r.Path)-1] == "route" {
-			return len(r.Path) == 3 && isRoute(r.Path[1], v)
+			return len(r.Path) == 3 && isRoute(r.Path[1], v, local.RoutesOf)
 		}
 		s, ok := v.(string)
 		if r.Path[len(r.Path)-1] == "effort" {
@@ -230,13 +245,13 @@ func (r restoreRule) holds(v any) bool {
 		}
 		return ok && modelName.MatchString(s)
 	case "list":
-		return listHolds(r.Path[0], v)
+		return listHolds(r.Path[0], v, r.Values.Of)
 	}
 	return false
 }
 
 // listHolds knows each list by name: one it does not know is not restored.
-func listHolds(key string, v any) bool {
+func listHolds(key string, v any, offered []any) bool {
 	isString := func(e any) bool { return jsonKind(e) == "string" }
 	each := func(ok func(any) bool) bool {
 		m, is := v.(map[string]any)
@@ -264,7 +279,7 @@ func listHolds(key string, v any) bool {
 			m, ok := e.(map[string]any)
 			for k, x := range m {
 				want := map[string]string{"use": "boolean", "style": "string", "speed": "number"}[k]
-				ok = ok && want != "" && jsonKind(x) == want
+				ok = ok && want != "" && jsonKind(x) == want && (k != "speed" || slices.Contains(offered, x))
 			}
 			return ok
 		})
@@ -274,13 +289,13 @@ func listHolds(key string, v any) bool {
 
 // isRoute is {route} naming a route this agent can run on. A connection is an id of the member's own
 // that nothing here can check, so a route with one is not restored.
-func isRoute(kind string, v any) bool {
+func isRoute(kind string, v any, routesOf func(string) []string) bool {
 	m, ok := v.(map[string]any)
 	id, isString := m["route"].(string)
 	if !ok || !isString || len(m) != 1 {
 		return false
 	}
-	code, err := routes.CheckStatic(kind, &routes.Selection{Route: id}, nil)
+	code, err := routes.CheckStatic(kind, &routes.Selection{Route: id}, routesOf(kind))
 	return code == "" && err == nil
 }
 

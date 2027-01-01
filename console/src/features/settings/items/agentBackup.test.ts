@@ -34,6 +34,8 @@ describe("the part of the list the Agent's backup uses", () => {
     expect(never).toContain("assistant.auto-pilot");
     expect(never).toContain("agents.claude.permission-prompts");
     expect(never).toContain("agents.claude.hidden-models");
+    // The Agent refuses an order whose names it does not have.
+    expect(rules.filter((r) => r.values.type === "order" && !r.values.of?.length)).toEqual([]);
     // Nothing the copy before a restore does not hold.
     const kept = backupPrefs().map((e) => e.key);
     expect(rules.filter((r) => !kept.includes(r.path[0]))).toEqual([]);

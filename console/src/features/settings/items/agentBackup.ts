@@ -1,6 +1,7 @@
 // What of the list the Agent's own copies hold (ADR 0160 decision 7): the preferences and the
 // instructions that an item allows in a file. internal/settingsbackup/items.json is made from this.
 import { DEFAULTS, isDeviceLocalSetting } from "../../../lib/settings/prefs.ts";
+import { TTS_SPEEDS } from "../../../lib/settings/options.ts";
 import { SETTINGS_ITEMS } from "./index.ts";
 import type { SettingsItem } from "./types.ts";
 
@@ -104,6 +105,8 @@ export function restoreRules(): RestoreRule[] {
         values: {
           type: v.type,
           ...((v.type === "choice" || v.type === "order") && v.of && { of: v.of }),
+          // A character's own speed is picked from the same ones as the shared speed.
+          ...(key === "ttsVoicePool" && { of: TTS_SPEEDS.map(([n]) => n) }),
           ...(v.type === "number" && { min: v.min, max: v.max, step: v.step }),
         },
         ...(path.length === 1 && { json: kindOf(DEFAULTS[key as keyof typeof DEFAULTS]) }),
