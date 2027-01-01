@@ -100,7 +100,7 @@ func TestARestoreWritesNothingItRefuses(t *testing.T) {
 		{"off the step", change(`["assistantAutoTurnDelay"]`, `16`), 400, "not_restorable"},
 		{"a speed that is not offered", change(`["ttsVoicePool"]`, `{"x":{"speed":-1}}`), 400, "not_restorable"},
 		{"an unknown image provider", change(`["imageProviderOrder"]`, `["nobody"]`), 400, "not_restorable"},
-		{"a route that needs a connection", change(`["agentLaunchDefaults","claude","route"]`, `{"route":"bedrock"}`), 400, "not_restorable"},
+		{"a route that needs a connection", change(`["agentLaunchDefaults","claude","route"]`, `{"route":"bedrock"}`), 400, "needs an AWS profile"},
 		{"an unknown route", change(`["agentLaunchDefaults","claude","route"]`, `{"route":"nowhere"}`), 400, "not_restorable"},
 		{"a fraction", change(`["assistantAutoTurnLimit"]`, `2.5`), 400, "not_restorable"},
 		{"a target nothing is delivered to", `{"instructions":{"targets":{"nobody":{"was":true,"now":false}}},"confirmed":["instructions.targets"]}`, 400, "not_restorable"},

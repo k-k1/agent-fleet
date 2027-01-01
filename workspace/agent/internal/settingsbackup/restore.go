@@ -129,6 +129,10 @@ func checkPref(c uiprefs.Change, confirmed []string, local Local) error {
 	if at == "opencodeCatalog" {
 		return checkCatalog(c, now, confirmed, local.Catalog)
 	}
+	// Said apart: the member can choose this route again on the agent's page.
+	if needsAWSProfile(c.Path, now) {
+		return fmt.Errorf("%s needs an AWS profile, which a file cannot bring: %w", at, ErrNotRestorable)
+	}
 	for _, r := range items().Restore {
 		if !slices.Equal(r.Path, c.Path) {
 			continue
@@ -287,16 +291,24 @@ func listHolds(key string, v any, offered []any) bool {
 	return false
 }
 
+// needsAWSProfile reports a default route that runs on an AWS profile: without its connection a
+// launch fails.
+func needsAWSProfile(path []string, v any) bool {
+	if len(path) != 3 || path[0] != "agentLaunchDefaults" || path[2] != "route" {
+		return false
+	}
+	m, _ := v.(map[string]any)
+	id, _ := m["route"].(string)
+	r, known := routes.Lookup(id)
+	return known && r.Credential == routes.TierAWSProfile
+}
+
 // isRoute is {route} naming a route this agent can run on. A connection is an id of the member's own
 // that nothing here can check, so a route with one is not restored.
 func isRoute(kind string, v any, routesOf func(string) []string) bool {
 	m, ok := v.(map[string]any)
 	id, isString := m["route"].(string)
 	if !ok || !isString || len(m) != 1 {
-		return false
-	}
-	// A route that runs on an AWS profile needs its connection: without one, a launch fails.
-	if r, known := routes.Lookup(id); !known || r.Credential == routes.TierAWSProfile {
 		return false
 	}
 	code, err := routes.CheckStatic(kind, &routes.Selection{Route: id}, routesOf(kind))
