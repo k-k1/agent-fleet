@@ -124,6 +124,9 @@ func handleFakeToolCall(id any, req map[string]any, version *int, write func(any
 		return
 	}
 	switch msg, _ := args["msg"].(string); msg {
+	case "null-result":
+		write(map[string]any{"jsonrpc": "2.0", "id": id, "result": nil})
+		return
 	case "ask-then-answer":
 		write(map[string]any{"jsonrpc": "2.0", "id": 900, "method": "elicitation/create", "params": map[string]any{}})
 	case "stall":

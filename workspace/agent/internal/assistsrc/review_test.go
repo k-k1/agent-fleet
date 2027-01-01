@@ -260,3 +260,147 @@ func TestASaveThatCannotWriteKeepsTheEarlierResult(t *testing.T) {
 		t.Fatalf("results %+v, files %v", got, files)
 	}
 }
+
+func TestAToolThatChangedDuringARunByHandGivesNoRun(t *testing.T) {
+	e := newEnv(t)
+	changed := strings.Replace(readTool, `"type":"object"`, `"type":"object","title":"v2"`, 1)
+	e.fake.set(func() {
+		e.fake.announce = true
+		e.fake.onCall = func() { e.fake.set(func() { e.fake.tools = []string{changed} }) }
+	})
+	if r, err := e.Run(context.Background(), call("events", `{}`)); !errors.Is(err, Failure(ReasonTool)) {
+		t.Fatalf("run: %+v %v", r, err)
+	}
+	// Announced and unchanged: the answer counts.
+	e.fake.set(func() { e.fake.tools, e.fake.onCall = []string{readTool}, nil })
+	e.saved(t, call("events", `{}`))
+	if o := e.one(t); o.Status != StatusRead {
+		t.Fatalf("outcome: %+v", o)
+	}
+}
+
+func TestTheStructuredFormIsScannedWithoutTheText(t *testing.T) {
+	e := newEnv(t)
+	e.Problem = memoryx.ReviewTextProblem
+	e.fake.set(func() {
+		e.fake.result = `{"content":[{"type":"text","text":"Result summary"}],"structuredContent":{"cookie":"` +
+			strings.Repeat("h7Qz", 6) + `"}}`
+	})
+	r, err := e.Run(context.Background(), call("events", `{}`))
+	if err != nil || len(r.Records) != 1 || !r.Records[0].Withheld || r.Records[0].Text != "" {
+		t.Fatalf("%+v %v", r, err)
+	}
+}
+
+// The switch going off at any of the registry looks of a save or a read stops what follows it.
+func TestNothingIsPublishedAfterTheLastLookAtTheSwitch(t *testing.T) {
+	offAt := func(e *env, n int32) {
+		next := e.Servers
+		var looks atomic.Int32
+		e.Servers = func() (map[string]mcpreg.SourceServer, error) {
+			out, err := next()
+			if looks.Add(1) == n {
+				e.change(func() { e.on = false })
+			}
+			return out, err
+		}
+	}
+	for n := int32(1); n <= 2; n++ {
+		e := newEnv(t)
+		r, err := e.Run(context.Background(), call("events", `{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		offAt(e, n)
+		if _, err := e.Save(r.RunID, call("events", `{}`)); err == nil {
+			t.Fatalf("saved, off at look %d", n)
+		}
+		files, _ := filepath.Glob(filepath.Join(e.Dir, "results", "*"))
+		if list, _ := e.List(); len(list) != 0 || len(files) != 0 {
+			t.Fatalf("look %d left %+v %v", n, list, files)
+		}
+	}
+	for n := int32(1); n <= 4; n++ {
+		e := newEnv(t)
+		e.saved(t, call("events", `{}`))
+		e.fake.set(func() { e.fake.result = textResult("after the switch") })
+		offAt(e, n)
+		e.one(t)
+		if strings.Contains(storedText(t, e.Dir), "after the switch") {
+			t.Fatalf("stored, off at look %d", n)
+		}
+	}
+}
+
+func TestResultsNothingNamesAreSwept(t *testing.T) {
+	e := newEnv(t)
+	e.saved(t, call("events", `{}`))
+	kept, _ := filepath.Glob(filepath.Join(e.Dir, "results", "*"))
+	left := []string{filepath.Join(e.Dir, "results", "gone.1.json"), filepath.Join(e.Dir, "results", ".x.af-123")}
+	leave := func() {
+		for _, p := range left {
+			if err := os.WriteFile(p, []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// A new process over the same folder.
+	restart := func() *Service {
+		return &Service{Dir: e.Dir, Now: e.Now, Allowed: e.Allowed, Servers: e.Servers, Problem: e.Problem, Zone: e.Zone}
+	}
+	leave()
+	good, _ := os.ReadFile(filepath.Join(e.Dir, "sources.json"))
+	_ = os.WriteFile(filepath.Join(e.Dir, "sources.json"), []byte("{broken"), 0o600)
+	if _, err := restart().List(); err == nil {
+		t.Fatal("a broken file was read")
+	}
+	if files, _ := filepath.Glob(filepath.Join(e.Dir, "results", "gone.*")); len(files) != 1 {
+		t.Fatal("swept without a readable list")
+	}
+	_ = os.WriteFile(filepath.Join(e.Dir, "sources.json"), good, 0o600)
+	if _, err := restart().List(); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range left {
+		if _, err := os.Stat(p); err == nil {
+			t.Errorf("%s was left", p)
+		}
+	}
+	if _, err := os.Stat(kept[0]); err != nil {
+		t.Fatalf("the named result: %v", err)
+	}
+}
+
+func TestAnEmptyAnswerIsNotASuccessAndEscapesAreNotTooLarge(t *testing.T) {
+	e := newEnv(t)
+	e.saved(t, call("events", `{}`))
+	e.fake.set(func() { e.fake.result = `null` })
+	if o := e.one(t); o.Status != StatusFailed {
+		t.Fatalf("outcome: %+v", o)
+	}
+	if res := e.results(t); len(res) != 1 || res[0].Text != eventsText {
+		t.Fatalf("results: %+v", res)
+	}
+	if _, err := e.Run(context.Background(), call("events", `{}`)); err == nil {
+		t.Fatal("a run with no result")
+	}
+	// json.Marshal spells each of these as six bytes.
+	e.fake.set(func() { e.fake.result = textResult(strings.Repeat("<", maxResult)) })
+	if _, err := e.Run(context.Background(), call("events", `{}`)); err != nil {
+		t.Fatalf("a result at the limit: %v", err)
+	}
+}
+
+func TestADayShownTwice(t *testing.T) {
+	loc, err := time.LoadLocation("America/St_Johns")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 00:01 on the 1st of November 2009 went back to 23:01 on the 31st.
+	got, err := dated([]byte(`{"a":"{{today:start}}","b":"{{today-1:end}}","c":"{{today:end}}"}`),
+		time.Date(2009, 11, 1, 12, 0, 0, 0, loc), loc)
+	want := `{"a":"2009-11-01T00:00:00-02:30","b":"2009-10-31T23:59:59-03:30","c":"2009-11-01T23:59:59-03:30"}`
+	if err != nil || string(got) != want {
+		t.Fatalf("%s %v", got, err)
+	}
+}

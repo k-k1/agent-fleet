@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -90,6 +91,30 @@ func boundGen(def ServerDef, want string) (gen string, ok bool) {
 		return "", false
 	}
 	return string(raw), true
+}
+
+// sourceFence is the last check before a source's request leaves, beside the grant's: the tenant
+// switch is on, the server is still offered to assistants, and it is the one the request was made
+// from. A session's request carries no binding and is not held to any of it.
+func sourceFence(in *http.Request, id string) error {
+	want := in.Header.Get(relayBindHeader)
+	if want == "" {
+		return nil
+	}
+	reg, err := Load()
+	if err != nil {
+		return errGrantMoved
+	}
+	for _, d := range reg.Servers {
+		if d.ID != id {
+			continue
+		}
+		if _, ok := boundGen(d, want); ok && d.Targets.Assistant && Ready(d) && AssistantSourcesAllowed() {
+			return nil
+		}
+		break
+	}
+	return errGrantMoved
 }
 
 // sourceToolLabel is what the call log keeps for a source's tool: the name is the server's text,

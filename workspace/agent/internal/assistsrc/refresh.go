@@ -131,15 +131,11 @@ func (s *Service) readOne(ctx context.Context, src Source, daily bool) (status, 
 	res := Result{SourceID: src.ID, SavedAt: src.SavedAt, ReadAt: s.now().Unix(), Text: a.Text,
 		Structured: a.Structured, KeyedBy: keyedBy, Records: recs, Truncated: truncated}
 	kept, err := s.update(src, func(x *Source) error {
-		// The last look before the commit: the wait for the lock may have been long.
-		if !s.allowed() {
-			return Failure(ReasonTenantOff)
-		}
-		if err := s.same(x.ServerID, x.ServerHash, x.SignIn); err != nil {
-			return err
-		}
 		x.Fails, x.Last = 0, ""
-		return writeJSONFile(s.resultPath(x.ID, x.SavedAt), res)
+		return writeJSONChecked(s.resultPath(x.ID, x.SavedAt), res, func() error {
+			_, err := s.current(x.ServerID, x.ServerHash, x.SignIn)
+			return err
+		})
 	})
 	var why Failure
 	switch {

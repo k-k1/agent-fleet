@@ -329,6 +329,9 @@ func (c *stdioConn) call(ctx context.Context, method string, params any, statele
 		if c.asked() {
 			return rpcMsg{}, ErrConfirmation
 		}
+		if c.max > 0 && !validAnswer(m) {
+			return rpcMsg{}, errBadAnswer
+		}
 		return m, nil
 	case <-ctx.Done():
 		c.mu.Lock()

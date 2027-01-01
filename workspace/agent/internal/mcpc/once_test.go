@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -81,6 +82,21 @@ func zombie(pid int) bool {
 	return err == nil && strings.Contains(string(b), ") Z ")
 }
 
+// held waits until m is held for good: a write that cannot finish.
+func held(m *sync.Mutex) bool {
+	for range 500 {
+		if !m.TryLock() {
+			time.Sleep(50 * time.Millisecond)
+			if !m.TryLock() {
+				return true
+			}
+		}
+		m.Unlock()
+		time.Sleep(10 * time.Millisecond)
+	}
+	return false
+}
+
 // A server that stops reading its stdin cannot hold a call past its deadline, nor Close.
 func TestBoundedStdioWriteGivesUp(t *testing.T) {
 	old := stdioKillGrace
@@ -101,6 +117,10 @@ func TestBoundedStdioWriteGivesUp(t *testing.T) {
 				t.Error("a stalled call answered")
 			}
 			ccancel()
+			// The refusal of the server's request fills the pipe in its own time.
+			if i == 0 && !held(&s.c.(*stdioConn).writeMu) {
+				t.Error("the refusal never filled the pipe")
+			}
 		}
 		// Giving up on the write ended the server, without waiting for Close.
 		select {
@@ -242,5 +262,28 @@ func TestBoundedHTTPReadsEventsAndChecksTheAnswer(t *testing.T) {
 		if _, err := boundedHTTP(t, url); err == nil {
 			t.Fatalf("%s was taken as the answer", name)
 		}
+	}
+}
+
+func TestBoundedHTTPRefusesWhatIsNoAnswer(t *testing.T) {
+	for name, body := range map[string]string{
+		"null result":   `{"jsonrpc":"2.0","id":ID,"result":null}`,
+		"an array":      `{"jsonrpc":"2.0","id":ID,"result":[]}`,
+		"both":          `{"jsonrpc":"2.0","id":ID,"result":{},"error":{"code":1,"message":"m"}}`,
+		"no version":    `{"id":ID,"result":{}}`,
+		"other version": `{"jsonrpc":"1.0","id":ID,"result":{}}`,
+	} {
+		url, _ := onCall(t, func(w http.ResponseWriter, id string) {
+			_, _ = io.WriteString(w, strings.ReplaceAll(body, "ID", id))
+		})
+		if a, err := boundedHTTP(t, url); !errors.Is(err, errBadAnswer) {
+			t.Errorf("%s: %+v %v", name, a, err)
+		}
+	}
+}
+
+func TestBoundedStdioRefusesANullResult(t *testing.T) {
+	if _, err := boundedCall(t, "null-result", 64<<10); !errors.Is(err, errBadAnswer) {
+		t.Fatalf("null result: %v", err)
 	}
 }

@@ -800,7 +800,8 @@ func relayForwardFenced(ctx context.Context, id, gen, resource string, in *http.
 	if err != nil {
 		return nil, err
 	}
-	return sendFenced(req, id, gen, resource, relayHTTP, relayCatalogHTTP)
+	return sendFenced(req, id, gen, resource, relayHTTP, relayCatalogHTTP,
+		func() error { return sourceFence(in, id) })
 }
 
 // relayRequest is the request relayForward sends.
@@ -859,6 +860,9 @@ func relayOpenExchange(ctx context.Context, r *http.Request, def ServerDef, targ
 		return nil, p
 	}
 	mc.attribute()
+	if sourceFence(r, def.ID) != nil {
+		return nil, relayChanged(def.ID)
+	}
 	resp, err := relayForward(fctx, relayClientFor(def), r, target, body, "", def.Headers)
 	if metered != nil {
 		metered(resp, err)

@@ -33,6 +33,8 @@ type fake struct {
 	onList func()
 	// redirect is where tools/call is sent on to.
 	redirect string
+	// announce sends tools/list_changed before the answer of a call.
+	announce bool
 	calls    []string // the arguments of each tools/call
 	hits     int      // requests of any kind
 
@@ -77,7 +79,7 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 	_ = json.Unmarshal(body, &req)
 	f.mu.Lock()
 	f.hits++
-	onList, redirect := f.onList, f.redirect
+	onList, redirect, announce := f.onList, f.redirect, f.announce
 	tools, result, elicit, hang, stream, onCall := strings.Join(f.tools, ","), f.result, f.elicit, f.hang, f.stream, f.onCall
 	if req.Method == "tools/call" {
 		f.calls = append(f.calls, string(req.Params.Arguments))
@@ -114,6 +116,10 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 			<-r.Context().Done()
 		case hang:
 			<-r.Context().Done()
+		case announce:
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n"+
+				"data: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":%s}\n\n", req.ID, result)
 		default:
 			answer(result)
 		}

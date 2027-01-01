@@ -44,6 +44,7 @@ type Service struct {
 	mu      sync.Mutex // the store and the fields below; never held across a call
 	pending map[string]pendingRun
 	reading map[string]bool // sources being read
+	swept   bool            // unnamed results were removed
 }
 
 // Call is what a member names: a server, a tool and fixed arguments.
@@ -255,6 +256,23 @@ func (s *Service) same(serverID, hash, signIn string) error {
 	return nil
 }
 
+// current is the last look before something is shown or published: the binding as the registry
+// holds it now, then the switch, with nothing slow after it.
+func (s *Service) current(serverID, hash, signIn string) (mcpreg.SourceServer, error) {
+	srv, err := s.server(serverID)
+	switch {
+	case err != nil:
+		return srv, err
+	case serverHash(srv.Def) != hash:
+		return srv, Failure(ReasonServer)
+	case srv.SignIn != signIn:
+		return srv, Failure(ReasonSignIn)
+	case !s.allowed():
+		return srv, Failure(ReasonTenantOff)
+	}
+	return srv, nil
+}
+
 // Run makes a call by hand and keeps it, for Save to store exactly it.
 func (s *Service) Run(ctx context.Context, in Call) (RunResult, error) {
 	var none RunResult
@@ -277,6 +295,10 @@ func (s *Service) Run(ctx context.Context, in Call) (RunResult, error) {
 		if err != nil {
 			return Failure(ReasonFailed)
 		}
+		// read asks again when the list changes: what the call was made with stays the run's.
+		if h := digest(b); p.toolHash != "" && h != p.toolHash {
+			return Failure(ReasonTool)
+		}
 		p.toolHash, mode = digest(b), toolMode(def)
 		return allowedMode(mode, c.ReadOnly)
 	}, func() error { return s.same(c.ServerID, p.serverHash, p.signIn) })
@@ -295,10 +317,7 @@ func (s *Service) Run(ctx context.Context, in Call) (RunResult, error) {
 	// Last, so that a switch or a sign-in changed since the answer came shows nothing of it.
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.allowed() {
-		return none, Failure(ReasonTenantOff)
-	}
-	if err := s.same(c.ServerID, p.serverHash, p.signIn); err != nil {
+	if _, err := s.current(c.ServerID, p.serverHash, p.signIn); err != nil {
 		return none, err
 	}
 	out.RunID = newID()
@@ -312,8 +331,10 @@ func (s *Service) preview(r Record) Preview {
 	if !utf8.ValidString(text) {
 		text = strings.ToValidUTF8(text, "�")
 	}
-	if s.secret(r.body) {
-		return Preview{Key: r.Key, Withheld: true}
+	for _, part := range append([][]byte{r.body}, r.parts...) {
+		if s.secret(part) {
+			return Preview{Key: r.Key, Withheld: true}
+		}
 	}
 	if rs := []rune(text); len(rs) > maxPreview {
 		text = string(rs[:maxPreview]) + "…"
@@ -394,17 +415,6 @@ func (s *Service) Save(runID string, in Call) (View, error) {
 	} else {
 		f.Sources = append(f.Sources, src)
 	}
-	// The last look before the commit: the wait for the lock may have been long.
-	if !s.allowed() {
-		return none, Failure(ReasonTenantOff)
-	}
-	if err := s.same(c.ServerID, p.serverHash, p.signIn); err != nil {
-		return none, err
-	}
-	srv, err := s.server(c.ServerID)
-	if err != nil {
-		return none, err
-	}
 	res := p.result
 	res.SourceID, res.SavedAt = src.ID, src.SavedAt
 	// Beside the earlier save's result, which stays until the metadata names the new one.
@@ -412,7 +422,11 @@ func (s *Service) Save(runID string, in Call) (View, error) {
 	if err := writeJSONFile(path, res); err != nil {
 		return none, err
 	}
-	if err := s.saveLocked(f); err != nil {
+	var srv mcpreg.SourceServer
+	if err := writeJSONChecked(s.path(), f, func() (err error) {
+		srv, err = s.current(c.ServerID, p.serverHash, p.signIn)
+		return err
+	}); err != nil {
 		_ = os.Remove(path)
 		return none, err
 	}

@@ -97,15 +97,15 @@ func dated(args json.RawMessage, now time.Time, loc *time.Location) (json.RawMes
 			n, _ := strconv.Atoi(strings.TrimPrefix(g[1], "+"))
 			switch g[2] {
 			case ":start", ":end":
-				first, next := firstInstant(day(n), loc), firstInstant(day(n+1), loc)
-				if !first.Before(next) {
+				first, last, ok := daySpan(day(n), loc)
+				if !ok {
 					missing = true // the zone skipped the whole date
 					return p
 				}
 				if g[2] == ":start" {
 					return first.Format(time.RFC3339)
 				}
-				return next.Add(-time.Second).Format(time.RFC3339)
+				return last.Format(time.RFC3339)
 			}
 			return day(n).Format(time.DateOnly)
 		})
@@ -116,21 +116,31 @@ func dated(args json.RawMessage, now time.Time, loc *time.Location) (json.RawMes
 	return encode(v)
 }
 
-// firstInstant is the first second at which loc's clock shows date's day or a later one. Not
-// time.Date at 00:00: where summer time starts at midnight that hour does not exist, and the
-// answer lands on the day before.
-func firstInstant(date time.Time, loc *time.Location) time.Time {
-	want := date.Format(time.DateOnly)
-	lo, hi := date.Unix()-48*3600, date.Unix()+48*3600
-	for lo < hi {
-		mid := lo + (hi-lo)/2
-		if time.Unix(mid, 0).In(loc).Format(time.DateOnly) < want {
-			lo = mid + 1
-		} else {
-			hi = mid
+// daySpan is the first and the last second at which loc's clock shows date (a UTC noon); ok is
+// false when it never does. Not time.Date, and not a search: a clock set forward at midnight has
+// no 00:00, and one set back across midnight shows the earlier date a second time. Within one
+// offset the clock only runs forward, so each such stretch is intersected with the date.
+func daySpan(date time.Time, loc *time.Location) (first, last time.Time, ok bool) {
+	midnight := date.Unix() - 12*3600 // of the date's wall clock, read as if UTC
+	end := midnight + 72*3600
+	for t := midnight - 48*3600; t < end; {
+		at := time.Unix(t, 0).In(loc)
+		_, off := at.Zone()
+		_, bound := at.ZoneBounds()
+		next := end
+		if !bound.IsZero() && bound.Unix() < end {
+			next = max(bound.Unix(), t+1)
 		}
+		from, to := max(t, midnight-int64(off)), min(next, midnight+24*3600-int64(off))
+		if from < to {
+			if !ok {
+				first, ok = time.Unix(from, 0).In(loc), true
+			}
+			last = time.Unix(to-1, 0).In(loc)
+		}
+		t = next
 	}
-	return time.Unix(lo, 0).In(loc)
+	return first, last, ok
 }
 
 // walk applies f to every string value of v; object keys are left alone.

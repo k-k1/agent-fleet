@@ -66,17 +66,49 @@ func (s *Service) resultPath(id string, savedAt int64) string {
 func (s *Service) loadLocked() (file, error) {
 	var f file
 	b, err := os.ReadFile(s.path())
-	if errors.Is(err, fs.ErrNotExist) {
-		return f, nil
-	}
-	if err != nil {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
 		return f, err
+	default:
+		if err := json.Unmarshal(b, &f); err != nil {
+			return f, err
+		}
 	}
-	err = json.Unmarshal(b, &f)
-	return f, err
+	s.sweepLocked(f)
+	return f, nil
 }
 
-func writeJSONFile(path string, v any) error {
+// sweepLocked removes, once in the process's life, the raw results f does not name: a process
+// that stopped between writing a result and naming it leaves one no later save would touch. Only
+// after a successful read, so an unreadable file never costs a result.
+func (s *Service) sweepLocked(f file) {
+	if s.swept {
+		return
+	}
+	s.swept = true
+	named := map[string]bool{}
+	for _, x := range f.Sources {
+		named[s.resultPath(x.ID, x.SavedAt)] = true
+	}
+	dir := filepath.Join(s.Dir, "results")
+	all, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		s.logf("the results could not be listed: %v", err)
+	}
+	for _, e := range all {
+		if p := filepath.Join(dir, e.Name()); !named[p] {
+			if err := os.Remove(p); err != nil {
+				s.logf("a result could not be removed: %v", err)
+			}
+		}
+	}
+}
+
+func writeJSONFile(path string, v any) error { return writeJSONChecked(path, v, nil) }
+
+// writeJSONChecked publishes v at path only if check, run once v is staged beside it, agrees.
+func writeJSONChecked(path string, v any, check func() error) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -84,7 +116,7 @@ func writeJSONFile(path string, v any) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	return fstore.WriteFileAtomic(path, b, 0o600)
+	return fstore.WriteFileAtomicChecked(path, b, 0o600, check)
 }
 
 func (s *Service) saveLocked(f file) error { return writeJSONFile(s.path(), f) }

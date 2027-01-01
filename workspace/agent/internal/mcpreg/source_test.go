@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
@@ -100,6 +101,7 @@ func TestRelayDeclaresNoElicitationForSources(t *testing.T) {
 func TestRelayHoldsASourceToItsSignInAndAddress(t *testing.T) {
 	up := newUpstream(t, jsonAnswer(func(_ int, id string) string { return completeFor(id) }))
 	e := newRelayEnv(t, up)
+	assistantSwitch(t, true)
 	got, err := SourceServers()
 	if err != nil {
 		t.Fatal(err)
@@ -180,5 +182,74 @@ func TestRelayTellsASourceOfAConfirmationAsOne(t *testing.T) {
 	resp := e.do(http.MethodPost, relayPath()+"?"+RelayViaParam+"="+callerSource, strings.NewReader(call), sseHeaders)
 	if b := readAll(t, resp); !strings.Contains(b, `"resultType":"input_required"`) {
 		t.Fatalf("the source was told %q", b)
+	}
+}
+
+func assistantSwitch(t *testing.T, on bool) {
+	t.Helper()
+	if _, err := saveTenantCache(nil, time.Now().Unix(), tenantSwitches{Assistant: on}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A source's connection made while it was allowed sends nothing once the tenant switch is off or
+// the server is not offered to assistants, for a signed-in server and a catalog-open one alike. A
+// session's request is held to neither.
+func TestRelaySendFenceOfASource(t *testing.T) {
+	up := newUpstream(t, jsonAnswer(func(_ int, id string) string { return completeFor(id) }))
+	e := newRelayEnv(t, up)
+	ref := secrets.MCPCatalogRef{Registry: "r", Name: "com.example/open", Version: "1", URL: up.srv.URL + "/open", NoOAuth: true}
+	open, err := create(ServerDef{Name: "open", Transport: TransportHTTP, URL: ref.URL, Enabled: true,
+		Targets: Targets{Session: true, Assistant: true}, CatalogRef: &ref})
+	if err != nil {
+		t.Fatal(err)
+	}
+	offer := func(id string, on bool) {
+		if err := secrets.Update(func(s *secrets.Data) error {
+			for i := range s.MCP {
+				if s.MCP[i].ID == id {
+					s.MCP[i].Targets.Assistant = on
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{relayTestID, open.ID} {
+		assistantSwitch(t, true)
+		got, err := SourceServers()
+		if err != nil {
+			t.Fatal(err)
+		}
+		bind := got[id].Dial.Headers[relayBindHeader]
+		if bind == "" {
+			t.Fatalf("%s: no binding", id)
+		}
+		send := func(hdr map[string]string, via string) (int, int) {
+			before := up.count()
+			resp := e.do(http.MethodPost, relayPathPrefix+id+via, strings.NewReader(elicitCallBody), hdr)
+			readAll(t, resp)
+			return resp.StatusCode, up.count() - before
+		}
+		source := func() (int, int) {
+			return send(map[string]string{relayBindHeader: bind}, "?"+RelayViaParam+"="+callerSource)
+		}
+		if status, n := source(); status != http.StatusOK || n != 1 {
+			t.Fatalf("%s allowed: %d, %d upstream", id, status, n)
+		}
+		assistantSwitch(t, false)
+		if status, n := source(); status != http.StatusBadGateway || n != 0 {
+			t.Errorf("%s with the switch off: %d, %d upstream", id, status, n)
+		}
+		if status, n := send(nil, ""); status != http.StatusOK || n != 1 {
+			t.Errorf("%s a session: %d, %d upstream", id, status, n)
+		}
+		assistantSwitch(t, true)
+		offer(id, false)
+		if status, n := source(); status != http.StatusBadGateway || n != 0 {
+			t.Errorf("%s not offered to assistants: %d, %d upstream", id, status, n)
+		}
+		offer(id, true)
 	}
 }

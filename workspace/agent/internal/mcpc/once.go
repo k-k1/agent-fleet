@@ -61,6 +61,17 @@ func asksForPerson(method string) bool {
 	return method == "elicitation/create" || method == "sampling/createMessage"
 }
 
+// validAnswer reports whether a response is one: JSON-RPC 2.0, with a result or an error and not
+// both, the result an object. "result":null would otherwise read as an empty success.
+func validAnswer(m rpcMsg) bool {
+	if m.JSONRPC != "2.0" || (m.Result != nil) == (m.Error != nil) {
+		return false
+	}
+	return m.Result == nil || bytes.HasPrefix(bytes.TrimSpace(m.Result), []byte("{"))
+}
+
+var errBadAnswer = errors.New("mcpc: the response is not a JSON-RPC answer")
+
 // ConnectBounded dials def for one read. ctx bounds the handshake and tools/list; no message may
 // be longer than maxMessage bytes.
 func ConnectBounded(ctx context.Context, def mcpreg.ServerDef, maxMessage int) (*Server, error) {
@@ -224,7 +235,14 @@ func (h *httpConn) take(m rpcMsg, id json.RawMessage) (bool, error) {
 			return false, ErrConfirmation
 		}
 	case id != nil && bytes.Equal(m.ID, id):
-		return m.Result != nil || m.Error != nil, nil
+		// One with neither is passed over; anything else that answers the id ends the wait.
+		switch {
+		case m.Result == nil && m.Error == nil:
+			return false, nil
+		case !validAnswer(m):
+			return false, errBadAnswer
+		}
+		return true, nil
 	}
 	return false, nil
 }

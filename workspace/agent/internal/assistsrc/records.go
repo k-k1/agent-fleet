@@ -18,6 +18,9 @@ type Record struct {
 	Version string `json:"version"`
 	// body is what the preview is cut from.
 	body []byte
+	// parts are scanned too, each by itself: a body joined from text and structured form does not
+	// parse as one.
+	parts [][]byte
 }
 
 // records keys what a result holds: one record per element when the result has structure and every
@@ -53,7 +56,8 @@ func records(source string, a mcpc.Answer) (keyedBy string, recs []Record, trunc
 		structured = whole[len(a.Text):]
 	}
 	d := digest([]byte(source), []byte(KeyedByResult), []byte(a.Text), structured)
-	return KeyedByResult, []Record{{Key: d[:32], Version: d[:32], body: whole}}, false
+	return KeyedByResult, []Record{{Key: d[:32], Version: d[:32], body: whole,
+		parts: [][]byte{[]byte(a.Text), structured}}}, false
 }
 
 // listOf finds the records of a structured result: an array, the one array of objects an object
