@@ -35,6 +35,8 @@ export const schedules = {
   "sched.arch_confirm_other": "{count} 件をアーカイブ",
   "sched.arch_progress": "アーカイブ中… {done} / {total}",
   "sched.arch_result": "アーカイブ：{archived}件 · スキップ：{skipped}件 · 失敗：{failed}件",
+  "sched.arch_reason_run_blocked": "同じ実行にアーカイブできないセッションがあります",
+  "sched.arch_resumed_note": "アーカイブの途中で再開されたセッションは動いたまま残ります。同じ実行のほかのセッションは、先にアーカイブされることがあります。",
   "sched.arch_managed": "マネージドのセッションは停止を確認できないためスキップします。各セッションのメニューから1件ずつアーカイブしてください。",
   "sched.arch_reason_reused": "スケジュールが次の実行で再利用します",
   "sched.arch_reason_run_live": "同じ実行のセッションがまだ動いています",

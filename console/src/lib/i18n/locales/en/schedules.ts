@@ -37,6 +37,8 @@ export const schedules: Record<keyof typeof jaSchedules, string> = {
   "sched.arch_confirm_other": "Archive {count} sessions",
   "sched.arch_progress": "Archiving… {done} / {total}",
   "sched.arch_result": "Archived: {archived} · Skipped: {skipped} · Failed: {failed}",
+  "sched.arch_reason_run_blocked": "a session of its run cannot be archived",
+  "sched.arch_resumed_note": "A session resumed while archiving stays running; the rest of its run may already be archived.",
   "sched.arch_managed": "Managed sessions are skipped because their stop cannot be proven. Archive them one at a time from their menu.",
   "sched.arch_reason_reused": "a schedule reuses it for its next runs",
   "sched.arch_reason_run_live": "a session of its run is still running",

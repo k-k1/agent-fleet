@@ -2,7 +2,8 @@
 // tree). Live runs first with their spawned sessions one level under; finished runs fold into
 // "Finished N". A click opens the session; the session menu and the fold's bulk archives are on the
 // right-click (useMenuTrigger).
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { getFoldScopeRev, subscribeFoldScope } from "../../lib/foldStore.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { useT } from "../../lib/i18n/index.ts";
 import { displayName } from "../../lib/sessionview.ts";
@@ -97,12 +98,17 @@ export function ScheduledRunList({
   const running = wsRunning(useWorkspaceStore((s) => s.state));
   const trigger = useMenuTrigger();
   const [menu, setMenu] = useState<EndedMenuAt | null>(null);
+  const rev = useSyncExternalStore(subscribeFoldScope, getFoldScopeRev);
+  useEffect(() => setMenu(null), [running, rev]);
+  useEffect(() => {
+    if (menu && !menu.anchor.isConnected) setMenu(null);
+  });
   if (runs.length === 0) return null;
   const live = runs.filter((r) => r.live);
   const ended = runs.filter((r) => !r.live);
   const toggle = () => setShowEnded((v) => !v);
   return (
-    <SessionLinkMenuHost>
+    <SessionLinkMenuHost resetKey={`${rev}:${running}`}>
       <ul className="sched-sess-list">
         {live.map((r) => (
           <Item key={r.root.name} run={r} />

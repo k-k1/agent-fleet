@@ -29,7 +29,7 @@ import { useWorkspaceStore, wsRunning } from "../../core/store/workspace.ts";
 import { agentOf } from "../../agents/registry.ts";
 import { openSessionChat, openSessionTerminal, openSessionFromList } from "../sessions/open.ts";
 import { SessionRefLink } from "../sessions/SessionRefLink.tsx";
-import { useShelf } from "../sessions/useShelf.ts";
+import { useShelfRead } from "../sessions/useShelf.ts";
 import { ScheduledRunList, ScheduledSessions, useScheduledRuns } from "./ScheduledSessions.tsx";
 import { groupRunsBySchedule, type ScheduledRun } from "./scheduledSessions.ts";
 import { useSessionsStore } from "../sessions/store.ts";
@@ -130,9 +130,10 @@ function openRunSession(agentKind: string | undefined, name: string): void {
 /** An assistant fire records a conversation slug where the others record a session name. */
 const isConvSlug = (name: string) => /^a[a-z2-7]{6}$/.test(name);
 
-/** The sessions of the listed runs that are on the shelf. Nothing is claimed while the shelf cannot
- * answer (a stopped workspace, the list not read yet). */
-function useArchivedRunSessions(runs: ScheduleRun[] | undefined, tenant: string): ReadonlySet<string> {
+/** The sessions of the listed runs that are off the live list: on the shelf, or still being looked
+ * up there. Nothing is claimed while the shelf cannot answer (a stopped workspace, the session list
+ * not read yet, a failed read). */
+function useArchivedRunSessions(runs: ScheduleRun[] | undefined, tenant: string): { archived: ReadonlySet<string>; checking: ReadonlySet<string> } {
   const sessions = useSessionsStore((s) => s.sessions);
   const loaded = useSessionsStore((s) => s.loaded);
   const running = wsRunning(useWorkspaceStore((s) => s.state));
@@ -141,11 +142,11 @@ function useArchivedRunSessions(runs: ScheduleRun[] | undefined, tenant: string)
     const live = new Set(sessions.map((x) => x.name));
     return [...new Set((runs ?? []).map((r) => r.session ?? "").filter((n) => n && !isConvSlug(n) && !live.has(n)))];
   }, [runs, sessions, loaded]);
-  const shelf = useShelf(missing, running, tenant);
+  const shelf = useShelfRead(missing, running, tenant);
   return useMemo(() => {
-    const shelved = new Set((shelf ?? []).map((x) => x.name));
-    return new Set(missing.filter((n) => shelved.has(n)));
-  }, [shelf, missing]);
+    const shelved = new Set((shelf.sessions ?? []).map((x) => x.name));
+    return { archived: new Set(missing.filter((n) => shelved.has(n))), checking: new Set(shelf.pending ? missing : []) };
+  }, [shelf.sessions, shelf.pending, missing]);
 }
 
 interface ScheduleRowProps {
@@ -208,7 +209,7 @@ function ScheduleRow({ tenant, s, rowBusy, detailHeld, runsOpen, runs, sessionRu
   });
 
   const warnTarget = isWarnState(targetState);
-  const archivedRuns = useArchivedRunSessions(runsOpen ? runs : undefined, tenant);
+  const shelved = useArchivedRunSessions(runsOpen ? runs : undefined, tenant);
   // While the menu is open the history is (re)read whenever the schedule's last run moves, so a run
   // that fires under an open menu is never answered with the history from before it.
   useEffect(() => {
@@ -392,8 +393,8 @@ function ScheduleRow({ tenant, s, rowBusy, detailHeld, runsOpen, runs, sessionRu
           ) : (
             runs.map((run, i) => {
               const manual = isManualRun(run.trigger);
-              const archived = !!run.session && archivedRuns.has(run.session);
-              const openable = !!run.session && !archived;
+              const archived = !!run.session && shelved.archived.has(run.session);
+              const openable = !!run.session && !archived && !shelved.checking.has(run.session);
               const teams = teamsRunLine(run.teams);
               return (
                 <div

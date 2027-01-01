@@ -3,13 +3,17 @@
 // to POST /api/sessions/archive-stopped, which skips (never stops) one resumed since.
 //
 // The schedule list is read when the dialog opens and again before sending: it says which sessions a
-// schedule reuses, and without it nothing is sent.
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+// schedule reuses, and without it nothing is sent. Each request is planned again from the stores as
+// they are then; the Agent judges one name at a time, so a session resumed after that is left running
+// while the rest of its run is archived.
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Modal } from "../../ui/Modal.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { useT, tCount } from "../../lib/i18n/index.ts";
 import { displayName } from "../../lib/sessionview.ts";
-import { useActiveWorkingSet } from "../../lib/workingSetsStore.ts";
+import { activeWorkingSet, useActiveWorkingSet } from "../../lib/workingSetsStore.ts";
+import { getSettings } from "../../lib/settings.ts";
+import { useWorkspaceStore, wsRunning } from "../../core/store/workspace.ts";
 import { foldScopeKey, getFoldScopeRev, subscribeFoldScope } from "../../lib/foldStore.ts";
 import { useLayoutStore } from "../../layout/store.ts";
 import { useReposStore } from "../repos/store.ts";
@@ -22,12 +26,26 @@ import { buildScheduledRuns } from "./scheduledSessions.ts";
 import { planArchiveFinished, reusedSessions, type FinishedSkipReason } from "./archiveFinished.ts";
 import { useArchiveFinishedTarget, type ArchiveFinishedTarget } from "./archiveFinishedStore.ts";
 
+/** How long the schedule list may take before it counts as unread. */
+export const SCHEDULES_READ_MS = 20_000;
+
 async function readReused(): Promise<ReadonlySet<string> | null> {
+  let timer = 0;
+  const limit = new Promise<null>((resolve) => {
+    timer = window.setTimeout(() => resolve(null), SCHEDULES_READ_MS);
+  });
+  const ask = (async () => {
+    try {
+      const { items } = readScheduleList(await scheduleList());
+      return items ? reusedSessions(items) : null;
+    } catch {
+      return null;
+    }
+  })();
   try {
-    const { items } = readScheduleList(await scheduleList());
-    return items ? reusedSessions(items) : null;
-  } catch {
-    return null;
+    return await Promise.race([ask, limit]);
+  } finally {
+    window.clearTimeout(timer);
   }
 }
 
@@ -44,6 +62,7 @@ function ArchiveFinishedDialog({ target }: { target: ArchiveFinishedTarget }) {
       case "reused": return tr("sched.arch_reason_reused");
       case "run_live": return tr("sched.arch_reason_run_live");
       case "run_waits": return tr("sched.arch_reason_run_waits");
+      case "run_blocked": return tr("sched.arch_reason_run_blocked");
       default: return words(code);
     }
   };
@@ -61,12 +80,21 @@ function ArchiveFinishedDialog({ target }: { target: ArchiveFinishedTarget }) {
   const wset = useActiveWorkingSet();
   // undefined: being read; null: the read failed.
   const [reused, setReused] = useState<ReadonlySet<string> | null | undefined>(undefined);
+  const running = wsRunning(useWorkspaceStore((s) => s.state));
+  // Closing while the list is read again must stop the send that follows it.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const load = useCallback(() => {
     setReused(undefined);
     void readReused().then(setReused);
   }, []);
   useEffect(load, [load]);
-  const [phase, setPhase] = useState<"ask" | "running" | "done">("ask");
+  const [phase, setPhase] = useState<"ask" | "checking" | "running" | "done">("ask");
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [outcome, setOutcome] = useState<ArchiveOutcome>(EMPTY_OUTCOME);
   // Names and titles as they were asked about: an archived session leaves the list.
@@ -78,39 +106,72 @@ function ArchiveFinishedDialog({ target }: { target: ArchiveFinishedTarget }) {
   );
   const busy = phase === "running";
 
+  /** The plan as the stores are now: what was counted can only shrink. */
+  const planNow = (reusedNow: ReadonlySet<string>) => {
+    const list = useSessionsStore.getState().sessions;
+    return planArchiveFinished(
+      new Set(target.roots),
+      buildScheduledRuns(list, activeWorkingSet(getSettings()), useReposStore.getState().repos),
+      buildScheduledRuns(list),
+      reusedNow,
+    );
+  };
+  /** Nothing more may be sent: closed, another member or tenant, or no Agent to ask. */
+  const gone = () => !mounted.current || getFoldScopeRev() !== rev || !wsRunning(useWorkspaceStore.getState().state);
+
   const run = async () => {
-    // What the member sees counted on the button is what may be sent: the fresh read only takes away.
-    const counted = plan.eligible.map((s) => s.name);
-    if (counted.length === 0 || busy) return;
+    const counted = new Set(plan.eligible.map((s) => s.name));
+    if (counted.size === 0 || phase !== "ask") return;
     setAsked(new Map([...plan.eligible, ...plan.skipped.map((k) => k.session)].map((s) => [s.name, displayName(s)])));
-    setPhase("running");
-    setProgress({ done: 0, total: counted.length });
+    setPhase("checking");
     const fresh = await readReused();
-    if (getFoldScopeRev() !== rev) return;
-    if (!fresh) {
-      setReused(null);
+    if (!mounted.current || getFoldScopeRev() !== rev) return;
+    if (!fresh || gone()) {
+      if (!fresh) setReused(null);
       setPhase("ask");
       return;
     }
-    const sent = counted.filter((n) => !fresh.has(n));
-    let acc = addResults(EMPTY_OUTCOME, [
-      ...plan.skipped.map((k) => ({ name: k.session.name, outcome: "skipped" as const, reason: k.reason })),
-      ...counted.filter((n) => fresh.has(n)).map((name) => ({ name, outcome: "skipped" as const, reason: "reused" })),
-    ]);
+    setPhase("running");
+    // A run travels in one request, so that it is judged at one moment.
+    const batches: string[][] = [];
+    for (const r of plan.runs) {
+      const names = r.sessions.map((s) => s.name);
+      const last = batches[batches.length - 1];
+      if (last && last.length + names.length <= ARCHIVE_BATCH) last.push(...names);
+      else batches.push(...archiveBatches(names, ARCHIVE_BATCH));
+    }
+    const total = counted.size;
+    let acc = addResults(EMPTY_OUTCOME, plan.skipped.map((k) => ({ name: k.session.name, outcome: "skipped" as const, reason: k.reason })));
     let done = 0;
     setOutcome(acc);
-    for (const batch of archiveBatches(sent, ARCHIVE_BATCH)) {
-      // A switch while it runs: the rest belongs to the scope the member left.
+    setProgress({ done, total });
+    for (const batch of batches) {
       if (getFoldScopeRev() !== rev) return;
-      const body = await postArchiveStopped(batch);
-      if (getFoldScopeRev() !== rev) return;
-      const results = resultsOf(batch, body);
-      for (const r of results) if (r.outcome === "archived") useLayoutStore.getState().closeSessionPanes(r.name);
-      acc = addResults(acc, results);
+      // No Agent to ask any more: the rest is reported as unanswered, not dropped from the count.
+      if (gone()) {
+        acc = addResults(acc, batch.map((name) => ({ name, outcome: "failed" as const, reason: "no_answer" })));
+        setOutcome(acc);
+        continue;
+      }
+      const now = planNow(fresh);
+      const still = new Set(now.eligible.map((s) => s.name));
+      const send = batch.filter((n) => still.has(n));
+      const why = new Map(now.skipped.map((k) => [k.session.name, k.reason]));
+      // Left since it was counted: resumed, its run resumed, reused now, or off the list.
+      acc = addResults(acc, batch.filter((n) => !still.has(n)).map((name) => ({ name, outcome: "skipped" as const, reason: why.get(name) ?? "not_found" })));
+      if (send.length) {
+        const body = await postArchiveStopped(send);
+        // A switch while it was out: the answer is about the scope the member left.
+        if (getFoldScopeRev() !== rev) return;
+        const results = resultsOf(send, body);
+        for (const r of results) if (r.outcome === "archived") useLayoutStore.getState().closeSessionPanes(r.name);
+        acc = addResults(acc, results);
+      }
       done += batch.length;
       setOutcome(acc);
-      setProgress({ done, total: sent.length });
+      setProgress({ done, total });
     }
+    if (getFoldScopeRev() !== rev) return;
     // In the background: a read that stalls must not hold the result or Close.
     void useSessionsStore.getState().refresh();
     setPhase("done");
@@ -155,6 +216,7 @@ function ArchiveFinishedDialog({ target }: { target: ArchiveFinishedTarget }) {
           </>
         )}
         {reused && managed && <p>{tr("sched.arch_managed")}</p>}
+        {reused && phase !== "done" && plan.eligible.length > 0 && <p>{tr("sched.arch_resumed_note")}</p>}
       </div>
       <footer className="ui-modal-foot">
         {reused === null && <Button onClick={load}>{tr("sched.retry")}</Button>}
@@ -162,7 +224,7 @@ function ArchiveFinishedDialog({ target }: { target: ArchiveFinishedTarget }) {
           {phase === "done" ? tr("common.close") : tr("common.cancel")}
         </Button>
         {phase !== "done" && (
-          <Button variant="primary" onClick={() => void run()} disabled={busy || !reused || plan.eligible.length === 0}>
+          <Button variant="primary" onClick={() => void run()} disabled={phase !== "ask" || !reused || !running || plan.eligible.length === 0}>
             {tCount("sched.arch_confirm", plan.eligible.length)}
           </Button>
         )}

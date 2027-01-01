@@ -57,4 +57,3 @@ export async function postArchiveStopped(names: string[]): Promise<unknown> {
     window.clearTimeout(timer);
   }
 }
-

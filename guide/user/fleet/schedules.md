@@ -95,9 +95,10 @@ The same on **Finished N** offers two bulk archives of that list's finished runs
 Both first show how many sessions will be archived and which are left, with the reason. Archived sessions can be restored from the archive, and the run history stays. Left as they are:
 
 - every session of a run in which one still runs or waits for you
-- a session a schedule reuses for its next runs
-- locked sessions, sessions being moved, terminal logins
-- Managed sessions and OpenCode terminals, whose stop cannot be confirmed: archive them one at a time from their menu
+- every session of a run in which one cannot be archived: locked, being moved, a terminal, or a Managed session or OpenCode terminal, whose stop cannot be confirmed. Archive those one at a time from their menu
+- a session a schedule reuses for its next runs. The sessions it started can still be archived; if the reused one is itself a session another started, its whole run is left
+
+A run is checked again just before it is sent. A session resumed after that stays running, while the rest of its run may already be archived.
 
 With a working set chosen, only what the view shows is counted and archived. The menus are not offered while the workspace is stopped.
 

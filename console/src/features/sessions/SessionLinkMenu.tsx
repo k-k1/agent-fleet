@@ -34,7 +34,12 @@ type MenuState = { name: string; x: number; y: number; open: boolean };
  *  whether it did. A dialog hosting the links uses it for the device's Back, so the press closes
  *  the menu rather than the dialog. The menu takes no history entry of its own: an action that
  *  navigates (the generated-images gallery) would leave that entry in front of its own. */
-export function SessionLinkMenuHost({ children, closeRef }: { children: ReactNode; closeRef?: MutableRefObject<(() => boolean) | null> }) {
+export function SessionLinkMenuHost({ children, closeRef, resetKey }: {
+  children: ReactNode;
+  closeRef?: MutableRefObject<(() => boolean) | null>;
+  /** A change discards an open menu and what it owns: the caller's conditions for offering it are gone. */
+  resetKey?: string;
+}) {
   const tr = useT();
   const toast = useToast();
   const [menu, setMenu] = useState<MenuState | null>(null);
@@ -69,6 +74,17 @@ export function SessionLinkMenuHost({ children, closeRef }: { children: ReactNod
     },
     [toast, tr],
   );
+
+  const key = useRef(resetKey);
+  useEffect(() => {
+    if (key.current === resetKey) return;
+    key.current = resetKey;
+    setMenu(null);
+  }, [resetKey]);
+  // The row the menu hangs from left the screen: a refresh, the working set, a fold.
+  useEffect(() => {
+    if (menu?.open && anchorRef.current && !anchorRef.current.isConnected) setMenu({ ...menu, open: false });
+  });
 
   useCloseOnAnchorScroll(anchorRef, !!menu && menu.open, () => setMenu((m) => (m ? { ...m, open: false } : m)));
 

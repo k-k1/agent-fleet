@@ -15,8 +15,8 @@ const scheduleRuns = vi.fn(async () => ({ runs: [] }));
 const schedulePause = vi.fn();
 const scheduleRunNow = vi.fn();
 const scheduleDelete = vi.fn();
-const shelf = vi.fn((): unknown => null);
-vi.mock("../sessions/useShelf.ts", () => ({ useShelf: () => shelf() }));
+const shelf = vi.fn((): unknown => ({ sessions: null, pending: false }));
+vi.mock("../sessions/useShelf.ts", () => ({ useShelf: () => null, useShelfRead: () => shelf() }));
 vi.mock("./api.ts", () => ({
   teamsPermission: async () => null,
   scheduleList: (...a: unknown[]) => scheduleList(...a),
@@ -1234,14 +1234,18 @@ describe("SchedulesSection run history of an archived session", () => {
     const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
     useWorkspaceStore.setState({ state: "running" });
     useSessionsStore.setState({ sessions: [], loaded: true });
-    shelf.mockReturnValue([{ name: "sgone01" }]);
+    shelf.mockReturnValue({ sessions: null, pending: true });
     await render();
     const main = () => host.querySelector<HTMLElement>(".sched-main")!;
     // An earlier test's reveal request opens the history on its own.
     if (main().getAttribute("aria-expanded") !== "true") await act(async () => main().click());
     await act(async () => void (await new Promise((r) => setTimeout(r, 5))));
-    const row = host.querySelector(".sched-run")!;
-    expect(row.textContent).toContain("Archived");
-    expect(row.getAttribute("role")).toBeNull();
+    const row = () => host.querySelector(".sched-run")!;
+    expect(row().getAttribute("role")).toBeNull(); // not before the shelf answered
+    expect(row().textContent).not.toContain("Archived");
+    shelf.mockReturnValue({ sessions: [{ name: "sgone01" }], pending: false });
+    await act(async () => useSessionsStore.setState({ sessions: [] }));
+    expect(row().textContent).toContain("Archived");
+    expect(row().getAttribute("role")).toBeNull();
   });
 });

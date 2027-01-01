@@ -1,5 +1,5 @@
 // The menu of a "Finished N" fold (#7634): the two bulk archives of that list's finished runs.
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "../../ui/Icon.tsx";
 import { useT } from "../../lib/i18n/index.ts";
@@ -9,7 +9,8 @@ import { useMenuRoving } from "../../lib/useMenuRoving.ts";
 import { useCloseOnAnchorScroll } from "../../lib/useCloseOnAnchorScroll.ts";
 import { KEEP_LATEST, finishedRoots } from "./archiveFinished.ts";
 import { useArchiveFinishedTarget } from "./archiveFinishedStore.ts";
-import type { ScheduledRun } from "./scheduledSessions.ts";
+import { buildScheduledRuns, type ScheduledRun } from "./scheduledSessions.ts";
+import { useSessionsStore } from "../sessions/store.ts";
 
 export interface EndedMenuAt {
   x: number;
@@ -36,10 +37,12 @@ export function EndedRunsMenu({ runs, at, onClose }: { runs: ScheduledRun[]; at:
   useLayoutEffect(() => {
     if (ref.current) placeFixed(ref.current, at.x, at.y, document.querySelector<HTMLElement>(".app-rail"));
   });
-  const few = finishedRoots(runs, KEEP_LATEST).length === 0;
+  const sessions = useSessionsStore((s) => s.sessions);
+  const all = useMemo(() => buildScheduledRuns(sessions), [sessions]);
+  const few = finishedRoots(runs, all, KEEP_LATEST).length === 0;
   const choose = (keep: number) => {
     close();
-    open({ roots: finishedRoots(runs, keep) });
+    open({ roots: finishedRoots(runs, all, keep) });
   };
   return createPortal(
     <ul className="ui-menu" ref={ref} role="menu" style={{ left: at.x, top: at.y }}>

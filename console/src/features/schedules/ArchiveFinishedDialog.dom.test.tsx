@@ -18,7 +18,7 @@ vi.mock("../../core/api/client.ts", async (orig) => ({
 vi.mock("./api.ts", () => ({ scheduleList }));
 
 const { ScheduledSessions, useScheduledRuns } = await import("./ScheduledSessions.tsx");
-const { ArchiveFinishedHost } = await import("./ArchiveFinishedDialog.tsx");
+const { ArchiveFinishedHost, SCHEDULES_READ_MS } = await import("./ArchiveFinishedDialog.tsx");
 const { useArchiveFinishedTarget } = await import("./archiveFinishedStore.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
@@ -150,6 +150,87 @@ it("opens both menus by a long press, without also opening or unfolding what was
   await press(host.querySelector(".sched-sess-main")!);
   expect(items().length).toBeGreaterThan(2);
   vi.useRealTimers();
+});
+
+/** The schedule list, held until the test answers it. */
+const held = () => {
+  let answerList: (v: unknown) => void = () => {};
+  scheduleList.mockImplementationOnce(() => new Promise((r) => (answerList = r)));
+  return (v: unknown = []) => act(async () => answerList(v));
+};
+const child = (name: string, of: string, extra: Partial<Session> = {}) => run(9, { name, origin: "session", originSession: of, ...extra });
+const openAll = async () => {
+  await context(fold());
+  await click(items()[0]);
+  await flush();
+};
+
+it("leaves a run resumed while the schedules were read again", async () => {
+  answer();
+  await render([run(1), child("c1", "r1"), run(2)]);
+  await openAll();
+  const answerList = held();
+  await click(confirm());
+  await act(async () => useSessionsStore.setState({ sessions: [run(1), child("c1", "r1", { alive: true }), run(2)] }));
+  await answerList();
+  await flush();
+  expect(sent()).toEqual([["r2"]]);
+  expect(dialog()!.textContent).toContain("Archived: 1 · Skipped: 2 · Failed: 0");
+});
+
+it("sends nothing once cancelled during that read, or when the workspace stopped meanwhile", async () => {
+  answer();
+  await render([run(1)]);
+  await openAll();
+  let answerList = held();
+  await click(confirm());
+  await click([...dialog()!.querySelectorAll("button")].find((b) => b.textContent === "Cancel")!);
+  expect(dialog()).toBeNull();
+  await answerList();
+
+  await openAll();
+  answerList = held();
+  await click(confirm());
+  await act(async () => useWorkspaceStore.setState({ state: "stopped" }));
+  await answerList();
+  await flush();
+  expect(raw).not.toHaveBeenCalled();
+  expect(confirm().disabled).toBe(true);
+});
+
+it("gives up on a schedule list that never answers", async () => {
+  await render([run(1)]);
+  await openAll();
+  held();
+  vi.useFakeTimers();
+  await click(confirm());
+  await act(async () => void (await vi.advanceTimersByTimeAsync(SCHEDULES_READ_MS)));
+  vi.useRealTimers();
+  expect(dialog()!.textContent).toContain("could not be read");
+  expect(raw).not.toHaveBeenCalled();
+});
+
+it("discards its menus on a stop, a switch and a row that left", async () => {
+  await render([run(1, { alive: true }), run(2)]);
+  for (const drop of [
+    () => useWorkspaceStore.setState({ state: "stopped" }),
+    () => setFoldScope({ user: "u", tenant: "t2" }),
+  ]) {
+    for (const opener of [() => host.querySelector(".sched-sess-main")!, fold]) {
+      useWorkspaceStore.setState({ state: "running" });
+      await flush();
+      await context(opener());
+      expect(items().length).toBeGreaterThan(0);
+      await act(async () => void drop());
+      await act(async () => useWorkspaceStore.setState({ state: "running" }));
+      expect(items()).toHaveLength(0);
+      await act(async () => setFoldScope({ user: "u", tenant: "t1" }));
+    }
+  }
+  await context(host.querySelector(".sched-sess-main")!);
+  await act(async () => useSessionsStore.setState({ sessions: [run(2)] }));
+  await act(async () => useSessionsStore.setState({ sessions: [run(1, { alive: true }), run(2)] }));
+  expect(items()).toHaveLength(0);
 });
 
 it("offers no menu while the workspace is stopped", async () => {
