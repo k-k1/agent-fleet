@@ -4,6 +4,8 @@
 -- that every change raises and a booking names.
 -- next_run is the booked instant (RFC3339 UTC) and next_day the local date it is for. last_day is the
 -- newest date a booking was taken for, and no date is taken twice.
+-- start_day and start_version are the booking a start was last decided for, which the Agent checks
+-- before it writes the summary of that day.
 -- Forward compatible: a new table nothing older reads.
 -- NOTE the migrator splits on the semicolon, so comments must not contain one.
 CREATE TABLE IF NOT EXISTS assistant_wake(
@@ -15,5 +17,7 @@ CREATE TABLE IF NOT EXISTS assistant_wake(
   version       INTEGER NOT NULL,
   next_run      TEXT NOT NULL,
   next_day      TEXT NOT NULL,
-  last_day      TEXT NOT NULL DEFAULT ''
+  last_day      TEXT NOT NULL DEFAULT '',
+  start_day     TEXT NOT NULL DEFAULT '',
+  start_version INTEGER NOT NULL DEFAULT 0
 )

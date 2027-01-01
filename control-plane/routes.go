@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -758,6 +760,28 @@ func registerAssistantFactRoutes(mux *http.ServeMux, cfg config, handoff session
 			switches.Internal(w, r, mv.MembershipID)
 		}
 	})
+	// The time zone is a display preference the Agent holds, and the summary's start is booked in it.
+	proxy := newAgentProxyAPI(cfg.mgr)
+	prefs := proxy.withResolved(proxy.rest)
+	followZone := withAgent(func(_ http.ResponseWriter, r *http.Request, mv store.MembershipView, agent schedsrv.AssistantAgent) {
+		switches.FollowZone(r.Context(), mv.MembershipID, agent)
+	})
+	prefsThenZone := func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, memberOriginMaxBody))
+		if err != nil {
+			writeAPIErr(w, &apiError{http.StatusRequestEntityTooLarge, "bad_request", "the request is too large"})
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		sw := &statusWriter{ResponseWriter: w}
+		prefs(sw, r)
+		// timeZone and browserTimeZone.
+		if sw.code() == http.StatusOK && bytes.Contains(body, []byte("imeZone")) {
+			followZone(discardResponse{}, r)
+		}
+	}
+	mux.HandleFunc("PUT /api/env/ui-prefs", prefsThenZone)
+	mux.HandleFunc("POST /api/env/ui-prefs/edit", prefsThenZone)
 	mux.HandleFunc("POST /api/assistant/answer", handoff.withExisting(handoff.assistantAnswer))
 	mux.HandleFunc("POST /api/assistant/start", handoff.withExisting(handoff.assistantStart))
 }
@@ -792,6 +816,13 @@ func (m *manager) signAssistantVoice(res *resolved, body []byte) string {
 	}
 	return mark
 }
+
+// discardResponse takes what a follow-up step would answer: the member's request was answered already.
+type discardResponse struct{}
+
+func (discardResponse) Header() http.Header         { return http.Header{} }
+func (discardResponse) Write(b []byte) (int, error) { return len(b), nil }
+func (discardResponse) WriteHeader(int)             {}
 
 func registerMemoRoutes(mux *http.ServeMux, cfg config) {
 	memosrv.RegisterRoutes(mux, newMemoCP(cfg.mgr))

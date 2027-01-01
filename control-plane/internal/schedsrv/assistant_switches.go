@@ -16,7 +16,10 @@ import (
 
 // The member's side of the start for the daily summary: the pause switch and the permission, held
 // here so that both can be changed while the workspace is stopped. Every change of them goes through
-// these handlers, and the Agent takes the switch over by GET /internal/assistant-switches.
+// these handlers. Where the Control Plane holds a member's switches it is the one place a change is
+// decided: it is recorded here before the Agent hears of it, and the Agent takes the pause switch and the
+// hour over by GET /internal/assistant-switches, so that a failure half way leaves no start that the
+// member stopped.
 
 var errAssistantWakeBusy = errors.New("the Assistant's switches kept changing")
 
@@ -48,11 +51,10 @@ type switchesReply struct {
 	Version int64 `json:"version"`
 	Wake    bool  `json:"wake"`
 	Paused  bool  `json:"paused"`
-}
-
-// voiceOff is the change of the pause switch, as the Agent's /assistant/voice takes it.
-type voiceOff struct {
-	Off bool `json:"off"`
+	Hour    int   `json:"hour"`
+	// StartDay and StartVersion are the booking a start was last decided for.
+	StartDay     string `json:"startDay,omitempty"`
+	StartVersion int64  `json:"startVersion,omitempty"`
 }
 
 type assistantWakeView struct {
@@ -102,7 +104,7 @@ func (s AssistantSwitches) Set(w http.ResponseWriter, r *http.Request, mv store.
 	if in.Wake != nil {
 		aerr = s.setWake(r.Context(), mv.MembershipID, *in.Wake, agent)
 	} else {
-		aerr = s.setPaused(r.Context(), mv.MembershipID, *in.Paused, agent)
+		aerr = s.setPaused(r.Context(), mv.MembershipID, *in.Paused)
 	}
 	if aerr != nil {
 		writeAPIErr(w, aerr)
@@ -162,41 +164,46 @@ func (s AssistantSwitches) setWake(ctx context.Context, membershipID string, wak
 	return nil
 }
 
-func (s AssistantSwitches) setPaused(ctx context.Context, membershipID string, paused bool, agent AssistantAgent) *APIError {
-	if _, found, err := s.Store.AssistantWakeOf(ctx, membershipID); err != nil {
+func (s AssistantSwitches) setPaused(ctx context.Context, membershipID string, paused bool) *APIError {
+	_, found, err := changeAssistantWake(ctx, s.Store, membershipID, s.Now(), false, func(x *store.AssistantWake) { x.Paused = paused })
+	if err != nil {
 		return internalErr(err)
-	} else if !found {
+	}
+	if !found {
 		return &APIError{http.StatusConflict, "assistant_wake_not_held", "change this while the workspace is running"}
 	}
-	// A running Agent takes it at once. One that is not asked takes it over when it starts.
-	if running(ctx, agent.RT) {
-		body, _ := json.Marshal(voiceOff{paused})
-		if status, _, err := s.askAgent(ctx, agent, http.MethodPost, "/assistant/voice", body); err != nil || status != http.StatusOK {
-			return &APIError{http.StatusBadGateway, "agent_unavailable", "the workspace did not take the change"}
-		}
-	}
-	if _, _, err := changeAssistantWake(ctx, s.Store, membershipID, s.Now(), false, func(x *store.AssistantWake) { x.Paused = paused }); err != nil {
-		return internalErr(err)
-	}
+	// The Agent asks before it speaks, so nothing has to reach it from here.
 	return nil
 }
 
-// Voice is POST /api/assistant/voice: the change goes to the Agent, and what it set of the switch and
-// the hour is recorded here. Only what the request names is taken from the answer: the rest of the
-// Agent's can be older than a change made while it was stopped.
+// Voice is POST /api/assistant/voice. What it sets of the pause switch and the hour is recorded here
+// first and then passed on with the rest.
 func (s AssistantSwitches) Voice(w http.ResponseWriter, r *http.Request, mv store.MembershipView, agent AssistantAgent) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxSwitchRequest))
 	var change struct {
 		Off  *bool `json:"off"`
 		Hour *int  `json:"hour"`
 	}
-	if err != nil || json.Unmarshal(body, &change) != nil {
-		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
+	if err != nil || json.Unmarshal(body, &change) != nil || change.Hour != nil && (*change.Hour < 0 || *change.Hour > 23) {
+		writeAPIErr(w, &APIError{http.StatusBadRequest, "bad_request", "invalid request"})
 		return
 	}
 	if !running(r.Context(), agent.RT) {
 		writeAPIErr(w, &APIError{http.StatusConflict, "workspace_starting", "the workspace must be running"})
 		return
+	}
+	if change.Off != nil || change.Hour != nil {
+		if _, _, err := changeAssistantWake(r.Context(), s.Store, mv.MembershipID, s.Now(), false, func(x *store.AssistantWake) {
+			if change.Off != nil {
+				x.Paused = *change.Off
+			}
+			if change.Hour != nil {
+				x.Hour = *change.Hour
+			}
+		}); err != nil {
+			writeAPIErr(w, internalErr(err))
+			return
+		}
 	}
 	status, raw, err := s.askAgent(r.Context(), agent, http.MethodPost, "/assistant/voice", body)
 	if err != nil {
@@ -204,30 +211,25 @@ func (s AssistantSwitches) Voice(w http.ResponseWriter, r *http.Request, mv stor
 		writeAPIErr(w, &APIError{http.StatusBadGateway, "agent_unavailable", "the workspace did not answer"})
 		return
 	}
-	if status == http.StatusOK {
-		var v agentVoice
-		if json.Unmarshal(raw, &v) == nil {
-			if _, _, err := changeAssistantWake(r.Context(), s.Store, mv.MembershipID, s.Now(), false, func(x *store.AssistantWake) {
-				if change.Off != nil {
-					x.Paused = v.Off
-				}
-				if change.Hour != nil && v.Hour != nil {
-					x.Hour = *v.Hour
-				}
-				if v.Zone != "" {
-					x.Zone = v.Zone
-				}
-			}); err != nil {
-				// Said to have failed, so that it is pressed again: a switch that is only half held would
-				// start a workspace that the member paused.
-				writeAPIErr(w, internalErr(err))
-				return
-			}
-		}
-	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = w.Write(raw)
+}
+
+// FollowZone books anew after a change of the member's time zone, read from the Agent that holds it.
+func (s AssistantSwitches) FollowZone(ctx context.Context, membershipID string, agent AssistantAgent) {
+	if _, found, err := s.Store.AssistantWakeOf(ctx, membershipID); err != nil || !found || !running(ctx, agent.RT) {
+		return
+	}
+	status, raw, err := s.askAgent(ctx, agent, http.MethodGet, "/assistant/voice", nil)
+	var v agentVoice
+	if err != nil || status != http.StatusOK || json.Unmarshal(raw, &v) != nil || v.Zone == "" {
+		log.Printf("assistant: the time zone of %s was not read: status %d, %v", membershipID, status, err)
+		return
+	}
+	if _, _, err := changeAssistantWake(ctx, s.Store, membershipID, s.Now(), false, func(x *store.AssistantWake) { x.Zone = v.Zone }); err != nil {
+		log.Printf("assistant: book %s anew for its time zone: %v", membershipID, err)
+	}
 }
 
 func (s AssistantSwitches) askAgent(ctx context.Context, agent AssistantAgent, method, path string, body []byte) (int, []byte, error) {
@@ -255,13 +257,12 @@ func (s AssistantSwitches) askAgent(ctx context.Context, agent AssistantAgent, m
 	return resp.StatusCode, raw, err
 }
 
-// Internal is GET /internal/assistant-switches for the member's Agent, which takes the pause switch over
-// when its version is one it has not applied.
+// Internal is GET /internal/assistant-switches for the member's Agent.
 func (s AssistantSwitches) Internal(w http.ResponseWriter, r *http.Request, membershipID string) {
 	x, found, err := s.Store.AssistantWakeOf(r.Context(), membershipID)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
-	writeJSON(w, http.StatusOK, switchesReply{found, x.Version, x.Wake, x.Paused})
+	writeJSON(w, http.StatusOK, switchesReply{found, x.Version, x.Wake, x.Paused, x.Hour, x.StartDay, x.StartVersion})
 }

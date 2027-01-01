@@ -473,6 +473,14 @@ func (a workspaceAPI) ensureWorkspaceStartedUnattendedIf(ctx context.Context, re
 	return a.ensureWorkspaceStartedRTIf(ctx, res, rt, allowed, runtime.UnattendedStartEnv)
 }
 
+type startDecisionKey struct{}
+
+// withStartDecision has the start ask decide immediately before Runtime.Start, and start nothing when it
+// refuses: the preparation before that can take long enough for what allowed the start to be withdrawn.
+func withStartDecision(ctx context.Context, decide func(context.Context) *apiError) context.Context {
+	return context.WithValue(ctx, startDecisionKey{}, decide)
+}
+
 // ensureWorkspaceStartedRT is the shared body, parameterized by the runtime that drives
 // this particular start (they differ only in the container env they would apply).
 // Serialized per workspace locally (startLockFor) and across CP replicas (owner
@@ -641,6 +649,14 @@ func (a workspaceAPI) ensureWorkspaceStartedRTLocked(ctx context.Context, res *r
 	// would otherwise read as the old deadline stop to the tenant admin.
 	if err := a.mgr.store.ClearWorkspaceAutoStop(ctx, res.ws.ID); err != nil {
 		log.Printf("clear auto-stop (ws=%s): %v", res.ws.ID, err)
+	}
+	// The caller's last word on this start (withStartDecision), as late as it can be asked.
+	if decide, ok := ctx.Value(startDecisionKey{}).(func(context.Context) *apiError); ok {
+		if aerr := decide(ctx); aerr != nil {
+			a.mgr.ssh().CloseIncarnationIf(ctx, res.ws, incarnation)
+			a.mgr.endLaunchFailed(ctx, res.ws.MembershipID, launchID)
+			return aerr
+		}
 	}
 	if err := rt.Start(ctx); err != nil {
 		a.mgr.ssh().CloseIncarnationIf(ctx, res.ws, incarnation) // no container came of this incarnation

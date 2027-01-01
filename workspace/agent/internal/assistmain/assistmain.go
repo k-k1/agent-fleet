@@ -169,8 +169,8 @@ type Keeper struct {
 	FromCP func(ctx context.Context) (Handed, error)
 	// SwitchesFromCP asks the Control Plane for the switches it holds, nil where it cannot be asked.
 	SwitchesFromCP func(ctx context.Context) (Switches, error)
-	// synced: the switches have been heard since this process began.
-	synced atomic.Bool
+	// heard is the last answer of SwitchesFromCP, nil before the first.
+	heard atomic.Pointer[Switches]
 	// bridged: the Control Plane answered that question, so it can be told to start this workspace.
 	bridged atomic.Bool
 

@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,11 +24,15 @@ type assistantWakeFixture struct {
 	told  []string
 	voice string
 	run   int // the status of /assistant/summary-run
+	reply string
+	onRun func()
+	// voiceStatus of /assistant/voice, 0 for 200.
+	voiceStatus int
 }
 
 func newAssistantWakeFixture(t *testing.T) *assistantWakeFixture {
 	t.Helper()
-	f := &assistantWakeFixture{run: http.StatusOK, voice: `{"off":false,"shown":1,"hour":8,"zone":"UTC","canStart":true}`}
+	f := &assistantWakeFixture{run: http.StatusOK, reply: `{"accepted":true,"zone":"UTC"}`, voice: `{"off":false,"shown":1,"hour":8,"zone":"UTC","canStart":true}`}
 	f.wakeRetryFixture = newWakeRetryFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -36,11 +42,17 @@ func newAssistantWakeFixture(t *testing.T) *assistantWakeFixture {
 			_, _ = io.WriteString(w, `{"sessions":[]}`)
 		case "/assistant/summary-run":
 			f.told = append(f.told, string(body))
+			if f.onRun != nil {
+				f.onRun()
+			}
 			w.WriteHeader(f.run)
-			_, _ = io.WriteString(w, `{"accepted":true,"hour":8,"zone":"UTC"}`)
+			_, _ = io.WriteString(w, f.reply)
 		case "/assistant/voice":
 			if r.Method == http.MethodPost {
 				f.told = append(f.told, "voice "+string(body))
+			}
+			if f.voiceStatus != 0 {
+				w.WriteHeader(f.voiceStatus)
 			}
 			_, _ = io.WriteString(w, f.voice)
 		default:
@@ -153,39 +165,156 @@ func TestAssistantWakeChecksTheBookingBeforeTheStart(t *testing.T) {
 	}
 }
 
-// A change that lands after the date was taken is still seen under the start.
-func TestAssistantWakeChecksTheVersionUnderTheStart(t *testing.T) {
-	f := newAssistantWakeFixture(t)
-	f.book()
-	firer := schedsrv.NewWakeFirer(newScheduleCP(f.mgr), time.Nanosecond, time.Second)
-	t.Cleanup(firer.WaitReleases)
-	due := firer.AssistantWakes(t.Context(), assistantSlot)
-	st := &pauseAfterTake{Store: f.st, t: t}
-	f.mgr.store = st
-	for _, run := range due {
-		run(t.Context())
+// The start is decided immediately before the runtime starts: what lands while it is being prepared, and
+// an hour that passes meanwhile, both stop it.
+func TestAssistantWakeIsDecidedAtTheStart(t *testing.T) {
+	for name, change := range map[string]func(*store.AssistantWake){
+		"paused":    func(w *store.AssistantWake) { w.Paused = true },
+		"withdrawn": func(w *store.AssistantWake) { w.Wake = false },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newAssistantWakeFixture(t)
+			f.book()
+			calls := 0
+			// The state is read inside the start, after its lease was taken.
+			f.rt.onState = func() {
+				if calls++; calls != 2 {
+					return
+				}
+				w := f.row()
+				change(&w)
+				w.Version = 2
+				if ok, err := f.st.SaveAssistantWake(t.Context(), w, 1); err != nil || !ok {
+					t.Error(ok, err)
+				}
+			}
+			f.replica(assistantSlot)()
+			if f.rt.starts.Load() != 0 || len(f.sent()) != 0 {
+				t.Errorf("starts = %d, told = %v", f.rt.starts.Load(), f.sent())
+			}
+		})
 	}
-	if f.rt.starts.Load() != 0 || !st.paused {
-		t.Errorf("starts = %d, paused %v", f.rt.starts.Load(), st.paused)
+	t.Run("too late", func(t *testing.T) {
+		f := newAssistantWakeFixture(t)
+		f.book()
+		f.rt.onState = func() { time.Sleep(100 * time.Millisecond) }
+		f.replica(assistantSlot.Add(time.Hour - 50*time.Millisecond))()
+		if f.rt.starts.Load() != 0 {
+			t.Errorf("starts = %d", f.rt.starts.Load())
+		}
+	})
+	t.Run("recorded", func(t *testing.T) {
+		f := newAssistantWakeFixture(t)
+		f.book()
+		f.replica(assistantSlot)()
+		if w := f.row(); f.rt.starts.Load() != 1 || w.StartDay != "2027-01-02" || w.StartVersion != 1 {
+			t.Errorf("starts = %d, row = %+v", f.rt.starts.Load(), w)
+		}
+	})
+}
+
+// An answer that arrives after the member changed something says nothing about what stands now.
+func TestAssistantWakeIgnoresALateAnswer(t *testing.T) {
+	for name, status := range map[string]int{"reply": http.StatusOK, "older agent": http.StatusNotFound} {
+		t.Run(name, func(t *testing.T) {
+			f := newAssistantWakeFixture(t)
+			f.run = status
+			f.reply = `{"accepted":true,"zone":"Asia/Tokyo"}`
+			f.onRun = func() {
+				w := f.row()
+				w.Hour, w.Version = 9, 2
+				if ok, err := f.st.SaveAssistantWake(t.Context(), w, 1); err != nil || !ok {
+					t.Error(ok, err)
+				}
+			}
+			f.book()
+			f.replica(assistantSlot)()
+			if w := f.row(); !w.Wake || w.Zone != "UTC" || w.Hour != 9 || w.Version != 2 {
+				t.Errorf("row = %+v", w)
+			}
+		})
 	}
 }
 
-type pauseAfterTake struct {
-	store.Store
-	t      *testing.T
-	paused bool
+// A change of the member's time zone in the Console books the start anew.
+func TestAssistantWakeFollowsTheTimeZone(t *testing.T) {
+	var zone atomic.Value
+	zone.Store("Asia/Tokyo")
+	proxy, res, _, cleanup := newFSProxyTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/assistant/voice" {
+			_, _ = io.WriteString(w, `{"zone":"`+zone.Load().(string)+`"}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	defer cleanup()
+	proxy.mgr.devUser = "fs"
+	proxy.mgr.rtFactory, proxy.mgr.rts = wakeRetryFactory{res.ws.ID: res.rt}, map[string]cachedRT{}
+	mux := http.NewServeMux()
+	registerAssistantFactRoutes(mux, config{mgr: proxy.mgr}, sessionHandoffAPI{})
+	st := proxy.mgr.store
+	mid := res.mv.MembershipID
+	ok, err := st.SaveAssistantWake(t.Context(), store.AssistantWake{MembershipID: mid, Wake: true, Hour: 8, Zone: "UTC", Version: 1}, 0)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	for _, c := range []struct{ body, want string }{
+		{`{"theme":"dark"}`, "UTC"},
+		{`{"timeZone":"Asia/Tokyo"}`, "Asia/Tokyo"},
+	} {
+		r := httptest.NewRequest(http.MethodPut, "/api/env/ui-prefs", strings.NewReader(c.body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set(memberOriginConsoleHeader, "1")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		row, _, err := st.AssistantWakeOf(t.Context(), mid)
+		if err != nil || w.Code != http.StatusOK || row.Zone != c.want {
+			t.Errorf("%s: %d %s, zone %q, %v", c.body, w.Code, w.Body, row.Zone, err)
+		}
+	}
 }
 
-func (s *pauseAfterTake) TakeAssistantWake(ctx context.Context, w store.AssistantWake, nextRun, nextDay string) (bool, error) {
-	ok, err := s.Store.TakeAssistantWake(ctx, w, nextRun, nextDay)
-	x := w
-	x.Paused, x.Version = true, w.Version+1
-	x.NextRun, x.NextDay = nextRun, nextDay
-	s.paused, err = s.Store.SaveAssistantWake(ctx, x, w.Version)
-	if err != nil {
-		s.t.Fatal(err)
+// failingWake refuses every change of the switches.
+type failingWake struct{ store.Store }
+
+func (failingWake) SaveAssistantWake(context.Context, store.AssistantWake, int64) (bool, error) {
+	return false, errors.New("the database is down")
+}
+
+// A change the Control Plane cannot record does not reach the Agent, and one the Agent does not take
+// stands here: neither leaves a start that the member stopped.
+func TestAssistantSwitchesFailingHalfWay(t *testing.T) {
+	for name, broken := range map[string]string{"record": "record", "agent": "agent"} {
+		t.Run(name, func(t *testing.T) {
+			f := newAssistantWakeFixture(t)
+			f.book()
+			f.rt.running.Store(true)
+			s := schedsrv.AssistantSwitches{Store: f.st, Available: func() bool { return true }, Client: agentHTTPClient, Now: time.Now}
+			if broken == "record" {
+				s.Store = failingWake{f.st}
+			} else {
+				f.voiceStatus = http.StatusInternalServerError
+			}
+			w := httptest.NewRecorder()
+			s.Voice(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"off":true}`)),
+				store.MembershipView{MembershipID: f.ws.MembershipID},
+				schedsrv.AssistantAgent{RT: f.rt, Sign: func([]byte) (string, string) { return "X-Test-Mark", "m" }})
+			if w.Code != http.StatusInternalServerError {
+				t.Errorf("status = %d", w.Code)
+			}
+			if broken == "record" {
+				if told := f.sent(); len(told) != 0 {
+					t.Errorf("told = %v", told)
+				}
+				return
+			}
+			f.rt.running.Store(false)
+			f.replica(assistantSlot)()
+			if f.rt.starts.Load() != 0 {
+				t.Errorf("started a paused workspace: %+v", f.row())
+			}
+		})
 	}
-	return ok, err
 }
 
 func TestAssistantWakeMissedOrRunning(t *testing.T) {
@@ -253,7 +382,7 @@ func TestAssistantSwitches(t *testing.T) {
 	refused(`{"wake":true}`, "assistant_wake_unsupported")
 	f.voice = `{"off":false,"shown":0,"hour":8,"zone":"UTC","canStart":true}`
 	refused(`{"wake":true}`, "assistant_wake_not_told")
-	if got := internal(); got != `{"held":false,"version":0,"wake":false,"paused":false}` {
+	if got := internal(); got != `{"held":false,"version":0,"wake":false,"paused":false,"hour":0}` {
 		t.Errorf("internal = %s", got)
 	}
 
@@ -268,7 +397,7 @@ func TestAssistantSwitches(t *testing.T) {
 	// Paused and resumed while stopped, without the Agent.
 	f.rt.running.Store(false)
 	call(s.Set, `{"paused":true}`)
-	if got := internal(); got != `{"held":true,"version":2,"wake":true,"paused":true}` {
+	if got := internal(); got != `{"held":true,"version":2,"wake":true,"paused":true,"hour":8}` {
 		t.Errorf("internal = %s", got)
 	}
 	call(s.Set, `{"paused":false}`)
@@ -283,7 +412,6 @@ func TestAssistantSwitches(t *testing.T) {
 		t.Errorf("stopped voice = %d", status)
 	}
 	f.rt.running.Store(true)
-	f.voice = `{"off":true,"hour":10,"zone":"UTC"}`
 	call(s.Voice, `{"hour":10}`)
 	if w := f.row(); w.Hour != 10 || w.Paused || w.NextRun != "2027-01-02T10:00:00Z" {
 		t.Errorf("row = %+v", w)
@@ -292,9 +420,10 @@ func TestAssistantSwitches(t *testing.T) {
 	if w := f.row(); !w.Paused {
 		t.Errorf("row = %+v", w)
 	}
-	// A pause in the running workspace reaches the Agent at once.
-	call(s.Set, `{"paused":false}`)
-	if told := f.sent(); told[len(told)-1] != `voice {"off":false}` {
+	if told := f.sent(); len(told) != 2 || told[1] != `voice {"off":true}` {
 		t.Errorf("told = %v", told)
+	}
+	if status, _ := call(s.Voice, `{"hour":99}`); status != http.StatusBadRequest {
+		t.Errorf("hour 99 = %d", status)
 	}
 }

@@ -26,37 +26,72 @@ func (f *fixture) off() bool {
 	return v.Off
 }
 
-// A pause made while the workspace was stopped is taken over once, so that it does not undo what was
-// changed here since.
-func TestSyncAppliesAVersionOnce(t *testing.T) {
+// What the Control Plane holds is taken over, and an answer older than the last one is not.
+func TestSyncFollowsTheNewestVersion(t *testing.T) {
 	f, s, _ := switched(t)
-	s.Paused = true
-	sync := func() {
+	nine := 9
+	sync := func(version int64, paused bool) {
 		t.Helper()
+		s.Version, s.Paused, s.Hour = version, paused, &nine
 		if _, err := f.k.Sync(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 	}
-	sync()
-	if !f.off() {
-		t.Fatal("the pause was not taken over")
+	sync(2, true)
+	if v, _ := f.k.voice(); !v.Off || v.summaryHour() != 9 {
+		t.Fatalf("not taken over: %+v", v)
 	}
+	// The answer of a version before arrives late.
+	sync(1, false)
+	if !f.off() {
+		t.Error("an older answer resumed")
+	}
+	// A change here that the Control Plane does not hold, as a failed one, is put right.
 	no := false
 	f.change(VoiceChange{Off: &no})
-	sync()
-	if f.off() {
-		t.Error("an applied version was applied again")
-	}
-	s.Version = 2
-	sync()
+	sync(2, true)
 	if !f.off() {
+		t.Error("the switch was not put right")
+	}
+	sync(3, false)
+	if f.off() {
 		t.Error("a newer version was not applied")
 	}
 	// Nothing is held: nothing is changed.
-	s.Held, s.Version, s.Paused = false, 3, false
-	sync()
-	if !f.off() {
+	s.Held = false
+	sync(4, true)
+	if f.off() {
 		t.Error("switches that are not held were applied")
+	}
+}
+
+// On a date the workspace was started for, the summary is written only while what it was started under
+// stands, whether or not the call about it arrived. A start by the member writes it as ever.
+func TestTheStartedDaysSummaryChecksTheBooking(t *testing.T) {
+	for name, c := range map[string]struct {
+		change Switches
+		calls  int
+	}{
+		"as booked":         {Switches{Held: true, Wake: true, Version: 3, StartDay: "2026-12-29", StartVersion: 3}, 1},
+		"withdrawn":         {Switches{Held: true, Version: 4, StartDay: "2026-12-29", StartVersion: 3}, 0},
+		"moved":             {Switches{Held: true, Wake: true, Version: 4, StartDay: "2026-12-29", StartVersion: 3}, 0},
+		"paused":            {Switches{Held: true, Wake: true, Paused: true, Version: 4}, 0},
+		"started yesterday": {Switches{Held: true, Version: 4, StartDay: "2026-12-28", StartVersion: 3}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, calls := atEight(t)
+			// The permission stands when the run begins and changes while the facts are read.
+			now := Switches{Held: true, Wake: true, Version: 3, StartDay: "2026-12-29", StartVersion: 3}
+			f.k.SwitchesFromCP = func(context.Context) (Switches, error) { return now, nil }
+			f.k.FromCP = func(context.Context) (Handed, error) { now = c.change; return f.handed, nil }
+			if err := f.k.Morning(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			f.k.writes.Wait()
+			if len(*calls) != c.calls {
+				t.Errorf("model calls = %d, want %d", len(*calls), c.calls)
+			}
+		})
 	}
 }
 

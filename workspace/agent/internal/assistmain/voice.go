@@ -306,6 +306,11 @@ func (k *Keeper) SetVoice(c VoiceChange) (*VoiceView, error) {
 		return nil, err
 	}
 	defer unlock()
+	return k.setVoice(c)
+}
+
+// setVoice is SetVoice for a caller that holds the lock.
+func (k *Keeper) setVoice(c VoiceChange) (*VoiceView, error) {
 	v, err := k.voice()
 	if err != nil {
 		return nil, err

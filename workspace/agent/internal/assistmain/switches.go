@@ -27,6 +27,11 @@ type Switches struct {
 	Version int64 `json:"version"`
 	Wake    bool  `json:"wake"`
 	Paused  bool  `json:"paused"`
+	// Hour of the daily summary, nil from nothing held.
+	Hour *int `json:"hour"`
+	// StartDay and StartVersion are the booking the Control Plane last started this workspace for.
+	StartDay     string `json:"startDay"`
+	StartVersion int64  `json:"startVersion"`
 }
 
 // switchesFromCP is GET /internal/assistant-switches of the Control Plane. A Control Plane from before
@@ -59,8 +64,8 @@ func switchesFromCP(ctx context.Context) (Switches, error) {
 	return out, nil
 }
 
-// Sync takes over a pause or resume that was made in the Control Plane. A version is applied once, so
-// that an older answer cannot take back what was changed here since.
+// Sync takes over the pause switch and the hour from the Control Plane, which decides them where it
+// holds them.
 func (k *Keeper) Sync(ctx context.Context) (Switches, error) {
 	if k.SwitchesFromCP == nil {
 		return Switches{}, nil
@@ -76,34 +81,43 @@ func (k *Keeper) Sync(ctx context.Context) (Switches, error) {
 	default:
 		k.bridged.Store(true)
 	}
-	v, err := k.voice()
-	if err != nil {
-		return s, err
-	}
-	if s.Held && s.Version != v.summary.Held {
-		if v.Off != s.Paused {
-			if _, err := k.SetVoice(VoiceChange{Off: &s.Paused}); err != nil {
-				return s, err
-			}
-		}
-		if err := k.holds(s.Version); err != nil {
+	if s.Held {
+		if err := k.apply(s); err != nil {
 			return s, err
 		}
 	}
-	k.synced.Store(true)
+	k.heard.Store(&s)
 	return s, nil
 }
 
-// holds records the version of the switches that was applied.
-func (k *Keeper) holds(version int64) error {
+// apply writes the switches s over the ones here, unless a newer version was applied: an answer that
+// arrives late takes back nothing. The check and the writes are under one lock.
+func (k *Keeper) apply(s Switches) error {
 	unlock, err := k.lock()
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	s := k.summaryVoice()
-	s.Held = version
-	return k.saveSummaryVoice(s)
+	v, err := k.voice()
+	if err != nil {
+		return err
+	}
+	if s.Version < v.summary.Held {
+		return nil
+	}
+	if v.Off != s.Paused {
+		if _, err := k.setVoice(VoiceChange{Off: &s.Paused}); err != nil {
+			return err
+		}
+	}
+	record := k.summaryVoice()
+	if s.Hour != nil && *s.Hour >= 0 && *s.Hour <= 23 && *s.Hour != v.summaryHour() {
+		record.Hour = s.Hour
+	} else if record.Held == s.Version {
+		return nil
+	}
+	record.Held = s.Version
+	return k.saveSummaryVoice(record)
 }
 
 // mayStart reports whether the Agent may speak by itself: once it has heard the Control Plane's switches,
@@ -111,9 +125,31 @@ func (k *Keeper) holds(version int64) error {
 func (k *Keeper) mayStart(ctx context.Context) bool {
 	if _, err := k.Sync(ctx); err != nil {
 		log.Printf("assistant: the Control Plane's switches: %v", err)
-		return k.synced.Load()
+		return k.heard.Load() != nil
 	}
 	return true
+}
+
+// summaryAllowed asks, immediately before the day's summary is written, whether it still may be: on a
+// date the Control Plane started this workspace for, the permission and the version it started under
+// must still stand. It holds whether or not the Control Plane's call reached the Agent.
+func (k *Keeper) summaryAllowed(ctx context.Context, day string) bool {
+	if k.SwitchesFromCP == nil {
+		return true
+	}
+	s, err := k.Sync(ctx)
+	if err != nil {
+		log.Printf("assistant: the Control Plane's switches: %v", err)
+		last := k.heard.Load()
+		if last == nil {
+			return false
+		}
+		s = *last
+	}
+	if !s.Held {
+		return true
+	}
+	return !s.Paused && (s.StartDay != day || s.Wake && s.Version == s.StartVersion)
 }
 
 // HandleSummaryRun is POST /assistant/summary-run {date, version}: the Control Plane started the
