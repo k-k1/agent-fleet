@@ -1,6 +1,7 @@
 package sessionx
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,6 +24,9 @@ func stubPane(t *testing.T, pane string) {
 	capturePermissionPane = func(string) string { return pane }
 	t.Cleanup(func() { capturePermissionPane = prev })
 }
+
+// composerPane is claude's input box as the recorded footers draw it.
+const composerPane = "────────────────────\n❯ \n────────────────────\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n"
 
 func permFixture(t *testing.T, name string) string {
 	t.Helper()
@@ -235,7 +239,13 @@ func TestSweepAnsweredPermission(t *testing.T) {
 	answered := [][]byte{use, result(time.Now().Add(time.Minute))}
 	// The id is an earlier call's that finished before this prompt was raised.
 	stale := [][]byte{use, result(time.Now().Add(-time.Minute))}
-	noDialog := "❯ \n  ⏵⏵ bypass permissions on\n"
+	// The prompt's own end is unknown: the call finished, but nothing says it was the asking one.
+	finished := [][]byte{use, bytes.Replace(result(time.Now().Add(time.Minute)), []byte("Permission for this command was denied"), []byte("exit status 1"), 1)}
+	agentView, err := os.ReadFile(filepath.Join("..", "tmuxx", "testdata", "footers", "agents_rail_agent_selected.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	noDialog := composerPane
 	dialog := permFixture(t, "bash_ask_rule_af_label.txt")
 
 	cases := []struct {
@@ -251,10 +261,17 @@ func TestSweepAnsweredPermission(t *testing.T) {
 		// A dialog the parser cannot read still replaces the input box.
 		{name: "no input box", toolUseID: id, pane: "  Some new dialog\n ❯ 1. Yes\n   2. No\n", lines: answered},
 		// The id is a parallel sibling's: the call the prompt is for has no result yet.
-		{name: "another call is open", toolUseID: id, pane: noDialog, lines: answered,
+		{name: "another call is open", toolUseID: id, pane: noDialog, lines: finished,
 			calls: func(sid string) { status.NoteCallStart(sid, "toolu_01Asking"); status.NoteCallStart(sid, id) }},
-		{name: "a call without an id", toolUseID: id, pane: noDialog, lines: answered,
+		{name: "a call without an id", toolUseID: id, pane: noDialog, lines: finished,
 			calls: func(sid string) { status.NoteCallStart(sid, "") }},
+		{name: "every call ended", toolUseID: id, pane: noDialog, lines: finished, swept: true,
+			calls: func(sid string) { status.NoteCallStart(sid, id) }},
+		// claude's own denial names the asking call, so a background call beside it says nothing.
+		{name: "denied beside a background call", toolUseID: id, pane: noDialog, lines: answered, swept: true,
+			calls: func(sid string) { status.NoteCallStart(sid, "toolu_01Subagent"); status.NoteCallStart(sid, id) }},
+		{name: "dialog words in the conversation", toolUseID: id, pane: "● Do you want to keep it?\n" + noDialog, lines: answered, swept: true},
+		{name: "a background agent's input box", toolUseID: id, pane: string(agentView), lines: answered},
 		// A denied call fires no end hook; its result is its end.
 		{name: "the denied call is still logged", toolUseID: id, pane: noDialog, lines: answered, swept: true,
 			calls: func(sid string) { status.NoteCallStart(sid, id) }},
@@ -301,7 +318,7 @@ func TestSweepAnsweredPermission(t *testing.T) {
 func TestSweepAnsweredPermissionIgnoresALaterCall(t *testing.T) {
 	withTempHome(t)
 	const id = "toolu_01Denied"
-	stubPane(t, "❯ \n  ⏵⏵ bypass permissions on\n")
+	stubPane(t, composerPane)
 	sid := permissionSession(t, "perm-later")
 	status.WritePendingPermissionCall(sid, "Bash · rm", "rm", id)
 	time.Sleep(10 * time.Millisecond)
@@ -314,6 +331,27 @@ func TestSweepAnsweredPermissionIgnoresALaterCall(t *testing.T) {
 	}
 }
 
+// The real hooks pair the payload with the record they wrote, or no prompt could ever be retired.
+func TestSweepRetiresAPromptTheHooksRecorded(t *testing.T) {
+	withTempHome(t)
+	const id = "toolu_01Hooked"
+	stubPane(t, composerPane)
+	dir := t.TempDir()
+	session.WriteMeta(session.Meta{Name: "perm-hooks", Dir: dir, Kind: session.KindClaude})
+	sid := session.UUID(dir, "perm-hooks")
+	feedStatusHook(t, "permtool", `{"session_id":"`+sid+`","tool_name":"Bash","tool_use_id":"`+id+`","tool_input":{"command":"rm x"}}`)
+	feedStatusHook(t, "permission", `{"session_id":"`+sid+`","notification_type":"permission_prompt","message":"m"}`)
+	if st, _ := status.Read(sid); st.State != "permission" {
+		t.Fatalf("the hooks recorded %q", st.State)
+	}
+	line := []byte(`{"type":"user","timestamp":"` + time.Now().Add(time.Second).UTC().Format(time.RFC3339Nano) +
+		`","message":{"content":[{"type":"tool_result","tool_use_id":"` + id + `","is_error":true,"content":"Permission for this command was denied"}]}}`)
+	sweepAnsweredPermission(sid, "perm-hooks", func() [][]byte { return [][]byte{line} })
+	if st, _ := status.Read(sid); st.State != "working" {
+		t.Fatalf("state %q", st.State)
+	}
+}
+
 // Every recorded permission dialog replaces the input box, so none passes for a closed one.
 func TestNoPermissionDialogShowsTheComposer(t *testing.T) {
 	files, _ := filepath.Glob(filepath.Join("..", "agents", "claude", "testdata", "permmenu", "*.txt"))
@@ -321,13 +359,13 @@ func TestNoPermissionDialogShowsTheComposer(t *testing.T) {
 		t.Fatalf("only %d recorded dialogs", len(files))
 	}
 	for _, f := range files {
-		if tmuxx.ComposerShown(permFixture(t, filepath.Base(f))) {
+		if tmuxx.ClaudeMainComposer(permFixture(t, filepath.Base(f))) {
 			t.Errorf("%s reads as an input box", filepath.Base(f))
 		}
 	}
 	for _, f := range []string{"idle_bypass_hint.txt", "busy_tokens_early.txt"} {
 		b, err := os.ReadFile(filepath.Join("..", "tmuxx", "testdata", "footers", f))
-		if err != nil || !tmuxx.ComposerShown(string(b)) {
+		if err != nil || !tmuxx.ClaudeMainComposer(string(b)) {
 			t.Errorf("%s does not read as an input box (%v)", f, err)
 		}
 	}
@@ -343,7 +381,7 @@ func TestSessionListSweepsADeniedPermission(t *testing.T) {
 		want       string
 		captures   int
 	}{
-		{"denied and closed", "❯ \n  ⏵⏵ bypass permissions on\n", true, "working", 1},
+		{"denied and closed", composerPane, true, "working", 1},
 		// The log is quiet while the prompt is up: the poll must not get as far as the pane.
 		{"still up", "", false, "permission", 0},
 	} {
@@ -385,7 +423,7 @@ func TestSessionListSweepsADeniedPermission(t *testing.T) {
 					t.Fatal(err)
 				}
 				_, err = f.WriteString(`{"type":"user","timestamp":"` + time.Now().UTC().Format(time.RFC3339Nano) +
-					`","message":{"content":[{"type":"tool_result","tool_use_id":"` + id + `","is_error":true,"content":"denied"}]}}` + "\n")
+					`","message":{"content":[{"type":"tool_result","tool_use_id":"` + id + `","is_error":true,"content":"Permission for this command was denied by a built-in check"}]}}` + "\n")
 				if cerr := f.Close(); err != nil || cerr != nil {
 					t.Fatal(err, cerr)
 				}

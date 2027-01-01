@@ -71,9 +71,10 @@ func surfacePermissionPrompt(pending map[string]any, sid, before string) {
 //     does not parse as a permission dialog either.
 //   - the transcript holds the payload call's tool_result, written after the payload. An older
 //     result is an earlier call's that needed no prompt.
-//   - no other tracked call that started before the payload is still open (permissionCallsSettled):
-//     the payload's id is the last PreToolUse's, which may be a parallel sibling's.
-//   - a pane captured after the result was read draws the input box. A dialog replaces it, one
+//   - that result is claude's own denial, which only the asking call gets. For any other result
+//     the payload's id, the last PreToolUse's, may be a parallel sibling's, so no other tracked
+//     call from before the payload may still be open (permissionCallsSettled).
+//   - a pane captured after the result was read draws the main conversation's input box. A dialog replaces it, one
 //     the menu parser cannot read included, and an empty capture is a tmux failure.
 //
 // Left open: a prompt of a tool with no permtool hook, raised beside a tracked call that finishes
@@ -100,14 +101,12 @@ func sweepAnsweredPermission(sid, name string, read func() [][]byte) {
 		return
 	}
 	lines := read()
-	if res, _, found := claude.ToolResultWindow(lines, id); !found || !res.After(at) {
-		return
-	}
-	if !permissionCallsSettled(sid, at, lines) {
+	denied, found := claude.ToolResultSince(lines, id, at)
+	if !found || (!denied && !permissionCallsSettled(sid, at, lines)) {
 		return
 	}
 	pane := capturePermissionPane(tmuxx.SessionPaneID(session.TmuxName(name)))
-	if _, up := claude.ParsePermissionMenu(pane); up || !tmuxx.ComposerShown(pane) {
+	if _, up := claude.ParsePermissionMenu(pane); up || !tmuxx.ClaudeMainComposer(pane) {
 		return
 	}
 	status.RetirePermissionIf(sid, st.Rev, at)

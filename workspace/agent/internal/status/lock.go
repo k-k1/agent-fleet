@@ -206,10 +206,10 @@ func PersistWorkingSince(sid string, before SendBaseline, input bool) (rev strin
 // which looks for a failure or an interruption first.
 //
 // The hook persists the state (under the lock, minting a new Rev) before it writes the prompt's
-// payload. So a payload older than the record is an earlier prompt's, and the record belongs to a
-// new one whose payload is still to come: nothing is retired then. Otherwise the checks and the
-// writes, all under the per-sid lock, leave a newer prompt, a working or a turn end alone. Like
-// PersistIf it gives way on a lock it could not take or held too long.
+// payload, which names that Rev. A payload that names another record is another prompt's, whose
+// own payload is still to come: nothing is retired then. Otherwise the checks and the writes, all
+// under the per-sid lock, leave a newer prompt, a working or a turn end alone. Like PersistIf it
+// gives way on a lock it could not take or held too long.
 func RetirePermissionIf(sid, wasRev string, wasAt time.Time) bool {
 	unlock, ok := lockSid(sid)
 	defer unlock()
@@ -224,7 +224,7 @@ func RetirePermissionIf(sid, wasRev string, wasAt time.Time) bool {
 	if at, ok := PendingPermissionAt(sid); !ok || !at.Equal(wasAt) {
 		return false
 	}
-	if at, ok := StateAt(sid); !ok || wasAt.Before(at) {
+	if pendingPermissionRev(sid) != wasRev {
 		return false
 	}
 	afterCheck()

@@ -240,7 +240,7 @@ func RunSessionStatusHook(args []string) {
 			status.PersistOpen(sid, state, open)
 		}
 	} else {
-		status.Persist(sid, state)
+		h.rev = status.PersistRev(sid, state)
 	}
 	applyPendingPayloads(sid, state, h)
 	RecordSessionNotification(sid, previous.State, notifyState, notifyText)
@@ -549,6 +549,7 @@ func parseStatusHookArgs(args []string) (state, sid string, codexMarker bool) {
 // tool_input.questions — captured so the Console can show/answer the question before
 // it lands in the transcript (the tool_use is written only after it's answered).
 type hookInput struct {
+	rev        string // the status record this hook wrote, not part of its input
 	sessionID  string
 	questions  json.RawMessage
 	plan       string
@@ -660,7 +661,7 @@ func applyPendingPayloads(sid, state string, h hookInput) {
 	}
 	if state == "permission" {
 		// Prefer the specific tool detail captured just before the prompt.
-		status.PublishPermissionPrompt(sid, h.message)
+		status.PublishPermissionPrompt(sid, h.message, h.rev)
 	} else {
 		status.RemovePendingPermission(sid)
 	}

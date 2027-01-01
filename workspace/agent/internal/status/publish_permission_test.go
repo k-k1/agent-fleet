@@ -14,7 +14,7 @@ func TestPublishPermissionPromptLeavesTheRecord(t *testing.T) {
 	isolate(t)
 	sid := "s-publish"
 	WriteLastToolCall(sid, "Bash · echo q", "echo q", "toolu_q")
-	PublishPermissionPrompt(sid, "fallback")
+	PublishPermissionPrompt(sid, "fallback", "")
 	if d, c, _ := ReadPendingPermissionCommand(sid); d != "Bash · echo q" || c != "echo q" {
 		t.Fatalf("not published: %q %q", d, c)
 	}
@@ -25,18 +25,18 @@ func TestPublishPermissionPromptLeavesTheRecord(t *testing.T) {
 		t.Errorf("record changed by the publish: %q", raw)
 	}
 	// A later prompt from a tool with no permtool hook does not inherit the published call.
-	PublishPermissionPrompt(sid, "Claude needs your permission to use WebFetch")
+	PublishPermissionPrompt(sid, "Claude needs your permission to use WebFetch", "")
 	if d, c, _ := ReadPendingPermissionCommand(sid); d != "Claude needs your permission to use WebFetch" || c != "" {
 		t.Errorf("published record reused: %q %q", d, c)
 	}
 	// A new call's record is published again.
 	WriteLastToolCall(sid, "Bash · echo q", "echo q", "toolu_q2")
-	PublishPermissionPrompt(sid, "")
+	PublishPermissionPrompt(sid, "", "")
 	if id, _ := ReadPendingPermissionToolUseID(sid); id != "toolu_q2" {
 		t.Errorf("same text, new call: %q", id)
 	}
 	// No record at all: the fallback message.
-	PublishPermissionPrompt("s-none", "")
+	PublishPermissionPrompt("s-none", "", "")
 	if d, _, _ := ReadPendingPermissionCommand("s-none"); d != "Claude needs your permission" {
 		t.Errorf("fallback: %q", d)
 	}
@@ -51,7 +51,7 @@ func TestPublishPermissionPromptFailedWrite(t *testing.T) {
 	if err := os.MkdirAll(pendingPerms.Path(sid), 0o700); err != nil { // rename onto a directory fails
 		t.Fatal(err)
 	}
-	PublishPermissionPrompt(sid, "")
+	PublishPermissionPrompt(sid, "", "")
 	if _, ok := publishedTools.Read(sid); ok {
 		t.Error("marked as published after a failed write")
 	}
@@ -61,7 +61,7 @@ func TestPublishPermissionPromptFailedWrite(t *testing.T) {
 	if err := os.Remove(pendingPerms.Path(sid)); err != nil {
 		t.Fatal(err)
 	}
-	PublishPermissionPrompt(sid, "")
+	PublishPermissionPrompt(sid, "", "")
 	if id, _ := ReadPendingPermissionToolUseID(sid); id != "toolu_q" {
 		t.Errorf("retry: %q", id)
 	}

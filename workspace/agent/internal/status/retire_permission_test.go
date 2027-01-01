@@ -1,14 +1,14 @@
 package status
 
 import (
+	"os"
 	"testing"
 	"time"
 )
 
 func permPrompt(t *testing.T, sid, msg string) (rev string, at time.Time) {
 	t.Helper()
-	Persist(sid, "permission")
-	WritePendingPermission(sid, msg)
+	PublishPermissionPrompt(sid, msg, PersistRev(sid, "permission"))
 	st, _ := Read(sid)
 	at, _ = PendingPermissionAt(sid)
 	return st.Rev, at
@@ -45,14 +45,23 @@ func TestRetirePermissionIf(t *testing.T) {
 		t.Fatal("retired over the next prompt's state write")
 	}
 
-	// The same, with the record read after that write: the payload is older than the record it
-	// would be retired with, so the two are not one prompt.
+	// The same, with the record read after that write: the payload names the earlier record, even
+	// when the two files carry one time.
 	_, at = permPrompt(t, "rp-mixed", "Bash · ls")
-	time.Sleep(20 * time.Millisecond)
-	Persist("rp-mixed", "permission")
-	next, _ := Read("rp-mixed")
-	if RetirePermissionIf("rp-mixed", next.Rev, at) {
+	next := PersistRev("rp-mixed", "permission")
+	if err := os.Chtimes(statusFiles.Path("rp-mixed"), at, at); err != nil {
+		t.Fatal(err)
+	}
+	if RetirePermissionIf("rp-mixed", next, at) {
 		t.Fatal("retired the next prompt's state on the earlier prompt's payload")
+	}
+	// Two hooks interleaved: the earlier prompt's payload lands after the next prompt's state.
+	first := PersistRev("rp-late", "permission")
+	next = PersistRev("rp-late", "permission")
+	PublishPermissionPrompt("rp-late", "Bash · ls", first)
+	at, _ = PendingPermissionAt("rp-late")
+	if RetirePermissionIf("rp-late", next, at) {
+		t.Fatal("retired the next prompt's state on a late payload")
 	}
 
 	// A newer prompt's payload is not the one answered.

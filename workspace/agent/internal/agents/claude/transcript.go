@@ -1584,6 +1584,58 @@ func ToolResultWindow(lines [][]byte, toolUseID string) (at, before time.Time, f
 	return time.Time{}, time.Time{}, false
 }
 
+// safetyDenial is how claude words the result of a call its own safety check denied.
+const safetyDenial = "Permission for this command was denied"
+
+// ToolResultSince looks for a call's result written after t, from the end of the log: it stops at
+// the first record from well before t, so a poll does not walk the whole conversation. denied says
+// claude's safety check refused the call, which means the call had a permission prompt of its own.
+func ToolResultSince(lines [][]byte, toolUseID string, t time.Time) (denied, found bool) {
+	if toolUseID == "" {
+		return false, false
+	}
+	// Records of one moment are not written in the exact order of their stamps.
+	floor := t.Add(-time.Minute)
+	for _, ln := range slices.Backward(lines) {
+		var ev struct {
+			Type      string `json:"type"`
+			Timestamp string `json:"timestamp"`
+			Message   struct {
+				Content json.RawMessage `json:"content"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(ln, &ev) != nil {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339, ev.Timestamp)
+		if err != nil {
+			continue
+		}
+		if at.Before(floor) {
+			return false, false
+		}
+		if ev.Type != "user" || !at.After(t) {
+			continue
+		}
+		var blocks []struct {
+			Type      string          `json:"type"`
+			ToolUseID string          `json:"tool_use_id"`
+			IsError   bool            `json:"is_error"`
+			Content   json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(ev.Message.Content, &blocks) != nil {
+			continue
+		}
+		for _, b := range blocks {
+			if b.Type == "tool_result" && b.ToolUseID == toolUseID {
+				var text string
+				return b.IsError && json.Unmarshal(b.Content, &text) == nil && strings.HasPrefix(text, safetyDenial), true
+			}
+		}
+	}
+	return false, false
+}
+
 func transcriptTimeWindow(stamp string) (at, before time.Time) {
 	at, err := time.Parse(time.RFC3339, stamp)
 	if err != nil {

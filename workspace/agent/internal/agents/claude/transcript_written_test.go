@@ -34,3 +34,27 @@ func TestTranscriptWrittenSince(t *testing.T) {
 		t.Error("a log written earlier reads as changed")
 	}
 }
+
+func TestToolResultSince(t *testing.T) {
+	at := time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
+	rec := func(id, text string, after time.Duration) []byte {
+		return []byte(`{"type":"user","timestamp":"` + at.Add(after).Format(time.RFC3339Nano) +
+			`","message":{"content":[{"type":"tool_result","tool_use_id":"` + id + `","is_error":true,"content":"` + text + `"}]}}`)
+	}
+	lines := [][]byte{
+		rec("old", "x", -time.Hour),
+		[]byte("not json"),
+		rec("denied", safetyDenial+" by a built-in check", 2*time.Minute),
+		rec("failed", "exit status 1", 3*time.Minute),
+		// Written out of order: its stamp is from just before the prompt.
+		rec("late", "x", -time.Second),
+		[]byte(`{"type":"mode","mode":"x"}`),
+	}
+	for id, want := range map[string][2]bool{
+		"denied": {true, true}, "failed": {false, true}, "late": {}, "old": {}, "absent": {}, "": {},
+	} {
+		if denied, found := ToolResultSince(lines, id, at); denied != want[0] || found != want[1] {
+			t.Errorf("%q: denied=%v found=%v, want %v", id, denied, found, want)
+		}
+	}
+}

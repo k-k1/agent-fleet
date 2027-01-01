@@ -62,7 +62,7 @@ func TestPendingAskOf(t *testing.T) {
 
 	// Which call claude's dialog is for is not known, so a permission claims no id, running or carried.
 	status.WriteLastToolCall(sid, "Bash", "npm ci", "tool1")
-	status.PublishPermissionPrompt(sid, "")
+	status.PublishPermissionPrompt(sid, "", "")
 	live, ok := PendingAskOf(m, true)
 	if !ok || live.Kind != "permission" || live.ID != "" || live.Put == "" {
 		t.Fatalf("permission: %+v %v", live, ok)
