@@ -29,6 +29,12 @@ function strangers(copies: Copy[], shares: MyShare[], repos: Repo[]): string[] {
   return [...[...copyShares(shares)].filter((id) => !ids.has(id)), ...bases(repos).map(rowKey).filter((k) => !rows.has(k))];
 }
 
+/** The base rows that both lists have. One that leaves the page's list was deleted or made again. */
+function agreed(copies: Copy[], repos: Repo[]): string[] {
+  const rows = new Set(bases(repos).map(rowKey));
+  return bases(copies).map(rowKey).filter((k) => rows.has(k));
+}
+
 /** What can be picked and launched comes from the repository store, which is read again only when it
  *  is behind. Twice at most: a read that was out already may have begun too early. */
 async function catchUp(copies: Copy[], counts: () => boolean): Promise<void> {
@@ -41,6 +47,7 @@ interface Answer {
   sharing: SharingCheck;
   copies: Copy[];
   strangers: string[];
+  agreed: string[];
 }
 
 /** The shared base working copies, and whether that is known: both lists are read again on mount,
@@ -49,7 +56,7 @@ export function useSharing(): { shared: Set<string>; sharing: SharingCheck; chec
   const repos = useReposStore((s) => s.repos);
   const shares = useMySharesStore((s) => s.shares);
   const scope = useScopeSwitches((s) => s.n);
-  const [answer, setAnswer] = useState<Answer>({ scope, sharing: "checking", copies: [], strangers: [] });
+  const [answer, setAnswer] = useState<Answer>({ scope, sharing: "checking", copies: [], strangers: [], agreed: [] });
   // The check whose answer counts; 0 once unmounted.
   const current = useRef(0);
   const asked = useRef(0);
@@ -59,7 +66,7 @@ export function useSharing(): { shared: Set<string>; sharing: SharingCheck; chec
     current.current = mine;
     const from = useScopeSwitches.getState().n;
     const counts = () => current.current === mine && useScopeSwitches.getState().n === from;
-    const say = (sharing: SharingCheck) => setAnswer((a) => (a.scope === from ? { ...a, sharing } : { scope: from, sharing, copies: [], strangers: [] }));
+    const say = (sharing: SharingCheck) => setAnswer((a) => (a.scope === from ? { ...a, sharing } : { scope: from, sharing, copies: [], strangers: [], agreed: [] }));
     say("checking");
     // The shares are only good for the copies that were there before and after they were read.
     let copies = await readCopies();
@@ -82,7 +89,7 @@ export function useSharing(): { shared: Set<string>; sharing: SharingCheck; chec
     // A copy whose id cannot be read may be the one that a share names.
     const ids = copyShares(shares);
     const unsure = copies.some((c) => !c.workingCopyId) && unplaced.some((s) => ids.has(s));
-    setAnswer({ scope: from, sharing: unsure ? "failed" : "known", copies, strangers: unplaced });
+    setAnswer({ scope: from, sharing: unsure ? "failed" : "known", copies, strangers: unplaced, agreed: agreed(copies, repos) });
     void catchUp(copies, counts);
   }, []);
 
@@ -94,7 +101,10 @@ export function useSharing(): { shared: Set<string>; sharing: SharingCheck; chec
   }, [check, scope]);
 
   const ours = answer.scope === scope;
-  const outdated = ours && answer.sharing === "known" && strangers(answer.copies, shares, repos).some((s) => !answer.strangers.includes(s));
+  const outdated =
+    ours &&
+    answer.sharing === "known" &&
+    (strangers(answer.copies, shares, repos).some((s) => !answer.strangers.includes(s)) || agreed(answer.copies, repos).length < answer.agreed.length);
   useEffect(() => {
     if (outdated) void check();
   }, [outdated, check]);

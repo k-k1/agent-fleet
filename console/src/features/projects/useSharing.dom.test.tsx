@@ -131,6 +131,22 @@ it("asks again for a share or a base copy it cannot place", async () => {
   expect(now.sharing).toBe("checking");
 });
 
+it("asks again when a base leaves the list, once", async () => {
+  await show();
+  await whole(share("wc_1"), copy("wc_1"));
+  expect(seen()).toEqual(["known", ["api"]]);
+  await act(async () => useReposStore.setState({ repos: [] }));
+  expect(now.sharing).toBe("checking");
+  await whole(share("wc_1"));
+  expect(seen()).toEqual(["known", []]);
+  await act(async () => useReposStore.setState({ repos: [copy("wc_1")] as never }));
+  await whole(share("wc_1"), copy("wc_1"));
+  await act(async () => useReposStore.setState({ repos: [] }));
+  await whole(share("wc_1"), copy("wc_1")); // the ids still have it: no third time
+  expect(seen()).toEqual(["known", ["api"]]);
+  expect(waiting(IDS)).toBe(0);
+});
+
 it("does not go round for a share of a copy that is gone", async () => {
   await show();
   await whole(share("wc_deleted"), copy("wc_1"));
