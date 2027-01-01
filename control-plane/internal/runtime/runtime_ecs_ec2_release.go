@@ -150,9 +150,10 @@ func (e *ecsEC2Runtime) detachForRelease(ctx context.Context, volumeID, instance
 	if err := cmp.Or(homeGuardOf(ctx).check(), homeGuardOf(dctx).check(), dctx.Err()); err != nil {
 		return err
 	}
-	// No time limit of its own: a call that is cut off may still take effect, after the locks
-	// are gone and a Start has mounted the home again.
-	if _, err := e.ec2.DetachVolume(dctx, &ec2.DetachVolumeInput{
+	// On the mount lock's context, and with no time limit: a call that is cut off may still take
+	// effect, and the mount lock has to be held until it has, or a Start mounts the home again
+	// and then loses it. A detach lease that runs out meanwhile must not cut it off either.
+	if _, err := e.ec2.DetachVolume(ctx, &ec2.DetachVolumeInput{
 		VolumeId:   aws.String(volumeID),
 		InstanceId: aws.String(instanceID),
 	}); err != nil {
