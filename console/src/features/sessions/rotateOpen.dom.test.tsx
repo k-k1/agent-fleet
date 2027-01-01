@@ -49,6 +49,18 @@ describe("rotateRunningSession with several panes", () => {
     expect(shown()).toEqual(["d", "c"]);
   });
 
+  it("split: a pane that moved on to Home no longer holds the session it showed before", () => {
+    running("a", "b");
+    seed("split", [view("p1", "b")]);
+    useLayoutStore.getState().setActive("g1");
+    useLayoutStore.getState().openTarget({ content: { kind: "home" } });
+    useLayoutStore.getState().setActive("g0");
+    const right = useLayoutStore.getState().layout.cols[1]!.cells[0]!.views[0]!;
+    expect([right.content.kind, right.session]).toEqual(["home", "b"]);
+    expect(rotateRunningSession(1)?.session.name).toBe("b");
+    expect(useLayoutStore.getState().layout.activeCellId).toBe("g0");
+  });
+
   it("does nothing when every other running session is open in another pane", () => {
     running("a", "b");
     seed("split", [view("p1", "b")]);

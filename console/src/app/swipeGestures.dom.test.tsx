@@ -316,6 +316,14 @@ describe("horizontal swipe = rotate through running sessions", () => {
     expect(h.calls).toEqual(["rail:close"]);
   });
 
+  it("tablet: with rotating off, dragging a divider or a table does not close the rail", () => {
+    h = setup({ phone: false, rail: true, main: true, rotatable: false });
+    swipe([500, 300], -120, 0, tableCell());
+    h.target.innerHTML = "<div id='divider' data-no-swipe=''></div>";
+    swipe([500, 300], -120, 0, h.target.querySelector("#divider") as Element);
+    expect(h.calls).toEqual([]);
+  });
+
   it("hands over the element the gesture started on", () => {
     h = setup({ phone: false, rail: true, main: true });
     const from = vi.spyOn(h.surfaces, "rotateSession");

@@ -95,13 +95,18 @@ export function rotateTarget(
 }
 
 /** The sessions open in cells other than `activeId`, background tabs included. One that is also
- *  open in the active cell still counts: an open goes to the first pane that has it. */
+ *  open in the active cell still counts: an open goes to the first pane that has it.
+ *
+ *  Only the views an open would focus count (sameTarget in layout/ops.ts): a split pane that moved
+ *  on to Home or a file keeps the `session` it showed before, and that session is free to open. */
 export function sessionsElsewhere(
   cells: readonly { id: string; views: readonly Parameters<typeof rotationCurrent>[0][] }[],
   activeId: string,
   sessions: Session[],
 ): Set<string> {
-  const names = cells.filter((c) => c.id !== activeId).flatMap((c) => c.views.map((v) => rotationCurrent(v, sessions)));
+  const names = cells.filter((c) => c.id !== activeId).flatMap((c) =>
+    c.views.filter((v) => v?.content.kind === "terminal" || v?.content.kind === "imagegen").map((v) => rotationCurrent(v, sessions)),
+  );
   return new Set(names.filter((n): n is string => !!n));
 }
 

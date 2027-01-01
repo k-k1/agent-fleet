@@ -18,8 +18,8 @@
 // - Opening is subject to the same guard as rotating (swipeGuard.ts): a surface that pans
 //   sideways owns the gesture. A Markdown table on a phone spans the full width, so its
 //   left end sits inside the edge zone and scrolling it back to column 1 used to pull the
-//   left pane out. Closing is not guarded: the open drawer's backdrop covers the content,
-//   so the gesture can no longer start on a scroller behind it.
+//   left pane out. Closing is not guarded where the open drawer's backdrop covers the content,
+//   so the gesture can no longer start on a scroller behind it; beside a docked rail it is.
 // - Tablet (>760px and touch): the same edge swipe shows the desktop rail as an overlay.
 //   A docked rail leaves the main area in reach, so where the gesture starts decides: in
 //   the main area it rotates sessions, anywhere else (the rail itself, the backdrop of a
@@ -111,11 +111,13 @@ export function installSwipeGestures(win: Window, s: SwipeSurfaces): () => void 
     drawer = phone;
     if (touch && (phone || tablet) && !s.modal()) {
       const isOpen = phone ? s.drawerOpen() : s.railOpen();
-      // Where rotating is off, the main area has no swipe of its own and closes the rail too.
-      const inMain = tablet && s.rotatable() && s.inMain(e.target);
+      const onMain = tablet && s.inMain(e.target);
+      const inMain = onMain && s.rotatable();
       from = e.target;
       if (isOpen && !inMain) {
-        mode = "close";
+        // Where rotating is off, a swipe in the main area closes the docked rail. Nothing covers
+        // the main area then, so what owns a sideways drag there (a divider, a table) keeps it.
+        if (!onMain || !swipeBlocked(e.target)) mode = "close";
       } else {
         // Settled once, and shared by both branches: what the finger started on decides
         // whether this screen gesture may exist at all.
