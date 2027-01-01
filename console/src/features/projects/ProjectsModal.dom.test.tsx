@@ -6,7 +6,7 @@ import type { Project } from "./api.ts";
 
 const calls = { list: vi.fn(), create: vi.fn(), update: vi.fn(), del: vi.fn() };
 // The sharing check's read of the working copies.
-vi.mock("../../core/api/client.ts", async (orig) => ({ ...((await orig()) as object), api: async () => ({ repos: [] }) }));
+vi.mock("../../core/api/client.ts", async (orig) => ({ ...((await orig()) as object), api: async () => ({ repos: useReposStore.getState().repos }) }));
 vi.mock("./api.ts", async (orig) => ({
   ...((await orig()) as object),
   listProjects: () => calls.list(),

@@ -33,6 +33,15 @@ func TestListRepoIDsMatchesTheListWithoutGit(t *testing.T) {
 		t.Helper()
 		rec := httptest.NewRecorder()
 		HandleListRepos(rec, httptest.NewRequest("GET", "/repos"+query, nil))
+		var rows struct{ Repos []map[string]any }
+		if err := json.Unmarshal(rec.Body.Bytes(), &rows); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rows.Repos {
+			if query != "" && len(r) != 2 {
+				t.Errorf("a row of the ids view says more than the name and the id: %v", r)
+			}
+		}
 		var got struct{ Repos []repoIDWire }
 		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != 200 {
 			t.Fatalf("GET /repos%s: %d %v %s", query, rec.Code, err, rec.Body)
