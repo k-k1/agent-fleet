@@ -14,6 +14,8 @@ interface ProjectsState {
   projects: Project[] | null;
   /** Why the newest read failed, "" when it did not. What was read before stays. */
   error: string;
+  /** Reads that failed in a row in that scope: what a bounded retry goes by. */
+  failures: number;
   load: () => Promise<void>;
 }
 
@@ -24,6 +26,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
   owner: null,
   projects: null,
   error: "",
+  failures: 0,
   load: async () => {
     const mine = ++started;
     const owner = foldScopeKey();
@@ -33,11 +36,12 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
       // A read that a later one overtook still counts until that one brings a list: it may fail.
       if (mine < applied) return;
       applied = mine;
-      return set({ owner, projects: res.projects, error: mine === started || get().owner !== owner ? "" : get().error });
+      return set({ owner, projects: res.projects, failures: 0, error: mine === started || get().owner !== owner ? "" : get().error });
     }
     if (mine !== started) return;
     set({
       owner,
+      failures: get().owner === owner ? get().failures + 1 : 1,
       projects: get().owner === owner ? get().projects : null,
       error: res.error === "unclear" ? t("pjx.load_failed") : errText(res.error),
     });

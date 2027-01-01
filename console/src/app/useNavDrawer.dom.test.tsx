@@ -1,6 +1,6 @@
 // The phone's drawer over the real layout store and browser history: Back closes it, a navigation
 // from it closes it, and an entry of another user neither restores a layout nor jams it open.
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { setTenant, setUser } from "../core/api/client.ts";
@@ -9,6 +9,9 @@ import { useLayoutStore, wireLayoutHistory } from "../layout/store.ts";
 import type { OpenTarget } from "../layout/types.ts";
 import { MOBILE_QUERY } from "../lib/device.ts";
 import { useNavDrawer } from "./useNavDrawer.ts";
+import { DirtyGuardHost } from "../features/editor/DirtyGuardHost.tsx";
+import { clearDirtyRegistryForTests, currentDirtyGuardRequest, discardDirtyGuardRequest, registerDirtyEditor } from "../features/editor/dirtyRegistry.ts";
+import { openProjectFromRail } from "../features/projects/open.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -90,4 +93,47 @@ it("closes on a navigation made from it after Back reached another user's drawer
   expect([drawer.open, files()]).toEqual([true, []]); // the drawer flag is not the previous user's layout
   await openFile("mine.txt");
   expect(drawer.open).toBe(false);
+});
+
+const shown = () => allPanes(store().layout).map((p) => p.content.kind);
+/** Any popstate a closing drawer causes arrives a task later. */
+const settle = () => act(async () => new Promise((r) => setTimeout(r, 30)));
+
+it("closes when a project already on screen is chosen again", async () => {
+  await act(async () => openProjectFromRail("prj_1", false));
+  await setDrawer(true);
+  const popped = new Promise<void>((r) => window.addEventListener("popstate", () => setTimeout(r, 0), { once: true }));
+  await act(async () => openProjectFromRail("prj_1", false));
+  await act(async () => popped); // the drawer's own history entry is consumed
+  expect([drawer.open, shown()]).toEqual([false, ["project"]]);
+});
+
+it("leaves the unsaved-file confirmation open, and moves on once it is answered", async () => {
+  const guard = createRoot(document.createElement("div"));
+  await act(async () => guard.render(<DirtyGuardHost />));
+  onTestFinished(async () => {
+    await act(async () => {
+      clearDirtyRegistryForTests();
+      guard.unmount();
+    });
+  });
+  const view = document.body.appendChild(document.createElement("div"));
+  view.dataset.projectView = "prj_1";
+  view.tabIndex = -1;
+  onTestFinished(() => view.remove());
+  await openFile("a.txt");
+  let dirty = true;
+  registerDirtyEditor({ paneId: allPanes(store().layout)[0].id, label: "a.txt", isDirty: () => dirty, save: async () => true, discard: () => void (dirty = false) });
+  await setDrawer(true);
+
+  await act(async () => openProjectFromRail("prj_1", true));
+  await settle();
+  expect(currentDirtyGuardRequest()).not.toBeNull();
+  expect([drawer.open, files()]).toEqual([true, ["a.txt"]]);
+  expect(document.activeElement).not.toBe(view);
+
+  await act(async () => void (await discardDirtyGuardRequest(currentDirtyGuardRequest()!.id)));
+  await settle();
+  expect([drawer.open, shown()]).toEqual([false, ["project"]]);
+  expect(document.activeElement).toBe(view);
 });

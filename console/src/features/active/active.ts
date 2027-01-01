@@ -10,7 +10,9 @@
 //            a listed session, stopped or not, so a family is never shown with holes. Shells and
 //            SSM logins are the Terminal view's; unattended runs are listed in the trailing groups
 //            (unattendedScope).
-//   GROUP  … the tree's three sections in the tree's order: repositories (by remote, as the
+//   GROUP  … projects first (ADR 0158): a session of a known project is listed there and nowhere
+//            else, and the project's coordinator is listed even when it stopped long ago. Then
+//            the tree's three sections in the tree's order: repositories (by remote, as the
 //            sessions overview groups them), spaces, other. Running unattended families follow,
 //            by queue category for auto-run and in one group for schedules (unattendedScope).
 //   FOLD   … a parent hides its descendants until the member opens it. The stored value is
@@ -29,7 +31,7 @@ import type { WorkingSet } from "../../lib/workingSets.ts";
 import type { MemoQueue } from "../../types/memo.ts";
 import type { Session } from "../../types/session.ts";
 
-export type ActiveGroupKind = "repo" | "space" | "other" | "autorun" | "schedule";
+export type ActiveGroupKind = "project" | "repo" | "space" | "other" | "autorun" | "schedule";
 
 /** The groups of unattended runs: folded until the member opens them, and their waiting
  *  sessions are not counted on the rail icon (waitingSessions leaves unattended runs out). */
@@ -45,7 +47,8 @@ export interface ActiveGroup {
   kind: ActiveGroupKind;
   /** Heading text or queue name. Empty when the view supplies the whole heading. */
   label: string;
-  /** Tooltip context for an ordinary group, or the repository name for a queue heading. */
+  /** Tooltip context for an ordinary group, the repository name for a queue heading, or the
+   *  project's id for a project heading. */
   hint: string;
   /** Cards in order, after the fold has taken its rows out. */
   sessions: Session[];
@@ -116,10 +119,17 @@ export function stoppedRecently(s: Session, now: number): boolean {
  *  or it proposed a handoff that has not been taken. */
 export const needsMember = (s: Session): boolean => !s.alive && (!!s.carried || !!s.handoffPending);
 
+/** The id of the listed project a session belongs to, "" for none. A project that is not in the
+ *  list (deleted, not loaded yet) leaves its sessions where they are listed without one. */
+const projectOf = (s: Session, projects: ReadonlySet<string>): string =>
+  s.projectId && projects.has(s.projectId) ? s.projectId : "";
+
+const NO_PROJECTS: ReadonlySet<string> = new Set();
+
 /** The sessions the view lists. `shown` is the schedules whose runs the member's own views
  *  list (withoutUnattended); `repos` places a session in the working set the way the tree
  *  does (sessionInWorkingSet). */
-export function activeScope(sessions: Session[], set: WorkingSet | null, shown?: ReadonlySet<string>, repos: Repo[] = [], now: number = Date.now()): Session[] {
+export function activeScope(sessions: Session[], set: WorkingSet | null, shown?: ReadonlySet<string>, repos: Repo[] = [], now: number = Date.now(), projects: ReadonlySet<string> = NO_PROJECTS): Session[] {
   const byFolder = new Map(repos.map((r) => [r.name, r]));
   const inSet = (s: Session) => !set || sessionInWorkingSet(set, s, byFolder);
   // Unattended is decided against the whole list: a run's child is unattended through a
@@ -130,14 +140,17 @@ export function activeScope(sessions: Session[], set: WorkingSet | null, shown?:
   // set is applied to the result: a generation the set leaves out must not cut off the ones
   // below it that the set holds.
   for (const n of descendantNames([...keep], mine)) keep.add(n);
+  // The way into the project: its coordinator stays listed however long ago it stopped. Added
+  // after the walk, so it does not drag its stale children back in with it.
+  for (const s of mine) if (s.coordinator && projectOf(s, projects) && inSet(s)) keep.add(s.name);
   return mine.filter((s) => keep.has(s.name) && inSet(s));
 }
 
 /** The stopped sessions the view does not list because they left the window (or carry no
  *  `stoppedAt`): the ones each group's footer counts. */
-export function olderStopped(sessions: Session[], set: WorkingSet | null, shown?: ReadonlySet<string>, repos: Repo[] = [], now: number = Date.now()): Session[] {
+export function olderStopped(sessions: Session[], set: WorkingSet | null, shown?: ReadonlySet<string>, repos: Repo[] = [], now: number = Date.now(), projects: ReadonlySet<string> = NO_PROJECTS): Session[] {
   const byFolder = new Map(repos.map((r) => [r.name, r]));
-  const listed = new Set(activeScope(sessions, set, shown, repos, now).map((s) => s.name));
+  const listed = new Set(activeScope(sessions, set, shown, repos, now, projects).map((s) => s.name));
   return withoutTerminals(withoutUnattended(sessions, shown)).filter(
     (s) => !s.alive && !listed.has(s.name) && (!set || sessionInWorkingSet(set, s, byFolder)),
   );
@@ -251,7 +264,11 @@ const guessedBase = (folder: string, bases: ReadonlySet<string>): string => (bas
 
 // The space's name is looked up here rather than through the spaces store's helper: that
 // module reaches the api client, and this file has to stay loadable without a browser.
-function groupId(s: Session, byFolder: Map<string, Repo>, spaces: Space[], reposKnown: boolean, bases: ReadonlySet<string>): GroupId {
+function groupId(s: Session, byFolder: Map<string, Repo>, spaces: Space[], reposKnown: boolean, bases: ReadonlySet<string>, projects: ReadonlyMap<string, string>): GroupId {
+  // Membership comes first: a project's session is listed under the project and not again under
+  // its repository.
+  const project = s.projectId ? projects.get(s.projectId) : undefined;
+  if (project !== undefined) return { key: "p:" + s.projectId, kind: "project", label: project, hint: s.projectId! };
   const space = listedSpace(s);
   if (space) return { key: "s:" + space, kind: "space", label: spaces.find((x) => x.folder === space)?.name || space, hint: space };
   const folder = sessionFolder(s);
@@ -278,10 +295,22 @@ function groupId(s: Session, byFolder: Map<string, Repo>, spaces: Space[], repos
 
 type QueueHeading = Pick<MemoQueue, "categoryId" | "category" | "repo" | "categoryPosition">;
 
-const KIND_ORDER: Record<ActiveGroupKind, number> = { repo: 0, space: 1, other: 2, autorun: 3, schedule: 4 };
+const KIND_ORDER: Record<ActiveGroupKind, number> = { project: 0, repo: 1, space: 2, other: 3, autorun: 4, schedule: 5 };
+
+/** The coordinator's family at the head of the group, the rest in the order they came in. A
+ *  family is contiguous in orderByFamily's output: the root, then everything below it. */
+function coordinatorFirst(ordered: Session[]): Session[] {
+  const at = ordered.findIndex((s) => s.coordinator);
+  if (at <= 0) return ordered;
+  const below = descendantNames([ordered[at].name], ordered);
+  let end = at + 1;
+  while (end < ordered.length && below.has(ordered[end].name)) end++;
+  return [...ordered.slice(at, end), ...ordered.slice(0, at), ...ordered.slice(end)];
+}
 
 /** The view, grouped. `expanded` holds the parents the member opened; set=null means no
- *  working set narrows the view. */
+ *  working set narrows the view. `projects` is the listed projects' labels by id (empty while
+ *  they are not known). */
 export function activeGroups(
   rawSessions: Session[],
   repos: Repo[],
@@ -292,14 +321,16 @@ export function activeGroups(
   reposKnown = repos.length > 0,
   now: number = Date.now(),
   queues: readonly QueueHeading[] = [],
+  projects: ReadonlyMap<string, string> = new Map(),
 ): ActiveGroup[] {
   // A session started through a link is placed by its working-copy id where the list is known.
   const sessions = placeByWorkingCopy(rawSessions, repos, set);
   const byFolder = new Map(repos.map((r) => [r.name, r]));
   const bases = reposKnown ? new Set<string>() : guessedBases(sessions);
   const members = new Map<string, { id: GroupId; sessions: Session[] }>();
-  for (const s of activeScope(sessions, set, shown, repos, now)) {
-    const id = groupId(s, byFolder, spaces, reposKnown, bases);
+  const known = new Set(projects.keys());
+  for (const s of activeScope(sessions, set, shown, repos, now, known)) {
+    const id = groupId(s, byFolder, spaces, reposKnown, bases, projects);
     const g = members.get(id.key) || { id, sessions: [] };
     g.sessions.push(s);
     members.set(id.key, g);
@@ -325,8 +356,8 @@ export function activeGroups(
     members.set(id.key, g);
   }
   const olderBy = new Map<string, number>();
-  for (const s of olderStopped(sessions, set, shown, repos, now)) {
-    const key = groupId(s, byFolder, spaces, reposKnown, bases).key;
+  for (const s of olderStopped(sessions, set, shown, repos, now, known)) {
+    const key = groupId(s, byFolder, spaces, reposKnown, bases, projects).key;
     olderBy.set(key, (olderBy.get(key) || 0) + 1);
   }
   const out: ActiveGroup[] = [];
@@ -335,8 +366,11 @@ export function activeGroups(
     // hands the member's own objects back: order, fold, the waiting count and the depth must
     // all see the same forest.
     const cuts = cycleCuts(list);
+    // The coordinator leads its group as a root, whatever its own lineage says.
+    if (id.kind === "project") for (const s of list) if (s.coordinator) cuts.add(s.name);
     const real = new Map(list.map((s) => [s.name, s] as const));
-    const ordered = orderByFamily(cuts.size ? list.map((s) => (cuts.has(s.name) ? { ...s, originSession: undefined } : s)) : list);
+    const byFamily = orderByFamily(cuts.size ? list.map((s) => (cuts.has(s.name) ? { ...s, originSession: undefined } : s)) : list);
+    const ordered = id.kind === "project" ? coordinatorFirst(byFamily) : byFamily;
     // A parent is a parent only inside its group, as in the overview: a child started in
     // another repository is a root under its own heading.
     const { childrenOf } = childrenIndex(ordered);

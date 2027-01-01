@@ -49,6 +49,13 @@ nor the Console has it.
    worktree share one heading and the branch level is gone. A group exists only while it holds a
    listed session. Headings sort by name inside each kind and do not move when a session starts
    waiting.
+   > **Note (2027-01-01, #7630).** Project groups (ADR 0158) now come before the repositories. A
+   > session of a listed project is listed under its project and not again under its repository,
+   > space or "other"; a session whose project is not known stays where it was. The project's
+   > coordinator leads its group and stays listed after it stopped, past decision 8's window, without
+   > pulling its older stopped children back in and without counting as running. The working set
+   > narrows it like any session. Decision 6 is unchanged. A stopped workspace has no project groups:
+   > the Control Plane's mirror carries no `projectId`.
 4. **Families fold, and start folded.** Inside a group families are ordered and folded by the
    overview's functions (`orderByFamily`, `foldFamilies`): the family that holds a waiting
    session comes first. What is stored is the parents the member opened, per browser, member and tenant, so a parent
