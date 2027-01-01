@@ -1014,13 +1014,17 @@ func createSession(w http.ResponseWriter, r *http.Request, req CreateReq) {
 		return
 	}
 	defer c.settleClaim()
-	if !c.checkDraft() || !c.refuseStart() || !c.claimCoordinator() {
+	if !c.checkDraft() || !c.refuseStart() {
 		return
 	}
-	// The failure net for a reserved slot: every path that ends without a meta. A no-op for a
-	// create that is not a spawn.
+	// The failure net for the reservations refuseStart took: registered before anything else can
+	// refuse, so that no path keeps a place without a session. The slot is a no-op for a create
+	// that is not a spawn.
 	defer c.slot.release()
 	defer func() { c.place.release() }()
+	if !c.claimCoordinator() {
+		return
+	}
 	// Held from the space's busy test until the meta is published, or the create gives up.
 	defer c.releaseSpaceLaunch()
 	defer c.releaseQueueDir()
