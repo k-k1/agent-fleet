@@ -11,7 +11,9 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestAgentDoReturnsHTTPError(t *testing.T) {
@@ -374,6 +376,112 @@ func TestMCPGetAgentUsageMergesEndpoints(t *testing.T) {
 	// in" and would send the assistant to tell the member to log in.
 	if !merged.Muse.Authed || merged.Muse.OK {
 		t.Fatalf("muse = %+v, want authed=true ok=false", merged.Muse)
+	}
+}
+
+// usageCall runs get_agent_usage against a fake Agent and returns the tool's verdict and text.
+func usageCall(t *testing.T, h http.HandlerFunc) (bool, string) {
+	t.Helper()
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_ADDR", u.Host)
+	withWriteEnabled(t, false)
+
+	params, _ := json.Marshal(map[string]any{"name": "get_agent_usage", "arguments": map[string]any{}})
+	resp := mcpStdioCall(mcpReq{ID: json.RawMessage(`1`), Params: params})
+	var parsed struct {
+		Result struct {
+			IsError bool `json:"isError"`
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(resp, &parsed); err != nil || len(parsed.Result.Content) == 0 {
+		t.Fatalf("resp = %s err = %v", resp, err)
+	}
+	return parsed.Result.IsError, parsed.Result.Content[0].Text
+}
+
+// One CLI's usage read failing costs that entry only: the others still answer, and the failed
+// one says it is unreadable without claiming to be signed out.
+func TestMCPGetAgentUsageKeepsTheReadableOnes(t *testing.T) {
+	cases := map[string]http.HandlerFunc{
+		"error status": func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "scrape timed out", http.StatusInternalServerError)
+		},
+		// A connection dropped mid-body reaches agentGET as a success with half an answer.
+		"cut answer": func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"ok":true,"groups":[`))
+		},
+		"dropped connection": func(http.ResponseWriter, *http.Request) {
+			panic(http.ErrAbortHandler)
+		},
+	}
+	for name, broken := range cases {
+		t.Run(name, func(t *testing.T) {
+			isError, text := usageCall(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/connections/agy/usage" {
+					broken(w, r)
+					return
+				}
+				_, _ = w.Write([]byte(`{"ok":true,"authed":true}`))
+			})
+			if isError {
+				t.Fatalf("tool error: %s", text)
+			}
+			var got map[string]map[string]any
+			if err := json.Unmarshal([]byte(text), &got); err != nil {
+				t.Fatalf("%v: %s", err, text)
+			}
+			for _, kind := range []string{"claude", "codex", "muse"} {
+				if got[kind]["ok"] != true {
+					t.Errorf("%s = %v, want its own reading", kind, got[kind])
+				}
+			}
+			agy := got["agy"]
+			if msg, _ := agy["error"].(string); agy["ok"] != false || msg == "" {
+				t.Errorf("agy = %v, want ok=false with an error", agy)
+			}
+			if _, ok := agy["authed"]; ok {
+				t.Errorf("agy = %v, a failed read must not speak about sign-in", agy)
+			}
+		})
+	}
+}
+
+// With nothing readable there is no usage to report: the Agent is unreachable.
+func TestMCPGetAgentUsageFailsWhenNothingReads(t *testing.T) {
+	isError, text := usageCall(t, func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "down", http.StatusInternalServerError)
+	})
+	if !isError {
+		t.Fatalf("want a tool error, got %s", text)
+	}
+}
+
+// The reads run side by side, so hung ones cost one client timeout and not one each. Every
+// request here is held until all of them have arrived.
+func TestMCPGetAgentUsageReadsSideBySide(t *testing.T) {
+	var arrived atomic.Int32
+	all := make(chan struct{})
+	isError, text := usageCall(t, func(w http.ResponseWriter, _ *http.Request) {
+		if int(arrived.Add(1)) == len(agentUsageSources) {
+			close(all)
+		}
+		select {
+		case <-all:
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case <-time.After(2 * time.Second):
+			http.Error(w, "the other reads never started", http.StatusInternalServerError)
+		}
+	})
+	if isError || strings.Contains(text, `"error"`) {
+		t.Fatalf("reads were not concurrent: %s", text)
 	}
 }
 

@@ -346,7 +346,7 @@ func agentUsageDesc(hidden hiddenKinds) string {
 	if !hidden["agy"] {
 		out += "agy has a different shape: account / plan plus groups (each quota pool's label, remainingPct and resetsAt — e.g. the Starter pool). "
 	}
-	return out + "authed=false means that CLI has no subscription login; ageSec is the capture age in seconds. Use when asked how much quota remains or when a limit resets."
+	return out + "authed=false means that CLI has no subscription login; ageSec is the capture age in seconds. A CLI whose read failed comes back as {ok:false, error}: unknown, not zero or signed out. Use when asked how much quota remains or when a limit resets."
 }
 
 // createModelDesc is create_session's model argument description: claude's Bedrock clause only

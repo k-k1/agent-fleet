@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentkinds"
@@ -717,24 +718,7 @@ func memberToolsHiding(hidden hiddenKinds, unsettled bool, routes allowedRoutes)
 			desc:   agentUsageDesc(hidden),
 			schema: map[string]any{"type": "object", "properties": map[string]any{}},
 			run: func(ctx context.Context, a API, res *Resolved, _ map[string]any) (string, error) {
-				// agy usage sits under the connections path with a distinct shape; it
-				// self-reports authed=false when signed out and never 500s, so merging
-				// its raw blob under an "agy" key is safe. A kind the tenant hides is neither
-				// asked nor answered for (D10a).
-				out := map[string]any{}
-				for _, u := range []struct{ kind, path string }{
-					{"claude", "/claude/usage"}, {"codex", "/codex/usage"}, {"agy", "/connections/agy/usage"},
-				} {
-					if hidden[u.kind] {
-						continue
-					}
-					body, err := a.cp.AgentText(ctx, res.RT, "GET", u.path, nil)
-					if err != nil {
-						return "", err
-					}
-					out[u.kind] = json.RawMessage(body)
-				}
-				return jsonText(out)
+				return a.agentUsageText(ctx, res, hidden)
 			},
 		},
 		{
@@ -1369,6 +1353,57 @@ func argMemoRef(a map[string]any) (*MemoRef, error) {
 		}
 	}
 	return out, nil
+}
+
+// usageUnread stands in for a CLI whose usage could not be read. authed is left out on
+// purpose: a failed read says nothing about sign-in.
+type usageUnread struct {
+	OK    bool   `json:"ok"`
+	Error string `json:"error"`
+}
+
+// agentUsageText merges the Agent's per-CLI usage answers, the CP twin of the Agent's own
+// get_agent_usage: a failed read costs only its own entry, the reads run side by side, and the
+// tool fails only when every one does (the Workspace is unreachable). A kind the tenant hides
+// is neither asked nor answered for (D10a).
+func (a API) agentUsageText(ctx context.Context, res *Resolved, hidden hiddenKinds) (string, error) {
+	type source struct{ kind, path string }
+	var asked []source
+	for _, u := range []source{
+		// agy usage sits under the connections path with a distinct shape.
+		{"claude", "/claude/usage"}, {"codex", "/codex/usage"}, {"agy", "/connections/agy/usage"},
+	} {
+		if !hidden[u.kind] {
+			asked = append(asked, u)
+		}
+	}
+	bodies := make([]string, len(asked))
+	errs := make([]error, len(asked))
+	var wg sync.WaitGroup
+	for i, u := range asked {
+		wg.Go(func() {
+			bodies[i], errs[i] = a.cp.AgentText(ctx, res.RT, "GET", u.path, nil)
+			// AgentText drops the body's read error, so a cut answer arrives as a success.
+			if errs[i] == nil && !json.Valid([]byte(bodies[i])) {
+				errs[i] = errors.New("incomplete answer from " + u.path)
+			}
+		})
+	}
+	wg.Wait()
+	out := map[string]any{}
+	failed := 0
+	for i, u := range asked {
+		if errs[i] != nil {
+			failed++
+			out[u.kind] = usageUnread{Error: errs[i].Error()}
+			continue
+		}
+		out[u.kind] = json.RawMessage(bodies[i])
+	}
+	if failed > 0 && failed == len(asked) {
+		return "", errs[0]
+	}
+	return jsonText(out)
 }
 
 func jsonText(v any) (string, error) {

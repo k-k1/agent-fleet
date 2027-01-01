@@ -363,7 +363,11 @@ func TestToolCallGolden(t *testing.T) {
 				p, _ := json.Marshal(params)
 				resp := mcpStdioCall(mcpReq{ID: json.RawMessage(`1`), Params: p})
 				var a strings.Builder
-				for _, l := range fake.take() {
+				reached := fake.take()
+				if c.tool == "get_agent_usage" {
+					sort.Strings(reached) // read side by side, so they arrive in any order
+				}
+				for _, l := range reached {
 					fmt.Fprintf(&a, "  -> %s\n", l)
 				}
 				fmt.Fprintf(&a, "  <- %s\n", resp)
