@@ -373,17 +373,18 @@ function StartContents({ busy, setBusy, inScope, onSsmStarted, kinds, access, cl
               </div>
             </div>
           </HubSection>
+          {/* Not a section: it opens the projects at once, so it has no place in the accordion. */}
+          <section className="start-sec">
+            <button type="button" className="start-sec-head" aria-haspopup="dialog" disabled={pickPending || !!seedSpace} onClick={onPickProjects}>
+              <span className="start-sec-chev start-sec-chev--none" />
+              <Icon name="project" className="start-row-ic" />
+              <span className="start-sec-label">{tr("start.sec_project")}</span>
+              <Icon name="chevron-right" className="start-row-chev start-sec-go" />
+            </button>
+          </section>
           <HubSection open={section === "other"} disabled={pickPending || !!seedSpace} icon="ellipsis" label={tr("start.sec_other")} onOpen={() => openSection("other")}>
             <HubComposer draft={draft} busy={busy} note={tr("start.draft_note_other")} />
             <div className="start-list">
-              <button type="button" className="start-row" onClick={onPickProjects}>
-                <Icon name="project" className="start-row-ic" />
-                <span className="start-row-body">
-                  <span className="start-row-title">{tr("pjx.open")}</span>
-                  <span className="start-row-desc">{tr("pjx.open_desc")}</span>
-                </span>
-                <Icon name="chevron-right" className="start-row-chev" />
-              </button>
               {/* Also with a used-up route and nothing else: the dialog is where that is said. */}
               {(kinds.length > 0 || usedUpKinds(access.kinds).length > 0) && (
                 <button type="button" className="start-row" onClick={onPickHome}>

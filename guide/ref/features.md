@@ -15,7 +15,7 @@ This catalog lists Agent Fleet features, the minimum [role](roles.md) required t
 |---|---|---|---|
 | Start a session — agent, model, effort, start mode | member | workspace action bar → Start | [Start a session](../user/sessions/start.md) |
 | Start in a space — a folder of its own under `~/spaces` for work with no repository, launched straight from Start | member | workspace action bar → Start → Start in a space | [Start work in a space](../user/sessions/spaces.md) |
-| Projects — shared instructions and a list of repositories for the sessions started from them | member | workspace action bar → Start → Other → Projects | [Give sessions shared instructions with a project](../user/sessions/projects.md) |
+| Projects — shared instructions and a list of repositories for the sessions started from them | member | workspace action bar → Start → Start from a project | [Give sessions shared instructions with a project](../user/sessions/projects.md) |
 | Run in a fresh git worktree | member | Start dialog | [Work in parallel with worktrees](../user/sessions/worktrees.md) |
 | Chat mirror — follow and steer a running agent | member | main area | [Reply to a session](../user/sessions/reply.md) |
 | Answer a question, plan, or permission prompt | member | mirror | [Reply to a session](../user/sessions/reply.md); [agents.md](agents.md) for which agents ask |

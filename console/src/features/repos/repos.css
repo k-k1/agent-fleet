@@ -1187,6 +1187,13 @@ button.launch-used-up-item[aria-disabled="true"] {
   font-size: var(--fs-12);
   color: var(--muted);
 }
+/* Holds the chevron's place, so that the icons line up. */
+.start-sec-chev--none {
+  width: 16px;
+}
+.start-sec-go {
+  margin-left: auto;
+}
 .start-sec-label {
   font-size: var(--fs-13);
   font-weight: 600;

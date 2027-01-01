@@ -104,7 +104,7 @@ export function ProjectsModal({ onClose, onLaunched }: {
               {loadErr} <Button small onClick={() => void load()}>{tr("pjx.retry")}</Button>
             </p>
           )}
-          {sharing === "failed" && (
+          {sharing === "failed" && projects?.some((p) => p.repos.length > 0) && (
             <p className="pjx-warn" role="status">
               {tr("pjx.sharing_failed")} <Button small onClick={checkSharing}>{tr("pjx.retry")}</Button>
             </p>

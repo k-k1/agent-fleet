@@ -850,6 +850,7 @@ export const sessions = {
   "start.connect": "接続",
   "start.sec_space": "スペースで始める",
   "start.sec_repo": "リポジトリで始める",
+  "start.sec_project": "プロジェクトで始める",
   "start.sec_other": "その他",
   "start.draft_label": "何をしてもらいますか？",
   "start.draft_ph": "やってほしいことを書きます（省略可）…",

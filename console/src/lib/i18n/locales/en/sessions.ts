@@ -840,6 +840,7 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "start.connect": "Connect",
   "start.sec_space": "Start in a space",
   "start.sec_repo": "Start in a repository",
+  "start.sec_project": "Start from a project",
   "start.sec_other": "Other",
   "start.draft_label": "What would you like done?",
   "start.draft_ph": "Describe the task (optional)…",
