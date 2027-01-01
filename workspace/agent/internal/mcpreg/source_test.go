@@ -253,3 +253,86 @@ func TestRelaySendFenceOfASource(t *testing.T) {
 		offer(id, true)
 	}
 }
+
+// Two spellings of one header with two values would send either, so the definition is no source,
+// whether it is dialled directly or through the relay.
+func TestHeadersThatClashAreNoSource(t *testing.T) {
+	up := newUpstream(t, jsonAnswer(func(_ int, id string) string { return completeFor(id) }))
+	newRelayEnv(t, up)
+	assistantSwitch(t, true)
+	clash := map[string]string{"X-Api-Key": "one", "x-api-key": "two"}
+	same := map[string]string{"X-Api-Key": "one", "x-api-key": "one"}
+	add := func(name string, headers map[string]string, ref *secrets.MCPCatalogRef) string {
+		t.Helper()
+		d := ServerDef{Name: name, Transport: TransportHTTP, URL: up.srv.URL + "/" + name, Enabled: true,
+			Headers: headers, Targets: Targets{Assistant: true}, CatalogRef: ref}
+		if ref != nil {
+			ref.URL = d.URL
+		}
+		c, err := create(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.ID
+	}
+	ref := func(name string) *secrets.MCPCatalogRef {
+		return &secrets.MCPCatalogRef{Registry: "r", Name: "com.example/" + name, Version: "1", NoOAuth: true}
+	}
+	refused := []string{add("direct", clash, nil), add("open", clash, ref("open"))}
+	taken := []string{add("direct-same", same, nil), add("open-same", same, ref("open-same"))}
+	got, err := SourceServers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range refused {
+		if _, ok := got[id]; ok {
+			t.Errorf("%s: a clashing definition is a source", id)
+		}
+	}
+	for _, id := range taken {
+		if _, ok := got[id]; !ok {
+			t.Errorf("%s: left out", id)
+		}
+	}
+}
+
+// A request the source's fence stops was not sent: its reservation is given back, for a signed-in
+// server and a catalog-open one.
+func TestRelayReturnsTheReservationOfAFencedSource(t *testing.T) {
+	up := newUpstream(t, jsonAnswer(func(_ int, id string) string { return completeFor(id) }))
+	e := newRelayEnv(t, up)
+	ref := secrets.MCPCatalogRef{Registry: "r", Name: "com.example/open", Version: "1", URL: up.srv.URL + "/open", NoOAuth: true}
+	open, err := create(ServerDef{Name: "open", Transport: TransportHTTP, URL: ref.URL, Enabled: true,
+		Targets: Targets{Assistant: true}, CatalogRef: &ref})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{relayTestID, open.ID} {
+		assistantSwitch(t, true)
+		got, err := SourceServers()
+		if err != nil {
+			t.Fatal(err)
+		}
+		bind := got[id].Dial.Headers[relayBindHeader]
+		send := func() int {
+			resp := e.do(http.MethodPost, relayPathPrefix+id+"?"+RelayViaParam+"="+callerSource,
+				strings.NewReader(elicitCallBody), map[string]string{relayBindHeader: bind})
+			readAll(t, resp)
+			return resp.StatusCode
+		}
+		before := up.count()
+		if status := send(); status != http.StatusOK {
+			t.Fatalf("%s allowed: %d", id, status)
+		}
+		if dd := diskDef(t, openDate(t), id); dd.Sent != 1 || len(dd.Open) != 0 {
+			t.Fatalf("%s after a sent call: %+v", id, dd)
+		}
+		assistantSwitch(t, false)
+		if status := send(); status != http.StatusBadGateway || up.count() != before+1 {
+			t.Fatalf("%s fenced: %d, %d upstream", id, status, up.count()-before)
+		}
+		if dd := diskDef(t, openDate(t), id); dd.Sent != 1 || len(dd.Open) != 0 {
+			t.Errorf("%s after a fenced call: %+v", id, dd)
+		}
+	}
+}

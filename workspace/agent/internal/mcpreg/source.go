@@ -37,7 +37,7 @@ func SourceServers() (map[string]SourceServer, error) {
 	}
 	out := map[string]SourceServer{}
 	for _, d := range reg.Servers {
-		if (d.Origin != OriginUser && d.Origin != OriginTenant) || !d.Targets.Assistant || !Ready(d) {
+		if (d.Origin != OriginUser && d.Origin != OriginTenant) || !d.Targets.Assistant || !Ready(d) || headersClash(d.Headers) {
 			continue
 		}
 		s := SourceServer{Def: d, Dial: d}
@@ -62,6 +62,21 @@ func SourceServers() (map[string]SourceServer, error) {
 		out[d.ID] = s
 	}
 	return out, nil
+}
+
+// headersClash reports whether two names of h are one header on the wire with different values.
+// Which value is sent then changes from request to request, and with it possibly the account: such
+// a definition is not a source.
+func headersClash(h map[string]string) bool {
+	seen := make(map[string]string, len(h))
+	for k, v := range h {
+		c := http.CanonicalHeaderKey(k)
+		if other, ok := seen[c]; ok && other != v {
+			return true
+		}
+		seen[c] = v
+	}
+	return false
 }
 
 // relayBindHeader pins a source's request through the relay to the definition and the sign-in it
@@ -109,7 +124,7 @@ func sourceFence(in *http.Request, id string) error {
 		if d.ID != id {
 			continue
 		}
-		if _, ok := boundGen(d, want); ok && d.Targets.Assistant && Ready(d) && AssistantSourcesAllowed() {
+		if _, ok := boundGen(d, want); ok && d.Targets.Assistant && Ready(d) && !headersClash(d.Headers) && AssistantSourcesAllowed() {
 			return nil
 		}
 		break

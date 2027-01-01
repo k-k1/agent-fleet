@@ -860,7 +860,10 @@ func relayOpenExchange(ctx context.Context, r *http.Request, def ServerDef, targ
 		return nil, p
 	}
 	mc.attribute()
-	if sourceFence(r, def.ID) != nil {
+	if err := sourceFence(r, def.ID); err != nil {
+		if metered != nil {
+			metered(nil, err) // gives the reservation back: no connection was asked for
+		}
 		return nil, relayChanged(def.ID)
 	}
 	resp, err := relayForward(fctx, relayClientFor(def), r, target, body, "", def.Headers)
