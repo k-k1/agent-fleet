@@ -18,6 +18,12 @@ const SHELF_REFRESH_MS = 60_000;
  * or whether to ask at all starts afresh, and nothing is carried across it — an answer from before a
  * stop is never shown for the same names once the workspace is back. */
 export function useShelf(missing: string[], enabled: boolean, scope: string): Session[] | null {
+  return useShelfRead(missing, enabled, scope).sessions;
+}
+
+/** useShelf that also says whether an answer is still to come: `pending` is false once the read has
+ * answered, a failed one included, and when nothing is asked. */
+export function useShelfRead(missing: string[], enabled: boolean, scope: string): { sessions: Session[] | null; pending: boolean } {
   const [shelf, setShelf] = useState<{ scope: string; key: string; sessions: Session[] | null } | null>(null);
   const key = [...missing].sort().join(" ");
   const active = enabled && key !== "";
@@ -45,5 +51,6 @@ export function useShelf(missing: string[], enabled: boolean, scope: string): Se
       setShelf(null);
     };
   }, [active, key, scope]);
-  return shelf && shelf.scope === scope && shelf.key === key ? shelf.sessions : null;
+  const answered = !!shelf && shelf.scope === scope && shelf.key === key;
+  return { sessions: answered ? shelf.sessions : null, pending: active && !answered };
 }
