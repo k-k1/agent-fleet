@@ -623,6 +623,7 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /assistant/summary-run", assistmain.HandleSummaryRun)
 	mux.HandleFunc("POST /assistant/read", assistmain.HandleRead)
 	mux.HandleFunc("GET /assistant/messages/{id}", assistmain.HandleMessage)
+	mux.HandleFunc("GET /assistant/drafts/{message}/{key}", assistmain.HandleDraft)
 	mux.HandleFunc("POST /assistant/screen", assistmain.HandleScreen)
 	mux.HandleFunc("GET /assistant/voice", assistmain.HandleVoiceNow)
 	mux.Handle("POST /assistant/voice", memberorigin.Require(assistmain.VoiceMaxRequest, http.HandlerFunc(assistmain.HandleVoice)))

@@ -823,8 +823,12 @@ type ProjectPrompt struct {
 const SpawnStartsPerMember = 30
 
 type Meta struct {
-	Name string `json:"name"`
-	Dir  string `json:"dir"`
+	// FromMCP: the session was told something an MCP server answered (a first prompt from the
+	// Assistant's draft, or a conversation copied from one). No extract of it goes to a model. Set
+	// before the session is published and before any input reaches it.
+	FromMCP bool   `json:"fromMcp,omitempty"`
+	Name    string `json:"name"`
+	Dir     string `json:"dir"`
 	// Subdir narrows the agent's CWD to a folder BENEATH Dir (slash-relative, e.g.
 	// "console/src"), chosen at launch. Dir stays the working copy root so everything
 	// that reasons about the copy — worktree pruning, the checkout guard, cleanup

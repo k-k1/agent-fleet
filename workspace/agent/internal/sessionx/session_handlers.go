@@ -559,6 +559,10 @@ type CreateReq struct {
 	// source=queue. The Agent composes the first prompt from it (session_queue.go); with it,
 	// initial_prompt must be empty.
 	QueueDelivery *QueueDelivery `json:"queue_delivery,omitempty"`
+	// AssistantDraft names the Assistant's proposal the launch dialog was opened from.
+	AssistantDraft *DraftRef `json:"assistantDraft,omitempty"`
+	// fromMCP carries Meta.FromMCP to the target of a move.
+	fromMCP bool
 	// managed: a Managed create, which raises the instruction row as sending and sends
 	// initial_prompt carrying its id (instr) (#1257). False on the Terminal route.
 	managed bool
@@ -1010,7 +1014,7 @@ func createSession(w http.ResponseWriter, r *http.Request, req CreateReq) {
 		return
 	}
 	defer c.settleClaim()
-	if !c.refuseStart() || !c.claimCoordinator() {
+	if !c.checkDraft() || !c.refuseStart() || !c.claimCoordinator() {
 		return
 	}
 	// The failure net for a reserved slot: every path that ends without a meta. A no-op for a
@@ -1022,6 +1026,9 @@ func createSession(w http.ResponseWriter, r *http.Request, req CreateReq) {
 	defer c.releaseCreated()
 	defer c.closeLaunchWatch()
 	if !c.validateOptions() || !c.resolveDriver() || !c.checkModel() || !c.checkRoute() || !c.resolveWorkingCopy() || !c.judgeDeferredDefault() || !c.identify() || !c.composeQueue() || !c.joinProject() || !c.checkCoordinatorPlacement() {
+		return
+	}
+	if !c.checkDraft() {
 		return
 	}
 	meta, ok := c.armMeta()
@@ -2297,6 +2304,8 @@ func forkMeta(src session.Meta, forkName, title, forkFrom, forkAt string) sessio
 		ChildStarts: src.ChildStarts,
 		// No second block: the copied conversation holds what the source had (ADR 0158 decision 9).
 		ProjectID: src.ProjectID, UnderProjects: projectsAbove(src),
+		// The copied conversation holds what the source was told.
+		FromMCP: src.FromMCP,
 	}
 	// The fork works in the same working copy, so it renames the same branch for the same item,
 	// and is on the same tickets and PRs.

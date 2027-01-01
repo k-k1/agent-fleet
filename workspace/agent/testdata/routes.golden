@@ -85,6 +85,7 @@ GET /agents/{kind}/models/check
 GET /ai-assist/resolution
 POST /assistant-turns
 POST /assistant/answer
+GET /assistant/drafts/{message}/{key}
 GET /assistant/facts
 POST /assistant/hide
 POST /assistant/main

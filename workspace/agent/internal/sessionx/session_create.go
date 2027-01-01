@@ -39,6 +39,8 @@ type createRun struct {
 	r   *http.Request
 	req *CreateReq
 
+	// draftStarted records the session under the Assistant's draft the create names.
+	draftStarted func(session, created string)
 	// spawnParent names the session that raised this create (ADR 0073), "" for every other route.
 	spawnParent string
 	// spawnTask: that session gave a first task.
@@ -220,6 +222,9 @@ func (c *createRun) settleClaim() {
 // writeCreated finalizes a successful launch: cache the session for idempotent replay, mark the
 // key committed (so settleClaim won't clear it), then write the response.
 func (c *createRun) writeCreated(m session.Meta) {
+	if c.draftStarted != nil {
+		c.draftStarted(m.Name, m.CreatedAt)
+	}
 	body := wireSession(m, true)
 	if c.idemKey != "" {
 		if b, err := json.Marshal(body); err == nil {
@@ -874,6 +879,7 @@ func (c *createRun) armMeta() (session.Meta, bool) {
 		// and turning contributor mode on is the member's decision (ui_prefs.go's mark gate).
 		MuseContributorMode: contributorModeOn(c.kind),
 	}
+	meta.FromMCP = req.AssistantDraft != nil || req.fromMCP
 	if req.coordinator {
 		meta.CoordinatorKey = newCoordinatorKey()
 	}
@@ -1148,7 +1154,12 @@ func (c *createRun) launch(meta session.Meta) {
 			if req.projectPrompt != nil {
 				awaitOutcome(meta, *req.projectPrompt)
 			}
-			if err := h.Send(agents.TurnInput{Prompt: p, ClientMessageID: deliveryID, OwnTurn: req.projectPrompt != nil, Origin: createTurnOrigin(req, c.spawnParent),
+			// Again, the last thing before the input: starting the runtime takes long enough for the
+			// record to change.
+			if err := c.draftStillHolds(); err != nil {
+				log.Printf("managed initial prompt %s not sent: %v", name, err)
+				meta.InitialPromptState = session.InitialPromptFailed
+			} else if err := h.Send(agents.TurnInput{Prompt: p, ClientMessageID: deliveryID, OwnTurn: req.projectPrompt != nil, Origin: createTurnOrigin(req, c.spawnParent),
 				Instr: req.instr, Schedule: scheduleRefOf(req.Source, req.ScheduleID, req.ScheduleSlot)}); err != nil {
 				log.Printf("managed initial prompt %s: %v", name, err)
 				meta.InitialPromptState = session.InitialPromptFailed
@@ -1195,7 +1206,15 @@ func (c *createRun) launch(meta session.Meta) {
 	// Optional launch task: deliver it once the CLI has booted (async — the create
 	// response returns the session immediately so the caller can start polling).
 	if strings.TrimSpace(req.InitialPrompt) != "" {
-		go deliverInitialPromptFn(name, req.InitialPrompt, c.initialRaised)
+		if req.AssistantDraft != nil {
+			initialGates.Store(name, c.draftStillHolds)
+		}
+		// Read here, not in the goroutine: what it was when the launch was made is what delivers.
+		deliver, prompt, raised := deliverInitialPromptFn, req.InitialPrompt, c.initialRaised
+		go func() {
+			defer initialGates.Delete(name)
+			deliver(name, prompt, raised)
+		}()
 	}
 
 	c.writeCreated(meta)
