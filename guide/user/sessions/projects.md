@@ -1,6 +1,6 @@
 ---
 audience: "Members whose work spans several repositories"
-source_of_truth: "The Console's Projects dialog (Start > Other > Projects) and the message box of a session"
+source_of_truth: "The Console's Projects dialog (Start > Start from a project) and the message box of a session"
 ---
 
 # Give sessions shared instructions with a project
@@ -21,7 +21,7 @@ They do not depend on each other. You start a session of a project in one reposi
 
 ## Create a project
 
-1. Press **"＋ Start"** on the workspace action bar, open **"Other"** and choose **"Projects"**.
+1. Press **"＋ Start"** on the workspace action bar, and choose **"Start from a project"**.
 2. Press **"New project"** and enter a **Name**.
 3. Write the **Instructions** (up to 16 KiB): what the repositories are to each other, the order to change them in, how to check the result.
 4. Under **Repositories**, pick the ones the work needs, and save.

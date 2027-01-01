@@ -5,6 +5,8 @@ import { createRoot, type Root } from "react-dom/client";
 import type { Project } from "./api.ts";
 
 const calls = { list: vi.fn(), create: vi.fn(), update: vi.fn(), del: vi.fn() };
+// The sharing check's read of the working copies.
+vi.mock("../../core/api/client.ts", async (orig) => ({ ...((await orig()) as object), api: async () => ({ repos: [] }) }));
 vi.mock("./api.ts", async (orig) => ({
   ...((await orig()) as object),
   listProjects: () => calls.list(),
@@ -290,6 +292,19 @@ describe("ProjectsModal", () => {
     await click(button(t("pjx.retry")));
     await act(async () => answer(true));
     expect(text()).not.toContain(t("pjx.sharing_failed"));
+  });
+
+  it("does not warn about sharing while no project lists a repository", async () => {
+    shareRead = async () => false;
+    await reopen();
+    expect(text()).toContain(t("pjx.sharing_failed"));
+    calls.list.mockResolvedValue({ projects: [] });
+    await reopen();
+    expect(text()).toContain(t("pjx.empty"));
+    expect(text()).not.toContain(t("pjx.sharing_failed"));
+    await click(button(t("pjx.new")));
+    await click(box("api"));
+    expect(text()).toContain(t("pjx.sharing_failed"));
   });
 
   it("deletes only after a yes, and shows the list as it is then", async () => {

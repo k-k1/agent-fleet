@@ -47,6 +47,7 @@ let root: Root | null = null;
 let host: HTMLDivElement;
 const onPickRepo = vi.fn();
 const onPickHome = vi.fn();
+const onPickProjects = vi.fn();
 const onLaunchSpace = vi.fn(async (..._a: unknown[]) => ({ ok: true, name: "s-1" }));
 const onClose = vi.fn();
 const access = { kinds: { get: (k: string) => ({ kind: k }), has: () => true } as never, noRoute: false, allOff: false, refresh: () => {} };
@@ -55,7 +56,7 @@ const access = { kinds: { get: (k: string) => ({ kind: k }), has: () => true } a
 function Host({ kinds, pickPending }: { kinds: string[]; pickPending?: boolean }) {
   const draft = useHubDraft();
   return <StartModal kinds={kinds} access={access} draft={draft} startStage={useSessionsStore.getState().startStage} pickPending={pickPending} onSsmStarted={vi.fn()} onLaunchSpace={onLaunchSpace} onClose={onClose} onPickRepo={onPickRepo} onPickHome={onPickHome}
-          onPickProjects={vi.fn()} />;
+          onPickProjects={onPickProjects} />;
 }
 
 const rows = () => [...document.querySelectorAll<HTMLButtonElement>(".start-row")];
@@ -173,7 +174,7 @@ describe("StartModal — home launch with no agent to start", () => {
     function Empty() {
       const draft = useHubDraft();
       return <StartModal kinds={[]} access={{ ...access, kinds: kinds as never }} draft={draft} onSsmStarted={vi.fn()} onLaunchSpace={onLaunchSpace} onClose={onClose} onPickRepo={onPickRepo} onPickHome={onPickHome}
-          onPickProjects={vi.fn()} />;
+          onPickProjects={onPickProjects} />;
     }
     await act(async () => {
       root!.render(
@@ -430,9 +431,16 @@ describe("StartModal — sections and the shared draft", () => {
     expect(box().value).toBe("議事録をまとめて");
   });
 
+  it("opens the projects in one press, leaving the open section as it is", async () => {
+    await fresh();
+    await click(head(t("start.sec_project")));
+    expect(onPickProjects).toHaveBeenCalledTimes(1);
+    expect(openHeads()).toEqual([t("start.sec_space")]);
+  });
+
   it("offers no Chat (assistant) row", async () => {
     const titles = rows().map((b) => b.querySelector(".start-row-title")?.textContent);
-    expect(titles).toEqual([t("pjx.open"), t("start.home_title"), "shell", t("start.clone_title"), t("start.newdir_title")]);
+    expect(titles).toEqual([t("start.home_title"), "shell", t("start.clone_title"), t("start.newdir_title")]);
   });
 
   it("launches a new space with the draft and the name typed, straight from the hub", async () => {
@@ -483,6 +491,7 @@ describe("StartModal — sections and the shared draft", () => {
     await act(async () => {});
     expect(head(t("start.sec_space")).disabled).toBe(true);
     expect(head(t("start.sec_other")).disabled).toBe(true);
+    expect(head(t("start.sec_project")).disabled).toBe(true);
   });
 
   it("offers a second check when the first could not be answered", async () => {

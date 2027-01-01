@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { api } from "../../core/api/client.ts";
+import { holdScope } from "../../core/store/tenant.ts";
 import { useReposStore } from "../repos/store.ts";
 import { useMySharesStore } from "../sharing/store.ts";
 import { sharedFolders, type SharingCheck } from "./shared.ts";
@@ -6,17 +8,14 @@ import { sharedFolders, type SharingCheck } from "./shared.ts";
 /** How long the sharing check may keep a save waiting. */
 const SHARING_TIMEOUT_MS = 15_000;
 
-/** Reads the repositories and says whether the list held here is that new. The answer of a refresh
- *  that a later one overtook is dropped, and until the later one ends the list is still the old
- *  one, so it is asked again. */
-async function readRepos(): Promise<boolean> {
-  for (let tries = 0; tries < 3; tries++) {
-    const ended = await useReposStore.getState().refresh();
-    const { loadState } = useReposStore.getState();
-    if (ended) return loadState === "ok";
-    if (loadState === "unreachable") return false;
-  }
-  return false;
+type Copies = Parameters<typeof sharedFolders>[0];
+
+/** Which working copy each folder holds now, null when that could not be read. Not the repository
+ *  store's refresh: that runs git status in every copy (measured: up to 8 s with 96 of them). */
+async function readCopies(): Promise<Copies | null> {
+  const held = holdScope();
+  const d = await api("api/repos?view=ids").catch(() => null);
+  return held() && !d?.error && Array.isArray(d?.repos) ? d.repos : null;
 }
 
 /** The shared base working copies, and whether that is known: both lists are read again on mount,
@@ -24,32 +23,37 @@ async function readRepos(): Promise<boolean> {
 export function useSharing(): { shared: Set<string>; sharing: SharingCheck; checkSharing: () => void } {
   const repos = useReposStore((s) => s.repos);
   const shares = useMySharesStore((s) => s.shares);
+  const [copies, setCopies] = useState<Copies>([]);
   const [sharing, setSharing] = useState<SharingCheck>("checking");
-  const live = useRef(true);
+  // The check whose answer counts; 0 once unmounted.
+  const current = useRef(0);
+  const asked = useRef(0);
 
-  const check = useCallback(async () => {
+  const checkSharing = useCallback(() => {
+    const mine = ++asked.current;
+    current.current = mine;
     setSharing("checking");
-    let timer = 0;
-    const late = new Promise<boolean>((done) => {
-      timer = window.setTimeout(() => done(false), SHARING_TIMEOUT_MS);
-    });
-    const both = Promise.all([readRepos(), useMySharesStore.getState().refresh()]).then(
-      ([repos, read]) => repos && read,
-      () => false,
-    );
-    const known = await Promise.race([both, late]);
-    window.clearTimeout(timer);
-    if (live.current) setSharing(known ? "known" : "failed");
+    const timer = window.setTimeout(() => {
+      if (current.current === mine) setSharing("failed");
+    }, SHARING_TIMEOUT_MS);
+    // An answer after the timeout still counts: it takes the warning away.
+    void Promise.all([readCopies(), useMySharesStore.getState().refresh()])
+      .catch(() => [null, false] as const)
+      .then(([read, sharesRead]) => {
+        window.clearTimeout(timer);
+        if (current.current !== mine) return;
+        if (read) setCopies(read);
+        setSharing(read && sharesRead ? "known" : "failed");
+      });
   }, []);
-  const checkSharing = useCallback(() => void check(), [check]);
 
   useEffect(() => {
-    live.current = true;
     checkSharing();
     return () => {
-      live.current = false;
+      current.current = 0;
     };
   }, [checkSharing]);
 
-  return { shared: sharedFolders(repos, shares), sharing, checkSharing };
+  // The store's list too: it can hold a copy made after the check.
+  return { shared: sharedFolders([...repos, ...copies], shares), sharing, checkSharing };
 }

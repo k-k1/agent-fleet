@@ -13,14 +13,15 @@ In the Sessions view of the left pane, sessions appear under **Repositories** be
 
 ## Pick a place in Start
 
-Press **"＋ Start"** on the workspace action bar to open the **Start** screen. Three sections are available, with one expanded at a time (reopening the section you used last, or **"Start in a space"** on your first visit).
+Press **"＋ Start"** on the workspace action bar to open the **Start** screen. Three sections are available, with one expanded at a time (reopening the section you used last, or **"Start in a space"** on your first visit). **"Start from a project"** opens your projects instead.
 
-![The Start screen with "Start in a space" open: the "What would you like done?" box, the agent, route and model strip under the box, the "New space" place with an optional name, the folded Details and a "Start · Claude Code · Sonnet" button. "Start in a repository" and "Other" are folded below](../../assets/sessions-start-en-light.webp)
+![The Start screen with "Start in a space" open: the "What would you like done?" box, the agent, route and model strip under the box, the "New space" place with an optional name, the folded Details and a "Start · Claude Code · Sonnet" button. "Start in a repository", "Start from a project" and "Other" are below](../../assets/sessions-start-en-light.webp)
 
 | Section | Contents |
 |---|---|
 | Start in a space | Creates a dedicated folder under `~/spaces` and launches an agent directly ([Start work in a space](spaces.md)). |
 | Start in a repository | Search and select a cloned repository to proceed to **Start working** (team repositories appear first). |
+| Start from a project | Opens your projects, where you create one or start a session with its instructions ([Give sessions shared instructions with a project](projects.md)). |
 | Other | Launch an agent in home, open a shell or SSM session, clone a new repository, or start in a new folder. |
 
 The **"What would you like done?"** input acts as one shared draft across sections, keeping your text and attached files as you switch sections. Picking a repository carries them into **Start working**; under **"Other"**, only **"Launch an agent in home"** uses the draft (kept until you close Start).

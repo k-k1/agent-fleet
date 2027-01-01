@@ -741,8 +741,23 @@ func worktreeIntegration(parentDir, worktreeDir, targetBranch string, env []stri
 	return r, target
 }
 
+// repoIDWire is a row of GET /repos?view=ids.
+type repoIDWire struct {
+	Name          string `json:"name"`
+	WorkingCopyID string `json:"workingCopyId"`
+}
+
+// HandleListRepos answers GET /repos. With ?view=ids it answers only which working copy each folder
+// holds, and runs no git: the full list can take seconds with many copies, too long for a check that
+// a dialog waits on. An Agent without the view answers the full list, which has the same two fields.
 func HandleListRepos(w http.ResponseWriter, r *http.Request) {
-	repos, err := listRepos()
+	var repos any
+	var err error
+	if r.URL.Query().Get("view") == "ids" {
+		repos, err = listRepoIDs()
+	} else {
+		repos, err = listRepos()
+	}
 	if err != nil {
 		// 5xx, never an empty 200: the Console treats a 200 as "this is the whole list" and
 		// would blank the rail on a read error that says nothing about what is on disk.
@@ -750,6 +765,24 @@ func HandleListRepos(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"repos": repos})
+}
+
+// listRepoIDs lists the folders listRepos does. It does not say which are linked worktrees: only git
+// can tell one from a submodule or a separate git directory.
+func listRepoIDs() ([]repoIDWire, error) {
+	rows := []repoIDWire{}
+	entries, err := os.ReadDir(ReposRoot())
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	for _, e := range entries {
+		dir := filepath.Join(ReposRoot(), e.Name())
+		if !e.IsDir() || repoJobActive(e.Name()) || (!IsGitRepo(dir) && !isSvnRepo(dir)) {
+			continue
+		}
+		rows = append(rows, repoIDWire{Name: e.Name(), WorkingCopyID: WorkingCopyID(dir)})
+	}
+	return rows, nil
 }
 
 // listRepos builds the GET /repos list. The per-copy git answers come from listCache
