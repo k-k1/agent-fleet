@@ -980,13 +980,30 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 
 	var res json.RawMessage
 	err := h.afterProject(cl, func(admit func() bool) (err error) {
+		// A pause can have come since Commit, and the wait for the project's block can be long.
+		mark := agents.MarkHold()
+		h.mu.Lock()
+		held := h.tq().HeldBackNow(in)
+		h.mu.Unlock()
+		if held {
+			return errHeldBack
+		}
+		if !mark.Stands() { // a pause is being stored: ask again once it is
+			time.Sleep(holdRetry)
+			return errNotAdmitted
+		}
 		res, err = cl.callIf("turn/start", map[string]any{
 			"threadId":            tid,
 			"input":               buildInput(in),
 			"clientUserMessageId": in.ClientMessageID,
-		}, 30*time.Second, admit)
+		}, 30*time.Second, func() bool { return mark.Stands() && (admit == nil || admit()) })
 		return err
 	})
+	if errors.Is(err, errHeldBack) {
+		// Before the lease goes: a move must find the input queued or waiting.
+		h.unsend(t, gen, end)
+		return
+	}
 	lease.Release()
 	if err != nil {
 		_, refused := codexErrorFromRPC(err)
@@ -1085,6 +1102,27 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 	// Here rather than in the dispatcher, so the pump cannot start the next turn before this one's
 	// end has been read.
 	h.finishTurnChanges(tid, tr.Turn.ID, final)
+}
+
+var errHeldBack = errors.New("the project was paused before the turn was sent")
+
+const holdRetry = 10 * time.Millisecond
+
+// unsend takes back the turn of t, which was announced as starting and never written.
+func (h *threadHandle) unsend(t *agents.Taken, gen int, end chan agents.TurnState) {
+	h.mu.Lock()
+	h.tq().Unsend(t, h.dropped)
+	if h.turnEnd == end {
+		h.turnEnd = nil
+	}
+	sameGen := h.gen == gen
+	h.mu.Unlock()
+	if !sameGen {
+		return
+	}
+	// Not a turn's end: nothing ran, so nothing is reported as finished.
+	status.Persist(h.slotSid, "idle")
+	h.setState(agents.TurnCancelled)
 }
 
 // Interrupt is the Console's stop (ADR 0105): the queue decides what the stop is and what

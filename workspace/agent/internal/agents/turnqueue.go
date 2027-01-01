@@ -571,6 +571,28 @@ func (q *TurnQueue) Commit(t *Taken) bool {
 	return true
 }
 
+// Unsend takes back a committed t that was never written to the runtime because it is held back by
+// now. It ends as one Commit refused: its file, if it has one, waits for DeliverHeld. A stop pending
+// for it cancels it instead, unless torn: the stop of a teardown, which keeps what is queued waiting.
+func (q *TurnQueue) Unsend(t *Taken, torn bool) {
+	if t != q.head || t.phase != phaseCommitted {
+		return
+	}
+	stopped := q.stopPending && !torn
+	q.head, q.stopPending, q.pendingFirst = nil, false, false
+	in := t.In
+	if isHeld(in) {
+		in.onDisk = putHeld(q.name, in) // Commit released it
+	}
+	if stopped {
+		var out InterruptOutcome
+		q.cancelForStop(&out, in, DiscardFirstStop)
+	} else {
+		q.letWait(in)
+	}
+	q.maybeEndEpisode()
+}
+
 // SaveUnconfirmedStart keeps a committed input in the spool until its driver can check history.
 func (q *TurnQueue) SaveUnconfirmedStart(t *Taken, start *UnconfirmedStart) {
 	if t != nil && t == q.head {
