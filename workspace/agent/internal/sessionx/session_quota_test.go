@@ -358,6 +358,11 @@ func TestRefusedReviewerReplyDoesNotEndTheReview(t *testing.T) {
 		{"with a free place", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// The limiter is package state: a send that arrived would make the same reply a duplicate for
+			// a later test.
+			prevRate := peerRate
+			peerRate = &peerLimiter{sends: map[string][]time.Time{}, recent: map[string]time.Time{}}
+			t.Cleanup(func() { peerRate = prevRate })
 			c := newCarriedEnv(t, "")
 			session.WriteMeta(session.Meta{Name: "rev", Kind: session.KindClaude, Dir: t.TempDir()})
 			k := carriedKinds[1]
