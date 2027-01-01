@@ -206,7 +206,8 @@ type heldPeer struct {
 	Unconfirmed *UnconfirmedStart `json:"unconfirmed,omitempty"`
 	steering    bool
 	declined    bool
-	Kept        bool `json:"kept,omitempty"`
+	Kept        bool      `json:"kept,omitempty"`
+	Draft       *DraftRef `json:"draft,omitempty"`
 }
 
 func (hp heldPeer) origin() string {
@@ -387,7 +388,7 @@ func putHeldStart(name string, in TurnInput, start *UnconfirmedStart) bool {
 	hp := heldPeer{
 		ID: in.ClientMessageID, Prompt: in.Prompt, Attachments: in.Attachments,
 		From: in.Origin.From, QueuedAt: in.queuedAt, Seq: heldSeq.Add(1),
-		Origin: origin, Schedule: in.Schedule, RunAt: in.RunAt, Instr: in.Instr, Unconfirmed: start, Kept: in.kept,
+		Origin: origin, Schedule: in.Schedule, RunAt: in.RunAt, Instr: in.Instr, Unconfirmed: start, Kept: in.kept, Draft: in.Draft,
 	}
 	path := heldFile(name, in.ClientMessageID)
 	if start != nil {
@@ -887,6 +888,7 @@ func restoredInput(hp heldPeer) TurnInput {
 		queuedAt:        hp.QueuedAt,
 		restored:        true,
 		kept:            hp.Kept,
+		Draft:           hp.Draft,
 		onDisk:          true,
 	}
 }

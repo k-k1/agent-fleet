@@ -695,6 +695,8 @@ func (h *threadHandle) dispatch(ctx context.Context, child *piRuntime, t *agents
 	if !h.availableLocked() || h.child != child || h.q.Head() != t {
 		return errors.New("Pi input was removed before dispatch")
 	}
+	// Before the secrets lock below: asking about a draft reads the same store.
+	defer h.q.JudgeDraftAhead(t)()
 	lock, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	commit := func() error {

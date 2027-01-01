@@ -39,6 +39,9 @@ export interface StartTarget {
    *  without the hub's draft): none of the seed's lineage, work item or inbox provenance rides
    *  along either, since the session never received what they describe. */
   seedless?: boolean;
+  /** The Assistant's suggestion the first prompt was drafted from (ADR 0159 decision 7). The Agent
+   *  refuses the create once that draft has lapsed. */
+  assistantDraft?: { message: string; key: string };
   /** The inbox request this launch answers, named by the caller instead of read from the launch
    *  seed: the seed is global, so a dialog that outlives its opener (or is opened for two
    *  requests at once) must not take whichever request set it last. */
@@ -78,12 +81,12 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
   const refreshRepos = useReposStore((s) => s.refresh);
   const refreshSessions = useSessionsStore((s) => s.refresh);
 
-  return async ({ dir, repo, seedless = false, inboxItem = "", project }, { kind, driver, model, effort, effortChoice, route, routeConnection, startMode, skipPermissions, prompt, title, images, worktree, subdir, base, newBranch, useExisting, fromOrigin, spendCapUsd, space }, take) => {
+  return async ({ dir, repo, seedless = false, inboxItem = "", project, assistantDraft }, { kind, driver, model, effort, effortChoice, route, routeConnection, startMode, skipPermissions, prompt, title, images, worktree, subdir, base, newBranch, useExisting, fromOrigin, spendCapUsd, space }, take) => {
     const hasModel = agentOf(kind).caps.model;
     // With attachments the first prompt's text cannot be fixed until the session exists,
     // because the saved paths have to be woven into it and the upload target IS that
     // session. Otherwise it rides on the create request and the Agent delivers it.
-    const withImages = !!(images?.length && agentOf(kind).caps.imagePaste);
+    const withImages = !assistantDraft && !!(images?.length && agentOf(kind).caps.imagePaste);
     const tenant = useTenantStore.getState();
     const owner = launchDraftOwner(tenant);
     // No launch before init() has answered: with no saved tenant the create goes out without
@@ -143,6 +146,7 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
     // A space (ADR 0142) names the directory in place of dir, which stays "": the Agent makes or
     // looks up ~/spaces/<folder> and refuses the field together with dir or a worktree.
     if (space) body.space = space;
+    if (assistantDraft) body.assistantDraft = assistantDraft;
     if (project) {
       delete body.dir;
       body.project_id = project.id;
@@ -264,6 +268,10 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
       // payload names it so the dialog can say WHERE instead of just failing.
       if (code === "branch_in_use")
         return { ok: false, conflict: "in_use" as const, worktree: String(res.error.worktree || "") };
+      if (code === "assistant_draft_lapsed") {
+        toast(errText(res.error), { kind: "error" });
+        return { ok: false, draftLapsed: true };
+      }
       // The credential policy refused it: said in the Console's own words, which name nothing
       // the policy hides (ADR 0138 D10a).
       const policy = policyRefusalOf(res.error);
@@ -294,6 +302,12 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
     // A repo-less (home) session has no group membership to inherit, so add it directly to
     // the selected working set (docs/log/52 §1). A launch inside a repo inherits the repo's.
     if (!dir && current()) autoAddToActiveWorkingSet("sessions", res.name);
+    // A draft that lapsed after the create leaves a session without its prompt, answered as a
+    // success: the form has to keep the text, so the session is not opened over it.
+    if (assistantDraft && res.initialPromptState === "failed") {
+      if (current()) void refreshSessions();
+      return { ok: false, unsent: true, name: res.name };
+    }
     const chat = agentOf(kind).caps.chat;
     // Now that the session exists, upload any staged attachments to it and fold their
     // saved paths into the first prompt (claude opens them with its Read tool).
@@ -304,7 +318,7 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
     if (project) {
       // No optimistic echo: the turn holds the project's text too, so the two would not match.
       seed = "";
-      if (prompt && repo && current()) pushPromptHistory(repo, prompt);
+      if (prompt && repo && current() && !assistantDraft) pushPromptHistory(repo, prompt);
       const firstPrompt = (res.projectPrompt as { id?: string } | undefined)?.id;
       if (withImages && firstPrompt) {
         const files = (images ?? []).map((file) => ({ file, path: "" }));
@@ -335,7 +349,7 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
       // an optimistic echo (launchSeed is a display-only handoff), so chat is not empty for
       // the few seconds between launch and the first turn reaching the transcript.
       if (chat) setLaunchSeed(res.name, seed);
-      if (prompt && repo) pushPromptHistory(repo, prompt);
+      if (prompt && repo && !assistantDraft) pushPromptHistory(repo, prompt);
     }
     if (current()) {
       if (worktree) {
@@ -384,6 +398,6 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
         incomplete: { files: retryFiles.filter((entry) => !entry.path).map((entry) => entry.file.name), prompt: true, saved: false, held: true },
       };
     }
-    return { ok: true, name: res.name };
+    return { ok: true, name: res.name, pending: (!!assistantDraft && (res.initialPromptState === "pending" || res.initialPromptState === "unknown")) || undefined };
   };
 }

@@ -1197,6 +1197,8 @@ func (c *createRun) launch(meta session.Meta) {
 				deliveryID = "t_" + req.followed
 			} else if req.projectPrompt != nil {
 				deliveryID = req.projectPrompt.messageID()
+			} else if req.AssistantDraft != nil {
+				deliveryID = draftPromptIDPrefix + name
 			}
 			status.MarkFirstTurnDelivering(session.UUID(meta.Dir, name), deliveryID)
 			if req.projectPrompt != nil {
@@ -1207,14 +1209,14 @@ func (c *createRun) launch(meta session.Meta) {
 			if err := c.draftStillHolds(); err != nil {
 				log.Printf("managed initial prompt %s not sent: %v", name, err)
 				meta.InitialPromptState = session.InitialPromptFailed
-			} else if err := h.Send(agents.TurnInput{Prompt: p, ClientMessageID: deliveryID, OwnTurn: req.projectPrompt != nil, Origin: createTurnOrigin(req, c.spawnParent),
+			} else if err := h.Send(agents.TurnInput{Prompt: p, ClientMessageID: deliveryID, OwnTurn: req.projectPrompt != nil || req.AssistantDraft != nil, Draft: req.AssistantDraft, Origin: createTurnOrigin(req, c.spawnParent),
 				Instr: req.instr, Schedule: scheduleRefOf(req.Source, req.ScheduleID, req.ScheduleSlot)}); err != nil {
 				log.Printf("managed initial prompt %s: %v", name, err)
 				meta.InitialPromptState = session.InitialPromptFailed
 			} else {
 				markSessionWorking(name)
 				meta.InitialPromptState = session.InitialPromptDelivered
-				if req.projectPrompt != nil {
+				if req.projectPrompt != nil || req.AssistantDraft != nil {
 					meta.InitialPromptState = session.InitialPromptUnknown // until the runtime has it (noteProjectPromptTaken)
 				}
 			}

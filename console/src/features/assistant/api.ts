@@ -60,6 +60,67 @@ export interface Message {
   said?: Said;
   /** The press on "New summary" that asked for it. */
   press?: string;
+  /** What the member's MCP sources gave this summary. Absent from an older Agent. */
+  found?: Found;
+}
+
+/** Every string of a record is data of a source, and every one of a suggestion a model's: drawn as
+ *  text. A link is followed only by the member, and only an http(s) one. */
+export interface FoundRecord {
+  sourceId: string;
+  server: string;
+  tool: string;
+  key: string;
+  version: string;
+  quote: string;
+  cut?: boolean;
+  link?: string;
+  /** "Not needed" holds only while the whole result stays the same. */
+  byResult?: boolean;
+}
+
+/** What a model suggests for one record. Its only action is the launch dialog. */
+export interface Suggestion extends FoundRecord {
+  title: string;
+  opinion?: string;
+  result?: string;
+  prompt?: string;
+  /** Among the message's three. The others stand in "To do". */
+  top?: boolean;
+  lapsed?: boolean;
+}
+
+export interface SourceProblem {
+  server: string;
+  tool: string;
+  status: string;
+  reason?: string;
+}
+
+export interface Found {
+  /** "writing", "done" or "failed". The view adds "dropped", as for `Said`. */
+  state: string;
+  problems?: SourceProblem[];
+  /** New records in fixed wording, when no model wrote about them. */
+  listed?: FoundRecord[];
+  proposals?: Suggestion[];
+  others?: FoundRecord[];
+}
+
+/** What the launch dialog of a suggestion opens with. */
+export interface Draft {
+  title: string;
+  prompt: string;
+  /** The part of the record that was given to the model, as it was when the draft was made. */
+  quote: string;
+  cut?: boolean;
+  link?: string;
+  version: string;
+}
+
+export interface DraftRef {
+  message: string;
+  key: string;
 }
 
 /** Text of a model's, which can repeat what other people wrote: drawn as text, never as markup or a
@@ -249,6 +310,8 @@ export interface MainView {
   hidden?: Hidden[];
   /** Absent from an older Agent. */
   voice?: Voice;
+  /** The Control Plane relays drafts. Without it nothing of the sources is shown. */
+  drafts?: boolean;
 }
 
 /** `refresh` is the id of a press on "New summary": one id writes one, however often it is sent. "look"
@@ -276,8 +339,10 @@ export const setAssistantWake = (change: { wake: boolean } | { paused: boolean }
 export const assistantRead = (id: string): Promise<unknown> => apiJSON("api/assistant/read", "POST", { id });
 /** "Later" ("day"), "Not needed" ("change") or "Show again" (""). It answers all that are hidden. */
 export type HideUntil = "day" | "change" | "";
-export const assistantHide = (f: Fact, until: HideUntil): Promise<{ hidden: Hidden[] } | { error: ApiError }> =>
+export const assistantHide = (f: Pick<Fact, "key" | "version">, until: HideUntil): Promise<{ hidden: Hidden[] } | { error: ApiError }> =>
   apiJSON("api/assistant/hide", "POST", { key: f.key, version: f.version, until });
+export const assistantDraft = (ref: DraftRef, signal?: AbortSignal): Promise<Draft | { error: ApiError }> =>
+  apiJSON(`api/assistant/drafts/${encodeURIComponent(ref.message)}/${encodeURIComponent(ref.key)}`, "GET", undefined, undefined, { signal });
 /** The member's press on "Start": what stood on the screen, whole. */
 export const assistantStart = (o: ShownOffer, prompt: string): Promise<{ session: string } | { error: ApiError }> =>
   apiJSON("api/assistant/start", "POST", { prompt, offer: o.offer, audience: o.audience });

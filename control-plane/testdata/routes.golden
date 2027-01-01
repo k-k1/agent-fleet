@@ -231,6 +231,7 @@ GET /api/agents/rtk/gain
 GET /api/agents/{kind}/models
 GET /api/ai-assist/resolution
 POST /api/assistant/answer
+GET /api/assistant/drafts/{message}/{key}
 GET /api/assistant/facts
 POST /api/assistant/hide
 POST /api/assistant/main

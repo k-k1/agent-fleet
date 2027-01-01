@@ -31,7 +31,7 @@ export function startPrompt(f: Fact, tr: ReturnType<typeof useT>): string {
 export const offerFor = (f: Fact, view: MainView): ShownOffer | undefined =>
   view.offers?.find((o) => o.offer.key === f.key && o.offer.version === f.version);
 
-export const threadFor = (f: Fact, view: MainView): Thread | undefined =>
+export const threadFor = (f: Pick<Fact, "key" | "version">, view: MainView): Thread | undefined =>
   view.threads?.find((t) => t.key === f.key && t.version === f.version);
 
 /** What this page knows of a press before the Agent's record tells. Shared by all places that show the
@@ -160,7 +160,7 @@ const Failed = ({ text }: { text: string }) => (
 );
 
 /** What became of the start, in the place of the button. */
-function ThreadState({ t, opens }: { t: Thread; opens(session: string): boolean }) {
+export function ThreadState({ t, opens }: { t: Thread; opens(session: string): boolean }) {
   const tr = useT();
   const state = t.gone ? "gone" : t.archived ? "archived" : t.state;
   return (

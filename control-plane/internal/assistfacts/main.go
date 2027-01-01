@@ -45,6 +45,9 @@ type mainAnswer struct {
 	Given       json.RawMessage `json:"given,omitempty"`
 	Hidden      json.RawMessage `json:"hidden,omitempty"`
 	Voice       json.RawMessage `json:"voice,omitempty"`
+	// Drafts says that this Control Plane relays the draft of a source's proposal. Without it the
+	// Console shows nothing of the sources: a proposal whose dialog cannot open is no use.
+	Drafts bool `json:"drafts,omitempty"`
 }
 
 // Audience answers who else will see a session started at a place, by name and in a fixed order.
@@ -146,7 +149,7 @@ func askAgent(ctx context.Context, rt runtime.Runtime, sign Sign, client *http.C
 	if err := checkAnswer(out, handed); err != nil {
 		return mainAnswer{}, err
 	}
-	out.Workspace = WorkspaceRead
+	out.Workspace, out.Drafts = WorkspaceRead, true
 	return out, nil
 }
 
@@ -182,6 +185,45 @@ type answerMessage struct {
 		From           []string
 		Proposals      []struct{ Key, Opinion, Result, Prompt string }
 	}
+	Found *answerFound
+}
+
+// answerFound is what a summary holds of the member's sources, which the Console draws as text.
+type answerFound struct {
+	State    string
+	Problems []struct{ Server, Tool, Status, Reason string }
+	Listed   []answerRecord
+	Others   []answerRecord
+	// A proposal is a record with what a model says of it.
+	Proposals []struct {
+		answerRecord
+		Title, Opinion, Result, Prompt string
+		Top, Lapsed                    bool
+	}
+}
+
+type answerRecord struct {
+	Server, Tool, Key, Version, Quote, Link string
+	Cut, ByResult                           bool
+}
+
+func (f *answerFound) whole() bool {
+	if f == nil {
+		return true
+	}
+	bare := func(r answerRecord) bool { return r.Key == "" || r.Version == "" }
+	for _, p := range f.Proposals {
+		if bare(p.answerRecord) || p.Title == "" {
+			return false
+		}
+	}
+	// A null decodes as the zero value, which the Console would draw as nothing at all or not at all.
+	for _, p := range f.Problems {
+		if p.Status == "" {
+			return false
+		}
+	}
+	return f.State != "" && !slices.ContainsFunc(f.Listed, bare) && !slices.ContainsFunc(f.Others, bare)
 }
 
 type answerVoice struct {
@@ -283,6 +325,9 @@ func checkAnswer(out mainAnswer, handed []byte) error {
 		}
 		if m.Said != nil && slices.Contains(m.Said.From, "") { // null decodes as ""
 			return fmt.Errorf("a summary made from something without a name")
+		}
+		if !m.Found.whole() {
+			return fmt.Errorf("a part of the sources without its fields")
 		}
 		for _, u := range m.Unsure {
 			if u.Source == "" || len(u.Reasons) == 0 {

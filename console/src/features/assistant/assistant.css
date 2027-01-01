@@ -229,3 +229,57 @@
   flex: 1 1 12em;
   color: var(--muted);
 }
+
+/* The member's sources (ADR 0159 decision 7). */
+.asstmain-found {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.asstmain-found-more {
+  align-self: flex-start;
+}
+.asstmain-quote {
+  margin: 4px 0;
+  padding: 4px 8px;
+  border-left: 2px solid var(--border);
+  max-height: 10em;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.asstmain-link {
+  overflow-wrap: anywhere;
+}
+.asstmain-problems {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--muted);
+}
+.asstmain-repos {
+  list-style: none;
+  margin: 4px 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-height: 12em;
+  overflow: auto;
+}
+.asstmain-filter {
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+}
+.asstmain-unsent {
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 4px;
+  font: inherit;
+}

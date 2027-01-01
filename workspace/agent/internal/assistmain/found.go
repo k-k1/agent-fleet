@@ -66,7 +66,8 @@ type Found struct {
 	// Proposals are what a model suggests, each for one record.
 	Proposals []Suggestion `json:"proposals,omitempty"`
 	// Others are records no proposal or list names, for "To do". The newest summary with sources holds
-	// them, what earlier ones still held included.
+	// them, what earlier ones still held included. Hidden ones stay in it: the Console leaves them out
+	// of sight and can show them again.
 	Others []FoundRecord `json:"others,omitempty"`
 	// Seen are the records the part was made of, as key and version. Kept, not shown.
 	Seen []string `json:"seen,omitempty"`
@@ -778,7 +779,6 @@ func (k *Keeper) usable() (map[string]bool, bool) {
 // told to stand as it did.
 func lapse(f Found, now map[string]bool, h hides, at time.Time) *Found {
 	f.Seen, f.Read, f.ReadDone = nil, nil, false
-	f.Others = slices.DeleteFunc(slices.Clone(f.Others), func(r FoundRecord) bool { return h.hidden(itemFact(r.Key, r.Version), at) })
 	stands := stillRead(f.Given, now)
 	f.Given = nil
 	f.Proposals = slices.Clone(f.Proposals)
@@ -810,12 +810,9 @@ type Draft struct {
 // draftOf is the suggestion of message for the record key, when it may be started from: its source
 // gives the same record now and the member did not turn the Assistant's sources away.
 func (k *Keeper) draftOf(message, key string) (Suggestion, error) {
-	unlock, err := k.lock()
-	if err != nil {
-		return Suggestion{}, err
-	}
+	// No lock: it is asked under a driver's handle lock (agents.DraftHolds), while a holder of k.lock
+	// may be waiting for that one. The record is written atomically.
 	rec, err := k.load()
-	unlock()
 	if err != nil {
 		return Suggestion{}, err
 	}
