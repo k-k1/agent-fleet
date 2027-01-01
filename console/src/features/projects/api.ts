@@ -32,6 +32,8 @@ export interface Project {
   createdAt: string;
   updatedAt: string;
   pause?: ProjectPause;
+  /** Repository sessions may merge (the member's own switch). */
+  sessionsMayMerge?: boolean;
 }
 
 export interface ProjectDraft {
@@ -39,6 +41,7 @@ export interface ProjectDraft {
   instructions: string;
   /** `relink` accepts what is in the folder now for an entry the project already has. */
   repos: { folder: string; relink?: boolean }[];
+  sessionsMayMerge: boolean;
 }
 
 /** Mirrors of projectx.MaxName and MaxInstructions: characters and UTF-8 bytes. */

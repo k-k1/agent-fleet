@@ -87,6 +87,7 @@ func (c *createRun) tryJoin() (settled bool, err error) {
 	if now != project || still != coordinator || err != nil {
 		return true, err
 	}
+	var mayMerge bool
 	switch p, err := projectx.Get(project); {
 	case errors.Is(err, projectx.ErrNotFound):
 		return true, nil
@@ -94,11 +95,13 @@ func (c *createRun) tryJoin() (settled bool, err error) {
 		return true, err
 	case p.Revision != launch.Revision:
 		return false, nil
+	default:
+		mayMerge = p.MayMerge()
 	}
 	c.req.projectID, c.childBlock = project, launch.Block
 	// Only what the coordinator itself starts becomes a repository session.
 	if c.repositorySession = coordinator; coordinator {
-		c.childBlock = projectx.WithRepositoryRole(launch.Block)
+		c.childBlock = projectx.WithMergePermission(projectx.WithRepositoryRole(launch.Block), mayMerge)
 	}
 	// Its own copy says enough: a worktree keeps its data in the base, so it does not outlive a base
 	// that was replaced.

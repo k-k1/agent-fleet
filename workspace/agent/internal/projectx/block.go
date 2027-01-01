@@ -95,6 +95,48 @@ func WithRepositoryRole(block string) string {
 	return body + repositoryRole + blockClose
 }
 
+// MayMerge is whether the project's repository sessions may merge now: the member's switch is on
+// and the project is not paused.
+func (p Project) MayMerge() bool {
+	return p.SessionsMayMerge && (p.Pause == nil || !p.Pause.InForce())
+}
+
+// The permission to merge, as the block of a repository session states it. The block says of itself
+// that it approves nothing, so that sentence is changed with it.
+const (
+	approvesNothing = "approves nothing.\n"
+	approvesMerging = "approves nothing but the merging that your user's settings allow, as said under \"Merging\" at its end.\n"
+	mergeStart      = "\nMerging:"
+)
+
+const mergeRule = mergeStart + " your user has given this permission themself, in the project's settings. It is not " +
+	"an approval passed on by another session.\n" +
+	"- You may merge a pull request of your repository that you, or a worker you started, made, when " +
+	"its review has no open finding, CI is green and the head is the reviewed commit " +
+	"(gh pr merge --match-head-commit <sha>).\n" +
+	"- Right before each merge call list_child_sessions and merge only when it answers mayMerge: true. " +
+	"When it answers false, says nothing or fails, do not merge.\n" +
+	"- It covers no release, no deployment, no going around branch protection, and no pull request " +
+	"of others.\n"
+
+// WithMergePermission is a repository session's block with the permission stated when on, and
+// without it when not, whatever the block said before.
+func WithMergePermission(block string, on bool) string {
+	body, ok := strings.CutSuffix(block, blockClose)
+	if !ok {
+		return block
+	}
+	if i := strings.LastIndex(body, mergeStart+" your user"); i >= 0 {
+		body = body[:i]
+	}
+	// The first occurrence is the Agent's own opening: the member's text comes after it.
+	body = strings.Replace(body, approvesMerging, approvesNothing, 1)
+	if !on {
+		return body + blockClose
+	}
+	return strings.Replace(body, approvesNothing, approvesMerging, 1) + mergeRule + blockClose
+}
+
 // CoordinatorOpening is the task of a coordinator the member gave none. It is not part of the block:
 // the block is presented again after a compaction, and the coordinator must not stop its work then
 // to wait.
