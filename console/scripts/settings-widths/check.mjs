@@ -87,9 +87,13 @@ const settled = (quiet = 400, limit = 2500) => `new Promise((res) => {
 
 // Crushed: a text on three lines or more that holds a few characters a line; in a button two lines are
 // enough. Counted per text node from its line boxes, so a wrapped paragraph (many characters a line)
-// and a column of short words (a node each) are not it. Cut off: a text whose box ends beyond the page, or beyond an ancestor
-// that hides its overflow without an ellipsis. Cut short: an ellipsis that leaves a few characters of
-// it. What scrolls sideways in a box of its own is reached.
+// and a column of short words (a node each) are not it. Cut off: a text whose box starts or ends
+// beyond the page, or beyond an ancestor that hides its overflow without an ellipsis. Cut short: an
+// ellipsis that leaves a few characters of it. What scrolls sideways in a box of its own is reached.
+//
+// The dates under a chart are placed, not flowed, so they are also held to their own axis: inside it
+// and clear of each other. No fixture puts a tick at both ends, so the outermost two are moved there
+// for a second look.
 const MEASURE = `(() => {
   const content = document.querySelector(".settings-content");
   const page = content.getBoundingClientRect();
@@ -118,26 +122,52 @@ const MEASURE = `(() => {
     const perLine = text.length / lines;
     if (lines >= (el.closest("button") ? 2 : 3) && perLine < 5) found.push(["crushed", text.slice(0, 40), lines + " lines of " + perLine.toFixed(1), where(el)]);
     const right = Math.max(...rects.map((r) => r.right));
+    const left = Math.min(...rects.map((r) => r.left));
     let limit = page.right;
+    let start = page.left;
     let by = "the page";
+    let startBy = "the page";
     for (let n = el; n && n !== content; n = n.parentElement) {
       const cs = getComputedStyle(n);
-      if (cs.overflowX === "auto" || cs.overflowX === "scroll") { limit = Infinity; break; }
+      if (cs.overflowX === "auto" || cs.overflowX === "scroll") { limit = Infinity; start = -Infinity; break; }
       if (cs.overflowX !== "visible") {
         if (cs.textOverflow === "ellipsis" || cs.webkitLineClamp !== "none") {
           if (n.scrollWidth > n.clientWidth + 1 && n.clientWidth < 5 * parseFloat(cs.fontSize)) found.push(["cut short", text.slice(0, 40), "to " + n.clientWidth + "px", where(el)]);
           limit = Infinity;
+          start = -Infinity;
           break;
         }
-        const r = n.getBoundingClientRect().right;
-        if (r < limit) { limit = r; by = where(n); }
+        const box = n.getBoundingClientRect();
+        if (box.right < limit) { limit = box.right; by = where(n); }
+        if (box.left > start) { start = box.left; startBy = where(n); }
       }
     }
     if (right > limit + 1) found.push(["cut off", text.slice(0, 40), Math.round(right - limit) + "px beyond " + by, where(el)]);
+    if (left < start - 1) found.push(["cut off", text.slice(0, 40), Math.round(start - left) + "px before " + startBy, where(el)]);
+  }
+  const axes = [...content.querySelectorAll(".lh-xaxis")];
+  for (const axis of axes) {
+    const box = axis.getBoundingClientRect();
+    const dates = [...axis.children].filter((d) => d.getClientRects().length);
+    const inside = (d, when) => {
+      const r = d.getBoundingClientRect();
+      if (r.left < box.left - 1 || r.right > box.right + 1) found.push(["off the axis", d.textContent, when, where(d)]);
+    };
+    if (dates.length < 2) found.push(["no dates on the axis", "", dates.length + " shown", where(axis)]);
+    dates.forEach((d, i) => {
+      inside(d, "at its own place");
+      if (i && d.getBoundingClientRect().left < dates[i - 1].getBoundingClientRect().right) found.push(["overlap", dates[i - 1].textContent + " / " + d.textContent, "", where(d)]);
+    });
+    for (const [d, at] of dates.length < 2 ? [] : [[dates[0], "0"], [dates[dates.length - 1], "1"]]) {
+      const own = d.style.getPropertyValue("--at");
+      d.style.setProperty("--at", at);
+      inside(d, "moved to " + at);
+      d.style.setProperty("--at", own);
+    }
   }
   const over = content.scrollWidth - content.clientWidth;
   if (over > 1) found.push(["overflow", "", over + "px wider than the page", ""]);
-  return { found, texts };
+  return { found, texts, axes: axes.length };
 })()`;
 
 async function shoot(cdp, width, name) {
@@ -154,8 +184,9 @@ async function measurePage(cdp, scope, key, check) {
   for (const width of WIDTHS) {
     await setWidth(cdp, width);
     await sleep(150);
-    const { found, texts } = await cdp.evaluate(MEASURE);
+    const { found, texts, axes } = await cdp.evaluate(MEASURE);
     check(texts > 0, `${name} at ${width}: has text to measure`, `${texts}`);
+    if (key === "subscription") check(axes > 0, `${name} at ${width}: has a chart to measure`, `${axes}`);
     const said = found.map((f) => f.filter(Boolean).join(" | ")).join("\n         ");
     if (REBUILT.has(key) && said) console.log(`  #7569 ${name} at ${width} — ${said}`);
     else check(found.length === 0, `${name} at ${width}`, said);
@@ -185,45 +216,51 @@ async function showScope(cdp, scope) {
 const pages = [];
 let next = 0;
 let listing = true;
+// Every browser asked for, so that a run that fails or is stopped closes all of them, also those
+// still starting.
+const browsers = [];
 async function work(check, list) {
-  const cdp = await startBrowser({ size: "1280,900" });
-  try {
-    await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
-      source: `try { localStorage.setItem("af-display-settings", ${JSON.stringify(JSON.stringify({ locale: LOCALE }))}); } catch (e) {}`,
-    });
-    await setWidth(cdp, 1280);
-    await openSettings(cdp);
-    if (list) await list(cdp);
-    let shown = "";
-    while (listing || next < pages.length) {
-      if (next >= pages.length) {
-        await sleep(100);
-        continue;
-      }
-      const [scope, key, add] = pages[next++];
-      if (shown !== scope) await showScope(cdp, scope);
-      shown = scope;
-      const sel = (k) => `.settings-rail-item[data-section="${k}"]`;
-      if (add) {
-        await cdp.evaluate(`document.querySelector('${sel("addconnection")}').click()`);
-        await until(cdp.evaluate, `!!document.querySelector('[data-add="${key}"]')`, (v) => v, 50);
-        await cdp.evaluate(`document.querySelector('[data-add="${key}"]').click()`);
-      } else {
-        await until(cdp.evaluate, `!!document.querySelector('${sel(key)}')`, (v) => v, 50);
-        await cdp.evaluate(`document.querySelector('${sel(key)}').click()`);
-      }
-      await measurePage(cdp, scope, key, check);
+  browsers.push(startBrowser({ size: "1280,900" }));
+  const cdp = await browsers.at(-1);
+  await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `try { localStorage.setItem("af-display-settings", ${JSON.stringify(JSON.stringify({ locale: LOCALE }))}); } catch (e) {}`,
+  });
+  await setWidth(cdp, 1280);
+  await openSettings(cdp);
+  if (list) await list(cdp);
+  let shown = "";
+  while (listing || next < pages.length) {
+    if (next >= pages.length) {
+      await sleep(100);
+      continue;
     }
-    for (const l of cdp.logs) console.log("[page]", l);
-  } finally {
-    cdp.close();
+    const [scope, key, add] = pages[next++];
+    if (shown !== scope) await showScope(cdp, scope);
+    shown = scope;
+    const sel = (k) => `.settings-rail-item[data-section="${k}"]`;
+    if (add) {
+      await cdp.evaluate(`document.querySelector('${sel("addconnection")}').click()`);
+      await until(cdp.evaluate, `!!document.querySelector('[data-add="${key}"]')`, (v) => v, 50);
+      await cdp.evaluate(`document.querySelector('[data-add="${key}"]').click()`);
+    } else {
+      await until(cdp.evaluate, `!!document.querySelector('${sel(key)}')`, (v) => v, 50);
+      await cdp.evaluate(`document.querySelector('${sel(key)}').click()`);
+    }
+    await measurePage(cdp, scope, key, check);
   }
+  for (const l of cdp.logs) console.log("[page]", l);
 }
 
 const server = spawn(process.execPath, [path.join(ROOT, "console/scripts/shots/server.mjs"), "--port", String(PORT), "--locale", LOCALE], {
   stdio: ["ignore", "pipe", "inherit"],
   env: { ...process.env, ...STUB_ENV },
 });
+async function closeAll() {
+  server.kill();
+  await Promise.allSettled(browsers.map(async (b) => (await b).close()));
+}
+// A caller's timeout stops this with SIGTERM, which would leave the stub and the browsers running.
+for (const signal of ["SIGTERM", "SIGINT"]) process.once(signal, () => closeAll().then(() => process.exit(1)));
 await new Promise((res, rej) => {
   let out = "";
   const timer = setTimeout(() => rej(new Error("the stub did not start within 15 s")), 15000);
@@ -268,9 +305,13 @@ try {
   };
   const jobs = Array.from({ length: BROWSERS }, (_, i) => work(check, i === 0 ? list : null));
   await Promise.all(jobs);
+  // A page that was renamed must not turn a run over the old name green.
+  for (const k of ONLY) check(pages.some((p) => p[1] === k), `--only ${k}: is a settings page`);
   if (!ONLY.length) check(pages.length > 70, "found the pages of every scope", `${pages.length}`);
   code = report();
+} catch (e) {
+  console.error(e);
 } finally {
-  server.kill();
+  await closeAll();
 }
 process.exit(code);

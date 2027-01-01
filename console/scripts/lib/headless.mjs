@@ -166,7 +166,10 @@ export async function startBrowser({ chromium = "", size = "1000,760" } = {}) {
       port = Number(fs.readFileSync(path.join(dir, "DevToolsActivePort"), "utf8").split("\n")[0]) || 0;
     } catch {}
   }
-  if (!port) throw new Error(`chromium did not open a debugging port (${bin})`);
+  if (!port) {
+    proc.kill();
+    throw new Error(`chromium did not open a debugging port (${bin})`);
+  }
 
   const ws = new WebSocket((await pickPageTarget(port)).webSocketDebuggerUrl);
   await new Promise((r) => (ws.onopen = r));
