@@ -143,7 +143,7 @@ function Instructions() {
       if (okMsg) toast(okMsg, { kind: "success" });
       return { now: res, conflict: false };
     } catch {
-      toast(tr("instr.save_unknown"));
+      toast(tr("instr.save_unknown"), { kind: "warn" });
       return null;
     } finally {
       saving.current = false;
