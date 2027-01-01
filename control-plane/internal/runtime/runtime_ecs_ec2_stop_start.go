@@ -59,6 +59,58 @@ func (e *ecsEC2Runtime) underStart(ctx context.Context, p ec2Placement, raise fu
 	return homeGuardOf(lctx).outcome(raise(lctx))
 }
 
+// underStartReread is underStart for the writes of a claim, where giving up on one failed read
+// costs the member a Start: a count that cannot be read is asked for again, with the lock given
+// back in between. fn has not run then, so it still runs at most once.
+func (e *ecsEC2Runtime) underStartReread(ctx context.Context, p ec2Placement, fn func(context.Context) error) error {
+	for i := 0; ; i++ {
+		err := e.underStart(ctx, p, fn)
+		if !errors.Is(err, errStartCountUnknown) || i == startCountPolls || e.sleep(ctx, startCountPoll) != nil {
+			return err
+		}
+	}
+}
+
+// claimForStart writes the claim of a placement made by the Start numbered gen. Unlike a bare
+// claim it is ordered against Stop's beginStart: written after a Stop has dropped the claim, it
+// would show the stopped workspace as starting until it expires. An overtaken Start gets
+// errStartSuperseded and writes nothing.
+func (e *ecsEC2Runtime) claimForStart(ctx context.Context, gen int64, volumeID, instanceID string) error {
+	return e.underStartReread(ctx, ec2Placement{gen: gen}, func(c context.Context) error {
+		return e.claim(c, volumeID, instanceID)
+	})
+}
+
+// setPhaseOfStart publishes a step of the Start numbered gen, unless a Stop or a newer Start has
+// overtaken it. A Stop clears the phase once, so one written after it would stay.
+//
+// It takes no lock: a progress line is not worth a lease that the claim right after it may then
+// have to wait for. Instead it replaces only the value it found before it looked at the count, so
+// a newer Start's is never overwritten, and takes back only its own. The second look is enough,
+// because a Stop counts first and clears last: one that it does not see has its clear still to
+// come.
+func (e *ecsEC2Runtime) setPhaseOfStart(ctx context.Context, gen int64, phase string) {
+	p := ec2Placement{gen: gen}
+	mine := &phase
+	for written := false; !written; {
+		found, had := startPhase.Load(e.base.name)
+		if e.superseded(ctx, p) {
+			return
+		}
+		// A write in between is not always a newer Start's: an older one may have taken its own
+		// back. So look again rather than give up.
+		if had {
+			written = startPhase.CompareAndSwap(e.base.name, found, mine)
+		} else {
+			_, taken := startPhase.LoadOrStore(e.base.name, mine)
+			written = !taken
+		}
+	}
+	if e.superseded(ctx, p) {
+		startPhase.CompareAndDelete(e.base.name, mine)
+	}
+}
+
 // dropClaimOnStop removes the claim a converging Start put on the home, so State() reads
 // stopped as soon as Stop returns instead of when the claim expires.
 func (e *ecsEC2Runtime) dropClaimOnStop(ctx context.Context) {
@@ -112,7 +164,13 @@ func (e *ecsEC2Runtime) ifOwnedStrict(ctx context.Context, p ec2Placement, fn fu
 
 // unclaimUnlessSuperseded drops this Start's claim on a failure path, unless a Stop or a
 // newer Start has overtaken it: the claim then belongs to them. The check and the delete
-// share one lock, so a delete in flight cannot land on a claim written after it.
+// share one lock, so a delete in flight cannot land on a claim written after it. A claim that
+// cannot be shown to be ours is left, and expires on its own.
 func (e *ecsEC2Runtime) unclaimUnlessSuperseded(ctx context.Context, p ec2Placement) {
-	e.ifOwnedStrict(ctx, p, func(c context.Context) { e.unclaim(c, p.volumeID) })
+	if err := e.underStartReread(ctx, p, func(c context.Context) error {
+		e.unclaim(c, p.volumeID)
+		return nil
+	}); err != nil {
+		log.Printf("ecs-ec2: leaving the claim on %s: %v", p.volumeID, err)
+	}
 }

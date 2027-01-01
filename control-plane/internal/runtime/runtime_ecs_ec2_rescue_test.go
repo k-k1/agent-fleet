@@ -200,7 +200,7 @@ func TestRescueMarkerDoesNotRefuseTheOccupantsStart(t *testing.T) {
 	h.rt.instanceType = "m7i.xlarge" // bob's slot is a large: mismatch
 	h.ec2.addSlot("i-new", "ap-northeast-1a", "m7i.xlarge", true, false)
 
-	p, err := h.rt.placeHome(ctx)
+	p, err := h.rt.placeHome(ctx, 0)
 	if err != nil {
 		t.Fatalf("placeHome: %v", err)
 	}
@@ -222,7 +222,7 @@ func TestRescueMarkerDoesNotRefuseTheOccupantsStart(t *testing.T) {
 // replaceReservedSlot's release (moveHomeOff) is the occupant's own Start too.
 func TestRescueMarkerDoesNotRefuseMoveHomeOff(t *testing.T) {
 	h := markedDormant(t)
-	if err := h.rt.moveHomeOff(context.Background(), "i-a"); err != nil {
+	if err := h.rt.moveHomeOff(context.Background(), 0, "i-a"); err != nil {
 		t.Fatalf("moveHomeOff was refused by the marker: %v", err)
 	}
 }

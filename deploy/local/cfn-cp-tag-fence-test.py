@@ -404,7 +404,8 @@ INVENTORY = [
     ("internal/runtime/runtime_ecs_ec2_force_stop.go", "retireDeregisteredSlot", "CreateTags", 1, [
         on_existing("ec2:CreateTags", "instance", SLOT, {"af-slot-replace": T})]),
     ("internal/runtime/runtime_ecs_ec2_slot_replace.go", "retireUnusedReplacement", "CreateTags", 1, [
-        on_existing("ec2:CreateTags", "instance", SLOT, {"af-slot-replace": T})]),
+        on_existing("ec2:CreateTags", "instance", dict(SLOT, **{"af-replaces-home": "vol-home"}),
+                    {"af-slot-retire": T})]),
     ("internal/runtime/runtime_ecs_ec2_sweeper.go", "sweepSlotOwnerTags", "DeleteTags", 2, [
         on_existing("ec2:DeleteTags", "instance", SLOT, {"af-membership": None, "af-tenant": None}),
         on_existing("ec2:DeleteTags", "instance", QUARANTINED, {"af-tenant": None})]),

@@ -5,8 +5,20 @@ import { layoutEntry, restorableLayout } from "../layout/store.ts";
 import type { Layout } from "../layout/types.ts";
 import { MOBILE_QUERY } from "../lib/device.ts";
 
+const CLOSE_EVENT = "af-nav-drawer-close";
+
+/** Closes the mobile drawer for an action that may leave the layout as it is (choosing what is
+ *  already on screen), which the layout effect below cannot see. */
+export const closeNavDrawer = (): void => void window.dispatchEvent(new Event(CLOSE_EVENT));
+
 export function useNavDrawer(layout: Layout): [boolean, Dispatch<SetStateAction<boolean>>] {
   const [navOpen, setNavOpen] = useState(false);
+
+  useEffect(() => {
+    const close = () => setNavOpen(false);
+    window.addEventListener(CLOSE_EVENT, close);
+    return () => window.removeEventListener(CLOSE_EVENT, close);
+  }, []);
 
   // Any navigation (layout change) closes the mobile drawer so the main area
   // comes forward — covers every open-path without threading closeNav around.

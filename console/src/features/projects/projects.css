@@ -28,3 +28,13 @@ p.pjv-note { padding: 6px 12px; }
 .pjv--both .pjv-sessions { flex: 0 0 340px; border-left: 1px solid var(--border2); }
 .pjv-pause { display: flex; flex-direction: column; gap: 8px; }
 .pjv-pause summary { cursor: pointer; }
+
+/* The Sessions view's Projects section. */
+.pjx-rail-item { border-radius: 6px; }
+/* The same ring as a waiting row of the tree (sessions.css). */
+.pjx-rail-item--waiting { outline: 1px solid color-mix(in srgb, var(--warn) 70%, transparent); outline-offset: -1px; }
+.pjx-rail-btn { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; padding: 5px 6px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.pjx-rail-btn:hover { background: var(--lp-hover-bg, var(--hover-bg)); }
+.pjx-rail-state, .pjx-rail-none { font-size: var(--fs-11); white-space: nowrap; }
+.pjx-rail-state { margin-left: 3px; }
+.pjx-paused { flex: none; color: var(--warn); }

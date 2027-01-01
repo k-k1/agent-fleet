@@ -1759,6 +1759,12 @@ func TestECSEC2FailedMountLeavesTheServiceStopped(t *testing.T) {
 func wedgedSlotHarness(t *testing.T) *ec2Harness {
 	t.Helper()
 	h := newEC2Harness(t)
+	wedgeSlot(h)
+	return h
+}
+
+// wedgeSlot puts alice's home on such a slot, in a harness that has none yet.
+func wedgeSlot(h *ec2Harness) {
 	// Three polls is plenty to prove the point and keeps the intent readable.
 	h.rt.pool.slotLostAfter = 3 * slotRegisterPoll
 	h.ec2.addHomeVolume("vol-1", "M-1", "af-ws-acme-alice", "ap-northeast-1a")
@@ -1769,7 +1775,6 @@ func wedgedSlotHarness(t *testing.T) *ec2Harness {
 	// what DescribeContainerInstances reports for a box whose OS has wedged.
 	h.ci.registered["i-dead"] = false
 	h.ecs.services["af-ws-acme-alice"] = ecstypes.Service{Status: aws.String("ACTIVE"), DesiredCount: 0}
-	return h
 }
 
 // 🔥 The 504. Start runs in an HTTP handler behind a 60s-idle ingress, so it may only do
@@ -3766,7 +3771,7 @@ func TestECSEC2StartRestoresAHibernatedHome(t *testing.T) {
 			{Key: aws.String(EC2TagRole), Value: aws.String(ec2RoleHome)},
 		},
 	}
-	vol, err := h.rt.createHomeVolume(ctx, "ap-northeast-1a")
+	vol, err := h.rt.createHomeVolume(ctx, 0, "ap-northeast-1a")
 	if err != nil {
 		t.Fatalf("createHomeVolume: %v", err)
 	}
@@ -3795,7 +3800,7 @@ func TestECSEC2StartRefusesWhileTheHomeIsBeingCaptured(t *testing.T) {
 			{Key: aws.String(EC2TagRole), Value: aws.String(ec2RoleHome)},
 		},
 	}
-	if _, err := h.rt.createHomeVolume(ctx, "ap-northeast-1a"); err == nil {
+	if _, err := h.rt.createHomeVolume(ctx, 0, "ap-northeast-1a"); err == nil {
 		t.Fatal("createHomeVolume made an empty home while the real one was being captured")
 	}
 }
@@ -3818,7 +3823,7 @@ func TestECSEC2GoldenSnapshotSeedsANewHome(t *testing.T) {
 	h := newEC2Harness(t)
 	h.ec2.addGolden("snap-golden", "clu", h.rt.base.cfg.workspaceImage, ec2types.SnapshotStateCompleted, time.Now())
 
-	vol, err := h.rt.createHomeVolume(ctx, "ap-northeast-1a")
+	vol, err := h.rt.createHomeVolume(ctx, 0, "ap-northeast-1a")
 	if err != nil {
 		t.Fatalf("createHomeVolume: %v", err)
 	}
@@ -3839,7 +3844,7 @@ func TestECSEC2StaleGoldenSnapshotIsRefused(t *testing.T) {
 	h := newEC2Harness(t)
 	h.ec2.addGolden("snap-old", "clu", "ecr/af-workspace:0.7.0", ec2types.SnapshotStateCompleted, time.Now())
 
-	vol, err := h.rt.createHomeVolume(ctx, "ap-northeast-1a")
+	vol, err := h.rt.createHomeVolume(ctx, 0, "ap-northeast-1a")
 	if err != nil {
 		t.Fatalf("createHomeVolume: %v", err)
 	}
@@ -3862,7 +3867,7 @@ func TestECSEC2HibernatedHomeBeatsTheGolden(t *testing.T) {
 			{Key: aws.String(EC2TagRole), Value: aws.String(ec2RoleHome)},
 		},
 	}
-	vol, err := h.rt.createHomeVolume(ctx, "ap-northeast-1a")
+	vol, err := h.rt.createHomeVolume(ctx, 0, "ap-northeast-1a")
 	if err != nil {
 		t.Fatalf("createHomeVolume: %v", err)
 	}
@@ -5077,7 +5082,7 @@ func TestECSEC2GoldenCandidateIsInvisibleToOrdinaryStarts(t *testing.T) {
 	if got := h.rt.goldenSnapshot(ctx); got != "" {
 		t.Fatalf("an ordinary workspace found the unpublished candidate %q", got)
 	}
-	vol, err := h.rt.createHomeVolume(ctx, "ap-northeast-1a")
+	vol, err := h.rt.createHomeVolume(ctx, 0, "ap-northeast-1a")
 	if err != nil {
 		t.Fatalf("createHomeVolume: %v", err)
 	}

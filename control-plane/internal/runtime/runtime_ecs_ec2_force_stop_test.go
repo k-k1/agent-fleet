@@ -131,7 +131,7 @@ func TestForceStopSlotWedgedFlow(t *testing.T) {
 		t.Fatalf("the stop must come last: %v", h.ec2.calls)
 	}
 	// The member's next Start wakes this same, stopped slot through the ordinary path.
-	p, err := h.rt.placeHome(ctx)
+	p, err := h.rt.placeHome(ctx, 0)
 	if err != nil || p.instanceID != "i-wedge" || !p.wake {
 		t.Fatalf("placeHome after the force-stop = %+v, %v; want the same slot, to be woken", p, err)
 	}
