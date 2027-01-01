@@ -429,7 +429,8 @@ describe("the connection status", () => {
     it("says when the figure was read, and keeps that up while no newer one comes", async () => {
       vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
       try {
-        read({ ok: true, authed: true, ageSec: 7200, sevenDay: { pct: 40, resetsAt: new Date(Date.now() + 90 * 3600_000).toISOString() } });
+        const units = [{ unit: "7d", usedPct: 40, observedAt: new Date(Date.now() - 7200_000).toISOString() }];
+        read({ ok: true, authed: true, ageSec: 3, sevenDay: { pct: 40, resetsAt: new Date(Date.now() + 90 * 3600_000).toISOString() }, limits: { kinds: { claude: { units } } } });
         await mount();
         const figure = t("agentpage.left", { label: t("wsbar.usage.claude.week"), pct: 60 });
         expect(left("claude")).toBe(figure + t("wsbar.usage.fetched", { ago: agoText(7200) }));
@@ -456,8 +457,17 @@ describe("the connection status", () => {
       expect(left("claude")).toBe(figure + t("agentpage.left_undated"));
     });
 
-    it("says so when the reading has no time", async () => {
-      read({ ok: true, authed: true, sevenDay: { pct: 40, resetsAt: soon() } });
+    it("takes the age of the read where that is the time of the figure", async () => {
+      kinds = catalogOf([{ kind: "copilot", fixedRoutes: ["copilot-login"], usableRoutes: ["copilot-login"] }]);
+      conns = { copilot: { connected: true } };
+      recordUsageReading(useTenantStore.getState().tenant, "copilot", { ok: true, authed: true, ageSec: 7200, quotas: [{ id: "premium_interactions", remainingPct: 41 }] });
+      await mount();
+      expect(left("copilot")).toContain(t("wsbar.usage.fetched", { ago: agoText(7200) }));
+    });
+
+    // Claude Code's own age is the last redraw, which repeats figures it read hours before.
+    it.each([undefined, 3])("says so when one window has no time of its own, with an age of %s for the reading", async (ageSec) => {
+      read({ ok: true, authed: true, ageSec, sevenDay: { pct: 40, resetsAt: soon() } });
       await mount();
       expect(left("claude")).toBe(t("agentpage.left", { label: t("wsbar.usage.claude.week"), pct: 60 }) + t("agentpage.left_undated"));
     });
