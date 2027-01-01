@@ -33,6 +33,10 @@ import { spacesFor, spacesOwner, useSpacesStore } from "../spaces/store.ts";
 import { SessionCard } from "../overview/SessionCard.tsx";
 import { queueLabel } from "../memo/queueLabel.ts";
 import { useViewShown } from "../../lib/viewShown.ts";
+import { IconButton } from "../../ui/Button.tsx";
+import { isPaused } from "../projects/api.ts";
+import { openProject } from "../projects/open.ts";
+import { useLeftProjects } from "../projects/useLeftProjects.ts";
 import { foldScopeKey } from "../../lib/foldStore.ts";
 import { AUTORUN_GROUP, activeGroups, activeLaunchCopies, isUnattendedKind, runsMovedInto, visibleRuns } from "./active.ts";
 import type { ActiveGroup } from "./active.ts";
@@ -45,7 +49,7 @@ import "../overview/overview.css";
 // Deeper generations stop indenting: at the pane's width a fourth step would leave the title no room.
 const MAX_INDENT = 3;
 
-const GROUP_ICON: Record<ActiveGroup["kind"], string> = { repo: "repo", space: "folder", other: "terminal-tmux", autorun: "play", schedule: "calendar" };
+const GROUP_ICON: Record<ActiveGroup["kind"], string> = { project: "project", repo: "repo", space: "folder", other: "terminal-tmux", autorun: "play", schedule: "calendar" };
 
 /** The clock the 24-hour window is read against. The list can stay byte-identical for hours (a
  *  stopped workspace, or a push that is skipped when nothing changed), so the window has to move
@@ -122,12 +126,13 @@ export const ActiveSection = memo(function ActiveSection() {
   const locale = useLocale();
   const launchCopies = useMemo(() => activeLaunchCopies(repos), [repos, locale]);
 
+  const { projects, labels: projectNames } = useLeftProjects();
   const now = useNow(60_000);
   const expandedSet = useMemo(() => new Set(expanded), [expanded]);
   const groups = useMemo(
-    () => activeGroups(sessions, repos, spaces, wset, expandedSet, shownSchedules, reposLoaded, now, queues),
+    () => activeGroups(sessions, repos, spaces, wset, expandedSet, shownSchedules, reposLoaded, now, queues, projectNames),
     // `locale` is not named in the body: compareText reads it.
-    [sessions, repos, spaces, wset, expandedSet, shownSchedules, reposLoaded, now, queues, locale],
+    [sessions, repos, spaces, wset, expandedSet, shownSchedules, reposLoaded, now, queues, projectNames, locale],
   );
   // A queue list that loads or changes re-files runs between "Other runs" and their queue's own
   // heading, and the two fold separately: open the heading a run on screen moved into, unless the
@@ -170,13 +175,15 @@ export const ActiveSection = memo(function ActiveSection() {
         <div className="section-empty">{!running ? tr("active.empty_stopped") : wset ? tr("active.empty_in_set", { set: wset.name }) : tr("active.empty")}</div>
       ) : (
         <div className="act-list">
-          {groups.map((g) => (
+          {groups.map((g) => {
+            const paused = g.kind === "project" && isPaused(projects.find((p) => p.id === g.hint));
+            return (
             <section className="act-group" key={g.key} data-active-group={g.key}>
               {/* The full queue heading is available when its text is truncated. */}
-              <div className={"ovw-gtitle act-gtitle" + (g.kind === "repo" || g.kind === "space" ? " act-gtitle--launch" : "")} {...headingMenu.bind(g)}>
-                <h3 className="act-gheading" title={(g.kind === "autorun" ? groupName(g) : g.hint) || undefined}>
+              <div className={"ovw-gtitle act-gtitle" + (g.kind === "project" || g.kind === "repo" || g.kind === "space" ? " act-gtitle--launch" : "")} {...headingMenu.bind(g)}>
+                <h3 className="act-gheading" title={(g.kind === "autorun" || g.kind === "project" ? groupName(g) : g.hint) || undefined}>
                   <button type="button" className="act-gfold" aria-expanded={!isFolded(g)}
-                    aria-label={[groupName(g), tr("ovw.group_count", { alive: g.alive, n: g.total }), g.waiting > 0 ? tCount("active.group_waiting_hint", g.waiting) : ""].filter(Boolean).join(", ")}
+                    aria-label={[groupName(g), paused ? tr("pjx.paused_chip") : "", tr("ovw.group_count", { alive: g.alive, n: g.total }), g.waiting > 0 ? tCount("active.group_waiting_hint", g.waiting) : ""].filter(Boolean).join(", ")}
                     onClick={() => (isUnattendedKind(g.kind) ? toggleOpened(g.key) : toggleGroup(g.key))}>
                     <Icon name={isFolded(g) ? "chevron-right" : "chevron-down"} />
                     <Icon name={GROUP_ICON[g.kind]} />
@@ -184,6 +191,7 @@ export const ActiveSection = memo(function ActiveSection() {
                     <span className="act-glabel">
                       <span className="ovw-gname">{groupName(g)}</span>
                       <span className="ovw-gcount">{tr("ovw.group_count", { alive: g.alive, n: g.total })}</span>
+                      {paused && <span className="ui-badge pjx-paused">{tr("pjx.paused_chip")}</span>}
                     </span>
                     {g.waiting > 0 && (
                       <span className="act-gwait" title={tCount("active.group_waiting_hint", g.waiting)}>
@@ -193,6 +201,7 @@ export const ActiveSection = memo(function ActiveSection() {
                     )}
                   </button>
                 </h3>
+                {g.kind === "project" && <IconButton icon="go-to-file" label={tr("pjx.open_pane", { name: g.label })} onClick={() => openProject(g.hint)} />}
                 {g.kind === "repo" && <ActiveRepoLaunch label={g.hint} copies={launchCopies.get(g.key) ?? []} running={running} kinds={rail.launchKinds} hasAgents={hasAgents} usedUp={usedUp} quickLaunch={quickLaunch} />}
                 {g.kind === "space" && <ActiveSpaceLaunch key={owner} folder={g.hint} label={g.label} space={spaces.find((x) => x.folder === g.hint)} stale={!listCurrent} owner={owner} running={running} launchKinds={rail.launchKinds} access={rail.access} quickLaunch={quickLaunch} />}
               </div>
@@ -216,6 +225,8 @@ export const ActiveSection = memo(function ActiveSection() {
                       fold={fold}
                       hiddenWaiting={g.hiddenWaiting.get(s.name)}
                       onFold={fold?.hasChildren ? () => toggle(s.name) : undefined}
+                      // The project heading does not say where a worker runs; the coordinator runs in no repository.
+                      showPlace={g.kind === "project" && !s.coordinator}
                     />
                     </div>
                   );
@@ -228,7 +239,8 @@ export const ActiveSection = memo(function ActiveSection() {
               </div>
               )}
             </section>
-          ))}
+            );
+          })}
         </div>
       )}
       {headingMenu.element}

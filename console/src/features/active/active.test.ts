@@ -477,3 +477,87 @@ describe("recently stopped sessions (#5155)", () => {
     expect(activeGroups(list, [], [], null, new Set(), undefined, true, now)).toEqual([]);
   });
 });
+
+// Projects (ADR 0158): a session of a listed project is grouped under it and nowhere else.
+describe("project groups", () => {
+  const now = Date.parse("2026-11-26T12:00:00Z");
+  const ago = (h: number) => new Date(now - h * 3600_000).toISOString();
+  const repos = [repo("app", { remote: "github.com", remotePath: "acme/app" })];
+  const names2 = new Map([["prj_b", "Beta"], ["prj_a", "Alpha"], ["prj_c", "Alpha"]]);
+  const groupsOf = (list: Session[], over: { set?: WorkingSet; projects?: ReadonlyMap<string, string>; expanded?: string[] } = {}) =>
+    activeGroups(list, repos, [], over.set ?? null, new Set(over.expanded ?? list.map((x) => x.name)), undefined, true, now, [], over.projects ?? names2);
+  const shape = (list: Session[], over?: Parameters<typeof groupsOf>[1]) => groupsOf(list, over).map((g) => [g.key, names(g.sessions)]);
+
+  it("lists a project's sessions under it, before the repositories, and not again under theirs", () => {
+    const list = [s("plain", { repo: "app" }), s("worker", { repo: "app", projectId: "prj_b" })];
+    expect(shape(list)).toEqual([["p:prj_b", ["worker"]], ["r:github.com/acme/app", ["plain"]]]);
+  });
+
+  it("keeps two projects of one name apart, and orders them by name then id", () => {
+    const list = [s("c", { projectId: "prj_c" }), s("b", { projectId: "prj_b" }), s("a", { projectId: "prj_a" })];
+    expect(groupsOf(list).map((g) => [g.key, g.label])).toEqual([["p:prj_a", "Alpha"], ["p:prj_c", "Alpha"], ["p:prj_b", "Beta"]]);
+  });
+
+  it("leaves a session of an unlisted project where it is listed without one", () => {
+    const list = [s("worker", { repo: "app", projectId: "prj_gone" }), s("lead", { projectId: "prj_gone", coordinator: true })];
+    expect(shape(list)).toEqual([["r:github.com/acme/app", ["worker"]], ["o:", ["lead"]]]);
+    expect(shape(list, { projects: new Map() })).toEqual([["r:github.com/acme/app", ["worker"]], ["o:", ["lead"]]]);
+  });
+
+  it("puts the coordinator first, ahead of a family that waits", () => {
+    const list = [
+      s("asks", { repo: "app", projectId: "prj_b", state: "question", createdAt: ago(1) }),
+      s("lead", { projectId: "prj_b", coordinator: true, createdAt: ago(9) }),
+      s("kid", { repo: "app", projectId: "prj_b", originSession: "lead" }),
+      s("grand", { repo: "app", projectId: "prj_b", originSession: "kid" }),
+    ];
+    const [g] = groupsOf(list);
+    expect(names(g.sessions)).toEqual(["lead", "kid", "grand", "asks"]);
+    expect([g.depth.get("kid"), g.depth.get("grand")]).toEqual([1, 2]);
+  });
+
+  it("keeps a long-stopped coordinator listed without counting it as running, and drags nothing with it", () => {
+    const list = [
+      s("lead", { projectId: "prj_b", coordinator: true, alive: false, stoppedAt: ago(90) }),
+      s("stale", { repo: "app", projectId: "prj_b", originSession: "lead", alive: false, stoppedAt: ago(80) }),
+      s("never", { projectId: "prj_a", coordinator: true, alive: false }),
+    ];
+    const groups = groupsOf(list);
+    expect(groups.map((g) => [g.key, names(g.sessions), g.alive, g.total, g.older])).toEqual([
+      ["p:prj_a", ["never"], 0, 1, 0],
+      ["p:prj_b", ["lead"], 0, 1, 1],
+    ]);
+  });
+
+  it("splits a family by each member's own project, every session listed exactly once", () => {
+    const list = [
+      s("lead", { projectId: "prj_b", coordinator: true }),
+      s("outside", { repo: "app", originSession: "lead" }),
+      s("other", { repo: "app", projectId: "prj_a", originSession: "outside" }),
+      s("back", { repo: "app", projectId: "prj_b", originSession: "other" }),
+    ];
+    const groups = groupsOf(list);
+    expect(groups.map((g) => [g.key, names(g.sessions)])).toEqual([
+      ["p:prj_a", ["other"]],
+      ["p:prj_b", ["lead", "back"]],
+      ["r:github.com/acme/app", ["outside"]],
+    ]);
+    expect(groups.flatMap((g) => names(g.sessions)).sort()).toEqual(["back", "lead", "other", "outside"]);
+  });
+
+  it("is narrowed by the working set like any other session, the coordinator included", () => {
+    const list = [
+      s("lead", { projectId: "prj_b", coordinator: true, alive: false }),
+      s("worker", { repo: "app", projectId: "prj_b" }),
+    ];
+    expect(shape(list, { set: set({ repos: ["app"] }) })).toEqual([["p:prj_b", ["worker"]]]);
+    expect(shape(list, { set: set({ sessions: ["lead"] }) })).toEqual([["p:prj_b", ["lead"]]]);
+    expect(shape(list, { set: set({ repos: ["elsewhere"] }) })).toEqual([]);
+  });
+
+  it("does not change what the rail icon counts", () => {
+    const list = [s("lead", { projectId: "prj_b", coordinator: true, state: "question" }), s("w", { repo: "app", projectId: "prj_b", state: "plan" })];
+    expect(waitingSessions(list)).toBe(2);
+    expect(groupsOf(list)[0].waiting).toBe(2);
+  });
+});

@@ -16,6 +16,7 @@ import { orphanSessions } from "../../lib/project.ts";
 import { useActiveWorkingSet, sessionInSet } from "../../lib/workingSetsStore.ts";
 import { useProjectFilter, sessionMatches } from "./filter.ts";
 import { useRefIndex } from "../sessions/useRefIndex.ts";
+import { useLeftProjects } from "../projects/useLeftProjects.ts";
 import { useRailRoving } from "./useRailRoving.ts";
 import { useUnreadSessions } from "../notifications/unread.ts";
 import { useT } from "../../lib/i18n/index.ts";
@@ -28,6 +29,7 @@ export const OtherSessionsSection = memo(function OtherSessionsSection() {
   const actions = useSessionActions();
   const terms = parseSearchQuery(useProjectFilter((f) => f.q));
   const refs = useRefIndex();
+  const { labels: projectNames } = useLeftProjects();
   const rail = useRailRoving();
   // Working sets (docs/log/52) narrow this list — direct assignment (set.sessions) or
   // folder-name inheritance (covers a session whose repo was deleted) — then the
@@ -35,7 +37,9 @@ export const OtherSessionsSection = memo(function OtherSessionsSection() {
   const wset = useActiveWorkingSet();
   const orphans = orphanSessions(sessions, repos, false, useShownSchedules(), wset)
     .filter((s) => !wset || sessionInSet(wset, s))
-    .filter((s) => sessionMatches(s, terms, refs));
+    .filter((s) => sessionMatches(s, terms, refs))
+    // A listed project's coordinator is reached through the Projects section.
+    .filter((s) => !(s.coordinator && s.projectId && projectNames.has(s.projectId)));
 
   // Collapsed, the header is all that is left of these rows — roll their unread dot up.
   const unreadSessions = useUnreadSessions();

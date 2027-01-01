@@ -79,6 +79,8 @@ interface SessionCardProps {
   selected?: boolean;
   /** How many of the rows this card's fold hides wait for the member's answer (0 = none). */
   hiddenWaiting?: number;
+  /** Rail only: name the working copy's repository, for a heading that does not. */
+  showPlace?: boolean;
   /** No ⋯ menu, context menu or Menu key. The Active view passes it while the workspace is stopped,
    *  where the card is only a way into the history. A card that is not told keeps its menu
    *  whatever `running` says: the Overview's stopped rows still offer what works offline. */
@@ -88,7 +90,7 @@ interface SessionCardProps {
 // Where the menu was asked for: at the pointer (right-click / Menu key) or under the ⋯.
 type MenuAt = { x: number; y: number } | "button" | null;
 
-export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions, fold, onFold, rail = false, selected = false, hiddenWaiting = 0, readOnly = false }: SessionCardProps) {
+export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions, fold, onFold, rail = false, selected = false, hiddenWaiting = 0, readOnly = false, showPlace = false }: SessionCardProps) {
   const tr = useT();
   const { hover, setHover } = usePaneHover();
   const setActive = useLayoutStore((l) => l.setActive);
@@ -149,7 +151,7 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
   const budgetStopped = !s.alive && !!s.spendCapHitAt;
   const ords = rail ? opens : [];
   const hasIcons = !!(s.locked || awake || (s.alive && s.stopAfterTurnAt) || budgetStopped || isShared);
-  const where = !rail || !!wt || !!repo?.integration || !!s.branchDrift || hasIcons || ords.length > 0;
+  const where = !rail || showPlace || !!wt || !!repo?.integration || !!s.branchDrift || hasIcons || ords.length > 0;
 
   // newPane = the modifier was held (or the wheel was clicked): open in another pane whatever
   // the screen. Without it, `beside` decides.
@@ -304,7 +306,7 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
           </span>
         )}
         <span className="ovw-where-main">
-        {!rail && <span className="ovw-project">{project || folder || tr("pj.other_sessions")}</span>}
+        {(!rail || showPlace) && <span className="ovw-project">{project || folder || tr("pj.other_sessions")}</span>}
         {wt && (
           <span className="ovw-wt" title={branch || wt}>
             <Icon name="git-branch" />
