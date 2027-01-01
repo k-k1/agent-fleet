@@ -389,3 +389,15 @@ func TestRefusedReviewerReplyDoesNotEndTheReview(t *testing.T) {
 		})
 	}
 }
+
+// claimCoordinator refuses after the place was taken, so it has to be given back there too.
+func TestACreateRefusedAtTheCoordinatorClaimKeepsNoPlace(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	p.coordinator(nil)
+	useQuota(t, 10)
+	status, out := p.coordinate(map[string]any{"coordinator_replaces": "someone-else"})
+	if status != http.StatusConflict || errCode(out) != "coordinator_changed" {
+		t.Fatalf("%d %v", status, out)
+	}
+	wantNoPlacesHeld(t)
+}
