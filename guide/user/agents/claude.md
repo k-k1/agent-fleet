@@ -1,6 +1,6 @@
 ---
 audience: "anyone who wants to run Claude Code in sessions"
-source_of_truth: "the Claude Code card in the Console's Settings > Model credentials, and its behavior in Settings > Agents"
+source_of_truth: "the Claude Code page in the Console's Settings > Agents"
 ---
 
 # Connect Claude
@@ -12,9 +12,9 @@ It runs in Terminal (CLI), and the session view mirrors the conversation.
 
 ## Connect
 
-Open the **Claude Code** card in **⚙Settings → Model credentials**.
+Open **⚙Settings → Agents → Claude Code**.
 
-![The Claude Code card in Settings > Model credentials: connected, with the account's email, the plan, "Expires in 2 day(s)", and the Re-authenticate and Disconnect buttons](../../assets/agents-claude-en-light.webp)
+![The sign-in card of Claude Code: connected, with the account's email, the plan, "Expires in 2 day(s)", and the Re-authenticate and Disconnect buttons](../../assets/agents-claude-en-light.webp)
 
 1. Press "**Connect via OAuth**". The sign-in page opens in a new tab; if it does not, open it from "**the sign-in link ↗**".
 2. Approve in your own browser.
@@ -27,7 +27,7 @@ After connecting, Claude Code is available when you start a session.
 
 ## Behavior
 
-"**Behavior**" on the **Claude Code** card in **⚙Settings → Agents** has, besides [the common agent settings](choose.md#choose-the-behavior), the following.
+"**Behavior**" in **⚙Settings → Agents → Claude Code** has, besides [the common agent settings](choose.md#choose-the-behavior), the following.
 
 | Setting | Behavior |
 |---|---|
@@ -83,7 +83,7 @@ If Remote control is enabled and still cannot connect, check the following setti
 
 ## Notes
 
-- **It can run on an API key too.** Choose the route when you start it in Terminal (CLI), and it runs on the Anthropic API key saved under Model credentials (Anthropic), billed per use.
+- **It can run on an API key too.** Choose the route when you start it in Terminal (CLI), and it runs on the key saved on the **Anthropic API key** page in **⚙Settings → Agents**, billed per use.
   The details are in the [Agents reference](../../ref/agents.md#claude-model-routes).
 - **Your own skills, hooks and subagents work as well.** See [Bring your Claude Code setup](bring-claude-setup.md).
 - Usage chips and RTK are in [Check prices and usage](usage.md).

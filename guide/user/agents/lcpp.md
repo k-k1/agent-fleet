@@ -1,6 +1,6 @@
 ---
 audience: "anyone who wants sessions to run on the deployment's llama.cpp engine or on their own llama-server"
-source_of_truth: "the llama.cpp card in the Console's Settings > Model credentials, and its behavior in Settings > Agents"
+source_of_truth: "the llama.cpp page in the Console's Settings > Agents"
 ---
 
 # Use lcpp
@@ -13,16 +13,16 @@ Select "**Launch llama.cpp**" in the launch dialog to run a session on the deplo
 
 ## Enable llama.cpp
 
-"**Use llama.cpp**" on the **llama.cpp** card in **⚙Settings → Agents** enables or disables lcpp. It is on by default.
+"**Use llama.cpp**" in **⚙Settings → Agents → llama.cpp** enables or disables lcpp. It is on by default.
 
 - Turning it off hides lcpp from the launch screens and rejects launches from other routes.
 - Running sessions continue after lcpp is turned off.
 
 ## Connect to your own llama-server
 
-To use a llama-server on your own network, enter it under "**Your own connection**" on the **llama.cpp** card in **⚙Settings → Model credentials** (under **Self-hosted**).
+To use a llama-server on your own network, enter it under "**Your own connection**" in **⚙Settings → Agents → llama.cpp**.
 
-![The llama.cpp card on Model credentials: "Your own connection" holds http://192.168.0.10:8080, reported reachable with the model it found, with a "Check connection" button below](../../assets/agents-lcpp-en-light.webp)
+![The llama.cpp card: "Your own connection" holds http://192.168.0.10:8080, reported reachable with the model it found, with a "Check connection" button below](../../assets/agents-lcpp-en-light.webp)
 
 1. Enter the URL (`http://192.168.0.10:8080`, say) and, if needed, an API key.
 2. Press "**Check connection**". The card shows the build, context window and models.
@@ -37,7 +37,7 @@ Clear the field to go back to the deployment's engine.
 
 ## Behavior
 
-"**Behavior**" on the **llama.cpp** card in **⚙Settings → Agents** picks the default model, the models to exclude and so on ([the common agent settings](choose.md#choose-the-behavior)). It has no RTK setting.
+"**Behavior**" in **⚙Settings → Agents → llama.cpp** picks the default model, the models to exclude and so on ([the common agent settings](choose.md#choose-the-behavior)). It has no RTK setting.
 
 ## Before your first session
 

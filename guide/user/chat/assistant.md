@@ -182,7 +182,7 @@ If the conversation's CLI fails before streaming any output due to a usage or ra
 
 ### The target CLI cannot be selected
 
-That CLI is not connected yet. Log in under **⚙ Settings → Model credentials** to make it available ([Choose an agent](../agents/choose.md)).
+That CLI is not connected yet. Log in under **⚙ Settings → Agents** to make it available ([Choose an agent](../agents/choose.md)).
 
 ## Related
 

@@ -1,6 +1,6 @@
 ---
 audience: "anyone who wants to run Pi in sessions"
-source_of_truth: "the Console's Settings > Model credentials, the Pi card in Settings > Agents, and the approval card in a Pi session"
+source_of_truth: "the Pi page and the shared keys' pages in the Console's Settings > Agents, and the approval card in a Pi session"
 ---
 
 # Connect Pi
@@ -11,13 +11,13 @@ Run Pi in Managed sessions on a Gemini API key, an OpenAI API key or a ChatGPT s
 
 ## Connect
 
-Open **⚙Settings → Model credentials** and set up at least one of these routes. A route is offered only if your organization allows it.
+Set up at least one of these routes in **⚙Settings → Agents**. A route is offered only if your organization allows it.
 
 | Route | Billing | Procedure | Model |
 |---|---|---|---|
-| Gemini API | Per use | Save a Gemini API key under Google | Gemini 4 Hydrogen |
-| OpenAI API | Per use | Save an OpenAI API key under OpenAI | GPT-6 Luna |
-| ChatGPT Subscription | Your ChatGPT account | [Sign in on the "Pi · ChatGPT" card](#sign-in-with-chatgpt) | Chosen from your account's list |
+| Gemini API | Per use | Save the key on the **Gemini API key** page, under "Shared keys and providers" | Gemini 4 Hydrogen |
+| OpenAI API | Per use | Save the key on the **OpenAI API key** page, under "Shared keys and providers" | GPT-6 Luna |
+| ChatGPT Subscription | Your ChatGPT account | [Sign in on the **Pi** page](#sign-in-with-chatgpt) | Chosen from your account's list |
 
 Once a route is set up, Pi appears in the launch menu.
 
@@ -25,7 +25,7 @@ Once a route is set up, Pi appears in the launch menu.
 
 This sign-in is separate from the one codex uses, so sign in here even if codex is connected.
 
-1. Press "**Connect**" on the "**Pi · ChatGPT**" card. When you are connected already, the button is "**Re-authenticate**".
+1. Open **⚙Settings → Agents → Pi** and press "**Connect**" on the "**Pi · ChatGPT**" card. When you are connected already, the button is "**Re-authenticate**".
 2. Open the sign-in link that appears on the card, and sign in to ChatGPT.
 3. If the browser shows a success page, select "**Done**" on the card.
 4. If the last page cannot be opened, which is usual when the workspace runs on another computer, copy the full URL from the browser's address bar and select "**Complete with copied URL**".
@@ -69,7 +69,7 @@ Pi waits on a card in the conversation before each tool call, including reading 
 ### Pi is not in the launch menu
 
 - Check that a key is saved or the "**Pi · ChatGPT**" card says "**Connected**".
-- Check that "**Use this agent**" is on for Pi in **⚙Settings → Agents**.
+- Check that "**Use this agent**" is on in **⚙Settings → Agents → Pi**.
 - Ask your administrator whether your organization allows Pi and the route.
 
 ### A stopped session does not start again

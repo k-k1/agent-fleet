@@ -3612,11 +3612,46 @@ const LIVE_ROUTES = {
   opencode: { routes: ["bedrock", "anthropic-api", "opencode-account", "opencode-go", "opencode-zen"], usableRoutes: ["opencode-zen"], chat: true },
   lcpp: { fixedRoutes: ["member-llamacpp"], usableRoutes: ["member-llamacpp"], chat: true },
 };
+// The connection status of the user guide (SHOT_AGENTS_STATUS): several agents on shared providers, one
+// expired login, one agent switched off.
+const STATUS_ROUTES = {
+  claude: { routes: ["anthropic-subscription", "anthropic-api", "bedrock"], usableRoutes: ["anthropic-subscription", "anthropic-api", "bedrock"] },
+  codex: { fixedRoutes: ["chatgpt-subscription", "openai-api"], usableRoutes: [] },
+  opencode: {
+    routes: ["opencode-go", "opencode-zen", "openrouter-api", "openai-api", "gemini-api", "anthropic-api", "bedrock", "af-engine-llm"],
+    usableRoutes: ["opencode-go", "anthropic-api", "bedrock", "af-engine-llm"],
+  },
+  agy: { fixedRoutes: ["agy-login"], usableRoutes: ["agy-login"] },
+  copilot: { fixedRoutes: ["copilot-login"], usableRoutes: ["copilot-login"] },
+  pi: { routes: ["chatgpt-subscription", "openai-api", "gemini-api"], usableRoutes: [] },
+  cursor: { fixedRoutes: ["cursor-login"], usableRoutes: [] },
+  grok: { fixedRoutes: ["cursor-login"], usableRoutes: [] },
+  kiro: { fixedRoutes: ["kiro-login"], usableRoutes: [] },
+  muse: { fixedRoutes: ["muse-login", "meta-api"], usableRoutes: [] },
+};
+// GET /api/usage/all — console/src/app/wsbar/usageAll.ts.
+export function statusUsage() {
+  const now = Date.now();
+  const at = (h) => new Date(now + h * 3600000).toISOString();
+  return {
+    kinds: {
+      claude: { ok: true, authed: true, ageSec: 40, fiveHour: { pct: 38, resetsAt: at(3) }, sevenDay: { pct: 21, resetsAt: at(90) } },
+      copilot: { ok: true, authed: true, ageSec: 40, resetsAt: at(300), quotas: [{ id: "premium_interactions", remainingPct: 41 }] },
+      agy: { ok: true, authed: true, ageSec: 40, groups: [{ label: "Gemini", remainingPct: 83, resetsAt: at(70) }] },
+    },
+  };
+}
 export function liveKinds(snapshot, policy) {
+  if (policy === "status") {
+    const kinds = snapshot.filter((k) => k.kind !== "lcpp").map((k) => ({ ...k, ...(STATUS_ROUTES[k.kind] ?? {}) }));
+    return { kinds, access: { noRouteAvailable: false, allOffByOwnSettings: false, someOffByOwnSettings: true, offByOwnSettings: ["lcpp"], policyConfirmed: true } };
+  }
   const access = { noRouteAvailable: false, allOffByOwnSettings: false, someOffByOwnSettings: false, policyConfirmed: true };
   if (policy === "none") return { kinds: snapshot.filter((k) => !LIVE_ROUTES[k.kind] && k.kind !== "lcpp" && k.kind !== "muse"), access: { ...access, noRouteAvailable: true } };
   if (policy === "alloff") return { kinds: snapshot.filter((k) => !LIVE_ROUTES[k.kind] && k.kind !== "lcpp" && k.kind !== "muse"), access: { ...access, allOffByOwnSettings: true, someOffByOwnSettings: true } };
   const kinds = snapshot.map((k) => ({ ...k, ...(LIVE_ROUTES[k.kind] ?? {}) }));
+  // Muse Code's sign-in is drawn only when the catalogue names its routes.
+  if (policy === "guide") Object.assign(kinds.find((k) => k.kind === "muse"), STATUS_ROUTES.muse);
   if (policy === "keyonly") {
     const c = kinds.find((k) => k.kind === "claude");
     Object.assign(c, { routes: ["anthropic-api", "anthropic-subscription"], usableRoutes: ["anthropic-api"] });

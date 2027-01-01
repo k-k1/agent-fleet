@@ -1,6 +1,6 @@
 ---
 audience: "anyone whose agent login expired, whose model is not offered, or whose assistant stopped"
-source_of_truth: "the Console's Settings > Model credentials, Agents and Assistant, and the model choices in the launch dialog"
+source_of_truth: "the Console's Settings > Agents and Assistant, and the model choices in the launch dialog"
 ---
 
 # Fix an agent's login or a missing model
@@ -16,11 +16,11 @@ In most cases, the connection itself is still valid; claude's interactive screen
 - **Resuming** the session or selecting **"Recreate (current conversation goes to the archive)"** from the ⋯ menu resolves the issue in most cases.
 - Running `/login` directly in the terminal also works.
 
-Verify the connection status on the Claude card under **⚙ Settings → Model credentials** ([Connect Claude](../agents/claude.md#connect)).
+Verify the connection status under **⚙ Settings → Agents → Claude Code** ([Connect Claude](../agents/claude.md#connect)).
 
 ## The agent stopped, saying its login has expired
 
-The conversation error includes a **"Re-authenticate"** button, which opens **⚙ Settings → Model credentials** scrolled to that agent's card. Sign in again there to continue the session from where it stopped.
+The conversation error includes a **"Re-authenticate"** button, which opens that agent's page in **⚙ Settings → Agents**. Sign in again there to continue the session from where it stopped.
 
 - Once you re-authenticate, the error text updates to **"Re-authenticated. …"** and the button disappears.
 - On Claude with **"Auto-resume a cut-off turn"** enabled, the session resumes automatically from the interruption point, and the resumed exchange carries an **"Auto-resume"** badge.
@@ -31,12 +31,12 @@ The conversation error includes a **"Re-authenticate"** button, which opens **�
 
 The workspace's Claude login has expired. Because credential files remain on disk, the terminal appears to be at a normal prompt, but sent messages do not start a turn. The Console therefore shows **"Login expired — sign in again"** instead of ready and blocks sends.
 
-1. Select **"Re-authenticate"** on the Claude card under **⚙ Settings → Model credentials**.
+1. Select **"Re-authenticate"** under **⚙ Settings → Agents → Claude Code**.
 2. Sign in again; the session can continue without being stopped.
 
 See [Connect Claude](../agents/claude.md#connect) or [Connect Codex](../agents/codex.md#connect) for sign-in steps.
 
-- Codex likewise blocks sends after a turn fails due to an expired login until you re-authenticate. The refusal toast and its **"Re-authenticate"** button open that agent's card.
+- Codex likewise blocks sends after a turn fails due to an expired login until you re-authenticate. The refusal toast and its **"Re-authenticate"** button open that agent's page.
 - The launch dialog also warns about an expired login while still allowing launch. However, the first prompt is not delivered, and a toast with **"Re-authenticate"** notifies you once; sign in again and resend the prompt.
 
 Within three days of expiration, the card displays **"Expires in N day(s)"**. Because the CLI's built-in warning appears only briefly in the final day, monitor this card to catch expirations early.

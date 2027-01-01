@@ -135,7 +135,8 @@ const exact = {
   // 0138 D10a) and launch nothing without a confirmed answer. SHOTS_ROUTE_POLICY picks a state:
   // unset = nothing restricted; "keyonly" = claude on an Anthropic key alone; "none" = the policy
   // allows nothing; "alloff" = the member switched every agent off.
-  "/api/agents/kinds": () => fx.liveKinds(KIND_SNAPSHOT, process.env.SHOTS_ROUTE_POLICY || ""),
+  "/api/agents/kinds": () => fx.liveKinds(KIND_SNAPSHOT, process.env.SHOT_AGENTS_STATUS ? "status" : process.env.SHOT_AGENTS_GUIDE ? "guide" : process.env.SHOTS_ROUTE_POLICY || ""),
+  ...(process.env.SHOT_AGENTS_STATUS ? { "/api/usage/all": () => fx.statusUsage() } : {}),
   // Four connected agents: at five the launch dialog's per-card sub-label starts to
   // clip (real behavior — see the note in this directory's README), which reads as a
   // rendering bug in a screenshot.
@@ -183,6 +184,17 @@ const exact = {
           muse: { connected: false, supported: false },
           opencode: { connected: true, envs: ["OPENCODE_API_KEY", "ANTHROPIC_API_KEY"] },
           lcpp: { connected: true, url: "http://192.168.0.10:8080", reachable: true, model: "qwen3-coder-30b-a3b", model_count: 2 },
+        }
+      : {}),
+    // The connection status (SHOT_AGENTS_STATUS), matching fx.liveKinds("status").
+    ...(process.env.SHOT_AGENTS_STATUS
+      ? {
+          claude: { connected: true, email: "demo@example.com", plan: "max" },
+          codex: { connected: true, expired: true },
+          cursor: { connected: false },
+          copilot: { connected: true },
+          agy: { connected: true },
+          provider_keys: { envs: ["ANTHROPIC_API_KEY"] },
         }
       : {}),
     ...(process.env.SHOT_OPS
@@ -268,7 +280,10 @@ const exact = {
   // Image generation page grows the provider order, which no other scene shows.
   // opencodeCatalog "go" only for the agent pages (SHOT_AGENTS_GUIDE): the OpenCode card then shows its
   // billing routes and keys instead of the bare off switch.
+  // locale: a page that reads the preferences again (Claude Code's) takes an absent key as the default,
+  // and the rest of the shot would be in the browser's language.
   "/api/env/ui-prefs": () => ({
+    locale: LOCALE,
     agentMemory: true,
     ...(process.env.SHOT_IMAGE_SETTINGS ? { imageGeneration: true } : {}),
     ...(process.env.SHOT_AGENTS_GUIDE ? { opencodeCatalog: "go" } : {}),

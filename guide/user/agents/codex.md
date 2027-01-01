@@ -1,6 +1,6 @@
 ---
 audience: "anyone who wants to run Codex in sessions"
-source_of_truth: "the Codex card in the Console's Settings > Model credentials, and its behavior in Settings > Agents"
+source_of_truth: "the Codex page in the Console's Settings > Agents"
 ---
 
 # Connect Codex
@@ -12,7 +12,7 @@ It runs in both Managed and Terminal (CLI).
 
 ## Connect
 
-Choose how to connect on the **Codex** card in **⚙Settings → Model credentials**.
+Choose how to connect in **⚙Settings → Agents → Codex**.
 
 ![The Codex card before connecting: "Connect with a ChatGPT subscription" (recommended) and "Connect with an API key", with the note about turning on device-code authentication](../../assets/agents-codex-en-light.webp)
 
@@ -38,7 +38,7 @@ After connecting, Codex is available when you start a session.
 
 ## Behavior
 
-"**Behavior**" on the **Codex** card in **⚙Settings → Agents** includes the settings below alongside [the common agent settings](choose.md#choose-the-behavior).
+"**Behavior**" in **⚙Settings → Agents → Codex** includes the settings below alongside [the common agent settings](choose.md#choose-the-behavior).
 
 | Setting | Behavior |
 |---|---|
