@@ -2100,6 +2100,10 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer releaseLaunch()
+	// The old slot stops before the successor runs; the place under the member's limit is held so
+	// that no other start takes it. Never refused: the member asked.
+	quotaPlace, _ := claimSessionPlace(m.Kind, m.Name, false)
+	defer quotaPlace.release()
 	// Archive the old identity: kill its tmux, clear the live status cache, hide it from
 	// the active list. Keep the meta + jsonl (and any captured resume id) so it restores.
 	// Captured BEFORE the kill below, same reason as HandleArchiveSession: once Archived is
@@ -2193,6 +2197,7 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 		writeFailure(SpawnRefusal{ref.Status, ref.Code, ref.Message})
 		return
 	}
+	quotaPlace.named(newMeta.Name) // the old slot is gone: once it runs, the successor is counted once
 	if newMeta.DriverKind() == session.DriverManaged {
 		d, ok := driverOf(newMeta)
 		if !ok {

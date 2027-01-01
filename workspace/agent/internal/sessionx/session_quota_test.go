@@ -1,12 +1,14 @@
 package sessionx
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -223,6 +225,104 @@ func TestCreateAtTheSessionLimit(t *testing.T) {
 	rec = p.post(map[string]any{"kind": "claude", "dir": p.repo, "origin": session.OriginSchedule}, "")
 	if strings.Contains(rec.Body.String(), errCodeQuotaSessions) {
 		t.Errorf("a schedule's create was judged: %s", rec.Body.String())
+	}
+	wantNoPlacesHeld(t)
+}
+
+// A message already accepted and spooled is not lost to the limit: a target that stopped since it
+// was found ready keeps it for a later delivery, while a new send is refused to its sender.
+func TestSpooledPeerMessageIsKeptAtTheSessionLimit(t *testing.T) {
+	c := newCarriedEnv(t, "")
+	session.WriteMeta(session.Meta{Name: "peerfrom", Kind: session.KindClaude, Dir: t.TempDir()})
+	c.retiredStopped(t, carriedKinds[1])
+	if err := clearRetired("s"); err != nil {
+		t.Fatal(err)
+	}
+	useQuota(t, 1, "other")
+	p := agents.PendingPeer{ID: agents.NormalizeMsgID(""), From: "peerfrom", Intent: "request", Message: "go on",
+		QueuedAt: pendingPeerNow()}
+	if err := agents.PutPendingPeer("s", p); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { agents.TakePendingPeer("s", p.ID) })
+	if deliverPendingPeer("s", p) {
+		t.Fatal("delivered over the limit")
+	}
+	if q := agents.PendingPeers("s"); len(q) != 1 || q[0].ID != p.ID {
+		t.Fatalf("spool = %+v, want the message kept", q)
+	}
+	wantNoPlacesHeld(t)
+}
+
+// A runtime read as running can die before Resume starts it again: that is a start, judged like
+// one. While it lives, its input is never refused, and it keeps its place until Resume is done.
+func TestLiveManagedInputAtTheSessionLimit(t *testing.T) {
+	c := newCarriedEnv(t, "")
+	m := c.retiredStopped(t, carriedKinds[1])
+	if err := clearRetired("s"); err != nil {
+		t.Fatal(err)
+	}
+	m, _ = session.ReadMeta(m.Name)
+	prev := managedAlive
+	t.Cleanup(func() { managedAlive = prev })
+	useQuota(t, 1, "other")
+	for _, tc := range []struct {
+		name  string
+		looks []bool
+		held  bool // another launch is refused during Resume
+		dies  bool
+	}{
+		{name: "alive", looks: []bool{true, true}},
+		{name: "died since it was read", looks: []bool{true, false}, dies: true},
+	} {
+		looks := tc.looks
+		managedAlive = func(session.Meta) bool {
+			v := looks[0]
+			if len(looks) > 1 {
+				looks = looks[1:]
+			}
+			return v
+		}
+		resumed := false
+		useLockingDriver(t, session.KindCodex, &lockingDriver{onResume: func() {
+			resumed = true
+			sessionQuota.mu.Lock()
+			defer sessionQuota.mu.Unlock()
+			if sessionQuota.inflight["s"] != 1 {
+				t.Errorf("%s: no place held during Resume: %v", tc.name, sessionQuota.inflight)
+			}
+		}})
+		d, _ := driverOf(m)
+		_, err := resumeManagedJudged(d, m, true, true, true)
+		var ref *StartRefusalError
+		if refused := errors.As(err, &ref) && ref.Ref.Code == errCodeQuotaSessions; refused != tc.dies || resumed == tc.dies {
+			t.Errorf("%s: err=%v resumed=%v", tc.name, err, resumed)
+		}
+		wantNoPlacesHeld(t)
+	}
+}
+
+// A switch or a recreate stops the session and starts it again: its place is held in between, so a
+// start beside it cannot take it.
+func TestRecreateHoldsTheSessionPlace(t *testing.T) {
+	p := newCreateProbe(t)
+	p.meta(session.Meta{Name: "old", Kind: session.KindClaude, Dir: p.repo, Origin: session.OriginUser})
+	useQuota(t, 1)
+	var during *SpawnRefusal
+	launched := false
+	launchTmuxFn = func(session.Meta, bool) error {
+		launched = true
+		c, ref := claimSessionPlace(session.KindClaude, "child", true)
+		c.release()
+		during = ref
+		return errors.New("probe: launch refused")
+	}
+	rec := callHandler(HandleRecreateSession, http.MethodPost, "old", "")
+	if !launched {
+		t.Fatalf("recreate did not reach the launch: %d %s", rec.Code, rec.Body.String())
+	}
+	if during == nil || during.Code != errCodeQuotaSessions {
+		t.Errorf("a start during the recreate = %+v, want quota_sessions", during)
 	}
 	wantNoPlacesHeld(t)
 }

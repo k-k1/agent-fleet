@@ -43,6 +43,10 @@ var (
 
 var errBridgeOff = errors.New("no session limit bridge in this deployment")
 
+// pullMu lets one pull run at a time: a start that finds one under way waits for its answer, and an
+// older answer cannot land after a newer one.
+var pullMu sync.Mutex
+
 var state struct {
 	mu        sync.Mutex
 	token     string
@@ -67,23 +71,41 @@ func captureToken() string {
 func Start() {
 	captureToken()
 	go func() {
-		pull("agent boot")
+		pullIf("agent boot", nil)
 		for range time.Tick(pollInterval) {
-			pull("poll")
+			pullIf("poll", nil)
 		}
 	}()
 }
 
-func pull(why string) {
+// pullIf pulls unless want says there is no need, asked once no other pull is under way.
+func pullIf(why string, want func() bool) {
+	pullMu.Lock()
+	defer pullMu.Unlock()
+	if want != nil && !want() {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), pullTimeout)
 	defer cancel()
-	if err := Refresh(ctx); err != nil && !errors.Is(err, errBridgeOff) {
+	if err := refreshLocked(ctx); err != nil && !errors.Is(err, errBridgeOff) {
 		log.Printf("session limit (%s): %v (keeping the last answer)", why, err)
 	}
 }
 
+func snapshot() (limit int, known bool, sinceAttempt time.Duration) {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	return state.limit, state.known, time.Since(state.attempted)
+}
+
 // Refresh asks the CP once. An error leaves the copy untouched.
 func Refresh(ctx context.Context) error {
+	pullMu.Lock()
+	defer pullMu.Unlock()
+	return refreshLocked(ctx)
+}
+
+func refreshLocked(ctx context.Context) error {
 	base, token := cpurl.Request(), captureToken()
 	if base == "" || token == "" {
 		return errBridgeOff
@@ -119,30 +141,28 @@ func Refresh(ctx context.Context) error {
 }
 
 // Current is the limit to judge a start by, 0 for none or unknown. An Agent that has no answer
-// yet (just started) asks now.
+// yet (just started) asks now, or waits for the pull that is under way.
 func Current() int {
-	state.mu.Lock()
-	limit, known, attempted := state.limit, state.known, state.attempted
-	state.mu.Unlock()
-	if known || time.Since(attempted) < retryAfter {
+	if limit, known, _ := snapshot(); known {
 		return limit
 	}
-	pull("first start")
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	return state.limit
+	pullIf("first start", func() bool {
+		_, known, since := snapshot()
+		return !known && since >= retryAfter
+	})
+	limit, _, _ := snapshot()
+	return limit
 }
 
 // Latest is Current after asking again, for a start about to be refused: a limit raised a moment
 // ago must not refuse it.
 func Latest() int {
-	state.mu.Lock()
-	attempted := state.attempted
-	state.mu.Unlock()
-	if time.Since(attempted) >= time.Second {
-		pull("refusal")
-	}
-	return Current()
+	pullIf("refusal", func() bool {
+		_, _, since := snapshot()
+		return since >= time.Second
+	})
+	limit, _, _ := snapshot()
+	return limit
 }
 
 // Reset forgets the copy and the token, for tests.

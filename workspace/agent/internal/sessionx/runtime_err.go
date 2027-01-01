@@ -193,13 +193,6 @@ func resumeManagedJudged(d agents.Driver, m session.Meta, input, deliberate, jud
 		return nil, &StartRefusalError{ref}
 	}
 	defer release()
-	if !alive {
-		claim, ref := claimSessionPlace(m.Kind, m.Name, judged)
-		if ref != nil {
-			return nil, &StartRefusalError{ref}
-		}
-		defer claim.release()
-	}
 	if alive {
 		// Read as running above, but it can have stopped since, and Resume would start it again.
 		if ref := pauseRefusal(m); ref != nil {
@@ -211,6 +204,24 @@ func resumeManagedJudged(d agents.Driver, m session.Meta, input, deliberate, jud
 			return nil, &StartRefusalError{ref}
 		}
 	}
+	// The member's session limit. A runtime read as running can die before Resume, which then starts
+	// it: its place is held first and the runtime looked at again, so that no other launch takes the
+	// place in between. One already gone is a start like any other.
+	var place *quotaClaim
+	running := false
+	if alive {
+		place, _ = claimSessionPlace(m.Kind, m.Name, false)
+		running = managedAlive(m)
+	}
+	if !running {
+		place.release()
+		var ref *SpawnRefusal
+		if place, ref = claimSessionPlace(m.Kind, m.Name, judged); ref != nil {
+			return nil, &StartRefusalError{ref}
+		}
+		alive = false
+	}
+	defer place.release()
 	h, err := d.Resume(m)
 	if err != nil {
 		return nil, err

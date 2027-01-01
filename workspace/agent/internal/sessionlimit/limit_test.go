@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/testguard"
 )
@@ -91,5 +93,44 @@ func TestUnknownIsNoLimit(t *testing.T) {
 	t.Setenv(EnvToken, "")
 	if got := Current(); got != 0 {
 		t.Errorf("no bridge: Current = %d, want 0", got)
+	}
+}
+
+// A start that arrives while the boot pull is still under way waits for its answer: it is not
+// "unknown" until a pull has failed.
+func TestStartsWaitForThePullUnderWay(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		once.Do(func() { close(entered) })
+		<-release
+		_, _ = w.Write([]byte(`{"limit":3}`))
+	}))
+	t.Cleanup(srv.Close)
+	open := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(open) // before srv.Close, which waits for the handler: a failing test must not hang
+	t.Setenv("AF_CP_BASE_URL", srv.URL)
+	t.Setenv("AF_CP_INTERNAL_URL", "")
+	t.Setenv(EnvToken, "afl_t")
+	Reset()
+	t.Cleanup(Reset)
+
+	boot := make(chan struct{})
+	go func() { defer close(boot); pullIf("agent boot", nil) }()
+	<-entered
+	got := make(chan int, 2)
+	go func() { got <- Current() }()
+	go func() { got <- Latest() }()
+	select {
+	case n := <-got:
+		t.Fatalf("answered %d before the pull did", n)
+	case <-time.After(100 * time.Millisecond):
+	}
+	open()
+	<-boot
+	for i := 0; i < 2; i++ {
+		if n := <-got; n != 3 {
+			t.Errorf("limit = %d, want 3", n)
+		}
 	}
 }
