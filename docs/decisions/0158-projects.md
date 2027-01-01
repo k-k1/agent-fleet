@@ -274,6 +274,15 @@ A child the coordinator starts into the project is a repository session. Its blo
 
 It is given again on the coordinator's path: claude's `SessionStart` hook in Terminal (CLI) (without the edit guard) and the injection into a Managed Codex thread. A repository session of any other kind or execution method does not get it back; its tool descriptions and refusals still say what it may do. One recreated or started without a task never had the text and gets none. The Console labels a repository session and, under its name, its workers.
 
+## Note 2027-01-02: the member can let repository sessions merge (#7629)
+
+Decided by the owner. A message from another session never stands in for the member's approval, so a repository session could not finish its work by merging. A project has a switch, off by default, changed only by the member's signed create and update routes; a write that does not carry it keeps the stored value.
+
+- **What is given.** The block of a repository session states it as the member's own permission, with its limits: pull requests of its repository that it or its workers made, review without an open finding, CI green, `--match-head-commit`; no release, no deployment, no going around branch protection, no pull request of others. The block's "approves nothing" is changed with it. Workers and the coordinator get no such text.
+- **The current value.** The session asks `list_child_sessions` for `mayMerge` right before each merge; off, paused, unreadable or missing is no. After a compaction the text is given with the value of that moment. A session that started while the switch was off has no such text until then; only claude in Terminal (CLI) and Managed codex are given the text again, so any other such session never gets it.
+- **Policy.** `workspace-notes.md` names this one case; the rule about messages from other sessions is otherwise whole.
+- **No boundary.** A session with a shell can merge with the member's credentials anyway. The switch says what it may do, it does not enforce it.
+
 ## Note 2027-01-02: a reset keeps the session, and the chat marks it (#7632)
 
 The owner decided that a coordinator's conversation can be reset while it stays the same session. This note covers the first step, `/clear` typed in Claude Code; the button, Codex and the handover note follow.

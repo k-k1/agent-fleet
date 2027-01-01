@@ -174,9 +174,21 @@ describe("ProjectsModal", () => {
     expect(text()).toContain(t("pjx.shared_warning", { folders: "docs" }));
     calls.create.mockResolvedValue({ id: saved.id, revision: 4 });
     await click(button(t("common.save")));
-    expect(calls.create).toHaveBeenCalledWith({ name: "Docs", instructions: "", repos: [{ folder: "api" }, { folder: "docs" }] });
+    expect(calls.create).toHaveBeenCalledWith({ name: "Docs", instructions: "", sessionsMayMerge: false, repos: [{ folder: "api" }, { folder: "docs" }] });
     expect(calls.list).toHaveBeenCalledTimes(2);
     expect(text()).toContain(t("pjx.intro"));
+  });
+
+  // Off unless the member ticks it: the permission to merge is theirs to give.
+  it("saves the permission to merge only when it is ticked", async () => {
+    await click(button(t("pjx.new")));
+    await type(document.querySelector<HTMLInputElement>("input[type=text]")!, "Docs");
+    const may = box(t("pjx.may_merge"));
+    expect(may.checked).toBe(false);
+    await click(may);
+    calls.create.mockResolvedValue({ id: saved.id, revision: 4 });
+    await click(button(t("common.save")));
+    expect(calls.create).toHaveBeenCalledWith({ name: "Docs", instructions: "", sessionsMayMerge: true, repos: [] });
   });
 
   it("says which repository cannot be used, and accepts it only when told to", async () => {

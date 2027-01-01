@@ -543,6 +543,7 @@ func fleetSpawnTools() []toolSpec {
 						"message never reached the child's CLI, so it is idle without having run a turn: send it again. " +
 						"A project's coordinator also gets, under each child, the workers that child started (state only: you " +
 						"cannot steer, read or archive them; the child does). " +
+						"A repository session of a project also gets mayMerge: whether your user lets it merge right now. " +
 						"Archived sessions are not listed and hold no slot. startsLeft is how many more you may start before " +
 						"your user writes to you again.",
 					"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},

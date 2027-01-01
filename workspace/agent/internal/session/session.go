@@ -304,6 +304,8 @@ type Session struct {
 	RepositorySession bool `json:"repositorySession,omitempty"`
 	// WorkerOf names the repository session a project's worker runs under.
 	WorkerOf string `json:"workerOf,omitempty"`
+	// MayMerge: a repository session whose project lets it merge now. list_child_sessions answers it.
+	MayMerge bool `json:"mayMerge,omitempty"`
 	// HeldByPause has the projects whose last pause, now over, still holds back messages or watches
 	// of this session, until the member takes them up (ADR 0158 decision 15). Only a list sets it.
 	HeldByPause []string `json:"heldByPause,omitempty"`
