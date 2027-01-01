@@ -56,43 +56,55 @@ func TestOnlyARepositorySessionStartsWorkers(t *testing.T) {
 	}
 }
 
-// The whole tree counts on the coordinator, whoever starts.
+// The whole tree counts on the project, whoever starts.
 func TestTheTreeSharesOneCountOfStarts(t *testing.T) {
-	repoSessionEnv(t)
-	starts := func(name string) int { return readChildMeta(t, name).ChildStarts }
-	UpdateSessionMeta("coord", func(m *session.Meta) bool { m.ChildStarts = session.SpawnStartsPerMember - 1; return true })
+	project := repoSessionEnv(t)
+	UpdateSessionMeta("coord", func(m *session.Meta) bool { m.CoordinatorKey, m.Title = "key1", "Checkout lead"; return true })
+	if err := writeCoordinatorRef(project, coordinatorRef{Session: "coord", Key: "key1"}); err != nil {
+		t.Fatal(err)
+	}
+	key := projectStartsKey + project
+	starts := func() int {
+		n, err := startsOf(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if err := projectStarts.Write(project, projectStartCount{Count: session.SpawnStartsPerMember - 1}); err != nil {
+		t.Fatal(err)
+	}
 	slot, err := reserveSpawnSlot("repo")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if starts("coord") != session.SpawnStartsPerMember || starts("repo") != 0 {
-		t.Fatalf("coord %d repo %d", starts("coord"), starts("repo"))
+	if starts() != session.SpawnStartsPerMember {
+		t.Fatalf("counted %d", starts())
 	}
-	if n := startsCounted(readChildMeta(t, "repo")); n != session.SpawnStartsPerMember {
-		t.Errorf("the repository session reads %d", n)
-	}
-	for _, parent := range []string{"repo", "coord"} {
-		if _, err := reserveSpawnSlot(parent); err == nil {
-			t.Errorf("%s took one more than the tree may", parent)
+	for _, name := range []string{"repo", "coord"} {
+		if n := startsCounted(readChildMeta(t, name)); n != session.SpawnStartsPerMember {
+			t.Errorf("%s reads %d", name, n)
+		}
+		if _, err := reserveSpawnSlot(name); err == nil {
+			t.Errorf("%s took one more than the tree may", name)
 		}
 	}
-	UpdateSessionMeta("coord", func(m *session.Meta) bool { m.Title = "Checkout lead"; return true })
 	if _, err := reserveSpawnSlot("repo"); err == nil || !strings.Contains(err.Error(), "「Checkout lead」へ書いて") {
 		t.Errorf("the refusal does not name the coordinator: %v", err)
 	}
 	// Writing to a repository session does not count again; writing to the coordinator does, and
 	// keeps what is still being created.
 	memberWrote("repo")
-	if starts("coord") != session.SpawnStartsPerMember {
-		t.Errorf("reset by a message to a repository session: %d", starts("coord"))
+	if starts() != session.SpawnStartsPerMember {
+		t.Errorf("reset by a message to a repository session: %d", starts())
 	}
 	memberWrote("coord")
-	if starts("coord") != 1 {
-		t.Errorf("the create in flight: %d", starts("coord"))
+	if starts() != 1 {
+		t.Errorf("the create in flight: %d", starts())
 	}
 	slot.release()
-	if starts("coord") != 0 {
-		t.Errorf("a failed create left %d", starts("coord"))
+	if starts() != 0 {
+		t.Errorf("a failed create left %d", starts())
 	}
 }
 
@@ -147,6 +159,14 @@ func TestTheThreeLevelsThroughTheCreate(t *testing.T) {
 	if block, err := blockAfterCompaction(worker.Name); err != nil || block != "" {
 		t.Errorf("a worker gets %q, %v", block, err)
 	}
+	// Without a task there is no first prompt, and the text is kept all the same: once, as it was.
+	idle := p.child(boss.Name, map[string]any{"title": "idle", "initial_prompt": ""})
+	for _, name := range []string{repo.Name, idle.Name} {
+		block, err := blockAfterCompaction(name)
+		if n := strings.Count(block, "Your role:"); n != 1 || err != nil {
+			t.Errorf("%s gets the role %d times, %v", name, n, err)
+		}
+	}
 	if code, out := p.spawn(worker.Name, map[string]any{"title": "deeper"}); code != http.StatusConflict {
 		t.Errorf("a worker started a session: %d %v", code, out)
 	}
@@ -188,20 +208,71 @@ func TestAReservationJudgesTheRightAgain(t *testing.T) {
 	}
 }
 
-// A change of coordinator is no message of the member: the tree's count goes over.
+// A replacement is no message of the member: the count stays with the project, a create claimed
+// before it is given back or kept where it was counted, and the former one cannot count again.
 func TestAReplacementKeepsTheCount(t *testing.T) {
 	project := repoSessionEnv(t)
-	if err := writeCoordinatorRef(project, coordinatorRef{Session: "coord", Key: "key1"}); err != nil {
-		t.Fatal(err)
-	}
-	UpdateSessionMeta("coord", func(m *session.Meta) bool { m.ChildStarts = session.SpawnStartsPerMember; return true })
+	UpdateSessionMeta("coord", func(m *session.Meta) bool { m.CoordinatorKey = "key1"; return true })
 	saveMeta(t, session.Meta{Name: "coord2", Kind: session.KindClaude, Dir: t.TempDir(), Origin: session.OriginUser,
 		ProjectID: project, CoordinatorKey: "key2"})
-	if err := carryStarts(project, "coord2", coordinatorRef{Session: "coord2", Key: "key2"}); err != nil {
+	key := projectStartsKey + project
+	starts := func() int {
+		n, err := startsOf(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	appointed := func(name, k string) {
+		if err := writeCoordinatorRef(project, coordinatorRef{Session: name, Key: k}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appointed("coord", "key1")
+	failing, err := reserveSpawnSlot("repo")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := reserveSpawnSlot("repo"); err == nil {
-		t.Error("the replacement started the count again")
+	late, err := reserveSpawnSlot("coord")
+	if err != nil {
+		t.Fatal(err)
+	}
+	appointed("coord2", "key2")
+	if starts() != 2 || startsCounted(readChildMeta(t, "coord2")) != 2 {
+		t.Errorf("after the replacement: %d", starts())
+	}
+	failing.release()
+	if starts() != 1 {
+		t.Errorf("a create that failed during it: %d", starts())
+	}
+	memberWrote("coord")
+	if starts() != 1 {
+		t.Errorf("reset by a message to the former coordinator: %d", starts())
+	}
+	memberWrote("coord2")
+	if err := late.publish(session.Meta{Name: "late", Kind: session.KindClaude, Dir: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	if starts() != 1 {
+		t.Errorf("a create in flight over the member's message: %d", starts())
+	}
+}
+
+// A worker is named by its repository session, also when that one is archived; a fork is no worker.
+func TestWorkerOf(t *testing.T) {
+	repoSessionEnv(t)
+	UpdateSessionMeta("repo", func(m *session.Meta) bool { m.Title, m.Archived = "App", true; return true })
+	work := readChildMeta(t, "work")
+	if got := workerOf(work); got != "App" {
+		t.Errorf("the worker is under %q", got)
+	}
+	fork := forkMeta(work, "forked", "", "repo", "")
+	fork.ProjectID = work.ProjectID
+	if got := workerOf(fork); got != "" {
+		t.Errorf("a fork is under %q", got)
+	}
+	if got := workerOf(readChildMeta(t, "repo")); got != "" {
+		t.Errorf("the repository session is under %q", got)
 	}
 }
 
@@ -231,8 +302,8 @@ func TestAfterAChangeOfCoordinator(t *testing.T) {
 	if _, err := reserveSpawnSlot("repo"); err != nil {
 		t.Fatal(err)
 	}
-	if n, old := readChildMeta(t, "coord2").ChildStarts, readChildMeta(t, "coord").ChildStarts; n != 1 || old != 0 {
-		t.Errorf("new %d, old %d", n, old)
+	if n, err := startsOf(projectStartsKey + project); n != 1 || err != nil {
+		t.Errorf("counted %d, %v", n, err)
 	}
 	if code, body := askArchive(t, "coord2", "repo"); !strings.Contains(body, archiveSkipNotChild) {
 		t.Errorf("%d %s", code, body)

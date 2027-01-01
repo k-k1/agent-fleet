@@ -258,7 +258,10 @@ func UndeliveredProjectPrompt(m session.Meta) (path string, data []byte, err err
 }
 
 // RemoveProjectPrompt drops a deleted session's stored first prompt.
-func RemoveProjectPrompt(name string) { projectPrompts.Remove(name) }
+func RemoveProjectPrompt(name string) {
+	projectPrompts.Remove(name)
+	repositoryBlocks.Remove(name)
+}
 
 func newProjectPromptID() string {
 	var b [8]byte

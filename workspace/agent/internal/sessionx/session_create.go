@@ -985,12 +985,17 @@ func (c *createRun) publish(m session.Meta) bool {
 	if !c.storeProjectPrompt(m) {
 		return false
 	}
+	if c.repositorySession {
+		if err := repositoryBlocks.Write(m.Name, repositoryBlock{Project: m.ProjectID, Block: c.childBlock}); err != nil {
+			log.Printf("keep the role text of %s: %v", m.Name, err) // it only misses it after a compaction
+		}
+	}
 	write := c.slot.publish
 	if c.req.name != "" {
 		write = writeMoveTargetMeta
 	}
 	if err := persistLaunchedMeta(m, write); err != nil {
-		projectPrompts.Remove(m.Name)
+		RemoveProjectPrompt(m.Name)
 		httpx.WriteErr(c.w, http.StatusInternalServerError, errCodeMetaWriteFailed, err.Error())
 		return false
 	}

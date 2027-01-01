@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -2187,6 +2188,11 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 	// The new slot takes the studio over before it launches, for the same reason as a create;
 	// a launch that fails hands it back to the old slot.
 	rebindStudioOnRecreate(&newMeta, m.Name)
+	if r, ok := repositoryBlocks.Read(m.Name); ok && newMeta.RepositorySessionOf != "" {
+		if err := repositoryBlocks.Write(newMeta.Name, r); err != nil {
+			log.Printf("keep the role text of %s: %v", newMeta.Name, err)
+		}
+	}
 	writeFailure := func(ref SpawnRefusal) {
 		if newMeta.Studio != "" && imagegen.BindStudioSession != nil {
 			_, _ = imagegen.BindStudioSession(newMeta.Studio, m.Name, newMeta.Name)

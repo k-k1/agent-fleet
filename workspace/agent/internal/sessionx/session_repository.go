@@ -7,6 +7,10 @@ package sessionx
 // right to start.
 
 import (
+	"strings"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
@@ -39,30 +43,91 @@ func parentMeta(name string) session.Meta {
 	return m
 }
 
-// startsRoot is the session whose count of starts (Meta.ChildStarts) a start by parent goes on: the
-// root of its tree. For a repository session that is the project's coordinator now, as that is the
-// one its member writes to, and the one that started it while there is no other.
-func startsRoot(parent session.Meta) string {
-	project := repositorySessionOf(parent)
-	if project == "" {
-		return parent.Name
-	}
-	// The last one appointed, current or not: its count has those before it (carryStarts).
-	if ref, err := readCoordinatorRef(project); err == nil && ref.Session != "" {
-		if _, ok := session.ReadMeta(ref.Session); ok {
-			return ref.Session
-		}
-	}
-	return parent.OriginSession
+// A project's starts are counted under the project, not under a session: the coordinator can be
+// replaced while a create is in flight, and the count and that create's claim must not stay behind.
+const projectStartsKey = "project:" // no session name has a colon
+
+type projectStartCount struct {
+	Count int `json:"count"`
 }
 
-// startsCounted is the count a session's own starts go against, for its row in the session list.
-func startsCounted(m session.Meta) int {
-	if m.RepositorySessionOf != "" {
-		if root := startsRoot(m); root != m.Name {
-			above, _ := session.ReadMeta(root)
-			return above.ChildStarts
+var projectStarts = fstore.JSON[projectStartCount](paths.AgentStateDir, "project-starts", ".json")
+
+// startsKey is where a start by parent is counted: its project for a coordinator, a former one
+// included, and for a repository session; parent itself otherwise.
+func startsKey(parent session.Meta) string {
+	if parent.ProjectID != "" && (parent.CoordinatorKey != "" || repositorySessionOf(parent) != "") {
+		return projectStartsKey + parent.ProjectID
+	}
+	return parent.Name
+}
+
+// startsOf is the count at key, beside spawnInflight's creates in flight.
+func startsOf(key string) (int, error) {
+	if project, ok := strings.CutPrefix(key, projectStartsKey); ok {
+		v, _, err := projectStarts.Load(project)
+		return v.Count, err
+	}
+	m, _ := session.ReadMeta(key)
+	return m.ChildStarts, nil
+}
+
+// addStarts moves the count at key by delta, never below zero. counted is false when nothing was
+// written. The caller holds spawnInflight.mu.
+func addStarts(key string, delta int) (counted bool, err error) {
+	if project, ok := strings.CutPrefix(key, projectStartsKey); ok {
+		v, _, err := projectStarts.Load(project)
+		if err != nil || v.Count+delta < 0 {
+			return false, err
 		}
+		v.Count += delta
+		if err := projectStarts.Write(project, v); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	_, counted, err = updateSessionMetaChecked(key, func(m *session.Meta) bool {
+		if m.ChildStarts+delta < 0 {
+			return false
+		}
+		m.ChildStarts += delta
+		return true
+	})
+	return counted, err
+}
+
+// startsCounted is the count list_child_sessions shows m: the project's for a session of its tree.
+func startsCounted(m session.Meta) int {
+	if key := startsKey(m); key != m.Name {
+		if n, err := startsOf(key); err == nil {
+			return n
+		}
+		return session.SpawnStartsPerMember // unreadable: a create is refused too
 	}
 	return m.ChildStarts
 }
+
+// workerOf names the repository session a worker runs under, "" for any other session. It reads that
+// session's record, so the name stays when it has left the list; a fork or a moved copy is no worker.
+func workerOf(m session.Meta) string {
+	if m.ProjectID == "" || m.OriginSession == "" || session.OriginOf(m) != session.OriginSession {
+		return ""
+	}
+	over := parentMeta(m.OriginSession)
+	if over.RepositorySessionOf != m.ProjectID {
+		return ""
+	}
+	if over.Title != "" {
+		return over.Title
+	}
+	return over.Name
+}
+
+// repositoryBlock is the text a repository session gets back after a compaction. It is kept apart
+// from the first prompt: a session started without a task has none.
+type repositoryBlock struct {
+	Project string `json:"project"`
+	Block   string `json:"block"`
+}
+
+var repositoryBlocks = fstore.JSON[repositoryBlock](paths.AgentStateDir, "session-project-role", ".json")

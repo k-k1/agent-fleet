@@ -1,7 +1,7 @@
 # JSON key sets of the DTOs the Console reads. Generated - do not edit by hand.
 # Update: cd control-plane && go test -run TestWireShapeGolden -update-wire-golden ./...
 # Format: <type>.<key path> <JSON type>[,omitempty] ([]=array / raw=passed-through JSON)
-# count: 821
+# count: 823
 adminSessionRow.alive bool
 adminSessionRow.dir string
 adminSessionRow.email string
@@ -150,6 +150,7 @@ agentCatalogWire.sessions[].wakers.listed number,omitempty
 agentCatalogWire.sessions[].wakers.timers number
 agentCatalogWire.sessions[].wakers.watches number
 agentCatalogWire.sessions[].wakersUnknown bool,omitempty
+agentCatalogWire.sessions[].workerOf string,omitempty
 agentCatalogWire.sessions[].workingCopyId string,omitempty
 agentCatalogWire.sessions[].worktree bool,omitempty
 cliReleaseWire.fetchedAt string
@@ -689,6 +690,7 @@ sessionWire.wakers.listed number,omitempty
 sessionWire.wakers.timers number
 sessionWire.wakers.watches number
 sessionWire.wakersUnknown bool,omitempty
+sessionWire.workerOf string,omitempty
 sessionWire.workingCopyId string,omitempty
 sessionWire.worktree bool,omitempty
 sshDeviceWire.abs_expires_at number

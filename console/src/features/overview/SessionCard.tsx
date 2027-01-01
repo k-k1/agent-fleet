@@ -111,11 +111,7 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
   const lineage = useSessionsStore((st) => lineageColorOf(st.sessions, s.name));
 
   // A project's levels: the indent alone does not say which is which, and the project pane has none.
-  const workerOf = useSessionsStore((st) => {
-    const over = s.projectId && s.originSession ? st.sessions.find((x) => x.name === s.originSession) : undefined;
-    return over?.repositorySession && over.projectId === s.projectId ? displayName(over) : "";
-  });
-  const level = s.repositorySession ? tr("pjx.level_repository") : workerOf ? tr("pjx.level_worker", { name: workerOf }) : "";
+  const level = s.repositorySession ? tr("pjx.level_repository") : s.workerOf ? tr("pjx.level_worker", { name: s.workerOf }) : "";
 
   const dead = !s.alive && s.resumable === false;
   const inert = dead && !agentOf(s.kind).caps.transcript;

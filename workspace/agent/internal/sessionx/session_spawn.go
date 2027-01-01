@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -106,13 +107,15 @@ func reserveSpawnSlot(parent string) (*spawnSlot, error) {
 	if m, ok := session.ReadMeta(parent); ok && isRetired(m) {
 		return nil, errors.New("このセッションは retire 済みのため、子セッションを作れません（Console で再開すると解除されます）")
 	}
-	root := parent
+	key := parent
 	if m, ok := session.ReadMeta(parent); ok {
-		root = startsRoot(m)
-		if top, ok := session.ReadMeta(root); ok {
-			if err := spawnStartsRefusal(top.ChildStarts, root, parent); err != nil {
-				return nil, err
-			}
+		key = startsKey(m)
+		have, err := startsOf(key)
+		if err != nil {
+			return nil, fmt.Errorf("子セッションの起動回数を読めませんでした: %w", err)
+		}
+		if err := spawnStartsRefusal(have, key, parent); err != nil {
+			return nil, err
 		}
 	}
 	limit := session.SpawnChildLimit()
@@ -123,17 +126,14 @@ func reserveSpawnSlot(parent string) (*spawnSlot, error) {
 			"（%s）",
 			have, limit, stoppedChildSlotNote())
 	}
-	slot := &spawnSlot{parent: parent, root: root}
-	_, counted, err := updateSessionMetaChecked(root, func(m *session.Meta) bool {
-		m.ChildStarts++
-		return true
-	})
+	slot := &spawnSlot{parent: parent, starts: key}
+	counted, err := addStarts(key, 1)
 	if err != nil {
 		return nil, fmt.Errorf("子セッションの起動回数を記録できませんでした: %w", err)
 	}
 	slot.counted = counted
 	if counted {
-		spawnInflight.starts[root]++
+		spawnInflight.starts[key]++
 	}
 	spawnInflight.n[parent]++
 	return slot, nil
@@ -169,10 +169,10 @@ func stoppedTTLPhrase(d time.Duration) string {
 // either way.
 type spawnSlot struct {
 	parent string
-	// root is the session whose count this create's start is on.
-	root string
-	done bool
-	// counted says that this create's start was added to root's Meta.ChildStarts.
+	// starts is the key of the count this create's start is on (startsKey).
+	starts string
+	done   bool
+	// counted says that this create's start was added to that count.
 	counted bool
 }
 
@@ -206,13 +206,9 @@ func (s *spawnSlot) release() {
 	spawnInflight.mu.Lock()
 	defer spawnInflight.mu.Unlock()
 	if !s.done && s.counted { // no child came of it: give the start back
-		UpdateSessionMeta(s.root, func(m *session.Meta) bool {
-			if m.ChildStarts == 0 {
-				return false
-			}
-			m.ChildStarts--
-			return true
-		})
+		if _, err := addStarts(s.starts, -1); err != nil {
+			log.Printf("give back a start of %s: %v", s.starts, err)
+		}
 	}
 	s.releaseLocked()
 }
@@ -223,8 +219,8 @@ func (s *spawnSlot) releaseLocked() {
 	}
 	s.done = true
 	if s.counted {
-		if spawnInflight.starts[s.root]--; spawnInflight.starts[s.root] <= 0 {
-			delete(spawnInflight.starts, s.root)
+		if spawnInflight.starts[s.starts]--; spawnInflight.starts[s.starts] <= 0 {
+			delete(spawnInflight.starts, s.starts)
 		}
 	}
 	if spawnInflight.n[s.parent] <= 1 {

@@ -31,8 +31,15 @@ func blockAfterCompaction(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !is && repositorySessionOf(m) == "" {
-		return "", nil
+	if !is {
+		if repositorySessionOf(m) == "" {
+			return "", nil
+		}
+		r, _, err := repositoryBlocks.Load(name)
+		if errors.Is(err, fstore.ErrDamaged) || r.Project != m.ProjectID {
+			return "", nil
+		}
+		return r.Block, err
 	}
 	p, _, err := projectPrompts.Load(name)
 	if errors.Is(err, fstore.ErrDamaged) {
@@ -43,9 +50,6 @@ func blockAfterCompaction(name string) (string, error) {
 	}
 	if p.Block == "" {
 		return "", nil
-	}
-	if !is {
-		return projectx.WithRepositoryRole(p.Block), nil
 	}
 	// A coordinator started before the role existed gets it here.
 	return projectx.WithRole(p.Block), nil

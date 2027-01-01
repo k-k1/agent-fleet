@@ -70,9 +70,11 @@ const coordinatorRole = roleStart + ", and you do not implement.\n" +
 	"If none can be, or you may start no more until your user writes, say so and wait. Do not do the work yourself.\n" +
 	"- Answer your user in the language they write in.\n"
 
+const repositoryRoleStart = "\nYour role: you look after this project's work"
+
 // repositoryRole is what the block of a repository session says beyond the project: a child that
 // the coordinator started (ADR 0073, note of 2027-01-02).
-const repositoryRole = "\nYour role: you look after this project's work in your repository.\n" +
+const repositoryRole = repositoryRoleStart + " in your repository.\n" +
 	"- You may start worker sessions (create_session) to implement, review or check. A worker " +
 	"starts no session of its own.\n" +
 	"- Follow the workers you start, and archive the finished ones (archive_child_session).\n" +
@@ -80,12 +82,15 @@ const repositoryRole = "\nYour role: you look after this project's work in your 
 	"repositories.\n" +
 	"- If you can start no more sessions, tell the coordinator.\n"
 
-// WithRepositoryRole is a block with the repository session's role in it; text that is no block is
-// returned as it is.
+// WithRepositoryRole is a block with the repository session's role in it. A block that has one is
+// not given a second, and text that is no block is returned as it is.
 func WithRepositoryRole(block string) string {
 	body, ok := strings.CutSuffix(block, blockClose)
 	if !ok {
 		return block
+	}
+	if i := strings.LastIndex(body, repositoryRoleStart); i >= 0 {
+		body = body[:i]
 	}
 	return body + repositoryRole + blockClose
 }
