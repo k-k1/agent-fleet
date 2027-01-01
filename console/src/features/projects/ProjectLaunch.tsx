@@ -29,7 +29,8 @@ export function ProjectLaunch({ project, repo, shared, sharing, moved, onBack, o
     notice: ReactNode;
     blocked: boolean;
     ref: { message: string; key: string };
-    answered: (r: LaunchResult, o: LaunchOpts) => void;
+    /** Asked at the press; the answer to it goes to what it returns. */
+    pressed: () => (r: LaunchResult, o: LaunchOpts) => void;
   };
 }) {
   const tr = useT();
@@ -67,9 +68,10 @@ export function ProjectLaunch({ project, repo, shared, sharing, moved, onBack, o
           onBack();
           return { ok: false };
         }
+        const answered = draft?.pressed();
         // seedless: a memo or a handoff proposal waiting for another launch is not part of this one.
         const r = await startWork({ dir: repo.path || "", repo: repo.name, seedless: true, project: { id: project.id, folder: repo.name }, assistantDraft: draft?.ref }, o);
-        draft?.answered(r, o);
+        answered?.(r, o);
         if (r.ok) onLaunched();
         return r;
       }}

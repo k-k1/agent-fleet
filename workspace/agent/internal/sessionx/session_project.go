@@ -547,16 +547,10 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer lease.Release()
-	// Again, the last thing before the input: the runtime took a while to enter.
-	if draftHolds(p.Draft) != nil {
-		settleInitialPrompt(name, raised, session.InitialPromptFailed)
-		writeDraftLapsed(w)
-		return
-	}
 	// The id names this attempt, so the driver drops a repeat of it and not one the member asks for.
 	awaitOutcome(m, p)
 	held, refuse := sendProjectPrompt(m, agents.TurnInput{Prompt: text, Attachments: p.Files,
-		ClientMessageID: p.messageID(), OwnTurn: true, Origin: turnOrigin(p.source(), p.Spawn)})
+		ClientMessageID: p.messageID(), OwnTurn: true, Origin: turnOrigin(p.source(), p.Spawn)}, p.Draft)
 	if refuse != nil {
 		settleInitialPrompt(name, raised, session.InitialPromptFailed)
 		refuse(w)
@@ -578,7 +572,7 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 // sendProjectPrompt gives a Managed session its first prompt as a create does: a stop-after-turn
 // armed at the launch is for this very turn, so it stays, which /input would take for new work.
 // refuse writes the answer when nothing was sent.
-func sendProjectPrompt(m session.Meta, in agents.TurnInput) (held bool, refuse func(http.ResponseWriter)) {
+func sendProjectPrompt(m session.Meta, in agents.TurnInput, draft *DraftRef) (held bool, refuse func(http.ResponseWriter)) {
 	if st := promptBlocker(m.Name); st != "" {
 		return false, func(w http.ResponseWriter) { writeBlockedErr(w, st, m.Kind) }
 	}
@@ -589,6 +583,11 @@ func sendProjectPrompt(m session.Meta, in agents.TurnInput) (held bool, refuse f
 		}
 	}
 	h, err := resumeManagedAs(d, m, true, true)
+	// After the resume and with nothing else before the input: starting a runtime takes long enough
+	// for the record a draft was made from to change.
+	if err == nil && draftHolds(draft) != nil {
+		return false, writeDraftLapsed
+	}
 	if err == nil {
 		if qs, ok := h.(agents.QueueingSender); ok {
 			held, err = qs.SendQueued(in)

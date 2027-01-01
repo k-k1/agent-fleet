@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -128,4 +129,62 @@ func TestAStoredProjectPromptOfALapsedDraftIsNotSent(t *testing.T) {
 	if status, out := p.signed(HandleProjectDeliver, req); status != http.StatusConflict || errCode(out) != "assistant_draft_lapsed" || len(gates) != 1 {
 		t.Errorf("sent again: %d %v", status, out)
 	}
+}
+
+// Resuming a Managed runtime takes long enough for the record a draft was made from to change, and
+// nothing may stand between the last question and the input.
+func TestADraftIsAskedAfterTheRuntimeResumes(t *testing.T) {
+	p := newProjectProbe(t)
+	was := AssistantDraftStarting
+	prev, had := managedDrivers[session.KindCodex]
+	t.Cleanup(func() {
+		AssistantDraftStarting = was
+		if had {
+			managedDrivers[session.KindCodex] = prev
+		} else {
+			delete(managedDrivers, session.KindCodex)
+		}
+	})
+	var lapsed bool
+	AssistantDraftStarting = func(string, string) (func(string, string), error) {
+		if lapsed {
+			return nil, errors.New("lapsed")
+		}
+		return func(string, string) {}, nil
+	}
+	d := &lapsingDriver{}
+	managedDrivers[session.KindCodex] = d
+	m := p.launch(map[string]any{"kind": "codex", "driver": "managed", "initial_prompt": "Prepare.", "project_files": true,
+		"assistantDraft": map[string]any{"message": "m1", "key": "k1"}})
+	d.onResume = func() { lapsed = true }
+	status, out := p.signed(HandleProjectDeliver, map[string]any{"session": m.Name, "prompt": projectPromptWire(m).ID})
+	if status != http.StatusConflict || errCode(out) != "assistant_draft_lapsed" || d.sent != 0 {
+		t.Errorf("deliver: %d %v, sent %d", status, out, d.sent)
+	}
+	if got, _ := session.ReadMeta(m.Name); got.InitialPromptState != session.InitialPromptFailed {
+		t.Errorf("state: %q", got.InitialPromptState)
+	}
+}
+
+type lapsingDriver struct {
+	agents.Driver
+	onResume func()
+	sent     int
+}
+
+func (d *lapsingDriver) Resume(session.Meta) (agents.ThreadHandle, error) {
+	if d.onResume != nil {
+		d.onResume()
+	}
+	return lapsingHandle{d: d}, nil
+}
+
+type lapsingHandle struct {
+	agents.ThreadHandle
+	d *lapsingDriver
+}
+
+func (h lapsingHandle) Send(agents.TurnInput) error {
+	h.d.sent++
+	return nil
 }

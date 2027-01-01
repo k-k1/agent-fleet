@@ -398,6 +398,6 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
         incomplete: { files: retryFiles.filter((entry) => !entry.path).map((entry) => entry.file.name), prompt: true, saved: false, held: true },
       };
     }
-    return { ok: true, name: res.name, pending: (!!assistantDraft && res.initialPromptState === "pending") || undefined };
+    return { ok: true, name: res.name, pending: (!!assistantDraft && (res.initialPromptState === "pending" || res.initialPromptState === "unknown")) || undefined };
   };
 }

@@ -18,7 +18,7 @@ import { useAttachDraft } from "../../lib/attachDraft.ts";
 import { LaunchModal } from "../repos/LaunchModal.tsx";
 import type { LaunchOpts, LaunchResult } from "../repos/LaunchModal.tsx";
 import { openSessionByName } from "../sessions/open.ts";
-import { holdUnsent } from "./unsent.ts";
+import { holdUnsent, unsentOwner } from "./unsent.ts";
 import type { SharedDraft } from "../repos/hubDraft.ts";
 import { useReposStore } from "../repos/store.ts";
 import type { Repo } from "../repos/store.ts";
@@ -122,11 +122,17 @@ export function DraftLaunch({ target, rev, onClose, onStarted }: { target: Draft
     </div>
   );
 
-  const answered = (r: LaunchResult, o: LaunchOpts) => {
-    if (r.draftLapsed) setLapsed(true);
-    if (r.name && (r.unsent || r.pending)) holdUnsent(r.name, o.prompt);
-    if (r.unsent && r.name) setUnsent(r.name);
-    else if (r.ok) onStarted();
+  // Asked at the press, for the answer to it: the text goes to whoever pressed, and the screen is
+  // touched only while it is still theirs.
+  const pressed = () => {
+    const owner = unsentOwner();
+    return (r: LaunchResult, o: LaunchOpts) => {
+      if (r.name && (r.unsent || r.pending)) holdUnsent(owner, r.name, o.prompt);
+      if (owner.rev !== getFoldScopeRev()) return;
+      if (r.draftLapsed) setLapsed(true);
+      if (r.unsent && r.name) setUnsent(r.name);
+      else if (r.ok) onStarted();
+    };
   };
 
   return (
@@ -139,14 +145,14 @@ export function DraftLaunch({ target, rev, onClose, onStarted }: { target: Draft
       notice={notice}
       blocked={lapsed || !!unsent}
       target={target}
-      answered={answered}
+      pressed={pressed}
       onClose={onClose}
     />
   );
 }
 
 /** Where the session is to start, then the launch dialog there. Back keeps what was typed. */
-function Places({ place, setPlace, rev, draft, text, notice, blocked, target, answered, onClose }: {
+function Places({ place, setPlace, rev, draft, text, notice, blocked, target, pressed, onClose }: {
   place: Place | null;
   setPlace(p: Place | null): void;
   rev: number;
@@ -155,7 +161,7 @@ function Places({ place, setPlace, rev, draft, text, notice, blocked, target, an
   notice: ReactNode;
   blocked: boolean;
   target: DraftRef;
-  answered(r: LaunchResult, o: LaunchOpts): void;
+  pressed(): (r: LaunchResult, o: LaunchOpts) => void;
   onClose(): void;
 }) {
   const tr = useT();
@@ -177,6 +183,7 @@ function Places({ place, setPlace, rev, draft, text, notice, blocked, target, an
       onClose();
       return { ok: false };
     }
+    const answered = pressed();
     // seedless: a memo or a handoff proposal waiting for another launch is not part of this one.
     const r = await startWork({ dir, repo, seedless: true, assistantDraft: target }, o);
     answered(r, o);
@@ -207,7 +214,7 @@ function Places({ place, setPlace, rev, draft, text, notice, blocked, target, an
         moved={moved}
         onBack={() => setPlace(null)}
         onLaunched={onClose}
-        draft={{ text, title: draft.title, notice, blocked, ref: target, answered }}
+        draft={{ text, title: draft.title, notice, blocked, ref: target, pressed }}
       />
     );
   }

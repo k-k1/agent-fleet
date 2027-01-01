@@ -4,6 +4,7 @@
 import { create } from "zustand";
 import { getTenant, getUser } from "../../core/api/client.ts";
 import { readDraft, saveDraft } from "../../lib/draft.ts";
+import { getFoldScopeRev } from "../../lib/foldStore.ts";
 
 export interface Unsent {
   session: string;
@@ -12,29 +13,43 @@ export interface Unsent {
 
 const MOST = 5;
 
-// Without a user it is kept for this page alone: the next one without a name in this browser can be
-// someone else.
-const key = () => (getUser() ? "af.assistant-unsent." + JSON.stringify([getUser(), getTenant()]) : null);
+/** Whose text it is: fixed when the launch is pressed, since its answer can come after a switch of
+ *  the user or the tenant. Without a user it is kept for this stay alone, not stored: the next one
+ *  without a name in this browser can be someone else. */
+export interface Owner {
+  key: string | null;
+  rev: number;
+}
+
+export const unsentOwner = (): Owner => ({
+  key: getUser() ? "af.assistant-unsent." + JSON.stringify([getUser(), getTenant()]) : null,
+  rev: getFoldScopeRev(),
+});
 
 export const useUnsent = create<{ rev: number }>(() => ({ rev: 0 }));
 
-let unnamed: Unsent[] = [];
+const unnamed = new Map<number, Unsent[]>();
 
-export function unsentDrafts(): Unsent[] {
-  if (!key()) return unnamed;
+export function unsentDrafts(of: Owner = unsentOwner()): Unsent[] {
+  if (!of.key) return unnamed.get(of.rev) ?? [];
   try {
-    const list: unknown = JSON.parse(readDraft(key()) || "[]");
+    const list: unknown = JSON.parse(readDraft(of.key) || "[]");
     return Array.isArray(list) ? (list as Unsent[]) : [];
   } catch {
     return [];
   }
 }
 
-function write(list: Unsent[]) {
-  if (!key()) unnamed = list;
-  saveDraft(key(), list.length ? JSON.stringify(list) : "");
+function write(of: Owner, list: Unsent[]) {
+  if (of.key) saveDraft(of.key, list.length ? JSON.stringify(list) : "");
+  else unnamed.set(of.rev, list);
   useUnsent.setState((s) => ({ rev: s.rev + 1 }));
 }
 
-export const holdUnsent = (session: string, text: string) => write([...unsentDrafts().filter((u) => u.session !== session), { session, text }].slice(-MOST));
-export const dropUnsent = (session: string) => write(unsentDrafts().filter((u) => u.session !== session));
+export const holdUnsent = (of: Owner, session: string, text: string) =>
+  write(of, [...unsentDrafts(of).filter((u) => u.session !== session), { session, text }].slice(-MOST));
+
+export function dropUnsent(session: string) {
+  const of = unsentOwner();
+  write(of, unsentDrafts(of).filter((u) => u.session !== session));
+}

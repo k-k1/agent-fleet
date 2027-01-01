@@ -158,7 +158,7 @@ export interface LaunchResult {
   /** The create was refused because the Assistant's draft has lapsed. */
   draftLapsed?: boolean;
   /** Of a drafted launch: the session exists (`name`) and its first prompt was not sent (`unsent`),
-   *  or is still to be typed (`pending`), which the Agent refuses once the draft lapses. */
+   *  or is not known to have arrived (`pending`): it can still be refused, as once the draft lapses. */
   unsent?: boolean;
   pending?: boolean;
   /** The Agent refused the space because an agent is running there (409 space_busy): the form

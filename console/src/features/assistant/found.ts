@@ -8,10 +8,24 @@ import type { Found, FoundRecord, Hidden, MainView, Message, SourceProblem, Sugg
 export function foundOf(m: Message, view: Pick<MainView, "drafts">): Found | undefined {
   const f = view.drafts ? m.found : undefined;
   if (!f) return undefined;
-  // One message read again by itself passes no shape check of the Control Plane's.
-  const whole = <T,>(list: T[] | undefined): T[] => (Array.isArray(list) ? list.filter((x) => !!x && typeof x === "object") : []);
-  return { state: f.state, problems: whole(f.problems), listed: whole(f.listed), proposals: whole(f.proposals), others: whole(f.others) };
+  // One message read again by itself passes no shape check of the Control Plane's. A row that
+  // cannot be drawn is left out alone.
+  const rows = <T extends object>(list: T[] | undefined, whole: (x: Row) => boolean): T[] =>
+    Array.isArray(list) ? list.filter((x) => !!x && typeof x === "object" && whole(x as Row)) : [];
+  return {
+    state: f.state,
+    problems: rows(f.problems, (p) => text(p.status) && optional(p, "server", "tool", "reason")),
+    listed: rows(f.listed, record),
+    proposals: rows(f.proposals, (p) => named(p) && text(p.title) && optional(p, "server", "tool", "link", "sourceId", "quote", "opinion", "result", "prompt")),
+    others: rows(f.others, record),
+  };
 }
+
+type Row = Record<string, unknown>;
+const text = (v: unknown) => typeof v === "string";
+const optional = (row: Row, ...fields: string[]) => fields.every((k) => row[k] === undefined || text(row[k]));
+const named = (r: Row) => text(r.key) && text(r.version) && !!r.key && !!r.version;
+const record = (r: Row) => named(r) && text(r.quote) && optional(r, "server", "tool", "link", "sourceId");
 
 export const hiddenAs = (r: Pick<FoundRecord, "key" | "version">, view: Pick<MainView, "hidden">): Hidden | undefined =>
   view.hidden?.find((h) => h.key === r.key && h.version === r.version);
@@ -51,7 +65,13 @@ export function sourceItems(view: MainView): SourceItems {
   out.problems = parts.find((p) => p.f.state !== "writing" && p.f.state !== "dropped")?.f.problems ?? [];
   // The newest version of each record alone: an earlier summary keeps the one it was told of.
   const had = new Set<string>();
-  const first = (r: FoundRecord) => !had.has(stable(r)) && !!had.add(stable(r));
+  // A source can change how it names its records, with ids or without. The newest way stands, and
+  // what was named the other way is an older version of the same things.
+  const byResult = new Map<string, boolean>();
+  const first = (r: FoundRecord) => {
+    if (!byResult.has(r.sourceId)) byResult.set(r.sourceId, !!r.byResult);
+    return byResult.get(r.sourceId) === !!r.byResult && !had.has(stable(r)) && !!had.add(stable(r));
+  };
   for (const { id, f } of parts) {
     // Suggestions first: a record that has one is not listed a second time beside it.
     for (const s of f.proposals ?? []) {

@@ -51,6 +51,7 @@ vi.stubGlobal(
 Element.prototype.scrollIntoView = () => {};
 
 const { AssistantMain } = await import("./AssistantMain.tsx");
+const { setTenant, setUser } = await import("../../core/api/client.ts");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { useReposStore } = await import("../repos/store.ts");
 const { useSessionsStore } = await import("../sessions/store.ts");
@@ -66,7 +67,7 @@ const found: Found = {
   state: "done",
   problems: [{ server: "calendar", tool: "events", status: "stopped", reason: "signin_changed" }],
   proposals: [
-    suggestion({ key: "k1", opinion: "<img src=x onerror=alert(1)>", link: "https://mail.example.com/m/1", byResult: true }),
+    suggestion({ key: "k1", sourceId: "whole", opinion: "<img src=x onerror=alert(1)>", link: "https://mail.example.com/m/1", byResult: true }),
     suggestion({ key: "k2", title: "Answer the invoice", top: false, link: "javascript:alert(1)" }),
     suggestion({ key: "k3", title: "Old one", top: false, lapsed: true, prompt: "" }),
   ],
@@ -107,6 +108,8 @@ const creates = () => calls.filter((c) => c.method === "POST" && (c.url.endsWith
 
 beforeEach(() => {
   setLocale("en");
+  setUser("");
+  setTenant("");
   localStorage.clear();
   calls.length = 0;
   main = () => view();
@@ -260,8 +263,8 @@ describe("starting from a suggestion", () => {
     expect(creates()).toHaveLength(1);
   });
 
-  it("gives back the words of a prompt that failed after the dialog closed", async () => {
-    create = () => json({ name: "s1", initialPromptState: "pending" });
+  it.each(["pending", "unknown"])("gives back the words of a %s prompt that failed after the dialog closed", async (state) => {
+    create = () => json({ name: "s1", initialPromptState: state });
     await open();
     await press("Home directory");
     await typeIn("My own words.");
@@ -271,6 +274,25 @@ describe("starting from a suggestion", () => {
     expect(document.querySelector<HTMLTextAreaElement>("textarea.asstmain-unsent")!.value).toBe("My own words.");
     await press("Discard");
     expect(document.querySelector("textarea.asstmain-unsent")).toBeNull();
+  });
+});
+
+describe("a launch that answers after the tenant changed", () => {
+  it("keeps the words with whoever pressed", async () => {
+    let answer!: (r: Response) => void;
+    create = () => new Promise<Response>((r) => (answer = r)) as never;
+    setUser("u1");
+    setTenant("A");
+    await show();
+    await press("Open the launch dialog: Prepare the meeting");
+    await press("Home directory");
+    await typeIn("My own words.");
+    await press("Start session");
+    await act(async () => setTenant("B"));
+    await act(async () => answer(json({ name: "s1", initialPromptState: "pending" })));
+    await settle();
+    const held = Object.keys(localStorage).filter((k) => k.startsWith("af.assistant-unsent."));
+    expect(held).toEqual(['af.assistant-unsent.["u1","A"]']);
   });
 });
 
@@ -289,6 +311,25 @@ describe("records from one day to the next", () => {
     await press("To do");
     expect(text()).not.toContain("14:00");
     expect(text()).toContain("15:00");
+  });
+
+  it.each([
+    ["ids, then none", {}, { byResult: true, key: "whole" }],
+    ["none, then ids", { byResult: true, key: "whole" }, {}],
+  ])("drops the older naming of a source that went from %s", async (_, a, b) => {
+    main = () => view(days(part({ listed: [record({ quote: "Meeting at 14:00", ...a })] }), part({ listed: [record({ quote: "Meeting at 15:00", ...b })] })));
+    await show();
+    await press("To do");
+    expect(text()).not.toContain("14:00");
+    expect(text()).toContain("15:00");
+  });
+
+  it("leaves out a row it cannot draw, alone", async () => {
+    const bad = [record({ key: "b1", quote: { a: 1 } as never }), suggestion({ key: "b2", title: {} as never }), record({ key: "b3", link: 5 as never })];
+    main = () => view({ messages: [{ id: "m1", kind: "summary", at, facts: [], found: { state: "done", listed: [bad[0], bad[2], record({ key: "ok" })], proposals: [bad[1] as never], problems: [{ status: {} } as never] } }] });
+    await show();
+    expect(host.querySelectorAll(".asstmain-card")).toHaveLength(1);
+    expect(text()).toContain("Meeting at 14:00");
   });
 
   it("draws what is whole of a message that is not", async () => {
