@@ -167,16 +167,23 @@ func baseFolder(p *session.Place) string {
 	return ""
 }
 
+// childOpening is the task of a child its parent gave none.
+const childOpening = "Confirm in one line that you are ready, then wait for your instructions."
+
 // composeChildPrompt puts the project's block between the parent's envelope and the task of a child
-// that joins. It comes after everything else that is added to the task. A child without a task gets
-// no block, also when the Agent has something of its own to say to it (SharedWorkingCopyWarning). One
-// that starts with a slash does: behind the envelope it is no command, so the block breaks nothing.
+// that joins. It comes after everything else that is added to the task. A child without a task has to
+// have the block before its first instruction all the same, so it is given the Agent's own opening,
+// after whatever the Agent says to it (SharedWorkingCopyWarning). A task that starts with a slash is
+// no command behind the envelope, so the block breaks nothing.
 func (c *createRun) composeChildPrompt() {
-	if c.childBlock == "" || !c.spawnTask {
+	if c.childBlock == "" {
 		return
 	}
 	task := strings.TrimSpace(strings.TrimPrefix(c.req.InitialPrompt, spawnLine(c.spawnParent)))
-	p := projectPrompt{ID: newProjectPromptID(), Project: c.req.projectID, Spawn: c.spawnParent, Block: c.childBlock, Task: task, Attempts: 1}
+	if !c.spawnTask {
+		task = strings.TrimSpace(task + "\n\n" + childOpening)
+	}
+	p := projectPrompt{ID: newProjectPromptID(), Project: c.req.projectID, Spawn: c.spawnParent, Block: c.childBlock, Task: task, Opening: !c.spawnTask, Attempts: 1}
 	c.req.InitialPrompt = p.prompt(c.kind, c.driver == session.DriverManaged)
 	c.req.projectPrompt = &p
 }

@@ -837,3 +837,7 @@ Decision 5 lets sessions extend the tree by one generation. By the owner's decis
 - A move keeps an unattended lineage, as a fork does: its route asks for no proof of a person, so a moved child would have become a session of the member's own.
 - A change of coordinator takes the count of starts over to the new one.
 - A parent's archive is decided with the reservations held still, and a reservation judges the depth again and refuses an archived session.
+
+## Note 2027-01-02 (third): #7626 review
+
+The count of a project's tree is stored under the project. The count on a coordinator's record, which no release has carried, is not taken over: it starts at zero once after the update. Only a message to the current coordinator counts again; without one the refusal asks for a coordinator. A child of a project given no task gets the block with an opening of the Agent's own.

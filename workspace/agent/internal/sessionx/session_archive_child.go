@@ -218,10 +218,18 @@ func spawnStartsRefusal(have int, key, parent string) error {
 		return nil
 	}
 	if project, ok := strings.CutPrefix(key, projectStartsKey); ok {
-		ref, _ := readCoordinatorRef(project)
-		if ref.Session != "" && ref.Session != parent {
-			title := ref.Session
-			if m, ok := session.ReadMeta(ref.Session); ok && m.Title != "" {
+		// The same question memberWrote asks: only the current coordinator's messages count again.
+		now, err := coordinatorOf(project)
+		if err != nil {
+			return err
+		}
+		if now == "" {
+			return fmt.Errorf("このプロジェクトの木全体で子セッションを %d 本起動しました（上限 %d）。プロジェクトには今まとめ役がいません。"+
+				"利用者に、Console のプロジェクトから「まとめ役を始める」で起動して、そのまとめ役へ書いてもらうよう頼んで待ってください", have, session.SpawnStartsPerMember)
+		}
+		if now != parent {
+			title := now
+			if m, ok := session.ReadMeta(now); ok && m.Title != "" {
 				title = m.Title
 			}
 			return fmt.Errorf("利用者がまとめ役「%s」へ最後に書いてから、このプロジェクトの木全体で子セッションを %d 本起動しました（上限 %d）。"+
@@ -245,7 +253,7 @@ func memberWrote(name string) {
 	// A project's count starts again only with a message to its coordinator.
 	if m.ProjectID != "" && m.CoordinatorKey != "" {
 		key := projectStartsKey + m.ProjectID
-		if ref, err := readCoordinatorRef(m.ProjectID); err != nil || (ref.Session != "" && ref.Session != name) {
+		if now, err := coordinatorOf(m.ProjectID); err != nil || now != name {
 			return
 		}
 		if err := projectStarts.Write(m.ProjectID, projectStartCount{Count: spawnInflight.starts[key]}); err != nil {

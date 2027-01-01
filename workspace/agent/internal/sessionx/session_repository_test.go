@@ -309,3 +309,61 @@ func TestAfterAChangeOfCoordinator(t *testing.T) {
 		t.Errorf("%d %s", code, body)
 	}
 }
+
+// With no coordinator nobody's message counts again, and the refusal says what would: a former one
+// that was archived or deleted is not named.
+func TestACapWithoutACoordinator(t *testing.T) {
+	for _, gone := range []string{"archived", "deleted"} {
+		t.Run(gone, func(t *testing.T) {
+			project := repoSessionEnv(t)
+			saveMeta(t, session.Meta{Name: "second", Kind: session.KindClaude, Dir: t.TempDir(), Origin: session.OriginUser,
+				ProjectID: project, CoordinatorKey: "key2", Title: "Second"})
+			UpdateSessionMeta("coord", func(m *session.Meta) bool { m.CoordinatorKey = "key1"; return true })
+			if err := writeCoordinatorRef(project, coordinatorRef{Session: "second", Key: "key2"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := projectStarts.Write(project, projectStartCount{Count: session.SpawnStartsPerMember}); err != nil {
+				t.Fatal(err)
+			}
+			if gone == "archived" {
+				UpdateSessionMeta("second", func(m *session.Meta) bool { m.Archived = true; return true })
+			} else {
+				session.RemoveMeta("second")
+			}
+			_, err := reserveSpawnSlot("repo")
+			if err == nil || !strings.Contains(err.Error(), "まとめ役がいません") || strings.Contains(err.Error(), "Second") {
+				t.Errorf("the refusal: %v", err)
+			}
+			memberWrote("coord")
+			memberWrote("repo")
+			if n, _ := startsOf(projectStartsKey + project); n != session.SpawnStartsPerMember {
+				t.Errorf("counted again without a coordinator: %d", n)
+			}
+		})
+	}
+}
+
+// An ancestor that cannot be read any more when the runtime is about to start refuses the create,
+// which leaves no session behind.
+func TestARightLostDuringTheCreateRefusesTheLaunch(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	boss := p.starting(nil)
+	deliverInitialPromptFn = func(string, string, initialRaise) {}
+	repo := p.child(boss.Name, nil)
+	prev := beforeLaunchLook
+	t.Cleanup(func() { beforeLaunchLook = prev })
+	beforeLaunchLook = func() {
+		if err := os.WriteFile(filepath.Join(session.MetaDir(), boss.Name+".json"), []byte("{not json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := len(session.ListMetas())
+	code, out := p.spawn(repo.Name, map[string]any{"title": "late"})
+	if code != http.StatusConflict || errCode(out) != "spawn_depth" {
+		t.Errorf("%d %v", code, out)
+	}
+	// The unreadable record drops out of the list; nothing new is in it.
+	if n := len(session.ListMetas()); n != before-1 {
+		t.Errorf("%d sessions, %d before", n, before)
+	}
+}
