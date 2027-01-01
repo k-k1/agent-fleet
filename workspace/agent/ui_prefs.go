@@ -589,7 +589,8 @@ func restoreLocked(w http.ResponseWriter, prev, next map[string]any, c *userinst
 // takes: the one local list of efforts there is. The other agents' are read from their CLIs.
 func claudeEffortFits(changes []uiprefs.Change, next map[string]any) bool {
 	if !slices.ContainsFunc(changes, func(c uiprefs.Change) bool {
-		return len(c.Path) == 3 && c.Path[0] == "agentLaunchDefaults" && c.Path[1] == session.KindClaude
+		return len(c.Path) == 3 && c.Path[0] == "agentLaunchDefaults" && c.Path[1] == session.KindClaude &&
+			(c.Path[2] == "model" || c.Path[2] == "effort")
 	}) {
 		return true
 	}

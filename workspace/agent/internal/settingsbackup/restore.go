@@ -295,6 +295,10 @@ func isRoute(kind string, v any, routesOf func(string) []string) bool {
 	if !ok || !isString || len(m) != 1 {
 		return false
 	}
+	// A route that runs on an AWS profile needs its connection: without one, a launch fails.
+	if r, known := routes.Lookup(id); !known || r.Credential == routes.TierAWSProfile {
+		return false
+	}
 	code, err := routes.CheckStatic(kind, &routes.Selection{Route: id}, routesOf(kind))
 	return code == "" && err == nil
 }
