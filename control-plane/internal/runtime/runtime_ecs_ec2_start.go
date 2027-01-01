@@ -953,17 +953,27 @@ func (e *ecsEC2Runtime) quarantineHome(ctx context.Context, p ec2Placement, caus
 	lctx, unlock, err := e.lockBounded(ctx, homeLockMount, e.base.name, quarantineLockBudget)
 	if err != nil {
 		log.Printf("ecs-ec2: no mount lock for %s, so it stays attached to %s; quarantining the slot without the unmount if it is still this Start's: %v", p.volumeID, p.instanceID, err)
+		// The detach lock keeps the home on the box from the look through the re-tag
+		// (detachForRelease), so the box cannot be another member's by the time the tag lands.
+		// Not had in time, the home may be coming off right now.
+		dctx, unlockDetach, err := e.lockBounded(ctx, homeLockDetach, e.base.name, quarantineLockBudget)
+		if err != nil {
+			return e.leaveSlotRunning(ctx, p, err)
+		}
+		defer unlockDetach()
 		var keep error
-		if !e.ifOwned(ctx, p, func(c context.Context) {
+		if !e.ifOwned(dctx, p, func(c context.Context) {
 			if keep = e.homeShownOn(c, p.volumeID, p.instanceID); keep != nil {
+				return
+			}
+			if keep = cmp.Or(homeGuardOf(dctx).check(), homeGuardOf(c).check(), c.Err()); keep != nil {
 				return
 			}
 			if !e.markQuarantined(c, p.instanceID, cause) {
 				keep = errSlotNotRetagged
 				return
 			}
-			// Without the lock a release can have run beside the re-tag. With the home still on
-			// the box after it, whoever takes the home off later reads the tag.
+			// For a release another Control Plane finished on a lost lease.
 			keep = e.homeShownOn(c, p.volumeID, p.instanceID)
 		}) {
 			log.Printf("ecs-ec2: NOT quarantining slot %s: it is no longer this Start's (a Stop or a newer Start took over)", p.instanceID)

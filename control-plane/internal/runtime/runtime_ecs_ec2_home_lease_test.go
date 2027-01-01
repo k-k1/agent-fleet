@@ -130,6 +130,7 @@ func twoReplicas(t *testing.T) (h *ec2Harness, a, b *ecsEC2Runtime, st *fakeLeas
 		for _, k := range []string{"A/af-ws-acme-alice", "B/af-ws-acme-alice"} {
 			startGen.Delete(k)
 			homeMountLocks.Delete(k)
+			homeDetachLocks.Delete(k)
 			claimGenLocks.Delete(k)
 		}
 	})

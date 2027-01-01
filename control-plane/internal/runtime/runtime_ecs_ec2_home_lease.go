@@ -32,12 +32,17 @@ type HomeLeaseStore interface {
 	CPCounter(ctx context.Context, name string) (int64, error)
 }
 
-// The two per-workspace locks. homeLockMount keeps a mount of the home out of a release's
+// The per-workspace locks. homeLockMount keeps a mount of the home out of a release's
 // umount→detach window; homeLockClaim keeps a Start's count increment out of a failed
 // launch's last check of that count through its claim delete (unclaimIfOurs).
 const (
 	homeLockMount = "ec2-home-mount/"
 	homeLockClaim = "ec2-home-claim/"
+	// homeLockDetach keeps a release's detach out of a quarantine that looks for the home and
+	// re-tags the slot without the mount lock. Taken inside the mount lock and outside the claim
+	// lock. Not the claim lock itself: a Start and a Stop wait for that one on a request, and a
+	// detach can be slow.
+	homeLockDetach = "ec2-home-detach/"
 	// homeLockWedge is the per-instance lease that serialises the af-wedge-at finalizers of
 	// every rescue of one box (ADR 0121 decision 4). Keyed by instance id, not workspace.
 	homeLockWedge = "ec2-slot-wedge/"
@@ -76,6 +81,9 @@ func (e *ecsEC2Runtime) localKey() string { return e.replica + e.base.name }
 
 // wedgeLocks is the process-local half of homeLockWedge (replica + instance id -> homeSem).
 var wedgeLocks sync.Map
+
+// homeDetachLocks is the process-local half of homeLockDetach (replica + workspace name -> homeSem).
+var homeDetachLocks sync.Map
 
 // homeSem is a process-local lock a waiter can give up on: a channel of one.
 type homeSem chan struct{}
@@ -222,7 +230,7 @@ func (g *homeLockGuard) open() (cmds map[string]pendingSlotCommand, unknownUntil
 	return cmds, g.unknownUntil
 }
 
-// lockHome takes one of the workspace's two home locks (homeLockMount, homeLockClaim): the
+// lockHome takes one of the workspace's home locks (homeLockMount, homeLockDetach, homeLockClaim): the
 // process-local lock, then, with a store, the lease every replica asks for. It waits for
 // either until ctx ends, and then answers errHomeLockLost.
 //
@@ -438,6 +446,8 @@ func lockMap(which string) *sync.Map {
 	switch which {
 	case homeLockClaim:
 		return &claimGenLocks
+	case homeLockDetach:
+		return &homeDetachLocks
 	case homeLockWedge:
 		return &wedgeLocks
 	}

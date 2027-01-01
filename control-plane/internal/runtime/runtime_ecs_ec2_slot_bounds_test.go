@@ -262,7 +262,7 @@ func TestECSEC2TimedOutSlotCommandStaysOnTheLock(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newEC2Harness(t)
-			t.Cleanup(func() { homeMountLocks.Delete("af-ws-acme-alice") })
+			t.Cleanup(func() { homeMountLocks.Delete("af-ws-acme-alice"); homeDetachLocks.Delete("af-ws-acme-alice") })
 			h.rt.ssmc = &numberedSSM{fakeSSMCmd: h.ssmc}
 			h.ssmc.invocation = func(id string) *ssm.GetCommandInvocationOutput {
 				if strings.HasSuffix(id, "#1") {
@@ -340,7 +340,7 @@ func TestECSEC2EFSMountCarriesItsOwnLimits(t *testing.T) {
 
 	h := newEC2Harness(t)
 	homeOnSlot(h)
-	t.Cleanup(func() { homeMountLocks.Delete("af-ws-acme-alice") })
+	t.Cleanup(func() { homeMountLocks.Delete("af-ws-acme-alice"); homeDetachLocks.Delete("af-ws-acme-alice") })
 	h.rt.base.cfg.efsFileSystem = "fs-1"
 	h.rt.base.membershipID = "M-1"
 	err = h.rt.mountMemberEFS(context.Background(), ec2Placement{volumeID: "vol-1", instanceID: "i-hot"},
@@ -469,7 +469,7 @@ func TestECSEC2MaybeRunSendIsWaitedOutUnderALock(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newEC2Harness(t)
-			t.Cleanup(func() { homeMountLocks.Delete("af-ws-acme-alice") })
+			t.Cleanup(func() { homeMountLocks.Delete("af-ws-acme-alice"); homeDetachLocks.Delete("af-ws-acme-alice") })
 			num := &numberedSSM{fakeSSMCmd: h.ssmc}
 			h.rt.ssmc = num
 			if tc.lost {
@@ -516,7 +516,7 @@ func TestECSEC2MaybeRunSendIsWaitedOutUnderALock(t *testing.T) {
 // A context that has already ended sends nothing, and leaves nothing for the lock to wait for.
 func TestECSEC2EndedContextSendsNothing(t *testing.T) {
 	h := newEC2Harness(t)
-	t.Cleanup(func() { homeMountLocks.Delete("af-ws-acme-alice") })
+	t.Cleanup(func() { homeMountLocks.Delete("af-ws-acme-alice"); homeDetachLocks.Delete("af-ws-acme-alice") })
 	lctx, unlock, err := h.rt.lockHome(context.Background(), homeLockMount)
 	if err != nil {
 		t.Fatal(err)
@@ -596,7 +596,7 @@ func TestECSEC2PendingMountKeepsTheLocalLockUntilItsBounds(t *testing.T) {
 	ctx := context.Background()
 	h := newEC2Harness(t)
 	homeOnSlot(h)
-	t.Cleanup(func() { homeMountLocks.Delete("af-ws-acme-alice") })
+	t.Cleanup(func() { homeMountLocks.Delete("af-ws-acme-alice"); homeDetachLocks.Delete("af-ws-acme-alice") })
 	rt := h.rt
 	rt.ssmc = &pendingSSM{fakeSSMCmd: h.ssmc, hold: "af-mount"}
 	rt.sleep = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
@@ -649,7 +649,7 @@ func (lostAnswerSSM) SendCommand(context.Context, *ssm.SendCommandInput, ...func
 func TestECSEC2LostSendAnswerKeepsTheLockUntilItsBounds(t *testing.T) {
 	ctx := context.Background()
 	h := newEC2Harness(t)
-	t.Cleanup(func() { homeMountLocks.Delete("af-ws-acme-alice") })
+	t.Cleanup(func() { homeMountLocks.Delete("af-ws-acme-alice"); homeDetachLocks.Delete("af-ws-acme-alice") })
 	rt := h.rt
 	rt.ssmc = lostAnswerSSM{h.ssmc}
 	rt.leasePoll = 2 * time.Millisecond

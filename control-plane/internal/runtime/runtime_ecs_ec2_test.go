@@ -5982,6 +5982,7 @@ func TestECSEC2SizeChangeDeadlineKeepsABlockedReasonWithAStore(t *testing.T) {
 	t.Cleanup(func() {
 		startGen.Delete("R/af-ws-acme-alice")
 		homeMountLocks.Delete("R/af-ws-acme-alice")
+		homeDetachLocks.Delete("R/af-ws-acme-alice")
 		claimGenLocks.Delete("R/af-ws-acme-alice")
 	})
 	if err := h.rt.Start(ctx); err != nil {
