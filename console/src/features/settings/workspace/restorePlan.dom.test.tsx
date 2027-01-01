@@ -78,11 +78,17 @@ describe("the differences of a file", () => {
       {
         claudeCustomModels: ["ok", 3],
         ttsVoicePool: { a: { speed: 9 } },
-        agentLaunchDefaults: { claude: { model: "opus", effort: "Very High!" }, codex: { route: { route: "bedrock-deployment" } } },
+        agentLaunchDefaults: { claude: { model: "opus", effort: "Very High!", route: { route: "bedrock-deployment" } }, codex: { route: { route: " bedrock " } } },
       },
     );
-    expect(got.rows.map((r) => r.key)).toEqual(["agentLaunchDefaults.codex.route"]);
+    expect(got.rows.map((r) => r.key)).toEqual(["agentLaunchDefaults.claude.route"]);
+    expect(got.not).toEqual(["agentLaunchDefaults.codex.route"]);
     expect(got.invalid.sort()).toEqual(["agentLaunchDefaults.claude.effort", "claudeCustomModels", "ttsVoicePool"]);
+  });
+
+  it("reads a padded route as the Agent does, and sends it trimmed", () => {
+    const got = plan({ agentLaunchDefaults: { claude: { route: { route: "\u0085bedrock-deployment " } } } });
+    expect(got.rows.map((r) => r.change.now)).toEqual([{ route: "bedrock-deployment" }]);
   });
 
   it("sends the file's own instructions, and offers none over the Agent's limit", () => {

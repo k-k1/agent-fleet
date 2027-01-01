@@ -33,7 +33,8 @@ Projects and the Assistant's sources are not in it either.
 A scan leaves out a field that looks like a secret, and the screen names what it left out. A scan does not find
 everything: **read the file before you give it to anyone**.
 
-The workspace reads and scans what goes into the file, cloud profiles included, so start it before you download. A part
+The workspace reads and scans what goes into the file, cloud profiles included, so start it before you download: while it is stopped the file holds no cloud profile, and the screen names what was
+left out. A part
 that could not be read or checked is named, in the file and on the screen, and is not written as empty. A cloud profile
 or host the scan flags is left out whole and named by its place in the list, with the rows that depend on it.
 

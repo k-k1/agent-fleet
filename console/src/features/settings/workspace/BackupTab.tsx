@@ -200,18 +200,27 @@ function Backup() {
     setOpened({ bundle: parsed.bundle, source, n: ++opens.current });
   };
 
-  const readFile = async (file: File) => {
+  // A file or a copy is read at leisure: its answer opens only if nothing was asked for since.
+  // Asking closes the screen at once, so there is none to press while the newest one is on its way:
+  // a late answer can never replace what is being confirmed.
+  const asked = useRef(0);
+  const ask = () => {
+    const mine = ++asked.current;
     setOpened(null);
-    open(parseBundle(await file.text()), file.name);
-    if (fileRef.current) fileRef.current.value = ""; // so the same file can be picked again
+    return () => asked.current === mine;
   };
 
-  const applyingRef = useRef(false);
-  applyingRef.current = applying;
+  const readFile = async (file: File) => {
+    const latest = ask();
+    const text = await file.text();
+    if (fileRef.current) fileRef.current.value = ""; // so the same file can be picked again
+    if (latest()) open(parseBundle(text), file.name);
+  };
+
   const openCopy = async (name: string) => {
-    setOpened(null);
+    const latest = ask();
     const res = (await getSettingsCopy(name)) as { text?: unknown } | null;
-    if (applyingRef.current) return;
+    if (!latest()) return;
     if (typeof res?.text !== "string") {
       toast(tr("backup.copy_unread"), { kind: "error" });
       return;

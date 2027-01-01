@@ -38,6 +38,10 @@ export interface PrefPlan {
   invalid: string[];
 }
 
+// Go's unicode.IsSpace, which is not what trim() strips.
+const SPACE = "[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]";
+const EDGES = new RegExp(`^${SPACE}+|${SPACE}+$`, "g");
+
 const canonical = (v: unknown): string =>
   JSON.stringify(v, (_, x: unknown) =>
     x && typeof x === "object" && !Array.isArray(x)
@@ -54,6 +58,13 @@ function at(obj: unknown, path: readonly string[]): unknown {
   }
   return v ?? undefined;
 }
+
+// The Agent's Normalize: a route selection is trimmed once, before any check, and sent that way.
+// The ends are cut by Go's idea of a space, which BLANK spells out.
+const asRoute = (path: string[], v: unknown): unknown => {
+  if (path[0] !== "agentLaunchDefaults" || path[2] !== "route" || !v || typeof v !== "object" || Array.isArray(v)) return v;
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === "string" ? x.replace(EDGES, "") : x]));
+};
 
 // A route on an account's own connection: a file cannot bring the connection along.
 const needsConnection = (path: string[], v: unknown): boolean => {
@@ -135,7 +146,7 @@ export function planPrefs(
   const present = (path: string[]) => at(stored, path) ?? at(defaults, path);
   for (const [key, here] of places) {
     const { path } = here[0];
-    const now = at(file, path);
+    const now = asRoute(path, at(file, path));
     if (now === undefined || same(now, present(path))) continue;
     if (here.some((r) => r.never) || needsConnection(path, now)) {
       not.push(key);
@@ -206,8 +217,7 @@ export function planPrefs(
   return { rows, not, invalid };
 }
 
-// Go's unicode.IsSpace, which is not what trim() strips.
-const BLANK = /^[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*$/;
+const BLANK = new RegExp(`^${SPACE}*$`);
 
 /** What the Agent would store for `text` (userinstr's normalize and stored). */
 export function storedText(text: string): string {

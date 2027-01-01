@@ -545,6 +545,50 @@ describe("BackupTab", () => {
     expect(document.querySelector<HTMLInputElement>('input[type="file"]')!.disabled).toBe(false);
   });
 
+  it.each([
+    ["before the restore starts", false],
+    ["while its confirmation is open", true],
+  ])("drops a file that finishes reading %s", async (_, duringConfirm) => {
+    let late!: (text: string) => void;
+    let answer!: (ok: boolean) => void;
+    const base = api.getMockImplementation()!;
+    api.mockImplementation((path: string) => {
+      if (path === "api/settings-backup")
+        return Promise.resolve({ dir: "/d", copies: [{ name: "a", at: "2027-01-01T12:00:00Z", reason: "change" }] });
+      if (path.startsWith("api/settings-backup/copy"))
+        return Promise.resolve({ text: JSON.stringify({ version: 1, at: "x", prefs: { termSize: 20 } }) });
+      return base(path);
+    });
+    await mount();
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const file = new File(["x"], "a.json");
+    file.text = () => new Promise((r) => (late = r));
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    await act(async () => {
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>(".backup-copies button")!.click();
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    if (duringConfirm) {
+      confirm = () => new Promise((r) => (answer = r));
+      await press();
+    }
+    await act(async () => {
+      late(JSON.stringify({ ...bundle, sections: { prefs: { termSize: 30 } } }));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(document.querySelector(".backup-preview")!.textContent).toContain("12 → 20");
+    if (duringConfirm) {
+      await act(async () => {
+        answer(true);
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      expect(restores()).toEqual([{ prefs: [{ path: ["termSize"], was: 12, now: 20 }], confirmed: [] }]);
+    }
+  });
+
   it("does not write notification choices the server did not state", async () => {
     raw = () => Promise.resolve(new Response("{}"));
     const out = await download();
