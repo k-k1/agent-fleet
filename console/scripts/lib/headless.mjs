@@ -157,22 +157,38 @@ export async function startBrowser({ chromium = "", size = "1000,760" } = {}) {
   // into "the debugging port never opens" after a 12 second wait. Fail carrying the real reason.
   let spawnErr = null;
   proc.on("error", (e) => (spawnErr = e));
+  const dispose = () => {
+    proc.kill();
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {}
+  };
+  // Until the handle is returned nobody else can end this browser, so a start that fails ends it.
+  try {
+    return await connect({ bin, dir, dispose, spawnError: () => spawnErr });
+  } catch (e) {
+    dispose();
+    throw e;
+  }
+}
 
+async function connect({ bin, dir, dispose, spawnError }) {
   let port = 0;
   for (let i = 0; i < 120 && !port; i++) {
     await sleep(100);
-    if (spawnErr) throw new Error(`cannot start the browser: ${bin}: ${spawnErr.message}`);
+    if (spawnError()) throw new Error(`cannot start the browser: ${bin}: ${spawnError().message}`);
     try {
       port = Number(fs.readFileSync(path.join(dir, "DevToolsActivePort"), "utf8").split("\n")[0]) || 0;
     } catch {}
   }
-  if (!port) {
-    proc.kill();
-    throw new Error(`chromium did not open a debugging port (${bin})`);
-  }
+  if (!port) throw new Error(`chromium did not open a debugging port (${bin})`);
 
   const ws = new WebSocket((await pickPageTarget(port)).webSocketDebuggerUrl);
-  await new Promise((r) => (ws.onopen = r));
+  await new Promise((res, rej) => {
+    const timer = setTimeout(() => rej(new Error("chromium did not accept the debugging connection within 10 s")), 10_000);
+    ws.onopen = () => (clearTimeout(timer), res());
+    ws.onerror = () => (clearTimeout(timer), rej(new Error("chromium refused the debugging connection")));
+  });
   let id = 0;
   const pending = new Map();
   const logs = [];
@@ -254,10 +270,7 @@ export async function startBrowser({ chromium = "", size = "1000,760" } = {}) {
     },
     close: () => {
       ws.close();
-      proc.kill();
-      try {
-        fs.rmSync(dir, { recursive: true, force: true });
-      } catch {}
+      dispose();
     },
   };
 }
