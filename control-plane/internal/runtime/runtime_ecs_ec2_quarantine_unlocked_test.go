@@ -13,7 +13,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 )
 
-// detachHook runs before a DetachVolume is carried out.
+// detachHook runs before a DetachVolume is carried out, and fails it as the SDK does when its
+// context has ended meanwhile.
 type detachHook struct {
 	ec2API
 	before func()
@@ -21,6 +22,9 @@ type detachHook struct {
 
 func (d detachHook) DetachVolume(ctx context.Context, in *ec2.DetachVolumeInput, o ...func(*ec2.Options)) (*ec2.DetachVolumeOutput, error) {
 	d.before()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return d.ec2API.DetachVolume(ctx, in, o...)
 }
 
@@ -159,6 +163,8 @@ func TestECSEC2ReleaseDetachesAfterAnUnlockedRetag(t *testing.T) {
 // it and finds the home gone, so the box stays an ordinary one.
 func TestECSEC2UnlockedQuarantineWaitsForADetachUnderWay(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		defer func(d time.Duration) { quarantineLockBudget = d }(quarantineLockBudget)
+		quarantineLockBudget = time.Second
 		h, b, free, quarantine := unlockedQuarantine(t)
 		done := make(chan struct{})
 		b.ec2 = detachHook{ec2API: h.ec2, before: func() {
@@ -167,7 +173,7 @@ func TestECSEC2UnlockedQuarantineWaitsForADetachUnderWay(t *testing.T) {
 				quarantine()
 			}()
 			// Past the quarantine's wait for the mount lock, which this release holds.
-			time.Sleep(quarantineLockBudget + 20*time.Second)
+			time.Sleep(releaseClaimBudget - time.Second)
 		}}
 		free()
 		if err := b.releaseSlot(context.Background()); err != nil {
@@ -295,11 +301,12 @@ func TestECSEC2ReleaseDoesNotDetachOnALapsedClaimLease(t *testing.T) {
 		h, a, _, st := twoReplicas(t)
 		homeOnSlot(h)
 		a.sleep = sleepCtx
+		a.leaseTTL = 6 * time.Second
 		var ahead atomic.Int64
 		a.now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
 		a.leases = claimLapses{fakeLeaseStore: st, claim: homeLockClaim + a.base.name, counted: func() {
-			time.Sleep(homeLeaseTTL - 5*time.Second) // the mount lease is renewed meanwhile
-			ahead.Store(int64(10 * time.Second))
+			time.Sleep(4 * time.Second) // the mount lease is renewed meanwhile
+			ahead.Store(int64(3 * time.Second))
 		}}
 		if err := a.releaseSlot(context.Background()); !errors.Is(err, errHomeLockLost) {
 			t.Errorf("err = %v, want errHomeLockLost", err)
@@ -314,62 +321,98 @@ func TestECSEC2ReleaseDoesNotDetachOnALapsedClaimLease(t *testing.T) {
 	})
 }
 
-// detachHangs is an EC2 that never answers a DetachVolume.
-type detachHangs struct {
-	ec2API
-	sent *bool
+// A detach AWS takes a minute to carry out gives the claim lock back, so that a Start or a Stop
+// on another Control Plane can count itself. It keeps the mount lock until it has taken effect:
+// a Start that mounted the home before that would lose it.
+func TestECSEC2SlowDetachGivesBackTheClaimLockAlone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		h, a, b, _ := twoReplicas(t)
+		homeOnSlot(h)
+		a.sleep, b.sleep = sleepCtx, sleepCtx
+		b.leasePoll = 100 * time.Millisecond
+		sent := make(chan struct{})
+		a.ec2 = detachHook{ec2API: h.ec2, before: func() {
+			close(sent)
+			time.Sleep(time.Minute)
+		}}
+		released := make(chan error, 1)
+		go func() { released <- a.releaseSlot(ctx) }()
+		<-sent
+		began := time.Now()
+		gen, err := b.beginStart(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if took := time.Since(began); took > releaseClaimBudget+time.Second {
+			t.Errorf("the other Control Plane waited %s for the claim lock", took)
+		}
+		err = b.mountHome(ctx, ec2Placement{gen: gen, volumeID: "vol-1", instanceID: "i-hot"})
+		if !errors.Is(err, errHomeLeftSlot) {
+			t.Errorf("mount = %v, want errHomeLeftSlot", err)
+		}
+		if took := time.Since(began); took < time.Minute {
+			t.Errorf("the mount got the lock after %s, before the detach had taken effect", took)
+		}
+		if len(ssmCommands(h, "af-mount ")) > 0 {
+			t.Error("the home was mounted while its detach was on its way")
+		}
+		if err := <-released; err != nil {
+			t.Errorf("release: %v", err)
+		}
+		synctest.Wait()
+	})
 }
 
-func (d detachHangs) DetachVolume(ctx context.Context, _ *ec2.DetachVolumeInput, _ ...func(*ec2.Options)) (*ec2.DetachVolumeOutput, error) {
-	*d.sent = true
-	<-ctx.Done()
-	return nil, ctx.Err()
+// slowCount never answers a read of the Start count made while the claim lease is held.
+type slowCount struct {
+	*fakeLeaseStore
+	claim string
+	asked chan struct{}
 }
 
-// A detach AWS does not answer must not hold up the requests that count themselves under the
-// claim lock: a Stop and a Start on another Control Plane.
-func TestECSEC2SlowDetachDoesNotHoldTheClaimLock(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		ctx    context.Context
-		budget time.Duration
-	}{
-		{"in the background", context.Background(), releaseDetachBudget},
-		{"an eviction", withTasksGonePolls(context.Background(), tasksGoneOneLook), oneLookBudget},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				h, a, b, _ := twoReplicas(t)
-				homeOnSlot(h)
-				a.sleep = sleepCtx
-				b.leasePoll = 100 * time.Millisecond
-				sent := false
-				a.ec2 = detachHangs{h.ec2, &sent}
-				released := make(chan error, 1)
-				go func() { released <- a.releaseSlot(tc.ctx) }()
-				time.Sleep(time.Second)
-				synctest.Wait()
-				if !sent {
-					t.Fatal("positive control: the detach was not sent")
-				}
-				began := time.Now()
-				if _, err := b.beginStart(context.Background()); err != nil {
-					t.Error(err)
-				}
-				if took := time.Since(began); took > tc.budget+time.Second {
-					t.Errorf("the other Control Plane waited %s for the claim lock", took)
-				}
-				err := <-released
-				if err == nil {
-					t.Error("a detach without an answer was taken for a release")
-				}
-				if oneLook(tc.ctx) && !errors.Is(err, errSlotNotReady) {
-					t.Errorf("err = %v, want errSlotNotReady", err)
-				}
-				synctest.Wait()
-			})
-		})
+func (s slowCount) CPCounter(ctx context.Context, name string) (int64, error) {
+	s.mu.Lock()
+	_, held := s.leases[s.claim]
+	s.mu.Unlock()
+	if !held {
+		return s.fakeLeaseStore.CPCounter(ctx, name)
 	}
+	close(s.asked)
+	<-ctx.Done()
+	return 0, ctx.Err()
+}
+
+// A count the store does not answer, while it still renews the leases, does not keep the claim
+// lock either, and the home stays where it is.
+func TestECSEC2SlowStartCountGivesBackTheClaimLock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, a, b, st := twoReplicas(t)
+		homeOnSlot(h)
+		a.sleep = sleepCtx
+		b.leasePoll = 100 * time.Millisecond
+		asked := make(chan struct{})
+		a.leases = slowCount{st, homeLockClaim + a.base.name, asked}
+		released := make(chan error, 1)
+		go func() {
+			released <- a.releaseSlot(withTasksGonePolls(context.Background(), tasksGoneOneLook))
+		}()
+		<-asked
+		began := time.Now()
+		if _, err := b.beginStart(context.Background()); err != nil {
+			t.Error(err)
+		}
+		if took := time.Since(began); took > releaseClaimBudget+time.Second {
+			t.Errorf("the other Control Plane waited %s for the claim lock", took)
+		}
+		if err := <-released; !errors.Is(err, errSlotNotReady) {
+			t.Errorf("err = %v, want errSlotNotReady", err)
+		}
+		if firstCall(ec2Calls(h), "DetachVolume") >= 0 {
+			t.Errorf("detached without a count: %q", ec2Calls(h))
+		}
+		synctest.Wait()
+	})
 }
 
 // A Start that lands on the first candidate while the eviction waits for its claim lock keeps

@@ -138,7 +138,12 @@ func (e *ecsEC2Runtime) detachForRelease(ctx context.Context, volumeID, instance
 	defer unlock()
 	// Again, because the lock may have been waited for, and a Start counts itself under it. The
 	// home stays attached and unmounted: that Start mounts it once the mount lock is free.
-	if moved, err := e.startedSince(cctx, gen); err != nil {
+	rctx, cancel := context.WithTimeout(cctx, releaseClaimBudget)
+	defer cancel()
+	if moved, err := e.startedSince(rctx, gen); err != nil {
+		if errors.Is(rctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("%w: read the start count of %s: %w", errSlotNotReady, e.base.name, err)
+		}
 		return homeGuardOf(cctx).outcome(err)
 	} else if moved {
 		// errSlotNotReady: an eviction goes on to the next slot.
@@ -150,26 +155,24 @@ func (e *ecsEC2Runtime) detachForRelease(ctx context.Context, volumeID, instance
 	if err := cmp.Or(homeGuardOf(ctx).check(), homeGuardOf(cctx).check(), cctx.Err()); err != nil {
 		return err
 	}
-	// Bounded, because a Start and a Stop of this workspace wait for the claim lock on a
-	// request. A call cut off may still take effect: this release then reports a failure, so an
-	// eviction does not hand the slot on, and the sweeper does the bookkeeping.
-	dctx, cancel := context.WithTimeout(cctx, releaseDetachBudget)
-	defer cancel()
-	if err := withinOneLook(dctx, func(c context.Context) error {
-		_, err := e.ec2.DetachVolume(c, &ec2.DetachVolumeInput{
-			VolumeId:   aws.String(volumeID),
-			InstanceId: aws.String(instanceID),
-		})
-		return err
+	// A slow detach gives the claim lock back, but is never cut off: it may still take effect,
+	// and the mount lock has to be held until it has, or a Start mounts the home again and then
+	// loses it. So it runs on the mount lock's context.
+	giveBack := time.AfterFunc(releaseClaimBudget, unlock)
+	defer giveBack.Stop()
+	if _, err := e.ec2.DetachVolume(ctx, &ec2.DetachVolumeInput{
+		VolumeId:   aws.String(volumeID),
+		InstanceId: aws.String(instanceID),
 	}); err != nil {
 		return fmt.Errorf("detach %s: %w", volumeID, err)
 	}
 	return nil
 }
 
-// releaseDetachBudget bounds the release's DetachVolume, which AWS normally accepts within a
-// second. A one-look release has oneLookBudget.
-const releaseDetachBudget = 15 * time.Second
+// releaseClaimBudget is how long a release keeps the claim lock for each of its two calls under
+// it, the read of the Start count and the detach. A Start and a Stop of the workspace wait for
+// that lock on a request. AWS normally accepts a detach within a second.
+const releaseClaimBudget = 5 * time.Second
 
 // errSlotNotReady is a release that cannot take the home now: its quarantined slot has not
 // stopped, or something else holds the home's lock. Another slot may do meanwhile.
