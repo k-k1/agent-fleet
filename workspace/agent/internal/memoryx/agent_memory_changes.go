@@ -791,3 +791,6 @@ func agentMemRevert(req agentMemRevertReq, now time.Time) (agentMemWriteResult, 
 	}
 	return agentMemWriteResult{Name: name, Scope: scope, Revision: e.Revision, Commit: rev, Created: !liveOK}, nil
 }
+
+// LooksSecret reports that text holds something the memory secret scan would refuse.
+func LooksSecret(text string) bool { return !agentMemCleanText(text) }

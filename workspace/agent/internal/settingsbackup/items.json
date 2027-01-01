@@ -1,0 +1,1381 @@
+{
+ "prefs": [
+  {
+   "key": "agentEnabled",
+   "items": [
+    {
+     "id": "agents.claude.enabled",
+     "class": "member"
+    },
+    {
+     "id": "agents.codex.enabled",
+     "class": "member"
+    },
+    {
+     "id": "agents.opencode.enabled",
+     "class": "member"
+    },
+    {
+     "id": "agents.agy.enabled",
+     "class": "member"
+    },
+    {
+     "id": "agents.copilot.enabled",
+     "class": "member"
+    },
+    {
+     "id": "agents.pi.enabled",
+     "class": "member"
+    },
+    {
+     "id": "agents.cursor.enabled",
+     "class": "member"
+    },
+    {
+     "id": "agents.grok.enabled",
+     "class": "member"
+    },
+    {
+     "id": "agents.kiro.enabled",
+     "class": "member"
+    },
+    {
+     "id": "agents.muse.enabled",
+     "class": "member"
+    }
+   ]
+  },
+  {
+   "key": "agentLaunchDefaults",
+   "items": [
+    {
+     "id": "agents.claude.route",
+     "class": "careful"
+    },
+    {
+     "id": "agents.claude.model",
+     "class": "careful"
+    },
+    {
+     "id": "agents.claude.effort",
+     "class": "careful"
+    },
+    {
+     "id": "agents.claude.start-mode",
+     "class": "ordinary"
+    },
+    {
+     "id": "agents.claude.permission-prompts",
+     "class": "member"
+    },
+    {
+     "id": "agents.codex.route",
+     "class": "careful"
+    },
+    {
+     "id": "agents.codex.model",
+     "class": "careful"
+    },
+    {
+     "id": "agents.codex.effort",
+     "class": "careful"
+    },
+    {
+     "id": "agents.codex.start-mode",
+     "class": "ordinary"
+    },
+    {
+     "id": "agents.opencode.route",
+     "class": "careful"
+    },
+    {
+     "id": "agents.opencode.model",
+     "class": "careful"
+    },
+    {
+     "id": "agents.opencode.effort",
+     "class": "careful"
+    },
+    {
+     "id": "agents.opencode.start-mode",
+     "class": "ordinary"
+    },
+    {
+     "id": "agents.agy.route",
+     "class": "careful"
+    },
+    {
+     "id": "agents.agy.model",
+     "class": "careful"
+    },
+    {
+     "id": "agents.agy.permission-prompts",
+     "class": "member"
+    },
+    {
+     "id": "agents.copilot.route",
+     "class": "careful"
+    },
+    {
+     "id": "agents.copilot.model",
+     "class": "careful"
+    },
+    {
+     "id": "agents.copilot.effort",
+     "class": "careful"
+    },
+    {
+     "id": "agents.copilot.start-mode",
+     "class": "ordinary"
+    },
+    {
+     "id": "agents.copilot.permission-prompts",
+     "class": "member"
+    },
+    {
+     "id": "agents.pi.route",
+     "class": "careful"
+    },
+    {
+     "id": "agents.cursor.route",
+     "class": "careful"
+    },
+    {
+     "id": "agents.cursor.model",
+     "class": "careful"
+    },
+    {
+     "id": "agents.cursor.start-mode",
+     "class": "ordinary"
+    },
+    {
+     "id": "agents.cursor.permission-prompts",
+     "class": "member"
+    },
+    {
+     "id": "agents.grok.route",
+     "class": "careful"
+    },
+    {
+     "id": "agents.grok.model",
+     "class": "careful"
+    },
+    {
+     "id": "agents.grok.start-mode",
+     "class": "ordinary"
+    },
+    {
+     "id": "agents.kiro.route",
+     "class": "careful"
+    },
+    {
+     "id": "agents.kiro.model",
+     "class": "careful"
+    },
+    {
+     "id": "agents.kiro.start-mode",
+     "class": "ordinary"
+    },
+    {
+     "id": "agents.kiro.permission-prompts",
+     "class": "member"
+    },
+    {
+     "id": "agents.muse.route",
+     "class": "careful"
+    },
+    {
+     "id": "agents.muse.model",
+     "class": "careful"
+    },
+    {
+     "id": "agents.muse.effort",
+     "class": "careful"
+    },
+    {
+     "id": "agents.lcpp.route",
+     "class": "careful"
+    },
+    {
+     "id": "agents.lcpp.model",
+     "class": "careful"
+    },
+    {
+     "id": "agents.lcpp.permission-prompts",
+     "class": "member"
+    }
+   ]
+  },
+  {
+   "key": "agentMemory",
+   "items": [
+    {
+     "id": "memory.enabled",
+     "class": "member"
+    }
+   ]
+  },
+  {
+   "key": "aiAssistOrder",
+   "items": [
+    {
+     "id": "aiassist.agent-order",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "aiFeatureAgents",
+   "items": [
+    {
+     "id": "aiassist.title.session.agent",
+     "class": "careful"
+    },
+    {
+     "id": "aiassist.title.chat.agent",
+     "class": "careful"
+    },
+    {
+     "id": "aiassist.branch.suggest.agent",
+     "class": "careful"
+    },
+    {
+     "id": "aiassist.suggest.session.agent",
+     "class": "careful"
+    },
+    {
+     "id": "aiassist.suggest.chat.agent",
+     "class": "careful"
+    },
+    {
+     "id": "aiassist.suggest.edit.agent",
+     "class": "careful"
+    },
+    {
+     "id": "aiassist.plan.update.agent",
+     "class": "careful"
+    },
+    {
+     "id": "aiassist.translate.mirror.agent",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "aiFeatureModels",
+   "items": [
+    {
+     "id": "aiassist.title.session.model",
+     "class": "careful"
+    },
+    {
+     "id": "aiassist.title.chat.model",
+     "class": "careful"
+    },
+    {
+     "id": "aiassist.branch.suggest.model",
+     "class": "careful"
+    },
+    {
+     "id": "aiassist.suggest.session.model",
+     "class": "careful"
+    },
+    {
+     "id": "aiassist.suggest.chat.model",
+     "class": "careful"
+    },
+    {
+     "id": "aiassist.suggest.edit.model",
+     "class": "careful"
+    },
+    {
+     "id": "aiassist.plan.update.model",
+     "class": "careful"
+    },
+    {
+     "id": "aiassist.translate.mirror.model",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "aiProseModels",
+   "items": [
+    {
+     "id": "aiassist.prose-model.claude",
+     "class": "careful"
+    },
+    {
+     "id": "aiassist.prose-model.codex",
+     "class": "careful"
+    },
+    {
+     "id": "aiassist.prose-model.opencode",
+     "class": "careful"
+    },
+    {
+     "id": "aiassist.prose-model.cursor",
+     "class": "careful"
+    },
+    {
+     "id": "aiassist.prose-model.agy",
+     "class": "careful"
+    },
+    {
+     "id": "aiassist.prose-model.muse",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "aiShortModels",
+   "items": [
+    {
+     "id": "aiassist.short-model.claude",
+     "class": "careful"
+    },
+    {
+     "id": "aiassist.short-model.codex",
+     "class": "careful"
+    },
+    {
+     "id": "aiassist.short-model.opencode",
+     "class": "careful"
+    },
+    {
+     "id": "aiassist.short-model.cursor",
+     "class": "careful"
+    },
+    {
+     "id": "aiassist.short-model.agy",
+     "class": "careful"
+    },
+    {
+     "id": "aiassist.short-model.muse",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "assistantAgentOrder",
+   "items": [
+    {
+     "id": "assistant.agent-order",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "assistantAutoCompact",
+   "items": [
+    {
+     "id": "assistant.compact",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "assistantAutoCompactTokens",
+   "items": [
+    {
+     "id": "assistant.compact-at",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "assistantAutoPilot",
+   "items": [
+    {
+     "id": "assistant.auto-pilot",
+     "class": "member"
+    }
+   ]
+  },
+  {
+   "key": "assistantAutoResume",
+   "items": [
+    {
+     "id": "assistant.auto-resume",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "assistantAutoTurn",
+   "items": [
+    {
+     "id": "assistant.auto-reply",
+     "class": "member"
+    }
+   ]
+  },
+  {
+   "key": "assistantAutoTurnDelay",
+   "items": [
+    {
+     "id": "assistant.auto-reply-delay",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "assistantAutoTurnLimit",
+   "items": [
+    {
+     "id": "assistant.auto-reply-limit",
+     "class": "member"
+    }
+   ]
+  },
+  {
+   "key": "assistantAutoTurnModel",
+   "items": [
+    {
+     "id": "assistant.auto-reply-model",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "assistantModels",
+   "items": [
+    {
+     "id": "assistant.model.claude",
+     "class": "careful"
+    },
+    {
+     "id": "assistant.model.codex",
+     "class": "careful"
+    },
+    {
+     "id": "assistant.model.opencode",
+     "class": "careful"
+    },
+    {
+     "id": "assistant.model.cursor",
+     "class": "careful"
+    },
+    {
+     "id": "assistant.model.agy",
+     "class": "careful"
+    },
+    {
+     "id": "assistant.model.muse",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "assistantOutputTailKiB",
+   "items": [
+    {
+     "id": "assistant.output-limit",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "assistantQuietCompletion",
+   "items": [
+    {
+     "id": "assistant.quiet-reports",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "assistantReplySuggestEnabled",
+   "items": [
+    {
+     "id": "aiassist.suggest.chat.enabled",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "assistantTitleSuggest",
+   "items": [
+    {
+     "id": "aiassist.title.chat.enabled",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "autoTitleSuggest",
+   "items": [
+    {
+     "id": "aiassist.title.session.enabled",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "branchSuggestEnabled",
+   "items": [
+    {
+     "id": "aiassist.branch.suggest.enabled",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "chatFont",
+   "items": [
+    {
+     "id": "display.session-font",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "chatSize",
+   "items": [
+    {
+     "id": "display.session-font-size",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "childIdleNotify",
+   "items": [
+    {
+     "id": "notifications.turn-child.unread",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "cjkFont",
+   "items": [
+    {
+     "id": "display.cjk-font",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "claudeAbortAutoResume",
+   "items": [
+    {
+     "id": "agents.claude.resume-cut-off",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "claudeCustomModels",
+   "items": [
+    {
+     "id": "agents.claude.custom-models",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "claudeLimitResumeMode",
+   "items": [
+    {
+     "id": "agents.claude.resume-after-limit",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "codexRememberDefaults",
+   "items": [
+    {
+     "id": "agents.codex.remember-defaults",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "editSuggestEnabled",
+   "items": [
+    {
+     "id": "aiassist.suggest.edit.enabled",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "expandThinking",
+   "items": [
+    {
+     "id": "agents.claude.thinking",
+     "class": "ordinary"
+    },
+    {
+     "id": "agents.codex.thinking",
+     "class": "ordinary"
+    },
+    {
+     "id": "agents.opencode.thinking",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "externalMemory",
+   "items": [
+    {
+     "id": "memory.outside",
+     "class": "member"
+    }
+   ]
+  },
+  {
+   "key": "goCacheAutoTrim",
+   "items": [
+    {
+     "id": "machine.go-cache",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "hiddenModels",
+   "items": [
+    {
+     "id": "agents.claude.hidden-models",
+     "class": "careful"
+    },
+    {
+     "id": "agents.codex.hidden-models",
+     "class": "careful"
+    },
+    {
+     "id": "agents.opencode.hidden-models",
+     "class": "careful"
+    },
+    {
+     "id": "agents.agy.hidden-models",
+     "class": "careful"
+    },
+    {
+     "id": "agents.copilot.hidden-models",
+     "class": "careful"
+    },
+    {
+     "id": "agents.cursor.hidden-models",
+     "class": "careful"
+    },
+    {
+     "id": "agents.grok.hidden-models",
+     "class": "careful"
+    },
+    {
+     "id": "agents.kiro.hidden-models",
+     "class": "careful"
+    },
+    {
+     "id": "agents.muse.hidden-models",
+     "class": "careful"
+    },
+    {
+     "id": "agents.lcpp.hidden-models",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "iconSet",
+   "items": [
+    {
+     "id": "display.icon-set",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "imageGeneration",
+   "items": [
+    {
+     "id": "imagegen.enabled",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "imageProviderOrder",
+   "items": [
+    {
+     "id": "imagegen.provider-order",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "keybindings",
+   "items": [
+    {
+     "id": "keys.shortcuts",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "lcppEnabled",
+   "items": [
+    {
+     "id": "agents.lcpp.enabled",
+     "class": "member"
+    }
+   ]
+  },
+  {
+   "key": "lineNumbers",
+   "items": [
+    {
+     "id": "display.line-numbers",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "locale",
+   "items": [
+    {
+     "id": "display.language",
+     "class": "member"
+    }
+   ]
+  },
+  {
+   "key": "markdownCodeWrap",
+   "items": [
+    {
+     "id": "display.markdown-wrap",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "memoryConsolidation",
+   "items": [
+    {
+     "id": "memory.tidy-up",
+     "class": "member"
+    }
+   ]
+  },
+  {
+   "key": "memoryLintSchedule",
+   "items": [
+    {
+     "id": "memory.lint",
+     "class": "member"
+    }
+   ]
+  },
+  {
+   "key": "minimap",
+   "items": [
+    {
+     "id": "display.minimap",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "mirrorAutoTranslate",
+   "items": [
+    {
+     "id": "aiassist.auto-translate",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "mirrorSend",
+   "items": [
+    {
+     "id": "keys.send-key",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "mirrorTranslateEnabled",
+   "items": [
+    {
+     "id": "aiassist.translate.mirror.enabled",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "museContributorMode",
+   "items": [
+    {
+     "id": "agents.muse.contributor",
+     "class": "member"
+    }
+   ]
+  },
+  {
+   "key": "notifyUnread",
+   "items": [
+    {
+     "id": "notifications.turn-own.unread",
+     "class": "careful"
+    },
+    {
+     "id": "notifications.usage-reset.unread",
+     "class": "careful"
+    },
+    {
+     "id": "notifications.session-report.unread",
+     "class": "careful"
+    },
+    {
+     "id": "notifications.pull-request.unread",
+     "class": "careful"
+    },
+    {
+     "id": "notifications.rate-limit.unread",
+     "class": "careful"
+    },
+    {
+     "id": "notifications.schedule.unread",
+     "class": "careful"
+    },
+    {
+     "id": "notifications.terminal.unread",
+     "class": "careful"
+    },
+    {
+     "id": "notifications.assistant.unread",
+     "class": "careful"
+    },
+    {
+     "id": "notifications.other.unread",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "nyanSpinner",
+   "items": [
+    {
+     "id": "display.nyan-spinner",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "opencodeCatalog",
+   "items": [
+    {
+     "id": "credentials.opencode.enabled",
+     "class": "member"
+    },
+    {
+     "id": "credentials.opencode.usage",
+     "class": "member"
+    }
+   ]
+  },
+  {
+   "key": "outputLanguage",
+   "items": [
+    {
+     "id": "assistant.reply-language",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "peerMessaging",
+   "items": [
+    {
+     "id": "sessions.messages",
+     "class": "member"
+    }
+   ]
+  },
+  {
+   "key": "planUpdateEnabled",
+   "items": [
+    {
+     "id": "aiassist.plan.update.enabled",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "prFeedback",
+   "items": [
+    {
+     "id": "sessions.pr-feedback",
+     "class": "member"
+    }
+   ]
+  },
+  {
+   "key": "quickRepliesEnabled",
+   "items": [
+    {
+     "id": "keys.reply-suggestions",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "rateLimitAutoResume",
+   "items": [
+    {
+     "id": "agents.codex.resume-after-limit",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "readerFont",
+   "items": [
+    {
+     "id": "display.reader-font",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "readerSize",
+   "items": [
+    {
+     "id": "display.reader-font-size",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "regionFormat",
+   "items": [
+    {
+     "id": "display.region-format",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "replySuggestEnabled",
+   "items": [
+    {
+     "id": "aiassist.suggest.session.enabled",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "sessionFleetSpawn",
+   "items": [
+    {
+     "id": "sessions.start-sessions",
+     "class": "member"
+    }
+   ]
+  },
+  {
+   "key": "sessionSearch",
+   "items": [
+    {
+     "id": "sessions.search",
+     "class": "member"
+    }
+   ]
+  },
+  {
+   "key": "sessionSpawnChildLimit",
+   "items": [
+    {
+     "id": "sessions.child-limit",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "sessionSpendCapUsd",
+   "items": [
+    {
+     "id": "sessions.budget",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "sessionStoppedArchiveDays",
+   "items": [
+    {
+     "id": "sessions.archive-stopped",
+     "class": "careful"
+    }
+   ]
+  },
+  {
+   "key": "shellTermPassthrough",
+   "items": [
+    {
+     "id": "keys.shell-passthrough",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "ssmHostColors",
+   "items": [
+    {
+     "id": "ssm.host-color",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "streamReplies",
+   "items": [
+    {
+     "id": "agents.claude.stream",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "tabSize",
+   "items": [
+    {
+     "id": "display.tab-width",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "termCtrlCV",
+   "items": [
+    {
+     "id": "display.terminal-copy-paste",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "termFont",
+   "items": [
+    {
+     "id": "display.terminal-font",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "terminalPriority",
+   "items": [
+    {
+     "id": "keys.terminal-priority",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "termSize",
+   "items": [
+    {
+     "id": "display.terminal-font-size",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "timeZone",
+   "items": [
+    {
+     "id": "display.time-zone",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "ttsAbbrevCode",
+   "items": [
+    {
+     "id": "tts.shorten-code",
+     "class": "member"
+    }
+   ]
+  },
+  {
+   "key": "ttsAutoReadAllPanes",
+   "items": [
+    {
+     "id": "tts.read-all-panes",
+     "class": "member"
+    }
+   ]
+  },
+  {
+   "key": "ttsAutoReadMirror",
+   "items": [
+    {
+     "id": "tts.read-replies",
+     "class": "member"
+    }
+   ]
+  },
+  {
+   "key": "ttsBackgroundPlayback",
+   "items": [
+    {
+     "id": "tts.background",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "ttsBackgroundVolume",
+   "items": [
+    {
+     "id": "tts.background-volume",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "ttsCacheSec",
+   "items": [
+    {
+     "id": "tts.cache",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "ttsEmotion",
+   "items": [
+    {
+     "id": "tts.emotion",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "ttsEnglishKana",
+   "items": [
+    {
+     "id": "tts.english-kana",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "ttsLang",
+   "items": [
+    {
+     "id": "tts.language",
+     "class": "member"
+    }
+   ]
+  },
+  {
+   "key": "ttsParticlePause",
+   "items": [
+    {
+     "id": "tts.particle-pause",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "ttsProvider",
+   "items": [
+    {
+     "id": "tts.engine",
+     "class": "member"
+    }
+   ]
+  },
+  {
+   "key": "ttsReadPending",
+   "items": [
+    {
+     "id": "tts.read-questions",
+     "class": "member"
+    }
+   ]
+  },
+  {
+   "key": "ttsSpeed",
+   "items": [
+    {
+     "id": "tts.speed",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "ttsStereoByPane",
+   "items": [
+    {
+     "id": "tts.stereo",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "ttsSummaryRead",
+   "items": [
+    {
+     "id": "tts.summarize",
+     "class": "member"
+    }
+   ]
+  },
+  {
+   "key": "ttsUserDict",
+   "items": [
+    {
+     "id": "tts.dictionary",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "ttsVoicePerSession",
+   "items": [
+    {
+     "id": "tts.voice-per-session",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "ttsVoicePolly",
+   "items": [
+    {
+     "id": "tts.polly-voice",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "ttsVoicePool",
+   "items": [
+    {
+     "id": "tts.voice-pool",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "ttsVoiceVoicevox",
+   "items": [
+    {
+     "id": "tts.voicevox-voice",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "ttsWorkRead",
+   "items": [
+    {
+     "id": "tts.read-work",
+     "class": "member"
+    }
+   ]
+  },
+  {
+   "key": "ttsWorkVolume",
+   "items": [
+    {
+     "id": "tts.work-volume",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "ttsZundamonVolume",
+   "items": [
+    {
+     "id": "tts.zundamon-volume",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "viewerFont",
+   "items": [
+    {
+     "id": "display.viewer-font",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "viewerSize",
+   "items": [
+    {
+     "id": "display.viewer-font-size",
+     "class": "ordinary"
+    }
+   ]
+  },
+  {
+   "key": "wrap",
+   "items": [
+    {
+     "id": "display.wrap",
+     "class": "ordinary"
+    }
+   ]
+  }
+ ],
+ "instructions": [
+  {
+   "key": "enabled",
+   "items": [
+    {
+     "id": "instructions.enabled",
+     "class": "member"
+    }
+   ]
+  },
+  {
+   "key": "text",
+   "items": [
+    {
+     "id": "instructions.text",
+     "class": "member"
+    }
+   ]
+  },
+  {
+   "key": "targets",
+   "items": [
+    {
+     "id": "instructions.targets",
+     "class": "member"
+    }
+   ]
+  }
+ ],
+ "left_out": [
+  "agentSkillCuration",
+  "browserTimeZone",
+  "defaultModel",
+  "launchHistory",
+  "launchTemplates",
+  "quickReplies",
+  "quickRepliesHidden",
+  "quickRepliesPinned",
+  "railViewsOff",
+  "readerVertical",
+  "readerVoice",
+  "ssmHostUsage",
+  "usageChipsFolded",
+  "usageChipsPinned",
+  "workingSets",
+  "workItemBranchTemplate",
+  "workItemRepoMap"
+ ]
+}

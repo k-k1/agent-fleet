@@ -123,3 +123,11 @@ The agent instructions (text, switch, targets) are saved by one conditional edit
 - **Downgrading is unsupported** as everywhere else; an Agent from before this change does not read the journal, so a save it had not finished shows there as the older state.
 - A value that already equals the new one is not a conflict, so that an edit whose answer was lost can be sent again.
 - What the check does not cover: a session that writes the files between the check and the commit, which takes no lock.
+
+## Note, 2027-01-02 (order 3, automatic copies, #7645)
+
+Decision 7 is built as `internal/settingsbackup`.
+
+- **The part of the list the Agent uses** is `items.json`, made from `items/agentBackup.ts`: a preference is in it when every item that writes it is held in the preferences and may be in a file. Preferences that no item names are in no copy.
+- **The hour** runs from the last change of something a copy holds, kept as the time of a marker file.
+- **Today's import** writes through the saves of the member's own editing, so it asks for its copy first (`POST /settings-backup`) and stops without one. That route takes the member's mark: it changes no setting, but each call can push an older copy out. The restore of the next part calls the same function inside its own write.
