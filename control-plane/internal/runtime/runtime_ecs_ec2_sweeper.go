@@ -522,9 +522,9 @@ func (f *ecsEC2Factory) sweepFreeSlots(ctx context.Context, homes []ec2types.Vol
 // home stays on its box until the box has stopped.
 const quarantineStopGrace = quarantineCleanupBudget + quarantineStopBudget
 
-// quarantineSweepBudget bounds sweepQuarantinedSlots as a whole. What it does not reach, the
-// next pass does. quarantineSweepBoxBudget bounds one box in it, so that one AWS does not
-// answer for does not keep the ones after it running.
+// quarantineSweepBudget bounds sweepQuarantinedSlots as a whole, its listing included. What it
+// does not reach waits for the next pass, which lists again. quarantineSweepBoxBudget bounds
+// one box in it, so that one AWS does not answer for leaves time for the ones after it.
 const (
 	quarantineSweepBudget    = time.Minute
 	quarantineSweepBoxBudget = 15 * time.Second
@@ -554,25 +554,30 @@ func (f *ecsEC2Factory) sweepQuarantinedSlots(ctx context.Context) {
 		return
 	}
 	for _, id := range due {
+		if ctx.Err() != nil {
+			log.Printf("ecs-ec2 sweep: out of time for the quarantined slots; the rest waits for the next pass")
+			return
+		}
 		if err := f.stopQuarantinedWithoutHome(ctx, id); err != nil {
 			log.Printf("ecs-ec2 sweep: the quarantined slot %s is not stopped in this pass: %v", id, err)
 		}
 	}
 }
 
-// stopQuarantinedWithoutHome stops one slot of sweepQuarantinedSlots, after both reads again:
-// the boxes before it may have taken a while, and meanwhile another CP may have stopped this
-// one and a person started it, or put it back to af-role=slot. The homes are read last. A box
-// back in service can take one at once, and the read of the box may still answer with the old
-// role (EC2 tags are eventually consistent).
+// stopQuarantinedWithoutHome stops one slot of sweepQuarantinedSlots, after looking again: the
+// boxes before it may have taken a while, and meanwhile another CP may have stopped this one
+// and a person started it, or put it back to af-role=slot.
+//
+// The box is looked at on both sides of the homes. Before them, because a box back in service
+// can take a home while EC2 still answers with the old role (tags are eventually consistent);
+// after them, because one put back since the first look may have been chosen by a Start that
+// has not attached its home yet.
 func (f *ecsEC2Factory) stopQuarantinedWithoutHome(ctx context.Context, id string) error {
 	ctx, cancel := context.WithTimeout(ctx, quarantineSweepBoxBudget)
 	defer cancel()
-	still, err := f.quarantinedSlotsToStop(ctx, id)
-	if err != nil {
+	if still, err := f.quarantinedSlotsToStop(ctx, id); err != nil {
 		return fmt.Errorf("read the slot: %w", err)
-	}
-	if len(still) == 0 {
+	} else if len(still) == 0 {
 		return nil
 	}
 	busy, err := f.probeRuntime().occupiedInstances(ctx)
@@ -580,6 +585,11 @@ func (f *ecsEC2Factory) stopQuarantinedWithoutHome(ctx context.Context, id strin
 		return fmt.Errorf("read the slot occupancy: %w", err) // unknown is never a reason to stop
 	}
 	if busy[id] {
+		return nil
+	}
+	if still, err := f.quarantinedSlotsToStop(ctx, id); err != nil {
+		return fmt.Errorf("read the slot again: %w", err)
+	} else if len(still) == 0 {
 		return nil
 	}
 	log.Printf("ecs-ec2 sweep: the quarantined slot %s still runs with no home on it; stopping it", id)

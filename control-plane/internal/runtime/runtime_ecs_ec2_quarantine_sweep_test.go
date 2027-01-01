@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -244,9 +245,9 @@ func TestECSEC2SweeperLooksAgainBeforeEachQuarantineStop(t *testing.T) {
 	}
 }
 
-// A box put back in service can take a home while the last look at it still answers with the
-// old role. The homes are read after that look.
-func TestECSEC2SweeperAsksForTheHomesAfterTheLastLookAtTheBox(t *testing.T) {
+// A box put back in service can take a home while a look at it still answers with the old
+// role. The homes are read after that look.
+func TestECSEC2SweeperAsksForTheHomesAfterALookAtTheBox(t *testing.T) {
 	h := orphanHarness(t, time.Hour)
 	f := h.factory()
 	looks := 0
@@ -258,16 +259,38 @@ func TestECSEC2SweeperAsksForTheHomesAfterTheLastLookAtTheBox(t *testing.T) {
 		return out, err, true
 	}}
 	f.sweepQuarantinedSlots(context.Background())
-	if looks != 2 {
-		t.Fatalf("positive control: looked at the box %d times, want the listing and the last look", looks)
+	if looks < 2 {
+		t.Fatalf("positive control: looked at the box %d times", looks)
 	}
 	if got := stoppedInstances(h); len(got) != 0 {
 		t.Errorf("StopInstances = %v although a home landed before the homes were read", got)
 	}
 }
 
-// One box AWS refuses or never answers for does not keep the other one running, whichever
-// comes first in the listing.
+// A box put back to af-role=slot after the first look may have been chosen by a Start that has
+// not attached its home yet: the homes show nothing, only the box does.
+func TestECSEC2SweeperLooksAtTheBoxAgainAfterTheHomes(t *testing.T) {
+	h := orphanHarness(t, time.Hour)
+	f := h.factory()
+	looks := 0
+	f.ec2 = describeWrap{ec2API: h.ec2, describe: func(ctx context.Context, in *ec2.DescribeInstancesInput) (*ec2.DescribeInstancesOutput, error, bool) {
+		out, err := h.ec2.DescribeInstances(ctx, in)
+		if looks++; looks == 2 {
+			h.ec2.setInstanceTag("i-bad", EC2TagRole, ec2RoleSlot)
+		}
+		return out, err, true
+	}}
+	f.sweepQuarantinedSlots(context.Background())
+	if looks < 2 {
+		t.Fatalf("positive control: looked at the box %d times", looks)
+	}
+	if got := stoppedInstances(h); len(got) != 0 {
+		t.Errorf("StopInstances = %v although the box was back in service before the homes were read", got)
+	}
+}
+
+// One box AWS refuses or never answers for does not keep the other one running. The listing is
+// put in order, so that the stuck one comes first in one case and last in the other.
 func TestECSEC2SweeperOneStuckQuarantinedSlotDoesNotHoldTheNext(t *testing.T) {
 	look := func(in *ec2.DescribeInstancesInput) string {
 		for _, f := range in.Filters {
@@ -285,12 +308,18 @@ func TestECSEC2SweeperOneStuckQuarantinedSlotDoesNotHoldTheNext(t *testing.T) {
 					f := h.factory()
 					asked := 0
 					f.ec2 = stuckStop{stuck: stuck, never: tc == "its stop is never answered", asked: &asked,
-						ec2API: describeWrap{ec2API: h.ec2, describe: func(_ context.Context, in *ec2.DescribeInstancesInput) (*ec2.DescribeInstancesOutput, error, bool) {
+						ec2API: describeWrap{ec2API: h.ec2, describe: func(ctx context.Context, in *ec2.DescribeInstancesInput) (*ec2.DescribeInstancesOutput, error, bool) {
 							if tc == "its look is refused" && look(in) == stuck {
 								asked++
 								return nil, errors.New("throttled"), true
 							}
-							return nil, nil, false
+							out, err := h.ec2.DescribeInstances(ctx, in)
+							for _, r := range out.Reservations {
+								slices.SortFunc(r.Instances, func(a, b ec2types.Instance) int {
+									return strings.Compare(aws.ToString(a.InstanceId), aws.ToString(b.InstanceId))
+								})
+							}
+							return out, err, true
 						}}}
 					f.sweepQuarantinedSlots(context.Background())
 					if asked != 1 {
@@ -324,13 +353,14 @@ func (w stuckStop) StopInstances(ctx context.Context, in *ec2.StopInstancesInput
 	return w.ec2API.StopInstances(ctx, in, o...)
 }
 
-// A read that fails stops nothing, whichever of the three it is.
+// A read that fails stops nothing, whichever it is.
 func TestECSEC2SweeperStopsNoQuarantinedSlotOnAFailedRead(t *testing.T) {
 	for name, set := range map[string]func(*ec2Harness){
-		"none fails":    func(*ec2Harness) {},
-		"the occupancy": func(h *ec2Harness) { h.ec2.describeVolumesErr = errors.New("throttled") },
-		"the listing":   func(h *ec2Harness) { h.ec2.describeInstancesErr = failFrom(1) },
-		"the last look": func(h *ec2Harness) { h.ec2.describeInstancesErr = failFrom(2) },
+		"none fails":                func(*ec2Harness) {},
+		"the occupancy":             func(h *ec2Harness) { h.ec2.describeVolumesErr = errors.New("throttled") },
+		"the listing":               func(h *ec2Harness) { h.ec2.describeInstancesErr = failFrom(1) },
+		"the look before the homes": func(h *ec2Harness) { h.ec2.describeInstancesErr = failFrom(2) },
+		"the look after them":       func(h *ec2Harness) { h.ec2.describeInstancesErr = failFrom(3) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := orphanHarness(t, time.Hour)
