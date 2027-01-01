@@ -1358,5 +1358,24 @@
     }
    ]
   }
+ ],
+ "left_out": [
+  "agentSkillCuration",
+  "browserTimeZone",
+  "defaultModel",
+  "launchHistory",
+  "launchTemplates",
+  "quickReplies",
+  "quickRepliesHidden",
+  "quickRepliesPinned",
+  "railViewsOff",
+  "readerVertical",
+  "readerVoice",
+  "ssmHostUsage",
+  "usageChipsFolded",
+  "usageChipsPinned",
+  "workingSets",
+  "workItemBranchTemplate",
+  "workItemRepoMap"
  ]
 }

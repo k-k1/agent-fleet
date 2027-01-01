@@ -443,13 +443,23 @@ function changesAgentPrefs(merged: Record<string, unknown>): boolean {
   );
 }
 
+// Go's unicode.IsSpace, which is not what trim() strips.
+const BLANK = /^[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*$/;
+
+// What the Agent would store for `text` (userinstr's normalize and stored): any other difference
+// from the present body is a write.
+function storedText(text: string): string {
+  const t = text.replace(/\r\n/g, "\n");
+  if (BLANK.test(t)) return "";
+  return t.endsWith("\n") ? t : t + "\n";
+}
+
 // Whether the file's instructions differ from the ones read here. Unread counts as different.
 function changesInstructions(seen: UserNotes | null, file: InstructionsSection): boolean {
   if (!seen) return true;
   const edit = instructionsEdit(seen, file);
-  const body = (t: string) => t.replace(/\r\n/g, "\n").trimEnd();
   return (
-    (!!edit.text && body(edit.text.was) !== body(edit.text.now)) ||
+    (!!edit.text && edit.text.was !== storedText(edit.text.now)) ||
     (!!edit.enabled && edit.enabled.was !== edit.enabled.now) ||
     Object.values(edit.targets ?? {}).some((c) => c.was !== c.now)
   );

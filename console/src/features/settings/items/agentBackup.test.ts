@@ -3,10 +3,10 @@
 //   AF_UPDATE_BACKUP_ITEMS=1 npx vitest run --project=node src/features/settings/items/agentBackup.test.ts
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { backupInstructions, backupPrefs } from "./agentBackup.ts";
+import { backupInstructions, backupPrefs, leftOutPrefs } from "./agentBackup.ts";
 
 const FILE = new URL("../../../../../workspace/agent/internal/settingsbackup/items.json", import.meta.url);
-const doc = () => JSON.stringify({ prefs: backupPrefs(), instructions: backupInstructions() }, null, 1) + "\n";
+const doc = () => JSON.stringify({ prefs: backupPrefs(), instructions: backupInstructions(), left_out: leftOutPrefs() }, null, 1) + "\n";
 
 describe("the part of the list the Agent's backup uses", () => {
   it("is the one checked in", () => {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -108,7 +109,7 @@ func TestACopyHoldsOnlyWhatTheListAllows(t *testing.T) {
 	if len(f.Prefs) != 1 || f.Prefs["termSize"] != 13.0 || f.Instructions.Text != nil || f.Instructions.Enabled == nil || *f.Instructions.Enabled {
 		t.Fatalf("file: %+v", f)
 	}
-	for _, name := range []string{"connections", "mcp_servers", "learned_replies", "secret_scan:prefs.ttsUserDict", "secret_scan:instructions.text", "not_listed:prefs.notAKey", "not_listed:prefs.quickReplies"} {
+	for _, name := range []string{"connections", "mcp_servers", "learned_replies", "secret_scan:prefs.ttsUserDict", "secret_scan:instructions.text", "not_listed_preferences", "not_listed:prefs.quickReplies"} {
 		if !slices.Contains(f.LeftOut, name) {
 			t.Errorf("left_out lacks %s: %v", name, f.LeftOut)
 		}
@@ -310,5 +311,43 @@ func TestTheFolderIsTheMembersAloneAndAnUndurableCopyIsTakenBack(t *testing.T) {
 	}
 	if got := copies(t); len(got) != 1 {
 		t.Fatalf("a copy that failed is listed: %+v", got)
+	}
+}
+
+func TestAnUnknownKeyIsNotWritten(t *testing.T) {
+	clock(t)
+	if _, err := Before(ReasonImport, prefs("someone@example.com", 1, "launchTemplates", 2)); err != nil {
+		t.Fatal(err)
+	}
+	got := copies(t)
+	b, err := os.ReadFile(filepath.Join(Dir(), got[0].Name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	left := read(t, got[0]).LeftOut
+	if strings.Contains(string(b), "someone") || !slices.Contains(left, "not_listed_preferences") || !slices.Contains(left, "not_listed:prefs.launchTemplates") {
+		t.Fatalf("%s", b)
+	}
+}
+
+// A copy reported made is one the list shows, and nothing is removed for one that is not.
+func TestNumbersUsedUp(t *testing.T) {
+	at := clock(t)
+	for i := range keepBefore {
+		*at = at.Add(time.Minute)
+		if _, err := Before(ReasonImport, prefs("termSize", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	last := fmt.Sprintf("%s%d-%s-%s%s", prefix, uint64(maxSeq-1), at.Format(timeFormat), ReasonImport, suffix)
+	if err := os.WriteFile(filepath.Join(Dir(), last), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	had := copies(t)
+	if name, err := Before(ReasonImport, prefs("termSize", 99)); err == nil {
+		t.Fatalf("reported made: %s", name)
+	}
+	if got := copies(t); !slices.Equal(got, had) {
+		t.Fatalf("copies changed: %d of %d", len(got), len(had))
 	}
 }

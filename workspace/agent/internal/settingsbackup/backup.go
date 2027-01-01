@@ -66,6 +66,8 @@ var itemsJSON []byte
 type itemList struct {
 	Prefs        []listed `json:"prefs"`
 	Instructions []listed `json:"instructions"`
+	// LeftOut are the preferences in no copy that a file may name.
+	LeftOut []string `json:"left_out"`
 }
 
 type listed struct {
@@ -98,12 +100,15 @@ func allowedKeys(ls []listed) map[string]bool {
 	return out
 }
 
-var allowed = sync.OnceValues(func() (prefs, instructions map[string]bool) {
-	var l itemList
+var items = sync.OnceValue(func() (l itemList) {
 	if err := json.Unmarshal(itemsJSON, &l); err != nil {
 		panic("settingsbackup: items.json: " + err.Error())
 	}
-	return allowedKeys(l.Prefs), allowedKeys(l.Instructions)
+	return l
+})
+
+var allowed = sync.OnceValues(func() (prefs, instructions map[string]bool) {
+	return allowedKeys(items().Prefs), allowedKeys(items().Instructions)
 })
 
 // State is what the Agent holds, as read for a copy or about to be written.
@@ -197,12 +202,21 @@ func build(before State, reason string, at time.Time) File {
 		leftOut = append(leftOut, "secret_scan:instructions.text")
 	}
 	// A preference no item of the list allows is named too, so that the file does not pass for all
-	// of them.
+	// of them. Only a known name is written: any other key can be anything, a secret included.
 	keys, _ := allowed()
+	known := items().LeftOut
+	unknown := false
 	for k := range before.Prefs {
-		if !keys[k] && !memoryx.LooksSecret(k) {
+		switch {
+		case keys[k]:
+		case slices.Contains(known, k):
 			leftOut = append(leftOut, "not_listed:prefs."+k)
+		default:
+			unknown = true
 		}
+	}
+	if unknown {
+		leftOut = append(leftOut, "not_listed_preferences")
 	}
 	sort.Strings(leftOut[len(LeftOut):])
 	return File{Version: Version, At: at.Format(time.RFC3339), Reason: reason, Prefs: prefs, Instructions: in, LeftOut: leftOut}
@@ -363,6 +377,10 @@ func create(at time.Time, reason string, b []byte) (string, error) {
 	}
 	for range 100 {
 		seq++
+		// A name list() would pass over must not be reported made, nor older copies removed for it.
+		if seq >= maxSeq {
+			return "", errors.New("the copy numbers are used up")
+		}
 		name := fmt.Sprintf("%s%012d-%s-%s%s", prefix, seq, at.Format(timeFormat), reason, suffix)
 		path := filepath.Join(Dir(), name)
 		err = os.Link(tmp.Name(), path)

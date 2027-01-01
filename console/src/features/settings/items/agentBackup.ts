@@ -1,5 +1,6 @@
 // What of the list the Agent's own copies hold (ADR 0160 decision 7): the preferences and the
 // instructions that an item allows in a file. internal/settingsbackup/items.json is made from this.
+import { DEFAULTS, isDeviceLocalSetting } from "../../../lib/settings/prefs.ts";
 import { SETTINGS_ITEMS } from "./index.ts";
 import type { SettingsItem } from "./types.ts";
 
@@ -31,4 +32,13 @@ export function backupInstructions(): BackupEntry[] {
   return values
     .filter((i) => i.section === "instructions" && i.holder === "agent" && i.file === "yes")
     .map((i) => entry(i.id.slice("instructions.".length), [i]));
+}
+
+/** The synced preferences that are in no copy, by name: the only names a copy may write as left out,
+ *  as any other key of the stored file is whatever somebody put there. */
+export function leftOutPrefs(): string[] {
+  const kept = new Set(backupPrefs().map((e) => e.key));
+  return (Object.keys(DEFAULTS) as (keyof typeof DEFAULTS)[])
+    .filter((k) => !kept.has(k) && !isDeviceLocalSetting(k))
+    .sort((a, b) => a.localeCompare(b, "en"));
 }

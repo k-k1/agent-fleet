@@ -130,4 +130,4 @@ Decision 7 is built as `internal/settingsbackup`.
 
 - **The part of the list the Agent uses** is `items.json`, made from `items/agentBackup.ts`: a preference is in it when every item that writes it is held in the preferences and may be in a file. Preferences that no item names are in no copy.
 - **The hour** runs from the last change of something a copy holds, kept as the time of a marker file.
-- **Today's import** writes through the saves of the member's own editing, so it asks for its copy first (`POST /settings-backup`, unsigned: it changes no setting) and stops without one. The restore of the next part calls the same function inside its own write.
+- **Today's import** writes through the saves of the member's own editing, so it asks for its copy first (`POST /settings-backup`) and stops without one. That route takes the member's mark: it changes no setting, but each call can push an older copy out. The restore of the next part calls the same function inside its own write.
