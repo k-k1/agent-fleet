@@ -31,7 +31,10 @@ type Source struct {
 
 	// Stopped is why the source is not read any more, until it is run by hand and saved again.
 	Stopped string `json:"stopped,omitempty"`
-	Fails   int    `json:"fails,omitempty"`
+	// LastMark is the mark of the result the attempt at LastRun left, empty when it left none: an
+	// older result must not pass for one of that attempt.
+	LastMark string `json:"lastMark,omitempty"`
+	Fails    int    `json:"fails,omitempty"`
 	// Last is why the latest read failed, "" when it did not.
 	Last    string `json:"last,omitempty"`
 	LastRun int64  `json:"lastRun,omitempty"` // unix nanoseconds

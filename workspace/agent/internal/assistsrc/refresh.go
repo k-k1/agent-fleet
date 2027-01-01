@@ -106,11 +106,8 @@ func (s *Service) readOne(ctx context.Context, src Source, daily bool, paused fu
 	if srv.SignIn != src.SignIn {
 		return s.unread(s.stop(src, ReasonSignIn))
 	}
-	if why := s.claim(src); why != "" {
-		if why == ReasonTooSoon {
-			mark = s.stored(src) // read a moment ago
-		}
-		return StatusSkipped, why, mark
+	if why, last := s.claim(src); why != "" {
+		return StatusSkipped, why, last
 	}
 	defer s.release(src.ID)
 
@@ -125,13 +122,11 @@ func (s *Service) readOne(ctx context.Context, src Source, daily bool, paused fu
 		}
 		return allowedMode(toolMode(def), src.ReadOnly)
 	}, func() error {
-		if err := s.same(src.ServerID, src.ServerHash, src.SignIn); err != nil {
-			return err
-		}
 		if paused != nil && paused() {
 			return Failure(ReasonDailyPaused)
 		}
-		return nil
+		// After it: asking takes long enough for the server or the sign-in to be changed.
+		return s.same(src.ServerID, src.ServerHash, src.SignIn)
 	})
 	// The definition or the sign-in may have moved while the call ran: its answer is then not
 	// this source's, and a failure is not the server's.
@@ -146,7 +141,7 @@ func (s *Service) readOne(ctx context.Context, src Source, daily bool, paused fu
 	res := Result{SourceID: src.ID, SavedAt: src.SavedAt, ReadAt: s.now().Unix(), Text: a.Text,
 		Structured: a.Structured, Gen: rand.Text(), KeyedBy: keyedBy, Records: recs, Truncated: truncated}
 	kept, err := s.update(src, func(x *Source) error {
-		x.Fails, x.Last = 0, ""
+		x.Fails, x.Last, x.LastMark = 0, "", res.mark()
 		return writeJSONChecked(s.resultPath(x.ID, x.SavedAt), res, func() error {
 			_, err := s.current(x.ServerID, x.ServerHash, x.SignIn)
 			return err
@@ -168,16 +163,6 @@ func (s *Service) readOne(ctx context.Context, src Source, daily bool, paused fu
 // unread is a status and reason of a read that left no result to name.
 func (s *Service) unread(status, reason string) (string, string, string) { return status, reason, "" }
 
-// stored is the mark of the result held for src, empty where it cannot be told.
-func (s *Service) stored(src Source) string {
-	b, err := os.ReadFile(s.resultPath(src.ID, src.SavedAt))
-	var r Result
-	if err != nil || json.Unmarshal(b, &r) != nil || r.SavedAt != src.SavedAt {
-		return ""
-	}
-	return r.mark()
-}
-
 // ended is what a read of src that gave no result leaves behind.
 func (s *Service) ended(ctx context.Context, src Source, why string) (string, string) {
 	switch why {
@@ -192,34 +177,35 @@ func (s *Service) ended(ctx context.Context, src Source, why string) (string, st
 	return s.failed(src, why)
 }
 
-// claim marks src as being read and notes the time, or says why it is not to be read now.
-func (s *Service) claim(src Source) string {
+// claim marks src as being read and notes the time, or says why it is not to be read now. For one read
+// too recently, last is the mark of what that attempt left.
+func (s *Service) claim(src Source) (why, last string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.reading[src.ID] {
-		return ReasonBusy
+		return ReasonBusy, ""
 	}
 	f, err := s.loadLocked()
 	if err != nil {
-		return ReasonFailed
+		return ReasonFailed, ""
 	}
 	i := f.index(src.ID)
 	if i < 0 || f.Sources[i].SavedAt != src.SavedAt {
-		return ReasonBusy
+		return ReasonBusy, ""
 	}
 	now := s.now()
 	if last := f.Sources[i].LastRun; last != 0 && now.Sub(time.Unix(0, last)) < minInterval && now.UnixNano() >= last {
-		return ReasonTooSoon
+		return ReasonTooSoon, f.Sources[i].LastMark
 	}
-	f.Sources[i].LastRun = now.UnixNano()
+	f.Sources[i].LastRun, f.Sources[i].LastMark = now.UnixNano(), ""
 	if err := s.saveLocked(f); err != nil {
-		return ReasonFailed
+		return ReasonFailed, ""
 	}
 	if s.reading == nil {
 		s.reading = map[string]bool{}
 	}
 	s.reading[src.ID] = true
-	return ""
+	return "", ""
 }
 
 func (s *Service) release(id string) {

@@ -42,6 +42,13 @@ func (m *fakeMCP) Daily(_ context.Context, paused func() bool) ([]assistsrc.Outc
 	}
 	return m.outcomes, nil
 }
+func (m *fakeMCP) Readable() (map[string]int64, error) {
+	out := map[string]int64{}
+	for _, v := range m.sources {
+		out[v.ID] = v.SavedAt
+	}
+	return out, nil
+}
 func (m *fakeMCP) Items(int) ([]assistsrc.Item, error) {
 	if m.onItems != nil {
 		m.onItems()
@@ -497,7 +504,8 @@ func TestAWithdrawnBookingStopsTheSources(t *testing.T) {
 		"before the read":       {when: "facts", calls: 1},
 		"between read and send": {when: "read", reads: 1, calls: 1},
 		"as the records go out": {when: "send", reads: 1, calls: 1},
-		"while the records are read back for the send": {when: "items", reads: 1, calls: 1},
+		"while the records are read back for the send":              {when: "items", reads: 1, calls: 1},
+		"a source turned off while the Control Plane is asked last": {when: "off", reads: 1, calls: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, calls := atEight(t)
@@ -539,6 +547,14 @@ func TestAWithdrawnBookingStopsTheSources(t *testing.T) {
 					if all, err := f.k.claims(); err == nil && slices.ContainsFunc(all, func(x claim) bool { return x.Sources }) {
 						now = void
 					}
+				}
+			}
+			if c.when == "off" {
+				f.k.SwitchesFromCP = func(context.Context, string) (Switches, error) {
+					if all, err := f.k.claims(); err == nil && slices.ContainsFunc(all, func(x claim) bool { return x.Sources }) {
+						m.items = nil
+					}
+					return now, nil
 				}
 			}
 			f.morning()
@@ -621,4 +637,54 @@ func TestLaterKeepsWhatStandsInToDo(t *testing.T) {
 	if got := f.last(); len(got.Found.Others) != 1 || got.Found.Others[0].Key != "k2" {
 		t.Errorf("not back: %+v", got.Found.Others)
 	}
+}
+
+func TestAResultThatCannotBeNamedIsAProblem(t *testing.T) {
+	f, m, _ := sourcing(t)
+	m.outcomes[0] = assistsrc.Outcome{SourceID: "s1", Server: "mail", Tool: "list", Status: assistsrc.StatusSkipped, Reason: assistsrc.ReasonTooSoon}
+	f.refresh("press-1")
+	if got := f.last(); len(got.Found.Problems) != 1 || len(got.Found.Proposals)+len(got.Found.Listed) != 0 {
+		t.Errorf("found: %+v", got.Found)
+	}
+}
+
+// The draft was made by a call that was given every source's records, whichever one it names.
+func TestADraftLapsesWithAnySourceOfItsCall(t *testing.T) {
+	two := func(t *testing.T) (*fixture, *fakeMCP) {
+		f, m, _ := sourcing(t)
+		m.sources = append(m.sources, assistsrc.View{ID: "s2", SavedAt: 1, Server: "cal", Tool: "events"})
+		m.items = append(m.items, assistsrc.Item{SourceID: "s2", SavedAt: 1, Mark: "r2", Server: "cal", Tool: "events", Key: "k2", Version: "v1", Text: "other"})
+		m.outcomes = append(m.outcomes, assistsrc.Outcome{SourceID: "s2", Server: "cal", Tool: "events", Status: assistsrc.StatusRead, Mark: "r2"})
+		return f, m
+	}
+	t.Run("after it was made", func(t *testing.T) {
+		f, m := two(t)
+		f.refresh("press-1")
+		msg := f.last()
+		if _, err := f.k.StartingDraft(msg.ID, "k1"); err != nil {
+			t.Fatal(err)
+		}
+		m.sources, m.items = m.sources[:1], m.items[:1]
+		if p := f.last().Found.Proposals[0]; !p.Lapsed || p.Prompt != "" || f.last().Found.Given != nil {
+			t.Errorf("shown: %+v", p)
+		}
+		if _, err := f.k.StartingDraft(msg.ID, "k1"); !errors.Is(err, ErrLapsed) {
+			t.Errorf("started: %v", err)
+		}
+	})
+	t.Run("while it was made", func(t *testing.T) {
+		f, m := two(t)
+		ask := f.ask
+		f.ask = func(ctx context.Context, to chatx.Destination, trigger, persona, prompt string) (string, error) {
+			out, err := ask(ctx, to, trigger, persona, prompt)
+			if persona == SourcePersona("ja") || persona == SourcePersona("en") {
+				m.sources, m.items = m.sources[:1], m.items[:1]
+			}
+			return out, err
+		}
+		f.refresh("press-1")
+		if got := f.last(); len(got.Found.Proposals) != 0 || len(got.Found.Others) != 1 {
+			t.Errorf("found: %+v", got.Found)
+		}
+	})
 }

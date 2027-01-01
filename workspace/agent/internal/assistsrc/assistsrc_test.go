@@ -546,3 +546,40 @@ func TestAReadNamesItsResult(t *testing.T) {
 		t.Errorf("read again: %+v after %+v", second, first)
 	}
 }
+
+// Asking whether the daily run may still go takes a while, and the server can change in it.
+func TestAChangeWhileTheDailyRunIsAskedStopsTheCall(t *testing.T) {
+	e := newEnv(t)
+	e.saved(t, call("events", `{}`))
+	calls := len(e.fake.called())
+	e.later()
+	var asks atomic.Int32
+	out, err := e.Daily(context.Background(), func() bool {
+		if asks.Add(1) == 2 {
+			e.change(func() { e.signIn = "switched" })
+		}
+		return false
+	})
+	if err != nil || out[0].Reason != ReasonSignIn || len(e.fake.called()) != calls {
+		t.Errorf("daily: %+v %v, called %v", out, err, e.fake.called())
+	}
+}
+
+// An attempt that sent nothing leaves no result: the next one within the minute names none.
+func TestATooSoonReadDoesNotPassAnOlderResultOff(t *testing.T) {
+	e := newEnv(t)
+	e.saved(t, call("events", `{}`))
+	e.later()
+	if o := e.one(t); o.Mark == "" {
+		t.Fatalf("read: %+v", o)
+	}
+	e.later()
+	var withdrawn atomic.Bool
+	e.fake.set(func() { e.fake.onList = func() { withdrawn.Store(true) } })
+	if out, _ := e.Daily(context.Background(), withdrawn.Load); out[0].Reason != ReasonDailyPaused {
+		t.Fatalf("daily: %+v", out)
+	}
+	if out, _ := e.Daily(context.Background(), nil); out[0].Reason != ReasonTooSoon || out[0].Mark != "" {
+		t.Errorf("too soon: %+v", out)
+	}
+}

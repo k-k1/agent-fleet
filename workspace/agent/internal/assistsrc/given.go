@@ -32,6 +32,28 @@ type Item struct {
 	Link string
 }
 
+// Readable are the sources whose latest result may be used now, each with its save: what a draft was
+// made from has to be among them for as long as it can be started.
+func (s *Service) Readable() (map[string]int64, error) {
+	results, err := s.Results()
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	f, err := s.loadLocked()
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]int64{}
+	for _, res := range results {
+		if i := f.index(res.SourceID); i >= 0 && f.Sources[i].SavedAt == res.SavedAt && f.Sources[i].Last == "" {
+			out[res.SourceID] = res.SavedAt
+		}
+	}
+	return out, nil
+}
+
 // Items are the records of the latest results, each cut to max runes. A source that is stopped, whose
 // server or sign-in changed, whose last read failed, or with the tenant switch off gives none: what
 // it holds now cannot be told.

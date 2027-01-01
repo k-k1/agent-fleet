@@ -48,6 +48,7 @@ type MCPSources interface {
 	Refresh(ctx context.Context) ([]assistsrc.Outcome, error)
 	Daily(ctx context.Context, paused func() bool) ([]assistsrc.Outcome, error)
 	Items(max int) ([]assistsrc.Item, error)
+	Readable() (map[string]int64, error)
 }
 
 // Found is what a summary holds of the sources.
@@ -57,6 +58,9 @@ type Found struct {
 	Problems []SourceProblem `json:"problems,omitempty"`
 	// Listed are new records in fixed wording, when no model wrote about them.
 	Listed []FoundRecord `json:"listed,omitempty"`
+	// Given are the sources whose records the call for them was given, each with its save. Every
+	// proposal is made from all of them, whichever record it names (ADR 0159 decision 2).
+	Given map[string]int64 `json:"given,omitempty"`
 	// Proposals are what a model suggests, each for one record.
 	Proposals []Suggestion `json:"proposals,omitempty"`
 	// Others are records no proposal or list names, for "To do". The newest summary with sources holds
@@ -176,7 +180,7 @@ func (k *Keeper) find(id string, pressed bool, date string) {
 	read := map[string]string{}
 	for _, o := range out {
 		// Read a moment ago: its result is that of this minute.
-		if o.Status == assistsrc.StatusRead || o.Reason == assistsrc.ReasonTooSoon {
+		if o.Status == assistsrc.StatusRead || o.Reason == assistsrc.ReasonTooSoon && o.Mark != "" {
 			read[o.SourceID] = o.Mark
 			continue
 		}
@@ -262,7 +266,10 @@ func (k *Keeper) writeFound(ctx context.Context, id string, by run, found Found)
 		log.Printf("assistant: the call for the sources of summary %s: %v", id, err)
 		found.Listed, found.State = listed(fresh), SaidFailed
 	default:
-		found.Proposals = proposals
+		found.Proposals, found.Given = proposals, map[string]int64{}
+		for _, it := range fresh {
+			found.Given[it.SourceID] = it.SavedAt
+		}
 	}
 	for _, it := range fresh {
 		r := record1(it)
@@ -383,8 +390,7 @@ func (k *Keeper) suggest(ctx context.Context, id string, by run, items []assists
 		}
 		return nil
 	}
-	refused := false
-	allowed := func() error {
+	records := func() error {
 		now, ok := k.usable()
 		if !ok {
 			return errors.New("whether the records may be used cannot be told")
@@ -393,6 +399,13 @@ func (k *Keeper) suggest(ctx context.Context, id string, by run, items []assists
 			if !now[record1(it).ident()] {
 				return errors.New("a record that would go out may not be used any more")
 			}
+		}
+		return nil
+	}
+	refused := false
+	allowed := func() error {
+		if err := records(); err != nil {
+			return err
 		}
 		unlock, err := k.lock()
 		if err != nil {
@@ -408,7 +421,11 @@ func (k *Keeper) suggest(ctx context.Context, id string, by run, items []assists
 			refused = true
 			return errNoCall
 		}
-		return mine() // what the member changed while the Control Plane was asked, without a wait
+		// And what changed here while it was asked, without a wait for the lock.
+		if err := records(); err != nil {
+			return err
+		}
+		return mine()
 	}
 	trigger := usagex.TriggerAuto
 	if pressed {
@@ -554,6 +571,13 @@ func (k *Keeper) storeFound(id string, pressed bool, found Found) {
 	}
 	gone := func(r FoundRecord) bool { return !stays(r) }
 	if len(found.Proposals) > 0 && (!v.speaks(pressed) || v.Seen == nil || !v.sourcesTo(*v.Seen)) {
+		for _, p := range found.Proposals {
+			found.Others = append(found.Others, shortened(p.FoundRecord))
+		}
+		found.Proposals = nil
+	}
+	// A source of the input that may not be used any more takes every proposal with it.
+	if !stillRead(found.Given, now) {
 		for _, p := range found.Proposals {
 			found.Others = append(found.Others, shortened(p.FoundRecord))
 		}
@@ -713,7 +737,20 @@ func (k *Keeper) Resume(ctx context.Context) error {
 	return nil
 }
 
-// usable are the records the sources give now, by key and version; ok is false when that cannot be
+// sourceIdent is how usable names a source: no record's ident has its one line break.
+func sourceIdent(id string, savedAt int64) string { return id + "\n" + strconv.FormatInt(savedAt, 10) }
+
+// stillRead reports whether every source of given may still be used.
+func stillRead(given map[string]int64, now map[string]bool) bool {
+	for id, saved := range given {
+		if !now[sourceIdent(id, saved)] {
+			return false
+		}
+	}
+	return true
+}
+
+// usable are the records the sources give now, by key and version, and the sources; ok is false when that cannot be
 // told, and then every draft has lapsed.
 func (k *Keeper) usable() (map[string]bool, bool) {
 	if k.MCP == nil {
@@ -727,6 +764,13 @@ func (k *Keeper) usable() (map[string]bool, bool) {
 	for _, it := range items {
 		out[record1(it).ident()] = true
 	}
+	sources, err := k.MCP.Readable()
+	if err != nil {
+		return nil, false
+	}
+	for id, saved := range sources {
+		out[sourceIdent(id, saved)] = true
+	}
 	return out, true
 }
 
@@ -735,10 +779,12 @@ func (k *Keeper) usable() (map[string]bool, bool) {
 func lapse(f Found, now map[string]bool, h hides, at time.Time) *Found {
 	f.Seen, f.Read, f.ReadDone = nil, nil, false
 	f.Others = slices.DeleteFunc(slices.Clone(f.Others), func(r FoundRecord) bool { return h.hidden(itemFact(r.Key, r.Version), at) })
+	stands := stillRead(f.Given, now)
+	f.Given = nil
 	f.Proposals = slices.Clone(f.Proposals)
 	for i := range f.Proposals {
 		s := &f.Proposals[i]
-		if !now[s.ident()] {
+		if !stands || !now[s.ident()] {
 			s.Lapsed, s.Prompt = true, ""
 		}
 		// "Later" and "Not needed" take it out of the three, as they take a fact out.
@@ -783,7 +829,7 @@ func (k *Keeper) draftOf(message, key string) (Suggestion, error) {
 	}
 	s := rec.Messages[i].Found.Proposals[j]
 	now, ok := k.usable()
-	if !ok || !now[s.ident()] {
+	if !ok || !now[s.ident()] || !stillRead(rec.Messages[i].Found.Given, now) {
 		return Suggestion{}, ErrLapsed
 	}
 	return s, nil
