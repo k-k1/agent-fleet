@@ -12,7 +12,7 @@ import { wasTold } from "./api.ts";
 import type { Quiet, SourceChoice, Voice } from "./api.ts";
 import { sourceName } from "./facts.ts";
 import { useSettingsChanged } from "./open.ts";
-import { clock, destinationName } from "./FirstMessage.tsx";
+import { clock, destinationName, summaryTime } from "./FirstMessage.tsx";
 
 export function VoiceSettings() {
   const rev = useSyncExternalStore(subscribeFoldScope, getFoldScopeRev);
@@ -36,7 +36,7 @@ function Of({ running }: { running: boolean }) {
       gone = true;
     };
   }, [running]);
-  const change = async (c: { off?: boolean; extracts?: boolean; limit?: number; quiet?: Quiet; source?: SourceChoice }) => {
+  const change = async (c: { off?: boolean; extracts?: boolean; limit?: number; quiet?: Quiet; source?: SourceChoice; hour?: number }) => {
     if (busy) return;
     setBusy(true);
     const rev = getFoldScopeRev();
@@ -45,7 +45,7 @@ function Of({ running }: { running: boolean }) {
     if (v && "seen" in v) setVoice(v);
     useSettingsChanged.setState((s) => ({ n: s.n + 1, may: v && "seen" in v ? { sources: v.sources, extracts: v.extracts } : undefined }));
     // An Agent that was replaced by an older one ignores what it does not know.
-    const kept = v && "seen" in v && (c.limit === undefined || v.limit === c.limit) && (!c.quiet || (v.quiet?.from === c.quiet.from && v.quiet.to === c.quiet.to)) && (!c.source || !!v.sources?.some((s) => s.name === c.source!.name && s.off === c.source!.off));
+    const kept = v && "seen" in v && (c.limit === undefined || v.limit === c.limit) && (!c.quiet || (v.quiet?.from === c.quiet.from && v.quiet.to === c.quiet.to)) && (!c.source || !!v.sources?.some((s) => s.name === c.source!.name && s.off === c.source!.off)) && (c.hour === undefined || v.hour === c.hour);
     if (!kept) toast(tr("asst.main.voice.failed"), { kind: "error" });
     setBusy(false);
   };
@@ -59,7 +59,15 @@ function Of({ running }: { running: boolean }) {
           <Row data-settings-item="assistant.writes" label={tr(voice.limit === undefined ? "asst.main.voice.daily" : "asst.main.voice.writes")}>
             <OnOff value={!voice.off} onChange={(v) => void change({ off: !v })} />
           </Row>
-          <p className="muted ds-note">{tr(voice.limit === undefined ? "asst.main.voice.note_daily" : "asst.main.voice.note_writes")}</p>
+          <p className="muted ds-note">{tr(voice.limit === undefined ? "asst.main.voice.note_daily" : "asst.main.voice.note_writes", { time: summaryTime(voice) })}</p>
+          {voice.hour !== undefined && (
+            <>
+              <Row data-settings-item="assistant.summary-hour" label={tr("asst.main.voice.hour")}>
+                <Select value={voice.hour} options={HOURS} onChange={(hour) => void change({ hour })} />
+              </Row>
+              <p className="muted ds-note">{tr("asst.main.voice.note_hour")}</p>
+            </>
+          )}
           {voice.limit !== undefined && voice.quiet && <Day limit={voice.limit} quiet={voice.quiet} change={change} />}
           <Row data-settings-item="assistant.extracts" label={tr("asst.main.voice.extracts")}>
             <OnOff value={voice.extracts} onChange={(v) => void change({ extracts: v })} />

@@ -28,7 +28,17 @@ type Voice struct {
 	day dayVoice
 	// hides has its own file for the same reason.
 	hides hides
+	// summary has one too.
+	summary summaryVoice
 }
+
+// summaryVoice is what the member chose about the day's summary.
+type summaryVoice struct {
+	// Hour is when it is written, in the member's time zone; nil is the default.
+	Hour *int `json:"hour,omitempty"`
+}
+
+const defaultSummaryHour = 8
 
 // dayVoice is what the member was told and chose about the messages during the day.
 type dayVoice struct {
@@ -84,6 +94,14 @@ func (v Voice) hours() Quiet {
 	return *v.day.Quiet
 }
 
+// summaryHour is the hour of the member's day from which the day has its summary.
+func (v Voice) summaryHour() int {
+	if h := v.summary.Hour; h != nil && *h >= 0 && *h < 24 {
+		return *h
+	}
+	return defaultSummaryHour
+}
+
 // quiet reports whether local is in the quiet hours.
 func (v Voice) quiet(local time.Time) bool {
 	q, h := v.hours(), local.Hour()
@@ -115,6 +133,8 @@ type VoiceView struct {
 	Quiet Quiet `json:"quiet"`
 	// Today is the limit of the day that has begun, when that is another one.
 	Today *int `json:"today,omitempty"`
+	// Hour is when the day's summary is written. An Agent where it cannot be chosen sends none.
+	Hour int `json:"hour"`
 	// Sources are those the member can turn off.
 	Sources []SourceChoice `json:"sources"`
 	// Latest is the newest message, by which an open view knows that it is behind. Of GET alone.
@@ -149,12 +169,18 @@ type VoiceChange struct {
 	Terms int    `json:"terms"`
 	Limit *int   `json:"limit"`
 	Quiet *Quiet `json:"quiet"`
+	// Hour is when the day's summary is written.
+	Hour *int `json:"hour"`
 	// Source turns one source off or on.
 	Source *SourceChange `json:"source"`
 }
 
 func (c VoiceChange) whole() bool {
-	return (c.Source == nil || c.Source.Off != nil && slices.Contains(allSources, c.Source.Name)) && (c.Seen == nil || c.Seen.Whole()) && (c.Limit == nil || *c.Limit >= 0 && *c.Limit <= maxLimit) && (c.Quiet == nil || c.Quiet.whole())
+	// The hour comes alone: beside another file's change, one could be written and the other not.
+	if c.Hour != nil && c != (VoiceChange{Hour: c.Hour}) {
+		return false
+	}
+	return (c.Source == nil || c.Source.Off != nil && slices.Contains(allSources, c.Source.Name)) && (c.Seen == nil || c.Seen.Whole()) && (c.Limit == nil || *c.Limit >= 0 && *c.Limit <= maxLimit) && (c.Quiet == nil || c.Quiet.whole()) && (c.Hour == nil || *c.Hour >= 0 && *c.Hour < 24)
 }
 
 func (k *Keeper) voicePath() string { return filepath.Join(filepath.Dir(k.Path()), "voice.json") }
@@ -179,6 +205,27 @@ func (k *Keeper) readDayVoice(out *dayVoice) error {
 	return nil
 }
 
+func (k *Keeper) summaryVoicePath() string {
+	return filepath.Join(filepath.Dir(k.Path()), "summary-voice.json")
+}
+
+// summaryVoice reads what was chosen, nothing when the file is damaged or cannot be read: the hour says
+// nothing about what may leave the workspace, so it must not take the other settings down with it.
+func (k *Keeper) summaryVoice() (out summaryVoice) {
+	b, err := os.ReadFile(k.summaryVoicePath())
+	if errors.Is(err, fs.ErrNotExist) {
+		return out
+	}
+	if err == nil {
+		err = json.Unmarshal(b, &out)
+	}
+	if err != nil {
+		log.Printf("assistant: the voice of the summary is not used: %v", err)
+		return summaryVoice{}
+	}
+	return out
+}
+
 // voice is the record. A damaged one is silent until the member says otherwise: what it said about
 // sending text out is not known.
 func (k *Keeper) voice() (Voice, error) {
@@ -194,6 +241,7 @@ func (k *Keeper) voice() (Voice, error) {
 		log.Printf("assistant: the voice is damaged and is taken for off: %v", err)
 		v = Voice{Off: true, NoExtracts: true}
 	}
+	v.summary = k.summaryVoice()
 	if err := k.readDayVoice(&v.day); err != nil {
 		return v, err
 	}
@@ -215,7 +263,7 @@ func (k *Keeper) voiceNow() (Voice, *VoiceView) {
 
 func (k *Keeper) viewOf(v Voice, to chatx.Destination, known bool) *VoiceView {
 	out := &VoiceView{Checking: !known, Off: v.Off, Extracts: !v.NoExtracts,
-		Terms: dayTerms, Limit: v.limit(), Quiet: v.hours()}
+		Terms: dayTerms, Limit: v.limit(), Quiet: v.hours(), Hour: v.summaryHour()}
 	if known && to.Whole() {
 		out.To = &to
 		out.Seen = v.Seen != nil && *v.Seen == to
@@ -272,6 +320,17 @@ func (k *Keeper) SetVoice(c VoiceChange) (*VoiceView, error) {
 	}
 	if c.Quiet != nil {
 		v.day.Quiet = c.Quiet
+	}
+	if c.Hour != nil {
+		v.summary.Hour = c.Hour
+		b, err := json.Marshal(v.summary)
+		if err == nil {
+			err = fstore.WriteFileAtomic(k.summaryVoicePath(), b, 0o600)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("the voice of the summary could not be written: %w", err)
+		}
+		return k.viewOf(v, to, known), nil // it comes alone (whole)
 	}
 	if c.Source != nil {
 		v.hides.Off = slices.DeleteFunc(slices.Clone(v.hides.Off), func(s string) bool { return s == c.Source.Name })
