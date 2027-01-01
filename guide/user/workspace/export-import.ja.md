@@ -20,7 +20,7 @@ source_of_truth: "Console の設定 >「書き出し / 取り込み」"
 | 分類 | 書き出す設定 |
 |---|---|
 | 個人設定 | 表示・キー操作・通知・エージェントのデフォルトなど |
-| AWS プロファイル/SSM | プロファイルと SSM のホスト |
+| AWS プロファイル | プロファイルと SSM のホスト |
 | Google Cloud プロファイル | プロファイル |
 | エージェントへの指示 | 指示の文章。ワークスペースが起動しているときだけ書き出せます。 |
 
@@ -54,16 +54,16 @@ source_of_truth: "Console の設定 >「書き出し / 取り込み」"
 
 ## 手元の PC の設定から移る
 
-別の Agent Fleet ではなく手元の PC から移るときは、それぞれのタブで設定ファイルを直接読めます。
+別の Agent Fleet ではなく手元の PC から移るときは、それぞれのページで設定ファイルを直接読めます。
 
 | 手元のファイル | 読むところ |
 |---|---|
-| `~/.aws/config` | 「AWS プロファイル/SSM」のタブ（このタブの「**~/.aws/config から取り込む**」からも開けます）。[AWS SSO を使う](../integrations/aws-sso.ja.md#手元の-awsconfig-から取り込む) |
-| `~/.config/gcloud/configurations/config_<名前>` | 「Google Cloud」のタブ。[Google Cloud を使う](../integrations/gcloud.ja.md#手元の-gcloud-の構成から取り込む) |
+| `~/.aws/config` | 「AWS プロファイル」のページ（このタブの「**~/.aws/config から取り込む**」からも開けます）。[AWS SSO を使う](../integrations/aws-sso.ja.md#手元の-awsconfig-から取り込む) |
+| `~/.config/gcloud/configurations/config_<名前>` | 「Google Cloud」のページ。[Google Cloud を使う](../integrations/gcloud.ja.md#手元の-gcloud-の構成から取り込む) |
 
 ## トラブルシューティング
 
-### 「AWS プロファイル/SSM: 今の登録を読み込めなかったため、何も追加していません」と出る
+### 「AWS プロファイル: 今の登録を読み込めなかったため、何も追加していません」と出る
 
 今の AWS プロファイルを読めなかったので、AWS の分は何も足していません。読めないまま進むと、すべてが二重にできるためです。
 もう一度試してください。

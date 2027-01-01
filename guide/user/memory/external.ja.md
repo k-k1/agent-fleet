@@ -1,6 +1,6 @@
 ---
 audience: "ワークスペースの外のエージェントから、Agent Fleet のメモリを読み書きしたい人"
-source_of_truth: "Console の ⚙設定 >「エージェントメモリ」>「設定」と「MCP トークン・接続アプリ」、Control Plane の /mcp と /mcp/memory"
+source_of_truth: "Console の ⚙設定 >「エージェントメモリ」>「設定」と「MCP トークン」、Control Plane の /mcp と /mcp/memory"
 ---
 
 # 外部のエージェントからメモリを使う
@@ -42,7 +42,7 @@ source_of_truth: "Console の ⚙設定 >「エージェントメモリ」>「�
 | 手元の Claude Code・Claude Desktop | `/mcp`（セッションのツールも使える）か `/mcp/memory`（メモリだけ） | [トークンを発行する](../outside/external-claude.ja.md#トークンを発行する) |
 | claude.ai | **`/mcp/memory`** | [サインインでつなぐ](../outside/oauth-client.ja.md#接続する) |
 
-設定の「接続方法」を押すと、「MCP トークン・接続アプリ」が開きます。そのトークンでできることと、この設定へのリンクがあります。
+設定の「接続方法」を押すと、「MCP トークン」が開きます。そのトークンでできることと、この設定へのリンクがあります。
 
 - **トークンのスコープと設定の、狭いほうが効きます。** 読み取りには `read` 以上、保存や忘却には `write` と「読み書き」の両方が必要です。
 - `/mcp/memory` 向けのトークンや接続は `/mcp` では使えず、その逆も使えません。切り替えるときはつなぎ直します。

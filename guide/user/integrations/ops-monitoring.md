@@ -1,6 +1,6 @@
 ---
 audience: "anyone who wants an assistant or agents to help with incident response and monitoring lookups"
-source_of_truth: "the Console's Settings > \"Ops & monitoring\" and the MCP servers it starts inside the workspace"
+source_of_truth: "the Console's Settings > Connections > \"Operations and monitoring\" and the MCP servers it starts inside the workspace"
 ---
 
 # Connect monitoring tools
@@ -21,9 +21,9 @@ The assistant operates read-only: it never acknowledges or resolves incidents or
 
 ## Connect the tools
 
-Open **⚙ Settings → "Ops & monitoring"**, complete the card for each tool you use, and select "**Connect**". The workspace must be running during setup.
+Each tool has its own page. Open **⚙ Settings → Connections**, choose the tool, fill in its page, and select "**Connect**". A tool you have not connected is under "**Add a connection**", in the group "**Operations and monitoring**"; once connected it is in the list on the left with its state. The workspace must be running during setup.
 
-![The "Ops & monitoring" tab of Settings. PagerDuty is connected, Grafana holds two connections labelled prod and stg and CloudWatch one, both cards with "Add another"; the Agent Toolkit for AWS card, not yet connected, has pickers for the profile, the region and the MCP endpoint, and a "Write tools" switch](../../assets/ops-settings-en-light.webp)
+![The Grafana page of Settings, which holds two connections labelled prod and stg, with "Add another" below them. In the list on the left PagerDuty reads "Connected", Grafana "2 added" and Amazon CloudWatch "1 added"](../../assets/ops-settings-en-light.webp)
 
 ### PagerDuty
 
@@ -40,11 +40,11 @@ Open **⚙ Settings → "Ops & monitoring"**, complete the card for each tool yo
 - Enter the workspace endpoint as the URL (`g-xxxx.grafana-workspace.<region>.amazonaws.com`).
 - Create the token in Grafana's administration UI (Administration → Service accounts; requires admin privileges). With IAM permissions, you can also run `aws grafana create-workspace-service-account-token` through `af-aws-exec` with a profile.
 - No IAM or SigV4 setup is required.
-- Tokens expire after at most 30 days. When expired, issue a new token and paste it into the card again.
+- Tokens expire after at most 30 days. When expired, issue a new token and paste it into the page again.
 
 ### CloudWatch
 
-- Pick a profile registered in **⚙ Settings → "AWS profiles/SSM"** from the drop-down. No secret input is required.
+- Pick a profile registered in **⚙ Settings → "AWS profiles"** from the drop-down. No secret input is required.
 - Region is optional; when blank, the profile's default region is used.
 - If you manage `~/.aws` manually, select "**Manual entry (a profile in your own ~/.aws)**" and enter the profile name.
 
@@ -54,7 +54,7 @@ Connects to a Zabbix 5.0 or 5.2 server through a read-only MCP server built into
 
 - Ask your Zabbix administrator for a **dedicated read-only user**: user type "Zabbix User", with read permission on the host groups you want to see. The assistant and the agents see exactly what that user can see.
 - Enter the **URL** you open the Zabbix frontend at (for example `https://zabbix.example.com/zabbix`). Only `https://` is accepted, because the password is sent to it. A page address copied from the browser works too: the page, `?…` and `#…` are dropped and the base is stored, ending in `/`. A last path segment ending in `.php` is read as a page; if the frontend lives in a directory with such a name, end the URL with `/`.
-- The MCP server uses the saved password to log in and logs out when the chat or session ends. The card never displays the password. The workspace encrypts saved credentials when the deployment has an `AF_MASTER_KEY` ([Manage deployment keys](../../operate/secure/deployment-keys.md)).
+- The MCP server uses the saved password to log in and logs out when the chat or session ends. The page never displays the password. The workspace encrypts saved credentials when the deployment has an `AF_MASTER_KEY` ([Manage deployment keys](../../operate/secure/deployment-keys.md)).
 - Zabbix queries use the API's read methods (`<object>.get`). Agent Fleet blocks changes such as acknowledging or closing problems or scheduling maintenance, regardless of the Zabbix user's rights.
 - Tools: `zabbix_problems` (open problems), `zabbix_hosts`, `zabbix_items` (latest values), `zabbix_history`, and `zabbix_get` for any other read method.
 - Zabbix 5.4 and later are refused with a message for now.
@@ -77,7 +77,7 @@ Connects to AWS's official MCP server (Agent Toolkit for AWS) for AWS documentat
 
 Grafana, CloudWatch, Zabbix, and AWS can each hold several connections, for example one Grafana per environment or org, or one AWS account for production and one for staging.
 
-1. On a connected card, select "**Add another**".
+1. On the page of a connected tool, select "**Add another**".
 2. Enter a **label** for the new connection (for example `stg`). If the existing connection has no label yet, the form asks for one for it too (for example `prod`).
 3. Fill in the rest as for the first connection and select "**Add**".
 
@@ -115,9 +115,9 @@ Neither requires restarting the workspace.
 
 ## Use other monitoring tools
 
-Tools without a dedicated card (such as Zabbix 5.4 or later) can be registered as [MCP servers](mcp-servers.md).
+Tools without a page of their own (such as Zabbix 5.4 or later) can be registered as [MCP servers](mcp-servers.md).
 
-1. In **⚙ Settings → "MCP servers (used by sessions)"**, add the tool's MCP server following the tool's documentation.
+1. In **⚙ Settings → "MCP servers"**, add the tool's MCP server following the tool's documentation.
 2. Under "**Advanced**" → Used by, choose "**Assistant**" for chat use or "**Sessions**" for agent sessions.
 3. For assistant use, select the server under "**MCP servers (optional)**" in the edit form of an assistant you created.
 
@@ -138,9 +138,9 @@ Tools without a dedicated card (such as Zabbix 5.4 or later) can be registered a
 
 The selected profile's SSO login has not completed or has expired. Saving the connection still succeeds, but tool calls fail.
 
-- Select "**Log in**" on that profile in **⚙ Settings → "AWS profiles/SSM"** ([Use AWS SSO](aws-sso.md#log-in)).
+- Select "**Log in**" on that profile in **⚙ Settings → "AWS profiles"** ([Use AWS SSO](aws-sso.md#log-in)).
 - Alternatively, open an SSM session for that profile once to log in.
-- Or run `aws sso login` in a terminal against the connection's own config file, `AWS_CONFIG_FILE=~/.aws/af-ops/conn/<tool>-<id>.config aws sso login --profile <profile>`. Point at a connection's "SSO" mark on its card to see the file; it stays the same for as long as the connection exists. Do not use `~/.aws/af-ops/cloudwatch.config` or `aws.config` directly under `af-ops`: they follow whichever connection is listed first, and can be left naming a removed one if the folder cannot be written.
+- Or run `aws sso login` in a terminal against the connection's own config file, `AWS_CONFIG_FILE=~/.aws/af-ops/conn/<tool>-<id>.config aws sso login --profile <profile>`. Point at a connection's "SSO" mark on its page to see the file; it stays the same for as long as the connection exists. Do not use `~/.aws/af-ops/cloudwatch.config` or `aws.config` directly under `af-ops`: they follow whichever connection is listed first, and can be left naming a removed one if the folder cannot be written.
 
 ### Zabbix tools fail
 

@@ -859,15 +859,19 @@ def rail_tab_keys(path):
     for i in range(len(toks) - 4):
         shape = [t[:2] if t[0] == "punct" else (t[0],) for t in toks[i : i + 5]]
         if shape == [("punct", "["), ("str",), ("punct", ","), ("str",), ("punct", "]")]:
-            if check.SETTING_TAB_KEY_RE.fullmatch(toks[i + 3][1]):
-                keys.add(toks[i + 3][1])
+            # Key last in the rail's groups, first in the connections' `[label, search words]`.
+            keys |= {toks[j][1] for j in (i + 1, i + 3) if check.SETTING_TAB_KEY_RE.fullmatch(toks[j][1])}
     return keys
 
 
 class RealSettingTabsTests(unittest.TestCase):
     """The real catalogue against the items the two settings rails define."""
 
-    RAILS = ("console/src/features/settings/SettingsScreen.tsx", "console/src/features/settings/tenant/tenantScope.tsx")
+    RAILS = (
+        "console/src/features/settings/SettingsScreen.tsx",
+        "console/src/features/settings/items/connections.ts",
+        "console/src/features/settings/tenant/tenantScope.tsx",
+    )
 
     def test_rail_reader_accepts_either_quote_and_skips_comments(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -880,7 +884,7 @@ class RealSettingTabsTests(unittest.TestCase):
 
     def test_catalogue_matches_the_rail_items(self):
         # A non-tab key the parser picks up, or a tab it misses, breaks the equality. So does
-        # a rail whose items move out of `[section, key]` literals in these two files (a
+        # a rail whose items move out of `[section, key]` literals in these files (a
         # constant, another module): then extend rail_tab_keys, do not pin a key list.
         used = set()
         for rail in self.RAILS:

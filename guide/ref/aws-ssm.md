@@ -1,6 +1,6 @@
 ---
 audience: "anyone checking exactly how SSM hosts behave"
-source_of_truth: "the SSM hosts of Settings > AWS profiles/SSM, the SSM screen of Start, and the SSM session in the workspace"
+source_of_truth: "Settings > SSM hosts, the SSM screen of Start, and the SSM session in the workspace"
 ---
 
 # SSM reference
@@ -71,7 +71,7 @@ Before connecting, the terminal prints the identity configured in Settings. This
 
 ## ssh config import
 
-Select **Import from ~/.ssh/config** next to the profile import to create SSM hosts from SSH configuration.
+Select **Import from ~/.ssh/config** below the list of hosts to create SSM hosts from SSH configuration.
 
 The original SSH entry opens an SSH session through an SSM tunnel using
 `ProxyCommand aws ssm start-session … --document-name AWS-StartSSHSession`. The imported host opens a Session Manager

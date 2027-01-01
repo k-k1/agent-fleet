@@ -45,7 +45,8 @@ vi.mock("../../../core/api/client.ts", () => ({
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 vi.mock("../../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => () => Promise.resolve(true) }));
 
-const { SsmTab, resetReloginMarks } = await import("./SsmTab.tsx");
+const { SsmTestPages } = await import("../../../test/SsmTestPages.tsx");
+const { resetReloginMarks } = await import("./reloginMarks.ts");
 const { t } = await import("../../../lib/i18n/index.ts");
 const { useAwsLoginStore } = await import("../../awslogin/store.ts");
 
@@ -66,7 +67,7 @@ let root: Root | null = null;
 let host: HTMLDivElement;
 
 const mount = async () => {
-  await act(async () => root!.render(<SsmTab />));
+  await act(async () => root!.render(<SsmTestPages />));
   await act(async () => {});
   await act(async () => {});
 };

@@ -22,7 +22,7 @@ const awsExecUsage = `usage: af-aws-exec --profile <name> [--account <id>] [--re
        af-aws-exec --list | --help | --version
 
 Runs <command> with short-lived credentials of one SSO profile (Settings > AWS
-profiles/SSM, exported into ~/.aws/config). The credentials are passed to that one child process through its
+profiles, exported into ~/.aws/config). The credentials are passed to that one child process through its
 environment only. The container's workload role is blocked for the child: a missing or
 expired SSO login fails instead of silently running as another principal.
 
@@ -69,7 +69,7 @@ and exits 4.
 Approve only a code you started yourself just now.
 
 Each run leaves one line in the calling session's conversation (Settings > AWS
-profiles/SSM lists them all under "Recent runs"): the profile, account, role, region,
+profiles lists them all under "Recent runs"): the profile, account, role, region,
 the program and, for aws, the service and operation, or why the run was refused. Never
 the arguments.
 

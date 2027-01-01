@@ -128,13 +128,13 @@ Agent Fleet の機能、必要なロール、Console 上の場所を確認でき
 | Muse Code の contributor モード（デフォルトではオフ）| メンバー | エージェント → Muse Code → 動作（[Muse Code を接続する](../user/agents/muse.ja.md#動作設定)）
 | Git ホスティングの接続 | メンバー | 接続 |
 | 内部リポジトリ | メンバー | 内部リポジトリ |
-| AWS プロファイルと SSM | メンバー | AWS プロファイル/SSM（[AWS SSO を使う](../user/integrations/aws-sso.ja.md)、[SSM で EC2 にログインする](../user/integrations/aws-ssm.ja.md)） |
+| AWS プロファイルと SSM | メンバー | AWS プロファイル / SSM ホスト（[AWS SSO を使う](../user/integrations/aws-sso.ja.md)、[SSM で EC2 にログインする](../user/integrations/aws-ssm.ja.md)） |
 | Google Cloud のプロファイル | メンバー | Google Cloud（[Google Cloud を使う](../user/integrations/gcloud.ja.md)） |
-| 連携サーバーとトークン | メンバー | MCP サーバー（セッションで使う） / 外部からのアクセス → MCP トークン・接続アプリ |
-| MCP カタログでサーバーを探して追加（有効な場合） | メンバー | MCP サーバー（セッションで使う） → MCP カタログから追加（[MCP カタログから追加する](../user/integrations/mcp-servers.ja.md#mcp-カタログから追加する)） |
-| リモート MCP クライアントの OAuth 接続（デプロイメントで有効な場合。サインイン、接続済みアプリと最近の呼び出しの確認） | メンバー | 外部からのアクセス → MCP トークン・接続アプリ（[リモートの MCP クライアントをサインインでつなぐ](../user/outside/oauth-client.ja.md)）
+| 連携サーバーとトークン | メンバー | MCP サーバー / 外部からのアクセス → MCP トークン |
+| MCP カタログでサーバーを探して追加（有効な場合） | メンバー | MCP サーバー → MCP カタログから追加（[MCP カタログから追加する](../user/integrations/mcp-servers.ja.md#mcp-カタログから追加する)） |
+| リモート MCP クライアントの OAuth 接続（デプロイメントで有効な場合。サインイン、接続済みアプリと最近の呼び出しの確認） | メンバー | 外部からのアクセス → 接続済みアプリ（[リモートの MCP クライアントをサインインでつなぐ](../user/outside/oauth-client.ja.md)）
 | `/mcp` 経由の入力を示す「MCP 経由」バッジ | メンバー | ミラーの入力の吹き出し（[外部の Claude からワークスペースを動かす](../user/outside/external-claude.ja.md#セッションに届く指示の見え方)）
-| OAuth が必要な登録済み MCP サーバーへのサインイン（初回サインイン、再サインイン、追加権限の承認） | メンバー | MCP サーバー（セッションで使う） → 認証 → OAuth（[セッションに MCP サーバーを追加する](../user/integrations/mcp-servers.ja.md#oauth-のサーバーにサインインする)）
+| OAuth が必要な登録済み MCP サーバーへのサインイン（初回サインイン、再サインイン、追加権限の承認） | メンバー | MCP サーバー → 認証 → OAuth（[セッションに MCP サーバーを追加する](../user/integrations/mcp-servers.ja.md#oauth-のサーバーにサインインする)）
 | 課題管理の接続 | メンバー | 課題管理 |
 | 使用量 | メンバー | エージェント使用量 |
 | 利用枠ボード（利用上限に対する自身の利用状況の共有と、他のメンバーから共有された利用状況の確認） | メンバー | 利用枠ボード |
@@ -190,7 +190,7 @@ Agent Fleet の機能、必要なロール、Console 上の場所を確認でき
 | AWS KMS による保存時のキーと、ホームごとの専用キー | デプロイメント管理者 | スタックのパラメータ → シェル | [保存時のキーを AWS KMS にする](../operate/keys/kms.ja.md)・[ホームごとにキーを分ける](../operate/keys/home-keys.ja.md) |
 | このデプロイメントの色とラベル（見た目）| デプロイメント管理者（super_admin）| 管理 → 見た目 | [複数のデプロイメントを見分ける](../operate/run/deployment-label.ja.md) |
 | 使わない間のデプロイメントの一時停止 | デプロイメント管理者 | シェル | [アイドル停止と強制停止を使う](../operate/run/idle-stop.ja.md#デプロイメントを一時停止する) |
-| 監視連携 | デプロイメント管理者 | 設定 → 運用・監視 | [監視ツールとつなぐ](../user/integrations/ops-monitoring.ja.md) |
+| 監視連携 | デプロイメント管理者 | 設定 → 接続 → 運用と監視 | [監視ツールとつなぐ](../user/integrations/ops-monitoring.ja.md) |
 | スロットのプールとインスタンス種別 | デプロイメント管理者 | 管理 | [deploy-targets.md](deploy-targets.ja.md) |
 | 起動テンプレート変更後のスロットの入れ替え | デプロイメント管理者（super_admin）| 管理 → スロット | [スロットを入れ替える・止める](../operate/aws-ecs/slot-maintenance.ja.md#古いスロット) |
 | 動かなくなったスロットの強制停止 | デプロイメント管理者（super_admin）| 管理 → スロット → 停止（強制）| [スロットを入れ替える・止める](../operate/aws-ecs/slot-maintenance.ja.md#応答しないスロットを止める) |

@@ -402,8 +402,8 @@ not offered at all, and a call by name answers `browser_unavailable`.
 
 ## Adding an MCP server is a Console action
 
-Settings → Connections → **MCP servers (used by sessions)**, not a config edit (Outside access →
-MCP tokens & apps is the other direction: clients reaching this workspace's `/mcp`). Agent Fleet owns and rewrites its entries in `~/.claude.json`,
+Settings → Connections → **MCP servers**, not a config edit (Access from outside →
+MCP tokens is the other direction: clients reaching this workspace's `/mcp`). Agent Fleet owns and rewrites its entries in `~/.claude.json`,
 `~/.codex/config.toml` and opencode's config, so hand-added servers get wiped. The fleet-policy
 blocks it writes into `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md` and `~/.gemini/AGENTS.md`
 are re-composed at every start between `<!-- agent-fleet:… -->` markers; text outside the markers

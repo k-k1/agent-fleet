@@ -24,7 +24,7 @@ The setting appears only when the deployment administrator has turned Workspace 
 2. Find the "**Workspace SSH**" section below the allowed networks.
 3. Check "**Allow members to connect to their own Workspace over SSH**" and press "**Save**".
 
-Members then install the helper and sign in themselves ([Connect to your workspace over SSH](../../user/workspace/ssh.md)). Nothing changes for a member until they do. The Console shows each member the helper's install command, under Settings → Connections → Outside access → Workspace SSH, "**Install the helper**". There is nothing to hand out.
+Members then install the helper and sign in themselves ([Connect to your workspace over SSH](../../user/workspace/ssh.md)). Nothing changes for a member until they do. The Console shows each member the helper's install command, under Settings → Connections → Access from outside → Workspace SSH, "**Install the helper**". There is nothing to hand out.
 
 ## Turn it off
 
@@ -37,7 +37,7 @@ Uncheck the same box and press "**Save**". The Console asks "**Turn off Workspac
 
 Removing a member revokes that member's devices the same way and closes their connections.
 
-A member's lost computer: the member revokes its device in the Console, under Settings → Connections → Outside access → Workspace SSH, "**SSH devices**" ([Revoke a device in the Console](../../user/workspace/ssh-devices.md#revoke-a-device-in-the-console)). The open connections of that device close within about 60 seconds. Processes it already started in the workspace keep running; stop the workspace to end them. You cannot revoke a single member's device for them; to end every device of the tenant at once, turn the switch off. The member can also run `af-ssh-helper logout` on a computer they still hold.
+A member's lost computer: the member revokes its device in the Console, under Settings → Connections → Access from outside → Workspace SSH, "**SSH devices**" ([Revoke a device in the Console](../../user/workspace/ssh-devices.md#revoke-a-device-in-the-console)). The open connections of that device close within about 60 seconds. Processes it already started in the workspace keep running; stop the workspace to end them. You cannot revoke a single member's device for them; to end every device of the tenant at once, turn the switch off. The member can also run `af-ssh-helper logout` on a computer they still hold.
 
 ## Network rules
 
@@ -53,7 +53,7 @@ The address it checks is the one the deployment sees for the member's computer. 
 
 ## The idle-stop hold
 
-An open SSH connection keeps the workspace from idle auto-stop, but only for a fixed maximum of 8 hours. The clock starts at the first connection after the workspace started. Keepalives, new connections and reconnects do not extend it. After it ends, the connections no longer count as use, and a new connection does not restart the idle clock. The normal idle-stop rules then decide and a stop closes the connections ([Stop workspaces left idle](../resources/idle-stop.md)). The member sees the hold in the Console, under Settings → Connections → Outside access → Workspace SSH, and can renew it for another 8 hours or end it ([See and change how long SSH keeps the workspace awake](../../user/workspace/ssh-devices.md#see-and-change-how-long-ssh-keeps-the-workspace-awake)). The idle-stop outlook you see in the member detail has no separate label for it: it says that someone is working there.
+An open SSH connection keeps the workspace from idle auto-stop, but only for a fixed maximum of 8 hours. The clock starts at the first connection after the workspace started. Keepalives, new connections and reconnects do not extend it. After it ends, the connections no longer count as use, and a new connection does not restart the idle clock. The normal idle-stop rules then decide and a stop closes the connections ([Stop workspaces left idle](../resources/idle-stop.md)). The member sees the hold in the Console, under Settings → Connections → Access from outside → Workspace SSH, and can renew it for another 8 hours or end it ([See and change how long SSH keeps the workspace awake](../../user/workspace/ssh-devices.md#see-and-change-how-long-ssh-keeps-the-workspace-awake)). The idle-stop outlook you see in the member detail has no separate label for it: it says that someone is working there.
 
 ## Read the audit log
 

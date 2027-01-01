@@ -1,5 +1,5 @@
 // useProfileLogout — "Log out" of one Settings AWS profile, shared by the WS bar chip and the
-// Settings > AWS profiles/SSM row. The Agent revokes and deletes only that profile's login
+// Settings > AWS profiles row. The Agent revokes and deletes only that profile's login
 // (`aws sso logout` would sign out every profile). Asked first, because only a new device-code
 // login undoes it. A profile in a shared sign-in (ADR 0125) shares one login with the other
 // members, so the confirmation names the sign-in and every member it signs out.

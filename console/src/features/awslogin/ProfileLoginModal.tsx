@@ -1,4 +1,4 @@
-// ProfileLoginModal — "Log in" on a Settings > AWS profiles/SSM row (#1028). The same rule as the
+// ProfileLoginModal — "Log in" on a Settings > AWS profiles row (#1028). The same rule as the
 // request modal (ADR 0102 decision 3): nothing starts on open, and the modal shows only the
 // code of the attempt its own press created. There is no request behind it, so there is
 // nothing to cancel, and no cancel hold stops it.

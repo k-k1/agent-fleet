@@ -91,7 +91,7 @@ Settings and limits are in [Control outbound traffic with a gateway](../aws-ecs/
 
 ## Approve members' requests
 
-When a server a member registers under Settings > Connections > MCP servers (used by sessions) points at a destination not on the allowlist, the member can request it right there.
+When a server a member registers under Settings > Connections > MCP servers points at a destination not on the allowlist, the member can request it right there.
 
 - A request appears under "**Proposed (needs approval)**" with the destination, the reason and who asked.
 - **Approve** adds it to the allowlist; **Reject** turns it down.

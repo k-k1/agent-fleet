@@ -1,6 +1,6 @@
 ---
 audience: "anyone who wants to connect claude.ai, ChatGPT, Claude Code, or Codex to their workspace"
-source_of_truth: "the connection's consent page, and the Console's Settings > \"MCP tokens & apps\" screen"
+source_of_truth: "the connection's consent page, and the Console's Settings > \"Connected apps\" screen"
 ---
 
 # Connect a remote MCP client by signing in
@@ -71,9 +71,9 @@ Actions performed over an OAuth connection are recorded in the audit log as MCP 
 
 ## Check and revoke connected apps
 
-In **⚙ Settings** → "**MCP tokens & apps**", "**Connected apps**" appears below the token list when the deployment supports MCP OAuth.
+Open **⚙ Settings** → Connections → "**Connected apps**" under **Access from outside**. Until an app has connected, the page is under "**Add a connection**". It is absent when the deployment does not support MCP OAuth.
 
-![The "Connected apps" section: a read connection from claude.ai to /mcp/memory and a write connection to /mcp from this computer itself (127.0.0.1), with the second one's "Recent calls" open on tools/call, tools/list and other requests](../../assets/outside-apps-en-light.webp)
+![The "Connected apps" page: a read connection from claude.ai to /mcp/memory and a write connection to /mcp from this computer itself (127.0.0.1), with the second one's "Recent calls" open on tools/call, tools/list and other requests](../../assets/outside-apps-en-light.webp)
 
 | Column | Description |
 |---|---|

@@ -1,8 +1,9 @@
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { useT, type MsgKey } from "../../../lib/i18n/index.ts";
 import { AccessNotice } from "../agents/AccessNotice.tsx";
 import { CONNECT_SECTIONS } from "../items/connections.ts";
 import { itemText } from "../items/title.ts";
+import { DirectionNote } from "../parts/DirectionNote.tsx";
 import { ConnectStateLabel } from "./ConnectStateLabel.tsx";
 import type { ConnectAccess } from "./connectAccess.ts";
 import type { ConnectId } from "./connectPages.ts";
@@ -17,6 +18,22 @@ const ABOUT: Partial<Record<ConnectId, MsgKey>> = {
   discord: "chat.intro",
   teams: "teams.hint",
   jira: "tracker.intro",
+  pagerduty: "ops.intro",
+  grafana: "ops.intro",
+  zabbix: "ops.intro",
+  cloudwatch: "ops.intro",
+  awstoolkit: "ops.intro",
+  connectedapps: "tokens.apps_intro",
+  ssh: "tokens.ssh_intro",
+};
+// The way to the page next to this one that a member may have meant, or needs first.
+const AWS_NOTE = { text: "connpage.aws_note", linkLabel: "set.tab_awsprofiles", target: "awsprofiles" } as const;
+const NOTE: Partial<Record<ConnectId, ComponentProps<typeof DirectionNote>>> = {
+  cloudwatch: AWS_NOTE,
+  awstoolkit: AWS_NOTE,
+  ssmhosts: AWS_NOTE,
+  mcp: { text: "mcp.direction", linkLabel: "set.tab_tokens", target: "tokens" },
+  tokens: { text: "tokens.direction", linkLabel: "set.tab_mcp", target: "mcp" },
 };
 
 /** What every service's page has around its own parts, in the order of ADR 0162 decision 8: the name and the
@@ -24,7 +41,10 @@ const ABOUT: Partial<Record<ConnectId, MsgKey>> = {
 export function ConnectFrame({ id, access, children }: { id: ConnectId; access: ConnectAccess; children?: ReactNode }) {
   const tr = useT();
   const about = ABOUT[id];
+  const note = NOTE[id];
   const state = connectState(id, access);
+  // These two are the Control Plane's and can be changed now, but the workspace is what signs in with them.
+  const signsIn = access.phase === "stopped" && (id === "awsprofiles" || id === "gcp");
   return (
     <div className="conns agent-page" data-connect-page={id}>
       <h3 className="agent-page-name conn-page-name">
@@ -32,6 +52,8 @@ export function ConnectFrame({ id, access, children }: { id: ConnectId; access: 
         <ConnectStateLabel state={state} />
       </h3>
       {about && <p className="field-help">{tr(about)}</p>}
+      {note && <DirectionNote {...note} />}
+      {signsIn && <AccessNotice access={access} phase="stopped" stopped="connpage.login_ws_required" />}
       <AccessNotice access={access} phase={state.is === "unknown" ? state.why : "ok"} stopped="provpage.ws_required" checking="conn.checking_note" />
       {children}
       <ConnectSection title="connpage.uses">

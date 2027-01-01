@@ -170,7 +170,7 @@ export function renderAwsConfig(rows: LooseRow[]): AwsConfigExport {
   }
 
   const out: string[] = [
-    "# Exported from Agent Fleet (Settings > AWS profiles/SSM).",
+    "# Exported from Agent Fleet (Settings > AWS profiles).",
     "# This is a fragment to merge into ~/.aws/config by hand, not a replacement for it:",
     "# it holds only the profiles Agent Fleet can express, and none of your keys, MFA or",
     "# command-credential profiles. Each profile signs in through its own sso-session, or its shared sign-in's.",

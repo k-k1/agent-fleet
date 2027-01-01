@@ -1,4 +1,4 @@
-// AwsConfigExport — "Export as ~/.aws/config" on the AWS profiles/SSM tab (issue #3017, part 3).
+// AwsConfigExport — "Export as ~/.aws/config" on the page of the AWS profiles (issue #3017, part 3).
 //
 // The file is built in the browser from GET api/ssm/profiles by awsConfigExport.ts (a validated
 // renderer) and goes to the member's disk only; nothing is sent anywhere. It is a fragment to

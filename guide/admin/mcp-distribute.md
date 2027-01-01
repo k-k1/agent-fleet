@@ -28,7 +28,7 @@ When you add a server under "**Operations → MCP distribution**", it appears in
 
 ![The "Distribute an MCP server" form: display name, ID and URL, the credentials checkbox, the authentication choice and the closed Advanced section](../assets/admin-mcp-form-en-light.webp)
 
-Distributed servers appear under each member's **⚙ Settings → Connections → "MCP servers (used by sessions)"**, labeled "**Tenant**". Members can test the connection and disable a distributed server in their own workspace, but cannot edit or delete it.
+Distributed servers appear under each member's **⚙ Settings → Connections → "MCP servers"**, labeled "**Tenant**". Members can test the connection and disable a distributed server in their own workspace, but cannot edit or delete it.
 
 ## Decide how credentials are handled
 
@@ -259,7 +259,7 @@ When disabled:
 - The tenant is removed from the consent screen choices, and authorization code exchanges and token refreshes are rejected.
 - Other tenants and personal access tokens (PATs) are unaffected.
 
-Re-enabling this setting does not restore revoked connections; members must reconnect from their external applications. To revoke a single connection, a member removes it under "**Connected apps**" in **⚙ Settings → Connections → Outside access → "MCP tokens & apps"**.
+Re-enabling this setting does not restore revoked connections; members must reconnect from their external applications. To revoke a single connection, a member removes it in **⚙ Settings → Connections → Access from outside → "Connected apps"**.
 
 ## Read the MCP call counts
 

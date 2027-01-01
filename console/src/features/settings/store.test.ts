@@ -38,8 +38,8 @@ describe("settings modal — last-opened section persistence", () => {
 
   it("an explicit requested section wins over the remembered one (deep-link)", () => {
     store.rememberSettingsSection("github");
-    store.useSettingsUI.getState().openSettings("ssm");
-    expect(store.useSettingsUI.getState().settingsSection).toBe("ssm");
+    store.useSettingsUI.getState().openSettings("awsprofiles");
+    expect(store.useSettingsUI.getState().settingsSection).toBe("awsprofiles");
   });
 
   it("keeps the legacy connections→agents alias", () => {

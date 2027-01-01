@@ -6,12 +6,14 @@ const LABEL = {
   "sign-in": "connpage.state_sign_in",
   permission: "connpage.state_permission",
   confirm: "connpage.state_confirm",
+  login: "connpage.state_login",
+  secret: "connpage.state_secret",
   set: "connpage.state_set",
   unset: "connpage.state_unset",
   none: "conn.disconnected",
 } as const;
 const COLOR: Partial<Record<ConnectState["is"], string>> = {
-  connected: "connected", count: "connected", set: "connected", "sign-in": "attention", permission: "attention", confirm: "attention",
+  connected: "connected", count: "connected", set: "connected", "sign-in": "attention", permission: "attention", confirm: "attention", login: "attention", secret: "attention",
 };
 
 /** The state in words, coloured too. Nothing while the workspace is stopped: the page says that once. */

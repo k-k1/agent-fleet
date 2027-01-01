@@ -128,13 +128,13 @@ Open these options from their tabs in **Settings**. See the [settings reference]
 | Muse Code contributor mode (off by default) | member | Agents → Muse Code → Behaviour ([Connect Muse Code](../user/agents/muse.md#behavior)) |
 | Git hosting connections | member | Connections |
 | Internal repositories | member | Internal repos |
-| AWS profiles and SSM | member | AWS profiles/SSM ([Use AWS SSO](../user/integrations/aws-sso.md), [Log in to EC2 with SSM](../user/integrations/aws-ssm.md)) |
+| AWS profiles and SSM | member | AWS profiles, SSM hosts ([Use AWS SSO](../user/integrations/aws-sso.md), [Log in to EC2 with SSM](../user/integrations/aws-ssm.md)) |
 | Google Cloud profiles | member | Google Cloud ([Use Google Cloud](../user/integrations/gcloud.md)) |
-| Integration servers and tokens | member | MCP servers (used by sessions) / Outside access → MCP tokens & apps |
-| Search the MCP catalog and add a server (where enabled) | member | MCP servers (used by sessions) → Add from the MCP catalog ([Add a server from the MCP catalog](../user/integrations/mcp-servers.md#add-a-server-from-the-mcp-catalog)) |
-| Connect a remote MCP client by signing in (OAuth, when the deployment enables it) — Connected apps, Recent calls | member | Outside access → MCP tokens & apps ([Connect a remote MCP client by signing in](../user/outside/oauth-client.md)) |
+| Integration servers and tokens | member | MCP servers / Access from outside → MCP tokens |
+| Search the MCP catalog and add a server (where enabled) | member | MCP servers → Add from the MCP catalog ([Add a server from the MCP catalog](../user/integrations/mcp-servers.md#add-a-server-from-the-mcp-catalog)) |
+| Connect a remote MCP client by signing in (OAuth, when the deployment enables it) — Connected apps, Recent calls | member | Access from outside → Connected apps ([Connect a remote MCP client by signing in](../user/outside/oauth-client.md)) |
 | The "via MCP" badge on input sent through `/mcp` | member | input bubble in the mirror ([Drive your workspace from an external Claude](../user/outside/external-claude.md#how-an-instruction-looks-to-the-session)) |
-| Sign in to a registered MCP server that needs OAuth (Sign in, sign in again, approve extra permission) | member | MCP servers (used by sessions) → Authentication → OAuth ([Add an MCP server to your sessions](../user/integrations/mcp-servers.md#sign-in-to-an-oauth-server)) |
+| Sign in to a registered MCP server that needs OAuth (Sign in, sign in again, approve extra permission) | member | MCP servers → Authentication → OAuth ([Add an MCP server to your sessions](../user/integrations/mcp-servers.md#sign-in-to-an-oauth-server)) |
 | Issue-tracker connections | member | Issue tracker |
 | Usage | member | Agent usage |
 | Limit board (share usage-limit status and view status shared by teammates) | member | Limit board |
@@ -190,7 +190,7 @@ Open these features from **Tenant settings**. See the [tenant administration gui
 | Keys at rest on AWS KMS, and a key of its own for each home | deployment admin | a stack parameter, then a shell | [Put the keys at rest on AWS KMS](../operate/keys/kms.md), [Give each home its own key](../operate/keys/home-keys.md) |
 | The deployment's colour and label (Appearance) | deployment admin (super_admin) | Admin → Appearance | [Tell deployments apart](../operate/run/deployment-label.md) |
 | Pausing an idle deployment | deployment admin | a shell | [Use idle stop and force-stop](../operate/run/idle-stop.md#pause-a-deployment) |
-| Monitoring integrations | deployment admin | Settings → Ops & monitoring | [Connect monitoring tools](../user/integrations/ops-monitoring.md) |
+| Monitoring integrations | deployment admin | Settings → Connections → Operations and monitoring | [Connect monitoring tools](../user/integrations/ops-monitoring.md) |
 | Slot pool and instance classes | deployment admin | Admin | [deploy-targets.md](deploy-targets.md) |
 | Replacing slots after a launch template change | deployment admin (super_admin) | Admin → Slots | [Replace and stop slots](../operate/aws-ecs/slot-maintenance.md#outdated-slots) |
 | Force-stopping a wedged slot | deployment admin (super_admin) | Admin → Slots → Stop (force) | [Replace and stop slots](../operate/aws-ecs/slot-maintenance.md#stop-a-slot-that-does-not-answer) |

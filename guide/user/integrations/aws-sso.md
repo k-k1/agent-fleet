@@ -22,9 +22,9 @@ Register AWS SSO (IAM Identity Center) profiles and log in so agents can run AWS
 
 ## Register a profile
 
-Open **⚙ Settings → "AWS profiles/SSM"** and select "**Add profile**".
+Open **⚙ Settings → Connections → "AWS profiles"** and select "**Add profile**". Until you have a profile, the page is under "**Add a connection**". Profiles can be added and changed with the workspace stopped; logging in needs it running.
 
-![The "AWS profiles/SSM" tab of Settings. Three profiles, Production, Staging and Sandbox, each with its login state and Log in, Edit and Delete buttons](../../assets/aws-settings-en-light.webp)
+![The "AWS profiles" page of Settings. Three profiles, Production, Staging and Sandbox, each with its login state and Log in, Edit and Delete buttons](../../assets/aws-settings-en-light.webp)
 
 | Field | Value |
 |---|---|

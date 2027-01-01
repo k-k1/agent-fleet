@@ -239,7 +239,7 @@ export function AwsProfilesChip({ hidden = false, passive = false }: { hidden?: 
             className="wu-manage"
             onClick={() => {
               setOpen(false);
-              openSettings("ssm");
+              openSettings("awsprofiles");
             }}
           >
             <Icon name="settings-gear" /> {tr("wsbar.aws.settings")}

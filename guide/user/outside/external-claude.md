@@ -1,6 +1,6 @@
 ---
 audience: "anyone who wants to drive workspace sessions from a local Claude client"
-source_of_truth: "the Console's Settings > \"MCP tokens & apps\" screen"
+source_of_truth: "the Console's Settings > \"MCP tokens\" screen"
 ---
 
 # Drive your workspace from an external Claude
@@ -28,7 +28,7 @@ The workspace serves MCP at `https://<your Console address>/mcp`. Every call is 
 
 ## Issue a token
 
-Open **⚙ Settings** → "**MCP tokens & apps**" under **Outside access**.
+Open **⚙ Settings** → Connections → "**MCP tokens**" under **Access from outside**. Until you have a token, the page is under "**Add a connection**". It works with the workspace stopped.
 
 1. Configure the fields below and click "**Issue token**".
 
@@ -42,7 +42,7 @@ Open **⚙ Settings** → "**MCP tokens & apps**" under **Outside access**.
 2. The banner "**Token issued (you can't see it again once you close this).**" appears. Because the token is displayed only once, click "**Copy token**" to save it immediately.
 3. A `.mcp.json` snippet for Claude Code is shown in the same panel; click "**Copy .mcp.json**" to copy it.
 
-![The "MCP tokens & apps" tab right after issuing: the token, the warning not to give it to sessions, a .mcp.json template for Claude Code, and below it the issue form (name, endpoint, scope, expiry)](../../assets/outside-token-issued-en-light.webp)
+![The "MCP tokens" page right after issuing: the token, the warning not to give it to sessions, a .mcp.json template for Claude Code, and below it the list of tokens](../../assets/outside-token-issued-en-light.webp)
 
 - The `write` scope is sufficient for driving sessions remotely.
 - You cannot select a scope exceeding your own permissions. `/mcp/memory` does not offer `admin:dangerous`.
@@ -77,7 +77,7 @@ After registering the server, instruct your local Claude client in natural langu
 | `read` | Read-only tools such as `list_my_sessions`, `get_session_status`, and `get_session_output` |
 | `write` | All `read` tools plus action tools such as `send_to_session`, `create_session`, and `stop_session` |
 
-The same summary appears under "**What this token can do**" on the settings tab. For the complete list of tools and required scopes, see [MCP tools](../../ref/mcp/README.md).
+The same summary appears under "**What this token can do**" on the same page. For the complete list of tools and required scopes, see [MCP tools](../../ref/mcp/README.md).
 
 When the deployment has an HTTPS `PUBLIC_BASE_URL`, session tools on `/mcp` return a `consoleUrl` for each session. Open the link to go directly to that session in the Console. You still need to sign in with access to the same workspace.
 

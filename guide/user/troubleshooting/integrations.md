@@ -1,6 +1,6 @@
 ---
 audience: "anyone whose MCP server, AWS or Google Cloud command, Jira or outside app does not behave"
-source_of_truth: "the Console's Settings > MCP servers (used by sessions), Issue tracker and MCP tokens & apps, and the messages the session wrapper commands print"
+source_of_truth: "the Console's Settings > MCP servers, Issue tracker and Connected apps, and the messages the session wrapper commands print"
 ---
 
 # Fix MCP, cloud and Jira integrations
@@ -11,7 +11,7 @@ Diagnose and resolve failures when a registered MCP server is unavailable, AWS o
 
 ## An MCP server you registered is not available in sessions or assistants
 
-Inspect **⚙ Settings → MCP servers (used by sessions)** from top to bottom:
+Inspect **⚙ Settings → MCP servers** from top to bottom:
 
 1. Confirm the server is **enabled**.
 2. Check under Advanced that **targets** include sessions or assistants, and that **target agents** are not overly restricted.
@@ -50,7 +50,7 @@ The refusal state stays visible on the entry until a subsequent call succeeds. S
 
 ## An app connected from outside shows no tools
 
-In **⚙ Settings → MCP tokens & apps**, open **"Recent calls"** for the target app under **"Connected apps"**. Inspect the HTTP status of its requests and the tool count returned by `tools/list`.
+In **⚙ Settings → Connections → "Connected apps"**, open **"Recent calls"** for the target app. Inspect the HTTP status of its requests and the tool count returned by `tools/list`.
 
 - Refresh the list if it appears empty.
 - Reconnect from the external app if necessary.

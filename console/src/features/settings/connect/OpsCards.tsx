@@ -1,17 +1,14 @@
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useEffect, useState } from "react";
 import { useToast } from "../../../ui/ToastProvider.tsx";
-import { useWorkspaceStore, wsStartBusy } from "../../../core/store/workspace.ts";
-import { EmptyState } from "../../../ui/EmptyState.tsx";
-import { Button } from "../../../ui/Button.tsx";
-import { useConnections } from "../parts/useConnections.ts";
 import { useSettingsUI } from "../store.ts";
 import { OnOff } from "../parts/controls.tsx";
 import { RegionSelect } from "../parts/RegionSelect.tsx";
-import { ProviderCard, StatusPill, Hint, DisconnectButton } from "../parts/providerCard.tsx";
+import { Hint, DisconnectButton } from "../parts/providerCard.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { isOk } from "../api.ts";
 import { errText } from "../../../core/api/client.ts";
+import { ConnectBox } from "./ConnectFrame.tsx";
 import { OpsConnRows, OpsLabelFields, OpsSaveButtons, opsLoginFile, useOpsEntries } from "./opsEntries.tsx";
 import {
   deleteAwsMcp,
@@ -35,64 +32,16 @@ import {
 } from "./connectApi.ts";
 import { useReportDirty } from "../parts/dirtyScope.tsx";
 
-// OpsTab is the home for service-operations connections (docs/log/25 Phase 1): external
-// monitoring / incident tools the SRE assistant talks to over MCP, plus the AWS MCP
-// Server (Agent Toolkit for AWS), which also attaches to interactive sessions. Today:
-// PagerDuty, Grafana, CloudWatch, Zabbix and AWS. Credentials are stored container-side
-// (encrypted secrets) and injected into the MCP server at spawn by `workspace-agent
-// mcp-run` — they never reach the CP. (The two AWS cards store no secret at all: they
-// ride the AWS cred chain.)
-// The chat-bridge connections (Discord / Slack) have pages of their own — they're notification
-// destinations, not monitoring providers.
-export function OpsTab() {
-  const tr = useT();
-  const wsState = useWorkspaceStore((s) => s.state);
-  const running = wsState === "running";
-  const startWs = useWorkspaceStore((s) => s.start);
-  const { conns, reload } = useConnections();
-
-  // (Re)load when the workspace is running — including a stopped→running
-  // transition while the dialog is open (same pattern as useAgentAccess). Without
-  // this initial kick, useConnections stays null (stuck on "loading") forever.
-  useEffect(() => {
-    if (running) reload();
-  }, [running, reload]);
-
-  return (
-    <div className="conns">
-      {!running ? (
-        <EmptyState
-          icon="debug-disconnect"
-          title={tr("ops.ws_required_title")}
-          hint={tr("ops.ws_required_hint")}
-        >
-          <Button icon="play" disabled={wsStartBusy(wsState)} onClick={() => void startWs()}>
-            {wsStartBusy(wsState) ? tr("common.starting") : tr("ops.start_ws")}
-          </Button>
-        </EmptyState>
-      ) : !conns ? (
-        <p className="muted pad">{tr("common.loading")}</p>
-      ) : (
-        <>
-          <p className="muted ds-note">{tr("ops.intro")}</p>
-          <div className="ds-title">{tr("ops.cat_incident")}</div>
-          <PagerDutyCard st={conns.pagerduty} reload={reload} />
-          <div className="ds-title">{tr("ops.cat_monitoring")}</div>
-          <GrafanaCard st={conns.grafana} reload={reload} />
-          <CloudWatchCard st={conns.cloudwatch} reload={reload} />
-          <ZabbixCard st={conns.zabbix} reload={reload} />
-          <div className="ds-title">{tr("ops.cat_cloud")}</div>
-          <AWSCard st={conns.aws} reload={reload} />
-        </>
-      )}
-    </div>
-  );
-}
+// The service-operations connections (docs/log/25 Phase 1): external monitoring / incident tools the SRE
+// assistant talks to over MCP, plus the AWS MCP Server (Agent Toolkit for AWS), which also attaches to
+// interactive sessions. Credentials are stored container-side (encrypted secrets) and injected into the
+// MCP server at spawn by `workspace-agent mcp-run` — they never reach the CP. (The two AWS cards store no
+// secret at all: they ride the AWS cred chain.)
 
 // PagerDutyCard: paste a PagerDuty API key (read-only key recommended). Optional EU
 // host override. On connect the key is stored encrypted; the SRE assistant then gets
 // PagerDuty tools on its next message.
-function PagerDutyCard({ st, reload }: { st: PagerDutyConn | undefined; reload: () => void }) {
+export function PagerDutyCard({ st, reload }: { st: PagerDutyConn | undefined; reload: () => void }) {
   const tr = useT();
   const toast = useToast();
   const [key, setKey] = useState("");
@@ -125,12 +74,7 @@ function PagerDutyCard({ st, reload }: { st: PagerDutyConn | undefined; reload: 
   };
 
   return (
-    <ProviderCard
-      id="pagerduty"
-      data-settings-item="ops.pagerduty"
-      name="PagerDuty"
-      status={<StatusPill on={st?.connected}>{st?.connected ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
-    >
+    <ConnectBox>
       {st?.connected ? (
         <div className="p-who">
           <span className="p-em">{tr("ops.pd_api_key_set")}</span>
@@ -161,7 +105,7 @@ function PagerDutyCard({ st, reload }: { st: PagerDutyConn | undefined; reload: 
           <Hint>{tr("ops.pd_hint")}</Hint>
         </div>
       )}
-    </ProviderCard>
+    </ConnectBox>
   );
 }
 
@@ -170,7 +114,7 @@ function PagerDutyCard({ st, reload }: { st: PagerDutyConn | undefined; reload: 
 // for AMG the URL is the workspace endpoint (https://g-xxxx.grafana-workspace.
 // <region>.amazonaws.com) and tokens expire after at most 30 days (re-paste here).
 // Several instances or orgs are several connections (opsEntries.tsx).
-function GrafanaCard({ st, reload }: { st: GrafanaConn | undefined; reload: () => void }) {
+export function GrafanaCard({ st, reload }: { st: GrafanaConn | undefined; reload: () => void }) {
   const tr = useT();
   const [url, setUrl] = useState("");
   const [token, setToken] = useState("");
@@ -186,12 +130,7 @@ function GrafanaCard({ st, reload }: { st: GrafanaConn | undefined; reload: () =
   };
 
   return (
-    <ProviderCard
-      id="grafana"
-      data-settings-item="ops.grafana"
-      name="Grafana"
-      status={<StatusPill on={ops.connected}>{ops.connected ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
-    >
+    <ConnectBox>
       <OpsConnRows ops={ops} render={(e) => <span className="p-em">{e.url || tr("ops.grafana_connected_fallback")}</span>} />
       {ops.formOpen && (
         <div className="p-body">
@@ -218,14 +157,14 @@ function GrafanaCard({ st, reload }: { st: GrafanaConn | undefined; reload: () =
           <Hint>{tr("ops.grafana_hint")}</Hint>
         </div>
       )}
-    </ProviderCard>
+    </ConnectBox>
   );
 }
 
 // ZabbixCard: a Zabbix 5.0 frontend URL and a read-only Zabbix user with its password (#6132).
 // Zabbix 5.0 has no API tokens, so the password is what the server logs in with; it is stored
 // encrypted in the workspace and never shown again. Several servers are several connections.
-function ZabbixCard({ st, reload }: { st: ZabbixConn | undefined; reload: () => void }) {
+export function ZabbixCard({ st, reload }: { st: ZabbixConn | undefined; reload: () => void }) {
   const tr = useT();
   const [url, setUrl] = useState("");
   const [user, setUser] = useState("");
@@ -243,12 +182,7 @@ function ZabbixCard({ st, reload }: { st: ZabbixConn | undefined; reload: () => 
   };
 
   return (
-    <ProviderCard
-      id="zabbix"
-      data-settings-item="ops.zabbix"
-      name="Zabbix"
-      status={<StatusPill on={ops.connected}>{ops.connected ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
-    >
+    <ConnectBox>
       <OpsConnRows
         ops={ops}
         render={(e) => (
@@ -290,7 +224,7 @@ function ZabbixCard({ st, reload }: { st: ZabbixConn | undefined; reload: () => 
           <Hint>{tr("ops.zabbix_hint")}</Hint>
         </div>
       )}
-    </ProviderCard>
+    </ConnectBox>
   );
 }
 
@@ -309,7 +243,7 @@ function useAWSProfile(formOpen: boolean) {
   useReportDirty(formOpen && (sel !== "" || manualProfile !== "" || region !== ""));
 
   // Fetched afresh each time the form opens, with nothing to pick until it answers: a profile
-  // edited under AWS profiles/SSM since the last open must not be saved with its old meta. The
+  // edited under AWS profiles since the last open must not be saved with its old meta. The
   // answer to a form that closed meanwhile is dropped.
   useEffect(() => {
     if (!formOpen) return;
@@ -361,11 +295,11 @@ function AWSProfileFields({ p }: { p: ReturnType<typeof useAWSProfile> }) {
   return (
     <>
       {/* Surface the silent SSM dependency: with no profiles we fall back to manual
-          entry — point the user at the AWS profiles/SSM tab where profiles are defined. */}
+          entry — point the user at the page where they are defined. */}
       {p.profiles!.length === 0 && (
         <p className="ps-note">
           {tr("ops.cw_no_profiles")}{" "}
-          <button type="button" className="linklike" onClick={() => useSettingsUI.getState().openSettings("ssm")}>
+          <button type="button" className="linklike" onClick={() => useSettingsUI.getState().openSettings("awsprofiles")}>
             {tr("ops.cw_open_ssm")}
           </button>
         </p>
@@ -417,7 +351,7 @@ function AWSProfileChips({ tool, e }: { tool: "cloudwatch" | "aws"; e: { id: str
 
 // CloudWatchCard: point the CloudWatch MCP at an AWS profile (see useAWSProfile). Several
 // accounts are several connections (opsEntries.tsx).
-function CloudWatchCard({ st, reload }: { st: CloudWatchConn | undefined; reload: () => void }) {
+export function CloudWatchCard({ st, reload }: { st: CloudWatchConn | undefined; reload: () => void }) {
   const tr = useT();
   // The reset runs on Cancel or after a save, by when `p` exists.
   const ops = useOpsEntries("cloudwatch", st, reload, deleteCloudWatch, () => p.reset());
@@ -428,12 +362,7 @@ function CloudWatchCard({ st, reload }: { st: CloudWatchConn | undefined; reload
   };
 
   return (
-    <ProviderCard
-      id="cloudwatch"
-      data-settings-item="ops.cloudwatch"
-      name="Amazon CloudWatch"
-      status={<StatusPill on={ops.connected}>{ops.connected ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
-    >
+    <ConnectBox>
       <OpsConnRows ops={ops} render={(e) => <AWSProfileChips tool="cloudwatch" e={e} />} />
       {ops.formOpen &&
         (p.profiles === null ? (
@@ -448,7 +377,7 @@ function CloudWatchCard({ st, reload }: { st: CloudWatchConn | undefined; reload
             <Hint>{tr("ops.cw_hint")}</Hint>
           </div>
         ))}
-    </ProviderCard>
+    </ConnectBox>
   );
 }
 
@@ -468,7 +397,7 @@ const AWS_MCP_ENDPOINTS = ["us-east-1", "eu-central-1"];
 // not just the assistant chat — its tools are for building on AWS. Every connection attaches,
 // each as its own server (`aws-<label>` once there are two), so a session picks the account by
 // name, as the assistant does.
-function AWSCard({ st, reload }: { st: AwsMcpConn | undefined; reload: () => void }) {
+export function AWSCard({ st, reload }: { st: AwsMcpConn | undefined; reload: () => void }) {
   const tr = useT();
   const [endpoint, setEndpoint] = useState(AWS_MCP_ENDPOINTS[0]);
   const [write, setWrite] = useState(false);
@@ -485,12 +414,7 @@ function AWSCard({ st, reload }: { st: AwsMcpConn | undefined; reload: () => voi
   };
 
   return (
-    <ProviderCard
-      id="aws"
-      data-settings-item="ops.aws"
-      name="Agent Toolkit for AWS"
-      status={<StatusPill on={ops.connected}>{ops.connected ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
-    >
+    <ConnectBox>
       <OpsConnRows
         ops={ops}
         render={(e) => (
@@ -533,6 +457,6 @@ function AWSCard({ st, reload }: { st: AwsMcpConn | undefined; reload: () => voi
             <Hint>{tr("ops.aws_hint")}</Hint>
           </div>
         ))}
-    </ProviderCard>
+    </ConnectBox>
   );
 }

@@ -54,7 +54,7 @@ vi.mock("../../../core/store/workspace.ts", () => ({
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => (m: string) => toasts.push(m) }));
 vi.mock("../../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => async () => true }));
 
-const { OpsTab } = await import("./OpsTab.tsx");
+const { OpsTestCards } = await import("../../../test/OpsTestCards.tsx");
 const { resetConnectionsCache, useConnections } = await import("../parts/useConnections.ts");
 
 // The connections snapshot every card draws from, as the last render saw it.
@@ -90,7 +90,7 @@ afterEach(async () => {
 });
 
 async function render(): Promise<void> {
-  await act(async () => root!.render(<OpsTab />));
+  await act(async () => root!.render(<OpsTestCards />));
   await act(async () => {});
 }
 
@@ -102,7 +102,7 @@ async function type(el: HTMLInputElement, value: string): Promise<void> {
 }
 
 const card = (id: string): HTMLElement => {
-  const el = host.querySelector<HTMLElement>(`[data-settings-target="${id}"]`);
+  const el = host.querySelector<HTMLElement>(`[data-card="${id}"]`);
   if (!el) throw new Error(`no ${id} card`);
   return el;
 };
@@ -124,7 +124,7 @@ const deferred = <T,>() => {
   return { promise, resolve };
 };
 
-describe("OpsTab several connections", () => {
+describe("Ops cards, several connections", () => {
   it("lets one card send one write at a time", async () => {
     conns = { aws: twoAWS() };
     await render();
@@ -145,13 +145,13 @@ describe("OpsTab several connections", () => {
     const host2 = document.createElement("div");
     document.body.appendChild(host2);
     const root2 = createRoot(host2);
-    await act(async () => root!.render(<><OpsTab /><Probe /></>));
-    await act(async () => root2.render(<OpsTab />));
+    await act(async () => root!.render(<><OpsTestCards /><Probe /></>));
+    await act(async () => root2.render(<OpsTestCards />));
     await act(async () => {});
     connsGate = new Promise(() => {}); // the reloads after the writes never answer
     const stg = deferred<RawReply>();
     rawAnswer = () => stg.promise;
-    const awsIn = (h: HTMLElement) => h.querySelector<HTMLElement>('[data-settings-target="aws"]')!;
+    const awsIn = (h: HTMLElement) => h.querySelector<HTMLElement>('[data-card="aws"]')!;
     await act(async () => button(awsIn(host).querySelectorAll<HTMLElement>(".ops-conn")[1], /disconnect|切断/i)!.click());
     const prodOnly = { connected: true, connections: [{ id: "default", label: "prod", profile: "p" }] };
     rawAnswer = async () => ({ ok: true, status: 200, json: async () => ({ connected: false, connections: [] }) });
@@ -167,7 +167,7 @@ describe("OpsTab several connections", () => {
 
   it("does not refill a snapshot reset while a write was out", async () => {
     conns = { aws: twoAWS() };
-    await act(async () => root!.render(<><OpsTab /><Probe /></>));
+    await act(async () => root!.render(<><OpsTestCards /><Probe /></>));
     await act(async () => {});
     connsGate = new Promise(() => {});
     const out = deferred<RawReply>();
@@ -180,7 +180,7 @@ describe("OpsTab several connections", () => {
     conns = { aws: { connected: false, connections: [] } };
     await act(async () => root!.unmount());
     root = createRoot(host);
-    await act(async () => root!.render(<><OpsTab /><Probe /></>));
+    await act(async () => root!.render(<><OpsTestCards /><Probe /></>));
     await act(async () => {});
     expect(snapshot).not.toBeNull();
     connsGate = new Promise(() => {}); // the reload after the old write never answers
@@ -371,7 +371,7 @@ describe("OpsTab several connections", () => {
   // meanwhile): the label stays and the news is published, with the add still out.
   it("keeps the label and publishes the rest of a GET from before it", async () => {
     conns = oneUnlabelled();
-    await act(async () => root!.render(<><OpsTab /><Probe /></>));
+    await act(async () => root!.render(<><OpsTestCards /><Probe /></>));
     await act(async () => {});
     const labelled = { connected: true, url: "https://prod.example.test", connections: [{ id: "default", label: "prod", url: "https://prod.example.test" }] };
     const put = deferred<unknown>();
@@ -383,7 +383,7 @@ describe("OpsTab several connections", () => {
     const stale = deferred<void>();
     connsGate = stale.promise;
     conns = { ...oneUnlabelled(), pagerduty: { connected: true } };
-    await act(async () => root!.render(<><OpsTab key="again" /><Probe /></>)); // remounted: asks again
+    await act(async () => root!.render(<><OpsTestCards key="again" /><Probe /></>)); // remounted: asks again
     await act(async () => {});
     connsGate = new Promise(() => {});
     await act(async () => put.resolve(labelled));

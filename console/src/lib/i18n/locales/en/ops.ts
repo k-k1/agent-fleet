@@ -7,15 +7,9 @@
 import type { ops as jaOps } from "../ja/ops.ts";
 
 export const ops: Record<keyof typeof jaOps, string> = {
-  // --- ops-tool connections (OpsTab) ---
-  "ops.ws_required_title": "Ops-tool connections run inside the workspace",
-  "ops.ws_required_hint": "The API keys are stored encrypted by the agent inside the container, so the workspace has to be running.",
+  // --- ops-tool connections (OpsCards) ---
   "ops.start_ws": "Start workspace",
-  "ops.intro":
-    "Connections for incident response, monitoring and building on the cloud. Once connected, the “SRE assistant” reads them read-only to help you think out loud (AWS and Zabbix are available from interactive sessions too). Connection changes take effect from the next chat message and the next session launch (no workspace restart needed).",
-  "ops.cat_incident": "Incident management",
-  "ops.cat_monitoring": "Monitoring / metrics",
-  "ops.cat_cloud": "Cloud (build / operate)",
+  "ops.intro": "A change here takes effect from the next chat message and the next session start. The workspace need not be restarted.",
   "ops.pd_api_key_set": "API key set",
   "ops.pd_api_key_placeholder": "PagerDuty API key",
   "ops.pd_eu_region": "EU region",
@@ -35,7 +29,7 @@ export const ops: Record<keyof typeof jaOps, string> = {
   "ops.cw_profile_select": "Select a profile…",
   "ops.cw_manual_option": "Manual entry (a profile in your own ~/.aws)",
   "ops.cw_no_profiles": "No SSO profiles yet, so this falls back to manual entry.",
-  "ops.cw_open_ssm": "Set up in AWS profiles/SSM",
+  "ops.cw_open_ssm": "Set up in AWS profiles",
   "ops.cw_manual_placeholder": "Profile name in ~/.aws",
   "ops.cw_region_placeholder": "Region (optional)",
   "ops.cw_hint":

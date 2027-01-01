@@ -1,6 +1,6 @@
 ---
 audience: "anyone who wants to read and write Agent Fleet memory from an agent outside the workspace"
-source_of_truth: "Console ⚙ Settings > Agent memory > Settings and MCP tokens & apps; the Control Plane's /mcp and /mcp/memory"
+source_of_truth: "Console ⚙ Settings > Agent memory > Settings and MCP tokens; the Control Plane's /mcp and /mcp/memory"
 ---
 
 # Use memory from an external agent
@@ -42,7 +42,7 @@ Where you connect depends on the client.
 | Claude Code or Claude Desktop on your computer | `/mcp` (session tools too) or `/mcp/memory` (memory only) | [Issue a token](../outside/external-claude.md#issue-a-token) |
 | claude.ai | **`/mcp/memory`** | [Connect by signing in](../outside/oauth-client.md#connect) |
 
-The setting's "How to connect" opens MCP tokens & apps, which lists what a token can do and links back to this setting.
+The setting's "How to connect" opens MCP tokens, which lists what a token can do and links back to this setting.
 
 - **Access is limited by both the token scope and the memory setting.** Reading requires `read` or higher. Saving and forgetting require `write` and **Read and write**.
 - A token or connection made for `/mcp/memory` does not work on `/mcp`, and the other way round. To switch, connect again.

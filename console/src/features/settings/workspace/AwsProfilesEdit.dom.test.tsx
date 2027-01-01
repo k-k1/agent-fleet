@@ -62,7 +62,9 @@ vi.mock("../../../ui/ConfirmProvider.tsx", () => ({
   },
 }));
 
-const { SsmTab, awsProfileName, resetReloginMarks } = await import("./SsmTab.tsx");
+const { SsmTestPages } = await import("../../../test/SsmTestPages.tsx");
+const { awsProfileName } = await import("./AwsProfiles.tsx");
+const { resetReloginMarks } = await import("./reloginMarks.ts");
 const { t } = await import("../../../lib/i18n/index.ts");
 const { useAwsLoginStore } = await import("../../awslogin/store.ts");
 
@@ -83,7 +85,7 @@ let root: Root | null = null;
 let host: HTMLDivElement;
 
 async function mount(): Promise<void> {
-  await act(async () => root!.render(<SsmTab />));
+  await act(async () => root!.render(<SsmTestPages />));
   await act(async () => {});
 }
 
@@ -144,7 +146,7 @@ afterEach(async () => {
   host.remove();
 });
 
-describe("SsmTab profile Edit", () => {
+describe("AWS profiles and SSM hosts, profile Edit", () => {
   it("opens the form pre-filled and saves through PUT on the same id", async () => {
     await mount();
     await click(btn(rows(0)[0], t("ssm.edit")));
@@ -248,7 +250,6 @@ describe("SsmTab profile Edit", () => {
     expect(toasts).toEqual([t("ssm.profile_in_use", { n: 1, hosts: "web-01" })]);
     expect(del).not.toHaveBeenCalled();
     expect(gets).toContain("api/ssm/hosts");
-    expect(rows(1).length).toBe(0);
     await click(btn(rows(0)[0], t("common.delete")));
     expect(confirms.map((c) => c.body)).toEqual([t("ssm.profile_del_body")]);
     expect(del).toHaveBeenCalledWith("api/ssm/profiles/p1", { method: "DELETE" });
@@ -272,11 +273,16 @@ describe("SsmTab profile Edit", () => {
     expect(toasts).toEqual([t("ssm.profile_in_use", { n: 1, hosts: "new-01" })]);
     expect(gets).toContain("api/ssm/hosts");
     expect(rows(0).length).toBe(2);
-    expect(rows(1).map((r) => r.querySelector(".ssm-alias")?.textContent)).toEqual(["web-01", "new-01"]);
+    // Known now, so the next press is refused without asking.
+    toasts.length = 0;
+    hosts = [web, { ...web, id: "h2", alias: "new-01", profileId: "p2" }];
+    await click(btn(rows(0)[1], t("common.delete")));
+    expect(confirms.length).toBe(1);
+    expect(toasts).toEqual([t("ssm.profile_in_use", { n: 1, hosts: "new-01" })]);
   });
 });
 
-describe("SsmTab host Edit", () => {
+describe("AWS profiles and SSM hosts, host Edit", () => {
   it("saves the edited host through PUT, including a new profile", async () => {
     await mount();
     await click(btn(rows(1)[0], t("ssm.edit")));
@@ -326,7 +332,7 @@ async function settle(): Promise<void> {
 
 const disabled = (el: Element | null) => !!el && el.matches(":disabled");
 
-describe("SsmTab edit state stays consistent", () => {
+describe("AWS profiles and SSM hosts, edit state stays consistent", () => {
   it("deleting the profile being edited closes its form and brings Add back", async () => {
     profiles = [prod];
     hosts = [];
@@ -395,12 +401,15 @@ describe("SsmTab edit state stays consistent", () => {
 
   it("drops a host's picked profile when that profile is deleted while the form is open", async () => {
     confirmAnswer = true;
+    hosts = [web, { ...web, id: "h2", alias: "web-02" }];
     await mount();
     await click(btn(rows(1)[0], t("ssm.edit")));
     expect(host.querySelector<HTMLSelectElement>(".ssm-frm select")!.value).toBe("p1");
     // Picked in the open form only, so no saved host holds it and its delete goes through.
     await type(host.querySelector<HTMLSelectElement>(".ssm-frm select")!, "p2");
-    await click(btn(rows(0)[1], t("common.delete")));
+    // Deleted in another tab; the page reads its lists again after a host is deleted.
+    profiles = [prod];
+    await click(btn(rows(1)[1], t("common.delete")));
     await settle();
     expect(host.querySelector<HTMLSelectElement>(".ssm-frm select")!.value).toBe("");
     expect(btn(sections()[1], t("common.save")).disabled).toBe(true);
@@ -419,7 +428,7 @@ describe("SsmTab edit state stays consistent", () => {
   });
 });
 
-describe("SsmTab delete while editing", () => {
+describe("AWS profiles and SSM hosts, delete while editing", () => {
   it("holds the profile section still while a DELETE is out, then closes only the deleted row's form", async () => {
     confirmAnswer = true;
     hosts = [];
@@ -498,16 +507,16 @@ describe("SsmTab delete while editing", () => {
   });
 });
 
-describe("SsmTab list refresh failures", () => {
-  it("keeps a profile draft when the profile list fails to refresh after a host save", async () => {
+describe("AWS profiles and SSM hosts, list refresh failures", () => {
+  it("keeps a profile draft when the profile list fails to refresh", async () => {
     await mount();
     await click(btn(rows(0)[0], t("ssm.edit")));
     await type(input("AdministratorAccess"), "Draft");
-    await click(btn(rows(1)[0], t("ssm.edit")));
     failGet.add("api/ssm/profiles");
-    await click(btn(sections()[1], t("common.save")));
+    delReply = { ok: false, status: 409, body: { error: { code: "ssm_profile_in_use", message: "in use" }, hosts: ["new-01"] } };
+    confirmAnswer = true;
+    await click(btn(rows(0)[1], t("common.delete"))); // refused, and the lists are read again
     await settle();
-    expect(writes.map((w) => w.path)).toEqual(["api/ssm/hosts/h1"]);
     expect(input("AdministratorAccess").value).toBe("Draft");
     expect(rows(0).length).toBe(2);
     expect(sections()[0].querySelector(".ssm-load-err")?.textContent).toBe(t("ssm.refresh_failed", { msg: "HTTP 502" }));
@@ -519,13 +528,14 @@ describe("SsmTab list refresh failures", () => {
     expect(sections()[0].querySelector(".ssm-load-err")).toBeNull();
   });
 
-  it("keeps a host draft when the host list fails to refresh after a profile save", async () => {
+  it("keeps a host draft when the host list fails to refresh", async () => {
+    hosts = [web, { ...web, id: "h2", alias: "web-02" }];
     await mount();
     await click(btn(rows(1)[0], t("ssm.edit")));
     await type(input("admin@web-01"), "draft");
-    await click(btn(rows(0)[1], t("ssm.edit")));
     failGet.add("api/ssm/hosts");
-    await click(btn(sections()[0], t("common.save")));
+    confirmAnswer = true;
+    await click(btn(rows(1)[1], t("common.delete")));
     await settle();
     expect(input("admin@web-01").value).toBe("draft");
     expect(sections()[1].querySelector(".ssm-load-err")?.textContent).toBe(t("ssm.refresh_failed", { msg: "HTTP 502" }));
@@ -542,7 +552,7 @@ describe("SsmTab list refresh failures", () => {
   });
 });
 
-describe("SsmTab login badge after an edit", () => {
+describe("AWS profiles and SSM hosts, login badge after an edit", () => {
   const badge = (i: number) => rows(0)[i].querySelector(".ssm-login-state");
 
   it("says to log in again after a rename, even while the Agent still reports the old name", async () => {
@@ -608,7 +618,7 @@ describe("awsProfileName", () => {
 
 // Regions are picked from a list (#1506); a code the list lacks goes through "Other" and is
 // never rewritten by opening and saving the row.
-describe("SsmTab region pickers", () => {
+describe("AWS profiles and SSM hosts, region pickers", () => {
   const regionSelects = () => Array.from(host.querySelectorAll<HTMLSelectElement>(".ssm-frm .region-select select"));
   const otherInput = (i: number) => host.querySelectorAll(".ssm-frm .region-select")[i].querySelector<HTMLInputElement>("input");
 
@@ -677,7 +687,7 @@ describe("SsmTab region pickers", () => {
 });
 
 // The profile type "assume a role from another Settings profile" (issue #1109).
-describe("SsmTab assume-role profile", () => {
+describe("AWS profiles and SSM hosts, assume-role profile", () => {
   const deploy: Json = {
     id: "p3",
     kind: "assume_role",
@@ -791,7 +801,7 @@ describe("SsmTab assume-role profile", () => {
       signedIn();
       confirmAnswer = true;
       await mount();
-      // SsmTab keeps its states locally, so load the store's list explicitly and pin it.
+      // The page keeps its states locally, so load the store's list explicitly and pin it.
       await act(async () => {
         await useAwsLoginStore.getState().refreshExpiry();
       });

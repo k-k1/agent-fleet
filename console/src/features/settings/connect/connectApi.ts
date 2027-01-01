@@ -1,5 +1,5 @@
 // connectApi — typed wrappers for the endpoints behind the git-hosting (GitCards) and
-// operations (OpsTab) connection cards. The paths stay string literals here:
+// operations (OpsCards) connection cards. The paths stay string literals here:
 // control-plane/console_routes_test.go reads them as text to prove each one has a route.
 //
 // Replies follow api.ts: `T | { error }`, told apart by `isOk`. Request types list exactly the
@@ -336,7 +336,7 @@ export type PatToken = {
 };
 export type PatList = { tokens?: PatToken[]; ceiling?: string; max_ttl_days?: number };
 /** The once-shown answer of an issue: `token` is the secret. */
-export type PatIssued = { token: string; endpoint?: string };
+export type PatIssued = Partial<PatToken> & { token: string };
 export type PatCreate = { name: string; scope: string; ttl_days: number; endpoint: string };
 
 export const listPats = (): Promise<Reply<PatList> | null> => api("api/pat");
@@ -357,6 +357,9 @@ export type McpOAuthGrant = {
 };
 export type McpOAuthGrants = { enabled: boolean; grants: McpOAuthGrant[] };
 
+/** The answer, or null when it is not a whole one: then it does not say that no app is connected. */
+export const wholeGrants = (d: McpOAuthGrants | null): McpOAuthGrants | null =>
+  typeof d?.enabled === "boolean" && Array.isArray(d.grants) ? d : null;
 export const listMcpOAuthGrants = (): Promise<Reply<McpOAuthGrants> | null> => api("api/mcp-oauth/grants");
 export const revokeMcpOAuthGrant = (id: string): Promise<Response> =>
   raw(`api/mcp-oauth/grants/${encodeURIComponent(id)}`, { method: "DELETE" });

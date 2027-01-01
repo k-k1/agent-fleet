@@ -93,8 +93,7 @@ describe("brand icons", () => {
     // without an icon is only visible as "that one still shows two letters". The exceptions
     // are listed, which is what makes leaving one out a decision rather than an oversight.
     // af-engine is the deployment's own engine: not a brand either.
-    // teams: the terms for vendoring a Microsoft product icon have not been cleared.
-    const MONOGRAM_ONLY = ["svn", "internal", "af-engine", "teams"];
+    const MONOGRAM_ONLY = ["internal", "af-engine"];
     const cards = settingsCardIds();
 
     expect(cards.size).toBeGreaterThan(10); // positive control: the walk really found cards
@@ -115,7 +114,7 @@ describe("brand icons", () => {
     const { AGENTS } = await import("../agents/registry.ts");
     const agentIds = new Set(Object.values(AGENTS).map((a) => a.id as string));
     const cards = settingsCardIds();
-    expect(cards.has("zabbix")).toBe(true); // positive control
+    expect(cards.has("internal")).toBe(true); // positive control
     expect([...cards].filter((id) => !agentIds.has(id) && !filled.has(id)).sort()).toEqual([]);
   });
 

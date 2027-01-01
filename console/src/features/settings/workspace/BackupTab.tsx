@@ -268,7 +268,7 @@ export function BackupTab() {
         <p className="field-help">{tr("backup.import_hint")}</p>
         <p className="field-help">
           {tr("backup.native_hint")}{" "}
-          <button type="button" className="ghost" onClick={() => useSettingsUI.getState().openSettings("ssm:import")}>
+          <button type="button" className="ghost" onClick={() => useSettingsUI.getState().openSettings("awsprofiles:import")}>
             {tr("backup.native_open")}
           </button>
         </p>

@@ -1,6 +1,6 @@
 ---
 audience: "anyone who wants agents to use an in-house tool or an outside service"
-source_of_truth: "the Console's Settings > \"MCP servers (used by sessions)\" screen"
+source_of_truth: "the Console's Settings > \"MCP servers\" screen"
 ---
 
 # Add an MCP server to your sessions
@@ -12,13 +12,13 @@ Register an MCP server so your sessions and assistants can use its tools. Use th
 Registered servers take effect from the next session you start. For OAuth servers, agents call the server through a relay inside your workspace without ever seeing the token; disabled servers are not handed to any session.
 
 > [!NOTE]
-> These are servers **used by your sessions**. To let an external app drive this workspace, configure [MCP tokens & apps](../outside/external-claude.md) under **Outside access**.
+> These are servers **used by your sessions**. To let an external app drive this workspace, configure [MCP tokens](../outside/external-claude.md) under **Access from outside**.
 
 ## Register a server
 
-Open **⚙ Settings → "MCP servers (used by sessions)"** and select "**Add MCP server**". Registrations are stored inside your workspace, so start the workspace first if it is stopped.
+Open **⚙ Settings → Connections → "MCP servers"** and select "**Add MCP server**". Until you have a server of your own or from your tenant, the page is under "**Add a connection**". Registrations are stored inside your workspace, so start the workspace first if it is stopped.
 
-![The "MCP servers (used by sessions)" tab of Settings. The built-in PagerDuty, the tenant's Corp Wiki, and the personal filesystem and Issue Tracker servers are listed; Issue Tracker has an OAuth panel reading "Connected"](../../assets/mcp-settings-en-light.webp)
+![The "MCP servers" page of Settings. The built-in PagerDuty, the tenant's Corp Wiki, and the personal filesystem and Issue Tracker servers are listed; Issue Tracker has an OAuth panel reading "Connected"](../../assets/mcp-settings-en-light.webp)
 
 | Field | Value |
 |---|---|
@@ -64,7 +64,7 @@ Open **⚙ Settings → "MCP servers (used by sessions)"** and select "**Add MCP
 
 ## Add a server from the MCP catalog
 
-Where the deployment has the catalog on, the tab offers "**Add from the MCP catalog**" next to "**Add MCP server**". It searches by name and shows each server's remotes with a badge. The default source is the official [MCP Registry](https://registry.modelcontextprotocol.io).
+Where the deployment has the catalog on, the page offers "**Add from the MCP catalog**" next to "**Add MCP server**". It searches by name and shows each server's remotes with a badge. The default source is the official [MCP Registry](https://registry.modelcontextprotocol.io).
 
 | Badge | What it means |
 |---|---|
@@ -164,14 +164,14 @@ Setup is complete when the entry reads "**Connected**", displaying access token 
 
 ### Shared sign-in groups
 
-Servers distributed by an administrator under one client can share a single sign-in, grouped into **one card** in the tab:
+Servers distributed by an administrator under one client can share a single sign-in, grouped into **one card** on the page:
 
 - The shared panel sits at the top (titled with the group name if configured), with the group's servers listed inside the card.
 - The shared panel displays the status, access token expiry, granted scopes, authorization server, and "**Sign in**", "**Disconnect**", and "**Approve the extra permission**" controls.
 - Signing in or disconnecting from the shared panel connects or disconnects every enabled server in the group at once and updates all entries simultaneously.
 - Individual entries retain their address, "**Disable**", connection test, and targets, adding a line only when excluded ("**Not covered by this sign-in.**", with a button to resolve it).
 - Servers ineligible for sharing (plain `http://`, groups too large for one sign-in, self-registered clients, or authorization servers refusing shared requests) keep individual panels.
-- If the group changes while the tab is open (for example, an administrator adds or removes a server), signing in or disconnecting does nothing; the Console reports the change and refreshes the panel so you can retry.
+- If the group changes while the page is open (for example, an administrator adds or removes a server), signing in or disconnecting does nothing; the Console reports the change and refreshes the panel so you can retry.
 - If a server cannot currently join its group's sign-in, selecting "**Sign in**" offers "**Sign in on its own**" for that server while preserving the group's sign-in for the rest.
 
 ### Sign in to Google Workspace
@@ -211,14 +211,14 @@ Each entry displays a badge indicating who registered it:
 |---|---|---|
 | Personal | Registered by you. | Test, edit, disable, and delete. |
 | Tenant | Distributed to everyone in the tenant by an administrator. | Test, and disable in your own workspace (cannot edit or delete). |
-| Built-in | Agent Fleet's own server and ops & monitoring integrations. | Test only (cannot edit, disable, or delete). |
+| Built-in | Agent Fleet's own server and operations and monitoring integrations. | Test only (cannot edit, disable, or delete). |
 
 - **Tenant** servers requiring per-member credentials show "**Enter values**". Values are stored encrypted in your workspace and never sent to the tenant.
 - **Tenant** OAuth servers show "**Sign in**" just like personal servers; the sign-in belongs solely to you.
 - Tenant distributions reach your workspace within 5 minutes. Select "**Fetch tenant set**" to pull updates immediately.
 - Personal registrations sharing a name with a tenant server are ignored. The list displays "**These personal registrations are unused because a tenant-distributed server has the same name**" followed by the affected names.
 - The **built-in** Agent Fleet server is delivered to every session automatically and provides completion reporting and handoff proposals.
-- PagerDuty, Grafana, CloudWatch, Zabbix, and AWS appear in this list once connected under **Ops & monitoring**.
+- PagerDuty, Grafana, CloudWatch, Zabbix, and AWS appear in this list once connected on their own pages under **Operations and monitoring**.
 - A built-in server never replaces an entry of the same name that you added to an agent CLI's own settings (for example with `claude mcp add` or in codex's `config.toml`). That agent does not get the built-in one, and its row says "**Not added to …**". Rename or remove your entry to get it from the next session. A server you register on this screen, or one your tenant distributes, does take the name over.
 
 Administrator instructions are in [Distribute an MCP server to everyone](../../admin/mcp-distribute.md).
@@ -286,4 +286,4 @@ opencode and Cursor have no equivalent setting, so configured timeouts are ignor
 
 - [Agents — what each kind can do](../../ref/agents.md): which agents receive MCP servers
 - [Distribute an MCP server to everyone](../../admin/mcp-distribute.md): administrator guide for tenant-wide distribution
-- [MCP tokens & apps](../outside/external-claude.md): let an outside app drive this workspace
+- [MCP tokens](../outside/external-claude.md): let an outside app drive this workspace

@@ -288,7 +288,7 @@ channels and threads as the signed-in member, and post after that member approve
 [Microsoft Teams guide](https://github.com/k-k1/agent-fleet/blob/main/guide/user/integrations/teams.md)
 
 When the MCP catalog is enabled, members can find and add servers under
-**Settings → MCP servers (used by sessions)** and see mcporigin's verdict on each server's operator.
+**Settings → MCP servers** and see mcporigin's verdict on each server's operator.
 Tenant administrators can set member add policy, feature servers and distribute
 servers to the tenant. [MCP catalog guide](https://github.com/k-k1/agent-fleet/blob/main/guide/user/integrations/mcp-servers.md#add-a-server-from-the-mcp-catalog)
 

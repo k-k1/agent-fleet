@@ -19,9 +19,10 @@ const { IdentityFields } = await import("../connect/IdentityFields.tsx");
 const { ForgeSection } = await import("../connect/ForgeCards.tsx");
 const { TokensTab } = await import("../connect/TokensTab.tsx");
 const { ProviderKeyCard } = await import("../credentials/ProviderKeyCard.tsx");
-const { OpsTab } = await import("../connect/OpsTab.tsx");
+const { OpsTestCards } = await import("../../../test/OpsTestCards.tsx");
 const { useWorkspaceStore } = await import("../../../core/store/workspace.ts");
-const { SsmTab } = await import("../workspace/SsmTab.tsx");
+const { AwsProfiles } = await import("../workspace/AwsProfiles.tsx");
+const { setLocale } = await import("../../../lib/i18n/index.ts");
 
 let root: Root;
 let host: HTMLDivElement;
@@ -48,6 +49,7 @@ async function type(field: HTMLInputElement, text: string) {
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  setLocale("en");
   dirty = false;
   maxTtlDays = 365;
   host = document.body.appendChild(document.createElement("div"));
@@ -122,7 +124,7 @@ describe("the forms", () => {
   });
 
   it("an edit form opens clean, and is clean once it closes", async () => {
-    await show(<SsmTab />);
+    await show(<AwsProfiles />);
     await click(host.querySelector(".ssm-edit:not(.ssm-signin-edit)"));
     const label = [...host.querySelectorAll<HTMLInputElement>("input")].find((i) => i.value === "acme")!;
     expect(dirty).toBe(false);
@@ -133,7 +135,7 @@ describe("the forms", () => {
   });
 
   it("a profile's form that gave way to the sign-in's holds nothing", async () => {
-    await show(<SsmTab />);
+    await show(<AwsProfiles />);
     await click(host.querySelector(".ssm-edit:not(.ssm-signin-edit)"));
     await click(host.querySelector(".ssm-signin-edit"));
     expect(host.querySelector(".ssm-signin-save")).toBeTruthy();
@@ -214,7 +216,7 @@ describe("the forms", () => {
 
   it("a choice beside an empty key or profile counts", async () => {
     useWorkspaceStore.setState({ state: "running" });
-    await show(<OpsTab />);
+    await show(<OpsTestCards />);
     expect(dirty).toBe(false);
     const eu = host.querySelectorAll('[data-settings-item="ops.pagerduty.eu"] button');
     for (const [at, now] of [[0, true], [1, false]] as const) {

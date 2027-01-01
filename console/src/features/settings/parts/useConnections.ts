@@ -13,7 +13,7 @@ import type { ConnectionsStatus, ProviderConn } from "../../../types/session.ts"
 // useConnections: the shared api/connections loader for the settings tabs. Keeps a
 // local copy (null = loading) and, on reload, notifies global listeners (onboarding
 // card, repo launch filter) via bumpConn so they refetch after a connect/disconnect.
-// Used by useAgentAccess / useConnectAccess / OpsTab instead of each re-implementing the same fetch.
+// Used by useAgentAccess / useConnectAccess / OpsCards instead of each re-implementing the same fetch.
 //
 // Failure handling (the "connected but the card still says not connected" bug): a
 // transient CP 502 — api() resolves it as {error:{code:http_5xx}} — must NOT become the

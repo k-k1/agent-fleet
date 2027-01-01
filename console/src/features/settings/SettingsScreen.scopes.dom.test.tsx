@@ -13,7 +13,9 @@ let costHeld: Promise<void> | null = null;
 const answer = (path: string) =>
   ({
     "api/cost/profile": { available: costAvailable },
-    "api/ssh/devices": { devices: [] },
+    "api/ssh/devices": { devices: [{ id: "d", name: "laptop", idle_expires_at: 0, abs_expires_at: 0 }] },
+    "api/pat": { tokens: [{ id: "1", name: "ci" }] },
+    "api/mcp-oauth/grants": { enabled: true, grants: [{ id: "a", client_name: "App" }] },
     "api/env/ws-settings": { previewDomain: "p.example.test", previewPorts: [] },
   })[path] ?? {};
 vi.mock("../../core/api/client.ts", async (importActual) => ({

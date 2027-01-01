@@ -31,10 +31,10 @@ source_of_truth: "個人/テナント設定は Console、デプロイメント�
 | 接続 | | 接続を追加（まだ接続していないサービスを同じ分類で並べる） |
 | 接続 | Git | サービスごとに 1 ページ: GitHub・Bitbucket・GitLab / Gitea / Forgejo・Subversion・デフォルトのコミット identity |
 | 接続 | チャットと課題 | サービスごとに 1 ページ: Slack・Discord・Microsoft Teams（テナントが提供している場合）・Jira / Confluence |
-| 接続 | 運用と監視 | 運用・監視 |
-| 接続 | クラウド | AWS プロファイル/SSM・Google Cloud |
-| 接続 | ツール | MCP サーバー（セッションで使う） |
-| 接続 | 外部からのアクセス | MCP トークン・接続アプリ・Workspace SSH（デプロイメントが提供している場合） |
+| 接続 | 運用と監視 | サービスごとに 1 ページ（PagerDuty・Grafana・Zabbix・Amazon CloudWatch・Agent Toolkit for AWS） |
+| 接続 | クラウド | AWS プロファイル・SSM ホスト・Google Cloud |
+| 接続 | ツール | MCP サーバー |
+| 接続 | 外部からのアクセス | MCP トークン・接続済みアプリ（デプロイメントが MCP OAuth を提供している場合）・Workspace SSH（デプロイメントが提供している場合） |
 | レポート | | エージェント使用量・サブスク使用量・クラウド費用・稼働時間・MCP 呼び出し数 |
 
 「**テナント**」と「**デプロイメント**」は、それぞれテナント管理者とデプロイメント管理者にだけ表示されます。「テナント」には[テナント設定](#テナント設定)があり、「デプロイメント」には[管理](#管理)があります。「**レポート**」はアカウントメニューからも開けます。
@@ -67,14 +67,16 @@ source_of_truth: "個人/テナント設定は Console、デプロイメント�
 | Claude Code・Codex・OpenCode・Antigravity・GitHub Copilot・Pi・Cursor・Grok Build・Kiro・Muse Code・llama.cpp | 組織が許可しているエージェントごとに 1 つのタブ。使っているものが先に並ぶ：オン／オフ、導入と更新（Grok Build・Kiro・Muse Code）、そのエージェントのログイン（OpenCode は課金の選択と OpenCode だけが使うキーも、llama.cpp は自分のサーバーも）、使えるモデルの提供元と支払い方・状態、動作設定：デフォルトの経路、起動時のデフォルト値（モデル・effort・開始モード・権限確認）、使わないモデル、思考とストリーミングの表示、自動再開、Remote Control、通知、アイドル時の圧縮、約 40 万トークンでの自動圧縮、RTK、Muse Code の contributor モード | [エージェントを選ぶ](../user/agents/choose.ja.md#動作設定を選ぶ)、[認証情報を安全に扱う](../user/security/credentials.ja.md) |
 | Anthropic API キー・OpenAI API キー・Gemini API キー・Amazon Bedrock・このデプロイメントのエンジン | 複数のエージェントが使えるキーと接続ごとに 1 つのタブ。支払い方と、使えるエージェントの一覧（読み取り専用）を表示。キーはここで保存・削除する。モデルの経路の印を付けた AWS プロファイルとデプロイメントのエンジンは表示のみ | [エージェントを選ぶ](../user/agents/choose.ja.md#接続する)、[認証情報を安全に扱う](../user/security/credentials.ja.md) |
 | GitHub・Bitbucket・GitLab / Gitea / Forgejo・Subversion・デフォルトのコミット identity | 接続または認証情報と、そのサービスでのコミットの作者情報。ほかに設定がないリポジトリで使う作者情報 | [Git のサービスを接続する](../user/code/connect-git.ja.md) |
-| 運用・監視 | 監視連携 | [監視ツールとつなぐ](../user/integrations/ops-monitoring.ja.md) |
+| PagerDuty・Grafana・Zabbix・Amazon CloudWatch・Agent Toolkit for AWS | 監視ツールごとの接続 | [監視ツールとつなぐ](../user/integrations/ops-monitoring.ja.md) |
 | Jira / Confluence | 「課題管理」ビューに課題を出す Jira の接続と、対象のサイト | [課題管理サービスを接続する](../user/integrations/issue-tracker.ja.md) |
 | Slack・Discord | チャットブリッジの接続と、投稿する内容 | [Discord・Slack とつなぐ](../user/integrations/chat-bridge.ja.md) |
 | Microsoft Teams | Microsoft へのサインイン。テナントにアプリがない場合は出ない | [Microsoft Teams を使う](../user/integrations/teams.ja.md) |
-| MCP サーバー（セッションで使う） | エージェントが使える連携サーバーと、カタログが有効な場合の検索と追加 | [セッションに MCP サーバーを追加する](../user/integrations/mcp-servers.ja.md) |
-| AWS プロファイル/SSM | AWS プロファイルとリモートログイン先 | [AWS SSO を使う](../user/integrations/aws-sso.ja.md)・[SSM で EC2 にログインする](../user/integrations/aws-ssm.ja.md) |
+| MCP サーバー | エージェントが使える連携サーバーと、カタログが有効な場合の検索と追加 | [セッションに MCP サーバーを追加する](../user/integrations/mcp-servers.ja.md) |
+| AWS プロファイル | `af-aws-exec`、SSM ホスト、AWS の接続がログインに使うプロファイル | [AWS SSO を使う](../user/integrations/aws-sso.ja.md) |
+| SSM ホスト | Session Manager でログインする EC2 インスタンス | [SSM で EC2 にログインする](../user/integrations/aws-ssm.ja.md) |
 | Google Cloud | `af-gcloud-exec` がコマンドの実行に使う Google Cloud のプロファイル | [Google Cloud を使う](../user/integrations/gcloud.ja.md) |
-| MCP トークン・接続アプリ | 外部から自分のセッションを動かすためのトークン。エージェントメモリの設定と合わせれば、外部のエージェントから自分の Agent Fleet のメモリを使うためにも使う | [外部の Claude からワークスペースを動かす](../user/outside/external-claude.ja.md)・[リモートの MCP クライアントをサインインでつなぐ](../user/outside/oauth-client.ja.md) |
+| MCP トークン | 外部から自分のセッションを動かすためのトークン。エージェントメモリの設定と合わせれば、外部のエージェントから自分の Agent Fleet のメモリを使うためにも使う | [外部の Claude からワークスペースを動かす](../user/outside/external-claude.ja.md) |
+| 接続済みアプリ | サインインしてワークスペースにつながったアプリ。それぞれに最近の呼び出しと失効ボタン | [リモートの MCP クライアントをサインインでつなぐ](../user/outside/oauth-client.ja.md) |
 | Workspace SSH | `af-ssh-helper` のインストールコマンドと、それでサインインしたパソコン（端末）の一覧と失効、SSH がワークスペースの自動停止を防いでいるかどうかとその更新・終了、ホストキーと変わったときの承認。デプロイメントが Workspace SSH を提供していないときは表示されない | [SSH でワークスペースに接続する](../user/workspace/ssh.ja.md)・[SSH ヘルパーの更新と端末の管理](../user/workspace/ssh-devices.ja.md) |
 | エージェント使用量 | 自分のトークン消費（機能別・エージェント別・モデル別） | [料金と使用量を確かめる](../user/agents/usage.ja.md#トークン使用量の内訳) |
 | サブスク使用量 | 各サブスクリプション枠の残りの推移（エージェント別） | [使用量の上限の状況を見せ合う](../user/team/usage-limits.ja.md) |
@@ -95,7 +97,7 @@ source_of_truth: "個人/テナント設定は Console、デプロイメント�
 |---|---|
 | 即時 | 表示・キー操作・読み上げ・通知、接続の追加と削除、停止中セッションのアーカイブ期間（次の一覧更新から）、ツールチェーンのサインイン時の自動起動とイメージの自動更新 |
 | 次に起動するセッションから | エージェントの動作設定、エージェントへの指示、セッション間メッセージ、セッションからのセッション起動、過去セッションの検索（オフにすると起動中のセッションからの検索も即時に拒否）、Agent Fleet のメモリ（同じく）、画像生成、MCP サーバー |
-| 次のチャット送信から | アシスタントの設定、運用・監視の接続（アシスタントで使う場合） |
+| 次のチャット送信から | アシスタントの設定、運用と監視の接続（アシスタントで使う場合） |
 | ワークスペースの停止 → 起動 | ツールチェーン（タイムゾーン・言語のバージョン）、マシン（管理者が変えたサイズ・種類） |
 
 ### 目的別の設定タブ
@@ -123,11 +125,11 @@ source_of_truth: "個人/テナント設定は Console、デプロイメント�
 | セッションにほかのセッションの状況を見せたい | 設定不要（全セッションで利用可能）（[セッションに全体を見せる](../user/fleet/fleet-visibility.ja.md)） |
 | 作業中に気づいたことをメモに残させたい | 設定不要（全セッションで利用可能）（[セッションに全体を見せる](../user/fleet/fleet-visibility.ja.md)） |
 | private リポジトリを clone したい | 接続 → GitHub など、リポジトリのあるサービス |
-| インシデントの調査を手伝わせたい | 運用・監視 |
+| インシデントの調査を手伝わせたい | 接続 → 運用と監視 |
 | チケットや Issue から作業を始めたい | 接続 → Jira / Confluence |
 | 席を外しても進捗を受け取りたい | 接続 → Slack または Discord |
-| 社内ツールを AI から使わせたい | MCP サーバー（セッションで使う） |
-| 手元の Claude から操作したい | 接続 → MCP トークン・接続アプリ |
+| 社内ツールを AI から使わせたい | MCP サーバー |
+| 手元の Claude から操作したい | 接続 → MCP トークン |
 | ワークスペースに SSH で接続したい、紛失したパソコンをサインアウトさせたい | 接続 → Workspace SSH |
 | トークンを何に使ったか知りたい | エージェント使用量 |
 | 自分のワークスペースにいくらかかっているか知りたい | クラウド費用 |
@@ -136,7 +138,7 @@ source_of_truth: "個人/テナント設定は Console、デプロイメント�
 | Java / Node のバージョンを変えたい | ツールチェーン |
 | データベースを使うテストの実行 | データベース |
 | 作っているアプリを人に見せたい | プレビュー用サブドメイン |
-| 別のサーバーに入りたい | AWS プロファイル/SSM |
+| 別のサーバーに入りたい | SSM ホスト |
 | 自分の Google Cloud プロジェクトでコマンドを実行したい | Google Cloud |
 | 外部に出せないコードを置きたい | 内部リポジトリ |
 | 別の環境へ設定を持っていきたい | 書き出し / 取り込み |

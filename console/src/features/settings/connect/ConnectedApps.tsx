@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { errText } from "../../../core/api/client.ts";
 import { isOk } from "../api.ts";
-import { listMcpOAuthGrants, revokeMcpOAuthGrant, type McpOAuthGrant as Grant } from "./connectApi.ts";
+import type { ConnectLists } from "./connectLists.ts";
+import { listMcpOAuthGrants, revokeMcpOAuthGrant, wholeGrants, type McpOAuthGrant as Grant } from "./connectApi.ts";
+import { usePageReads } from "./useAnswer.ts";
 import { useConfirm } from "../../../ui/ConfirmProvider.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
@@ -9,30 +11,39 @@ import { fmtDate } from "./tokenDate.ts";
 import { RecentCalls } from "./RecentCalls.tsx";
 import { endpointLabel } from "./tokenEndpoint.ts";
 
-
-export function ConnectedApps() {
+/** `lists` and `fresh` as in TokensTab.tsx. */
+export function ConnectedApps({ lists, fresh }: { lists?: Pick<ConnectLists, "apps">; fresh?: string } = {}) {
   const tr = useT();
   const confirm = useConfirm();
   const toast = useToast();
   const [view, setView] = useState<{ enabled: boolean; grants: Grant[] } | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
-  const load = useCallback(async () => {
+  const begin = usePageReads(lists?.apps);
+  const load = useCallback(async (wrote = false) => {
+    const read = begin(wrote);
     try {
       const res = await listMcpOAuthGrants();
       if (res && !isOk(res)) {
-        setError(errText(res.error));
+        if (read.failed()) setError(errText(res.error));
         return;
       }
-      setView(res);
+      if (!res) {
+        read.failed();
+        return;
+      }
+      const whole = wholeGrants(res);
+      if (!whole) throw new Error("no list");
+      if (!read.ok(whole)) return;
+      setView(whole);
       setError("");
     } catch {
-      setError(tr("tokens.apps_load_failed"));
+      if (read.failed()) setError(tr("tokens.apps_load_failed"));
     }
-  }, [tr]);
+  }, [tr, begin]);
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, fresh]);
   const revoke = async (g: Grant) => {
     const ok = await confirm({
       title: tr("tokens.apps_revoke_title"),
@@ -48,7 +59,7 @@ export function ConnectedApps() {
         toast(tr("tokens.apps_revoke_failed"));
         return;
       }
-      await load();
+      await load(true);
     } catch {
       toast(tr("tokens.apps_revoke_failed"));
     } finally {
@@ -60,11 +71,9 @@ export function ConnectedApps() {
   const date = (ts: number) => ts ? fmtDate(new Date(ts * 1000).toISOString()) : tr("tokens.apps_never_used");
   return (
     <section data-settings-item="tokens.apps">
-      <h3>{tr("tokens.apps_title")}</h3>
-      <p className="muted ds-note">{tr("tokens.apps_intro")}</p>
       {error && <p role="alert">{error}</p>}
       {view.grants.length === 0 ? <p className="muted">{tr("tokens.apps_empty")}</p> : (
-        <div style={{ overflowX: "auto" }}>
+        <div className="conn-table">
           <table className="pat-table">
             <thead><tr>
               <th>{tr("tokens.apps_client")}</th><th>{tr("tokens.apps_redirect")}</th>
@@ -73,7 +82,7 @@ export function ConnectedApps() {
             </tr></thead>
             {view.grants.map((g) => <tbody key={g.id}><tr>
               <td>{g.client_name || tr("tokens.unnamed")}<small className="muted" style={{ display: "block" }}>{tr("tokens.apps_self_declared")}</small></td>
-              <td>{g.redirect_host}</td><td>{g.tenant}</td><td>{endpointLabel(tr, g.endpoint)}</td><td>{g.scope}</td>
+              <td>{g.redirect_host}</td><td>{g.tenant}</td><td className="conn-wrap">{endpointLabel(tr, g.endpoint)}</td><td>{g.scope}</td>
               <td>{date(g.created_at)}</td><td>{date(g.last_used_at)}</td>
               <td><button type="button" className="btn-ghost" disabled={busy !== null} onClick={() => revoke(g)}>{tr("tokens.revoke")}</button></td>
             </tr><tr><td colSpan={8}><RecentCalls url={`api/mcp-oauth/grants/${encodeURIComponent(g.id)}/calls`} /></td></tr></tbody>)}

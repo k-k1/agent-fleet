@@ -6,7 +6,7 @@ package main
 //	                                                    │ the member's SSM profiles
 //	                                     managed block in ~/.aws/config
 //
-// Why this exists. The profiles a member registers in Settings → AWS profiles/SSM live in this
+// Why this exists. The profiles a member registers in Settings → AWS profiles live in this
 // database, and the Agent only ever saw them inside a single SSM session launch or an
 // ops connection, each written to an isolated AWS_CONFIG_FILE. A plain `aws --profile
 // <name>`, an SDK or a build tool reads ~/.aws/config and found nothing, so members
@@ -122,7 +122,7 @@ const (
 	awsProfilesVersion       = "2"
 )
 
-// awsHostWire is one of the member's registered SSM hosts (Settings > AWS profiles/SSM > "SSM
+// awsHostWire is one of the member's registered SSM hosts (Settings > SSM hosts > "SSM
 // hosts (per instance)"), for af-ssm. ProfileID names the profile row by its id, the same id
 // awsProfileWire.ID carries: the Agent joins the two, so a relabel or a name that two labels share
 // never retargets a host. Nothing here is a secret.

@@ -3123,7 +3123,7 @@ export function autorunDeliveries() {
 // ---- end chat pages ----
 
 // ---- user guide: outside-access and security pages (SHOT_OUTSIDE_GUIDE in server.mjs) ----
-// Settings › MCP tokens & apps: a write token for a laptop's Claude Code, a memory-only one, and
+// Settings › MCP tokens and Connected apps: a write token for a laptop's Claude Code, a memory-only one, and
 // claude.ai connected over OAuth. The issued secret is invented and has no real token's shape.
 export function outsidePats() {
   return {
@@ -3138,6 +3138,27 @@ export function outsidePats() {
 
 export function outsidePatIssued() {
   return { token: "afp_demo_7Qm2xR9vK4tL8wN3pB6hJ1cZ5yD0sF", endpoint: "mcp" };
+}
+
+export function outsideSshDevices() {
+  const at = (s) => Math.floor(Date.parse(s) / 1000);
+  const device = (id, name, os, fingerprint, last, over) => ({
+    id, name, os, helper_version: "0.3.1", fingerprint, created_at: at("2026-10-20T03:00:00Z"), last_used_at: at(last), last_addr: "203.0.113.24",
+    idle_expires_at: at("2099-01-01T00:00:00Z"), abs_expires_at: at("2099-01-01T00:00:00Z"), revoked: false, ...over,
+  });
+  return {
+    devices: [
+      device("d1", "work-laptop", "darwin/arm64", "SHA256:demo1fZk0mXq8uT3vY6wB9nC2dR5sH7jL4pA1eG0iK", "2026-11-09T08:12:00Z"),
+      device("d2", "old-desktop", "windows/amd64", "SHA256:demo2aQw7eR4tY1uI8oP5sD2fG9hJ6kL3zX0cV7bN", "2026-10-28T02:30:00Z", { revoked: true }),
+    ],
+  };
+}
+export function outsideSshWorkspace() {
+  return {
+    open: false,
+    hold: { active: false, until: 0, renewable: false, max_seconds: 28800 },
+    host_key: { state: "trusted", fingerprint: "SHA256:demo3hK8jL5mN2bV9cX6zA3sD0fG7hJ4kQ1wE8rT5y", pending_fingerprint: "", changed_at: 0, checked: true },
+  };
 }
 
 export function outsideGrants() {

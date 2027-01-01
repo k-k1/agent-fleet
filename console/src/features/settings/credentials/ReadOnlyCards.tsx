@@ -33,7 +33,7 @@ export function BedrockCard({ profiles }: { profiles: ModelRouteProfile[] }) {
             ))}
           </ul>
         )}
-        <button type="button" className="linklike" onClick={() => useSettingsUI.getState().openSettings("ssm")}>
+        <button type="button" className="linklike" onClick={() => useSettingsUI.getState().openSettings("awsprofiles")}>
           {tr("cred.bedrock_edit")}
         </button>
       </div>

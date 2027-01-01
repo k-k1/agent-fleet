@@ -576,7 +576,7 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "launch.field.bedrock_region": "Region",
   "launch.bedrock_region_placeholder": "the profile's region",
   "launch.bedrock_region_invalid": "Not an AWS region (for example us-east-1). Leave it empty to use the profile's own.",
-  "launch.bedrock_hint": "Only profiles you marked as a model route in Settings > AWS profiles/SSM. The region is optional; empty uses the profile's own. The calls go through the workspace's route gateway, so the session never receives AWS credentials.",
+  "launch.bedrock_hint": "Only profiles you marked as a model route in Settings > AWS profiles. The region is optional; empty uses the profile's own. The calls go through the workspace's route gateway, so the session never receives AWS credentials.",
   "launch.field.bedrock_model": "Bedrock model ID",
   // model-id-lint:allow examples of the Bedrock id form in help text; they choose no model
   "launch.bedrock_model_hint": "Required. The model ID or system inference profile ID your account serves in this Region, as Bedrock writes it: for example us.anthropic.claude-opus-4-6-v1 or anthropic.claude-sonnet-4-5-20250929-v1:0. The session uses this one model for every call, subagents included, and does not fall back to another.",
@@ -801,7 +801,8 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
     "Launches in home (<0>~</0>). It doesn't work on a repository — good for drafts, research, and throwaway work.",
   "start.ssm_host_label": "Host to log in to",
   "start.ssm_no_hosts": "No registered hosts. ",
-  "start.settings_ssm": "Settings → AWS profiles/SSM",
+  "start.settings_awsprofiles": "Settings → AWS profiles",
+  "start.settings_ssmhosts": "Settings → SSM hosts",
   "start.register_there": " to register one.",
   "start.initial_prompt_auth_expired":
     "The first prompt for {name} was not sent: this workspace's Claude login has expired. Re-authenticate it, then send the task again.",

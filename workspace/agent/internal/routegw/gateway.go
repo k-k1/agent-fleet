@@ -200,7 +200,7 @@ func (g *Gateway) resolve(sel *routes.Selection, fresh bool) (connection, *refus
 	}
 	if !p.ModelRoute {
 		return connection{}, &refusal{http.StatusForbidden, routes.CodeRouteForbidden, fmt.Sprintf(
-			"profile %q is not marked as a model route; mark it in Settings > AWS profiles/SSM (it must carry only bedrock:InvokeModel*)", p.Name)}
+			"profile %q is not marked as a model route; mark it in Settings > AWS profiles (it must carry only bedrock:InvokeModel*)", p.Name)}
 	}
 	if region == "" {
 		region = p.Region

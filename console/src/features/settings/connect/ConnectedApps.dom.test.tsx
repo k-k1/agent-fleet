@@ -39,7 +39,7 @@ describe("connected apps", () => {
   it("shows display fields and confirms before revoking an encoded grant id", async () => {
     api.mockResolvedValue({ enabled: true, grants: [grant] });
     await mount(<ConnectedApps />);
-    for (const text of ["Connected apps", "Example App", "Self-declared name (unverified)", "chatgpt.com", "team", "read write", "2023-11-14", "Never used"]) expect(host.textContent).toContain(text);
+    for (const text of ["Example App", "Self-declared name (unverified)", "chatgpt.com", "team", "read write", "2023-11-14", "Never used"]) expect(host.textContent).toContain(text);
     confirm.mockResolvedValueOnce(false);
     await click(host.querySelector("button")!); expect(raw).not.toHaveBeenCalled();
     await click(host.querySelector("button")!);

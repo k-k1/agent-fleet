@@ -177,7 +177,7 @@ export const admin = {
   "admin.mcp_headers_host_moved": "URL が別のホストを指しているため、保存済みのヘッダー値を消しました。新しいホスト向けの値を入力し直してください。",
   "admin.mcp_oauth_secret_reenter": "issuer かクライアント ID を変えたので、保存したシークレットは使えません。シークレットを入力し直すか、削除して public クライアントにしてください。",
   "admin.mcp_oauth_note":
-    "認証情報は配布しません。各メンバーが「設定 > 接続 > MCP サーバー（セッションで使う）」から自分のアカウントでサインインし、サインインした人のセッションにだけこのサーバーが届きます。",
+    "認証情報は配布しません。各メンバーが「設定 > 接続 > MCP サーバー」から自分のアカウントでサインインし、サインインした人のセッションにだけこのサーバーが届きます。",
   "admin.mcp_secret_policy": "認証情報の扱い",
   "admin.mcp_user_secret": "認証の値は各メンバーが入力する",
   "admin.mcp_headers_hint":

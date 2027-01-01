@@ -13,21 +13,9 @@ import { kindColorClasses } from "../../../lib/sessionkind.ts";
 
 // Colored 2-char badge per provider, matching the session kind badge colors so a
 // provider reads the same color wherever it appears. Agent abbreviations come from
-// the registry (single source — `short`); the git/ops providers below aren't agents.
+// the registry (single source — `short`); the cards below aren't agents.
 export const BADGE_SHORT: Record<string, string> = {
   ...Object.fromEntries(Object.values(AGENTS).map((a) => [a.id, a.short])),
-  github: "gh",
-  bitbucket: "bb",
-  pagerduty: "pd",
-  discord: "dc",
-  slack: "sl",
-  teams: "te",
-  grafana: "gf",
-  jira: "ji",
-  cloudwatch: "cw",
-  aws: "aw",
-  zabbix: "zb",
-  svn: "sv",
   internal: "ig",
   // Credential cards with no brand of their own (ADR 0138 D16).
   "provider-keys": "ky",
@@ -43,8 +31,7 @@ export const BADGE_SHORT: Record<string, string> = {
 // note `agy`, whose mark is "antigravity". A service's vendored file is named after the card's
 // own id, so the id IS the key and no table is needed.
 //
-// What stays a monogram: `svn` (the Subversion mark is unreadable at this size — see
-// lib/brandicons) and `internal` (internal repositories are not a brand).
+// What stays a monogram: `internal` (internal repositories are not a brand).
 const AGENT_BADGE: Record<string, string> = Object.fromEntries(
   Object.values(AGENTS)
     .filter((a) => a.icon.startsWith(BRAND_PREFIX))
@@ -158,7 +145,7 @@ export function ProviderCard({
   /** The card's entry in the settings list (../items). */
   "data-settings-item"?: string;
 }) {
-  const icon = id === "forge" ? "server" : badgeBrand(id);
+  const icon = badgeBrand(id);
   const phase = useContext(ConnChecking);
   const note = useContext(CardNote);
   const tr = useT();

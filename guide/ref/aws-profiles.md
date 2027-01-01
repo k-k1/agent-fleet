@@ -1,13 +1,13 @@
 ---
 audience: "users checking AWS profile configuration and behavior"
-source_of_truth: "the AWS profiles/SSM tab of the Console's Settings, and af-aws-exec in the workspace"
+source_of_truth: "the AWS profiles page of the Console's Settings, and af-aws-exec in the workspace"
 ---
 
 # AWS profiles reference
 
 English | [日本語](aws-profiles.ja.md)
 
-This reference describes the profiles in **Settings** → **AWS profiles/SSM**, including login states, import and export, shared sign-ins, and role assumption. For setup and usage, see [Use AWS SSO](../user/integrations/aws-sso.md).
+This reference describes the profiles in **Settings** → **AWS profiles**, including login states, import and export, shared sign-ins, and role assumption. For setup and usage, see [Use AWS SSO](../user/integrations/aws-sso.md).
 
 ## Login and states
 
@@ -148,7 +148,7 @@ A local `[sso-session af-<sign-in>]` in `~/.aws/config` prevents the members fro
 
 ## Assume role
 
-When the target role trusts an IAM Identity Center role, configure **Assume a role from another profile** under **Settings** → **AWS profiles/SSM**. Long-lived keys in `~/.aws/credentials` are unnecessary. The target role's trust policy must allow the source account's IAM Identity Center role (`AWSReservedSSO_<permission set>_*`).
+When the target role trusts an IAM Identity Center role, configure **Assume a role from another profile** under **Settings** → **AWS profiles**. Long-lived keys in `~/.aws/credentials` are unnecessary. The target role's trust policy must allow the source account's IAM Identity Center role (`AWSReservedSSO_<permission set>_*`).
 
 | Field | Value |
 |---|---|
@@ -185,7 +185,7 @@ The workspace action bar shows the AWS badge while the workspace is running and 
 
 Select the badge to view each profile's name, account, role, and [login state](#login-and-states). A known expiry displays **Ends {time}**, in amber when expiry is near. Use **Log in** when signed out or near expiry, and **Log out** when signed in. For a chained profile, those actions use the source login as described in [Assume role](#assume-role).
 
-The list refreshes at workspace startup, when opened, after login or logout, and at a known expiry. **AWS profile settings** opens the settings tab. All signed-in profiles can be used concurrently. Select one per command with `af-aws-exec --profile <name>`. There is no default profile.
+The list refreshes at workspace startup, when opened, after login or logout, and at a known expiry. **AWS profile settings** opens the settings page. All signed-in profiles can be used concurrently. Select one per command with `af-aws-exec --profile <name>`. There is no default profile.
 
 ### AWS Management Console access
 

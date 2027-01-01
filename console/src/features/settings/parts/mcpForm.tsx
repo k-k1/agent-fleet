@@ -7,7 +7,7 @@ import { AUTH_MODES, MASKED } from "../mcp/mcpWire.ts";
 import type { AdvancedValues, AuthMode, KV } from "../mcp/mcpWire.ts";
 
 // Form primitives shared by the member registry (McpTab), the tenant distribution
-// form (McpAdminView), and the SSM tab (SsmTab). The forms edit almost the
+// form (McpAdminView), and the pages of the AWS profiles and SSM hosts. The forms edit almost the
 // same definition, so they render with the same field/label/hint furniture
 // (.ssm-fld / .mcp-checks) — keeping each form from drifting into its own ad-hoc layout.
 

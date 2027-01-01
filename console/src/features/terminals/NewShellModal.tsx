@@ -164,8 +164,8 @@ export function NewShellModal({ onClose }: { onClose: () => void }) {
           ) : ssmProfiles.length === 0 ? (
             <span className="ui-field-hint">
               {tr("terms.ssm_none")}{" "}
-              <button type="button" className="linklike" onClick={() => useSettingsUI.getState().openSettings("ssm")}>
-                {tr("start.settings_ssm")}
+              <button type="button" className="linklike" onClick={() => useSettingsUI.getState().openSettings("awsprofiles")}>
+                {tr("start.settings_awsprofiles")}
               </button>
             </span>
           ) : (

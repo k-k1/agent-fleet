@@ -40,7 +40,7 @@ vi.mock("../../../core/api/client.ts", () => ({
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 vi.mock("../../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => () => Promise.resolve(true) }));
 
-const { SsmTab } = await import("./SsmTab.tsx");
+const { SsmTestPages } = await import("../../../test/SsmTestPages.tsx");
 const { t } = await import("../../../lib/i18n/index.ts");
 
 const prod: Json = {
@@ -65,7 +65,7 @@ async function tick(ms = 0): Promise<void> {
 
 async function mount(): Promise<void> {
   await act(async () => {
-    root!.render(<SsmTab />);
+    root!.render(<SsmTestPages />);
   });
   await tick();
 }
@@ -106,7 +106,7 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-describe("SsmTab profile row Log in", () => {
+describe("AWS profile row Log in", () => {
   it("is off, with the reason, for rows the workspace cannot log in to", async () => {
     profiles = [
       prod,
@@ -190,7 +190,7 @@ describe("SsmTab profile row Log in", () => {
   });
 });
 
-describe("SsmTab profile row Log out", () => {
+describe("AWS profile row Log out", () => {
   it("is offered on signed-in and renewable rows, logs out the row's profile and re-reads the states", async () => {
     profiles = [prod, { ...prod, id: "p2", name: "dev", label: "dev" }, { ...prod, id: "p3", name: "stg", label: "stg" }];
     states = [

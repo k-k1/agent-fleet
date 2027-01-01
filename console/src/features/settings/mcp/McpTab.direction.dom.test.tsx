@@ -1,5 +1,5 @@
 // The direction note must show even while the Workspace is stopped (or the registry is still
-// loading), since that is when a member who wanted Outside access most needs the way there.
+// loading), since that is when a member who wanted the way in from outside most needs the way there.
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -11,7 +11,7 @@ vi.mock("../../../core/api/client.ts", async (importActual) => ({
 }));
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 
-const { McpTab } = await import("./McpTab.tsx");
+const { ConnectTestPage } = await import("../../../test/ConnectTestPage.tsx");
 const { useWorkspaceStore } = await import("../../../core/store/workspace.ts");
 const { useSettingsUI } = await import("../store.ts");
 const { t } = await import("../../../lib/i18n/index.ts");
@@ -23,7 +23,7 @@ async function mount(state: string) {
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
-  await act(async () => root!.render(<McpTab />));
+  await act(async () => root!.render(<ConnectTestPage id="mcp" />));
 }
 afterEach(() => {
   act(() => root?.unmount());
@@ -37,7 +37,7 @@ describe("McpTab direction note", () => {
       await mount(state);
       const note = document.querySelector<HTMLElement>("[data-testid=direction-note]");
       expect(note).not.toBeNull();
-      expect(note!.textContent).toContain(t("mcp.direction_link"));
+      expect(note!.textContent).toContain(t("set.tab_tokens"));
       await act(async () => note!.querySelector("button")!.click());
       expect(useSettingsUI.getState().settingsSection).toBe("tokens");
     });

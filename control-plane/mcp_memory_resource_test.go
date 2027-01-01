@@ -287,7 +287,7 @@ func TestMCPMemoryResourcePATsAreSplit(t *testing.T) {
 	}
 }
 
-// "MCP tokens & apps" reads the binding of a connection from the list.
+// "Connected apps" reads the binding of a connection from the list.
 func TestMCPMemoryResourceConnectedListNamesTheResource(t *testing.T) {
 	t.Parallel()
 	e := newMCPOAuthEnv(t)

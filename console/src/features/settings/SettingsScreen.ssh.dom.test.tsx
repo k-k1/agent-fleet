@@ -1,4 +1,4 @@
-// Workspace SSH is its own tab under Outside access (#6624). Pinned: the tab is absent from the rail
+// Workspace SSH has its own page under Access from outside (#6624). Pinned: the tab is absent from the rail
 // where the deployment answers the plain-text 404 for /api/ssh/devices (and a stale request for it
 // lands on Display, not an empty pane), present everywhere else, the devices and the install block
 // live in it, and the rail's question and the tab's own load are one request when they overlap.
@@ -26,7 +26,7 @@ const laptop = {
 };
 const serve = (devicesReply: unknown) =>
   api.mockImplementation((path: string) =>
-    Promise.resolve(path === "api/ssh/devices" ? devicesReply : path === "api/ssh/helper" ? { channel_url: CHANNEL } : path === "api/ssh/workspace" ? NOT_SERVED : {}),
+    Promise.resolve(path === "api/ssh/devices" ? devicesReply : path === "api/pat" ? { tokens: [{ id: "1", name: "ci" }] } : path === "api/ssh/helper" ? { channel_url: CHANNEL } : path === "api/ssh/workspace" ? NOT_SERVED : {}),
   );
 const deviceCalls = () => api.mock.calls.filter((c) => c[0] === "api/ssh/devices").length;
 
@@ -64,8 +64,8 @@ describe("Workspace SSH tab", () => {
     serve(NOT_SERVED);
     await open("tokens");
     expect(railItem("ssh")).toBeNull();
-    expect(railLabels()).not.toContain("Workspace SSH");
-    // The MCP tab beside it is unaffected.
+    expect(railLabels().join()).not.toContain("Workspace SSH");
+    // The entry beside it is unaffected.
     expect(railItem("tokens")).not.toBeNull();
   });
 
@@ -90,14 +90,12 @@ describe("Workspace SSH tab", () => {
     expect(document.querySelector(".settings-link-miss")).toBeNull();
   });
 
-  it("is present where SSH is served, after MCP tokens & apps, in Outside access", async () => {
-    serve({ devices: [] });
+  it("is in the list where SSH is served and a computer has signed in, in Access from outside", async () => {
+    serve({ devices: [laptop] });
     await open("tokens");
-    const labels = railLabels();
-    expect(labels).toContain("Workspace SSH");
-    expect(labels.indexOf("Workspace SSH")).toBe(labels.indexOf("MCP tokens & apps") + 1);
+    expect(railLabels()).toContain("Workspace SSH1 added");
     const group = railItem("ssh")!.closest(".settings-rail-group")!;
-    expect(group.querySelector(".settings-rail-head")!.textContent).toBe("Outside access");
+    expect(group.querySelector(".settings-rail-head")!.textContent).toBe("Access from outside");
   });
 
   it("keeps the tab when the probe fails for another reason, so the tab can say why", async () => {
@@ -108,15 +106,16 @@ describe("Workspace SSH tab", () => {
 
   // The probe failed, so the tab was kept; its own load then learns the deployment serves no SSH.
   // The rail follows that answer instead of keeping an item that leads to an empty pane.
-  it("drops the tab and lands on the scope's first page when the tab's own load gets the plain-text 404 after a failed probe", async () => {
+  it("drops the tab and lands on the scope's first page when a later load gets the plain-text 404 after a failed probe", async () => {
     let n = 0;
     api.mockImplementation((path: string) => {
-      if (path !== "api/ssh/devices") return Promise.resolve({});
+      if (path !== "api/ssh/devices") return Promise.resolve(path === "api/pat" ? { tokens: [{ id: "1", name: "ci" }] } : {});
       return Promise.resolve(++n === 1 ? { error: { code: "internal", message: "database down", status: 500 } } : NOT_SERVED);
     });
     await open("tokens");
     expect(railItem("ssh")).not.toBeNull();
     await act(async () => railItem("ssh")!.click());
+    await act(async () => void (await new Promise((r) => setTimeout(r, 1300)))); // the list asks again by itself
     expect(deviceCalls()).toBe(2);
     expect(active()).toBe("addconnection");
     expect(document.querySelector(".settings-content")!.textContent).not.toContain("SSH devices");
@@ -141,27 +140,27 @@ describe("Workspace SSH tab", () => {
     expect(tokens).not.toContain("Install the helper");
   });
 
-  it("opens straight onto the tab with one device request, not one for the rail and one for the tab", async () => {
+  it("opens straight onto the page with one device request for the list and one of its own, and none for whether SSH is served", async () => {
     serve({ devices: [laptop] });
     await open("ssh");
     expect(active()).toBe("ssh");
     expect(document.querySelector(".settings-content")!.textContent).toContain("work-laptop");
-    expect(deviceCalls()).toBe(1);
+    expect(deviceCalls()).toBe(2);
   });
 
-  it("asks once per page: opening the dialog again does not probe again", async () => {
-    serve({ devices: [] });
+  it("asks once each time the dialog opens, and keeps whether SSH is served", async () => {
+    serve({ devices: [laptop] });
     await open("tokens");
     expect(deviceCalls()).toBe(1);
     act(() => root!.unmount());
     host!.remove();
-    // Same module set, so the answer kept from the first open is used.
+    // Same module set, so the answer about SSH kept from the first open is used.
     const { SettingsScreen } = await import("./SettingsScreen.tsx");
     host = document.createElement("div");
     document.body.appendChild(host);
     root = createRoot(host);
     await act(async () => root!.render(<SettingsScreen />));
     expect(railItem("ssh")).not.toBeNull();
-    expect(deviceCalls()).toBe(1);
+    expect(deviceCalls()).toBe(2); // the list of computers, which another tab may have changed
   });
 });

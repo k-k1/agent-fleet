@@ -81,7 +81,7 @@ Right-click a card or press **⋯**, then select **"Duplicate"**.
 
 ## SSM sessions: grouped by machine
 
-An SSM group represents one machine (same AWS account, region, and instance ID). The group uses the host alias registered under **Settings → "AWS profiles/SSM"**, or falls back to the instance ID when unregistered.
+An SSM group represents one machine (same AWS account, region, and instance ID). The group uses the host alias registered under **Settings → "AWS profiles"**, or falls back to the instance ID when unregistered.
 
 Multiple logins to the same machine using different profiles or run-as documents remain in the same group, with each card displaying its profile and document.
 

@@ -16,7 +16,7 @@ Use Console settings or files, depending on the configuration type.
 | Local configuration | Workspace location |
 |---|---|
 | The global `CLAUDE.md` | ⚙Settings → Agent instructions ([Configure agent instructions](instructions.md)) |
-| MCP server configuration | ⚙Settings → MCP servers (used by sessions) ([Add an MCP server to your sessions](../integrations/mcp-servers.md)) |
+| MCP server configuration | ⚙Settings → MCP servers ([Add an MCP server to your sessions](../integrations/mcp-servers.md)) |
 | Skills, subagents, hooks | Files in the configuration directory (the table below) |
 
 The configuration directory is `/var/lib/af/claude`. It can differ per deployment, so check by running `echo $CLAUDE_CONFIG_DIR` in a shell.

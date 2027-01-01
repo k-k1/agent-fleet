@@ -47,10 +47,12 @@ Thirteen similar tools were compared from their documentation in December 2026 (
 8. **Each connected service has its own page in the Connections scope, and the list shows its state.** Git hosting alone was one page of six cards, and a sign-in that had expired showed only after opening the right page.
    - The list has the services that are connected or need attention, with the state in words next to the name, or the number of entries where a service holds several. The others are behind one entry, "Add a connection", in the same groups. The owner chose this over listing everything and hiding the rest with a filter (2027-01-01): a member uses a few of the services, and the list stays as long as what they use.
    - A state that is not known (workspace stopped, still checking, could not be read) keeps the service in the list. It is never shown as "not connected" and never moved to "Add a connection", because that would invite a second sign-in. What the tenant does not offer is absent.
-   - The list is drawn at once and each state fills in as its read answers. One read can take more than 10 seconds on a real deployment.
+   - A service that is a list of its own (AWS profiles, SSM hosts, Google Cloud, MCP servers, MCP tokens, connected apps, Workspace SSH) counts as not connected while that list is empty. AWS profiles and SSM hosts are two entries, and so are MCP tokens and connected apps. Built-in MCP servers, and tokens and computers that are revoked or expired, do not count: they connect nothing. When one entry needs the member (a sign-in, a permission, a credential of their own), that state stands in place of the number.
+   - The Control Plane holds the AWS and Google Cloud profiles, the SSM hosts and everything that gives access from outside. They stay known and usable while the workspace is stopped; only the logins of the profiles need it, and the filter then names those pages.
+   - The list is drawn at once and each state fills in as its own read answers. One read can take more than 10 seconds on a real deployment, so none waits for another.
    - A page always has this order: state and account, ways to connect, the settings of this connection, what uses it. The settings appear once it is connected.
    - The list can be narrowed to what needs attention. What the filter cannot judge it names, so that an empty list is not read as "all is well".
-   - Item ids stay. The former section keys (`git`, `chat`, `tracker`) lead to the service a link names, and without one to its group under "Add a connection", which also names the services that are in the list already.
+   - Item ids stay. The former section keys (`git`, `chat`, `tracker`, `ops`) lead to the service a link names, and without one to its group under "Add a connection", which also names the services that are in the list already. `ssm` leads to the AWS profiles; `gcp`, `mcp`, `tokens` and `ssh` are still the keys of their pages.
 
 0138's route ids, policy, enforcement, "Use for" and the tenant and Admin "Model access" pages stay as they are. So does the launch dialog.
 
@@ -78,6 +80,6 @@ Moving first and redrawing afterwards keeps each change small enough to check. T
 ## Consequences
 
 - Every new item in tenant settings and Admin needs an entry in the list, as personal ones already do under 0160.
-- The section keys `agents`, `credentials`, `git`, `chat` and `tracker`, stored in browsers and used by existing callers, have to keep leading somewhere useful.
+- The section keys `agents`, `credentials`, `git`, `chat`, `tracker`, `ops` and `ssm`, stored in browsers and used by existing callers, have to keep leading somewhere useful.
 - The user guide pages that name the dialogs or "Model credentials" change with steps 4 and 5.
 - An agent's page is long for agents with many settings. In the prototype the longest pages were about 1,600 px, against about 2,800 px for today's page of all agents.

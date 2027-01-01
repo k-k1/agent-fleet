@@ -43,8 +43,8 @@ const TOP_SLACK = 4;
 // Sections whose stub data renders no .ds-title at all. Anything else rendering none is a
 // failure: it means the section broke, not that it has no headings.
 const NO_HEADINGS = new Set([
-  "account", "memory", "memorysnapshots", "mcp", "tokens", "usage", "cost", "uptime", "internalrepos",
-  "sessions", "imagegen", "ssh", "mcpcalls",
+  "account", "memory", "memorysnapshots", "usage", "cost", "uptime", "internalrepos",
+  "sessions", "imagegen", "mcpcalls",
 ]);
 const SKILLS = "skills";
 const SKILLS_HEADINGS = 4;
@@ -169,6 +169,8 @@ async function walk(size, check) {
 
 const server = spawn(process.execPath, [path.join(ROOT, "console/scripts/shots/server.mjs"), "--port", String(PORT), "--locale", LOCALE], {
   stdio: ["ignore", "pipe", "inherit"],
+  // A service has a page in the rail only once it is connected.
+  env: { ...process.env, SHOT_OPS: "1", SHOT_CHAT: "1", SHOT_GCP: "1", SHOT_SSM_HOSTS: "1", SHOT_MCP_GUIDE: "1", SHOT_OUTSIDE_GUIDE: "1", SHOT_CODE_GUIDE: "1" },
 });
 // Wait for the stub's own "listening" line; a stub that dies first (EADDRINUSE, a broken
 // fixture) fails the run instead of leaving it to measure whatever answers on the port.
@@ -199,8 +201,8 @@ server.stdout.resume();
 let code = 1;
 try {
   const { check, report } = checker();
-  await walk("1280,1000", check);
-  await walk("390,844", check);
+  // Side by side, each in a browser of its own: most of a walk is waiting for pages to settle.
+  await Promise.all([walk("1280,1000", check), walk("390,844", check)]);
   code = report();
 } finally {
   server.kill();
