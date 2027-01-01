@@ -822,3 +822,12 @@ Decision 13 gave archiving to the member alone, and the 2026-09-09 amendment of 
 - **Whose child.** The rule binds the MCP tool, which names its own session. The route takes the parent's name on trust, like every route behind the Agent's token.
 - **The brake.** A session starts at most 30 sessions between two messages of its member (`Meta.ChildStarts`). It survives a restart, a fork and a recreate, and archiving does not lower it. Only input attributed to the member resets it: never a peer message, a watch, `/mcp`, a queue or a schedule.
 - **A restore** is the member's act: it always succeeds, the child takes a slot again even above the limit, and the parent cannot archive that child again.
+
+## Note 2027-01-02: three levels in a project (#7626)
+
+Decision 5 lets sessions extend the tree by one generation. By the owner's decision a project has one more: coordinator, repository session, worker. The depth is fixed and no setting; outside projects nothing changes.
+
+- **Who may start.** A session the coordinator started into its project gets `Meta.RepositorySessionOf` at that create, and only there. The depth rule lets such a session through while it still belongs to that project, the project exists, and the record of the session that started it can be read and is no child itself. A missing or unreadable record refuses. Recreate carries the mark to the successor; fork and move do not.
+- **Starts.** The cap of #7101 is counted on the root: the project's current coordinator, or the one that started the repository session while there is none. One lock covers the reservation, and only the member writing to that root resets it.
+- **After a change of coordinator** the repository sessions keep their right. Steering, stopping and archiving follow the lineage as before (#7101), so the new coordinator may do none of them to those sessions; the old one still can, and the member.
+- **Seeing.** `list_child_sessions` shows a coordinator the workers under each child, state only.

@@ -100,6 +100,8 @@ type createRun struct {
 	childCopy bool
 	// childBlock is the project's text for a child that joins its coordinator's project (joinProject).
 	childBlock string
+	// repositorySession marks a child the coordinator started into its project (Meta.RepositorySessionOf).
+	repositorySession bool
 	// sharedSiblings are the parent's other children in the working copy this spawn was let into
 	// (spawnChildWorkingCopy); each is told once the child exists (queueSharedCopyNotice).
 	sharedSiblings []sharedSibling
@@ -873,6 +875,9 @@ func (c *createRun) armMeta() (session.Meta, bool) {
 		// From the member's setting only, never the request: a session can call create_session,
 		// and turning contributor mode on is the member's decision (ui_prefs.go's mark gate).
 		MuseContributorMode: contributorModeOn(c.kind),
+	}
+	if c.repositorySession {
+		meta.RepositorySessionOf = req.projectID
 	}
 	if req.coordinator {
 		meta.CoordinatorKey = newCoordinatorKey()

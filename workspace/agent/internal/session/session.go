@@ -1071,6 +1071,10 @@ type Meta struct {
 	// archived. It is the coordinator only while the project's reference holds the same key (sessionx
 	// session_coordinator.go). Never inherited by fork, recreate or move.
 	CoordinatorKey string `json:"coordinatorKey,omitempty"`
+	// RepositorySessionOf is the project this session may start workers in although a session
+	// started it (ADR 0073 decision 5, #7626). Written only at a create by that project's
+	// coordinator; recreate carries it, fork and move do not.
+	RepositorySessionOf string `json:"repositorySessionOf,omitempty"`
 	// Studio is the image studio this session is bound to (ADR 0100 decision 2), "" for none.
 	// It is a COPY kept for advertising the studio tools: the truth of the binding is the
 	// studio's own `session`, and the two cannot be written atomically, so every studio tool

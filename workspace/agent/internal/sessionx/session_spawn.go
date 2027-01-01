@@ -34,7 +34,9 @@ import (
 var spawnInflight = struct {
 	mu sync.Mutex
 	n  map[string]int
-}{n: map[string]int{}}
+	// starts counts the creates in flight by the root whose count they were added to (startsRoot).
+	starts map[string]int
+}{n: map[string]int{}, starts: map[string]int{}}
 
 // countChildren returns how many sessions this parent CREATED and still hold a slot.
 //
@@ -89,9 +91,13 @@ func reserveSpawnSlot(parent string) (*spawnSlot, error) {
 	if m, ok := session.ReadMeta(parent); ok && isRetired(m) {
 		return nil, errors.New("このセッションは retire 済みのため、子セッションを作れません（Console で再開すると解除されます）")
 	}
+	root := parent
 	if m, ok := session.ReadMeta(parent); ok {
-		if err := spawnStartsRefusal(m.ChildStarts); err != nil {
-			return nil, err
+		root = startsRoot(m)
+		if top, ok := session.ReadMeta(root); ok {
+			if err := spawnStartsRefusal(top.ChildStarts, root, parent); err != nil {
+				return nil, err
+			}
 		}
 	}
 	limit := session.SpawnChildLimit()
@@ -102,8 +108,8 @@ func reserveSpawnSlot(parent string) (*spawnSlot, error) {
 			"（%s）",
 			have, limit, stoppedChildSlotNote())
 	}
-	slot := &spawnSlot{parent: parent}
-	_, counted, err := updateSessionMetaChecked(parent, func(m *session.Meta) bool {
+	slot := &spawnSlot{parent: parent, root: root}
+	_, counted, err := updateSessionMetaChecked(root, func(m *session.Meta) bool {
 		m.ChildStarts++
 		return true
 	})
@@ -111,6 +117,9 @@ func reserveSpawnSlot(parent string) (*spawnSlot, error) {
 		return nil, fmt.Errorf("子セッションの起動回数を記録できませんでした: %w", err)
 	}
 	slot.counted = counted
+	if counted {
+		spawnInflight.starts[root]++
+	}
 	spawnInflight.n[parent]++
 	return slot, nil
 }
@@ -145,8 +154,10 @@ func stoppedTTLPhrase(d time.Duration) string {
 // either way.
 type spawnSlot struct {
 	parent string
-	done   bool
-	// counted says that this create's start was added to the parent's Meta.ChildStarts.
+	// root is the session whose count this create's start is on.
+	root string
+	done bool
+	// counted says that this create's start was added to root's Meta.ChildStarts.
 	counted bool
 }
 
@@ -180,7 +191,7 @@ func (s *spawnSlot) release() {
 	spawnInflight.mu.Lock()
 	defer spawnInflight.mu.Unlock()
 	if !s.done && s.counted { // no child came of it: give the start back
-		UpdateSessionMeta(s.parent, func(m *session.Meta) bool {
+		UpdateSessionMeta(s.root, func(m *session.Meta) bool {
 			if m.ChildStarts == 0 {
 				return false
 			}
@@ -196,6 +207,11 @@ func (s *spawnSlot) releaseLocked() {
 		return
 	}
 	s.done = true
+	if s.counted {
+		if spawnInflight.starts[s.root]--; spawnInflight.starts[s.root] <= 0 {
+			delete(spawnInflight.starts, s.root)
+		}
+	}
 	if spawnInflight.n[s.parent] <= 1 {
 		delete(spawnInflight.n, s.parent)
 		return
@@ -238,7 +254,7 @@ func handOverSpawnLineage(name string) {
 		if !session.InUnattendedChain(*old) {
 			return false
 		}
-		old.OriginSession = ""
+		old.OriginSession, old.RepositorySessionOf = "", ""
 		return true
 	})
 }
@@ -294,10 +310,11 @@ func spawnDepthRefusal(parent string) *SpawnRefusal {
 		return &SpawnRefusal{Status: 409, Code: "spawn_unknown_parent",
 			Message: fmt.Sprintf("起動元のセッション %q が見つかりません", parent)}
 	}
-	if session.InUnattendedChain(m) {
+	if session.InUnattendedChain(m) && repositorySessionOf(m) == "" {
 		return &SpawnRefusal{Status: 409, Code: "spawn_depth",
-			Message: fmt.Sprintf("このセッション自身が %s に起こされた子なので、さらに子は起こせません。"+
-				"作業を分けたいときは propose_session_handoff で利用者に引き継ぎを提案してください", m.OriginSession)}
+			Message: fmt.Sprintf("このセッション自身が %s に起こされた子なので、さらに子は起こせません"+
+				"（起こせるのは、プロジェクトのまとめ役が起こしたリポジトリ担当だけで、その下の作業役は起こせません）。"+
+				"作業を分けたいときは、起こした親に頼むか、propose_session_handoff で利用者に引き継ぎを提案してください", m.OriginSession)}
 	}
 	return nil
 }

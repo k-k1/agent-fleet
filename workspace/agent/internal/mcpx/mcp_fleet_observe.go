@@ -213,6 +213,9 @@ func mcpListChildSessions(id json.RawMessage, self string) []byte {
 		if s.InputNotDelivered {
 			row["inputNotDelivered"] = true
 		}
+		if workers := workerRows(wire.Sessions, s.Name); len(workers) > 0 {
+			row["workers"] = workers
+		}
 		rows = append(rows, row)
 	}
 	left := limit - len(rows)
@@ -223,6 +226,29 @@ func mcpListChildSessions(id json.RawMessage, self string) []byte {
 		"sessions": rows, "slotsLeft": left, "slotLimit": limit,
 		"startsLeft": max(session.SpawnStartsPerMember-started, 0),
 	})
+}
+
+// workerRows are the sessions a child of the caller started, which only a repository session of a
+// project has. The caller sees how they stand and no more: it steers what it started itself.
+func workerRows(sessions []session.Session, child string) []any {
+	var out []any
+	for _, s := range sessions {
+		if s.Origin != session.OriginSession || s.OriginSession != child || s.Name == child {
+			continue
+		}
+		row := map[string]any{"name": s.Name, "kind": s.Kind}
+		switch {
+		case !s.Alive:
+			row["state"] = "stopped"
+		case s.State != "":
+			row["state"] = s.State
+		}
+		if s.Title != "" {
+			row["title"] = s.Title
+		}
+		out = append(out, row)
+	}
+	return out
 }
 
 // mcpSessionOutput handles get_session_output: it always passes the tail cap, and when

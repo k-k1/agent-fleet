@@ -2171,7 +2171,7 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 		CreatedAt: time.Now().Format(time.RFC3339), SSM: m.SSM,
 		// recreate means "make the same slot again, empty", so the origin is inherited (ADR 0029 §6).
 		Origin: session.OriginOf(m), OriginConv: m.OriginConv, OriginSession: m.OriginSession,
-		ChildStarts: m.ChildStarts, ArchiveKept: m.ArchiveKept,
+		ChildStarts: m.ChildStarts, ArchiveKept: m.ArchiveKept, RepositorySessionOf: m.RepositorySessionOf,
 		// The same slot keeps its studio (ADR 0100 decision 2); rebindStudioOnRecreate below moves
 		// the studio's own `session` over, or drops this copy when it cannot.
 		Studio: m.Studio, ProjectID: m.ProjectID, UnderProjects: projectsAbove(m),

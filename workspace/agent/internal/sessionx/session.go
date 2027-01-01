@@ -173,7 +173,7 @@ func wireSession(m session.Meta, alive bool) session.Session {
 		BackgroundBusy: li.BackgroundBusy, BackgroundBusyReason: li.BackgroundBusyReason,
 		Context: li.Context, LastSay: li.LastSay, TokenSpends: li.TokenSpends,
 		LastAnswerAt: f.answerAt, LastAnswerModel: f.answerModel, SelectedModel: selectedModelOf(m),
-		Locked: m.Locked, Archived: m.Archived, ChildStarts: m.ChildStarts,
+		Locked: m.Locked, Archived: m.Archived, ChildStarts: startsCounted(m),
 		KeepAwakeUntil: m.KeepAwakeUntil, StopAfterTurnAt: stopArmVisible(m),
 		SpendCapUSD: m.SpendCapUSD, SpendCapHitAt: m.SpendCapHitAt,
 		LastTurnEndAt: turnEnd.At, LastTurnEndReason: turnEndReason,

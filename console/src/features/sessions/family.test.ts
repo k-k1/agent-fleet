@@ -64,3 +64,16 @@ describe("descendantNames", () => {
     expect(descendantNames(["other"], pool).size).toBe(0);
   });
 });
+
+// A project's three levels (coordinator, repository session, worker) are one family, each one
+// deeper than the session that started it.
+describe("three levels", () => {
+  it("lays a worker under its repository session and that one under the coordinator", () => {
+    const rows = layoutFamilies([
+      s("worker", { originSession: "repo" }),
+      s("coordinator"),
+      s("repo", { originSession: "coordinator" }),
+    ]);
+    expect(flat(rows)).toEqual(["coordinator:0", "repo:1", "worker:2"]);
+  });
+});

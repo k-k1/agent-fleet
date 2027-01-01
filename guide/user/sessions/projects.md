@@ -73,7 +73,7 @@ Its conversation appears in the project's pane, beside the other sessions; in a 
 
 ### What a coordinator does and does not do
 
-Every coordinator is given the same text about its role, which you cannot edit. It changes no repository file, and commits and pushes nothing, however small the change. It hands the work to one child session for each repository, in a new worktree, which looks after the work there. The coordinator itself settles what crosses repositories (order, dependencies), researches, files issues, checks the reports, and merges only what you allowed it to merge. A child cannot start sessions of its own. When it has no child slot left it says so and waits. It answers in your language. The project's working sessions do not get this text.
+Every coordinator is given the same text about its role, which you cannot edit. It changes no repository file, and commits and pushes nothing, however small the change. It hands the work to one child session for each repository, in a new worktree, which looks after the work there and starts and runs its own workers ([three levels](../fleet/child-sessions.md#three-levels-in-a-project)). The coordinator itself settles what crosses repositories (order, dependencies), researches, files issues, checks the reports, and merges only what you allowed it to merge. A repository session gets a short text of its own; its workers cannot start sessions. When it has no child slot left it says so and waits. It answers in your language. The project's working sessions do not get this text.
 
 The Agent also enforces two limits, for the project's current coordinator only. They end when you replace it.
 

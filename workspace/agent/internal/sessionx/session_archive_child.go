@@ -211,9 +211,13 @@ func provenStop(m session.Meta) bool {
 
 // spawnStartsRefusal is the refusal once parent started as many sessions as it may without its
 // member. The caller holds spawnInflight.mu.
-func spawnStartsRefusal(have int) error {
+func spawnStartsRefusal(have int, root, parent string) error {
 	if have < session.SpawnStartsPerMember {
 		return nil
+	}
+	if root != parent {
+		return fmt.Errorf("利用者がまとめ役 %s へ最後に書いてから、このプロジェクトの木全体で子セッションを %d 本起動しました（上限 %d）。"+
+			"まとめ役に伝えて待ってください。利用者がまとめ役に書くと数え直します", root, have, session.SpawnStartsPerMember)
 	}
 	return fmt.Errorf("このセッションは、利用者が最後にこのセッションへ書いてから子セッションを %d 本起動しました（上限 %d）。"+
 		"利用者に状況を伝えて、返事を待ってください。利用者がこのセッションに書くと数え直します",
@@ -231,7 +235,7 @@ func memberWrote(name string) {
 	UpdateSessionMeta(name, func(m *session.Meta) bool {
 		// A create still in flight starts its child after this message: it stays counted, and
 		// gives the start back to this count if it fails.
-		m.ChildStarts = spawnInflight.n[name]
+		m.ChildStarts = spawnInflight.starts[name]
 		return true
 	})
 }

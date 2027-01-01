@@ -104,7 +104,7 @@ A parent can start a child in the working directory of another child it createdâ
 | Role | Allowed | Not allowed |
 |---|---|---|
 | Parent | List its own children, read recent output, stop immediately, schedule an end-of-turn stop, resume a stopped child, rename a child, archive a finished child | Add prompts to a child, answer question/plan/permission cards for the user, delete a child or restore an archived one |
-| Child | Execute the task delegated by the parent | Start its own child sessions (grandchildren) |
+| Child | Execute the task delegated by the parent; [in a project](#three-levels-in-a-project), a repository session starts workers | Start its own child sessions (grandchildren), except as that repository session |
 | User | All actions, including deleting and archiving children | â€” |
 
 - An instruction passed to a child **never replaces user approval**. When a permission prompt or user-only decision occurs, the child pauses and waits for the user.
@@ -136,6 +136,24 @@ A parent can start a child in the working directory of another child it createdâ
 - **The parent can archive a child it started** once that child has finished ([below](#a-parent-archives-a-finished-child)).
 - Each child is an independent agent process that consumes workspace memory and counts against your usage allowance for that agent.
 - In **Settings â†’ Agent usage**, child session consumption is reported separately under **Started by a session** and is not rolled into the parent's totals.
+
+## Three levels in a project
+
+Outside projects a session you started may have children, and they start none. A [project](../sessions/projects.md) has one level more, and the depth is fixed:
+
+| Level | Does |
+|---|---|
+| Coordinator | Settles the work across repositories: order, dependencies, the overall report |
+| Repository session | A session the coordinator started into the project. It looks after one repository and may start sessions |
+| Worker | A session a repository session started. It implements, reviews or checks, and starts none |
+
+- A repository session has the same **Children per session** limit as any session; its workers take none of the coordinator's slots.
+- Each level steers, stops and archives only what it started. The coordinator sees its workers' states in its child list.
+- A repository session with children that are not archived cannot be archived by the coordinator: cleaning up goes from the bottom.
+- The [cap on starts](#a-parent-archives-a-finished-child) counts the whole tree. Write to the coordinator to count again; a message to another session of the tree does not.
+- A worker that runs in a repository of the project belongs to the project, and a pause reaches it.
+- A fork of any of them and a session you move start nothing on the strength of this rule, and a recreated repository session stays one. Without the coordinator's record (you deleted it) a repository session starts no more.
+- After you replace the coordinator, the repository sessions keep starting workers. The new coordinator did not start them, so it cannot steer or archive them; their starts count on the new one.
 
 ## A parent archives a finished child
 
