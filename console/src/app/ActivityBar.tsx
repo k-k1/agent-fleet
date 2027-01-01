@@ -88,7 +88,7 @@ export const ActivityBar = memo(function ActivityBar({ view, shown, foldable, sc
   const showView = useLeftRail((s) => s.showView);
   const imagegenAvailable = useImagegenAvailable();
 
-  // Phone only (a tablet's docked column keeps taps), and only while the drawer is out.
+  // The element useBarSwipe listens on.
   const barRef = useRef<HTMLDivElement>(null);
   // The view on screen keeps its icon and cannot be turned off; with the left pane folded away
   // nothing is on screen, so any icon may go (the last one excepted).

@@ -103,6 +103,25 @@ describe("swipeBlocked", () => {
   });
 });
 
+// Surfaces a finger drags that are not horizontal scrollers by the computed style (a tab strip
+// that fits, a grip, a divider, the minimap), so only the attribute keeps a session switch off them.
+describe("data-no-swipe の付け先", () => {
+  const cases: [string, string][] = [
+    ["../features/panes/Pane.tsx", 'className="pane-tabs"'],
+    ["../features/panes/Pane.tsx", 'className={cx("pane-grip"'],
+    ["../features/panes/PaneHost.tsx", 'className="pane-divider row"'],
+    ["../features/panes/PaneHost.tsx", 'className="pane-divider col"'],
+    ["../features/viewer/CodeView.tsx", 'className="minimap"'],
+  ];
+  for (const [file, cls] of cases) {
+    it(`${file} の ${cls} すべてに付いている`, () => {
+      const parts = readFileSync(fileURLToPath(new URL(file, import.meta.url)), "utf8").split(cls).slice(1);
+      expect(parts.length).toBeGreaterThan(0);
+      for (const rest of parts) expect(rest.slice(0, 120)).toContain("data-no-swipe");
+    });
+  }
+});
+
 // The attribute name is a bare string contract like data-no-swipe: forgetting it breaks
 // nothing loudly, it just brings back "swipe is dead on this one session". So check where
 // it is applied.

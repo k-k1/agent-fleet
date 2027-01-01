@@ -47,9 +47,12 @@ export function railOrder(rawSessions: Session[], repos: Repo[], set: WorkingSet
 
 const terminalKind = (s: Session) => s.kind === "shell" || s.kind === "ssm";
 
-/** The rotation candidates, in rail order (railOrder, already scoped to the working set). */
-export function rotatableSessions(order: Session[]): Session[] {
-  return order.filter((s) => !!s.alive && !terminalKind(s));
+/** The rotation candidates, in rail order (railOrder, already scoped to the working set).
+ *
+ *  `elsewhere` names the sessions open in other panes. Opening one of those focuses the pane that
+ *  has it, so landing on it would change or activate a pane the finger is not on. */
+export function rotatableSessions(order: Session[], elsewhere?: ReadonlySet<string>): Session[] {
+  return order.filter((s) => !!s.alive && !terminalKind(s) && !elsewhere?.has(s.name));
 }
 
 export interface RotateTarget {
@@ -89,6 +92,17 @@ export function rotateTarget(
   // (same as layout/nav).
   const i = (((base + delta) % list.length) + list.length) % list.length;
   return { session: list[i], index: i, total: list.length };
+}
+
+/** The sessions open in cells other than `activeId`, background tabs included. One that is also
+ *  open in the active cell still counts: an open goes to the first pane that has it. */
+export function sessionsElsewhere(
+  cells: readonly { id: string; views: readonly Parameters<typeof rotationCurrent>[0][] }[],
+  activeId: string,
+  sessions: Session[],
+): Set<string> {
+  const names = cells.filter((c) => c.id !== activeId).flatMap((c) => c.views.map((v) => rotationCurrent(v, sessions)));
+  return new Set(names.filter((n): n is string => !!n));
 }
 
 /** The session a pane stands for in the rotation. An image-studio pane has no session of its

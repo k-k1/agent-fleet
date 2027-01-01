@@ -202,8 +202,9 @@ export function App() {
     const mq = window.matchMedia(MOBILE_QUERY);
     return installSwipeGestures(window, {
       phone: () => mq.matches,
-      // Turned on by hand, swiping works on a tablet-width device that does not report touch.
-      coarse: () => coarsePointer() || getSettings().swipeSwitch === "on",
+      // A setting chosen by hand means the detection is not to be trusted here. "off" counts too:
+      // it turns off switching, not swiping the left pane open or closed.
+      coarse: () => coarsePointer() || getSettings().swipeSwitch !== "auto",
       // While a modal is up, don't let an edge swipe open the rail behind it.
       modal: () => useSettingsUI.getState().settingsOpen,
       drawerOpen: () => navOpenRef.current,

@@ -282,7 +282,7 @@ export const common: Record<keyof typeof jaCommon, string> = {
 
   // === Phone left-swipe = rotate through running sessions (app/App.tsx) ===
   "swipe.rotated": "{n}/{total} {name}",
-  "swipe.rotate_none": "No other running session",
+  "swipe.rotate_none": "No other running session to switch to",
 
   // === P5 共通 ===
   "common.mid_dot": "·",
