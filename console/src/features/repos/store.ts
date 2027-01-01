@@ -94,6 +94,9 @@ interface ReposStore {
    * A *stopped* workspace answers with the same 502 (control-plane/proxy.go), so only a caller
    * that knows the workspace state can tell "booting" from "stopped". */
   refresh(): Promise<boolean>;
+  /** Waits for the refresh that is out, or starts one. For a reader that only wants the list up to
+   *  date: a refresh of its own would void the answer of the one somebody waits for. */
+  settle(): Promise<boolean>;
   /** Reflect a successful deletion-lock toggle before the next list refresh. */
   setLocked(name: string, locked: boolean): void;
   /** Forget the list and go back to "loading". For a tenant switch, where the rail's repos
@@ -106,12 +109,21 @@ interface ReposStore {
 // retry loop, the 60s poll, SSE and the SCM view, and a slow old failure must not overwrite the
 // outcome of a newer success (nor an old tenant's answer the new tenant's).
 let generation = 0;
+/** The newest refresh while it is out. */
+let out: Promise<boolean> | null = null;
+const track = (refresh: () => Promise<boolean>): Promise<boolean> => {
+  const mine = refresh().finally(() => {
+    if (out === mine) out = null;
+  });
+  return (out = mine);
+};
 
-export const useReposStore = create<ReposStore>((set) => ({
+export const useReposStore = create<ReposStore>((set, get) => ({
   repos: [],
   loadState: "loading",
   loaded: false,
-  async refresh() {
+  settle: () => out ?? get().refresh(),
+  refresh: () => track(async () => {
     const tenant = getTenant();
     const mine = ++generation;
     let d: { repos?: unknown; error?: unknown };
@@ -137,12 +149,13 @@ export const useReposStore = create<ReposStore>((set) => ({
     }
     set({ repos: d.repos as Repo[], loadState: "ok", loaded: true });
     return true;
-  },
+  }),
   setLocked(name, locked) {
     set((s) => ({ repos: s.repos.map((r) => (r.name === name ? { ...r, locked } : r)) }));
   },
   clear: () => {
     generation++;
+    out = null;
     set({ repos: [], loadState: "loading", loaded: false });
   },
 }));

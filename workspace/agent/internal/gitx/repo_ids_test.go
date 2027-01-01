@@ -38,8 +38,10 @@ func TestListRepoIDsMatchesTheListWithoutGit(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, r := range rows.Repos {
-			if query != "" && len(r) != 2 {
-				t.Errorf("a row of the ids view says more than the name and the id: %v", r)
+			for k := range r {
+				if query != "" && k != "name" && k != "workingCopyId" && k != "worktree" {
+					t.Errorf("a row of the ids view has %q, which is not read for it: %v", k, r)
+				}
 			}
 		}
 		var got struct{ Repos []repoIDWire }
@@ -49,6 +51,9 @@ func TestListRepoIDsMatchesTheListWithoutGit(t *testing.T) {
 		ids := map[string]string{}
 		for _, r := range got.Repos {
 			ids[r.Name] = r.WorkingCopyID
+			if r.Worktree != (r.Name == "copy@wt") {
+				t.Errorf("GET /repos%s: %s has worktree %v", query, r.Name, r.Worktree)
+			}
 		}
 		return ids
 	}

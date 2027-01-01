@@ -745,11 +745,12 @@ func worktreeIntegration(parentDir, worktreeDir, targetBranch string, env []stri
 type repoIDWire struct {
 	Name          string `json:"name"`
 	WorkingCopyID string `json:"workingCopyId"`
+	Worktree      bool   `json:"worktree,omitempty"`
 }
 
 // HandleListRepos answers GET /repos. With ?view=ids it answers only which working copy each folder
 // holds, and runs no git: the full list can take seconds with many copies, too long for a check that
-// a dialog waits on. An Agent without the view answers the full list, which has the same two fields.
+// a dialog waits on. An Agent without the view answers the full list, which has the same fields.
 func HandleListRepos(w http.ResponseWriter, r *http.Request) {
 	var repos any
 	var err error
@@ -767,8 +768,8 @@ func HandleListRepos(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"repos": repos})
 }
 
-// listRepoIDs lists the folders listRepos does. It does not say which are linked worktrees: only git
-// can tell one from a submodule or a separate git directory.
+// listRepoIDs lists the folders listRepos does. It knows a linked worktree by the rule of
+// linkedWorktreeByGitDir, on the path the gitfile spells instead of the one git prints.
 func listRepoIDs() ([]repoIDWire, error) {
 	rows := []repoIDWire{}
 	entries, err := os.ReadDir(ReposRoot())
@@ -780,7 +781,9 @@ func listRepoIDs() ([]repoIDWire, error) {
 		if !e.IsDir() || repoJobActive(e.Name()) || (!IsGitRepo(dir) && !isSvnRepo(dir)) {
 			continue
 		}
-		rows = append(rows, repoIDWire{Name: e.Name(), WorkingCopyID: WorkingCopyID(dir)})
+		marker, _ := workingCopyMarkerPath(dir)
+		linked := strings.Contains(filepath.ToSlash(marker), "/.git/worktrees/")
+		rows = append(rows, repoIDWire{Name: e.Name(), WorkingCopyID: WorkingCopyID(dir), Worktree: linked})
 	}
 	return rows, nil
 }

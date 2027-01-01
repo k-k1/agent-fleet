@@ -95,6 +95,7 @@ beforeEach(async () => {
     ],
     loadState: "ok",
     refresh: async () => true,
+    settle: async () => true,
   } as never);
   useMySharesStore.setState({
     shares: [{ id: "1", recipientUserKey: "x", scope: { type: "repo", key: "wc_docs" }, permission: "ro" }],

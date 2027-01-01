@@ -15,15 +15,29 @@ async function readCopies(): Promise<Copy[] | null> {
   return !d?.error && Array.isArray(d?.repos) ? d.repos : null;
 }
 
-/** What an answer was given for. Another share, or another copy in a base folder, asks again. */
-const inputsOf = (repos: Repo[], shares: MyShare[]) =>
-  JSON.stringify([[...copyShares(shares)].sort(), repos.filter((r) => !r.worktree).map((r) => [r.name, r.workingCopyId]).sort()]);
-const inputsNow = () => inputsOf(useReposStore.getState().repos, useMySharesStore.getState().shares);
+const rowKey = (c: Copy) => JSON.stringify([c.name, c.workingCopyId || ""]);
+const sameCopies = (a: Copy[], b: Copy[]) => a.map(rowKey).sort().join() === b.map(rowKey).sort().join();
 
-/** A copy whose id cannot be read may be the one a share names, when no other copy is. */
-function unsettled(copies: Copy[]): boolean {
+/** What the page holds that `copies` cannot place: shares of other copies, other copies in the base
+ *  folders. Something new here means that `copies` is out of date. */
+function strangers(copies: Copy[], shares: MyShare[], repos: Repo[]): string[] {
   const ids = new Set(copies.map((c) => c.workingCopyId));
-  return copies.some((c) => !c.workingCopyId) && [...copyShares(useMySharesStore.getState().shares)].some((id) => !ids.has(id));
+  const rows = new Set(copies.map(rowKey));
+  return [...[...copyShares(shares)].filter((id) => !ids.has(id)), ...repos.filter((r) => !r.worktree).map(rowKey).filter((k) => !rows.has(k))];
+}
+
+/** What can be picked and launched comes from the repository store, which is read again only when it
+ *  is behind. Twice at most: a read that was out already may have begun too early. */
+async function catchUp(copies: Copy[], counts: () => boolean): Promise<void> {
+  for (let i = 0; i < 2 && counts() && !sameCopies(copies, useReposStore.getState().repos); i++) await useReposStore.getState().settle();
+}
+
+interface Answer {
+  /** The tenant and account it was asked in, as useScopeSwitches counts them. */
+  scope: number;
+  sharing: SharingCheck;
+  copies: Copy[];
+  strangers: string[];
 }
 
 /** The shared base working copies, and whether that is known: both lists are read again on mount,
@@ -32,7 +46,7 @@ export function useSharing(): { shared: Set<string>; sharing: SharingCheck; chec
   const repos = useReposStore((s) => s.repos);
   const shares = useMySharesStore((s) => s.shares);
   const scope = useScopeSwitches((s) => s.n);
-  const [answer, setAnswer] = useState<{ scope: number; sharing: SharingCheck; copies: Copy[]; inputs: string }>({ scope, sharing: "checking", copies: [], inputs: "" });
+  const [answer, setAnswer] = useState<Answer>({ scope, sharing: "checking", copies: [], strangers: [] });
   // The check whose answer counts; 0 once unmounted.
   const current = useRef(0);
   const asked = useRef(0);
@@ -40,43 +54,59 @@ export function useSharing(): { shared: Set<string>; sharing: SharingCheck; chec
   const check = useCallback(async () => {
     const mine = ++asked.current;
     current.current = mine;
-    // An answer for a scope that was left is kept under that scope, and not shown.
     const from = useScopeSwitches.getState().n;
-    const counts = () => current.current === mine;
-    const say = (sharing: SharingCheck) => setAnswer((a) => ({ ...a, copies: a.scope === from ? a.copies : [], scope: from, sharing }));
+    const counts = () => current.current === mine && useScopeSwitches.getState().n === from;
+    const say = (sharing: SharingCheck) => setAnswer((a) => (a.scope === from ? { ...a, sharing } : { scope: from, sharing, copies: [], strangers: [] }));
     say("checking");
-    const timer = window.setTimeout(() => counts() && say("failed"), SHARING_TIMEOUT_MS);
-    // The ids after the shares: a copy made again and shared in between would match neither answer.
-    // An answer after the timeout still counts: it takes the warning away.
-    const sharesRead = await useMySharesStore.getState().refresh().catch(() => false);
-    const inputs = inputsNow();
-    const copies = sharesRead && counts() ? await readCopies() : null;
-    window.clearTimeout(timer);
+    // The shares are only good for the copies that were there before and after they were read.
+    let copies = await readCopies();
+    for (let settled = false; copies && !settled; ) {
+      const read: boolean = counts() && (await useMySharesStore.getState().refresh().catch(() => false));
+      const after: Copy[] | null = read && counts() ? await readCopies() : null;
+      settled = !!after && sameCopies(copies, after);
+      copies = after;
+    }
     if (!counts()) return;
     if (!copies) return say("failed");
-    setAnswer({ scope: from, sharing: unsettled(copies) ? "failed" : "known", copies, inputs });
-    // What can be picked and launched comes from the store: it reads again only when it is behind.
-    const store = useReposStore.getState();
-    const held = new Map(store.repos.map((r) => [r.name, r.workingCopyId || ""]));
-    if (store.loadState !== "loading" && copies.some((c) => held.get(c.name) !== (c.workingCopyId || ""))) void store.refresh();
+    const unplaced = strangers(copies, useMySharesStore.getState().shares, useReposStore.getState().repos);
+    // A copy whose id cannot be read may be the one that a share names.
+    const ids = copyShares(useMySharesStore.getState().shares);
+    const unsure = copies.some((c) => !c.workingCopyId) && unplaced.some((s) => ids.has(s));
+    setAnswer({ scope: from, sharing: unsure ? "failed" : "known", copies, strangers: unplaced });
+    void catchUp(copies, counts);
   }, []);
-  const checkSharing = useCallback(() => void check(), [check]);
 
   useEffect(() => {
-    checkSharing();
+    void check();
     return () => {
       current.current = 0;
     };
-  }, [checkSharing, scope]);
+  }, [check, scope]);
 
   const ours = answer.scope === scope;
-  const outdated = ours && answer.sharing === "known" && answer.inputs !== inputsOf(repos, shares);
+  const outdated = ours && answer.sharing === "known" && strangers(answer.copies, shares, repos).some((s) => !answer.strangers.includes(s));
   useEffect(() => {
-    if (outdated) checkSharing();
-  }, [outdated, checkSharing]);
+    if (outdated) void check();
+  }, [outdated, check]);
 
-  const sharing = !ours || outdated ? "checking" : answer.sharing;
+  // Counted over the checks that follow each other, not per check: a save never waits longer. An
+  // answer that comes later still takes the warning away.
+  const settled = !ours || outdated ? "checking" : answer.sharing;
+  const [late, setLate] = useState(false);
+  const [tries, setTries] = useState(0);
+  useEffect(() => {
+    setLate(false);
+    if (settled !== "checking") return;
+    const timer = window.setTimeout(() => setLate(true), SHARING_TIMEOUT_MS);
+    return () => window.clearTimeout(timer);
+  }, [settled, scope, tries]);
+  const checkSharing = useCallback(() => {
+    setTries((n) => n + 1);
+    void check();
+  }, [check]);
+
+  const sharing = settled === "checking" && late ? "failed" : settled;
   // Until it is known, the store's list counts too: better one warning too many.
   const copies = [...(sharing === "known" ? [] : repos), ...(ours ? answer.copies : [])];
-  return { shared: sharedFolders(copies, shares, repos), sharing, checkSharing };
+  return { shared: sharedFolders(copies, shares), sharing, checkSharing };
 }

@@ -696,16 +696,12 @@ describe("the project of a launch from the member's own proposal", () => {
   const base = "/home/dev/repos/private";
   // What the server says of the working copy and its shares, whatever the page held before.
   let shares: unknown[] = [];
-  let gone = false;
   const open = async (folder: string, seed: [string, string, string?] = ["s-old", "h-1"], path = base) => {
     const lists: Record<string, unknown> = {
       "/api/projects": { projects: [{ id: "prj_1", name: "Shop", instructions: "", repos: [{ folder, state: "ok" }] }] },
+      "/api/repos": { repos: [{ name: "private", path: base, workingCopyId: "wc_new" }] },
       "/api/session-shares": { shares },
-      get "/api/repos"() {
-        return { repos: gone ? [] : [{ name: "private", path: base, workingCopyId: "wc_new" }] };
-      },
     };
-    gone = false;
     routes({ "/api/projects/launch": { status: 200, body: { name: "s-new" } }, "/api/sessions": { status: 200, body: { name: "s-new" } } });
     const answer = fetchMock.getMockImplementation()!;
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
@@ -757,7 +753,6 @@ describe("the project of a launch from the member's own proposal", () => {
   it("is taken back when the repository leaves the list", async () => {
     await open("private");
     await choose();
-    gone = true;
     await act(async () => useReposStore.setState({ repos: [] }));
     expect(select()).toBeNull();
     await pressLaunch();

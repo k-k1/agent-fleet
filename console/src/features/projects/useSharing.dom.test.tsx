@@ -22,6 +22,7 @@ const Probe = () => ((now = useSharing()), renders.push(now.sharing), null);
 let out: Record<string, ((v: unknown) => void)[]>;
 const IDS = "api/repos?view=ids";
 const SHARES = "api/session-shares";
+const FULL = "api/repos";
 const show = () => act(async () => root.render(<Probe />));
 const answer = (path: string, v: unknown) => act(async () => out[path].shift()!(v));
 const waiting = (path: string) => out[path]?.length ?? 0;
@@ -40,115 +41,154 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
+/** One check from start to end: the ids, the shares, the ids again. */
+const whole = async (shares: object, ...repos: object[]) => {
+  await answer(IDS, ids(...repos));
+  await answer(SHARES, shares);
+  await answer(IDS, ids(...repos));
+};
+
 it("reads the ids only, and leaves the repository list alone while it is right", async () => {
   await show();
+  await answer(IDS, ids(copy("wc_1")));
   await answer(SHARES, share("wc_1"));
   expect(now.sharing).toBe("checking");
   await answer(IDS, ids(copy("wc_1")));
   expect(seen()).toEqual(["known", ["api"]]);
-  expect(api.mock.calls.map((c) => c[0])).toEqual([SHARES, IDS]);
+  expect(api.mock.calls.map((c) => c[0])).toEqual([IDS, SHARES, IDS]);
 });
 
-it("asks for the ids after the shares, so a copy made again and shared meanwhile is seen", async () => {
+it("reads the shares again when a copy was made again meanwhile", async () => {
   await show();
-  expect(waiting(IDS)).toBe(0);
-  await answer(SHARES, share("wc_2"));
-  await answer(IDS, ids(copy("wc_2")));
-  expect(seen()).toEqual(["known", ["api"]]);
-  // The list to pick and launch from still has the old copy.
-  expect(waiting("api/repos")).toBe(1);
-});
-
-it("asks again when a share or a base copy changes", async () => {
-  await show();
-  await answer(SHARES, { shares: [] });
   await answer(IDS, ids(copy("wc_1")));
-  expect(seen()).toEqual(["known", []]);
-  await act(async () => useMySharesStore.setState(share("wc_2") as never));
+  await answer(SHARES, { shares: [] }); // before the new copy was shared
+  await answer(IDS, ids(copy("wc_2")));
   expect(now.sharing).toBe("checking");
   await answer(SHARES, share("wc_2"));
   await answer(IDS, ids(copy("wc_2")));
+  expect(seen()).toEqual(["known", ["api"]]);
+});
+
+it("brings the list to pick from up to date, by the refresh that is out when there is one", async () => {
+  useReposStore.setState({ repos: [copy("wc_1"), { name: "gone", workingCopyId: "wc_g" }] as never });
+  await show();
+  const other = vi.fn();
+  void useReposStore.getState().refresh().then(other);
+  await whole({ shares: [] }, copy("wc_1"));
+  expect(waiting(FULL)).toBe(1);
+  await answer(FULL, ids(copy("wc_1"), { name: "gone", workingCopyId: "wc_g" })); // begun too early
+  expect(other).toHaveBeenCalledWith(true);
+  expect(waiting(FULL)).toBe(1);
+  await answer(FULL, ids(copy("wc_1")));
+  expect(useReposStore.getState().repos.map((r) => r.name)).toEqual(["api"]);
+  expect(waiting(FULL)).toBe(0);
+  expect(now.sharing).toBe("known");
+});
+
+it("asks again for a share or a base copy it cannot place", async () => {
+  await show();
+  await whole({ shares: [] }, copy("wc_1"));
+  expect(seen()).toEqual(["known", []]);
+  await act(async () => useMySharesStore.setState(share("wc_1") as never));
+  expect(seen()).toEqual(["known", ["api"]]); // one it can place
+  await act(async () => useMySharesStore.setState(share("wc_2") as never));
+  expect(now.sharing).toBe("checking");
+  await whole(share("wc_2"), copy("wc_2"));
   expect(seen()).toEqual(["known", ["api"]]);
   await act(async () => useReposStore.setState({ repos: [copy("wc_3")] as never }));
   expect(now.sharing).toBe("checking");
-  await answer(SHARES, share("wc_2"));
-  await answer(IDS, ids(copy("wc_3")));
+});
+
+it("does not go round for a share of a copy that is gone", async () => {
+  await show();
+  await whole(share("wc_deleted"), copy("wc_1"));
   expect(seen()).toEqual(["known", []]);
+  expect(api).toHaveBeenCalledTimes(3);
 });
 
 it("forgets its answer at a switch of tenant or account, also one away and back", async () => {
+  const away = () => act(async () => useScopeSwitches.setState((s) => ({ n: s.n + 2 })));
   await show();
+  await answer(IDS, ids(copy("wc_1")));
   await answer(SHARES, share("wc_1"));
-  await act(async () => useScopeSwitches.setState((s) => ({ n: s.n + 2 })));
-  expect(now.sharing).toBe("checking");
+  await away();
   await answer(IDS, ids(copy("wc_1"))); // asked before the switch
   expect(now.sharing).toBe("checking");
-  await answer(SHARES, share("wc_1"));
-  await answer(IDS, ids(copy("wc_1")));
+  await whole(share("wc_1"), copy("wc_1"));
   expect(seen()).toEqual(["known", ["api"]]);
   renders = [];
-  await act(async () => useScopeSwitches.setState((s) => ({ n: s.n + 2 })));
+  await away();
   expect(new Set(renders)).toEqual(new Set(["checking"])); // not for one render either
 });
 
-it("does not warn for a shared copy that the folder no longer holds", async () => {
+it("does not warn for a shared copy that the folder no longer holds, nor for a worktree in its place", async () => {
   await show();
-  await answer(SHARES, share("wc_1"));
-  await answer(IDS, ids(copy("wc_2")));
+  await whole(share("wc_1"), copy("wc_2"));
+  expect(seen()).toEqual(["known", []]);
+  await act(async () => now.checkSharing());
+  await whole(share("wc_2"), copy("wc_2", { worktree: true }));
   expect(seen()).toEqual(["known", []]);
 });
 
 it("does not know while a share names no copy and a copy has no id", async () => {
   await show();
-  await answer(SHARES, share("wc_1"));
-  await answer(IDS, ids(copy("")));
+  await whole(share("wc_1"), copy(""));
   expect(now.sharing).toBe("failed");
   await act(async () => now.checkSharing());
-  await answer(SHARES, { shares: [] });
-  await answer(IDS, ids(copy("")));
+  await whole({ shares: [] }, copy(""));
   expect(now.sharing).toBe("known");
 });
 
-it("does not take a shared worktree for the base folder it replaced", async () => {
-  useReposStore.setState({ repos: [copy("wc_wt", { worktree: true })] as never });
+it("says so when a list cannot be read, and another check settles it", async () => {
   await show();
-  await answer(SHARES, share("wc_wt"));
-  await answer(IDS, ids(copy("wc_wt")));
-  expect(seen()).toEqual(["known", []]);
-});
-
-it("says so when a list cannot be read, and a second check settles it", async () => {
-  await show();
-  await answer(SHARES, share("wc_1"));
+  useMySharesStore.setState(share("wc_1") as never);
   await answer(IDS, { error: { code: "http_502" } });
   expect(seen()).toEqual(["failed", ["api"]]);
   await act(async () => now.checkSharing());
+  await answer(IDS, ids(copy("wc_1")));
   await answer(SHARES, { error: { code: "http_502" } });
   expect(now.sharing).toBe("failed");
   await act(async () => now.checkSharing());
   expect(now.sharing).toBe("checking");
-  await answer(SHARES, share("wc_1"));
-  await answer(IDS, ids(copy("wc_1")));
+  await whole(share("wc_1"), copy("wc_1"));
   expect(now.sharing).toBe("known");
 });
 
-it("stops waiting after 15 s, and still takes the answer when it comes", async () => {
+it("stops waiting after 15 s in all, and still takes the answer when it comes", async () => {
   vi.useFakeTimers();
+  const pass = (ms: number) => act(async () => vi.advanceTimersByTime(ms));
   await show();
-  await answer(SHARES, share("wc_1"));
-  await act(async () => vi.advanceTimersByTime(15_000));
-  expect(now.sharing).toBe("failed");
+  await pass(8_000);
+  useMySharesStore.setState({ shares: [] });
+  await whole({ shares: [] }, copy("wc_1"));
+  expect(now.sharing).toBe("known");
+  await act(async () => useMySharesStore.setState(share("wc_2") as never));
+  await pass(8_000);
   await answer(IDS, ids(copy("wc_1")));
+  await answer(SHARES, share("wc_2"));
+  await answer(IDS, ids(copy("wc_x"))); // it keeps changing
+  await pass(6_999);
+  expect(now.sharing).toBe("checking");
+  await pass(1);
+  expect(now.sharing).toBe("failed");
+  await act(async () => now.checkSharing());
+  expect(now.sharing).toBe("checking");
+  await pass(15_000);
+  expect(now.sharing).toBe("failed");
+  out = { [IDS]: out[IDS].slice(-1) };
+  await answer(IDS, ids(copy("wc_2")));
+  await answer(SHARES, share("wc_2"));
+  await answer(IDS, ids(copy("wc_2")));
   expect(seen()).toEqual(["known", ["api"]]);
 });
 
 it("drops the answer of a check that a later one replaced", async () => {
   await show();
+  await answer(IDS, ids(copy("wc_1")));
   await answer(SHARES, share("wc_1"));
   await act(async () => now.checkSharing());
-  await answer(SHARES, share("wc_1"));
-  await answer(IDS, ids(copy("wc_other"))); // the first check's
+  await answer(IDS, ids(copy("wc_1"))); // the first check's last read
   expect(now.sharing).toBe("checking");
-  await answer(IDS, ids(copy("wc_1")));
+  await whole(share("wc_1"), copy("wc_1"));
   expect(seen()).toEqual(["known", ["api"]]);
 });
