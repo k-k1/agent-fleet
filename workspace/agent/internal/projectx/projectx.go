@@ -81,6 +81,9 @@ type Project struct {
 	UpdatedAt string `json:"updatedAt"`
 	// Pause is the last pause of the project, nil when it never had one.
 	Pause *Pause `json:"pause,omitempty"`
+	// SessionsMayMerge is the member's permission for the repository sessions to merge. Written only
+	// by the member's signed routes; absent is off.
+	SessionsMayMerge bool `json:"sessionsMayMerge,omitempty"`
 }
 
 // Repo is one entry of the list: a base working copy and what it was when the member linked it.
@@ -98,6 +101,9 @@ type Draft struct {
 	Name         string
 	Instructions string
 	Repos        []RepoRef
+	// SessionsMayMerge is left as it is stored when nil: a writer that does not know of it must
+	// neither give the permission nor take it back.
+	SessionsMayMerge *bool
 }
 
 // RepoRef names a repository of a draft. An entry the project already has keeps its link unless
@@ -249,6 +255,7 @@ func Create(ctx context.Context, d Draft) (Project, error) {
 	}
 	at := now().UTC().Format(time.RFC3339)
 	p := Project{ID: id, Name: d.Name, Instructions: d.Instructions, Repos: repos, Revision: 1, CreatedAt: at, UpdatedAt: at}
+	p.SessionsMayMerge = d.SessionsMayMerge != nil && *d.SessionsMayMerge
 	err = change(ctx, func(f *file) error {
 		if len(f.Projects) >= MaxProjects {
 			return ErrTooManyProjects
@@ -292,6 +299,9 @@ func Update(ctx context.Context, id string, revision int64, d Draft) (Project, e
 		}
 		p = f.Projects[i]
 		p.Name, p.Instructions, p.Repos = d.Name, d.Instructions, repos
+		if d.SessionsMayMerge != nil {
+			p.SessionsMayMerge = *d.SessionsMayMerge
+		}
 		p.Revision++
 		p.UpdatedAt = now().UTC().Format(time.RFC3339)
 		f.Projects[i] = p

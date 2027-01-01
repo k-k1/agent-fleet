@@ -82,6 +82,8 @@ export const projects = {
   "pjx.view_open": "開く",
   "pjx.view_open_of": "{name} の画面を開く",
   "pjx.view_talk": "会話",
+  "pjx.may_merge": "リポジトリ担当のセッションにマージを許可する",
+  "pjx.may_merge_hint": "レビューの指摘がなく CI が通った、自分の Pull Request をマージできるようになります。リリースやデプロイは含みません。これは境界ではありません。シェルを持つセッションは、許可がなくてもあなたの認証情報でマージできます。",
   "pjx.level_repository": "リポジトリ担当",
   "pjx.level_worker": "{name} の作業役",
   "pjx.view_sessions": "セッション",

@@ -43,6 +43,17 @@ func parentMeta(name string) session.Meta {
 	return m
 }
 
+// mayMergeNow is whether m is a repository session that may merge at this moment. When in doubt,
+// it is not.
+func mayMergeNow(m session.Meta) bool {
+	project := repositorySessionOf(m)
+	if project == "" {
+		return false
+	}
+	p, err := projectx.Get(project)
+	return err == nil && p.MayMerge()
+}
+
 // A project's starts are counted under the project, not under a session: the coordinator can be
 // replaced while a create is in flight, and the count and that create's claim must not stay behind.
 const projectStartsKey = "project:" // no session name has a colon

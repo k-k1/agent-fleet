@@ -191,6 +191,7 @@ func wireSession(m session.Meta, alive bool) session.Session {
 		ProjectID: m.ProjectID, ProjectPrompt: projectPromptWire(m), Coordinator: wiredCoordinator(m),
 		RepositorySession: m.RepositorySessionOf != "" && m.RepositorySessionOf == m.ProjectID,
 		WorkerOf:          workerOf(m),
+		MayMerge:          mayMergeNow(m),
 		Studio:            m.Studio, InitialPromptState: promptStateWire(m), InitialPromptReason: m.InitialPromptReason,
 		InitialPromptDetail: m.InitialPromptDetail, Moving: m.Moving, MovedTo: m.MovedTo, Retired: m.RetiredAt != "", QueueDelivery: m.QueueDelivery,
 		// An outstanding handoff proposal is work this session has already described and

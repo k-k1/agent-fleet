@@ -83,6 +83,8 @@ export const projects: Record<keyof typeof jaProjects, string> = {
   "pjx.view_open": "Open",
   "pjx.view_open_of": "Open the view of {name}",
   "pjx.view_talk": "Conversation",
+  "pjx.may_merge": "Sessions that look after a repository may merge",
+  "pjx.may_merge_hint": "They may merge their own pull requests once the review has no open finding and CI is green. No releases or deployments. This is not a boundary: a session with a shell can merge with your credentials anyway.",
   "pjx.level_repository": "Repository session",
   "pjx.level_worker": "Worker of {name}",
   "pjx.view_sessions": "Sessions",

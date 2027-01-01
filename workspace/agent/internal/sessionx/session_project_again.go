@@ -39,7 +39,11 @@ func blockAfterCompaction(name string) (string, error) {
 		if errors.Is(err, fstore.ErrDamaged) || r.Project != m.ProjectID {
 			return "", nil
 		}
-		return r.Block, err
+		if err != nil {
+			return "", err
+		}
+		// The value of this moment, not the one the session started with.
+		return projectx.WithMergePermission(r.Block, mayMergeNow(m)), nil
 	}
 	p, _, err := projectPrompts.Load(name)
 	if errors.Is(err, fstore.ErrDamaged) {
