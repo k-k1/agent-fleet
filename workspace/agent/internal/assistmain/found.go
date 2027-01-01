@@ -171,6 +171,8 @@ func (k *Keeper) writeFound(ctx context.Context, id string, pressed bool, outcom
 	}
 	proposals, err := k.suggest(ctx, id, pressed, fresh)
 	switch {
+	case errors.Is(err, errFindClaimed):
+		return // whoever claimed it writes the part
 	case errors.Is(err, errNoCall):
 		log.Printf("assistant: summary %s lists its sources in fixed wording: %v", id, err)
 		found.Listed = listed(fresh)
@@ -443,12 +445,18 @@ func join3(m *Message) {
 // Resume makes the second part of today's summary that an Agent that ended in between left open,
 // from the stored results, unless its call was claimed already.
 func (k *Keeper) Resume(ctx context.Context) error {
-	if k.MCP == nil || k.finding.Load() > 0 {
+	if k.MCP == nil {
 		return nil
 	}
 	unlock, err := k.lock()
 	if err != nil {
 		return err
+	}
+	// Under the lock, which a summary is stored and counted under: one seen here as open and not
+	// counted has nobody working on it.
+	if k.finding.Load() > 0 {
+		unlock()
+		return nil
 	}
 	rec, err := k.load()
 	claims, err2 := k.claims()
@@ -458,7 +466,7 @@ func (k *Keeper) Resume(ctx context.Context) error {
 	}
 	today := k.localOf(k.Now()).Format(time.DateOnly)
 	for _, m := range rec.Messages {
-		if m.Found == nil || m.Found.State != SaidWriting || m.Day != today || m.lost(k.Now()) && m.Said != nil {
+		if m.Found == nil || m.Found.State != SaidWriting || m.Day != today {
 			continue
 		}
 		if claims.sources(m.ID) {
