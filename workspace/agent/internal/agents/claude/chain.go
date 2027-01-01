@@ -92,36 +92,46 @@ func readChain(slot string) (conversationChain, bool) {
 	return c, true
 }
 
-// withHeld puts the change the Agent holds into the ledger on disk. A hook process may have written
-// since, without knowing of it: what it wrote stays, and its conversation stays current; the held
-// ones go in before, by time. The same change put in twice makes one entry.
+// withHeld merges the changes the Agent holds with the ledger on disk, which a hook process may have
+// written without knowing of them. Every id either one has is in the result once, by id, with what
+// was left in order of time; the live one is that of whichever changed last, so a change a hook
+// committed since stays. Merging the same changes again changes nothing.
 func withHeld(slot string, disk conversationChain, found bool, h conversationChain) conversationChain {
-	if !found || h.MovedAt > disk.MovedAt {
+	if !found {
 		return h
 	}
-	if disk.names(h.Current) {
-		return disk
+	older, out := h, disk
+	if h.MovedAt > disk.MovedAt {
+		older, out = disk, h
 	}
-	// The held entries first: for a conversation both left, the held change saw it left earlier.
-	left := slices.Clone(h.Left)
-	if lines, _, _ := readConversation(byMtime(leftPaths(slot, h.Current)), false); HasConversation(lines) {
-		at := time.Unix(0, disk.MovedAt).UTC().Format(time.RFC3339)
-		left = append(left, leftConversation{ID: h.Current, At: at, Lines: len(lines)})
+	left := slices.Clone(older.Left)
+	// The live one of the older ledger was left by the change that made the newer one.
+	if id := older.Current; id != "" && !out.names(id) {
+		if lines, _, _ := readConversation(byMtime(leftPaths(slot, id)), false); HasConversation(lines) {
+			at := time.Unix(0, out.MovedAt).UTC().Format(time.RFC3339)
+			left = append(left, leftConversation{ID: id, At: at, Lines: len(lines)})
+		}
 	}
-	for _, l := range disk.Left {
-		if !slices.ContainsFunc(left, func(k leftConversation) bool { return k.ID == l.ID }) {
+	for _, l := range out.Left {
+		i := slices.IndexFunc(left, func(k leftConversation) bool { return k.ID == l.ID })
+		switch {
+		case i < 0:
 			left = append(left, l)
+		// Longer: it was said more in and left again. As long: one leaving, seen twice.
+		case l.Lines > left[i].Lines || l.Lines == left[i].Lines && l.At < left[i].At:
+			left[i] = l
 		}
 	}
-	left = slices.DeleteFunc(left, func(l leftConversation) bool { return l.ID == disk.Current })
+	left = slices.DeleteFunc(left, func(l leftConversation) bool { return l.ID == out.Current })
 	slices.SortStableFunc(left, func(a, b leftConversation) int { return strings.Compare(a.At, b.At) })
-	for _, id := range append(slices.Clone(h.Retired), h.Current) {
-		if id != disk.Current && !slices.Contains(disk.Retired, id) {
-			disk.Retired = retire(disk.Retired, id, disk.Current)
+	var retired []string
+	for _, id := range append(append(slices.Clone(older.Retired), older.Current), out.Retired...) {
+		if id != "" && id != out.Current {
+			retired = retire(retired, id, out.Current)
 		}
 	}
-	disk.Left = left
-	return disk
+	out.Left, out.Retired = left, retired
+	return out
 }
 
 // recordedID is the id claude last wrote slot's conversation under, log or no log. The sid

@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -832,5 +833,62 @@ func TestAHeldSwitchGoesInBeforeWhatAHookWroteSince(t *testing.T) {
 	}
 	if ConversationUnsaved(testSlotSID) != "" {
 		t.Errorf("still %q", ConversationUnsaved(testSlotSID))
+	}
+}
+
+// What the Agent holds, merged with what is on disk: one, two and three changes against a ledger that
+// has none of them, one of them, all of them, or went on to another id.
+func TestHeldChangesAreMergedWithTheLedger(t *testing.T) {
+	cfg := isolateSlot(t)
+	const a, b, c, e, d = testSlotSID, convB, convC, "99999999-0000-4000-8000-00000000000e", "99999999-0000-4000-8000-00000000000d"
+	for _, id := range []string{a, b, c, e, d} {
+		writeConversation(t, cfg, id, userRow("u"+id, "2027-01-01T00:00:00Z", "said"))
+	}
+	at := func(minute int) time.Time { return time.Date(2027, 1, 1, 0, minute, 0, 0, time.UTC) }
+	// chain is the ledger after moving along ids, the first change at the given minute.
+	chain := func(minute int, ids ...string) conversationChain {
+		var out conversationChain
+		for i := 1; i < len(ids); i++ {
+			now := at(minute + i - 1)
+			out.Left = append(out.Left, leftConversation{ID: ids[i-1], At: now.Format(time.RFC3339), Lines: 1})
+			out.Retired = append(out.Retired, ids[i-1])
+			out.Current, out.MovedAt = ids[i], now.UnixNano()
+		}
+		return out
+	}
+	for changes, ids := range [][]string{{a, b}, {a, b, c}, {a, b, c, e}} {
+		pending := chain(1, ids...)
+		// A hook writes later than what is held, knowing only of the conversation before it.
+		hooks := func(to string) conversationChain { return chain(30, a, to) }
+		for _, tc := range []struct {
+			name string
+			disk conversationChain
+			live string
+		}{
+			{"none", conversationChain{}, ids[len(ids)-1]},
+			{"the first", hooks(ids[1]), ids[1]},
+			{"a middle one", hooks(ids[(len(ids)-1+1)/2]), ids[(len(ids)-1+1)/2]},
+			{"the last", hooks(ids[len(ids)-1]), ids[len(ids)-1]},
+			{"all", pending, ids[len(ids)-1]},
+			{"a new one", hooks(d), d},
+		} {
+			name := fmt.Sprintf("%d changes, ledger has %s", changes+1, tc.name)
+			got := withHeld(testSlotSID, tc.disk, true, pending)
+			want := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return id == tc.live })
+			var left []string
+			for i, l := range got.Left {
+				left = append(left, l.ID)
+				if i > 0 && l.At < got.Left[i-1].At {
+					t.Errorf("%s: times %+v", name, got.Left)
+				}
+			}
+			retired := slices.Sorted(slices.Values(got.Retired))
+			if got.Current != tc.live || !slices.Equal(left, want) || !slices.Equal(retired, slices.Sorted(slices.Values(want))) {
+				t.Errorf("%s: live %q left %v retired %v, want %q %v", name, got.Current, left, got.Retired, tc.live, want)
+			}
+			if again := withHeld(testSlotSID, got, true, pending); !reflect.DeepEqual(again, got) {
+				t.Errorf("%s: merged twice: %+v, once %+v", name, again, got)
+			}
+		}
 	}
 }
