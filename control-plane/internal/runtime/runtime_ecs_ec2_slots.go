@@ -1011,6 +1011,17 @@ func (e *ecsEC2Runtime) waitInstanceRunning(ctx context.Context, instanceID stri
 // Start failed" — see abandonLostSlot and converge.
 var errSlotLost = errors.New("slot lost")
 
+// errSlotNotRegistered is an inline launch that found the slot not registered at its one look.
+// It says nothing about the slot: the background half waits, and decides whether it is lost.
+var errSlotNotRegistered = errors.New("slot not registered with the cluster yet")
+
+// errRegistrationUnknown is a wait whose last look at the cluster failed. A slot nobody could
+// look at is no lost slot: taking it for one would force-stop a healthy box.
+var errRegistrationUnknown = errors.New("the slot's registration could not be read")
+
+// registrationUnknownWhy is what the member reads for it.
+const registrationUnknownWhy = "the cluster could not be asked whether this workspace's slot is ready; start again in a few minutes"
+
 // slotRegisterPoll is the interval every registration wait uses. Named because the grace
 // below is expressed in TIME and has to be converted into polls.
 const slotRegisterPoll = 3 * time.Second
@@ -1019,12 +1030,15 @@ const slotRegisterPoll = 3 * time.Second
 // instance. Measured at ~20s after an instance start (docs/log/64 §64.12.1); a hot slot
 // returns on the first poll.
 //
-// Two different failures come out of here and the caller must be able to tell them apart:
+// Three different failures come out of here and the caller must be able to tell them apart:
 //
 //   - errSlotLost — the box is running and simply not answering the cluster any more.
 //     Waiting longer cannot help (docs/log/64 §64.40); the workspace has to be moved.
-//   - anything else — still converging when the budget ran out, or the poll itself
-//     failed. The slot may well be fine, so nothing is torn down.
+//   - errRegistrationUnknown — the cluster did not answer the last look, whether the polls or
+//     the caller's budget ran out after it.
+//   - anything else — still converging when the budget ran out.
+//
+// Only the first tears anything down; in the others the slot may well be fine.
 //
 // The grace is counted in POLLS rather than off the clock on purpose: `sleep` is injected,
 // and a wall-clock deadline would make every test that stubs it out wait for real.
@@ -1040,14 +1054,23 @@ func (e *ecsEC2Runtime) waitSlotRegistered(ctx context.Context, instanceID strin
 			limit = max(n, 1)
 		}
 	}
+	var unread error
 	for i := 0; i < limit; i++ {
 		ready, err := e.registeredSlots(ctx)
 		if err == nil && ready[instanceID] {
 			return nil
 		}
+		unread = err
 		if err := e.sleep(ctx, slotRegisterPoll); err != nil {
+			if unread != nil {
+				// Slow failing looks use up the caller's budget before the polls.
+				return fmt.Errorf("slot %s: %w: %w (%w)", instanceID, errRegistrationUnknown, unread, err)
+			}
 			return err
 		}
+	}
+	if unread != nil {
+		return fmt.Errorf("slot %s: %w: %w", instanceID, errRegistrationUnknown, unread)
 	}
 	// Out of patience. Whether this box is merely slow or actually gone is decided by
 	// EC2, not by the cluster: a slot that is still `pending` (or one whose state we

@@ -96,6 +96,12 @@ Work across repositories needs the first. The second is [0159](0159-assistant-re
     later. The project's settings and the launch dialog therefore warn when a repository of the project is shared.
 12. **A project has its own view in the Console**: the conversation with the coordinator, and the project's sessions grouped by the states the Console already
     shows. An idle or stopped session is not called finished, because nothing records that.
+    > **Note (2027-01-01, #7630).** The pane also opens from the left pane: a **Projects** section at
+    > the top of the Sessions view lists every project with its coordinator's state, and each
+    > project's heading in the Active view has a button. The coordinator is no longer listed under
+    > "Other". Working sessions stay under their working copy and name their project, because that
+    > view says which worktree is in use. A stopped workspace shows neither: the project list is the
+    > Agent's, and the mirrored session list has no `projectId`.
 13. **The name is "project" (プロジェクト).** The Console and the guide already use the word for a repository (its "Project settings", the share dialog) and for a scope of memory.
     Those become "repository" and "memory scope" before projects ship; stored ids do not change. The names of external products' own projects (Google Cloud, Jira, GitLab) stay.
 14. **A session of a project can use the memory of every repository in the list**, the coordinator included, when Agent memory is on (off by default). 0108 picks one repository from the session's

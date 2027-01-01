@@ -800,7 +800,7 @@ func TestECSEC2LiveScale(t *testing.T) {
 	} else {
 		t.Logf("second AZ: %s (%s); the homes above are in %s", azB, subnetB, azs[users[0].Name()])
 		u4 = newUser("s4")
-		if _, err := u4.createHomeVolume(ctx, azB); err != nil {
+		if _, err := u4.createHomeVolume(ctx, 0, azB); err != nil {
 			t.Fatalf("create a home in %s: %v", azB, err)
 		}
 		t4 := time.Now()

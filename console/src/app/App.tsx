@@ -71,6 +71,7 @@ import { SchedulesSection } from "../features/schedules/SchedulesSection.tsx";
 import { ProjectTree } from "../features/project/ProjectTree.tsx";
 import { OtherSessionsSection } from "../features/project/OtherSessionsSection.tsx";
 import { SpacesSection } from "../features/project/SpacesSection.tsx";
+import { ProjectsSection } from "../features/projects/ProjectsSection.tsx";
 import { TerminalsSection } from "../features/terminals/TerminalsSection.tsx";
 import { useSpacesStore } from "../features/spaces/store.ts";
 import { StoppedSessionsSection } from "../features/project/StoppedSessionsSection.tsx";
@@ -564,6 +565,7 @@ export function App() {
             <RailView id="sessions" active={railView} shown={railShown} scoped>
               {workspaceRunning ? (
                 <>
+                  <ProjectsSection />
                   <SoloSection>
                     <ProjectTree />
                   </SoloSection>
