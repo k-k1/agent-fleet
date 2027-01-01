@@ -54,7 +54,7 @@ The agents appear only while the workspace is running.
 
 - A login that has expired is listed at the top, with a button that opens the agent's page.
 - The diagram joins each agent to the model providers it can use. It starts with "**Only shared**", the providers that several agents can use. "**All**" adds the ones only one agent uses. A dashed line is a login or key that one agent keeps for itself. A faint one cannot be used now.
-- The table has the same as text, with each agent's state. "**Left**" is what remains of the subscription, for the limit closest to running out. It shows "—" when the agent reports no limit or its sign-in is not in use.
+- The table has the same as text, with each agent's state. "**Left**" is what remains of the subscription, for the limit closest to running out, and when it was read. It shows "—" when the agent reports no limit or its sign-in is not in use.
 - Select a name to open its page.
 
 Once connected:

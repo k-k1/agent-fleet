@@ -45,6 +45,14 @@ const POLL_MS = 300000;
 const FOLLOW_UP_MS = 5000;
 const MAX_FOLLOW_UPS = 6;
 
+// Counts the members seen so far. An answer that was asked for a former one reaches no chip.
+let member = 0;
+
+/** Drops the answers still out, for when another member is signed in (usageFeed.ts). */
+export function dropUsageAnswers(): void {
+  member++;
+}
+
 // deliver hands each chip its kind's reading. A forced refresh delivers only the kind that was
 // asked for: every delivery is a new object to the chip, and claude/codex/muse chips post a
 // usage observation on each one.
@@ -89,6 +97,7 @@ function fetchEach(hub: Hub, refreshKind: string | null): Promise<void> {
   // subscribe the same kind): the endpoints are live upstream calls, and a forced refresh must
   // not be sent twice.
   const byEndpoint = new Map<string, Listener[]>();
+  const asked = member;
   for (const s of hub.subs) {
     if (refreshKind && s.kind !== refreshKind) continue;
     const l = byEndpoint.get(s.endpoint);
@@ -98,7 +107,7 @@ function fetchEach(hub: Hub, refreshKind: string | null): Promise<void> {
   return Promise.all(
     [...byEndpoint].map(([endpoint, listeners]) =>
       api(endpoint + (refreshKind ? "?refresh=1" : ""))
-        .then((d: UsageReading | null) => d && listeners.forEach((fn) => fn(d)))
+        .then((d: UsageReading | null) => d && asked === member && listeners.forEach((fn) => fn(d)))
         .catch(() => {}),
     ),
   ).then(() => {});
@@ -108,6 +117,7 @@ function fetchAll(hub: Hub, refreshKind: string | null): Promise<void> {
   const q = refreshKind
     ? `?refresh=1&kind=${encodeURIComponent(refreshKind)}`
     : "";
+  const asked = member;
   return api(USAGE_ALL + q).then(
     // api() resolves an HTTP error as {error}; only a network failure rejects. A JSON error
     // body carries `status`, a plain-text one (an old Agent's mux answers "404 page not
@@ -119,6 +129,7 @@ function fetchAll(hub: Hub, refreshKind: string | null): Promise<void> {
         error?: { status?: number; code?: string };
       } | null,
     ) => {
+      if (asked !== member) return;
       if (d && typeof d.kinds === "object" && d.kinds !== null) {
         deliver(hub, d.kinds, refreshKind);
         followUp(hub, d.pending);

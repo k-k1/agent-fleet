@@ -31,6 +31,7 @@ const { resetConnectionsCache } = await import("../parts/useConnections.ts");
 const { getSettings, setSettings, settingsDefaults } = await import("../../../lib/settings.ts");
 const { t } = await import("../../../lib/i18n/index.ts");
 const { recordUsageReading, useUsageReadings } = await import("../../../app/wsbar/usageReadings.ts");
+const { agoText } = await import("../../../app/wsbar/usageCommon.tsx");
 const { useTenantStore } = await import("../../../core/store/tenant.ts");
 const { apiJSON } = await import("../../../core/api/client.ts");
 
@@ -423,6 +424,21 @@ describe("the connection status", () => {
       await mount();
       expect(left("claude")).toBe(t("agentpage.left", { label: t("wsbar.usage.claude.week"), pct: 9 }));
       expect(left("codex")).toBe("—");
+    });
+
+    it("says when the figure was read, and keeps that up while no newer one comes", async () => {
+      vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+      try {
+        read({ ok: true, authed: true, ageSec: 7200, sevenDay: { pct: 40, resetsAt: new Date(Date.now() + 90 * 3600_000).toISOString() } });
+        await mount();
+        const figure = t("agentpage.left", { label: t("wsbar.usage.claude.week"), pct: 60 });
+        expect(left("claude")).toBe(figure + t("wsbar.usage.fetched", { ago: agoText(7200) }));
+        read({ ok: false, authed: true }); // a failed read replaces nothing
+        act(() => void vi.advanceTimersByTime(3600_000));
+        expect(left("claude")).toBe(figure + t("wsbar.usage.fetched", { ago: agoText(10800) }));
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("leaves out a window whose figure is a guess", async () => {

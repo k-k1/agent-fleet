@@ -233,6 +233,12 @@
   color: var(--dialog-muted, var(--muted));
 }
 
+.agent-overview td[data-col="left"] small {
+  display: block;
+  font-size: var(--fs-11);
+  color: var(--dialog-muted, var(--muted));
+}
+
 .agent-runs-on-rest summary {
   width: fit-content;
   cursor: pointer;

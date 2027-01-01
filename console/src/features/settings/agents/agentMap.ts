@@ -76,17 +76,19 @@ export function providerName(tr: Tr, route: string): string {
 }
 
 /** What is left of the limit that runs out first, in percent. A subscription's limits say nothing while
- *  its login cannot be used, and a window without a believable figure is not taken for a full one. */
+ *  its login cannot be used, and a window without a believable figure is not taken for a full one. `ageSec` dates the figure: some
+ *  agents report it only with a turn, and a failing read keeps the last one. */
 export function quotaLeft(
   kind: CardKind,
   access: Pick<AgentAccess, "catalog" | "conns">,
   readings: Record<string, StoredReading>,
   now: number,
   tr: Tr,
-): { label: string; pct: number } | null {
+): { label: string; pct: number; ageSec: number | null } | null {
   const login = loginRoute(kind);
   if (!login || routeState(kind, login, access) !== "usable") return null;
-  const left = (limitRows(readings, now, tr).find((r) => r.kind === kind)?.windows ?? [])
-    .flatMap((w) => (w.pct === null ? [] : [{ label: w.label, pct: Math.min(100, Math.max(0, 100 - w.pct)) }]));
+  const row = limitRows(readings, now, tr).find((r) => r.kind === kind);
+  const left = (row?.windows ?? [])
+    .flatMap((w) => (w.pct === null ? [] : [{ label: w.label, pct: Math.min(100, Math.max(0, 100 - w.pct)), ageSec: row!.ageSec }]));
   return left.length > 0 ? left.reduce((a, b) => (b.pct < a.pct ? b : a)) : null;
 }

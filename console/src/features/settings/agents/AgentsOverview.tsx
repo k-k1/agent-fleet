@@ -1,7 +1,9 @@
 import { useTenantStore } from "../../../core/store/tenant.ts";
+import { agoText } from "../../../app/wsbar/usageCommon.tsx";
 import { readingsFor, useUsageReadings } from "../../../app/wsbar/usageReadings.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 import { kindDisplayName } from "../../../lib/sessionkind.ts";
+import { useNow } from "../../../lib/useNow.ts";
 import { Button } from "../../../ui/Button.tsx";
 import { OwnSettingsLine, UnusableLine } from "../credentials/MemberLines.tsx";
 import { useSettingsUI } from "../store.ts";
@@ -72,7 +74,7 @@ export function AgentsOverview({ access }: { access: AgentAccess }) {
   const readings = useUsageReadings((s) => readingsFor(s, tenant));
   const agents = CARD_KINDS.filter((k) => isNamed(k, catalog));
   const expired = agents.filter((k) => agentState(k, access) === "attention");
-  const now = Date.now();
+  const now = useNow(60_000);
   const open = (kind: string) => useSettingsUI.getState().openSettings(kind);
   return (
     <div className="conns agents-overview">
@@ -125,7 +127,10 @@ export function AgentsOverview({ access }: { access: AgentAccess }) {
                       <td data-col="runs-on">
                         <RunsOn links={linksOf(k, access)} />
                       </td>
-                      <td data-col="left">{left ? tr("agentpage.left", left) : "—"}</td>
+                      <td data-col="left">
+                        {left ? tr("agentpage.left", { label: left.label, pct: left.pct }) : "—"}
+                        {left?.ageSec != null && <small>{tr("wsbar.usage.fetched", { ago: agoText(left.ageSec) })}</small>}
+                      </td>
                     </tr>
                   );
                 })}

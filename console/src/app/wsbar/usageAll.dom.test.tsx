@@ -18,6 +18,8 @@ import { CopilotUsageChip } from "./RemainingUsageChip.tsx";
 import { USAGE_SOURCES } from "./usageSources.ts";
 import { refreshUsage, subscribeUsage, USAGE_ALL } from "./usageAll.ts";
 import { useUsageFeed } from "./usageFeed.ts";
+import { readingsFor, useUsageReadings } from "./usageReadings.ts";
+import { useTenantStore } from "../../core/store/tenant.ts";
 
 const HOUR = 3600000;
 const calm = (five: number, week: number) => ({
@@ -252,6 +254,47 @@ describe("usage chips: one shared poll", () => {
       vi.useRealTimers();
     }
   });
+
+  // A reconnect can bring another member to the same tenant without a page load (identityRev).
+  for (const [name, old] of [
+    ["/usage/all", (pct: number) => ({ kinds: { claude: calm(pct, 70) } })],
+    ["an old Agent's own endpoints", (pct: number) => calm(pct, 70)],
+  ] as const) {
+    it(`gives another member on the tenant none of the former one's readings, from ${name}`, async () => {
+      const each = name !== "/usage/all";
+      const out: Array<(v: unknown) => void> = [];
+      api.mockImplementation((path: string) => {
+        if (each && path.startsWith(USAGE_ALL)) return Promise.resolve({ error: { code: "http_404" } });
+        if (each && !path.startsWith("api/claude/usage")) return Promise.resolve(null);
+        return new Promise((r) => out.push(r));
+      });
+      const Feed = () => {
+        useUsageFeed("t");
+        return null;
+      };
+      const five = () => readingsFor(useUsageReadings.getState(), "t").claude?.reading.fiveHour?.pct;
+      root = createRoot((host = document.createElement("div")));
+      // The chip keeps the tenant's hub across the change, so the old answer still has a listener.
+      await act(async () => root!.render(<><Feed /><UsageChip src={claudeSrc} tenant="t" /></>));
+      await settle();
+      await act(async () => out[0](old(14)));
+      expect(five()).toBe(14);
+
+      // The former member's next read is still out when the member changes.
+      void refreshUsage("t", "claude");
+      await settle();
+      await act(async () => useTenantStore.setState((s) => ({ identityRev: s.identityRev + 1 })));
+      expect(five()).toBeUndefined();
+      await settle();
+      expect(out.length).toBe(3); // asked again for the new member
+      await act(async () => out[1](old(15)));
+      await settle();
+      expect(five()).toBeUndefined();
+      await act(async () => out[2](old(40)));
+      await settle();
+      expect(five()).toBe(40);
+    });
+  }
 
   // Every delivery is a new object to a chip, and claude/codex/muse chips post a usage
   // observation on each: a reload of one chip must not make the others post.

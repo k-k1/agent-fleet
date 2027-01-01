@@ -38,6 +38,11 @@ export function recordUsageReading(tenant: string | null, kind: string, reading:
 // re-renders forever.
 const NONE: Record<string, StoredReading> = {};
 
+/** Forgets every reading, for when another member is signed in (usageFeed.ts). */
+export function dropUsageReadings(): void {
+  useUsageReadings.setState({ byKind: NONE });
+}
+
 /** What the chips have read for this tenant so far; empty when none has been read yet. */
 export function readingsFor(s: UsageReadingsStore, tenant: string | null): Record<string, StoredReading> {
   return s.tenant === (tenant ?? "") ? s.byKind : NONE;
