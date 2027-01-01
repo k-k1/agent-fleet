@@ -20,6 +20,7 @@ import { RecentCloudRuns } from "../../cloudruns/cloudRuns.tsx";
 import { Field, Meta } from "../parts/mcpForm.tsx";
 import { RegionSelect } from "../parts/RegionSelect.tsx";
 import { loginStates, type ConnectLists } from "../connect/connectLists.ts";
+import { usePageReads } from "../connect/useAnswer.ts";
 import { FieldGroup, deleteRow, pick, postJSON, useRows } from "./rowApi.tsx";
 import { GcpProfileLoginModal, type GcpLoginProfile } from "../../gcplogin/GcpProfileLoginModal.tsx";
 import { useGcpLoginStore } from "../../gcplogin/store.ts";
@@ -71,6 +72,7 @@ export function GcpTab({ lists, fresh }: { lists?: Pick<ConnectLists, "gcpProfil
   const [loginFor, setLoginFor] = useState<{ profile: GcpLoginProfile; force: boolean } | null>(null);
   const [states, setStates] = useState<Record<string, { state: string; account: string }>>({});
   const onLogins = lists?.gcpLogins.set;
+  const begin = usePageReads(lists?.gcpLogins.lost);
   const take = useCallback(
     (rows: readonly { name?: unknown; state?: unknown; account?: unknown }[]) => {
       // No prototype: a profile named "__proto__" would otherwise set it instead of a key.
@@ -82,18 +84,28 @@ export function GcpTab({ lists, fresh }: { lists?: Pick<ConnectLists, "gcpProfil
     [onLogins],
   );
   const loadStates = useCallback(() => {
+    // As after a change: a login or a logout may have come before it, on this page or elsewhere.
+    const read = begin(true);
+    const failed = () => {
+      if (read.failed()) setStates({});
+    };
     getGcpLoginStates()
-      .then((d) => (Array.isArray(d?.profiles) ? take(d.profiles) : setStates({})))
-      .catch(() => setStates({}));
-  }, [take]);
+      .then((d) => {
+        if (!Array.isArray(d?.profiles)) failed();
+        else if (read.answered()) take(d.profiles);
+      })
+      .catch(failed);
+  }, [take, begin]);
   useEffect(loadStates, [loadStates, fresh]);
   // The bar asks again when the member comes back to the window, and after a login from a notice.
   useEffect(
     () =>
       useGcpLoginStore.subscribe((st, prev) => {
-        if (st.profiles && st.profiles !== prev.profiles) take(st.profiles);
+        if (!st.profiles || st.profiles === prev.profiles) return;
+        begin(true).answered();
+        take(st.profiles);
       }),
-    [take],
+    [take, begin],
   );
   const logout = useGcpProfileLogout();
   const loggingOut = useGcpLoginStore((s) => s.loggingOut);

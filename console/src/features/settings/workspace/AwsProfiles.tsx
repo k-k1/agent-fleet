@@ -15,6 +15,7 @@ import { AwsConfigImport } from "./AwsConfigImport.tsx";
 import { AwsConfigExport } from "./AwsConfigExport.tsx";
 import { isOk } from "../api.ts";
 import { loginStates, type ConnectLists, type LoginStates } from "../connect/connectLists.ts";
+import { usePageReads, type Answer } from "../connect/useAnswer.ts";
 import { RecentCloudRuns } from "../../cloudruns/cloudRuns.tsx";
 import { SIGN_IN_NAME_RE, groupable, samePortal, toCandidate, type SsmSignIn } from "./ssmSignIns.ts";
 import { ShareSignIn } from "./ShareSignIn.tsx";
@@ -84,7 +85,7 @@ export function AwsProfiles({ lists, fresh }: { lists?: Pick<ConnectLists, "awsP
         <code>aws sso login</code>
         {tr("ssm.intro_3")}
       </p>
-      <ProfileSection profiles={profiles} signIns={signIns} loadErr={err} hosts={hosts} reload={reload} onLogins={lists?.awsLogins.set} fresh={fresh} />
+      <ProfileSection profiles={profiles} signIns={signIns} loadErr={err} hosts={hosts} reload={reload} logins={lists?.awsLogins} fresh={fresh} />
       <RecentCloudRuns provider="aws" />
     </div>
   );
@@ -148,7 +149,7 @@ function ProfileSection({
   loadErr,
   hosts,
   reload,
-  onLogins,
+  logins,
   fresh,
 }: {
   profiles: SsmProfile[] | null;
@@ -156,7 +157,7 @@ function ProfileSection({
   loadErr: string;
   hosts: SsmHost[] | null;
   reload: () => void;
-  onLogins?: (states: LoginStates) => void;
+  logins?: Pick<Answer<LoginStates>, "set" | "lost">;
   fresh?: string;
 }) {
   const tr = useT();
@@ -207,6 +208,8 @@ function ProfileSection({
   // (absent while the workspace is stopped). Asked on open, after the login modal closes and when
   // the member comes back to the window; nothing polls.
   const [{ profiles: states, signIns: signInStates }, setLogins] = useState(NO_LOGINS);
+  const onLogins = logins?.set;
+  const begin = usePageReads(logins?.lost);
   const take = useCallback(
     (d: Parameters<typeof loginsOf>[0]) => {
       const now = loginsOf(d);
@@ -216,22 +219,32 @@ function ProfileSection({
     [onLogins],
   );
   const loadStates = useCallback(() => {
+    // As after a change: a login or a logout may have come before it, on this page or elsewhere.
+    const read = begin(true);
+    const failed = () => {
+      if (read.failed()) setLogins(NO_LOGINS);
+    };
     getLoginStates()
-      .then((d) => (isOk(d) && Array.isArray(d.profiles) ? take(d) : setLogins(NO_LOGINS)))
-      .catch(() => setLogins(NO_LOGINS));
-  }, [take]);
+      .then((d) => {
+        if (!isOk(d) || !Array.isArray(d.profiles)) failed();
+        else if (read.answered()) take(d);
+      })
+      .catch(failed);
+  }, [take, begin]);
   useEffect(loadStates, [loadStates, fresh]);
   useEffect(() => {
     window.addEventListener("focus", loadStates);
     // A login from a notice or from the bar ends while this page is open.
     const off = useAwsLoginStore.subscribe((st, prev) => {
-      if (st.profiles && st.profiles !== prev.profiles) take(st as { profiles: unknown; signIns: unknown });
+      if (!st.profiles || st.profiles === prev.profiles) return;
+      begin(true).answered();
+      take(st as { profiles: unknown; signIns: unknown });
     });
     return () => {
       window.removeEventListener("focus", loadStates);
       off();
     };
-  }, [loadStates, take]);
+  }, [loadStates, take, begin]);
   const set = (k: string) => (e: FieldEvent) => setF((p) => ({ ...p, [k]: e.target.value }));
   const setVal = (k: string) => (v: string) => setF((p) => ({ ...p, [k]: v }));
   const chainedForm = f.kind === ASSUME_ROLE;

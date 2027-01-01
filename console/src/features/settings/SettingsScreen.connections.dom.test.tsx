@@ -10,6 +10,7 @@ type Answer = unknown | (() => unknown);
 let answers: Record<string, Answer> = {};
 const asked: string[] = [];
 const put = vi.fn<(path: string, method: string, body: unknown) => Promise<unknown>>();
+const raw = vi.fn<(path: string, method?: unknown) => Promise<unknown>>();
 vi.mock("../../core/api/client.ts", async (importActual) => ({
   ...(await importActual<typeof import("../../core/api/client.ts")>()),
   api: (path: string) => {
@@ -18,6 +19,8 @@ vi.mock("../../core/api/client.ts", async (importActual) => ({
     return Promise.resolve(typeof a === "function" ? a() : (a ?? {}));
   },
   apiJSON: (path: string, method: string, body: unknown) => put(path, method, body),
+  raw: (path: string, init: unknown) => raw(path, init),
+  rawJSON: (path: string, method: string) => raw(path, method),
 }));
 vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 vi.mock("../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => () => Promise.resolve(true) }));
@@ -55,6 +58,10 @@ const pollEnded = async () => {
   for (let i = 0; i < 100 && put.mock.calls.length === 0; i++) await settle(20);
   expect(put).toHaveBeenCalled();
   await settle(30);
+};
+/** Until it holds, however busy the host is. The caller then says what it expects. */
+const until = async (ok: () => boolean) => {
+  for (let i = 0; i < 400 && !ok(); i++) await settle(20);
 };
 const to = (section?: string, target?: string) => open(() => useSettingsUI.getState().openSettings(section, { target }));
 const q = <E extends HTMLElement>(sel: string) => document.querySelector<E>(sel);
@@ -94,6 +101,7 @@ beforeEach(() => {
   wsState = "running";
   asked.length = 0;
   put.mockReset().mockResolvedValue({});
+  raw.mockReset().mockResolvedValue({ ok: true, status: 200, json: async () => ({}) });
   stayOrGo.mockReset().mockReturnValue(false);
   resetConnectionsCache();
   answers = {
@@ -285,6 +293,144 @@ describe("the services that are lists of their own", () => {
   });
 });
 
+describe("a list that could not be read again", () => {
+  const BAD = { error: { code: "bad_request", message: "no" } };
+  const TOKEN = { id: "1", name: "ci" };
+  const APP = { id: "a", client_name: "App", scopes: [] };
+  const entry = (key: string) => rail().flat().find((x) => x.split(" ")[0] === key);
+  /** Whether the filter says of the service that it cannot judge it. */
+  const notJudged = async (label: string) => {
+    await press(t("agentpage.state_attention"), ".conn-filter");
+    const said = [...document.querySelectorAll(".conn-filter-note")].map((p) => p.textContent).join();
+    await press(t("connpage.filter_all"), ".conn-filter");
+    return said.includes(label);
+  };
+  /** Answers the requests for `path` one by one, in any order. */
+  const queue = (path: string) => {
+    const open: ((v: unknown) => void)[] = [];
+    answers[path] = () => new Promise((r) => open.push(r));
+    return async (i: number, v: unknown) => {
+      await act(async () => open[i](v));
+      await settle();
+    };
+  };
+  const issue = async () => {
+    put.mockImplementation(async () => ({ token: "secret", ...TOKEN }));
+    await type(q<HTMLInputElement>("[data-connect-page] input")!, "ci");
+    await press(t("tokens.issue"), "[data-connect-page]");
+  };
+
+  it("does not say that nothing is there, also while it is read once more", async () => {
+    await to("addconnection");
+    expect(keys("add")).toContain("awsprofiles");
+    await to("github");
+    answers["api/ssm/profiles"] = BAD;
+    await to("addconnection");
+    await settle(2600);
+    expect(keys("add")).not.toContain("awsprofiles");
+    expect(entry("awsprofiles")).toBe(`awsprofiles ${t("conn.check_failed")}`);
+    answers["api/ssm/profiles"] = () => new Promise(() => {});
+    await to("awsprofiles");
+    await press(t("conn.retry"));
+    expect(entry("awsprofiles")).toBe(`awsprofiles ${t("conn.checking")}`);
+  });
+
+  it("keeps the number and says that it is not confirmed", async () => {
+    answers["api/pat"] = { tokens: [TOKEN] };
+    await to("addconnection");
+    expect(await notJudged(t("set.tab_tokens"))).toBe(false);
+    await to("github");
+    answers["api/pat"] = BAD;
+    await to("addconnection");
+    await settle(2600);
+    expect(entry("tokens")).toBe(`tokens ${count(1)}`);
+    expect(await notJudged(t("set.tab_tokens"))).toBe(true);
+  });
+
+  it("knows a token that was just issued, and still shows its value", async () => {
+    await to("tokens");
+    answers["api/pat"] = BAD;
+    await issue();
+    expect(title()).toBe(t("set.tab_tokens") + count(1));
+    expect(entry("tokens")).toBe(`tokens ${count(1)}`);
+    expect(q(".pat-issued")!.closest("[hidden]")).toBeNull();
+    expect(q(".pat-issued")!.textContent).toContain("secret");
+  });
+
+  it("does not take a host that was just added for not there", async () => {
+    answers["api/ssm/profiles"] = [aws("prod")];
+    await to("ssmhosts");
+    expect(title()).toBe(t("set.tab_ssmhosts") + t("conn.disconnected"));
+    answers["api/ssm/hosts"] = BAD;
+    await act(async () => q("[data-connect-page] .ssm-add-toggle")!.click());
+    const select = q<HTMLSelectElement>("[data-connect-page] select")!;
+    await act(async () => {
+      select.value = "id-prod";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const inputs = document.querySelectorAll<HTMLInputElement>("[data-connect-page] .ssm-fgrid input");
+    await type(inputs[0], "web");
+    await type(inputs[1], "i-0123456789abcdef0");
+    await press(t("ssm.add_host"), "[data-connect-page]");
+    expect(raw).toHaveBeenCalled();
+    expect(title()).toBe(t("set.tab_ssmhosts") + t("conn.check_failed"));
+  });
+
+  it("does not hold the number of apps for confirmed after one was revoked", async () => {
+    answers["api/mcp-oauth/grants"] = { enabled: true, grants: [APP] };
+    await to("connectedapps");
+    expect(await notJudged(t("tokens.apps_title"))).toBe(false);
+    answers["api/mcp-oauth/grants"] = BAD;
+    await press(t("tokens.revoke"), "[data-connect-page]");
+    expect(raw).toHaveBeenCalled();
+    expect(await notJudged(t("tokens.apps_title"))).toBe(true);
+  });
+
+  it("drops an answer older than a change", async () => {
+    const say = queue("api/pat");
+    await to("tokens");
+    await say(0, { tokens: [] }); // the list's own; the page then asks for itself
+    await issue();
+    await say(2, { tokens: [TOKEN] });
+    await say(1, { tokens: [] });
+    expect([marked(), title()]).toEqual(["tokens", t("set.tab_tokens") + count(1)]);
+  });
+
+  it("hears of a change whose page has been left since", async () => {
+    answers["api/mcp-oauth/grants"] = { enabled: true, grants: [APP, { ...APP, id: "b" }] };
+    await to("connectedapps");
+    const say = queue("api/mcp-oauth/grants");
+    await press(t("tokens.revoke"), "[data-connect-page]");
+    await to("github");
+    expect(entry("connectedapps")).toBe(`connectedapps ${count(2)}`);
+    await say(0, { enabled: true, grants: [APP] });
+    expect(entry("connectedapps")).toBe(`connectedapps ${count(1)}`);
+  });
+
+  it("does not take an answer without its list for an empty one", async () => {
+    answers["api/pat"] = { ceiling: "write" };
+    answers["api/mcp-oauth/grants"] = { enabled: true };
+    answers["api/mcp-servers"] = {};
+    await to("addconnection");
+    await settle(2600);
+    for (const key of ["tokens", "connectedapps", "mcp"]) expect(entry(key)).toBe(`${key} ${t("conn.check_failed")}`);
+    expect(keys("add")).not.toContain("tokens");
+  });
+
+  it.each([
+    ["tokens", "api/pat", { tokens: [TOKEN] }, { ceiling: "write" }],
+    ["connectedapps", "api/mcp-oauth/grants", { enabled: true, grants: [APP] }, { enabled: true }],
+    ["mcp", "api/mcp-servers", { servers: [{ id: "docs", name: "docs", origin: "user", transport: "http", url: "https://example.com", enabled: true, ready: true }] }, {}],
+  ])("keeps what the page of %s has when the next answer is not whole", async (key, path, whole, part) => {
+    answers[path] = whole;
+    await to("github");
+    answers[path] = part;
+    await to(key);
+    expect(entry(key)).toBe(`${key} ${count(1)}`);
+    expect(page()).toBe(key);
+  });
+});
+
 describe("an answer from before", () => {
   const BAD = { error: { code: "http_502" } };
   const pending = () => new Promise(() => {});
@@ -366,10 +512,10 @@ describe("an answer from before", () => {
   const AGAIN = { connected: true, reconnect_needed: true };
 
   it.each([
-    ["a new connection", { connected: false }, pending, 0, "conn.checking"],
-    ["a new connection", { connected: false }, () => BAD, 2500, "conn.check_failed"],
-    ["an expired one", AGAIN, pending, 0, "conn.checking"],
-  ] as const)("does not offer the sign-in again that just ended on the page of GitHub: %s, %#", async (_what, github, read, wait, state) => {
+    ["a new connection", { connected: false }, pending, "conn.checking"],
+    ["a new connection", { connected: false }, () => BAD, "conn.check_failed"],
+    ["an expired one", AGAIN, pending, "conn.checking"],
+  ] as const)("does not offer the sign-in again that just ended on the page of GitHub: %s, %#", async (_what, github, read, state) => {
     answers["api/connections"] = { github };
     answers["api/connections/git/github/oauth/start"] = { flow_id: "f", user_code: "AB-12", verification_uri: "https://example.com/device", interval: 0.05 };
     put.mockImplementation(async () => ({ connected: true, not_installed: true }));
@@ -378,7 +524,7 @@ describe("an answer from before", () => {
     expect(offered()).toBeGreaterThan(0);
     answers["api/connections"] = read;
     await pollEnded();
-    if (wait) await settle(wait);
+    await until(() => title() === "GitHub" + t(state));
     expect([title(), offered()]).toEqual(["GitHub" + t(state), 0]);
     answers["api/connections"] = { github: { connected: true } };
     await to("discord");
@@ -408,7 +554,7 @@ describe("an answer from before", () => {
     await to("github");
     await signIn(t("git.connect_oauth"));
     answers["api/connections"] = BAD;
-    await settle(2650);
+    await until(() => title() === "GitHub" + t("conn.check_failed"));
     const card = () => q('[data-settings-item="git.github"]')!;
     expect([title(), card().hidden]).toEqual(["GitHub" + t("conn.check_failed"), true]);
     act(() => openSettingsItem("git.github"));

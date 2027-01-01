@@ -1,11 +1,11 @@
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { rel } from "../../../core/api/client.ts";
 import { useConfirm } from "../../../ui/ConfirmProvider.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { isOk } from "../api.ts";
-import { assertBody } from "../workspace/workspaceApi.ts";
+import { usePageReads } from "./useAnswer.ts";
 import { Row } from "../parts/controls.tsx";
 import { fmtDate } from "./tokenDate.ts";
 import { endpointLabel } from "./tokenEndpoint.ts";
@@ -52,23 +52,31 @@ export function TokensTab({ lists, fresh }: { lists?: Pick<ConnectLists, "tokens
     d === 90 ? tr("tokens.ttl_90") : d === 30 ? tr("tokens.ttl_30") : d === 365 ? tr("tokens.ttl_365") : tr("tokens.ttl_n", { n: d });
 
   const report = lists?.tokens.set;
-  const load = useCallback(() => {
+  const held = useRef<PatToken[]>([]);
+  held.current = tokens ?? lists?.tokens.value ?? [];
+  const begin = usePageReads(lists?.tokens.lost);
+  const load = useCallback((wrote = false) => {
+    const read = begin(wrote);
     setErr("");
     listPats()
       .then((res) => {
         if (res && !isOk(res)) {
-          setErr(res.error.message || tr("tokens.fetch_failed"));
+          if (read.failed()) setErr(res.error.message || tr("tokens.fetch_failed"));
           return;
         }
-        assertBody(res);
-        setTokens(res.tokens || []);
-        report?.(res.tokens || []);
+        // A reply with no list must not read as "no tokens".
+        if (!Array.isArray(res?.tokens)) throw new Error("no list");
+        if (!read.answered()) return;
+        setTokens(res.tokens);
+        report?.(res.tokens);
         if (res.ceiling) setCeiling(res.ceiling);
         if (res.max_ttl_days && res.max_ttl_days > 0) setMaxTtl(res.max_ttl_days);
       })
-      .catch(() => setErr(tr("tokens.load_failed")));
-  }, [tr, report]);
-  useEffect(load, [load, fresh]);
+      .catch(() => {
+        if (read.failed()) setErr(tr("tokens.load_failed"));
+      });
+  }, [tr, report, begin]);
+  useEffect(() => load(), [load, fresh]);
 
   const create = async () => {
     setBusy(true);
@@ -86,7 +94,15 @@ export function TokensTab({ lists, fresh }: { lists?: Pick<ConnectLists, "tokens
     setIssued(res);
     setName("");
     setIssuedWith({ scope, ttl, endpoint });
-    load();
+    // The new token is known without the read below. Were that to fail, the list would be in doubt while it is
+    // empty, and the page hidden with the value that is shown only once.
+    const { token: _secret, id, ...rest } = res ?? { token: "" };
+    if (id) {
+      const now = [...held.current.filter((x) => x.id !== id), { id, ...rest }];
+      setTokens(now);
+      report?.(now);
+    }
+    load(true);
   };
 
   const revoke = async (id: string) => {
@@ -98,7 +114,7 @@ export function TokensTab({ lists, fresh }: { lists?: Pick<ConnectLists, "tokens
     });
     if (!ok) return;
     await deletePat(id);
-    load();
+    load(true);
   };
 
   // The memory endpoint offers no admin tier, so leaving it selected would show one scope and

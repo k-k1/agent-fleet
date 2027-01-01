@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { errText } from "../../../core/api/client.ts";
 import { isOk } from "../api.ts";
 import { ConnectSection } from "./ConnectFrame.tsx";
 import type { ConnectLists } from "./connectLists.ts";
+import { usePageReads } from "./useAnswer.ts";
 import { listSshDevices, revokeSshDevice, type SshDevice } from "./connectApi.ts";
 import { sshDeviceStatus } from "./sshDevice.ts";
 import { fetchSshDevices, isNotServed, noteSshDevicesReply } from "./sshServed.ts";
@@ -41,36 +42,36 @@ export function SshDevices({ lists, fresh }: { lists?: Pick<ConnectLists, "sshDe
   const [busy, setBusy] = useState<string | null>(null);
   // The first load joins the rail's request for "is SSH served" when the two overlap; a reload after
   // a revoke asks again, so it never lands on an answer older than the change.
+  const report = lists?.sshDevices.set;
+  const held = useRef<SshDevice[]>([]);
+  held.current = devices ?? [];
+  const begin = usePageReads(lists?.sshDevices.lost);
   const load = useCallback(async (reload = false) => {
+    const read = begin(reload);
     try {
       const res = reload ? await listSshDevices() : await fetchSshDevices();
       if (reload) noteSshDevicesReply(res);
       if (isNotServed(res)) {
-        setNotServed(true);
+        if (read.answered()) setNotServed(true);
         return;
       }
       if (res && !isOk(res)) {
-        setError(errText(res.error));
+        if (read.failed()) setError(errText(res.error));
         return;
       }
       // A reply with no list is a failed load: it must not read as "no devices".
-      if (!res || !Array.isArray(res.devices)) {
-        setError(tr("tokens.ssh_load_failed"));
-        return;
-      }
+      if (!res || !Array.isArray(res.devices)) throw new Error("no list");
+      if (!read.answered()) return;
       setDevices(res.devices);
+      report?.(res.devices);
       setError("");
     } catch {
-      setError(tr("tokens.ssh_load_failed"));
+      if (read.failed()) setError(tr("tokens.ssh_load_failed"));
     }
-  }, [tr]);
+  }, [tr, report, begin]);
   useEffect(() => {
     void load();
   }, [load, fresh]);
-  const report = lists?.sshDevices.set;
-  useEffect(() => {
-    if (devices) report?.(devices);
-  }, [devices, report]);
   const revoke = async (d: SshDevice) => {
     const ok = await confirm({
       title: tr("tokens.ssh_revoke_title"),
@@ -91,7 +92,9 @@ export function SshDevices({ lists, fresh }: { lists?: Pick<ConnectLists, "sshDe
         toast(tr("tokens.ssh_revoked"), { kind: "success", persist: true });
         // The revoke is a confirmed fact: show it even if the reload below fails, so the row never
         // reads Active (with a Revoke button) for a device that is already revoked.
-        setDevices((cur) => cur && cur.map((x) => (x.id === d.id ? { ...x, revoked: true } : x)));
+        const now = held.current.map((x) => (x.id === d.id ? { ...x, revoked: true } : x));
+        setDevices(now);
+        report?.(now);
       }
       await load(true);
     } catch {

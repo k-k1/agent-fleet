@@ -11,7 +11,7 @@ import type { GcpProfile } from "../workspace/GcpTab.tsx";
 import { useReloginMarks } from "../workspace/reloginMarks.ts";
 import { getLoginStates, listSsmHosts, listSsmProfiles, type SsmHost, type SsmProfile } from "../workspace/ssmApi.ts";
 import { getGcpLoginStates, listGcpProfileRows } from "../workspace/workspaceApi.ts";
-import { listMcpOAuthGrants, listPats, type McpOAuthGrants, type PatToken, type SshDevice } from "./connectApi.ts";
+import { listMcpOAuthGrants, listPats, wholeGrants, type McpOAuthGrants, type PatToken, type SshDevice } from "./connectApi.ts";
 import { ADD_CONNECTION } from "./connectPages.ts";
 import { fetchSshDevices, isNotServed, useSshServed } from "./sshServed.ts";
 import { useAnswer, type Answer } from "./useAnswer.ts";
@@ -58,8 +58,8 @@ const readGcpProfiles = () => listGcpProfileRows().then((d) => array<GcpProfile>
 const readAwsLogins = () => getLoginStates().then((d) => (isOk(d) && Array.isArray(d.profiles) ? loginStates(d.profiles) : null));
 const readGcpLogins = () => getGcpLoginStates().then((d) => (Array.isArray(d?.profiles) ? loginStates(d.profiles) : null));
 const readMcp = () => getMcpRegistry().then((d) => (isOk(d) && Array.isArray(d.servers) ? d : null));
-const readTokens = () => listPats().then((d) => (isOk(d) ? (d.tokens ?? []) : null));
-const readApps = () => listMcpOAuthGrants().then((d) => (isOk(d) && typeof d.enabled === "boolean" ? { enabled: d.enabled, grants: d.grants ?? [] } : null));
+const readTokens = () => listPats().then((d) => (isOk(d) ? array<PatToken>(d.tokens) : null));
+const readApps = () => listMcpOAuthGrants().then((d) => (isOk(d) ? wholeGrants(d) : null));
 const readDevices = () => fetchSshDevices().then((d) => (isNotServed(d) ? [] : isOk(d) ? array<SshDevice>(d.devices) : null));
 
 /** Each list has a read of its own, and none waits for another. The page of a list reads it itself and puts

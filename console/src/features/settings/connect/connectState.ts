@@ -144,9 +144,11 @@ function ofList<T>(list: Answer<T>, count: (v: T) => number, needs?: Need | fals
   if (list.value === null) return { is: "unknown", why: list.phase === "failed" ? "failed" : "checking" };
   const n = count(list.value);
   if (n === 0) return list.doubt ? { is: "unknown", why: list.doubt } : { is: "none" };
-  return needs ? { is: needs } : { is: "count", n, ...(unread && { unread }) };
+  const why = unread ?? list.doubt;
+  return needs ? { is: needs } : { is: "count", n, ...(why && { unread: why }) };
 }
-const unread = (logins: Pick<Answer<unknown>, "phase">, stopped: boolean): Why | undefined => (stopped ? "stopped" : logins.phase === "ok" ? undefined : logins.phase);
+const unread = (logins: Pick<Answer<unknown>, "phase" | "doubt">, stopped: boolean): Why | undefined =>
+  stopped ? "stopped" : logins.phase === "ok" ? (logins.doubt ?? undefined) : logins.phase;
 
 /** Why it is not known whether the service needs the member, or null. */
 export const unreadWhy = (s: ConnectState): Why | null => (s.is === "unknown" ? s.why : s.is === "count" ? (s.unread ?? null) : null);

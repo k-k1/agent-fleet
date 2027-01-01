@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { errText } from "../../../core/api/client.ts";
 import { isOk } from "../api.ts";
 import type { ConnectLists } from "./connectLists.ts";
-import { listMcpOAuthGrants, revokeMcpOAuthGrant, type McpOAuthGrant as Grant } from "./connectApi.ts";
+import { listMcpOAuthGrants, revokeMcpOAuthGrant, wholeGrants, type McpOAuthGrant as Grant } from "./connectApi.ts";
+import { usePageReads } from "./useAnswer.ts";
 import { useConfirm } from "../../../ui/ConfirmProvider.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
@@ -19,20 +20,29 @@ export function ConnectedApps({ lists, fresh }: { lists?: Pick<ConnectLists, "ap
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const report = lists?.apps.set;
-  const load = useCallback(async () => {
+  const begin = usePageReads(lists?.apps.lost);
+  const load = useCallback(async (wrote = false) => {
+    const read = begin(wrote);
     try {
       const res = await listMcpOAuthGrants();
       if (res && !isOk(res)) {
-        setError(errText(res.error));
+        if (read.failed()) setError(errText(res.error));
         return;
       }
-      setView(res);
-      if (typeof res?.enabled === "boolean") report?.({ enabled: res.enabled, grants: res.grants ?? [] });
+      if (!res) {
+        read.failed();
+        return;
+      }
+      const whole = wholeGrants(res);
+      if (!whole) throw new Error("no list");
+      if (!read.answered()) return;
+      setView(whole);
+      report?.(whole);
       setError("");
     } catch {
-      setError(tr("tokens.apps_load_failed"));
+      if (read.failed()) setError(tr("tokens.apps_load_failed"));
     }
-  }, [tr, report]);
+  }, [tr, report, begin]);
   useEffect(() => {
     void load();
   }, [load, fresh]);
@@ -51,7 +61,7 @@ export function ConnectedApps({ lists, fresh }: { lists?: Pick<ConnectLists, "ap
         toast(tr("tokens.apps_revoke_failed"));
         return;
       }
-      await load();
+      await load(true);
     } catch {
       toast(tr("tokens.apps_revoke_failed"));
     } finally {

@@ -4,7 +4,7 @@ import { raw, rawJSON } from "../../../core/api/client.ts";
 import type { ToastOptions } from "../../../ui/ToastProvider.tsx";
 import { t } from "../../../lib/i18n/index.ts";
 import type { Reply } from "../api.ts";
-import type { Answer } from "../connect/useAnswer.ts";
+import { usePageReads, type Answer } from "../connect/useAnswer.ts";
 import { signInSaveError } from "./ssmSignIns.ts";
 import type { SsmFailBody } from "./ssmApi.ts";
 
@@ -99,25 +99,35 @@ export function pick(row: object | null | undefined, empty: Record<string, strin
 export type FieldEvent = ChangeEvent<HTMLInputElement | HTMLSelectElement>;
 
 /** The rows of a page's list, and why the last read of them failed ("" when it did not). They start as what
- *  the list of connections has (`known`), which is told every answer. They are read again when `fresh` changes.
+ *  the list of connections has (`known`), which is told every answer. They are read again when `fresh` changes,
+ *  and with `reload` after a change.
  *
  *  A failed read keeps the rows (null if there never were any) and says so. Never replace them with []: the page
  *  reads a row missing from a new list as deleted and closes its open form, so a transient failure would throw
  *  away an unsaved draft. */
-export function useRows<T>(list: () => Promise<Reply<T[]> | null>, known: Pick<Answer<T[]>, "value" | "set"> | undefined, fresh: string | undefined) {
+export function useRows<T>(list: () => Promise<Reply<T[]> | null>, known: Pick<Answer<T[]>, "value" | "set" | "lost"> | undefined, fresh: string | undefined) {
   const [rows, setRows] = useState<T[] | null>(known?.value ?? null);
   const [err, setErr] = useState("");
   const report = known?.set;
-  const reload = useCallback(() => {
-    list()
-      .then((d) => {
-        if (!Array.isArray(d)) throw new Error(d?.error?.message || "unexpected response");
-        setRows(d);
-        setErr("");
-        report?.(d);
-      })
-      .catch((e) => setErr(errMsg(e)));
-  }, [list, report]);
-  useEffect(reload, [reload, fresh]);
+  const begin = usePageReads(known?.lost);
+  const load = useCallback(
+    (wrote: boolean) => {
+      const read = begin(wrote);
+      list()
+        .then((d) => {
+          if (!Array.isArray(d)) throw new Error(d?.error?.message || "unexpected response");
+          if (!read.answered()) return;
+          setRows(d);
+          setErr("");
+          report?.(d);
+        })
+        .catch((e) => {
+          if (read.failed()) setErr(errMsg(e));
+        });
+    },
+    [list, report, begin],
+  );
+  const reload = useCallback(() => load(true), [load]);
+  useEffect(() => load(false), [load, fresh]);
   return { rows, err, reload };
 }

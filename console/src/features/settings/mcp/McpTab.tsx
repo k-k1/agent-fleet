@@ -11,6 +11,7 @@ import { deleteMcpServer, getMcpRegistry, putMcpSecrets, refreshTenantMcp, saveM
 import { assertBody } from "../workspace/workspaceApi.ts";
 import { isOk } from "../api.ts";
 import type { ConnectLists } from "../connect/connectLists.ts";
+import { usePageReads } from "../connect/useAnswer.ts";
 import { useApiSave } from "../parts/useApiSave.ts";
 import { useSettingsTarget } from "../parts/useSettingsTarget.ts";
 import { useSettingsUI } from "../store.ts";
@@ -67,6 +68,15 @@ export function McpTab({ lists, fresh }: { lists?: Pick<ConnectLists, "mcpServer
   });
 
   const [reg, setReg] = useState<Registry | null>(lists?.mcpServers.value ?? null);
+  const report = lists?.mcpServers.set;
+  const begin = usePageReads(lists?.mcpServers.lost);
+  const take = useCallback(
+    (d: Registry) => {
+      setReg(d);
+      report?.(d);
+    },
+    [report],
+  );
   const [form, setForm] = useState<Form | null>(null);
   // Probe results keyed by server id ("" = the unsaved form), so a test result stays
   // pinned to the row that produced it across a reload.
@@ -90,10 +100,6 @@ export function McpTab({ lists, fresh }: { lists?: Pick<ConnectLists, "mcpServer
   const settled = !!reg && reg.servers.every((s) => !isOAuthServer(s) || !!board.statuses[s.id] || !!board.errors[s.id]);
   useSettingsTarget(root, running && settled);
 
-  const reportServers = lists?.mcpServers.set;
-  useEffect(() => {
-    if (reg) reportServers?.(reg);
-  }, [reg, reportServers]);
   const reportSignIns = lists?.mcpSignIns.set;
   useEffect(() => {
     if (running && settled) reportSignIns?.({ states: board.statuses, unread: Object.keys(board.errors).length > 0 });
@@ -133,36 +139,34 @@ export function McpTab({ lists, fresh }: { lists?: Pick<ConnectLists, "mcpServer
   // (the useConnections / ws-boot-view lesson).
   // Only the newest request may write `reg`: overlapping reloads (timer, focus, save) can answer
   // out of order, and a stale answer would re-disable a checkbox a newer one had enabled.
-  // Unmount bumps it too, so a late answer never lands on an unmounted tab.
-  const reqId = useRef(0);
-  useEffect(
-    () => () => {
-      reqId.current++;
-    },
-    [],
-  );
-  const reload = useCallback(() => {
-    const id = ++reqId.current;
-    const stale = () => id !== reqId.current;
+  const load = useCallback((wrote: boolean) => {
+    const read = begin(wrote);
+    const giveUp = () => {
+      if (read.failed()) setReg((prev) => prev ?? { servers: [] });
+    };
     const attempt = (left: number) => {
       getMcpRegistry()
         .then((d) => {
-          if (stale()) return;
-          if (isOk(d)) {
-            setReg({ ...d, servers: Array.isArray(d.servers) ? d.servers : [] });
+          if (!read.counts()) return;
+          if (isOk(d) && Array.isArray(d.servers)) {
+            read.answered();
+            take(d);
             return;
           }
           if (left > 0 && isTransientErr(d)) setTimeout(() => attempt(left - 1), 1200);
-          else setReg((prev) => prev ?? { servers: [] });
+          else giveUp();
         })
         .catch(() => {
-          if (stale()) return;
+          if (!read.counts()) return;
           if (left > 0) setTimeout(() => attempt(left - 1), 1200);
-          else setReg((prev) => prev ?? { servers: [] });
+          else giveUp();
         });
     };
     attempt(2);
-  }, []);
+  }, [begin, take]);
+  const reload = useCallback(() => load(false), [load]);
+  /** After a change. */
+  const changed = () => load(true);
   useEffect(() => {
     if (running) reload();
   }, [running, reload, fresh]);
@@ -223,7 +227,7 @@ export function McpTab({ lists, fresh }: { lists?: Pick<ConnectLists, "mcpServer
       return false;
     }
     setForm(null);
-    reload();
+    changed();
     return true;
   };
 
@@ -246,7 +250,7 @@ export function McpTab({ lists, fresh }: { lists?: Pick<ConnectLists, "mcpServer
       toast(tr("mcp.save_failed", { msg: errText(j?.error) || String(res.status) }));
       return;
     }
-    reload();
+    changed();
   };
 
   const remove = async (s: McpServer) => {
@@ -256,7 +260,7 @@ export function McpTab({ lists, fresh }: { lists?: Pick<ConnectLists, "mcpServer
       return;
     }
     if (form?.id === s.id) setForm(null);
-    reload();
+    changed();
   };
 
   // Pull the tenant-distributed set now instead of waiting for the agent's 5-minute
@@ -272,7 +276,10 @@ export function McpTab({ lists, fresh }: { lists?: Pick<ConnectLists, "mcpServer
     // A JSON null body threw on `d.servers` before; keep that failure path.
     assertBody(r.value);
     const d = r.value;
-    setReg({ ...d, servers: Array.isArray(d.servers) ? d.servers : [] });
+    if (Array.isArray(d.servers)) {
+      begin(true).answered();
+      take(d);
+    } else changed();
     // Rows the CP could not decrypt, and rows this agent refused, are both absent from
     // the list. Saying so beats letting the member conclude the admin never added them.
     const unreadable = Number(d.fetch?.unreadable) || 0;
@@ -289,7 +296,7 @@ export function McpTab({ lists, fresh }: { lists?: Pick<ConnectLists, "mcpServer
       return false;
     }
     setSecretFor(null);
-    reload();
+    changed();
     return true;
   };
 

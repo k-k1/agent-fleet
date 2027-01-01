@@ -38,7 +38,7 @@ describe("where a link from before the services had pages leads", () => {
 
 type Known = Parameters<typeof connectState>[1];
 const NOT_USED = () => {};
-const answer = <T,>(value: T | null, over: Partial<Answer<T>> = {}): Answer<T> => ({ value, phase: value === null ? "checking" : "ok", doubt: null, set: NOT_USED, again: NOT_USED, ...over });
+const answer = <T,>(value: T | null, over: Partial<Answer<T>> = {}): Answer<T> => ({ value, phase: value === null ? "checking" : "ok", doubt: null, set: NOT_USED, lost: NOT_USED, again: NOT_USED, ...over });
 // Typed as a whole: an `Answer` of nothing is not an answer of something.
 const EMPTY = {
   awsProfiles: answer([]),
@@ -179,6 +179,9 @@ describe("the state of a service that is a list of its own", () => {
     expect(unreadWhy(at("awsprofiles", { ...aws, awsLogins: answer(null, { phase: "failed" }) }))).toBe("failed");
     expect(at("awsprofiles", { ...aws, awsLogins: answer(null) }, "stopped")).toEqual({ is: "count", n: 1, unread: "stopped" });
     expect(unreadWhy(at("awsprofiles", aws))).toBeNull();
+    // Read once, and not since.
+    expect(unreadWhy(at("awsprofiles", { ...aws, awsLogins: answer({ a: "signed_in" }, { doubt: "failed" }) }))).toBe("failed");
+    expect(at("tokens", { tokens: answer([{}], { doubt: "failed" }) })).toEqual({ is: "count", n: 1, unread: "failed" });
     expect(unreadWhy(at("gcp", { gcpProfiles: answer([p("a")]), gcpLogins: answer(null) }, "stopped"))).toBe("stopped");
     expect(at("gcp", { gcpProfiles: answer([p("a")]), gcpLogins: answer({ a: "none" }) })).toEqual({ is: "login" });
   });
