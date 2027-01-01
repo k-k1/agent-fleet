@@ -228,7 +228,11 @@ func KeptSave() string {
 // none. A value that already equals the new one also passes, so that sending the same edit again
 // (the answer was lost) is not a conflict. ErrConflict, ErrTooLarge, ErrUnreadable and ErrBadEdit
 // leave the state as it was.
-func Edit(c Changes) error {
+//
+// before is called under the lock once the edit is accepted and before anything is written, with the
+// state as it is and as it will be; what it returns is called when the save is done. It must not
+// call into this package.
+func Edit(c Changes, before ...func(old, next State) (done func())) error {
 	if err := c.check(); err != nil {
 		return err
 	}
@@ -279,6 +283,17 @@ func Edit(c Changes) error {
 	if err != nil {
 		return err
 	}
+	var done []func()
+	for _, f := range before {
+		will := cur.State
+		if next.Text != nil {
+			will.Text = *next.Text
+		}
+		if next.Prefs != nil {
+			will.Prefs = *next.Prefs
+		}
+		done = append(done, f(cur.State, will))
+	}
 	if err := writeFile(pendingPath(), append(b, '\n'), 0o600); err != nil {
 		return err
 	}
@@ -302,6 +317,9 @@ func Edit(c Changes) error {
 	// not a failed save.
 	if err := apply(next); err != nil {
 		log.Printf("user instructions: the save is kept in %s until the files can be written: %v", pendingPath(), err)
+	}
+	for _, d := range done {
+		d()
 	}
 	return nil
 }

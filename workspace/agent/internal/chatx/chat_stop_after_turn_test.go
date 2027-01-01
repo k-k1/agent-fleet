@@ -25,7 +25,7 @@ type haltRecorder struct {
 	fail  int // how many more calls return an error
 }
 
-func (h *haltRecorder) halt(name string) error {
+func (h *haltRecorder) halt(name, _ string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.names = append(h.names, name)

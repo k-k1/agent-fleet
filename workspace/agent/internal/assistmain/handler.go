@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"slices"
 	"time"
 
@@ -28,7 +29,7 @@ const (
 
 var agentKeeper = &Keeper{Path: recordPath, Seed: seedPath, Now: time.Now, Collect: assistfacts.Collect,
 	Launch: sessionx.LaunchLikeOf, Create: sessionx.CreateLike, Sight: sessionx.ThreadOf, Over: assistfacts.NewLedger().Over,
-	FromCP: fromCP, Zone: memberZone, OnScreen: screens.shows, Notify: notify, Notified: notified, wake: make(chan struct{}, 1),
+	FromCP: fromCP, SwitchesFromCP: switchesFromCP, Zone: memberZone, OnScreen: screens.shows, Notify: notify, Notified: notified, wake: make(chan struct{}, 1),
 	Reply: sessionx.AnswerAsk, Problem: memoryx.ReviewTextProblem,
 	Lang: func() string { return cmp.Or(uiprefs.ChatOutputLanguage(), uiprefs.Locale()) },
 	To: func() (chatx.Destination, bool) {
@@ -42,6 +43,9 @@ var agentKeeper = &Keeper{Path: recordPath, Seed: seedPath, Now: time.Now, Colle
 		ctx = usagex.WithTag(ctx, usagex.Tag{Feature: usagex.FeatureAssistantSummary, Trigger: trigger})
 		return chatx.OneShotDenyAllTo(ctx, to, allowed, usagex.FeatureAssistantSummary, chatx.OneShotProse, persona, prompt)
 	}}
+
+// What this start of the workspace was for, which only its environment says.
+func init() { agentKeeper.booked.Store(bookedFrom(os.Getenv(startEnv))) }
 
 // HandleOpen is POST /assistant/main. Only the Control Plane calls it, with its own facts; a POST
 // because the first call of a day writes that day's summary. Only one with the member's mark can have
@@ -63,6 +67,10 @@ func handleOpen(w http.ResponseWriter, r *http.Request, k *Keeper) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), assistfacts.CollectTimeout)
 	defer cancel()
+	// Until the switches were heard, opening the view writes by a model for a press alone.
+	if !k.mayStart(ctx) && in.Refresh == "" {
+		in.signed = false
+	}
 	v, err := k.Open(ctx, in)
 	if err != nil {
 		log.Printf("assistant: open: %v", err)
@@ -113,7 +121,8 @@ func handleMessage(w http.ResponseWriter, r *http.Request, k *Keeper) {
 // HandleVoiceNow is GET /assistant/voice.
 func HandleVoiceNow(w http.ResponseWriter, r *http.Request) { handleVoiceNow(w, r, agentKeeper) }
 
-func handleVoiceNow(w http.ResponseWriter, _ *http.Request, k *Keeper) {
+func handleVoiceNow(w http.ResponseWriter, r *http.Request, k *Keeper) {
+	k.mayStart(r.Context())
 	_, v := k.voiceNow()
 	if v == nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "assistant_main_failed", "the Assistant's settings could not be read")
@@ -141,6 +150,7 @@ func handleVoice(w http.ResponseWriter, r *http.Request, k *Keeper) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
+	k.mayStart(r.Context()) // a switch held for the stopped workspace comes before this change
 	v, err := k.SetVoice(in)
 	if err != nil {
 		log.Printf("assistant: voice: %v", err)

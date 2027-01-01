@@ -568,7 +568,7 @@ func TestArchiveStoppedMarkAfterTheDeadlineWritesNothing(t *testing.T) {
 	home, _ := archiveStoppedEnv(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if reason, err := markWithin(ctx, "none"); reason != archiveSkipTimeout || err != nil {
+	if reason, err := markWithin(ctx, "none", ""); reason != archiveSkipTimeout || err != nil {
 		t.Fatalf("markWithin after the deadline = %q, %v", reason, err)
 	}
 	prev := writeArchiveMark
@@ -582,7 +582,7 @@ func TestArchiveStoppedMarkAfterTheDeadlineWritesNothing(t *testing.T) {
 			cancel()
 			return prev(n, fn)
 		}
-		if reason, err := markWithin(ctx, name); reason != archiveSkipTimeout || err != nil {
+		if reason, err := markWithin(ctx, name, ""); reason != archiveSkipTimeout || err != nil {
 			t.Fatalf("%s: markWithin = %q, %v, want timeout", name, reason, err)
 		}
 		if archivedOnDisk(t, name) {

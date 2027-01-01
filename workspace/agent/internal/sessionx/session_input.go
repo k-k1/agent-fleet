@@ -134,6 +134,10 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.noteOrigin()
+	// The member wrote, whether or not the delivery below succeeds.
+	if c.byMember() && !c.isAuto() && !byAssistant(c.r) && strings.TrimSpace(c.req.Prompt) != "" {
+		memberWrote(c.name)
+	}
 	c.deliver()
 }
 

@@ -181,7 +181,11 @@ func mcpListChildSessions(id json.RawMessage, self string) []byte {
 	}
 	limit := session.SpawnChildLimit()
 	rows := make([]any, 0, limit)
+	started := 0
 	for _, s := range wire.Sessions {
+		if s.Name == self {
+			started = s.ChildStarts
+		}
 		if s.Origin != session.OriginSession || s.OriginSession != self {
 			continue
 		}
@@ -217,6 +221,7 @@ func mcpListChildSessions(id json.RawMessage, self string) []byte {
 	}
 	return mcpStructuredResult(id, map[string]any{
 		"sessions": rows, "slotsLeft": left, "slotLimit": limit,
+		"startsLeft": max(session.SpawnStartsPerMember-started, 0),
 	})
 }
 

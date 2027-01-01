@@ -75,7 +75,7 @@ func TestSessionPlaceCount(t *testing.T) {
 	if ref == nil || ref.Status != http.StatusTooManyRequests || ref.Code != errCodeQuotaSessions {
 		t.Fatalf("fourth place = %+v, want 429 quota_sessions", ref)
 	}
-	for _, want := range []string{"3", "stop_session", "繰り返し試さないでください"} {
+	for _, want := range []string{"3", "stop_session", "archive_child_session", "繰り返し試さないでください"} {
 		if !strings.Contains(ref.Message, want) {
 			t.Errorf("refusal lacks %q: %s", want, ref.Message)
 		}
@@ -215,6 +215,9 @@ func TestCreateAtTheSessionLimit(t *testing.T) {
 	if held != 0 {
 		t.Errorf("the refused create kept %d child slot(s)", held)
 	}
+	if parent, _ := session.ReadMeta("parent1"); parent.ChildStarts != 0 {
+		t.Errorf("the refused create was counted as a child start: %d", parent.ChildStarts)
+	}
 	// The Console's own create was judged by the Control Plane, and is judged again here against
 	// what only the Agent sees.
 	rec = p.post(map[string]any{"kind": "claude", "dir": p.repo}, "")
@@ -325,4 +328,20 @@ func TestRecreateHoldsTheSessionPlace(t *testing.T) {
 		t.Errorf("a start during the recreate = %+v, want quota_sessions", during)
 	}
 	wantNoPlacesHeld(t)
+}
+
+// What counts is what runs: a child its parent archived, and one the member restored but did not
+// start, take no place.
+func TestSessionPlaceSkipsArchivedAndStoppedSessions(t *testing.T) {
+	p := newCreateProbe(t)
+	p.meta(session.Meta{Name: "gone", Kind: session.KindClaude, Driver: session.DriverManaged, Archived: true})
+	p.meta(session.Meta{Name: "restored", Kind: session.KindClaude, Driver: session.DriverManaged})
+	p.meta(session.Meta{Name: "up", Kind: session.KindCodex, Driver: session.DriverManaged})
+	prev := managedAlive
+	t.Cleanup(func() { managedAlive = prev })
+	managedAlive = func(m session.Meta) bool { return m.Name != "restored" }
+	got := runningMeteredSessions()
+	if !got["up"] || got["gone"] || got["restored"] {
+		t.Errorf("running = %v, want only up of the three", got)
+	}
 }

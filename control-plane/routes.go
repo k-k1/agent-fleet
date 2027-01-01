@@ -680,11 +680,13 @@ func registerWorkItemRoutes(mux *http.ServeMux, cfg config) {
 }
 
 // The renewed Assistant (ADR 0159). The Control Plane's facts come from its database alone; the main
-// conversation adds what a running Agent answers. None of the routes starts a workspace.
+// conversation adds what a running Agent answers. None of the routes starts a workspace: the start a member
+// allowed for the daily summary is the scheduler's.
 func registerAssistantFactRoutes(mux *http.ServeMux, cfg config, handoff sessionHandoffAPI) {
 	c := assistfacts.New(assistfacts.Reads{Store: cfg.mgr.store, Notable: schedsrv.NotifyStatus, Hidden: schedsrv.IsWake})
 	mux.HandleFunc("GET /api/assistant/facts", memberAuth{cfg.mgr}.withMembership(c.Handle))
-	mux.HandleFunc("GET /internal/assistant-facts", func(w http.ResponseWriter, r *http.Request) {
+	// assistantBridge answers the member whose Agent asks, by its bridge token.
+	assistantBridge := func(w http.ResponseWriter, r *http.Request) (store.MembershipView, bool) {
 		tok := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 		mid, ok := cfg.mgr.verifyBridge(r.Context(), assistfacts.SignKey(cfg.mgr.tokenSigningRoot()), tok, assistfacts.VerifyToken)
 		var mv store.MembershipView
@@ -692,14 +694,18 @@ func registerAssistantFactRoutes(mux *http.ServeMux, cfg config, handoff session
 			var err error
 			if mv, ok, err = cfg.mgr.store.GetMembershipByID(r.Context(), mid); err != nil {
 				writeAPIErr(w, internalErr(err))
-				return
+				return mv, false
 			}
 		}
 		if !ok {
 			writeAPIErr(w, &apiError{http.StatusUnauthorized, "unauthenticated", "invalid assistant token"})
-			return
 		}
-		c.Handle(w, r, store.Identity{}, mv)
+		return mv, ok
+	}
+	mux.HandleFunc("GET /internal/assistant-facts", func(w http.ResponseWriter, r *http.Request) {
+		if mv, ok := assistantBridge(w, r); ok {
+			c.Handle(w, r, store.Identity{}, mv)
+		}
 	})
 	mux.HandleFunc("POST /api/assistant/main", memberAuth{cfg.mgr}.withMembership(func(w http.ResponseWriter, r *http.Request, ident store.Identity, mv store.MembershipView) {
 		ctx, untrack := cfg.mgr.memberConns.track(r.Context(), mv.MembershipID)
@@ -724,6 +730,39 @@ func registerAssistantFactRoutes(mux *http.ServeMux, cfg config, handoff session
 		}
 		c.HandleMain(w, r.WithContext(ctx), mv, find, audience, sign, agentHTTPClient)
 	}))
+	switches := schedsrv.AssistantSwitches{Store: cfg.mgr.store, Available: func() bool { return schedsrv.Running }, Client: agentHTTPClient, Now: time.Now}
+	// withAgent hands a member's write the workspace it goes to, marked as theirs like a relayed one.
+	withAgent := func(h func(http.ResponseWriter, *http.Request, store.MembershipView, schedsrv.AssistantAgent)) http.HandlerFunc {
+		return memberAuth{cfg.mgr}.withMembership(func(w http.ResponseWriter, r *http.Request, ident store.Identity, mv store.MembershipView) {
+			if aerr := memberOriginRequestCheck(r); aerr != nil {
+				writeAPIErr(w, aerr)
+				return
+			}
+			res, err := cfg.mgr.existing(r.Context(), ident, mv)
+			if err != nil {
+				writeAPIErr(w, internalErr(err))
+				return
+			}
+			var agent schedsrv.AssistantAgent
+			if res != nil {
+				agent.RT = res.rt
+				agent.Sign = func(body []byte) (string, string) {
+					return memberOriginHeader, cfg.mgr.signAssistantVoice(res, body)
+				}
+			}
+			h(w, r, mv, agent)
+		})
+	}
+	mux.HandleFunc("GET /api/assistant/wake", memberAuth{cfg.mgr}.withMembership(func(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
+		switches.Get(w, r, mv)
+	}))
+	mux.HandleFunc("POST /api/assistant/wake", withAgent(switches.Set))
+	mux.HandleFunc("POST /api/assistant/voice", withAgent(switches.Voice))
+	mux.HandleFunc("POST /internal/assistant-switches", func(w http.ResponseWriter, r *http.Request) {
+		if mv, ok := assistantBridge(w, r); ok {
+			switches.Internal(w, r, mv.MembershipID)
+		}
+	})
 	mux.HandleFunc("POST /api/assistant/answer", handoff.withExisting(handoff.assistantAnswer))
 	mux.HandleFunc("POST /api/assistant/start", handoff.withExisting(handoff.assistantStart))
 }
@@ -742,6 +781,19 @@ func (m *manager) signAssistantMain(r *http.Request, res *resolved, body []byte)
 	}
 	if aerr != nil {
 		log.Printf("assistant: the request goes unmarked: %s", aerr.message)
+	}
+	return mark
+}
+
+// signAssistantVoice marks a change of the Assistant's voice as the member's. The caller has checked
+// the request itself. "" is no mark, which the Agent refuses.
+func (m *manager) signAssistantVoice(res *resolved, body []byte) string {
+	if res.ws.MembershipID != res.mv.MembershipID {
+		return ""
+	}
+	mark, aerr := m.memberOriginSign(res, http.MethodPost, "/assistant/voice", "", body, time.Now())
+	if aerr != nil {
+		log.Printf("assistant: the change goes unmarked: %s", aerr.message)
 	}
 	return mark
 }

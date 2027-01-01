@@ -25,7 +25,7 @@ import { useSessionsStore } from "./store.ts";
 
 // archivedAt is a shelf-only field (RFC 3339, absent when unstamped), so it is not on `Session`,
 // which the Control Plane's sessionWire contract test pins to the live list.
-type ArchivedSession = Session & { started?: string; archivedAt?: string };
+type ArchivedSession = Session & { started?: string; archivedAt?: string; archivedBy?: string };
 
 interface ArchivedModalProps {
   onClose?: () => void;
@@ -371,6 +371,7 @@ export function ArchivedModal({ onClose, onRestored, dir: scopeDir, session: sco
                               </span>
                               {s.started ? " · " + s.started : ""}
                               {s.archivedAt ? tr("arch.archived_on", { date: fmtDateTime(s.archivedAt) }) : ""}
+                              {s.archivedBy ? tr("arch.archived_by", { name: s.archivedBy }) : ""}
                               {s.resumable === false ? tr("arch.folder_missing_suffix") : ""}
                             </span>
                           </div>

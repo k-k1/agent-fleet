@@ -222,6 +222,9 @@ func resumeManagedJudged(d agents.Driver, m session.Meta, input, deliberate, jud
 		alive = false
 	}
 	defer place.release()
+	if err := forgetFinishedStop(m.Name, !alive); err != nil {
+		return nil, err
+	}
 	h, err := d.Resume(m)
 	if err != nil {
 		return nil, err

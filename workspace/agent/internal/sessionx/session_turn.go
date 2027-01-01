@@ -161,6 +161,9 @@ func HandleSessionTurn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// /turn carries no origin: what it sends counts as the member's own, as on the Managed route.
+	if !byAssistant(r) {
+		memberWrote(name)
+	}
 	sent, ok := submitPromptTUI(r.Context(), lease, w, name, pane, req.Prompt, req.ConfirmSubmit, true)
 	if !ok {
 		return
@@ -315,6 +318,7 @@ func handleManagedTurn(lease *lifegate.Lease, w http.ResponseWriter, meta sessio
 		return
 	}
 	if req.Op == "start" && req.FirstInstruction {
+		memberWrote(meta.Name)
 		handleManagedInputPrompt(lease, w, meta, req.Prompt, req.Attachments, req.ClientMessageID, "", "", "",
 			agents.ScheduleRef{}, nil, true, false, arrival{})
 		return
@@ -349,6 +353,7 @@ func handleManagedTurn(lease *lifegate.Lease, w http.ResponseWriter, meta sessio
 		}
 		in := agents.TurnInput{Prompt: req.Prompt, Attachments: req.Attachments, ClientMessageID: req.ClientMessageID,
 			Origin: agents.Origin{Kind: agents.OriginMember}}
+		memberWrote(meta.Name) // the Console's composer of a Managed session
 		if req.Op == "steer" {
 			err = h.Steer(in)
 		} else {

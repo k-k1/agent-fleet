@@ -83,7 +83,7 @@ func claimSessionPlace(kind, name string, judged bool) (*quotaClaim, *SpawnRefus
 	}
 	return nil, &SpawnRefusal{Status: http.StatusTooManyRequests, Code: errCodeQuotaSessions,
 		Message: fmt.Sprintf("同時に動かせるセッション数の上限に達しているため、開始できません（稼働中 %d 本、上限 %d）。"+
-			"自分の子セッションが稼働中なら終わるのを待つか stop_session で止め、そうでなければ利用者に伝えてください。"+
+			"自分の子セッションが稼働中なら終わるのを待つか stop_session で止めてください（終わった子は archive_child_session でアーカイブできます）。そうでなければ利用者に伝えてください。"+
 			"空きができるまで繰り返し試さないでください", running, limit)}
 }
 

@@ -57,6 +57,7 @@ The Required parameters column lists the arguments each call must include. The t
 | `create_session` | Start a session and provide its initial task. | ✓ "Starting sessions from sessions" | ✓ AF write | ✓ `write` | — |
 | `list_child_sessions` | List child sessions started by the current session, their states, and the remaining slots. | ✓ "Starting sessions from sessions" | — | — | — |
 | `rename_child_session` | Change the title of a child session started by the current session. | ✓ "Starting sessions from sessions" | — | — | `name`, `title` |
+| `archive_child_session` | Archive a finished child session that the current session started, which frees its slot. | ✓ "Starting sessions from sessions" | — | — | `name` |
 | `list_repos` | List Git checkouts (clones and worktrees) under `~/repos`. | ✓ "Starting sessions from sessions" | ✓ AF read | ✓ `read` | — |
 | `list_models` | List the models currently available to each agent type. | ✓ "Starting sessions from sessions" | ✓ AF write | ✓ `read` | `kind` |
 | `send_to_session` | Send a prompt for a session to execute. If the session is stopped, resume it first. | — | ✓ AF write | ✓ `write` | `name`, `prompt` |

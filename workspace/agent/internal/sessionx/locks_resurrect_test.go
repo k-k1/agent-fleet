@@ -21,7 +21,7 @@ func TestSnapshotWriteDoesNotResurrectADeletedSession(t *testing.T) {
 	snapshot, _ := session.ReadMeta(m.Name)
 	session.RemoveMeta(m.Name) // the delete lands between the read and the write
 
-	stampHalted(snapshot)
+	stampHalted(snapshot, false, false)
 	if _, ok := session.ReadMeta(m.Name); ok {
 		t.Fatal("stampHalted wrote a deleted session back")
 	}

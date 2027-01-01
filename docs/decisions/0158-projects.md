@@ -261,3 +261,7 @@ Decided by the owner. It adds to decisions 3, 5 and 6; nothing above is rewritte
 - **Codex gets the text alone.** Measured with codex-cli 0.180.0 in a Workspace container: every filesystem-restricted sandbox policy needs bubblewrap, which cannot start there (`bwrap: Failed to make / slave: Permission denied`), and the legacy landlock backend is refused, so no command runs at all. Codex hooks were not measured.
 
 A shell command still writes anywhere. The limits prevent a slip and are no boundary ("What this does not protect").
+
+## Note 2027-01-01: a coordinator archives the children that finished ([0073](0073-session-spawned-sessions.md), #7101)
+
+With no child slot left, the coordinator first archives the children that finished, and only then tells the member and waits. The fixed role text says so.

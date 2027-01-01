@@ -12,6 +12,7 @@ search_sessions	view	Search workspace session conversations by full text, includ
 create_session	drive	Start a session and provide its initial task.	セッションを起動して、最初の作業を渡します。
 list_child_sessions	drive	List child sessions started by the current session, their states, and the remaining slots.	現在のセッションが起動した子セッションとその状態、および残りのスロット数を表示します。
 rename_child_session	drive	Change the title of a child session started by the current session.	現在のセッションが起動した子セッションのタイトルを変更します。
+archive_child_session	drive	Archive a finished child session that the current session started, which frees its slot.	現在のセッションが起動した、終わった子セッションをアーカイブしてスロットを空けます。
 list_repos	drive	List Git checkouts (clones and worktrees) under `~/repos`.	`~/repos` 内の Git チェックアウト（クローンとワークツリー）を一覧表示します。
 list_models	drive	List the models currently available to each agent type.	エージェントの種類ごとに、現在選択できるモデルを一覧表示します。
 send_to_session	drive	Send a prompt for a session to execute. If the session is stopped, resume it first.	セッションにプロンプトを送信して実行します。停止中のセッションは先に再開します。
