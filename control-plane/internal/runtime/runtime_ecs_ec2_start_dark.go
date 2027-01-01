@@ -187,7 +187,7 @@ func (e *ecsEC2Runtime) clearDarkRescuePhase() {
 	if !ok {
 		return
 	}
-	if s, _ := v.(string); isDarkRescuePhase(s) {
+	if isDarkRescuePhase(phaseText(v)) {
 		startPhase.CompareAndDelete(e.base.name, v)
 	}
 }

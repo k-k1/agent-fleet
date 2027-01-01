@@ -346,8 +346,17 @@ func (e *ecsEC2Runtime) lockSubject(ctx context.Context, which, subject string) 
 				expiry.Stop()
 				if settled && g.check() == nil {
 					rctx, rcancel := context.WithTimeout(context.Background(), homeLeaseReleaseTimeout)
-					if err := e.leases.ReleaseCPLease(rctx, name, holder); err != nil {
-						log.Printf("ecs-ec2: giving back the lease %s: %v; it expires in %s", name, err, ttl)
+					// Asked again after a failure: the work that comes next often needs the same
+					// lock, and would wait out the expiry on a request.
+					for {
+						err := e.leases.ReleaseCPLease(rctx, name, holder)
+						if err == nil {
+							break
+						}
+						if waitCtx(rctx, e.homeLeasePoll()) != nil {
+							log.Printf("ecs-ec2: giving back the lease %s: %v; it expires in %s", name, err, ttl)
+							break
+						}
 					}
 					rcancel()
 				}

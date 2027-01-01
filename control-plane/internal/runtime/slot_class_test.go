@@ -298,7 +298,7 @@ func TestPlaceHomeReleasesASlotOfTheWrongType(t *testing.T) {
 	// A free arm slot is available in the same AZ (an EBS volume never leaves its AZ).
 	h.ec2.addSlot("i-arm", "ap-northeast-1a", "m8g.large", true, false)
 
-	p, err := h.rt.placeHome(ctx)
+	p, err := h.rt.placeHome(ctx, 0)
 	if err != nil {
 		t.Fatalf("placeHome: %v", err)
 	}
@@ -333,7 +333,7 @@ func TestPlaceHomeKeepsAMatchingSlot(t *testing.T) {
 	h.ec2.attach("vol-1", "i-mine", time.Now())
 	h.rt.instanceType, h.rt.arch = "m7i.large", EC2ArchX86
 
-	p, err := h.rt.placeHome(ctx)
+	p, err := h.rt.placeHome(ctx, 0)
 	if err != nil {
 		t.Fatalf("placeHome: %v", err)
 	}

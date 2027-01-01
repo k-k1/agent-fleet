@@ -756,7 +756,10 @@ var startGen sync.Map // workspace name -> *atomic.Int64
 // request, so the phase cannot live on it. Process-local scratch, keyed by workspace
 // name; a CP restart or the other replica answering just means no phase, which the
 // Console renders as the generic line.
-var startPhase sync.Map // workspace name -> string
+//
+// The value is a pointer so that one write can be told from another of the same text: a Start
+// takes back only what it wrote itself (setPhaseOfStart).
+var startPhase sync.Map // workspace name -> *string
 
 // setPhase publishes (or with "" clears) the current provisioning step. Clearing is
 // not optional: the Console keeps its "starting" dialog open for as long as a phase is
@@ -766,16 +769,22 @@ func (e *ecsEC2Runtime) setPhase(p string) {
 		startPhase.Delete(e.base.name)
 		return
 	}
-	startPhase.Store(e.base.name, p)
+	startPhase.Store(e.base.name, &p)
+}
+
+// phaseText is the text of a startPhase value.
+func phaseText(v any) string {
+	if p, _ := v.(*string); p != nil {
+		return *p
+	}
+	return ""
 }
 
 // BootPhase satisfies the optional interface GET /api/workspace probes for (the one
 // the native rootfs uses for boot-install). Empty = nothing in flight.
 func (e *ecsEC2Runtime) BootPhase() string {
 	if v, ok := startPhase.Load(e.base.name); ok {
-		if s, _ := v.(string); s != "" {
-			return s
-		}
+		return phaseText(v)
 	}
 	return ""
 }

@@ -142,6 +142,18 @@ type ec2Placement struct {
 	// that Start began; 0 when no Start made it. A launch may drop its claim only while
 	// no later Start exists (unclaimIfOurs).
 	gen int64
+	// rev is the task definition already prepared for this placement, nil until then. A launch
+	// run again for the same placement uses it instead of preparing a second one.
+	rev *ec2Revision
+}
+
+// ec2Revision is the task definition a placement is launched on.
+type ec2Revision struct {
+	arn string
+	// reused: the service was found on it, so nothing has to be rolled.
+	reused bool
+	// prepared: pointServiceAt moved the service onto it, so only the count is left to raise.
+	prepared bool
 }
 
 // placeHome resolves the volume and the slot, attaching the two together when it can.
@@ -196,7 +208,10 @@ func (e *ecsEC2Runtime) slotTypeMatches(ctx context.Context, instanceID string) 
 	return false, false, false, nil
 }
 
-func (e *ecsEC2Runtime) placeHome(ctx context.Context) (ec2Placement, error) {
+// placeHome works for the Start numbered gen (0: no Start, nothing is checked). It answers
+// errStartSuperseded, with no claim written, once a Stop or a newer Start has overtaken that
+// one; an attachment made by then stays, as a Stop leaves it, and the next Start adopts it.
+func (e *ecsEC2Runtime) placeHome(ctx context.Context, gen int64) (ec2Placement, error) {
 	vol, err := e.homeVolume(ctx)
 	if err != nil {
 		return ec2Placement{}, fmt.Errorf("describe home volume: %w", err)
@@ -228,12 +243,12 @@ func (e *ecsEC2Runtime) placeHome(ctx context.Context) (ec2Placement, error) {
 				// Checked before the type: a reservation is the operator saying this box
 				// must not run anybody again, and a type mismatch would otherwise release
 				// the home and leave the reserved box free for nobody.
-				return e.replaceReservedSlot(ctx, vol, inst, false)
+				return e.replaceReservedSlot(ctx, gen, vol, inst, false)
 			}
 			if matches && outdated {
 				// Below $Latest: the same move, unannounced. A new slot that cannot be had
 				// falls through to the slot the home is on and the next Start tries again.
-				p, err := e.replaceReservedSlot(ctx, vol, inst, true)
+				p, err := e.replaceReservedSlot(ctx, gen, vol, inst, true)
 				if !errors.Is(err, errAutoReplaceDeferred) {
 					return p, err
 				}
@@ -254,7 +269,10 @@ func (e *ecsEC2Runtime) placeHome(ctx context.Context) (ec2Placement, error) {
 				log.Printf("ecs-ec2: %s now needs %s but its home is on %s; releasing that slot in the background",
 					e.base.name, e.instanceType, inst)
 				volID := aws.ToString(vol.VolumeId)
-				claimErr := e.claim(ctx, volID, inst)
+				claimErr := e.claimForStart(ctx, gen, volID, inst)
+				if errors.Is(claimErr, errStartSuperseded) {
+					return ec2Placement{}, claimErr
+				}
 				if claimErr != nil {
 					log.Printf("ecs-ec2 start: could not mark %s as converging: %v", volID, claimErr)
 				}
@@ -268,7 +286,10 @@ func (e *ecsEC2Runtime) placeHome(ctx context.Context) (ec2Placement, error) {
 				// there (lazy release). This is both the affinity ("the same user gets the
 				// same slot") and the cheapest path: no attach, no mount to redo.
 				volID := aws.ToString(vol.VolumeId)
-				claimErr := e.claim(ctx, volID, inst)
+				claimErr := e.claimForStart(ctx, gen, volID, inst)
+				if errors.Is(claimErr, errStartSuperseded) {
+					return ec2Placement{}, claimErr
+				}
 				if claimErr != nil {
 					log.Printf("ecs-ec2 start: could not mark %s as converging: %v", volID, claimErr)
 				}
@@ -325,7 +346,7 @@ func (e *ecsEC2Runtime) placeHome(ctx context.Context) (ec2Placement, error) {
 	// createHomeVolume drops the snapshot it restored from as soon as the volume is usable.
 	// Not creating it until the destination is known removes the choice entirely.
 	create := func(az string) error {
-		v, err := e.createHomeVolume(ctx, az)
+		v, err := e.createHomeVolume(ctx, gen, az)
 		if err != nil {
 			return fmt.Errorf("create home volume: %w", err)
 		}
@@ -356,14 +377,17 @@ func (e *ecsEC2Runtime) placeHome(ctx context.Context) (ec2Placement, error) {
 		}
 		// Claim it for the whole launch, not just until the attach: State() reads this
 		// tag to say `starting`, and Start early-returns on `starting`.
-		claimErr := e.claim(ctx, volID, s.id)
+		claimErr := e.claimForStart(ctx, gen, volID, s.id)
+		if errors.Is(claimErr, errStartSuperseded) {
+			return ec2Placement{}, claimErr
+		}
 		if claimErr != nil {
 			log.Printf("ecs-ec2 start: could not mark %s as converging: %v", volID, claimErr)
 		}
 		if e.slotNowReserved(ctx, s.id) {
 			// Reserved between the check above and the attach. Nothing is mounted yet, so
 			// stepping off is safe; see slotNowReserved for why the second check closes it.
-			if err := e.backOffReservedSlot(ctx, volID, s.id); err != nil {
+			if err := e.backOffReservedSlot(ctx, gen, volID, s.id); err != nil {
 				return ec2Placement{}, err
 			}
 			continue
@@ -391,7 +415,7 @@ func (e *ecsEC2Runtime) placeHome(ctx context.Context) (ec2Placement, error) {
 			// what it needs. Terminate one and build the right box instead of failing:
 			// "slower" is a cost the operator accepted, "cannot start at all" is not
 			// (docs/log/64 §64.33). Falls through to growPool below.
-			e.setPhase("slot: making room")
+			e.setPhaseOfStart(ctx, gen, "slot: making room")
 			freed, err := e.makeRoom(ctx)
 			if err != nil {
 				log.Printf("ecs-ec2 start: could not free a slot for %s: %v", e.base.name, err)
@@ -419,12 +443,15 @@ func (e *ecsEC2Runtime) placeHome(ctx context.Context) (ec2Placement, error) {
 			if err := e.attachHomeWithRetry(ctx, volID, victim); err != nil {
 				return ec2Placement{}, fmt.Errorf("attach %s to the reclaimed slot %s: %w", volID, victim, err)
 			}
-			claimErr := e.claim(ctx, volID, victim)
+			claimErr := e.claimForStart(ctx, gen, volID, victim)
+			if errors.Is(claimErr, errStartSuperseded) {
+				return ec2Placement{}, claimErr
+			}
 			if claimErr != nil {
 				log.Printf("ecs-ec2 start: could not mark %s as converging: %v", volID, claimErr)
 			}
 			if e.slotNowReserved(ctx, victim) {
-				if err := e.backOffReservedSlot(ctx, volID, victim); err != nil {
+				if err := e.backOffReservedSlot(ctx, gen, volID, victim); err != nil {
 					return ec2Placement{}, err
 				}
 				return ec2Placement{}, errReserved
@@ -440,7 +467,7 @@ func (e *ecsEC2Runtime) placeHome(ctx context.Context) (ec2Placement, error) {
 	// RunInstances answers immediately with a PENDING instance that cannot accept a
 	// volume yet, so the claim tag carries the "starting" state until the background
 	// half attaches for real.
-	e.setPhase("slot: creating")
+	e.setPhaseOfStart(ctx, gen, "slot: creating")
 	inst, az, err := e.growPool(ctx, azFilter)
 	if err != nil {
 		return ec2Placement{}, err
@@ -451,7 +478,7 @@ func (e *ecsEC2Runtime) placeHome(ctx context.Context) (ec2Placement, error) {
 		}
 	}
 	volID := aws.ToString(vol.VolumeId)
-	if err := e.claim(ctx, volID, inst); err != nil {
+	if err := e.claimForStart(ctx, gen, volID, inst); err != nil {
 		return ec2Placement{}, fmt.Errorf("claim %s for %s: %w", volID, inst, err)
 	}
 	return ec2Placement{volumeID: volID, instanceID: inst, az: azFilter, deferred: true, claimed: true, wipe: homeWipeOf(vol)}, nil
@@ -496,7 +523,7 @@ func (e *ecsEC2Runtime) clearProgressPhase(ctx context.Context, gen int64) {
 			if !ok {
 				return nil
 			}
-			if s, _ := v.(string); !strings.HasPrefix(s, blockedPhasePrefix) {
+			if !strings.HasPrefix(phaseText(v), blockedPhasePrefix) {
 				startPhase.CompareAndDelete(e.base.name, v)
 			}
 			return nil
@@ -518,22 +545,34 @@ const (
 	startCountPoll  = 2 * time.Second
 )
 
+// stillCurrent answers nil while the Start numbered gen has not been overtaken, and
+// errStartSuperseded once it has. A count that cannot be read is asked for again before the
+// answer is errStartCountUnknown.
+func (e *ecsEC2Runtime) stillCurrent(ctx context.Context, gen int64) error {
+	if gen == 0 {
+		return nil
+	}
+	for i := 0; ; i++ {
+		moved, err := e.startedSince(ctx, gen)
+		switch {
+		case err == nil && moved:
+			return errStartSuperseded
+		case err == nil:
+			return nil
+		case i == startCountPolls || e.sleep(ctx, startCountPoll) != nil:
+			return fmt.Errorf("%w: %w", errStartCountUnknown, err)
+		}
+	}
+}
+
 // supersededForSure is superseded for a Start that would be dropped on the answer: a count that
 // cannot be read is asked for again before it counts as "superseded".
 func (e *ecsEC2Runtime) supersededForSure(ctx context.Context, p ec2Placement) bool {
-	if p.gen == 0 {
-		return false
+	err := e.stillCurrent(ctx, p.gen)
+	if errors.Is(err, errStartCountUnknown) {
+		log.Printf("ecs-ec2 start: dropping the start of %s: %v", e.base.name, err)
 	}
-	for i := 0; ; i++ {
-		moved, err := e.startedSince(ctx, p.gen)
-		if err == nil {
-			return moved
-		}
-		if i == startCountPolls || e.sleep(ctx, startCountPoll) != nil {
-			log.Printf("ecs-ec2 start: dropping the start of %s: %v", e.base.name, err)
-			return true
-		}
-	}
+	return err != nil
 }
 
 // superseded reports whether a later Start has begun since p's. A Stop that counts as a
@@ -602,7 +641,7 @@ func (e *ecsEC2Runtime) releaseAndReplace(ctx context.Context, p ec2Placement) (
 	if e.superseded(ctx, p) {
 		return ec2Placement{}, false
 	}
-	next, err := e.placeHome(ctx)
+	next, err := e.placeHome(ctx, p.gen)
 	if err == nil {
 		err = next.claimErr
 	}
@@ -664,7 +703,7 @@ func (e *ecsEC2Runtime) converge(ctx context.Context, p ec2Placement, prep ec2Pr
 			return
 		}
 	}
-	err := e.launch(ctx, p, prep)
+	err := e.launch(ctx, p, prep, false)
 	if err == nil {
 		return
 	}
@@ -674,6 +713,10 @@ func (e *ecsEC2Runtime) converge(ctx context.Context, p ec2Placement, prep ec2Pr
 	}
 	if errors.Is(err, errHomeKept) {
 		e.giveUpStart(ctx, p, homeKeptWhy, err)
+		return
+	}
+	if errors.Is(err, errRegistrationUnknown) {
+		e.giveUpStart(ctx, p, registrationUnknownWhy, err)
 		return
 	}
 	if bad := (*slotCannotMount)(nil); errors.As(err, &bad) {
@@ -689,7 +732,7 @@ func (e *ecsEC2Runtime) converge(ctx context.Context, p ec2Placement, prep ec2Pr
 		if e.supersededForSure(ctx, p) || !e.ifCurrentStart(ctx, p.gen, func() { e.setPhase("slot: replacing") }) {
 			return
 		}
-		next, perr := e.placeHome(ctx)
+		next, perr := e.placeHome(ctx, p.gen)
 		next.gen = p.gen
 		if perr == nil {
 			perr = next.claimErr // this half runs in the background: see ec2Placement.claimErr
@@ -737,22 +780,36 @@ func (e *ecsEC2Runtime) converge(ctx context.Context, p ec2Placement, prep ec2Pr
 // deployment stops accepting tasks as soon as it leaves ACTIVE — 10-23s — while the
 // slot needs ~18s to register with ECS plus the mount. Waiting for it to DISAPPEAR
 // (59s) or for rolloutState=COMPLETED (90s) would cost more than the bug.
-func (e *ecsEC2Runtime) launch(ctx context.Context, p ec2Placement, prep ec2Prep) error {
-	// Everything this needs — the instance the constraint pins, the AZ the ENI must land
-	// in — is already decided, so it can all happen while the slot is still booting.
-	taskDefArn, reused, err := e.reuseOrRegisterTaskDef(ctx, p, prep)
-	if err != nil {
-		return fmt.Errorf("register task def: %w", err)
+//
+// inline says this runs on the request's own thread, which the ingress cuts after 60s: the
+// slot's registration is then looked at once, and errSlotNotRegistered asks the caller to run
+// launch again in the background, where the wait and the recovery of a lost slot belong. The
+// caller sets p.rev (prepareRevision) before, so that second run goes on where this one stopped.
+func (e *ecsEC2Runtime) launch(ctx context.Context, p ec2Placement, prep ec2Prep, inline bool) error {
+	rev := p.rev
+	if rev == nil {
+		var err error
+		if rev, err = e.prepareRevision(ctx, p, prep); err != nil {
+			return err
+		}
 	}
-	// Best-effort: on failure `prepared` stays false and the tail below falls back to the
-	// old single call, which is a slower Start rather than a broken one.
-	prepared := !reused && e.pointServiceAt(ctx, taskDefArn, p)
 
 	if e.startSuperseded(ctx, p) {
 		return errStartSuperseded
 	}
-	e.setPhase("slot: joining the cluster")
-	if err := e.waitSlotRegistered(ctx, p.instanceID); err != nil {
+	// Each phase is written for this Start only: a Stop between the check above and the write
+	// has cleared the phase already, and nothing would clear one written after it.
+	e.setPhaseOfStart(ctx, p.gen, "slot: joining the cluster")
+	if inline {
+		// A failed look (the request's cancellation included) is unknown, not "gone": the
+		// background asks again on a context of its own.
+		if ready, err := e.registeredSlots(ctx); err != nil || !ready[p.instanceID] {
+			if e.startSuperseded(ctx, p) {
+				return errStartSuperseded
+			}
+			return errSlotNotRegistered
+		}
+	} else if err := e.waitSlotRegistered(ctx, p.instanceID); err != nil {
 		if errors.Is(err, errSlotLost) {
 			// The box is up and the cluster cannot reach it: no amount of waiting fixes
 			// that. Get the home off it and out of the blast radius, then tell the caller
@@ -772,7 +829,7 @@ func (e *ecsEC2Runtime) launch(ctx context.Context, p ec2Placement, prep ec2Prep
 	if e.startSuperseded(ctx, p) {
 		return errStartSuperseded
 	}
-	e.setPhase("home: mounting")
+	e.setPhaseOfStart(ctx, p.gen, "home: mounting")
 	if err := e.mountHome(ctx, p); err != nil {
 		if errors.Is(err, errHomeLeftSlot) || errors.Is(err, errHomeLockLost) || errors.Is(err, errHomeAttachUnknown) ||
 			errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
@@ -821,8 +878,9 @@ func (e *ecsEC2Runtime) launch(ctx context.Context, p ec2Placement, prep ec2Prep
 	if e.startSuperseded(ctx, p) {
 		return errStartSuperseded
 	}
-	e.setPhase("task: starting")
-	if prepared {
+	e.setPhaseOfStart(ctx, p.gen, "task: starting")
+	var err error
+	if rev.prepared {
 		// No wait here any more, and that is the whole point of ec2SingleTaskDeployment:
 		// the service cannot run two tasks, so raising the count past a not-yet-retired
 		// deployment can no longer hand one to the old revision. Measured A/B on one
@@ -833,7 +891,7 @@ func (e *ecsEC2Runtime) launch(ctx context.Context, p ec2Placement, prep ec2Prep
 		err = e.underStart(ctx, p, e.scaleUpService)
 	} else {
 		err = e.underStart(ctx, p, func(c context.Context) error {
-			return e.upsertService(c, taskDefArn, p, !reused)
+			return e.upsertService(c, rev.arn, p, !rev.reused)
 		})
 	}
 	if errors.Is(err, errStartSuperseded) {
@@ -844,6 +902,19 @@ func (e *ecsEC2Runtime) launch(ctx context.Context, p ec2Placement, prep ec2Prep
 	}
 	e.finishLaunch(ctx, p)
 	return nil
+}
+
+// prepareRevision gets the placement's task definition and points the service at it. Everything
+// it needs (the instance the constraint pins, the AZ the ENI must land in) is already decided,
+// so it can all happen while the slot is still booting.
+func (e *ecsEC2Runtime) prepareRevision(ctx context.Context, p ec2Placement, prep ec2Prep) (*ec2Revision, error) {
+	arn, reused, err := e.reuseOrRegisterTaskDef(ctx, p, prep)
+	if err != nil {
+		return nil, fmt.Errorf("register task def: %w", err)
+	}
+	// Best-effort: on failure `prepared` stays false and launch's tail falls back to the old
+	// single call, which is a slower Start rather than a broken one.
+	return &ec2Revision{arn: arn, reused: reused, prepared: !reused && e.pointServiceAt(ctx, arn, p)}, nil
 }
 
 // slotCannotMount is a launch that failed on a slot which has to be quarantined. launch leaves

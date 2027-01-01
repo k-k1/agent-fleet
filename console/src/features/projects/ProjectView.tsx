@@ -96,7 +96,7 @@ export function ProjectView({ paneId, projectId, showList = false, active, heade
   const show = (list: boolean) => setPaneTarget(paneId, { content: { kind: "project", projectId, ...(list ? { showList: true } : {}) } });
 
   return (
-    <div ref={root} className={cx("pjv", showTalk && !narrow && "pjv--both")}>
+    <div ref={root} className={cx("pjv", showTalk && !narrow && "pjv--both")} data-project-view={projectId} tabIndex={-1}>
       <ViewHead actions={headerActions}>
         <strong className="pjv-name">{project?.name ?? tr("pane.kind.project")}</strong>
         {running && loaded && project && !isPaused(project) && <CoordinatorStart key={scope} project={project} current={coordinator ?? undefined} />}
