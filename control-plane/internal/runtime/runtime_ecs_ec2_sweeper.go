@@ -61,6 +61,7 @@ func (f *ecsEC2Factory) sweep(parent context.Context) error {
 	// truth is "who is attached right now", and that is exactly what `vols` holds.
 	f.sweepSlotOwnerTags(ctx, vols.Volumes)
 	f.sweepFreeSlots(ctx, vols.Volumes)
+	f.sweepQuarantinedSlots(ctx)
 	err = f.sweepGhostInstances(ctx)
 	// Last, under a budget of its own taken from the loop's context rather than what the
 	// stages above left: a re-mount waits on SSM, and a slot whose SSM agent is silent must
@@ -357,8 +358,8 @@ func (f *ecsEC2Factory) sweepFreeSlots(ctx context.Context, homes []ec2types.Vol
 	out, err := f.ec2.DescribeInstances(ctx, &ec2.DescribeInstancesInput{
 		Filters: []ec2types.Filter{
 			tagFilter(EC2TagPool, f.pool.pool),
-			// af-role=slot excludes quarantined boxes on purpose: quarantineSlot already
-			// stopped those, and re-stopping them would only add noise to the log.
+			// af-role=slot excludes quarantined boxes on purpose: this walk terminates, and
+			// those are kept as evidence. sweepQuarantinedSlots stops the ones still running.
 			tagFilter(EC2TagRole, ec2RoleSlot),
 			{Name: aws.String("instance-state-name"), Values: []string{"running", "stopped"}},
 		},
@@ -514,6 +515,77 @@ func (f *ecsEC2Factory) sweepFreeSlots(ctx context.Context, homes []ec2types.Vol
 	}
 }
 
+// quarantineStopGrace is how long after its re-tag a quarantined slot is left to the
+// quarantine that made it: from the re-tag on, quarantineSlot has at most these two budgets
+// left before its own stop is sent or given up.
+const quarantineStopGrace = quarantineCleanupBudget + quarantineStopBudget
+
+// sweepQuarantinedSlots stops a quarantined slot that still runs with no home on it. The
+// quarantine keeps its progress in memory: a CP that exits between the detach and the stop,
+// or a stop that AWS refuses, leaves a box no home leads to, and every other walk here starts
+// from a home or from af-role=slot. It would bill until an operator looked.
+//
+// It never terminates: the root volume is the evidence, and ending the box is the operator's
+// call (TerminateQuarantinedSlot).
+//
+// A slot a home is attached to, or that a live claim names, is left alone. The release path
+// stops it under that home's locks (stopQuarantinedSlot), and the home may be one a member
+// is working on. A home still `detaching` does not count, as everywhere else: the release
+// path takes it for gone too, and the shutdown is what makes a stuck one let go.
+//
+// Tasks and task ENIs are no reason to wait, unlike in sweepFreeSlots: no Start uses the box
+// again, so the multi-ENI trap does not matter (see stopQuarantinedSlot).
+func (f *ecsEC2Factory) sweepQuarantinedSlots(ctx context.Context) {
+	out, err := f.ec2.DescribeInstances(ctx, &ec2.DescribeInstancesInput{
+		Filters: []ec2types.Filter{
+			tagFilter(EC2TagPool, f.pool.pool),
+			tagFilter(EC2TagRole, ec2RoleQuarantined),
+			{Name: aws.String("instance-state-name"), Values: []string{"running"}},
+		},
+	})
+	if err != nil {
+		log.Printf("ecs-ec2 sweep: listing quarantined slots: %v", err)
+		return
+	}
+	now := time.Now()
+	var due []string
+	for _, r := range out.Reservations {
+		for _, inst := range r.Instances {
+			// The re-tag writes the role and the time in one call, so a box without a readable
+			// time was set aside by hand. Whoever did that decides when it stops.
+			at, err := time.Parse(time.RFC3339, ec2TagValue(inst.Tags, ec2TagQuarantineAt))
+			if err != nil || now.Sub(at) < quarantineStopGrace {
+				continue
+			}
+			// Started after the quarantine: the product never wakes such a box, so a person
+			// did, to examine it. Stopping it would end that.
+			if inst.LaunchTime != nil && inst.LaunchTime.After(at) {
+				continue
+			}
+			due = append(due, aws.ToString(inst.InstanceId))
+		}
+	}
+	if len(due) == 0 {
+		return
+	}
+	// Read after the instances, not taken from the top of the pass: a box re-tagged by mistake
+	// can be another member's by now.
+	busy, err := f.probeRuntime().occupiedInstances(ctx)
+	if err != nil {
+		log.Printf("ecs-ec2 sweep: reading slot occupancy before stopping quarantined slots: %v", err)
+		return // unknown occupancy is never a reason to stop something
+	}
+	for _, id := range due {
+		if busy[id] {
+			continue
+		}
+		log.Printf("ecs-ec2 sweep: the quarantined slot %s still runs with no home on it; stopping it", id)
+		if _, err := f.ec2.StopInstances(ctx, &ec2.StopInstancesInput{InstanceIds: []string{id}}); err != nil {
+			log.Printf("ecs-ec2 sweep: stopping the quarantined slot %s failed: %v", id, err)
+		}
+	}
+}
+
 // terminateSlot ends a dormant box for good: out of the cluster first, then out of EC2.
 // It is the only caller of TerminateInstances, and the last step of the dormancy series
 // (see slotTerminateAfter).
@@ -610,8 +682,8 @@ var (
 
 // TerminateQuarantinedSlot ends one quarantined box because an operator said so, and is
 // the only way a deployment has to be rid of one. quarantineSlot stops rather than
-// terminates on purpose (ADR 0045 decision 20 — the evidence is kept), and both sweeper
-// walks filter on af-role=slot, so nothing else in the product ever collects an
+// terminates on purpose (ADR 0045 decision 20 — the evidence is kept), and the sweeper
+// only ever stops one (sweepQuarantinedSlots), so nothing else in the product collects an
 // af-role=quarantined box: its root volume (SlotRootVolumeGiB, 100 GiB by default) bills
 // for as long as the deployment lives, and one more box joins it on every mount failure.
 //
