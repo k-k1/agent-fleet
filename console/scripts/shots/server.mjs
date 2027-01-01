@@ -716,6 +716,17 @@ const exact = {
         "/api/limit-board": () => fx.teamGuideLimitBoard(),
       }
     : {}),
+  // The settings with much to show (SHOT_WIDE_SETTINGS, fixtures.mjs), for scripts/settings-widths.
+  ...(process.env.SHOT_WIDE_SETTINGS
+    ? {
+        "/api/agents/codex/models": () => fx.wideModels("codex"),
+        "/api/agents/muse/models": () => fx.wideModels("muse"),
+        "/api/env/toolchain-installs": () => fx.wideToolchainInstalls(),
+        "/api/env/tool-versions": () => fx.wideToolVersions(),
+        "/api/limit-history": (q) => fx.wideLimitHistory(q.get("kind") || "claude"),
+        "/api/usage/account-labels": () => ({ member: "demo", labels: { claude: { aaaaaaaaaaaa: "d***@example.com" } } }),
+      }
+    : {}),
   // The left rail's Changes view — cross-repo, one call (see FilesChanges).
   "/api/fs/changes": () => fx.fsChanges(LOCALE),
   // The file viewer's git change marks (CodeView LineMarks). None: the fictional files are clean.

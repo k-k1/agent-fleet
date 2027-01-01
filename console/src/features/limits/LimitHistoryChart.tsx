@@ -8,6 +8,7 @@
 // span back, a window length ahead of "now", so a forecast appearing never moves the time a place
 // on the axis stands for. The tick labels are HTML beside the SVG, so they keep their shape when
 // the plot stretches. Each account's colour is its ordinal's.
+import type { CSSProperties } from "react";
 import { fmtDateTime, TIME_HM } from "../../lib/intl.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { accountColorClass, type HistoryAccount, type UnitModel } from "./limitHistory.ts";
@@ -102,7 +103,7 @@ export function LimitHistoryChart({ model, accounts, title }: Props) {
       </svg>
       <div className="lh-xaxis" aria-hidden="true">
         {model.ticks.map((t) => (
-          <span key={t} style={{ left: `${px(t) * 100}%` }}>
+          <span key={t} style={{ "--at": px(t) } as CSSProperties}>
             {when(t)}
           </span>
         ))}
