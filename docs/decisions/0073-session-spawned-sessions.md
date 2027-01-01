@@ -823,6 +823,25 @@ Decision 13 gave archiving to the member alone, and the 2026-09-09 amendment of 
 - **The brake.** A session starts at most 30 sessions between two messages of its member (`Meta.ChildStarts`). It survives a restart, a fork and a recreate, and archiving does not lower it. Only input attributed to the member resets it: never a peer message, a watch, `/mcp`, a queue or a schedule.
 - **A restore** is the member's act: it always succeeds, the child takes a slot again even above the limit, and the parent cannot archive that child again.
 
+## Note 2027-01-02: three levels in a project (#7626)
+
+Decision 5 lets sessions extend the tree by one generation. By the owner's decision a project has one more: coordinator, repository session, worker. The depth is fixed and no setting; outside projects nothing changes.
+
+- **Who may start.** A session the coordinator started into its project gets `Meta.RepositorySessionOf` at that create, and only there. The depth rule lets such a session through while it still belongs to that project, the project exists, and the record of the session that started it can be read and is no child itself. A missing or unreadable record refuses. Recreate carries the mark to the successor; fork and move do not.
+- **Starts.** The cap of #7101 is counted on the root: the project's current coordinator, or the one that started the repository session while there is none. One lock covers the reservation, and only the member writing to that root resets it.
+- **After a change of coordinator** the repository sessions keep their right. Steering, stopping and archiving follow the lineage as before (#7101), so the new coordinator may do none of them to those sessions; the old one still can, and the member.
+- **Seeing.** `list_child_sessions` shows a coordinator the workers under each child, state only.
+
+## Note 2027-01-02 (later): what the review of #7626 changed
+
+- A move keeps an unattended lineage, as a fork does: its route asks for no proof of a person, so a moved child would have become a session of the member's own.
+- A change of coordinator takes the count of starts over to the new one.
+- A parent's archive is decided with the reservations held still, and a reservation judges the depth again and refuses an archived session.
+
+## Note 2027-01-02 (third): #7626 review
+
+The count of a project's tree is stored under the project. The count on a coordinator's record, which no release has carried, is not taken over: it starts at zero once after the update. Only a message to the current coordinator counts again; without one the refusal asks for a coordinator. A child of a project given no task gets the block with an opening of the Agent's own.
+
 ## Note 2027-01-02: the member's session limit covers what sessions start (#7628)
 
 Decided by the owner on 2027-01-01. The child cap (decision 6) bounds one parent, not a Workspace. The member's concurrent-session

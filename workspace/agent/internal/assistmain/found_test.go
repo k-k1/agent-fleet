@@ -6,7 +6,10 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistsrc"
@@ -20,12 +23,14 @@ type fakeMCP struct {
 	// onItems happens as the records are read back.
 	onItems    func()
 	onReadable func()
-	after      bool
-	sources    []assistsrc.View
-	items      []assistsrc.Item
-	outcomes   []assistsrc.Outcome
-	refresh    int
-	daily      int
+	// sent happens where the call of a source would go out.
+	sent     func()
+	after    bool
+	sources  []assistsrc.View
+	items    []assistsrc.Item
+	outcomes []assistsrc.Outcome
+	refresh  int
+	daily    int
 	// paused is what the daily run was told.
 	paused bool
 }
@@ -41,6 +46,9 @@ func (m *fakeMCP) Daily(_ context.Context, paused func() bool) ([]assistsrc.Outc
 	if m.during != nil {
 		m.during()
 		m.after = paused() // what the next source would be told
+		if m.sent != nil {
+			m.sent()
+		}
 	}
 	return m.outcomes, nil
 }
@@ -795,6 +803,89 @@ func TestAWriteWhileTheControlPlaneIsAskedRefusesTheSend(t *testing.T) {
 			}
 			if err := f.k.Resume(context.Background()); err != nil || len(*calls) != 1 {
 				t.Errorf("made later: %d %v", len(*calls), err)
+			}
+		})
+	}
+}
+
+// The Control Plane's last answer is acted on at once: the keeper's files are not waited for, neither
+// before a source's call nor before the records go to a model.
+func TestNothingWaitsAfterTheLastAnswer(t *testing.T) {
+	for _, at := range []string{"the source's call", "the records"} {
+		t.Run(at, func(t *testing.T) {
+			f, calls := atEight(t)
+			f.change(VoiceChange{Seen: &home, Terms: sourceTerms})
+			f.k.booked.Store(bookedFrom("2026-12-29/3"))
+			m := &fakeMCP{
+				sources:  []assistsrc.View{{ID: "s1", SavedAt: 1, Server: "mail", Tool: "list"}},
+				items:    []assistsrc.Item{{SourceID: "s1", SavedAt: 1, Mark: "r1", Server: "mail", Tool: "list", Key: "k1", Version: "v1", Text: mailText}},
+				outcomes: []assistsrc.Outcome{{SourceID: "s1", Server: "mail", Tool: "list", Status: assistsrc.StatusRead, Mark: "r1"}},
+			}
+			f.k.MCP = m
+			// hold takes the keeper's lock, as another request writing would, and gives up in the end.
+			var release func()
+			var gaveUp atomic.Bool
+			hold := false
+			held := func() {
+				unlock, err := f.k.lock()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				var once sync.Once
+				timer := time.AfterFunc(3*time.Second, func() { gaveUp.Store(true); once.Do(unlock) })
+				release = func() { timer.Stop(); once.Do(unlock) }
+			}
+			f.k.SwitchesFromCP = func(context.Context, string) (Switches, error) {
+				s := asBooked
+				if hold {
+					hold = false
+					held()
+					// A newer hour, which taking the answer over would write down.
+					h := 9
+					s.Hour = &h
+				}
+				return s, nil
+			}
+			after := func() {
+				if release == nil {
+					t.Error("the Control Plane was not asked last")
+					return
+				}
+				if gaveUp.Load() {
+					t.Error("waited for the keeper's lock")
+				}
+				release()
+				release = nil
+			}
+			claimed := func() bool {
+				all, err := f.k.claims()
+				return err == nil && slices.ContainsFunc(all, func(x claim) bool { return x.Sources })
+			}
+			if at == "the source's call" {
+				// during runs the daily run's last question, then what it lets go is the call.
+				m.during = func() { hold = true }
+				m.sent = after
+			} else {
+				m.onItems = func() {
+					if claimed() {
+						hold = true
+					}
+				}
+			}
+			f.ask = func(_ context.Context, to chatx.Destination, trigger, persona, prompt string) (string, error) {
+				*calls = append(*calls, asked{to, trigger, prompt})
+				if persona == SourcePersona("ja") || persona == SourcePersona("en") {
+					if at == "the records" {
+						after()
+					}
+					return sourceReply, nil
+				}
+				return aboutOne, nil
+			}
+			f.morning()
+			if gaveUp.Load() || len(*calls) != 2 {
+				t.Errorf("waited %v, calls %d", gaveUp.Load(), len(*calls))
 			}
 		})
 	}

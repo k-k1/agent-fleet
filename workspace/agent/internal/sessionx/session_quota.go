@@ -14,6 +14,10 @@ import (
 // Plane checks it for what the Console creates; a session that starts or resumes another one
 // talks to the Agent directly, so the Agent checks it too, and it is the one place that sees both.
 //
+// Lock order: sessionQuota.mu and spawnInflight.mu (the child slot and the count of starts,
+// session_spawn.go) are never held together. A spawn takes its slot first, lets that lock go, then
+// takes its place here; a refusal here gives the slot and the start back (claimPlace).
+//
 // Judging and reserving are one step under sessionQuota.mu. Every launch that adds a running
 // session claims a place, a person's included, so that two starts at once cannot both take the
 // last one. Only some are judged: a person's Start, and the input a person types into a stopped

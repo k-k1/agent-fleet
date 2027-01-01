@@ -146,7 +146,7 @@ func ChatAutoMemorySettings() string {
 // bypass=false means the permission prompt is NOT skipped (the user's choice per docs/log/76,
 // or a plan launch).
 func buildProgram(sid, model, effort, mode, label, forkFrom string, bypass bool) string {
-	return buildProgramPinned(nil, sid, model, effort, mode, label, forkFrom, bypass, false, "")
+	return buildProgramPinned(nil, sid, model, effort, mode, label, forkFrom, bypass, false, "", false)
 }
 
 // buildProgramPinned is buildProgram with a route's pin (routeSettingsPin) merged into the one
@@ -154,8 +154,9 @@ func buildProgram(sid, model, effort, mode, label, forkFrom string, bypass bool)
 // pointFork marks the first launch of a fork at a message: its transcript already exists by now
 // (MaterializeForkAt), so it takes the resume branch but is still a fresh start for the mode.
 // coordinator is the session's name when it was started as a project's coordinator, "" otherwise: it
-// adds that role's hooks.
-func buildProgramPinned(pin []string, sid, model, effort, mode, label, forkFrom string, bypass bool, pointFork bool, coordinator string, limitMode ...string) string {
+// adds that role's hooks. repository is a project's repository session, which gets the block back
+// after a compaction too.
+func buildProgramPinned(pin []string, sid, model, effort, mode, label, forkFrom string, bypass bool, pointFork bool, coordinator string, repository bool, limitMode ...string) string {
 	if override := os.Getenv("AGENT_SESSION_CMD"); override != "" {
 		return override
 	}
@@ -176,7 +177,7 @@ func buildProgramPinned(pin []string, sid, model, effort, mode, label, forkFrom 
 	// Appended after AGENT_CLAUDE_FLAGS so it cannot be overridden: closing the channel is
 	// the point, so no environment variable is left that would disable it.
 	settings := pinnedSettings(launchSettings(), pin)
-	if coordinator != "" {
+	if coordinator != "" || repository {
 		live := LiveSID(sid)
 		emptied := live != sid && len(rawJSONLPathsIn(live, session.CWDForUUID(sid))) == 0
 		settings = withProjectHooks(settings, coordinator, emptied)

@@ -21,16 +21,27 @@ import (
 // at boot.
 func InstallProjectBlock() { agents.ProjectBlock = blockAfterCompaction }
 
-// blockAfterCompaction is the block the current coordinator name was started with: what the project
-// says now is for new sessions (ADR 0158 decision 7). Every other session has none, a former
-// coordinator and a fork of one included.
+// blockAfterCompaction is the block name was started with, its role included: what the project says
+// now is for new sessions (ADR 0158 decision 7). Only the current coordinator and a repository
+// session have one; a former coordinator, a fork and a worker have none.
 func blockAfterCompaction(name string) (string, error) {
 	m, st := session.ReadMetaState(name)
 	if st == session.MetaUnreadable {
 		return "", fmt.Errorf("the record of session %s could not be read", name)
 	}
-	if is, err := isCoordinator(m); !is || err != nil {
+	is, err := isCoordinator(m)
+	if err != nil {
 		return "", err
+	}
+	if !is {
+		if repositorySessionOf(m) == "" {
+			return "", nil
+		}
+		r, _, err := repositoryBlocks.Load(name)
+		if errors.Is(err, fstore.ErrDamaged) || r.Project != m.ProjectID {
+			return "", nil
+		}
+		return r.Block, err
 	}
 	p, _, err := projectPrompts.Load(name)
 	if errors.Is(err, fstore.ErrDamaged) {

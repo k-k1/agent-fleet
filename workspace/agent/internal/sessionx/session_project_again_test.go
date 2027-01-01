@@ -80,7 +80,10 @@ func TestTheCoordinatorGetsItsBlockAgain(t *testing.T) {
 	}
 	want(member["name"].(string), "")
 	child := p.child(first.Name, nil)
-	want(child.Name, "")
+	// The coordinator's child is a repository session: it gets its own text, not the coordinator's.
+	if b, err := blockAfterCompaction(child.Name); !strings.Contains(b, "you look after this project's work") || strings.Contains(b, "you do not implement") || err != nil {
+		t.Errorf("the repository session gets %q, %v", b, err)
+	}
 	second := p.coordinator(map[string]any{"coordinator_replaces": first.Name})
 	want(first.Name, "")
 	if b, err := blockAfterCompaction(second.Name); !strings.Contains(b, "Changed.") || err != nil {

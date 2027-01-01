@@ -101,6 +101,10 @@ var Entries = []string{
 	// Which session coordinates each project (sessionx session_coordinator.go). Introduced directly
 	// under AgentStateDir.
 	"project-coordinator",
+	// The starts counted for a project's tree, and the role text of a repository session (sessionx
+	// session_repository.go). Introduced directly under AgentStateDir.
+	"project-starts",
+	"session-project-role",
 	// Siblings still to be told that a session was started in their working copy (sessionx
 	// shared_copy_notice.go). Introduced directly under AgentStateDir.
 	"shared-copy-notice",

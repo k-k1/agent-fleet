@@ -266,6 +266,14 @@ A shell command still writes anywhere. The limits prevent a slip and are no boun
 
 With no child slot left, the coordinator first archives the children that finished, and only then tells the member and waits. The fixed role text says so.
 
+## Note 2027-01-02: the coordinator gives each repository one session, which runs its workers ([0073](0073-session-spawned-sessions.md), #7626)
+
+A child the coordinator starts into the project is a repository session. Its block carries a short fixed role: it may start workers, follows and archives them, and reports to the coordinator. The coordinator's role text says to start one session per repository and no workers of its own. Workers that run in a listed repository join the project and get the block. Only the coordinator's role is presented again after a compaction.
+
+## Note 2027-01-02 (later): the repository session's text after a compaction (#7626)
+
+It is given again on the coordinator's path: claude's `SessionStart` hook in Terminal (CLI) (without the edit guard) and the injection into a Managed Codex thread. A repository session of any other kind or execution method does not get it back; its tool descriptions and refusals still say what it may do. One recreated or started without a task never had the text and gets none. The Console labels a repository session and, under its name, its workers.
+
 ## Note 2027-01-02: a reset keeps the session, and the chat marks it (#7632)
 
 The owner decided that a coordinator's conversation can be reset while it stays the same session. This note covers the first step, `/clear` typed in Claude Code; the button, Codex and the handover note follow.

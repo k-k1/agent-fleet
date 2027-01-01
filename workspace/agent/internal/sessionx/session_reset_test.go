@@ -143,3 +143,22 @@ func TestTheCoordinatorGetsItsBlockAfterAReset(t *testing.T) {
 		t.Errorf("a session with no block got %q", out)
 	}
 }
+
+// A repository session has a block after a compaction, so a reset gives it back too.
+func TestTheRepositorySessionGetsItsBlockAfterAReset(t *testing.T) {
+	project := repoSessionEnv(t)
+	writeCoordinatorRef(project, coordinatorRef{})
+	cfg := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	m := readChildMeta(t, "repo")
+	m.Kind = session.KindClaude
+	saveMeta(t, m)
+	if err := repositoryBlocks.Write("repo", repositoryBlock{Project: project, Block: "Look after app."}); err != nil {
+		t.Fatal(err)
+	}
+	writeLog(t, cfg, session.UUID(m.Dir, m.Name), "one")
+	t.Setenv("AF_SESSION_NAME", "repo")
+	if out := runHook(t, clearedSID, "clear", "0"); !strings.Contains(out, "Look after app.") {
+		t.Errorf("after /clear the repository session got %q", out)
+	}
+}

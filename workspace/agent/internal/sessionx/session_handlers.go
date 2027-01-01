@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -699,7 +700,9 @@ type CreateReq struct {
 	// projectID, projectStill and projectPrompt are what that route checked and composed. Unexported
 	// like mcp.
 	projectID     string
-	underProjects []string    // a move's, from its source (session.Meta.UnderProjects)
+	underProjects []string // a move's, from its source (session.Meta.UnderProjects)
+	// lineage is the unattended parent a move carries to its target (forkLineage).
+	lineage       string
 	projectStill  func() bool // projectx.Launch.Still
 	projectPrompt *projectPrompt
 	coordinator   bool
@@ -1014,13 +1017,17 @@ func createSession(w http.ResponseWriter, r *http.Request, req CreateReq) {
 		return
 	}
 	defer c.settleClaim()
-	if !c.checkDraft() || !c.refuseStart() || !c.claimCoordinator() {
+	if !c.checkDraft() || !c.refuseStart() {
 		return
 	}
-	// The failure net for a reserved slot: every path that ends without a meta. A no-op for a
-	// create that is not a spawn.
+	// The failure net for the reservations refuseStart took: registered before anything else can
+	// refuse, so that no path keeps a place without a session. The slot is a no-op for a create
+	// that is not a spawn.
 	defer c.slot.release()
 	defer func() { c.place.release() }()
+	if !c.claimCoordinator() {
+		return
+	}
 	// Held from the space's busy test until the meta is published, or the create gives up.
 	defer c.releaseSpaceLaunch()
 	defer c.releaseQueueDir()
@@ -2191,7 +2198,7 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 		CreatedAt: time.Now().Format(time.RFC3339), SSM: m.SSM,
 		// recreate means "make the same slot again, empty", so the origin is inherited (ADR 0029 §6).
 		Origin: session.OriginOf(m), OriginConv: m.OriginConv, OriginSession: m.OriginSession,
-		ChildStarts: m.ChildStarts, ArchiveKept: m.ArchiveKept,
+		ChildStarts: m.ChildStarts, ArchiveKept: m.ArchiveKept, RepositorySessionOf: m.RepositorySessionOf,
 		// The same slot keeps its studio (ADR 0100 decision 2); rebindStudioOnRecreate below moves
 		// the studio's own `session` over, or drops this copy when it cannot.
 		Studio: m.Studio, ProjectID: m.ProjectID, UnderProjects: projectsAbove(m),
@@ -2205,6 +2212,11 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 	// The new slot takes the studio over before it launches, for the same reason as a create;
 	// a launch that fails hands it back to the old slot.
 	rebindStudioOnRecreate(&newMeta, m.Name)
+	if r, ok := repositoryBlocks.Read(m.Name); ok && newMeta.RepositorySessionOf != "" {
+		if err := repositoryBlocks.Write(newMeta.Name, r); err != nil {
+			log.Printf("keep the role text of %s: %v", newMeta.Name, err)
+		}
+	}
 	writeFailure := func(ref SpawnRefusal) {
 		if newMeta.Studio != "" && imagegen.BindStudioSession != nil {
 			_, _ = imagegen.BindStudioSession(newMeta.Studio, m.Name, newMeta.Name)

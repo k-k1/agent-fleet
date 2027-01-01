@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -576,18 +577,18 @@ func TestADecisionWhileTheDailyRunIsAskedStopsTheCall(t *testing.T) {
 // A save, a delete and a read's result are counted.
 func TestTheStoreCountsItsWrites(t *testing.T) {
 	e := newEnv(t)
-	was := sendgen.Decisions()
+	mark := marked(t, sendgen.Decisions)
 	v := e.saved(t, call("events", `{}`))
-	if sendgen.Decisions() == was {
+	if mark.Stayed() {
 		t.Error("a save is not counted")
 	}
 	e.later()
-	all, was := sendgen.All(), sendgen.Decisions()
+	all, decisions := marked(t, sendgen.All), marked(t, sendgen.Decisions)
 	e.one(t)
-	if sendgen.All() == all || sendgen.Decisions() != was {
-		t.Errorf("a read: all %d -> %d, decisions %d -> %d", all, sendgen.All(), was, sendgen.Decisions())
+	if all.Stayed() || !decisions.Stayed() {
+		t.Errorf("a read: all %v, decisions %v", all.Stayed(), decisions.Stayed())
 	}
-	if err := e.Delete(v.ID); err != nil || sendgen.Decisions() == was {
+	if err := e.Delete(v.ID); err != nil || decisions.Stayed() {
 		t.Errorf("a delete is not counted: %v", err)
 	}
 }
@@ -608,5 +609,130 @@ func TestATooSoonReadDoesNotPassAnOlderResultOff(t *testing.T) {
 	}
 	if out, _ := e.Daily(context.Background(), nil); out[0].Reason != ReasonTooSoon || out[0].Mark != "" {
 		t.Errorf("too soon: %+v", out)
+	}
+}
+
+// A source deleted while its server lists the tools is not called.
+func TestASourceDeletedBeforeItsCallIsNotCalled(t *testing.T) {
+	for name, read := range map[string]func(*env) ([]Outcome, error){
+		"refresh": func(e *env) ([]Outcome, error) { return e.Refresh(context.Background()) },
+		"daily": func(e *env) ([]Outcome, error) {
+			return e.Daily(context.Background(), func() bool { return false })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			v := e.saved(t, call("events", `{}`))
+			calls := len(e.fake.called())
+			e.later()
+			var once sync.Once
+			e.fake.set(func() {
+				e.fake.onList = func() {
+					once.Do(func() {
+						if err := e.Delete(v.ID); err != nil {
+							t.Error(err)
+						}
+					})
+				}
+			})
+			out, err := read(e)
+			if err != nil || out[0].Status != StatusSkipped || len(e.fake.called()) != calls {
+				t.Errorf("%+v %v, called %v", out, err, e.fake.called())
+			}
+		})
+	}
+}
+
+func marked(t *testing.T, take func(context.Context) (sendgen.Mark, error)) sendgen.Mark {
+	t.Helper()
+	m, err := take(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// The switch turned off right after the last look at it stops a Refresh too.
+func TestARefreshIsHeldAgainstWhatWasDecided(t *testing.T) {
+	e := newEnv(t)
+	e.saved(t, call("events", `{}`))
+	calls := len(e.fake.called())
+	e.later()
+	var listed, turned atomic.Bool
+	e.fake.set(func() { e.fake.onList = func() { listed.Store(true) } })
+	was := e.Allowed
+	e.Allowed = func() bool {
+		on := was()
+		if listed.Load() && turned.CompareAndSwap(false, true) {
+			defer sendgen.Decide()()
+			e.change(func() { e.on = false })
+		}
+		return on
+	}
+	out, err := e.Refresh(context.Background())
+	if err != nil || out[0].Status != StatusSkipped || len(e.fake.called()) != calls {
+		t.Errorf("%+v %v, called %v", out, err, e.fake.called())
+	}
+}
+
+// A read given up while a decision is being written comes back without calling.
+func TestAReadDoesNotOutliveItsContextForAWrite(t *testing.T) {
+	e := newEnv(t)
+	e.saved(t, call("events", `{}`))
+	calls := len(e.fake.called())
+	e.later()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var once sync.Once
+	var end func()
+	e.fake.set(func() {
+		e.fake.onList = func() {
+			once.Do(func() {
+				end = sendgen.Decide()
+				time.AfterFunc(200*time.Millisecond, cancel)
+			})
+		}
+	})
+	done := make(chan []Outcome)
+	go func() { out, _ := e.Daily(ctx, func() bool { return false }); done <- out }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Error("waited for the write")
+		defer func() { <-done }()
+	}
+	end()
+	if len(e.fake.called()) != calls {
+		t.Errorf("called: %v", e.fake.called())
+	}
+}
+
+// The wait for a decision being written is part of the call's time, whatever the caller allows.
+func TestAReadWaitsForAWriteNoLongerThanItsCall(t *testing.T) {
+	e := newEnv(t)
+	e.saved(t, call("events", `{}`))
+	calls := len(e.fake.called())
+	e.later()
+	old := callTimeout
+	defer func() { callTimeout = old }()
+	callTimeout = 500 * time.Millisecond
+	var once sync.Once
+	var end func()
+	e.fake.set(func() { e.fake.onList = func() { once.Do(func() { end = sendgen.Decide() }) } })
+	done := make(chan []Outcome)
+	go func() { out, _ := e.Daily(context.Background(), func() bool { return false }); done <- out }()
+	select {
+	case out := <-done:
+		if out[0].Status == StatusRead {
+			t.Errorf("%+v", out)
+		}
+		end()
+	case <-time.After(5 * time.Second):
+		t.Error("waited past the call's time")
+		end()
+		<-done
+	}
+	if len(e.fake.called()) != calls {
+		t.Errorf("called: %v", e.fake.called())
 	}
 }

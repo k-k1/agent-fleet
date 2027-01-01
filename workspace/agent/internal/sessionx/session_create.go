@@ -104,6 +104,11 @@ type createRun struct {
 	childCopy bool
 	// childBlock is the project's text for a child that joins its coordinator's project (joinProject).
 	childBlock string
+	// repositorySession marks a child the coordinator started into its project (Meta.RepositorySessionOf).
+	repositorySession bool
+	// fromRepository: the caller was a repository session when this create was judged. It has to be
+	// one still just before the launch.
+	fromRepository bool
 	// sharedSiblings are the parent's other children in the working copy this spawn was let into
 	// (spawnChildWorkingCopy); each is told once the child exists (queueSharedCopyNotice).
 	sharedSiblings []sharedSibling
@@ -299,6 +304,9 @@ func (c *createRun) refuseSpawnStart() bool {
 	// The working-copy check is not here: it needs the RESOLVED dir (stage 6), not the raw one.
 	if c.spawnParent == "" {
 		return true
+	}
+	if m, ok := session.ReadMeta(c.spawnParent); ok {
+		c.fromRepository = m.RepositorySessionOf != ""
 	}
 	if ref := SpawnCreateRefusal(c.spawnParent, c.req.Kind); ref != nil {
 		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
@@ -877,6 +885,9 @@ func (c *createRun) identify() bool {
 		}
 	}
 	c.origin, c.originConv, c.originSession = CreateOrigin(req)
+	if req.lineage != "" {
+		c.origin, c.originSession = session.OriginHandoff, req.lineage
+	}
 	return true
 }
 
@@ -901,6 +912,9 @@ func (c *createRun) armMeta() (session.Meta, bool) {
 		MuseContributorMode: contributorModeOn(c.kind),
 	}
 	meta.FromMCP = req.AssistantDraft != nil || req.fromMCP
+	if c.repositorySession {
+		meta.RepositorySessionOf = req.projectID
+	}
 	if req.coordinator {
 		meta.CoordinatorKey = newCoordinatorKey()
 	}
@@ -998,12 +1012,17 @@ func (c *createRun) publish(m session.Meta) bool {
 	if !c.storeProjectPrompt(m) {
 		return false
 	}
+	if c.repositorySession {
+		if err := repositoryBlocks.Write(m.Name, repositoryBlock{Project: m.ProjectID, Block: c.childBlock}); err != nil {
+			log.Printf("keep the role text of %s: %v", m.Name, err) // it only misses it after a compaction
+		}
+	}
 	write := c.slot.publish
 	if c.req.name != "" {
 		write = writeMoveTargetMeta
 	}
 	if err := persistLaunchedMeta(m, write); err != nil {
-		projectPrompts.Remove(m.Name)
+		RemoveProjectPrompt(m.Name)
 		httpx.WriteErr(c.w, http.StatusInternalServerError, errCodeMetaWriteFailed, err.Error())
 		return false
 	}
@@ -1097,6 +1116,13 @@ func (c *createRun) launch(meta session.Meta) {
 		unbindStudioAfterFailedLaunch(c.studio, name)
 		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
 		return
+	}
+	if c.fromRepository {
+		if ref := spawnDepthRefusal(c.spawnParent); ref != nil || repositorySessionOf(parentMeta(c.spawnParent)) == "" {
+			unbindStudioAfterFailedLaunch(c.studio, name)
+			httpx.WriteErr(c.w, http.StatusConflict, "spawn_depth", c.spawnParent+" はリポジトリ担当ではなくなったため、子セッションを起こせません")
+			return
+		}
 	}
 	// dropLedger forgets the ledger armed below when the start itself failed, so no session
 	// came of the create. Publication failures also discard it; no first prompt was sent.

@@ -13,7 +13,7 @@ import (
 func TestOnlyACoordinatorHasTheProjectHooks(t *testing.T) {
 	t.Setenv("AGENT_SESSION_CMD", "")
 	for _, coordinator := range []bool{false, true} {
-		program := buildProgramPinned([]string{"TEST_ROUTE=kept"}, "sid", "", "", "", "", "", true, false, map[bool]string{true: "coord"}[coordinator], "af")
+		program := buildProgramPinned([]string{"TEST_ROUTE=kept"}, "sid", "", "", "", "", "", true, false, map[bool]string{true: "coord"}[coordinator], false, "af")
 		settings := launchSettingsOf(t, strings.ReplaceAll(program, `'\''`, `\u0027`)) // the helper reads up to the next quote
 		b, _ := json.Marshal(settings["hooks"])
 		if got := strings.Count(string(b), ProjectHookSubcommand); got != map[bool]int{true: ProjectParts}[coordinator] {

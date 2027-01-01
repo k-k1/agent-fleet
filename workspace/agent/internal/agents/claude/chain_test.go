@@ -202,7 +202,7 @@ func TestOnlyAnEmptiedLaunchHooksStartup(t *testing.T) {
 	cfg := isolateSlot(t)
 	writeConversation(t, cfg, testSlotSID, userRow("a1", "2027-01-01T00:00:00Z", "one"))
 	launch := func() string {
-		return buildProgramPinned(nil, testSlotSID, "", "", "", "", "", true, false, "coord")
+		return buildProgramPinned(nil, testSlotSID, "", "", "", "", "", true, false, "coord", false)
 	}
 	if got := launch(); strings.Contains(got, "startup") {
 		t.Errorf("an ordinary resume hooks startup: %s", got)

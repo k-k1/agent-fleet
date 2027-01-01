@@ -311,9 +311,10 @@ func fleetSpawnTools() []toolSpec {
 						"session's working copy cannot be shared, and if the refusal repeats with the flag, do not retry - use a worktree. " +
 						"Limits: at most " + strconv.Itoa(session.SpawnChildLimit()) + " children at a time (a slot frees when you archive a " +
 						"finished child with archive_child_session, when the user deletes or archives it" + stoppedChildExpiryClause() + " - list_child_sessions shows what " +
-						"you have), a session you started cannot start its own, at most " + strconv.Itoa(session.SpawnStartsPerMember) + " starts " +
-						"between two messages of your user, and shell sessions cannot be started " +
-						"from here. " +
+						"you have). A session you started cannot start its own, with one exception: in a project, the sessions the " +
+						"coordinator starts into the project look after a repository and may start workers, which start none. At most " +
+						strconv.Itoa(session.SpawnStartsPerMember) + " starts between two messages of your user (in a project, " +
+						"counted over the coordinator's whole tree), and shell sessions cannot be started from here. " +
 						"You are NOT told when it finishes: poll get_session_status, or leave report_back on and it " +
 						"sends you one message when it is done. " +
 						"Children outlive you, so before your last turn list them and tell your user which ones you " +
@@ -540,6 +541,8 @@ func fleetSpawnTools() []toolSpec {
 						"lastTurnEndAt separates a child that FINISHED from one that never started - idle means both. It " +
 						"is absent while a child is mid-turn and after a restart. inputNotDelivered: true means the last " +
 						"message never reached the child's CLI, so it is idle without having run a turn: send it again. " +
+						"A project's coordinator also gets, under each child, the workers that child started (state only: you " +
+						"cannot steer, read or archive them; the child does). " +
 						"Archived sessions are not listed and hold no slot. startsLeft is how many more you may start before " +
 						"your user writes to you again.",
 					"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},

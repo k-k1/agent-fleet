@@ -21,3 +21,12 @@ func TestWithRole(t *testing.T) {
 		t.Errorf("the task is %q", got)
 	}
 }
+
+// A block that carries an earlier wording of the role gets the current one in its place.
+func TestWithRoleReplacesAnEarlierWording(t *testing.T) {
+	block := Block(Project{ID: "prj_1", Name: "x", Instructions: "Keep both."}, nil)
+	old := strings.TrimSuffix(block, blockClose) + roleStart + ", and you do not implement.\n- An older line.\n" + blockClose
+	if got := WithRole(old); got != WithRole(block) {
+		t.Errorf("the block is %q", got)
+	}
+}

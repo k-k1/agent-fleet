@@ -83,6 +83,8 @@ export const projects: Record<keyof typeof jaProjects, string> = {
   "pjx.view_open": "Open",
   "pjx.view_open_of": "Open the view of {name}",
   "pjx.view_talk": "Conversation",
+  "pjx.level_repository": "Repository session",
+  "pjx.level_worker": "Worker of {name}",
   "pjx.view_sessions": "Sessions",
   "pjx.view_switch": "What to show",
   "pjx.view_empty": "No sessions yet.",
