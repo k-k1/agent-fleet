@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -576,18 +577,18 @@ func TestADecisionWhileTheDailyRunIsAskedStopsTheCall(t *testing.T) {
 // A save, a delete and a read's result are counted.
 func TestTheStoreCountsItsWrites(t *testing.T) {
 	e := newEnv(t)
-	was := sendgen.Decisions()
+	mark := sendgen.Decisions()
 	v := e.saved(t, call("events", `{}`))
-	if sendgen.Decisions() == was {
+	if mark.Stayed() {
 		t.Error("a save is not counted")
 	}
 	e.later()
-	all, was := sendgen.All(), sendgen.Decisions()
+	all, decisions := sendgen.All(), sendgen.Decisions()
 	e.one(t)
-	if sendgen.All() == all || sendgen.Decisions() != was {
-		t.Errorf("a read: all %d -> %d, decisions %d -> %d", all, sendgen.All(), was, sendgen.Decisions())
+	if all.Stayed() || !decisions.Stayed() {
+		t.Errorf("a read: all %v, decisions %v", all.Stayed(), decisions.Stayed())
 	}
-	if err := e.Delete(v.ID); err != nil || sendgen.Decisions() == was {
+	if err := e.Delete(v.ID); err != nil || decisions.Stayed() {
 		t.Errorf("a delete is not counted: %v", err)
 	}
 }
@@ -608,5 +609,36 @@ func TestATooSoonReadDoesNotPassAnOlderResultOff(t *testing.T) {
 	}
 	if out, _ := e.Daily(context.Background(), nil); out[0].Reason != ReasonTooSoon || out[0].Mark != "" {
 		t.Errorf("too soon: %+v", out)
+	}
+}
+
+// A source deleted while its server lists the tools is not called.
+func TestASourceDeletedBeforeItsCallIsNotCalled(t *testing.T) {
+	for name, read := range map[string]func(*env) ([]Outcome, error){
+		"refresh": func(e *env) ([]Outcome, error) { return e.Refresh(context.Background()) },
+		"daily": func(e *env) ([]Outcome, error) {
+			return e.Daily(context.Background(), func() bool { return false })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			v := e.saved(t, call("events", `{}`))
+			calls := len(e.fake.called())
+			e.later()
+			var once sync.Once
+			e.fake.set(func() {
+				e.fake.onList = func() {
+					once.Do(func() {
+						if err := e.Delete(v.ID); err != nil {
+							t.Error(err)
+						}
+					})
+				}
+			})
+			out, err := read(e)
+			if err != nil || out[0].Status != StatusSkipped || len(e.fake.called()) != calls {
+				t.Errorf("%+v %v, called %v", out, err, e.fake.called())
+			}
+		})
 	}
 }

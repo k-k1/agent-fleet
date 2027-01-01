@@ -127,13 +127,20 @@ func (s *Service) readOne(ctx context.Context, src Source, daily bool, paused fu
 		// only the count of what was decided here meanwhile. A change of the registry or the
 		// sign-in at the moment of that call is not seen (ADR 0159's note).
 		decided := sendgen.Decisions()
-		if err := s.bound(src.ServerID, src.ServerHash, src.SignIn); err != nil || paused == nil {
+		if err := s.bound(src.ServerID, src.ServerHash, src.SignIn); err != nil {
 			return err
+		}
+		// The server may have been long in listing its tools: the call is for the save claimed.
+		if !s.stillSaved(src) {
+			return Failure(ReasonBusy)
+		}
+		if paused == nil {
+			return nil
 		}
 		if paused() {
 			return Failure(ReasonDailyPaused)
 		}
-		if sendgen.Decisions() != decided {
+		if !decided.Stayed() {
 			return Failure(ReasonBusy)
 		}
 		return nil
@@ -222,6 +229,18 @@ func (s *Service) release(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.reading, id)
+}
+
+// stillSaved reports whether the save of src is still there to be read.
+func (s *Service) stillSaved(src Source) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, err := s.loadLocked()
+	if err != nil {
+		return false
+	}
+	i := f.index(src.ID)
+	return i >= 0 && f.Sources[i].SavedAt == src.SavedAt && f.Sources[i].Stopped == ""
 }
 
 // update changes the stored source, unless it was deleted or saved again since src was read.
