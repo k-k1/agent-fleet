@@ -9,7 +9,9 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentroutes"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
@@ -424,5 +426,39 @@ func TestAgentUsageKeepsTheReadableOnes(t *testing.T) {
 	res, _ := all.ResolveByMembership(context.Background(), "", "")
 	if text, err := New(all).agentUsageText(context.Background(), res, nil); err == nil {
 		t.Errorf("every read failed, want an error, got %s", text)
+	}
+}
+
+// usageBarrierCP holds every Agent read until want of them have arrived.
+type usageBarrierCP struct {
+	hidingCP
+	want    int32
+	arrived *atomic.Int32
+	all     chan struct{}
+}
+
+func (c usageBarrierCP) AgentText(context.Context, runtime.Runtime, string, string, []byte) (string, error) {
+	if c.arrived.Add(1) == c.want {
+		close(c.all)
+	}
+	select {
+	case <-c.all:
+		return `{"ok":true}`, nil
+	case <-time.After(2 * time.Second):
+		return "", errors.New("the other reads never started")
+	}
+}
+
+// The hosted tool reads side by side, so hung reads cost one client timeout and not one each.
+func TestAgentUsageReadsSideBySide(t *testing.T) {
+	base := newMemCP(t, memStore(t), "running")
+	cp := usageBarrierCP{hidingCP: hidingCP{memCP: base}, want: 3, arrived: &atomic.Int32{}, all: make(chan struct{})}
+	res, _ := cp.ResolveByMembership(context.Background(), "", "")
+	text, err := New(cp).agentUsageText(context.Background(), res, nil)
+	if err != nil || strings.Contains(text, `"error"`) {
+		t.Fatalf("reads were not concurrent: %s %v", text, err)
+	}
+	if n := cp.arrived.Load(); n != 3 {
+		t.Fatalf("control: %d reads, want 3 (%s)", n, text)
 	}
 }
