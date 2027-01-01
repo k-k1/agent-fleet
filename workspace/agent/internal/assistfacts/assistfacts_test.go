@@ -44,6 +44,7 @@ type world struct {
 	// onAnswer runs while a session's log is read.
 	onAnswer   func(name string)
 	away       map[string]bool
+	fromMCP    map[string]bool
 	authEnded  map[string]bool
 	kinds      map[string]string
 	kindErr    map[string]error
@@ -67,7 +68,7 @@ type answered struct {
 func newWorld(t *testing.T) (*world, *Collector) {
 	w := &world{now: time.Date(2026, 12, 26, 3, 0, 0, 0, time.UTC), asks: map[string]sessionx.Ask{},
 		ends: map[string]status.TurnEndRead{}, starts: map[string]string{}, forks: map[string]bool{}, convs: map[string]string{}, answers: map[string]answered{},
-		away: map[string]bool{}, authEnded: map[string]bool{}, kinds: map[string]string{}, kindErr: map[string]error{},
+		away: map[string]bool{}, fromMCP: map[string]bool{}, authEnded: map[string]bool{}, kinds: map[string]string{}, kindErr: map[string]error{},
 		copies: map[string]gitx.CopyFacts{}, copyErr: map[string]error{}, oauth: map[string]mcpreg.OAuthStatus{},
 		ledger: filepath.Join(t.TempDir(), "facts", "ledger.json")}
 	return w, w.collector()
@@ -82,7 +83,7 @@ func (w *world) collector() *Collector {
 			}
 			l := sessionx.Listing{Rows: w.rows, Metas: map[string]session.Meta{}, Unreadable: w.unreadable}
 			for _, s := range w.rows {
-				m := session.Meta{Name: s.Name, Dir: s.Dir, Kind: s.Kind, Driver: s.Driver, CreatedAt: s.CreatedAt}
+				m := session.Meta{Name: s.Name, Dir: s.Dir, Kind: s.Kind, Driver: s.Driver, CreatedAt: s.CreatedAt, FromMCP: w.fromMCP[s.Name]}
 				if w.forks[s.Name] {
 					m.ForkFrom = "source"
 				}
@@ -1311,5 +1312,29 @@ func TestAnEarlierAgentsLedgerIsOnlyTheStart(t *testing.T) {
 	collect(t, now)
 	if !l.Over(old.Key, kept) {
 		t.Error("the occurrence is over")
+	}
+}
+
+// A session told what an MCP server answered is quoted to no model, asking or done.
+func TestNoExtractOfASessionFromAnMCPResult(t *testing.T) {
+	w, c := newWorld(t)
+	at := w.now.Add(-time.Hour).Format(time.RFC3339)
+	for _, name := range []string{"asks-marked", "done-marked", "done-plain"} {
+		row := session.Session{Name: name, Kind: "claude", Alive: true, State: "idle", CreatedAt: w.now.Add(-48 * time.Hour).Format(time.RFC3339)}
+		if name == "asks-marked" {
+			row.State = "question"
+			w.asks[name] = sessionx.Ask{Kind: "question", Put: "1"}
+		}
+		w.rows = append(w.rows, row)
+		w.ends[name] = status.TurnEndRead{Rev: "r", At: at}
+		w.answers[name] = answered{FinalAnswer: agents.FinalAnswer{Text: "Done.", At: w.now.Add(-time.Hour)}}
+	}
+	w.fromMCP["asks-marked"], w.fromMCP["done-marked"] = true, true
+	var got []string
+	for _, e := range collect(t, c).Extracts {
+		got = append(got, e.Session)
+	}
+	if !slices.Equal(got, []string{"done-plain"}) {
+		t.Errorf("quoted %v", got)
 	}
 }

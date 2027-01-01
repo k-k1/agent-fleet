@@ -20,6 +20,7 @@ var fleetSpawnToolNames = []string{
 	"create_session", "list_child_sessions", "list_repos", "list_models", "get_agent_usage",
 	"get_session_output", "stop_session", "stop_session_after_turn", "resume_session",
 	"rename_child_session",
+	"archive_child_session",
 }
 
 func withFleetSpawn(t *testing.T, on bool) {
@@ -432,6 +433,7 @@ func TestFleetSpawnToolsAreCallableNotJustAdvertised(t *testing.T) {
 		"stop_session_after_turn": {"name": "mine"},
 		"resume_session":          {"name": "mine"},
 		"rename_child_session":    {"name": "mine", "title": "the renamed task"},
+		"archive_child_session":   {"name": "mine"},
 	}
 	for _, name := range fleetSpawnToolNames {
 		a, _ := json.Marshal(args[name])

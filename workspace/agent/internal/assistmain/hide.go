@@ -16,6 +16,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 )
 
 // hides is what the member put out of sight (ADR 0159 decision 6). What it covers is in no message and
@@ -204,7 +205,7 @@ func (v Voice) extracts(all []assistfacts.Extract, facts []Fact, threads []Threa
 			continue
 		}
 		if i := slices.IndexFunc(threads, func(t Thread) bool { return t.Session == e.Session && !t.Gone }); i >= 0 {
-			if v.lapsed(threads[i].From) || v.hides.tells(threads[i].From, now) {
+			if v.lapsed(threads[i].From) || v.hides.tells(threads[i].From, now) || slices.Contains(threads[i].From, mcpResult) {
 				continue
 			}
 			if threads[i].From == nil {
@@ -323,6 +324,7 @@ func (k *Keeper) readHides() (hides, error) {
 }
 
 func (k *Keeper) saveHides(h hides) error {
+	defer sendgen.Decide()()
 	b, err := json.Marshal(h)
 	if err == nil {
 		err = fstore.WriteFileAtomic(k.hidesPath(), b, 0o600)

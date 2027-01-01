@@ -24,6 +24,16 @@ const StopArmMaxAge = 6 * time.Hour
 // prompt leaving the queue) cannot always reach the record. It is set once at boot.
 var RunStopStands func(session, run string) bool
 
+// StopArmKey is the identity of the arm set on m, which a stop judged for one arm compares before it
+// acts. Arm times have second precision, so two arms can share one. An arm stored without an id is
+// known by its time, and matches only itself unchanged.
+func StopArmKey(m Meta) string {
+	if m.StopArmID != "" {
+		return "id:" + m.StopArmID
+	}
+	return "at:" + m.StopAfterTurnAt
+}
+
 // StopArmedAt reports when the session was armed to stop at the end of its turn, and whether
 // that arm is still live at now. An unparseable value reads as not armed: the instant is the
 // lower bound the completion evidence is cut by, and an arm with no usable bound could be

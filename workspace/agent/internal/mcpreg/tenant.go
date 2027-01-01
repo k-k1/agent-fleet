@@ -46,6 +46,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cpurl"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/redirectpolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 )
 
 // TenantPollInterval is how often the agent re-pulls the distributed set. Five minutes
@@ -404,6 +405,7 @@ func writeTenantCacheWith(servers []ServerDef, fetchedAt int64, sw tenantSwitche
 	// 0600: the cache holds the tenant's header values in plaintext (docs/log/48 §5.1 —
 	// unavoidable, since the CLIs have to be able to read them; the mitigation is the
 	// mode and staying inside home).
+	defer sendgen.Decide()() // the tenant switches are in it
 	return tenantCacheWrite(tenantCachePath(), b, 0o600)
 }
 

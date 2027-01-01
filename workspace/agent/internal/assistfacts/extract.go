@@ -76,8 +76,8 @@ func (c *Collector) extracts(ctx context.Context, v *view, facts []Fact) (out []
 		name := f.Sessions[0].Name
 		// A session that was moved away or archived while the other sources were read is no longer
 		// this workspace's to quote.
-		if !v.r.Current(v.metas[name]) {
-			continue
+		if !v.r.Current(v.metas[name]) || v.metas[name].FromMCP {
+			continue // also one told what an MCP server answered
 		}
 		if len(out) == maxExtracts {
 			left++
@@ -157,7 +157,7 @@ func (v *view) finished() []ended {
 	var out []ended
 	for _, s := range v.rows {
 		m, known := v.metas[s.Name]
-		if !known || gone(s) || stateless(s) || busy(s) || waitReason(s) != "" {
+		if !known || m.FromMCP || gone(s) || stateless(s) || busy(s) || waitReason(s) != "" {
 			continue
 		}
 		if end := v.ends[s.Name].At; end != "" {

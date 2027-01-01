@@ -98,7 +98,7 @@ func wireArchivedRow(m session.Meta) session.Session {
 		Display: session.Display(m), Color: m.Color, Label: m.Label,
 		Started: startedLabel(m), CreatedAt: m.CreatedAt, Branch: m.Branch,
 		Resumable: stoppedResumable(m),
-		Locked:    m.Locked, Archived: m.Archived, ArchivedAt: m.ArchivedAt,
+		Locked:    m.Locked, Archived: m.Archived, ArchivedAt: m.ArchivedAt, ArchivedBy: m.ArchivedBy,
 		Origin: session.OriginOf(m), OriginSession: m.OriginSession, ScheduleID: m.ScheduleID, QueueCategoryID: m.QueueCategoryID,
 		ProjectID: m.ProjectID, QueueDelivery: m.QueueDelivery,
 	}
@@ -173,7 +173,7 @@ func wireSession(m session.Meta, alive bool) session.Session {
 		BackgroundBusy: li.BackgroundBusy, BackgroundBusyReason: li.BackgroundBusyReason,
 		Context: li.Context, LastSay: li.LastSay, TokenSpends: li.TokenSpends,
 		LastAnswerAt: f.answerAt, LastAnswerModel: f.answerModel, SelectedModel: selectedModelOf(m),
-		Locked: m.Locked, Archived: m.Archived,
+		Locked: m.Locked, Archived: m.Archived, ChildStarts: m.ChildStarts,
 		KeepAwakeUntil: m.KeepAwakeUntil, StopAfterTurnAt: stopArmVisible(m),
 		SpendCapUSD: m.SpendCapUSD, SpendCapHitAt: m.SpendCapHitAt,
 		LastTurnEndAt: turnEnd.At, LastTurnEndReason: turnEndReason,

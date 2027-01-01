@@ -67,10 +67,11 @@ var successVolatile = []struct {
 	re   *regexp.Regexp
 	with string
 }{
-	{regexp.MustCompile(` @\d{4}-\d{4}`), " @$$STAMP"},           // the default title's MMDD-HHMM
-	{regexp.MustCompile(`\d{2}/\d{2} \d{2}:\d{2}`), "$$STARTED"}, // startedLabel
-	{regexp.MustCompile(`wc_[0-9a-f]{32}`), "wc_$$ID"},           // hashes the dir
-	{regexp.MustCompile(`fp_[0-9a-f]{64}`), "fp_$$KEY"},          // fingerprints the dir
+	{regexp.MustCompile(` @\d{4}-\d{4}`), " @$$STAMP"},             // the default title's MMDD-HHMM
+	{regexp.MustCompile(`\d{2}/\d{2} \d{2}:\d{2}`), "$$STARTED"},   // startedLabel
+	{regexp.MustCompile(`("stopArmId":")[A-Z2-7]+"`), `${1}$$ID"`}, // random per arm
+	{regexp.MustCompile(`wc_[0-9a-f]{32}`), "wc_$$ID"},             // hashes the dir
+	{regexp.MustCompile(`fp_[0-9a-f]{64}`), "fp_$$KEY"},            // fingerprints the dir
 }
 
 func createSuccessCases() []createSuccessCase {

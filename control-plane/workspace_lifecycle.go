@@ -22,6 +22,7 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/routepolicysrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/schedsrv"
+	"github.com/k-k1/agent-fleet/control-plane/internal/sessionlimitsrv"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/watchingress"
 	"github.com/k-k1/agent-fleet/control-plane/internal/wslease"
@@ -682,7 +683,10 @@ func (m *manager) workspaceExtraEnv(ctx context.Context, ws store.Workspace) []s
 			"AF_WATCH_TOKEN="+watchingress.MintToken(at(watchingress.SignKey(root)), ws.MembershipID),
 			// Credential policy bridge (ADR 0138 D12): the agent pulls its effective policy at
 			// least every 30 s. Its own credential; a leak reads that policy and nothing else.
-			routepolicysrv.EnvToken+"="+routepolicysrv.MintToken(at(routepolicysrv.SignKey(root)), ws.MembershipID))
+			routepolicysrv.EnvToken+"="+routepolicysrv.MintToken(at(routepolicysrv.SignKey(root)), ws.MembershipID),
+			// Session limit bridge: the agent pulls the member's concurrent-session limit, to
+			// judge the starts sessions make. Its own credential; a leak reads that number.
+			sessionlimitsrv.EnvToken+"="+sessionlimitsrv.MintToken(at(sessionlimitsrv.SignKey(root)), ws.MembershipID))
 		// The effective policy at start, so the Agent judges by it before its first pull.
 		if m.store != nil {
 			env = append(env, routepolicysrv.PolicyEnv(ctx, m.store, ws.TenantID)...)

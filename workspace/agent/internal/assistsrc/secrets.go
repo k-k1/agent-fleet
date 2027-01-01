@@ -3,7 +3,9 @@ package assistsrc
 import (
 	"bytes"
 	"encoding/json"
+	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -42,7 +44,7 @@ func (s *Service) secret(text []byte) bool {
 	if s.Problem != nil && s.Problem(string(text)) != "" {
 		return true
 	}
-	if quotedSecretRE.Match(text) {
+	if quotedSecretRE.Match(text) || signedURL(string(text)) {
 		return true
 	}
 	// A whole-result record is the text followed by the structured form: every value is read.
@@ -76,7 +78,7 @@ func (s *Service) secretValue(name string, v any, depth int) bool {
 	case json.Number:
 		return secretKey(name) && len(x) >= minSecretValue
 	case string:
-		if secretKey(name) && len(x) >= minSecretValue {
+		if secretKey(name) && len(x) >= minSecretValue || signedURL(x) {
 			return true
 		}
 		if s.Problem != nil && (s.Problem(x) != "" || name != "" && s.Problem(name+`="`+x+`"`) != "") {
@@ -86,6 +88,39 @@ func (s *Service) secretValue(name string, v any, depth int) bool {
 		if t := strings.TrimSpace(x); depth < 2 && (strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[")) {
 			if inner, err := decode([]byte(t)); err == nil {
 				return s.secretValue(name, inner, depth+1)
+			}
+		}
+	}
+	return false
+}
+
+var (
+	urlRE = regexp.MustCompile("(?i)\\bhttps?://[^\\s\"'<>`\\\\]+")
+	// credentialParams name the parts of a URL that let whoever holds it in, beside secretKey's:
+	// signatures of signed links among them.
+	credentialParams = map[string]bool{"sig": true, "signature": true, "key": true, "auth": true, "code": true,
+		"jwt": true, "sas": true, "id_token": true}
+)
+
+// signedURL reports whether text holds a URL with a credential in its query or fragment.
+func signedURL(text string) bool {
+	for _, raw := range urlRE.FindAllString(text, -1) {
+		u, err := url.Parse(raw)
+		if err != nil {
+			continue
+		}
+		if u.User != nil {
+			return true
+		}
+		for _, part := range []string{u.RawQuery, u.EscapedFragment()} {
+			// ParseQuery keeps what it can read of a query it cannot read whole.
+			values, _ := url.ParseQuery(part)
+			for name, v := range values {
+				n := strings.ToLower(name)
+				if (credentialParams[n] || secretKey(n) || strings.HasPrefix(n, "x-amz-") || strings.HasPrefix(n, "x-goog-")) &&
+					slices.ContainsFunc(v, func(s string) bool { return len(s) >= minSecretValue }) {
+					return true
+				}
 			}
 		}
 	}

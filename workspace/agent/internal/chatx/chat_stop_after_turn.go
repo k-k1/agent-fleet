@@ -106,7 +106,7 @@ func (rc *reportReconciler) evaluateStopArm(name string, now time.Time) {
 	if !v.Terminal && !rc.stopDebounce(name, now) {
 		return // not yet two consecutive quiet ticks
 	}
-	if err := stopArmedSession(name); err != nil {
+	if err := stopArmedSession(name, session.StopArmKey(m)); err != nil {
 		// Keep the arm and the debounce: a halt that failed (tmux refused, the runtime is
 		// wedged) has to be retried, and dropping the arm here would silently turn "stop when
 		// you are done" into "nothing happened".

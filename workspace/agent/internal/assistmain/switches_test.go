@@ -350,15 +350,16 @@ func TestALookDoesNotLiftAVoidBooking(t *testing.T) {
 	}
 }
 
-// The model is reached by compose alone, and compose by the two runs listed here. A new caller has to be
-// added to this list, having been thought about: what it does not mark as asked passes mayUnasked.
+// The model is reached by compose and by suggest, the call for the sources, and each of them by the
+// runs listed here. A new caller has to be added to this list, having been thought about: what is not
+// marked as asked passes mayUnasked.
 func TestTheCallersOfTheModel(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := map[string][]string{}
-	asks := 0
+	var marked []string
 	for _, name := range files {
 		if strings.HasSuffix(name, "_test.go") {
 			continue
@@ -375,23 +376,26 @@ func TestTheCallersOfTheModel(t *testing.T) {
 			ast.Inspect(fn, func(n ast.Node) bool {
 				switch x := n.(type) {
 				case *ast.CallExpr:
-					if sel, ok := x.Fun.(*ast.SelectorExpr); ok && slices.Contains([]string{"Ask", "compose", "speak"}, sel.Sel.Name) {
+					if sel, ok := x.Fun.(*ast.SelectorExpr); ok && slices.Contains([]string{"Ask", "compose", "speak", "suggest", "writeFound", "find"}, sel.Sel.Name) {
 						got[sel.Sel.Name] = append(got[sel.Sel.Name], fn.Name.Name)
 					}
 				case *ast.KeyValueExpr:
 					if key, ok := x.Key.(*ast.Ident); ok && key.Name == "asked" {
-						asks++
+						marked = append(marked, fn.Name.Name)
 					}
 				}
 				return true
 			})
 		}
 	}
-	want := map[string][]string{"Ask": {"compose"}, "compose": {"Day", "speak"}, "speak": {"open"}}
+	want := map[string][]string{"Ask": {"compose", "suggest"}, "compose": {"Day", "speak"}, "speak": {"open"},
+		"suggest": {"writeFound"}, "writeFound": {"Resume", "find"}, "find": {"Resume", "open"}}
 	for _, callers := range got {
 		slices.Sort(callers)
 	}
-	if !maps.EqualFunc(got, want, slices.Equal) || asks != 1 {
-		t.Errorf("callers = %v, asked set %d times", got, asks)
+	slices.Sort(marked)
+	// open marks the summary's. The sources go by the press alone.
+	if !maps.EqualFunc(got, want, slices.Equal) || !slices.Equal(marked, []string{"open"}) {
+		t.Errorf("callers = %v, asked set in %v", got, marked)
 	}
 }

@@ -202,7 +202,7 @@ func testDeps() Deps {
 			return full, rel, true
 		},
 		MaybePushOperatorReply: func(string, string) {},
-		StopArmedSession:       func(string) error { return nil },
+		StopArmedSession:       func(string, string) error { return nil },
 		SweepSpendCaps:         func(time.Time) {},
 		RateLimitState:         func(string) (string, string, bool) { return "", "", false },
 		SessionTurns:           testSessionTurns,

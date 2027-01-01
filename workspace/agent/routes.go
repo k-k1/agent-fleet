@@ -217,6 +217,7 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /sessions/{name}/archive", sessionx.HandleArchiveSession)
 	// Bulk archive that never stops a session: each one is archived only while still stopped (#5354).
 	mux.HandleFunc("POST /sessions/archive-stopped", sessionx.HandleArchiveStopped)
+	mux.HandleFunc("POST /sessions/{name}/archive-child", sessionx.HandleArchiveChild)
 	mux.HandleFunc("POST /sessions/{name}/restore", sessionx.HandleRestoreSession)
 	// Programmatic drive I/O for the MCP tools (docs/0006 P3-6 E).
 	mux.HandleFunc("POST /sessions/{name}/input", sessionx.HandleSessionInput)
@@ -622,6 +623,7 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /assistant/summary-run", assistmain.HandleSummaryRun)
 	mux.HandleFunc("POST /assistant/read", assistmain.HandleRead)
 	mux.HandleFunc("GET /assistant/messages/{id}", assistmain.HandleMessage)
+	mux.HandleFunc("GET /assistant/drafts/{message}/{key}", assistmain.HandleDraft)
 	mux.HandleFunc("POST /assistant/screen", assistmain.HandleScreen)
 	mux.HandleFunc("GET /assistant/voice", assistmain.HandleVoiceNow)
 	mux.Handle("POST /assistant/voice", memberorigin.Require(assistmain.VoiceMaxRequest, http.HandlerFunc(assistmain.HandleVoice)))

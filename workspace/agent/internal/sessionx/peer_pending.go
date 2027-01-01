@@ -503,7 +503,7 @@ func deliverPendingPeer(name string, p agents.PendingPeer) bool {
 	// its sender has to repeat.
 	keep := !out.entered && (rec.status == http.StatusConflict && (e.Code != errSubmitLeft.code || out.unsent) ||
 		rec.status == http.StatusServiceUnavailable && e.Code == "projects_busy" ||
-		rec.status == http.StatusTooManyRequests && e.Code == "peer_rate_limited" ||
+		rec.status == http.StatusTooManyRequests && (e.Code == "peer_rate_limited" || e.Code == errCodeQuotaSessions) ||
 		rec.status == http.StatusInternalServerError && e.Code != "tmux_failed")
 	if keep {
 		t.mu.Lock()

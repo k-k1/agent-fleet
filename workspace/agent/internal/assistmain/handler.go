@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistsrc"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin"
@@ -27,10 +28,12 @@ const (
 	maxPress  = 64      // the id of a press on "New summary"
 )
 
+func init() { sessionx.AssistantDraftStarting = agentKeeper.StartingDraft }
+
 var agentKeeper = &Keeper{Path: recordPath, Seed: seedPath, Now: time.Now, Collect: assistfacts.Collect,
 	Launch: sessionx.LaunchLikeOf, Create: sessionx.CreateLike, Sight: sessionx.ThreadOf, Over: assistfacts.NewLedger().Over,
 	FromCP: fromCP, SwitchesFromCP: switchesFromCP, Zone: memberZone, OnScreen: screens.shows, Notify: notify, Notified: notified, wake: make(chan struct{}, 1),
-	Reply: sessionx.AnswerAsk, Problem: memoryx.ReviewTextProblem,
+	MCP: assistsrc.Default(), Reply: sessionx.AnswerAsk, Problem: memoryx.ReviewTextProblem,
 	Lang: func() string { return cmp.Or(uiprefs.ChatOutputLanguage(), uiprefs.Locale()) },
 	To: func() (chatx.Destination, bool) {
 		to, ok := chatx.DenyAllDestinationCached(usagex.FeatureAssistantSummary, chatx.OneShotProse)
@@ -271,5 +274,23 @@ func handleAnswer(w http.ResponseWriter, r *http.Request, k *Keeper) {
 	default:
 		log.Printf("assistant: answer: %v", err)
 		httpx.WriteErr(w, http.StatusInternalServerError, "assistant_main_failed", "the answer could not be sent")
+	}
+}
+
+// HandleDraft is GET /assistant/drafts/{message}/{key}: what the launch dialog opens with, refused
+// once what it was made from has changed.
+func HandleDraft(w http.ResponseWriter, r *http.Request) { handleDraft(w, r, agentKeeper) }
+
+func handleDraft(w http.ResponseWriter, r *http.Request, k *Keeper) {
+	switch d, err := k.Draft(r.PathValue("message"), r.PathValue("key")); {
+	case errors.Is(err, ErrUnknownMessage):
+		httpx.WriteErr(w, http.StatusNotFound, "assistant_message_not_found", "no such proposal")
+	case errors.Is(err, ErrLapsed):
+		httpx.WriteErr(w, http.StatusConflict, "assistant_draft_lapsed", "what this draft was made from has changed")
+	case err != nil:
+		log.Printf("assistant: draft: %v", err)
+		httpx.WriteErr(w, http.StatusInternalServerError, "assistant_main_failed", "the draft could not be read")
+	default:
+		httpx.WriteJSON(w, http.StatusOK, d)
 	}
 }

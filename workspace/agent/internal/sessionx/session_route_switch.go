@@ -373,6 +373,10 @@ func runRouteSwitch(ctx context.Context, name, want string) (*routeSwitchWire, e
 		return nil, refusal(lref.Status, lref.Code, lref.Message)
 	}
 	defer releaseLaunch()
+	// The place under the member's limit is held across the stop and the relaunch. Never refused:
+	// the member asked.
+	place, _ := claimSessionPlace(m.Kind, name, false)
+	defer place.release()
 	// Nothing below is cut short by the caller going away: a half-done switch is what the
 	// rollback exists for, not something to add to.
 	ctx = context.WithoutCancel(ctx)
@@ -629,6 +633,8 @@ func rollbackRouteSwitch(name string, rec routeSwitchRecord) (relaunch, rollback
 				relaunch = errors.New(ref.Message)
 			} else {
 				defer release()
+				place, _ := claimSessionPlace(m.Kind, name, false)
+				defer place.release()
 				if err := routeSwitchLaunch(m, false); err != nil {
 					relaunch = err
 				} else {

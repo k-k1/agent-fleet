@@ -930,6 +930,7 @@ GET /internal/schedules/{id}/runs
 POST /internal/schedules/{id}/runs/not-executed
 POST /internal/schedules/{id}/runs/silent
 DELETE /internal/schedules/{id}/unless-paused
+GET /internal/session-limit
 GET /internal/teams/app
 POST /internal/teams/oauth/token
 POST /internal/teams/posts/claim

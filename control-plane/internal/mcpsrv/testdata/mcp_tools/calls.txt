@@ -691,12 +691,12 @@
 -> AGENT ["POST","/sessions/v/restore",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write resume_session absent
--> AGENT ["POST","/sessions//start",""]
+-> AGENT ["POST","/sessions//start?by_tool=1",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write resume_session unknown {"zz_unknown":1}
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown argument \"zz_unknown\" for resume_session","type":"text"}],"isError":true,"resultType":"complete"}}
 ## write resume_session full {"name":"v"}
--> AGENT ["POST","/sessions/v/start",""]
+-> AGENT ["POST","/sessions/v/start?by_tool=1",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## write send_to_session absent
 -> AGENT ["POST","/sessions//mcp-input","{\"connection\":\"pat1\",\"impl\":\"golden\",\"prompt\":\"\",\"via\":\"Claude\"}"]
@@ -1093,12 +1093,12 @@
 -> AGENT ["POST","/sessions/v/restore",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous resume_session absent
--> AGENT ["POST","/sessions//start",""]
+-> AGENT ["POST","/sessions//start?by_tool=1",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous resume_session unknown {"zz_unknown":1}
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"unknown argument \"zz_unknown\" for resume_session","type":"text"}],"isError":true,"resultType":"complete"}}
 ## admin:dangerous resume_session full {"name":"v"}
--> AGENT ["POST","/sessions/v/start",""]
+-> AGENT ["POST","/sessions/v/start?by_tool=1",""]
 <- {"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\"ok\":true}","type":"text"}],"resultType":"complete"}}
 ## admin:dangerous send_to_session absent
 -> AGENT ["POST","/sessions//mcp-input","{\"connection\":\"pat1\",\"impl\":\"golden\",\"prompt\":\"\",\"via\":\"Claude\"}"]

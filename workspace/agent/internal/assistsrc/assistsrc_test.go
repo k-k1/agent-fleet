@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -470,5 +472,141 @@ func TestSignedRoutesRefuseAnUnmarkedRequest(t *testing.T) {
 	}
 	if e.fake.requests() != 0 {
 		t.Fatal("an unmarked request reached the server")
+	}
+}
+
+func TestAURLWithACredentialIsASecret(t *testing.T) {
+	s := &Service{}
+	// Built at run time, so that no scanner reads a credential here.
+	v := strings.Repeat("Z", 12)
+	for _, text := range []string{
+		`{"url":"https://x.example/d?access_token=` + v + `"}`,
+		`{"url":"https://x.example/d?a=1&X-Amz-Signature=` + v + `"}`,
+		`see https://x.example/d#id_token=` + v,
+		`{"link":"https://x.example/d?sig=` + v + `\u0026b=2"}`,
+		`https://user:` + v + `@x.example/`,
+	} {
+		if !s.secret([]byte(text)) {
+			t.Errorf("not seen: %s", text)
+		}
+	}
+	for _, text := range []string{
+		`{"url":"https://x.example/event?eid=abc123&usp=sharing"}`,
+		`https://x.example/issues/42?page_token=next`,
+	} {
+		if s.secret([]byte(text)) {
+			t.Errorf("seen: %s", text)
+		}
+	}
+}
+
+// A server can be slow to list its tools: what withdraws the daily run meanwhile stops the call.
+func TestTheDailyRunIsAskedAgainBeforeTheCall(t *testing.T) {
+	e := newEnv(t)
+	e.saved(t, call("events", `{}`))
+	calls := len(e.fake.called())
+	var withdrawn atomic.Bool
+	e.fake.set(func() { e.fake.onList = func() { withdrawn.Store(true) } })
+	e.later()
+	for range maxFailures {
+		out, err := e.Daily(context.Background(), withdrawn.Load)
+		if err != nil || out[0].Status != StatusSkipped || out[0].Reason != ReasonDailyPaused || out[0].Mark != "" {
+			t.Fatalf("daily: %+v %v", out, err)
+		}
+		withdrawn.Store(false)
+		e.later()
+	}
+	if len(e.fake.called()) != calls {
+		t.Errorf("called: %v", e.fake.called())
+	}
+	if v, err := e.List(); err != nil || v[0].Stopped != "" {
+		t.Errorf("counted as failures: %+v %v", v, err)
+	}
+}
+
+// A read names the result it left, which a later read of the same save does not share.
+func TestAReadNamesItsResult(t *testing.T) {
+	e := newEnv(t)
+	e.saved(t, call("events", `{}`))
+	mark := func() string {
+		items, err := e.Items(1000)
+		if err != nil || len(items) == 0 {
+			t.Fatalf("items: %v %v", items, err)
+		}
+		return items[0].Mark
+	}
+	first := e.one(t)
+	if first.Status != StatusRead || first.Mark == "" || first.Mark != mark() {
+		t.Fatalf("outcome %+v, items %q", first, mark())
+	}
+	if soon := e.one(t); soon.Reason != ReasonTooSoon || soon.Mark != first.Mark {
+		t.Errorf("too soon: %+v", soon)
+	}
+	e.later()
+	if second := e.one(t); second.Mark == first.Mark || second.Mark != mark() {
+		t.Errorf("read again: %+v after %+v", second, first)
+	}
+}
+
+// What is decided here while the Control Plane is asked stops the call. A change of the registry or the
+// sign-in at that moment is not seen: a known limit.
+func TestADecisionWhileTheDailyRunIsAskedStopsTheCall(t *testing.T) {
+	e := newEnv(t)
+	e.saved(t, call("events", `{}`))
+	calls := len(e.fake.called())
+	e.later()
+	var asks atomic.Int32
+	out, err := e.Daily(context.Background(), func() bool {
+		if asks.Add(1) == 2 {
+			sendgen.Decide()()
+		}
+		return false
+	})
+	if err != nil || out[0].Status != StatusSkipped || out[0].Reason != ReasonBusy || len(e.fake.called()) != calls {
+		t.Errorf("daily: %+v %v, called %v", out, err, e.fake.called())
+	}
+	// A read beside it writing its result is no decision.
+	e.later()
+	out, err = e.Daily(context.Background(), func() bool { sendgen.Write()(); return false })
+	if err != nil || out[0].Status != StatusRead {
+		t.Errorf("beside a write: %+v %v", out, err)
+	}
+}
+
+// A save, a delete and a read's result are counted.
+func TestTheStoreCountsItsWrites(t *testing.T) {
+	e := newEnv(t)
+	was := sendgen.Decisions()
+	v := e.saved(t, call("events", `{}`))
+	if sendgen.Decisions() == was {
+		t.Error("a save is not counted")
+	}
+	e.later()
+	all, was := sendgen.All(), sendgen.Decisions()
+	e.one(t)
+	if sendgen.All() == all || sendgen.Decisions() != was {
+		t.Errorf("a read: all %d -> %d, decisions %d -> %d", all, sendgen.All(), was, sendgen.Decisions())
+	}
+	if err := e.Delete(v.ID); err != nil || sendgen.Decisions() == was {
+		t.Errorf("a delete is not counted: %v", err)
+	}
+}
+
+// An attempt that sent nothing leaves no result: the next one within the minute names none.
+func TestATooSoonReadDoesNotPassAnOlderResultOff(t *testing.T) {
+	e := newEnv(t)
+	e.saved(t, call("events", `{}`))
+	e.later()
+	if o := e.one(t); o.Mark == "" {
+		t.Fatalf("read: %+v", o)
+	}
+	e.later()
+	var withdrawn atomic.Bool
+	e.fake.set(func() { e.fake.onList = func() { withdrawn.Store(true) } })
+	if out, _ := e.Daily(context.Background(), withdrawn.Load); out[0].Reason != ReasonDailyPaused {
+		t.Fatalf("daily: %+v", out)
+	}
+	if out, _ := e.Daily(context.Background(), nil); out[0].Reason != ReasonTooSoon || out[0].Mark != "" {
+		t.Errorf("too soon: %+v", out)
 	}
 }

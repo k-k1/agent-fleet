@@ -812,3 +812,26 @@ member takes it up; one sent after the pause waits behind it (`blocked_on: "paus
 ## Note 2027-01-01: where a project's coordinator starts a child ([0158](0158-projects.md), #7625)
 
 The current coordinator of a project is held to more than decision 7: a child of it starts only in a new worktree of a repository on the project's list (an SVN working copy of the list is used in place), and the one shared copy it may enter is that of a child it started. Its own folder is not shared. Every other session follows decision 7 as before, and so does a coordinator once it is replaced.
+
+## Note 2027-01-01: a parent archives a finished child, and a cap on starts (#7101)
+
+Decision 13 gave archiving to the member alone, and the 2026-09-09 amendment of decision 6 rested on that. Both change by the owner's decision: a parent archives a child it started (`archive_child_session`), and the slot frees as for any archived child. It cannot restore or delete one.
+
+- The judgement is `POST /sessions/archive-stopped`'s, under the same lifecycle gate, plus: the child is the caller's own, it finished its last turn, nothing is queued for it, it has no children of its own that are not archived, it is not a coordinator, and the member has not restored it from such an archive.
+- **Managed children.** That route treats a Managed stop as unprovable. A parent's request accepts one that a halt found idle after an ended turn, with nothing running or queued in the handle (`Meta.FinishedStopAt`). The mark is all that counts for a Managed child, and it is written only by a halt that holds the session's exclusive gate, so no input arrives between the look and the stop; a new process clears it. A halt in mid-turn, an Agent that lost its handle, a halt the Agent makes for its own reasons (a move, a route switch, a spend cap) and a stop made before this change leave no mark, and the child stays the member's to archive.
+- **Whose child.** The rule binds the MCP tool, which names its own session. The route takes the parent's name on trust, like every route behind the Agent's token.
+- **The brake.** A session starts at most 30 sessions between two messages of its member (`Meta.ChildStarts`). It survives a restart, a fork and a recreate, and archiving does not lower it. Only input attributed to the member resets it: never a peer message, a watch, `/mcp`, a queue or a schedule.
+- **A restore** is the member's act: it always succeeds, the child takes a slot again even above the limit, and the parent cannot archive that child again.
+
+## Note 2027-01-02: the member's session limit covers what sessions start (#7628)
+
+Decided by the owner on 2027-01-01. The child cap (decision 6) bounds one parent, not a Workspace. The member's concurrent-session
+limit now also applies to starts that the Control Plane does not see.
+
+- The Control Plane owns the number and serves it (`GET /internal/session-limit`, token `AF_SESSION_LIMIT_TOKEN`, 0 for none and for the
+  native runtime). The Agent pulls it every minute, and again before it refuses.
+- The Agent judges and reserves in one step, for every launch, so that two starts cannot take the last place. It refuses a create (a
+  schedule's excepted, as before), a tool's or automatic `/start`, and input to a stopped Managed session that the member did not type
+  (`429 quota_sessions`). The member's own Start and typing go over the limit, as resuming always has in the Console.
+- **Unknown is no limit**: an older Control Plane, an unreachable one before the first answer, and a deployment without the bridge keep
+  the earlier behaviour. A failed pull keeps the last answer. This matches the Control Plane's own check, which passes when it cannot count.

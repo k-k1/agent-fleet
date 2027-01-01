@@ -347,6 +347,7 @@ export const errors = {
   "err.assistant_answer_given": "この質問は、ここで先に回答が押されています。いまの状態を確かめてください。",
   "err.assistant_answer_stopped": "ワークスペースが起動していないため、回答は送りませんでした。起動してからもう一度お試しください。",
   "err.assistant_start_stale": "表示したあとに状況が変わったため、開始しませんでした。いまの内容を確かめてください。",
+  "err.assistant_draft_lapsed": "下書きのもとになった内容が変わったため、開始しませんでした。アシスタントから開き直してください。",
   "err.assistant_wake_unavailable": "このデプロイでは時刻でのワークスペース起動が無効です。",
   "err.assistant_wake_unsupported": "ワークスペースを更新（停止して起動）してから許可してください。",
   "err.assistant_wake_not_told": "先にアシスタントを一度開いてください。最初の案内が表示されるまで、自動では何も書きません。",

@@ -559,6 +559,10 @@ type CreateReq struct {
 	// source=queue. The Agent composes the first prompt from it (session_queue.go); with it,
 	// initial_prompt must be empty.
 	QueueDelivery *QueueDelivery `json:"queue_delivery,omitempty"`
+	// AssistantDraft names the Assistant's proposal the launch dialog was opened from.
+	AssistantDraft *DraftRef `json:"assistantDraft,omitempty"`
+	// fromMCP carries Meta.FromMCP to the target of a move.
+	fromMCP bool
 	// managed: a Managed create, which raises the instruction row as sending and sends
 	// initial_prompt carrying its id (instr) (#1257). False on the Terminal route.
 	managed bool
@@ -1010,18 +1014,22 @@ func createSession(w http.ResponseWriter, r *http.Request, req CreateReq) {
 		return
 	}
 	defer c.settleClaim()
-	if !c.refuseStart() || !c.claimCoordinator() {
+	if !c.checkDraft() || !c.refuseStart() || !c.claimCoordinator() {
 		return
 	}
 	// The failure net for a reserved slot: every path that ends without a meta. A no-op for a
 	// create that is not a spawn.
 	defer c.slot.release()
+	defer func() { c.place.release() }()
 	// Held from the space's busy test until the meta is published, or the create gives up.
 	defer c.releaseSpaceLaunch()
 	defer c.releaseQueueDir()
 	defer c.releaseCreated()
 	defer c.closeLaunchWatch()
 	if !c.validateOptions() || !c.resolveDriver() || !c.checkModel() || !c.checkRoute() || !c.resolveWorkingCopy() || !c.judgeDeferredDefault() || !c.identify() || !c.composeQueue() || !c.joinProject() || !c.checkCoordinatorPlacement() {
+		return
+	}
+	if !c.checkDraft() {
 		return
 	}
 	meta, ok := c.armMeta()
@@ -1430,11 +1438,23 @@ func HandleForkSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer releaseLaunch()
+	// The Control Plane judged the fork on its own count; this judges it against the launches
+	// only the Agent sees.
+	claim, qref := claimSessionPlace(meta.Kind, meta.Name, true)
+	if qref != nil {
+		httpx.WriteErr(w, qref.Status, qref.Code, qref.Message)
+		return
+	}
+	defer claim.release()
 	if meta.DriverKind() == session.DriverManaged {
 		d, ok := driverOf(meta)
 		if !ok {
 			httpx.WriteErr(w, http.StatusNotImplemented, "driver_unavailable",
 				msgDriverUnavailable)
+			return
+		}
+		if err := forgetFinishedStop(meta.Name, false); err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, "write_failed", err.Error())
 			return
 		}
 		if _, err := mcpx.StartManagedSession(d, meta); err != nil {
@@ -1539,7 +1559,7 @@ func WriteTrashErr(w http.ResponseWriter, code string, err error) {
 // It does NOT promote the carry-over (docs/log/75 P5): promoting is what tells a person "this
 // session is waiting for your answer", and the session is about to go to the trash — the
 // notice would point at a session that is gone.
-func HaltSession(m session.Meta) (session.Meta, error) { return haltSession(m, false) }
+func HaltSession(m session.Meta) (session.Meta, error) { return haltSession(m, false, false) }
 
 // HaltSessionForRepoDelete keeps the halt button's resumable row and waits for
 // any per-session Managed child to exit before the working copy is snapshotted.
@@ -1627,7 +1647,7 @@ func HandleHaltSession(w http.ResponseWriter, r *http.Request) {
 		// operator's intent (cancel the instruction) does not depend on liveness.
 		chatx.DisarmSessionReport(name)
 	}
-	m, err := haltSessionMeta(m)
+	m, err := haltProving(m)
 	if body.DisarmReport {
 		// The operator withdrew its instructions, so its prompts held for the next start go
 		// too (#1257); peer messages and scheduled prompts stay. After the halt, so the live
@@ -1649,15 +1669,17 @@ func HandleHaltSession(w http.ResponseWriter, r *http.Request) {
 // ordering that was learned the hard way — the carry-over promoted before the process that
 // holds the interaction dies, the bridge disconnected before the pane goes, agy given its
 // graceful quit — and a second folding path silently misses them (ADR 0055 decision 12).
-func haltSessionMeta(m session.Meta) (session.Meta, error) { return haltSession(m, true) }
+func haltSessionMeta(m session.Meta) (session.Meta, error) { return haltSession(m, true, false) }
 
 // haltSession is haltSessionMeta with the carry-over promotion made optional: true for every
-// halt that leaves a resumable row behind, false only for a delete (HaltSession).
-func haltSession(m session.Meta, promote bool) (session.Meta, error) {
+// halt that leaves a resumable row behind, false only for a delete (HaltSession). prove lets the
+// stop record that it found the session finished; only haltProving, which holds the gate, sets it.
+func haltSession(m session.Meta, promote, prove bool) (session.Meta, error) {
 	name := m.Name
 	// First, and also for a session that is already stopped: a token of a pane that ended by
 	// itself may still be within its lifetime.
 	endRouteTokens(name)
+	forgetTypedBox(name) // what was typed and not sent goes with the process
 	if m.DriverKind() == session.DriverManaged {
 		// Promote the carry-over BEFORE DropHandle (docs/log/75 P5): a pending Interaction
 		// lives only inside the runtime handle and is gone the moment it is dropped —
@@ -1665,13 +1687,15 @@ func haltSession(m session.Meta, promote bool) (session.Meta, error) {
 		if promote {
 			PromoteCarriedFor(m)
 		}
+		finished := prove && idleAtHalt(m) // before the handle and the record go
+		alive := ManagedAlive(m)
 		// halt on managed means dropping the runtime handle; the daemon is shared, so it
 		// keeps running. The meta stays, so the row reads as stopped (resumable) — the same
 		// semantics as tui's kill-session. DropHandle aborts the running turn.
 		dropManagedRuntime(m)
 		status.Remove(session.UUID(m.Dir, name))
 		fleetgraph.RecordDeath(name, "", 0, 0) // halt: a deliberate stop, same as write site ②
-		return stampHalted(m), nil
+		return stampHalted(m, finished, !alive), nil
 	}
 	tn := session.TmuxName(name)
 	if !tmuxx.HasSession(tn) {
@@ -1688,6 +1712,7 @@ func haltSession(m session.Meta, promote bool) (session.Meta, error) {
 	if promote {
 		PromoteCarriedFor(m)
 	}
+	finished := prove && idleAtHalt(m) // before the pane and the record go
 	// Kinds that only flush their resume state on a graceful exit (agy) get a
 	// chance to quit on their own; true = the pane already ended, skip the kill.
 	stopped := false
@@ -1703,7 +1728,7 @@ func haltSession(m session.Meta, promote bool) (session.Meta, error) {
 	// Stamp StoppedAt now so the prune TTL starts here (HandleListSessions would
 	// otherwise stamp it on the next poll; doing it here keeps the wire consistent).
 	fleetgraph.RecordDeath(name, "", 0, 0) // halt: a deliberate stop, same as write site ②
-	return stampHalted(m), nil
+	return stampHalted(m, finished, false), nil
 }
 
 // stampHalted records a halt on the meta as it is on disk now, not on m: m was read before a
@@ -1712,12 +1737,20 @@ func haltSession(m session.Meta, promote bool) (session.Meta, error) {
 // the arm whoever pressed it (docs/log/85): left on disk it would ride through the resume and
 // fold the session away again at the end of a turn nobody armed. m, stamped the same way, is
 // what comes back when the meta is gone (deleted meanwhile — nothing to write).
-func stampHalted(m session.Meta) session.Meta {
+//
+// finished records the proof of a finished turn; keep carries the proof of the stop before over to
+// this one, for a stop that found nothing running to look at.
+func stampHalted(m session.Meta, finished, keep bool) session.Meta {
 	defer invalidateOverviewFacts(m.Name)
 	agents.NotePrompt(m.Name, time.Time{}) // before the arm is cleared (setRunStopArm)
 	stoppedAt := time.Now().Format(time.RFC3339)
 	halt := func(cur *session.Meta) bool {
+		proved := finished || (keep && cur.FinishedStopAt != "" && cur.FinishedStopAt == cur.StoppedAt)
 		cur.StoppedAt = stoppedAt
+		cur.FinishedStopAt = ""
+		if proved {
+			cur.FinishedStopAt = stoppedAt
+		}
 		cur.StopAfterTurnAt = ""
 		return true
 	}
@@ -1968,6 +2001,9 @@ func restoreSessionLocked(lock func() (*lifegate.Exclusive, error), name string,
 		}
 		gitx.ReleaseFromDelete(name)
 		clearArchived(m)
+		if m.ArchivedBy != "" { // the member takes it back, and its parent does not archive it again
+			m.ArchivedBy, m.ArchiveKept = "", true
+		}
 		m.StoppedAt = "" // re-stamped on next list, resetting the prune clock
 		return true
 	})
@@ -2091,6 +2127,10 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer releaseLaunch()
+	// The old slot stops before the successor runs; the place under the member's limit is held so
+	// that no other start takes it. Never refused: the member asked.
+	quotaPlace, _ := claimSessionPlace(m.Kind, m.Name, false)
+	defer quotaPlace.release()
 	// Archive the old identity: kill its tmux, clear the live status cache, hide it from
 	// the active list. Keep the meta + jsonl (and any captured resume id) so it restores.
 	// Captured BEFORE the kill below, same reason as HandleArchiveSession: once Archived is
@@ -2151,6 +2191,7 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 		CreatedAt: time.Now().Format(time.RFC3339), SSM: m.SSM,
 		// recreate means "make the same slot again, empty", so the origin is inherited (ADR 0029 §6).
 		Origin: session.OriginOf(m), OriginConv: m.OriginConv, OriginSession: m.OriginSession,
+		ChildStarts: m.ChildStarts, ArchiveKept: m.ArchiveKept,
 		// The same slot keeps its studio (ADR 0100 decision 2); rebindStudioOnRecreate below moves
 		// the studio's own `session` over, or drops this copy when it cannot.
 		Studio: m.Studio, ProjectID: m.ProjectID, UnderProjects: projectsAbove(m),
@@ -2184,6 +2225,7 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 		writeFailure(SpawnRefusal{ref.Status, ref.Code, ref.Message})
 		return
 	}
+	quotaPlace.named(newMeta.Name) // the old slot is gone: once it runs, the successor is counted once
 	if newMeta.DriverKind() == session.DriverManaged {
 		d, ok := driverOf(newMeta)
 		if !ok {
@@ -2272,8 +2314,12 @@ func forkMeta(src session.Meta, forkName, title, forkFrom, forkAt string) sessio
 		// origin=handoff keeps it out of the parent's steering set. Forking a session a person
 		// launched from a handoff proposal inherits nothing — see forkLineage.
 		Origin: session.OriginHandoff, OriginConv: src.OriginConv, OriginSession: forkLineage(src),
+		// The copied conversation started them, and its member has not written to it since.
+		ChildStarts: src.ChildStarts,
 		// No second block: the copied conversation holds what the source had (ADR 0158 decision 9).
 		ProjectID: src.ProjectID, UnderProjects: projectsAbove(src),
+		// The copied conversation holds what the source was told.
+		FromMCP: src.FromMCP,
 	}
 	// The fork works in the same working copy, so it renames the same branch for the same item,
 	// and is on the same tickets and PRs.

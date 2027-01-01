@@ -10,6 +10,7 @@ import (
 	"strconv"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 )
 
 // Source is one saved call, with what it was bound to when the member ran it.
@@ -31,7 +32,10 @@ type Source struct {
 
 	// Stopped is why the source is not read any more, until it is run by hand and saved again.
 	Stopped string `json:"stopped,omitempty"`
-	Fails   int    `json:"fails,omitempty"`
+	// LastMark is the mark of the result the attempt at LastRun left, empty when it left none: an
+	// older result must not pass for one of that attempt.
+	LastMark string `json:"lastMark,omitempty"`
+	Fails    int    `json:"fails,omitempty"`
 	// Last is why the latest read failed, "" when it did not.
 	Last    string `json:"last,omitempty"`
 	LastRun int64  `json:"lastRun,omitempty"` // unix nanoseconds
@@ -48,7 +52,12 @@ type Result struct {
 	KeyedBy    string          `json:"keyedBy"`
 	Records    []Record        `json:"records,omitempty"`
 	Truncated  bool            `json:"truncated,omitempty"`
+	// Gen tells one read from the next, which a save of the source does not.
+	Gen string `json:"gen,omitempty"`
 }
+
+// mark names the read a result came from: of which save, and which read of it.
+func (r Result) mark() string { return strconv.FormatInt(r.SavedAt, 10) + "." + r.Gen }
 
 type file struct {
 	Sources []Source `json:"sources"`
@@ -98,7 +107,7 @@ func (s *Service) sweepLocked(f file) {
 	}
 	for _, e := range all {
 		if p := filepath.Join(dir, e.Name()); !named[p] {
-			if err := os.Remove(p); err != nil {
+			if err := removeFile(p); err != nil {
 				s.logf("a result could not be removed: %v", err)
 			}
 		}
@@ -109,6 +118,7 @@ func writeJSONFile(path string, v any) error { return writeJSONChecked(path, v, 
 
 // writeJSONChecked publishes v at path only if check, run once v is staged beside it, agrees.
 func writeJSONChecked(path string, v any, check func() error) error {
+	defer sendgen.Write()()
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -117,6 +127,12 @@ func writeJSONChecked(path string, v any, check func() error) error {
 		return err
 	}
 	return fstore.WriteFileAtomicChecked(path, b, 0o600, check)
+}
+
+// removeFile is the one removal of the store, as writeJSONChecked is the one write.
+func removeFile(path string) error {
+	defer sendgen.Write()()
+	return os.Remove(path)
 }
 
 func (s *Service) saveLocked(f file) error { return writeJSONFile(s.path(), f) }
@@ -133,7 +149,7 @@ func (s *Service) dropResultsExcept(id, keep string) {
 		if p == keep {
 			continue
 		}
-		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := removeFile(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			s.logf("a result could not be removed: %v", err)
 		}
 	}

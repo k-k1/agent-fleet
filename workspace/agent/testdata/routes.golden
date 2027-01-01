@@ -85,6 +85,7 @@ GET /agents/{kind}/models/check
 GET /ai-assist/resolution
 POST /assistant-turns
 POST /assistant/answer
+GET /assistant/drafts/{message}/{key}
 GET /assistant/facts
 POST /assistant/hide
 POST /assistant/main
@@ -475,6 +476,7 @@ DELETE /sessions/{name}
 POST /sessions/{name}/answer-question
 GET /sessions/{name}/answer-turns
 POST /sessions/{name}/archive
+POST /sessions/{name}/archive-child
 POST /sessions/{name}/background-stop
 POST /sessions/{name}/carried-answer
 GET /sessions/{name}/committed

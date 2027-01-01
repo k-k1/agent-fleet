@@ -1,5 +1,5 @@
-// The shelf row shows when the session was archived, from the row's archivedAt; a row without
-// the stamp shows nothing extra.
+// The shelf row shows when the session was archived, from the row's archivedAt, and which parent
+// session archived it, from archivedBy; a row without them shows nothing extra.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -31,7 +31,7 @@ describe("ArchivedModal archivedAt", () => {
   it("shows the archive date only for a stamped row", async () => {
     api.mockResolvedValue({
       sessions: [
-        { name: "stamped", kind: "claude", title: "stamped", dir: "/r/a", archivedAt: "2026-11-05T09:30:00Z" },
+        { name: "stamped", kind: "claude", title: "stamped", dir: "/r/a", archivedAt: "2026-11-05T09:30:00Z", archivedBy: "sboss01" },
         { name: "plain", kind: "claude", title: "plain", dir: "/r/b" },
       ],
     });
@@ -54,6 +54,7 @@ describe("ArchivedModal archivedAt", () => {
       ]),
     );
     expect(subs.get("stamped")).toMatch(/ · (archived .*(11\/5|Nov)|.*(11\/5|Nov).* にアーカイブ)/);
-    expect(subs.get("plain")).not.toMatch(/11\/5|Nov/);
+    expect(subs.get("stamped")).toContain("sboss01");
+    expect(subs.get("plain")).not.toMatch(/11\/5|Nov|sboss01/);
   });
 });
