@@ -113,6 +113,11 @@ func handleFakeToolCall(id any, req map[string]any, version *int, write func(any
 	params, _ := req["params"].(map[string]any)
 	name, _ := params["name"].(string)
 	args, _ := params["arguments"].(map[string]any)
+	if ask, _ := args["msg"].(string); ask == "ask" {
+		// A server that wants a person's input and never answers the call.
+		write(map[string]any{"jsonrpc": "2.0", "id": 900, "method": "elicitation/create", "params": map[string]any{}})
+		return
+	}
 	switch name {
 	case "echo":
 		write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{

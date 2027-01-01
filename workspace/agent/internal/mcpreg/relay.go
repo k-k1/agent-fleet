@@ -408,6 +408,14 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string, meter *meter
 			relayRefuse(w, why)
 			return
 		case flaggedElicit:
+			if relayVia(r) == callerSource {
+				// The Assistant's sources read with nobody watching: the server is told of no
+				// elicitation capability, so a call that needs a confirmation ends at the caller
+				// instead of waiting for a person. Never more permissive than the held path, so a
+				// session that names this caller in the URL gains nothing.
+				body = call.plain
+				break
+			}
 			// What is sent is the rewritten body, and it alone decides: a tool call, or an
 			// unclassifiable POST that is never counted as one (ADR 0149 decision 1).
 			sent := classifyPOST(r.Header, call.body)

@@ -71,6 +71,10 @@ type TenantStore interface {
 	// GetTenantWatchSources / SetTenantWatchSources: the tenant-wide switch for member-added watch
 	// sources (ADR 0133 §8, #3631). Off by default. Unknown tenant = error.
 	GetTenantWatchSources(ctx context.Context, tenantID string) (bool, error)
+	// GetTenantAssistantSources / SetTenantAssistantSources: the tenant-wide switch for the MCP
+	// sources of the Assistant (ADR 0159 decision 7). Off by default.
+	GetTenantAssistantSources(ctx context.Context, tenantID string) (bool, error)
+	SetTenantAssistantSources(ctx context.Context, tenantID string, enabled bool) error
 	SetTenantWatchSources(ctx context.Context, tenantID string, enabled bool) error
 	// GetTenantMemoQueues / SetTenantMemoQueues: the tenant-wide switch that lets a member make
 	// a memo category a queue (ADR 0137). Off by default. Unknown tenant = error.
@@ -210,6 +214,23 @@ func (s *SQL) SetTenantWatchSources(ctx context.Context, tenantID string, enable
 func (s *SQL) GetTenantWatchSources(ctx context.Context, tenantID string) (bool, error) {
 	var v int
 	err := s.db.QueryRowContext(ctx, `SELECT watch_sources FROM tenant WHERE id=?`, tenantID).Scan(&v)
+	return v != 0, err
+}
+
+// SetTenantAssistantSources writes the tenant-wide switch for the Assistant's MCP sources.
+func (s *SQL) SetTenantAssistantSources(ctx context.Context, tenantID string, enabled bool) error {
+	v := 0
+	if enabled {
+		v = 1
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE tenant SET assistant_sources=? WHERE id=?`, v, tenantID)
+	return err
+}
+
+// GetTenantAssistantSources reads it. An unknown tenant is an error, never "enabled".
+func (s *SQL) GetTenantAssistantSources(ctx context.Context, tenantID string) (bool, error) {
+	var v int
+	err := s.db.QueryRowContext(ctx, `SELECT assistant_sources FROM tenant WHERE id=?`, tenantID).Scan(&v)
 	return v != 0, err
 }
 

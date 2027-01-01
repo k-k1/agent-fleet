@@ -401,7 +401,7 @@ func TestTenantLimitChangeIsAdoptedWithoutAConfigChange(t *testing.T) {
 	d := limitDef("g", 0)
 	d.Name = "gmail"
 	kept, _ := acceptTenant([]ServerDef{d})
-	if _, err := saveTenantCache(kept, 1, false); err != nil {
+	if _, err := saveTenantCache(kept, 1, tenantSwitches{Watch: false}); err != nil {
 		t.Fatal(err)
 	}
 	d.DailyCallLimit = 7
@@ -409,7 +409,7 @@ func TestTenantLimitChangeIsAdoptedWithoutAConfigChange(t *testing.T) {
 	if dropped != 0 {
 		t.Fatal("a limited OAuth definition was dropped")
 	}
-	changed, err := saveTenantCache(kept, 2, false)
+	changed, err := saveTenantCache(kept, 2, tenantSwitches{Watch: false})
 	if err != nil || changed {
 		t.Fatalf("a limit alone must not re-materialize the CLI configurations: changed=%v err=%v", changed, err)
 	}
@@ -827,7 +827,7 @@ func TestFetchTenantWritesTheSetAndTheSwitchTogether(t *testing.T) {
 	d := limitDef("g", 0)
 	d.Name = "gmail"
 	kept, _ := acceptTenant([]ServerDef{d})
-	if _, err := saveTenantCache(kept, 1, false); err != nil {
+	if _, err := saveTenantCache(kept, 1, tenantSwitches{Watch: false}); err != nil {
 		t.Fatal(err)
 	}
 	d.DailyCallLimit = 1
@@ -856,13 +856,13 @@ func TestFetchTenantWritesTheSetAndTheSwitchTogether(t *testing.T) {
 	// The switch alone moving is a write whose failure is reported, not a stamp.
 	kept, _ = acceptTenant([]ServerDef{d})
 	_ = os.Chmod(dir, 0o700)
-	if _, err := saveTenantCache(kept, 3, true); err != nil {
+	if _, err := saveTenantCache(kept, 3, tenantSwitches{Watch: true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := saveTenantCache(kept, 4, false); err == nil {
+	if _, err := saveTenantCache(kept, 4, tenantSwitches{Watch: false}); err == nil {
 		t.Fatal("a switch that could not be written was reported as written")
 	}
 }
@@ -876,7 +876,7 @@ func TestFetchTenantWritesALimitAndASwitchChangeInOneWrite(t *testing.T) {
 	d := limitDef("g", 0)
 	d.Name = "gmail"
 	kept, _ := acceptTenant([]ServerDef{d})
-	if _, err := saveTenantCache(kept, 1, false); err != nil {
+	if _, err := saveTenantCache(kept, 1, tenantSwitches{Watch: false}); err != nil {
 		t.Fatal(err)
 	}
 	d.DailyCallLimit = 1

@@ -56,13 +56,22 @@ func ConnectNarrow(ctx context.Context, def mcpreg.ServerDef) (*Server, error) {
 }
 
 func connect(ctx context.Context, def mcpreg.ServerDef, narrow bool) (*Server, error) {
+	return connectWith(ctx, def, narrow, 0)
+}
+
+// connectWith is connect; maxMessage above 0 makes the connection strict (once.go).
+func connectWith(ctx context.Context, def mcpreg.ServerDef, narrow bool, maxMessage int) (*Server, error) {
 	var c conn
 	var err error
 	switch def.Transport {
 	case mcpreg.TransportStdio:
-		c, err = dialStdio(def, narrow)
+		c, err = dialStdio(def, narrow, maxMessage)
 	case mcpreg.TransportHTTP:
-		c, err = dialHTTP(def)
+		var h *httpConn
+		if h, err = dialHTTP(def); err == nil {
+			h.max = maxMessage
+			c = h
+		}
 	default:
 		return nil, fmt.Errorf("mcpc: unsupported transport %q", def.Transport)
 	}
@@ -74,6 +83,11 @@ func connect(ctx context.Context, def mcpreg.ServerDef, narrow bool) (*Server, e
 	if err := s.handshake(ctx); err != nil {
 		_ = c.close()
 		return nil, fmt.Errorf("mcpc: %s: %w", def.Name, err)
+	}
+	if maxMessage > 0 {
+		// A strict connection lives for one call: nothing is refreshed behind it.
+		close(s.watchDone)
+		return s, nil
 	}
 	if hc, ok := c.(*httpConn); ok {
 		hc.startStream(s.stateless)

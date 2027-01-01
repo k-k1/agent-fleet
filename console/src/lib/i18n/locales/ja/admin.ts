@@ -971,6 +971,16 @@ export const admin = {
   "tenant.watch_src_off_hint": "ブロック中（初期値）: どのメンバーもサーバーをウォッチのソースにできず、以前に登録したものがあってもワークスペースでは動きません。",
   "tenant.watch_src_load_failed": "設定を読み込めませんでした。",
   "tenant.watch_src_save_failed": "設定を保存できませんでした。",
+  "tenant.tab_assistant_sources": "アシスタントのソース",
+  "tenant.assistant_src_title": "MCP サーバーをアシスタントのソースにする",
+  "tenant.assistant_src_note":
+    "このテナントのメンバーがソースに選んだ MCP サーバー（カレンダー、メール、チケットなど）を、アシスタントが読んでよいかを決めます。メンバーが呼び出しを一度手で実行して保存すると、ワークスペースはその呼び出しだけをそのまま実行します。何を呼ぶかをモデルが決めることはなく、使えるのは読み取りのツールだけです。生の結果はメンバーのワークスペースに残ります。",
+  "tenant.assistant_src_on": "許可",
+  "tenant.assistant_src_off": "ブロック",
+  "tenant.assistant_src_on_hint": "メンバーは MCP サーバーをアシスタントのソースとして保存できます。",
+  "tenant.assistant_src_off_hint": "ブロック中（初期値）: 以前に保存したものがあっても、ワークスペースはソースを読みません。",
+  "tenant.assistant_src_load_failed": "設定を読み込めませんでした。",
+  "tenant.assistant_src_save_failed": "設定を保存できませんでした。",
   "tenant.tab_engine_access": "推論エンジンの利用者",
   "tenant.engine_access_title": "推論エンジンを使えるメンバー",
   "tenant.engine_access_note":

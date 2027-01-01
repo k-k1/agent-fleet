@@ -165,3 +165,7 @@ hostile text in what the Assistant reads from turning into changes without the m
 - Members spend model calls on messages they did not ask for one by one. The limit, the first message and the switch of decision 12 are what keeps that in check.
 - These records get a note when the part that changes them is built: 0021 (scheduled turns of the Assistant, approval by the card, delivery to the notification center), 0061 (facts handed down for the messages; its rule against reading lists over MCP is about work items), 0073 (the Assistant is no parent), 0108 (approval for the Assistant's writes), 0113 (the new signed routes),
   0117 (a second user of the route without tools) and 0133 (its limits used outside watches).
+
+## Notes
+
+*2027-01-01, step 2 part 1 (#7622): the Agent half of decision 7 is built, in `workspace/agent/internal/assistsrc`, with the tenant switch (`assistant_sources`). Nothing is given to a model, and Refresh and the daily run are entry points that are not wired yet. Choices the text left open: a source names a member's or tenant's server that is offered to assistants (the "Assistant" target), never a built-in; any header counts as "a key in a header"; date placeholders are `{{today}}`, `{{today+N}}` and `{{today:start}}` / `:end` in the member's time zone; a source is read at most once a minute, ten can be saved, and a result yields at most 20 records; every read makes a fresh connection, so the tool's definition is compared with what the server lists then.*
