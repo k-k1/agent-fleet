@@ -138,6 +138,50 @@ func TestTheHourComesAlone(t *testing.T) {
 	}
 }
 
+// On 2027-04-04 Chatham reads 03:00 at 13:15 UTC and goes back from 03:45 to 02:45.
+func TestAClockSetBackAfterTheHourStillHasItsSummary(t *testing.T) {
+	zone, err := time.LoadLocation("Pacific/Chatham")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, view := range map[string]bool{"the morning run": false, "the view": true} {
+		t.Run(name, func(t *testing.T) {
+			f, calls := atEight(t)
+			f.change(hourOf(3))
+			f.now = time.Date(2027, 4, 3, 14, 5, 0, 0, time.UTC).In(zone) // 02:50, the second time
+			if view {
+				f.open()
+				f.k.writes.Wait()
+			}
+			ms := f.morning()
+			if len(ms) != 1 || ms[0].Day != "2027-04-04" || len(*calls) != 1 {
+				t.Fatalf("messages = %+v", ms)
+			}
+			f.now = f.now.Add(15 * time.Minute) // 03:05, the second time
+			f.open()
+			if ms := f.morning(); len(ms) != 1 || len(*calls) != 1 {
+				t.Errorf("written again: %+v", ms)
+			}
+		})
+	}
+}
+
+// On 2027-03-27 Nuuk goes from 22:59 to the next day, so that date never reads 23:00.
+func TestAnHourTheDateNeverReadsIsNotMadeUp(t *testing.T) {
+	zone, err := time.LoadLocation("America/Nuuk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, calls := atEight(t)
+	f.change(hourOf(23))
+	for _, at := range []time.Time{time.Date(2027, 3, 27, 22, 59, 0, 0, zone), time.Date(2027, 3, 28, 0, 1, 0, 0, zone)} {
+		f.now = at
+		if ms := f.morning(); len(ms) != 0 || len(*calls) != 0 {
+			t.Errorf("at %s: %+v", at, ms)
+		}
+	}
+}
+
 func TestTheHourOutlivesWhatElseIsSaved(t *testing.T) {
 	f, _ := byDay(t)
 	if v := f.change(VoiceChange{}); v.Hour != 8 {
@@ -169,6 +213,7 @@ func TestSummaryStartWhereTheClockChanges(t *testing.T) {
 		"skipped midnight":      {"America/Santiago", 9, 5, 0, "09-05 04:00"},
 		"the first of two":      {"Europe/Paris", 10, 31, 2, "10-31 00:00"},
 		"after the hour twice":  {"Europe/Paris", 10, 31, 3, "10-31 02:00"},
+		"into the next date":    {"America/Nuuk", 3, 27, 23, "03-28 01:00"},
 		"east of the date line": {"Pacific/Kiritimati", 3, 13, 0, "03-12 10:00"},
 	} {
 		zone, err := time.LoadLocation(c.zone)

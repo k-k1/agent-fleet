@@ -131,7 +131,9 @@ func (r record) due(asked, now time.Time, press string, hour int) (day string, d
 		}
 		return slices.Contains(taken, day)
 	}
-	if (asked.Hour() >= hour || !slices.ContainsFunc(r.Messages, summary)) &&
+	// By the instant and not by the clock's hour, as the run of the morning: where summer time ends, the
+	// clock can read an earlier hour again after the day's hour has come.
+	if (!asked.Before(summaryStart(asked, hour)) || !slices.ContainsFunc(r.Messages, summary)) &&
 		!slices.ContainsFunc(r.Messages, func(m Message) bool { return summary(m) && ofDay(m) }) {
 		return day, true
 	}
