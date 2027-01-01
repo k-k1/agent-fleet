@@ -93,9 +93,7 @@ func TestECSEC2SlowAttachThenRealMountFailureStillQuarantines(t *testing.T) {
 	h.ssmc.fail["af-mount"] = true
 	h.ec2.attach("vol-1", "i-hot", time.Now())
 	holdAttaching(h, 5)
-	if err := h.rt.Start(ctx); err == nil {
-		t.Fatal("Start returned nil although the mount failed")
-	}
+	startFailsToMount(t, ctx, h)
 	if got := ec2TagValue(h.ec2.instances["i-hot"].Tags, EC2TagRole); got != ec2RoleQuarantined {
 		t.Errorf("af-role = %q, want quarantined", got)
 	}

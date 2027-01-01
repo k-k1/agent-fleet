@@ -676,6 +676,9 @@ func (e *ecsEC2Runtime) converge(ctx context.Context, p ec2Placement, prep ec2Pr
 		e.giveUpStart(ctx, p, homeKeptWhy, err)
 		return
 	}
+	if bad := (*slotCannotMount)(nil); errors.As(err, &bad) {
+		e.quarantineSlot(ctx, p, bad.cause)
+	}
 	if errors.Is(err, errSlotLost) && retries > 0 {
 		// abandonLostSlot has already detached the home and taken the box out of the
 		// pool, so placeHome now sees an ordinary homeless home and puts it somewhere
@@ -783,12 +786,11 @@ func (e *ecsEC2Runtime) launch(ctx context.Context, p ec2Placement, prep ec2Prep
 		}
 		// A slot that cannot mount is not a slow slot, it is a broken one, and leaving it
 		// in the pool means the next Start picks it too (measured: it did, for every user
-		// that followed). Take it out of the world before returning.
+		// that followed). The caller has to quarantine it (slotCannotMount).
 		if e.startSuperseded(ctx, p) {
 			return errStartSuperseded
 		}
-		e.quarantineSlot(ctx, p, err)
-		return fmt.Errorf("mount home on %s: %w", p.instanceID, err)
+		return fmt.Errorf("mount home on %s: %w", p.instanceID, &slotCannotMount{cause: err})
 	}
 	if err := e.mountMemberEFS(ctx, p, prep); err != nil {
 		// Not the slot's doing as far as anyone can tell (errEFSMount), so no quarantine:
@@ -843,6 +845,14 @@ func (e *ecsEC2Runtime) launch(ctx context.Context, p ec2Placement, prep ec2Prep
 	e.finishLaunch(ctx, p)
 	return nil
 }
+
+// slotCannotMount is a launch that failed on a slot which has to be quarantined. launch leaves
+// quarantineSlot to its caller, because only the caller knows which thread it is on: the
+// quarantine waits minutes when SSM does not answer, and a request does not live that long.
+type slotCannotMount struct{ cause error }
+
+func (s *slotCannotMount) Error() string { return s.cause.Error() }
+func (s *slotCannotMount) Unwrap() error { return s.cause }
 
 // finishLaunch is what every successful launch ends with: the service carries the state
 // now, so drop the claim and make sure the home is not counted as dormant while its task
