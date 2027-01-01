@@ -23,6 +23,7 @@ import { useWorkspaceStore } from "../../../core/store/workspace.ts";
 import {
   getSettings,
   isAccumulatedSetting,
+  isDeviceLocalSetting,
   setSettings,
   settingsDefaults,
   type Settings,
@@ -56,12 +57,15 @@ import { editUserNotes, type UserNotesEdit } from "../personal/personalApi.ts";
 import { isOk } from "../api.ts";
 import {
   createGcpProfile,
+  copyBeforeImport,
+  getSettingsBackups,
   getUserNotes,
   listGcpProfiles,
   listSsmHostRows,
   listSsmProfileRows,
   type BackupRow,
   type GcpProfileRow,
+  type SettingsBackups,
   type UserNotes,
 } from "./backupApi.ts";
 
@@ -105,6 +109,7 @@ function Backup() {
   const [loaded, setLoaded] = useState<Loaded>({ profiles: [], hosts: [], gcpProfiles: [], instructions: null });
   const [busy, setBusy] = useState(false);
   const [instrUnreadable, setInstrUnreadable] = useState(false);
+  const [copies, setCopies] = useState<SettingsBackups | null>(null);
   const [exportPick, setExportPick] = useState<Picked>({ prefs: true, ssm: true, gcpProfiles: true, instructions: true });
   const [bundle, setBundle] = useState<SettingsBundle | null>(null);
   const [importPick, setImportPick] = useState<Picked>({ prefs: true, ssm: true, gcpProfiles: true, instructions: true });
@@ -120,6 +125,9 @@ function Backup() {
     // is running. When it is stopped, drop the whole category so the UI can show it is absent
     // rather than silently exporting it as empty.
     const instructions = running ? await getUserNotes() : null;
+    const backups = running ? ((await getSettingsBackups()) as Partial<SettingsBackups> | null) : null;
+    // An Agent from before these copies answers 404: the section is left out.
+    setCopies(Array.isArray(backups?.copies) ? (backups as SettingsBackups) : null);
     setLoaded({
       profiles: Array.isArray(profiles) ? profiles : [],
       hosts: Array.isArray(hosts) ? hosts : [],
@@ -201,14 +209,25 @@ function Backup() {
     const lines: string[] = [];
     let instructionsLeft = false;
     try {
-      if (wantPrefs && s.prefs) {
-        const { patch, skipped } = sanitizeImportedPrefs(s.prefs, settingsDefaults());
-        const merged = mergeImportedPrefs(getSettings(), patch, (k) =>
-          isAccumulatedSetting(k as keyof Settings),
-        );
+      // The Agent copies what it holds before an import replaces it; without that copy nothing is
+      // imported (ADR 0160 decision 7).
+      const prefs = wantPrefs && s.prefs ? preparePrefs(s.prefs) : null;
+      const replaces =
+        (prefs && changesAgentPrefs(prefs.merged)) ||
+        (wantInstr && s.instructions && changesInstructions(loaded.instructions, s.instructions));
+      if (replaces) {
+        const copied = await copyBeforeImport().catch(() => false);
+        if (!held()) return;
+        if (!copied) {
+          setResult([tr("backup.res_copy_failed")]);
+          return;
+        }
+      }
+      if (prefs) {
+        const { merged, skipped } = prefs;
         setSettings(merged as Partial<Settings>);
         lines.push(
-          tr("backup.res_prefs", { applied: Object.keys(merged).length, skipped: skipped.length }),
+          tr("backup.res_prefs", { applied: Object.keys(merged).length, skipped }),
         );
       }
       if (wantSsm && s.ssm) {
@@ -298,6 +317,8 @@ function Backup() {
           </button>
         </div>
       </section>
+
+      {copies && <Copies list={copies} />}
 
       <section className="ds-group" data-settings-item="backup.import">
         <h4 className="ds-title">{tr("backup.import_title")}</h4>
@@ -407,6 +428,43 @@ function Pick({
   );
 }
 
+function preparePrefs(section: NonNullable<BundleSections["prefs"]>) {
+  const { patch, skipped } = sanitizeImportedPrefs(section, settingsDefaults());
+  const merged = mergeImportedPrefs(getSettings(), patch, (k) => isAccumulatedSetting(k as keyof Settings));
+  return { merged, skipped: skipped.length };
+}
+
+// Whether writing `merged` changes something the workspace holds, in a copy or not: every synced
+// preference is the Agent's, the ones of this browser alone are not.
+function changesAgentPrefs(merged: Record<string, unknown>): boolean {
+  const now = getSettings() as unknown as Record<string, unknown>;
+  return Object.entries(merged).some(
+    ([k, v]) => !isDeviceLocalSetting(k as keyof Settings) && JSON.stringify(v) !== JSON.stringify(now[k]),
+  );
+}
+
+// Go's unicode.IsSpace, which is not what trim() strips.
+const BLANK = /^[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*$/;
+
+// What the Agent would store for `text` (userinstr's normalize and stored): any other difference
+// from the present body is a write.
+function storedText(text: string): string {
+  const t = text.replace(/\r\n/g, "\n");
+  if (BLANK.test(t)) return "";
+  return t.endsWith("\n") ? t : t + "\n";
+}
+
+// Whether the file's instructions differ from the ones read here. Unread counts as different.
+function changesInstructions(seen: UserNotes | null, file: InstructionsSection): boolean {
+  if (!seen) return true;
+  const edit = instructionsEdit(seen, file);
+  return (
+    (!!edit.text && edit.text.was !== storedText(edit.text.now)) ||
+    (!!edit.enabled && edit.enabled.was !== edit.enabled.now) ||
+    Object.values(edit.targets ?? {}).some((c) => c.was !== c.now)
+  );
+}
+
 // importSsm — create the profiles first, then the hosts that reference their ids
 // (executeSsmPlan keeps that order). Nothing is sent when the current lists cannot be read:
 // the add-only rule depends on knowing what exists.
@@ -448,4 +506,37 @@ async function importGcp(
   const lines = [tr("backup.res_gcp", { profiles: added, skipped: plan.skipped.length })];
   if (failed > 0) lines.push(tr("backup.res_gcp_failed", { n: failed }));
   return lines;
+}
+
+// The copies the Agent made by itself. Opening one comes with the restore screen.
+function Copies({ list }: { list: SettingsBackups }) {
+  const tr = useT();
+  const why: Record<string, string> = {
+    change: tr("backup.copy_change"),
+    import: tr("backup.copy_import"),
+    restore: tr("backup.copy_restore"),
+    proposal: tr("backup.copy_proposal"),
+  };
+  return (
+    <section className="ds-group">
+      <h4 className="ds-title">{tr("backup.copies_title")}</h4>
+      <p className="field-help">{tr("backup.copies_intro", { dir: list.dir })}</p>
+      {list.failed && (
+        <div className="form-err">
+          {tr("backup.copies_failed", { when: fmtDateTime(list.failed.at, DATETIME_FULL) })}
+        </div>
+      )}
+      {list.copies.length === 0 ? (
+        <p className="field-help">{tr("backup.copies_none")}</p>
+      ) : (
+        <ul className="backup-result backup-copies">
+          {list.copies.map((c) => (
+            <li key={c.name}>
+              {fmtDateTime(c.at, DATETIME_FULL)} — {why[c.reason] ?? c.reason}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
 }

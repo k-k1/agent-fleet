@@ -203,6 +203,9 @@ func RunDay(ctx context.Context) {
 		case <-t.C:
 		case <-agentKeeper.wake:
 		}
+		if !agentKeeper.mayStart(ctx) {
+			continue
+		}
 		if err := agentKeeper.Morning(ctx); err != nil {
 			log.Printf("assistant: the summary of the morning: %v", err)
 		}
@@ -237,6 +240,9 @@ func (k *Keeper) Day(ctx context.Context) error {
 	}
 	if k.draft != nil {
 		return k.finish(ctx) // no second call for it
+	}
+	if !k.mayUnasked(ctx, "") {
+		return nil // before the claim, which would take the events
 	}
 	in, v, err := k.claimDay(ctx)
 	if err != nil || len(in.facts) == 0 {

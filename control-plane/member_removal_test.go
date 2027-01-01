@@ -102,7 +102,7 @@ func TestRemovedMemberIsRefusedOnEveryWorkspaceRoute(t *testing.T) {
 	}{
 		{"/internal/docs", bearer(func() string { return mintDocsToken(k(docsSignKey(master)), mem.ID) })},
 		{"/internal/branch-rules", bearer(func() string { return mintBranchRulesToken(k(branchRulesSignKey(master)), mem.ID) })},
-		{"/internal/assistant-facts", bearer(func() string { return assistfacts.MintToken(k(assistfacts.SignKey(master)), mem.ID) })},
+		{"/internal/assistant-", bearer(func() string { return assistfacts.MintToken(k(assistfacts.SignKey(master)), mem.ID) })},
 		{"/internal/route-policy", bearer(func() string { return routepolicysrv.MintToken(k(routepolicysrv.SignKey(master)), mem.ID) })},
 		{"/internal/watch-", bearer(func() string { return watchingress.MintToken(k(watchingress.SignKey(master)), mem.ID) })},
 		{"/internal/mcp-servers", bearer(func() string { return mcpsrv.MintMCPToken(k(mcpsrv.MCPSignKey(master)), mem.ID) })},
@@ -132,6 +132,7 @@ func TestRemovedMemberIsRefusedOnEveryWorkspaceRoute(t *testing.T) {
 		{"GET", "/internal/docs"},
 		{"GET", "/internal/branch-rules"},
 		{"GET", "/internal/assistant-facts"},
+		{"POST", "/internal/assistant-switches"},
 		{"GET", "/internal/route-policy"},
 		{"PUT", "/internal/watch-subjects"},
 		{"POST", "/internal/watch-reads"},

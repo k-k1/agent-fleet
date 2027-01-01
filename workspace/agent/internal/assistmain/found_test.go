@@ -14,6 +14,9 @@ import (
 )
 
 type fakeMCP struct {
+	// during happens while the sources are read.
+	during   func()
+	after    bool
 	sources  []assistsrc.View
 	items    []assistsrc.Item
 	outcomes []assistsrc.Outcome
@@ -31,6 +34,10 @@ func (m *fakeMCP) Refresh(context.Context) ([]assistsrc.Outcome, error) {
 func (m *fakeMCP) Daily(_ context.Context, paused func() bool) ([]assistsrc.Outcome, error) {
 	m.daily++
 	m.paused = paused()
+	if m.during != nil {
+		m.during()
+		m.after = paused() // what the next source would be told
+	}
 	return m.outcomes, nil
 }
 func (m *fakeMCP) Items(int) ([]assistsrc.Item, error) { return slices.Clone(m.items), nil }
@@ -467,5 +474,78 @@ func TestWhatNoProposalNamesStandsInToDo(t *testing.T) {
 	was, err := f.k.Message(first.ID)
 	if err != nil || len(was.Found.Others) != 0 {
 		t.Errorf("held twice: %+v %v", was.Found, err)
+	}
+}
+
+// On a workspace started for the summary, the sources are read and their records sent only while the
+// booking stands, judged right before each.
+func TestAWithdrawnBookingStopsTheSources(t *testing.T) {
+	void := Switches{Held: true, Version: 4, Zone: "Asia/Tokyo"}
+	for name, c := range map[string]struct {
+		// when the permission is withdrawn: before the read, during it, once the call is claimed, or never.
+		when         string
+		reads, calls int
+	}{
+		"standing":              {reads: 1, calls: 2},
+		"before the read":       {when: "facts", calls: 1},
+		"between read and send": {when: "read", reads: 1, calls: 1},
+		"as the records go out": {when: "send", reads: 1, calls: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, calls := atEight(t)
+			f.change(VoiceChange{Seen: &home, Terms: sourceTerms})
+			now := asBooked
+			f.k.booked.Store(bookedFrom("2026-12-29/3"))
+			f.k.SwitchesFromCP = func(context.Context, string) (Switches, error) { return now, nil }
+			m := &fakeMCP{
+				sources:  []assistsrc.View{{ID: "s1", SavedAt: 1, Server: "mail", Tool: "list"}},
+				items:    []assistsrc.Item{{SourceID: "s1", SavedAt: 1, Server: "mail", Tool: "list", Key: "k1", Version: "v1", Text: mailText}},
+				outcomes: []assistsrc.Outcome{{SourceID: "s1", Server: "mail", Tool: "list", Status: assistsrc.StatusRead}},
+			}
+			f.k.MCP = m
+			f.ask = func(_ context.Context, to chatx.Destination, trigger, persona, prompt string) (string, error) {
+				*calls = append(*calls, asked{to, trigger, prompt})
+				source := persona == SourcePersona("ja") || persona == SourcePersona("en")
+				if !source && c.when == "facts" {
+					now = void
+				}
+				if source {
+					return sourceReply, nil
+				}
+				return aboutOne, nil
+			}
+			if c.when == "read" {
+				m.during = func() { now = void }
+			}
+			if c.when == "send" {
+				lang := f.k.Lang
+				f.k.Lang = func() string {
+					if all, err := f.k.claims(); err == nil && slices.ContainsFunc(all, func(x claim) bool { return x.Sources }) {
+						now = void
+					}
+					return lang()
+				}
+			}
+			f.morning()
+			got := f.last()
+			if m.daily != c.reads || len(*calls) != c.calls {
+				t.Fatalf("reads %d, calls %d, message %+v", m.daily, len(*calls), got)
+			}
+			switch c.when {
+			case "facts":
+				if got.Found != nil {
+					t.Errorf("found: %+v", got.Found)
+				}
+			case "read":
+				if !m.after {
+					t.Error("a further source would have been read")
+				}
+				fallthrough
+			case "send":
+				if got.Said == nil || got.Said.State != SaidDone || got.Found == nil || len(got.Found.Proposals) != 0 {
+					t.Errorf("said %+v, found %+v", got.Said, got.Found)
+				}
+			}
+		})
 	}
 }

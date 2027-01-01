@@ -11,6 +11,8 @@ let main: (body: { refresh?: string }) => Response | Promise<Response>;
 let message: () => Response | Promise<Response>;
 let voiceNow: () => Response;
 let setVoice: (body: Partial<Voice>) => Response;
+let wake: Record<string, unknown>;
+let setWake: (body: Record<string, unknown>) => Response;
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "Content-Type": "application/json" } });
 vi.stubGlobal(
   "fetch",
@@ -23,6 +25,7 @@ vi.stubGlobal(
       signals.push(init!.signal!);
       return Promise.race([message(), new Promise<never>((_, no) => init!.signal!.addEventListener("abort", () => no(new Error("aborted"))))]);
     }
+    if (url.includes("api/assistant/wake")) return init?.method === "POST" ? setWake(body) : json(wake);
     if (url.includes("api/assistant/voice")) return init?.method === "POST" ? setVoice(body) : voiceNow();
     return json({});
   }),
@@ -461,7 +464,8 @@ describe("the settings", () => {
     useWorkspaceStore.setState({ state: "stopped" });
     await show(<VoiceSettings />);
     expect(host.textContent).toContain("while the workspace is running");
-    expect(calls).toEqual([]);
+    // The Control Plane's switches alone, which a stopped workspace does not hold.
+    expect(calls.map((c) => c.url.replace(/^.*api\//, ""))).toEqual(["assistant/wake"]);
     voiceNow = () => json({ error: { code: "x", message: "x" } }, 500);
     await act(async () => useWorkspaceStore.setState({ state: "running" }));
     await settle();
@@ -711,5 +715,52 @@ describe("messages during the day", () => {
     setVoice = () => json({ to, seen: true, off: false, extracts: true, ...day, shown: 2, hour: 17 });
     await show(<AssistantMain />);
     expect(host.textContent).toContain("at 17:00 while the workspace runs");
+  });
+});
+
+describe("the start of a stopped workspace", () => {
+  const day = { terms: 2, shown: 2, limit: 5, quiet: { from: 22, to: 8 }, hour: 8 };
+  const row = (id: string) => host.querySelector(`[data-settings-item="${id}"]`);
+  const switchOf = async (id: string, label: string) => {
+    await act(async () => [...row(id)!.querySelectorAll("button")].find((b) => b.textContent === label)!.click());
+    await settle();
+  };
+  beforeEach(() => {
+    wake = { available: true, held: true, wake: false, paused: false };
+    setWake = (b) => json({ ...wake, ...b });
+    voiceNow = () => json({ to, seen: true, off: false, extracts: true, ...day, canStart: true });
+  });
+
+  it("is allowed from the running workspace", async () => {
+    await show(<VoiceSettings />);
+    await switchOf("assistant.wake", "On");
+    expect(posted("assistant/wake")).toEqual([{ wake: true }]);
+  });
+
+  it("is not offered with an Agent or a deployment without it", async () => {
+    voiceNow = () => json({ to, seen: true, off: false, extracts: true, ...day });
+    await show(<VoiceSettings />);
+    expect(row("assistant.wake")).toBeNull();
+    voiceNow = () => json({ to, seen: true, off: false, extracts: true, ...day, canStart: true });
+    wake = { ...wake, available: false };
+    await act(async () => useWorkspaceStore.setState({ state: "stopped" }));
+    await settle();
+    expect(row("assistant.wake")).toBeNull();
+  });
+
+  it("pauses and withdraws while the workspace is stopped", async () => {
+    wake = { ...wake, wake: true };
+    useWorkspaceStore.setState({ state: "stopped" });
+    await show(<VoiceSettings />);
+    await switchOf("assistant.writes", "Off");
+    await switchOf("assistant.wake", "Off");
+    expect(posted("assistant/wake")).toEqual([{ paused: true }, { wake: false }]);
+  });
+
+  it("says why it was refused", async () => {
+    setWake = () => json({ error: { code: "assistant_wake_not_told", message: "x" } }, 409);
+    await show(<VoiceSettings />);
+    await switchOf("assistant.wake", "On");
+    expect(document.body.textContent).toContain("Open the Assistant once first");
   });
 });

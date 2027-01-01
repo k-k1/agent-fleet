@@ -169,6 +169,15 @@ type Keeper struct {
 
 	// FromCP asks the Control Plane for its half, for the summary that nobody opened the view for.
 	FromCP func(ctx context.Context) (Handed, error)
+	// SwitchesFromCP reports the time zone to the Control Plane and asks for the switches it holds, nil
+	// where it cannot be asked.
+	SwitchesFromCP func(ctx context.Context, zone string) (Switches, error)
+	// booked is the summary this workspace was started for, nil for any other start.
+	booked atomic.Pointer[booking]
+	// heard is the last answer of SwitchesFromCP, nil before the first.
+	heard atomic.Pointer[Switches]
+	// bridged: the Control Plane answered that question, so it can be told to start this workspace.
+	bridged atomic.Bool
 
 	// MCP are the member's sources, nil where there are none to read.
 	MCP MCPSources
@@ -240,6 +249,10 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 	own, err := k.Collect(ctx, may() && voice.quotes() && !look && k.due(at, press, voice.summaryHour()))
 	if err != nil {
 		return View{}, nil, err
+	}
+	// After the facts, which take a while, and before the claim. Asked again right before the model.
+	if handed.morning && !k.mayUnasked(ctx, at.Format(time.DateOnly)) {
+		return View{}, nil, nil
 	}
 	facts := append(asFacts(own.Facts), handed.Facts...)
 	slices.SortStableFunc(facts, func(a, b Fact) int { return rank(a) - rank(b) })
@@ -352,9 +365,10 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 	}
 	if writing != nil || finding != "" {
 		// Taken here: v is the result, which a return below replaces.
+		asked := !handed.morning && handed.signed
 		var in material
 		if writing != nil {
-			in = material{facts: waits, offers: v.Offers, unsure: writing.Unsure, told: rec.told(writing.ID), morning: handed.morning, hides: now.hides}
+			in = material{facts: waits, offers: v.Offers, unsure: writing.Unsure, told: rec.told(writing.ID), asked: asked, morning: handed.morning, date: at.Format(time.DateOnly), hides: now.hides}
 			if !unthreaded { // what the sessions were started with is not known then
 				in.extracts, in.bred = voice.extracts(own.Extracts, facts, rec.Threads, k.Now())
 			}
@@ -371,7 +385,7 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 			}
 			if finding != "" {
 				defer k.finding.Add(-1)
-				k.find(finding, press != "")
+				k.find(finding, press != "", asked, at.Format(time.DateOnly))
 			}
 		}()
 	}

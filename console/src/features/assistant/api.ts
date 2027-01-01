@@ -110,6 +110,8 @@ export interface Voice {
   today?: number;
   /** The hour the daily summary is written, absent from an Agent where it cannot be chosen (08:00). */
   hour?: number;
+  /** The workspace can be started for the summary. Absent from an Agent from before that. */
+  canStart?: boolean;
   /** The newest message there is. Of assistantVoice alone. */
   latest?: string;
 }
@@ -260,6 +262,17 @@ export const assistantMessage = (id: string, signal?: AbortSignal): Promise<Mess
 export const assistantVoice = (signal?: AbortSignal): Promise<Voice | { error: ApiError }> => apiJSON("api/assistant/voice", "GET", undefined, undefined, { signal });
 export const setAssistantVoice = (change: { seen?: Destination; terms?: number; off?: boolean; extracts?: boolean; limit?: number; quiet?: Quiet; source?: SourceChoice; hour?: number }): Promise<Voice | { error: ApiError }> =>
   apiJSON("api/assistant/voice", "POST", change);
+/** What the Control Plane holds for the start of a stopped workspace, which can be changed while it is
+ *  stopped once `held`. `available`: this deployment starts workspaces by the clock. */
+export interface Wake {
+  available: boolean;
+  held: boolean;
+  wake: boolean;
+  paused: boolean;
+}
+export const assistantWake = (): Promise<Wake | { error: ApiError }> => apiJSON("api/assistant/wake", "GET");
+export const setAssistantWake = (change: { wake: boolean } | { paused: boolean }): Promise<Wake | { error: ApiError }> =>
+  apiJSON("api/assistant/wake", "POST", change);
 export const assistantRead = (id: string): Promise<unknown> => apiJSON("api/assistant/read", "POST", { id });
 /** "Later" ("day"), "Not needed" ("change") or "Show again" (""). It answers all that are hidden. */
 export type HideUntil = "day" | "change" | "";

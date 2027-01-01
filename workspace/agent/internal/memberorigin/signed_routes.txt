@@ -51,6 +51,7 @@ POST /assistant/sources/save relay
 POST /assistant/sources/tools relay
 POST /assistant/main direct manager.signAssistantMain conditional
 POST /assistant/voice relay
+POST /assistant/voice direct manager.signAssistantVoice
 POST /assistant/start relay
 POST /connections/teams/confirm relay
 POST /connections/teams/confirm direct teamssignin.API.useSignIn
@@ -65,6 +66,7 @@ POST /work-items/merge direct workitemsrv.API.Merge
 PUT /env/ui-prefs relay refused
 POST /env/ui-prefs/edit relay conditional
 POST /user-notes/edit relay
+POST /settings-backup relay
 POST /projects/create relay
 POST /projects/delete relay
 POST /projects/deliver relay

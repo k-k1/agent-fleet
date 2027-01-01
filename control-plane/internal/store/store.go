@@ -53,6 +53,7 @@ type Store interface {
 	MemoStore
 	WorkItemStore
 	AssistantFactStore
+	AssistantWakeStore
 	NotificationStore
 	PushSubscriptionStore
 	PushSubscribedMembershipStore

@@ -3,7 +3,7 @@
 // reads them as text to prove each one has a route.
 //
 // Replies follow api.ts: `T | { error }`, told apart by `isOk`.
-import { api, rawJSON } from "../../../core/api/client.ts";
+import { api, rawJSON, apiJSONStatus } from "../../../core/api/client.ts";
 import type { Reply } from "../api.ts";
 import type { GcpProfileEntry } from "./settingsBundle.ts";
 
@@ -61,6 +61,29 @@ export const listSsmProfileRows = (): Promise<Reply<BackupRow[]>> => api("api/ss
 export const listSsmHostRows = (): Promise<Reply<BackupRow[]>> => api("api/ssm/hosts");
 export const listGcpProfiles = (): Promise<Reply<GcpProfileRow[]>> => api("api/gcp/profiles");
 export const getUserNotes = (): Promise<Reply<UserNotes>> => api("api/user-notes");
+
+/** GET /api/settings-backup: the copies the Agent made by itself (ADR 0160 decision 7). */
+export type SettingsBackups = {
+  dir: string;
+  copies: { name: string; at: string; reason: string }[];
+  /** The last copy that could not be made, until one is. */
+  failed?: { at: string; reason: string };
+};
+
+export const getSettingsBackups = (): Promise<Reply<SettingsBackups>> => api("api/settings-backup");
+
+/** Asks for the copy that comes before an import. False when it was not made and the import must not
+ *  go on; an Agent from before these copies makes none and loses nothing by going on. */
+export async function copyBeforeImport(): Promise<boolean> {
+  // The status as well as the body: a failure whose body names no error must not pass.
+  const { status, res } = await apiJSONStatus("api/settings-backup", "POST", { reason: "import" });
+  const made = (res as { made?: unknown } | null)?.made;
+  if (status >= 200 && status < 300) return typeof made === "string" && made !== "";
+  if (status !== 404 && status !== 405) return false;
+  // A 404 does not tell an old Agent from a proxy. The Agent says itself whether it makes copies.
+  const notes = (await getUserNotes()) as (Partial<UserNotes> & { backup?: boolean }) | null;
+  return Array.isArray(notes?.targets) && !notes.backup;
+}
 
 /** Returns the raw Response: one POST per profile, each answered (and counted) on its own. */
 export const createGcpProfile = (profile: GcpProfileEntry): Promise<Response> =>

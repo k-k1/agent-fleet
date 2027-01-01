@@ -133,9 +133,24 @@ func (k *Keeper) paused() bool {
 	return err != nil || v.Off
 }
 
-// find reads the sources and writes the second part of the summary id: pressed for a press, which
-// reads every source, else the daily run.
-func (k *Keeper) find(id string, pressed bool) {
+// run is what the second part of a summary is made under.
+type run struct {
+	// pressed: for a press, which reads every source, else the daily run.
+	pressed bool
+	// asked: the member's own request led here. Without it the read and the call pass mayUnasked,
+	// for the summary of date.
+	asked bool
+	date  string
+}
+
+// mayFind is the gate of what the sources of a summary do by themselves. Not under the keeper's lock.
+func (k *Keeper) mayFind(ctx context.Context, r run) bool {
+	return r.asked || k.mayUnasked(ctx, r.date)
+}
+
+// find reads the sources and writes the second part of the summary id.
+func (k *Keeper) find(id string, pressed, asked bool, date string) {
+	by := run{pressed: pressed, asked: asked, date: date}
 	ctx, cancel := context.WithTimeout(context.Background(), findFor)
 	defer cancel()
 	var out []assistsrc.Outcome
@@ -143,7 +158,12 @@ func (k *Keeper) find(id string, pressed bool) {
 	if pressed {
 		out, err = k.MCP.Refresh(ctx)
 	} else {
-		out, err = k.MCP.Daily(ctx, k.paused)
+		if !k.mayFind(ctx, by) {
+			k.dropFound(id) // nothing is read, so the summary has no second part
+			return
+		}
+		// Asked before each source: the switches can be withdrawn while an earlier one is read.
+		out, err = k.MCP.Daily(ctx, func() bool { return k.paused() || !k.mayFind(ctx, by) })
 	}
 	if err != nil {
 		log.Printf("assistant: the sources of summary %s: %v", id, err)
@@ -177,7 +197,26 @@ func (k *Keeper) find(id string, pressed bool) {
 		log.Printf("assistant: summary %s: %v", id, err)
 		return
 	}
-	k.writeFound(ctx, id, pressed, found)
+	k.writeFound(ctx, id, by, found)
+}
+
+// dropFound takes the part that was never made out of its summary.
+func (k *Keeper) dropFound(id string) {
+	unlock, err := k.lock()
+	if err != nil {
+		log.Printf("assistant: summary %s: %v", id, err)
+		return
+	}
+	defer unlock()
+	rec, err := k.load()
+	i := slices.IndexFunc(rec.Messages, func(m Message) bool { return m.ID == id })
+	if err != nil || i < 0 || rec.Messages[i].Found == nil || rec.Messages[i].Found.State != SaidWriting {
+		return
+	}
+	rec.Messages[i].Found = nil
+	if err := k.save(rec, nil); err != nil {
+		log.Printf("assistant: summary %s: %v", id, err)
+	}
 }
 
 // noteRead keeps what was read with its summary, before anything is made of it.
@@ -201,7 +240,8 @@ func (k *Keeper) noteRead(id string, found Found) error {
 
 // writeFound makes the second part from the stored results of what found.Read names, and the one call
 // for it. A source the read failed, skipped or stopped gives no record.
-func (k *Keeper) writeFound(ctx context.Context, id string, pressed bool, found Found) {
+func (k *Keeper) writeFound(ctx context.Context, id string, by run, found Found) {
+	pressed := by.pressed
 	found.State = SaidDone
 	items, err := k.MCP.Items(maxItemText)
 	if err != nil {
@@ -221,7 +261,7 @@ func (k *Keeper) writeFound(ctx context.Context, id string, pressed bool, found 
 		k.storeFound(id, pressed, found)
 		return
 	}
-	proposals, err := k.suggest(ctx, id, pressed, fresh)
+	proposals, err := k.suggest(ctx, id, by, fresh)
 	switch {
 	case errors.Is(err, errFindClaimed):
 		return // whoever claimed it writes the part
@@ -314,7 +354,8 @@ func listed(items []assistsrc.Item) (out []FoundRecord) {
 var errNoCall = errors.New("no model may be asked")
 
 // suggest claims and makes the one call for the sources of summary id.
-func (k *Keeper) suggest(ctx context.Context, id string, pressed bool, items []assistsrc.Item) ([]Suggestion, error) {
+func (k *Keeper) suggest(ctx context.Context, id string, by run, items []assistsrc.Item) ([]Suggestion, error) {
+	pressed := by.pressed
 	v, err := k.voice()
 	if err != nil {
 		return nil, err
@@ -328,12 +369,20 @@ func (k *Keeper) suggest(ctx context.Context, id string, pressed bool, items []a
 	if err != nil {
 		return nil, err
 	}
+	if !k.mayFind(ctx, by) {
+		return nil, errNoCall
+	}
 	if err := k.claimFind(id); err != nil {
 		return nil, err
 	}
 	// Right before the text goes out: the member's choices, the tenant switch and the records, which
 	// the store gives only while their sources may be used.
+	refused := false
 	allowed := func() error {
+		if !k.mayFind(ctx, by) { // before the lock, which it takes
+			refused = true
+			return errNoCall
+		}
 		now, ok := k.usable()
 		if !ok {
 			return errors.New("whether the records may be used cannot be told")
@@ -370,6 +419,9 @@ func (k *Keeper) suggest(ctx context.Context, id string, pressed bool, items []a
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
 	reply, err := k.Ask(ctx, to, allowed, trigger, SourcePersona(lang), SourceInstructions(lang)+"\n"+data)
+	if refused {
+		return nil, errNoCall
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -629,10 +681,11 @@ func (k *Keeper) Resume(ctx context.Context) error {
 			continue
 		}
 		if !m.Found.ReadDone {
-			k.find(m.ID, pressed)
+			// A press was the member's request; the daily run's is not, and passes the gate again.
+			k.find(m.ID, pressed, pressed, m.Day)
 			continue
 		}
-		k.writeFound(ctx, m.ID, pressed, *m.Found)
+		k.writeFound(ctx, m.ID, run{pressed: pressed, asked: pressed, date: m.Day}, *m.Found)
 	}
 	return nil
 }

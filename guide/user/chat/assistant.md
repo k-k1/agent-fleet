@@ -67,6 +67,7 @@ Under **⚙ Settings → Assistant**, while the workspace is running:
 |---|---|
 | Let the Assistant write by itself | When off, there are no messages during the day, and the daily summary has fixed wording and is written only when you open the pane. "**New summary**" still works. |
 | Daily summary at | The hour of the daily summary, in your time zone. The default is 08:00. A day has one summary: when today's is already written, a new time counts from tomorrow. In the quiet hours its notification waits until they end. |
+| Start the workspace for the daily summary | Off by default. When on, a stopped workspace is started at the hour of the daily summary and runs, at that cost, until it is stopped again. Turning it on the first time needs a running workspace whose Assistant pane you have opened. It is not offered where the deployment does not start workspaces by the clock. |
 | Messages during the day, at most | What happens beyond the limit stands in "**To do**" alone. A new limit counts from the next day. |
 | Quiet hours from / until | No message is written during the day in these hours. |
 | Let it read your sessions' questions and last answers | When off, none of that text goes to a model, and the answer buttons stay: the Assistant knows that a session waits, but not what it asks. |
@@ -75,6 +76,8 @@ Under **⚙ Settings → Assistant**, while the workspace is running:
 ### While the workspace is stopped
 
 Only work items, schedules and message queues are shown, including those you hid or turned off. Opening the pane does not start the workspace; press "**Start workspace**" for that.
+
+With “Start the workspace for the daily summary” on, you can still turn it, and “Let the Assistant write by itself”, off or on here while the workspace is stopped. A workspace is started at most once for a date. A workspace that the summary started writes by itself only while this setting stays on and the time and time zone stay as they were booked. Otherwise it stays quiet until the workspace is started again; “New summary” and your conversations work as usual. A date that was missed, for example because the start failed, is not made up later. If the workspace turns out to run a version from before this setting, it is started once and the setting turns itself off.
 
 ## Start a chat
 

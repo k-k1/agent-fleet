@@ -681,7 +681,7 @@ func TestTheVoiceSaysWhatHoldsToday(t *testing.T) {
 	f.own.Facts = []assistfacts.Fact{f.happened("pull_request", "checks_failed", "a", 4*time.Minute)}
 	id := f.day()[0].ID
 	w := httptest.NewRecorder()
-	if handleVoiceNow(w, nil, f.k); !strings.Contains(w.Body.String(), `"latest":"`+id+`"`) {
+	if handleVoiceNow(w, httptest.NewRequest("GET", "/assistant/voice", nil), f.k); !strings.Contains(w.Body.String(), `"latest":"`+id+`"`) {
 		t.Errorf("voice = %s", w.Body)
 	}
 }
