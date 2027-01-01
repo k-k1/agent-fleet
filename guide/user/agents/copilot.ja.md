@@ -1,6 +1,6 @@
 ---
 audience: "GitHub Copilot CLI をセッションで使いたい人"
-source_of_truth: "Console の設定 >「モデルの認証情報」の GitHub Copilot カードと、設定 >「エージェント」の動作設定"
+source_of_truth: "Console の設定 >「エージェント」の GitHub Copilot のページ"
 ---
 
 # GitHub Copilot を接続する
@@ -15,7 +15,7 @@ Copilot 専用のログインは不要です。
 ![GitHub を連携したあとの GitHub Copilot カード。「接続済み」と出ていて、ログインのボタンはない](../../assets/agents-copilot-ja-light.webp)
 
 1. **⚙設定** →「**Git ホスティング**」で GitHub を接続します（[GitHub の CLI を使う](../integrations/github-cli.ja.md)）。
-2. **⚙設定** →「**モデルの認証情報**」の **GitHub Copilot** カードが「**接続済み**」になっていることを確かめます。
+2. **⚙設定** →「**エージェント**」→「**GitHub Copilot**」の「**ログイン**」の欄が「**接続済み**」になっていることを確かめます。
 
 GitHub をまだ接続していないときは、カードに「**先に GitHub を連携してください。**」と「**Git ホスティングを開く**」が出ます。
 
@@ -31,7 +31,7 @@ CLI の画面には、`Please use /login to sign in to use Copilot` や `Use /lo
 
 ## 動作設定
 
-**⚙設定** →「**エージェント**」の **GitHub Copilot** カードの「**動作設定**」の項目は、[ほかのエージェントと共通](choose.ja.md#動作設定を選ぶ)です。設定は、変更後に起動したセッションから適用されます。
+**⚙設定** →「**エージェント**」→「**GitHub Copilot**」の「**動作設定**」の項目は、[ほかのエージェントと共通](choose.ja.md#動作設定を選ぶ)です。設定は、変更後に起動したセッションから適用されます。
 
 - **RTK**は、すべてのシェルコマンドを rtk 経由で実行するように書き換えます（[料金と使用量を確かめる](usage.ja.md#rtk-でトークンを節約する)）。
 

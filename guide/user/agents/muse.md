@@ -1,6 +1,6 @@
 ---
 audience: "anyone who wants to run Muse Code in sessions"
-source_of_truth: "the Muse Code card in the Console's Settings > Model credentials, and its behavior in Settings > Agents"
+source_of_truth: "the Muse Code page in the Console's Settings > Agents"
 ---
 
 # Connect Muse Code
@@ -11,15 +11,15 @@ Install Meta's Muse Code and sign in to use it in Managed sessions. Muse Code do
 
 ## Install
 
-Muse Code is not included in the workspace image. Install it once in **⚙Settings → Agents** before signing in through **⚙Settings → Model credentials**.
+Muse Code is not included in the workspace image. Install it once before signing in. Both are on **⚙Settings → Agents → Muse Code**.
 
-![The Muse Code card before its install: the "Install Muse Code" button, which says it downloads about 299 MB into your home](../../assets/agents-muse-en-light.webp)
+![The Muse Code page before its install: the "Install Muse Code" button, which says it downloads about 299 MB into your home, above a "Sign-in" that asks you to install it first](../../assets/agents-muse-en-light.webp)
 
-1. Press "**Install Muse Code**" on the **Muse Code** card in **⚙Settings → Agents**.
+1. Press "**Install Muse Code**" in **⚙Settings → Agents → Muse Code**.
 2. The download uses about 299 MB in your home directory and takes a few minutes. The card continues to show progress if you navigate away.
-3. When it is done, sign in on the **Muse Code** card in **⚙Settings → Model credentials**.
+3. When it is done, sign in under "**Sign-in**" on the same page.
 
-Before installation, the Muse Code card in Model credentials shows the installation status and links to the Agents page. The sign-in button appears after installation.
+Before installation, "**Sign-in**" says that it is not installed. The sign-in button appears after installation.
 
 ## Connect
 
@@ -37,14 +37,14 @@ After connecting, Muse Code appears in the launch menu.
 
 ## Update
 
-When a newer pinned version is available, the **Muse Code** card in **⚙Settings → Agents** shows "**A newer version is available**" and "**Update Muse Code**".
+When a newer pinned version is available, **⚙Settings → Agents → Muse Code** shows "**A newer version is available**" and "**Update Muse Code**".
 
 - The installed version remains active until you press "**Update Muse Code**".
 - Running Muse Code sessions use the previous version until they restart.
 
 ## Behavior
 
-Besides the model and the reasoning effort, "**Behavior**" on the **Muse Code** card in **⚙Settings → Agents** has the following.
+Besides the model and the reasoning effort, "**Behavior**" in **⚙Settings → Agents → Muse Code** has the following.
 
 | Setting | Behavior |
 |---|---|

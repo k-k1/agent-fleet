@@ -24,6 +24,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fleetgraph"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/kinds"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
@@ -1668,18 +1669,22 @@ func blockedErrMessage(state string) string {
 	case "model_switch":
 		return "codex is offering to switch to a smaller model near the usage limit; answer it in the terminal (typed text would be taken by the menu and the Enter would switch the model)"
 	case agents.StateAuth:
-		return "the claude login for this workspace has expired; re-authenticate in the Console (account menu > Settings > Agents > Agents, Claude card) (a prompt sent now would be accepted by the TUI but never start a turn)"
+		return "the claude login for this workspace has expired; re-authenticate in the Console (account menu > Settings > Agents > Claude Code) (a prompt sent now would be accepted by the TUI but never start a turn)"
 	}
 	return "the session is showing an interactive prompt (" + state + "); answer it from the Console, not free text"
 }
 
 // blockedErrMessageFor is blockedErrMessage naming the session's own agent where the refusal is
-// about its login: claude keeps its text, a recoverer kind gets its own card.
+// about its login: claude keeps its text, a recoverer kind gets its own settings page.
 func blockedErrMessageFor(kind, state string) string {
 	if state == agents.StateAuth {
 		if _, rec := authRecovererOf(kind); rec {
 			k := NormalizeKind(kind)
-			return "the " + k + " login has expired or was revoked; re-authenticate in the Console (account menu > Settings > Agents > Agents, " + k + " card) (a prompt sent now would not start a turn)"
+			page := kinds.Label(k)
+			if page == "" {
+				page = k
+			}
+			return "the " + k + " login has expired or was revoked; re-authenticate in the Console (account menu > Settings > Agents > " + page + ") (a prompt sent now would not start a turn)"
 		}
 	}
 	return blockedErrMessage(state)

@@ -1,6 +1,6 @@
 ---
 audience: "anyone who wants to run the Cursor CLI in sessions"
-source_of_truth: "the Cursor card in the Console's Settings > Model credentials, and its behavior in Settings > Agents"
+source_of_truth: "the Cursor page in the Console's Settings > Agents"
 ---
 
 # Connect Cursor
@@ -13,7 +13,7 @@ Sign in with a Cursor account to run the Cursor CLI (cursor) in sessions. Comple
 
 ![The Cursor card before signing in: the "Sign in to Cursor" button and the note that a Cursor account is needed](../../assets/agents-cursor-en-light.webp)
 
-1. Press "**Sign in to Cursor**" on the **Cursor** card in **⚙Settings → Model credentials**.
+1. Press "**Sign in to Cursor**" in **⚙Settings → Agents → Cursor**.
 2. Approve the authorization in the browser tab that opens.
 
 Once you approve, the card automatically shows "**Connected**". You need a Cursor account. An API key cannot connect it.
@@ -22,7 +22,7 @@ After connecting, Cursor is available when you start a session. If authenticatio
 
 ## Behavior
 
-The items under "**Behavior**" on the **Cursor** card in **⚙Settings → Agents** are [the common agent settings](choose.md#choose-the-behavior). It has no RTK setting. These settings apply to new sessions.
+The items under "**Behavior**" in **⚙Settings → Agents → Cursor** are [the common agent settings](choose.md#choose-the-behavior). It has no RTK setting. These settings apply to new sessions.
 
 ## Notes
 

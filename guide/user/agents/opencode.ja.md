@@ -1,6 +1,6 @@
 ---
 audience: "OpenCode をセッションで使いたい人"
-source_of_truth: "Console の設定 >「モデルの認証情報」の OpenCode カードと、設定 >「エージェント」の動作設定"
+source_of_truth: "Console の設定 >「エージェント」の OpenCode のページ"
 ---
 
 # OpenCode を接続する
@@ -12,7 +12,7 @@ OpenCode は、Anthropic、OpenAI、OpenRouter など、複数の LLM プロバ�
 
 ## OpenCode の有効化
 
-**⚙設定** →「**モデルの認証情報**」の **OpenCode** カードには、次の設定があります。
+**⚙設定** →「**エージェント**」→「**OpenCode**」の「**ログイン**」に、次の設定があります。
 
 | 項目 | 動作 |
 |---|---|
@@ -39,23 +39,23 @@ OpenCode は、Anthropic、OpenAI、OpenRouter など、複数の LLM プロバ�
 
 ## API キーを登録する
 
-API キーは、**⚙設定** →「**モデルの認証情報**」の対象プロバイダーのカードで設定します。OpenCode は、組織のポリシーが許す範囲で、そこに保存したプロバイダーのキーを使えます。Claude Code の API キーの経路は Anthropic のキーを読みます。
+API キーは、**⚙設定** →「**エージェント**」の、次の表のページに保存します。OpenCode は、組織のポリシーが許す範囲で、そこに保存したプロバイダーのキーを使えます。Claude Code の API キーの経路は Anthropic のキーを読みます。
 
-| カード（グループ） | 環境変数 |
+| ページ | 環境変数 |
 |---|---|
-| OpenCode（opencode.ai）、Go と Zen 共通のキー | `OPENCODE_API_KEY` |
-| Anthropic API キー（Anthropic） | `ANTHROPIC_API_KEY` |
-| OpenAI API キー（OpenAI） | `OPENAI_API_KEY` |
-| Gemini API キー（Google） | `GEMINI_API_KEY` |
-| その他のプロバイダのキー（その他のプロバイダ）: OpenRouter | `OPENROUTER_API_KEY` |
-| その他のプロバイダのキー（その他のプロバイダ）: Sakana AI（Fugu / Fugu Ultra） | `SAKANA_API_KEY` |
-| その他のプロバイダのキー（その他のプロバイダ）: カスタム… | 自分で指定します（`GROQ_API_KEY` など） |
+| OpenCode の「ログイン」: Go と Zen 共通のキー | `OPENCODE_API_KEY` |
+| Anthropic API キー | `ANTHROPIC_API_KEY` |
+| OpenAI API キー | `OPENAI_API_KEY` |
+| Gemini API キー | `GEMINI_API_KEY` |
+| OpenCode の「OpenCode だけが使うキー」: OpenRouter | `OPENROUTER_API_KEY` |
+| OpenCode の「OpenCode だけが使うキー」: Sakana AI（Fugu / Fugu Ultra） | `SAKANA_API_KEY` |
+| OpenCode の「OpenCode だけが使うキー」: カスタム… | 自分で指定します（`GROQ_API_KEY` など） |
 
-1. カードにキーを貼り付けます（「その他のプロバイダのキー」では先にプロバイダーを選びます）。
+1. ページにキーを貼り付けます（「OpenCode だけが使うキー」では先にプロバイダーを選びます）。
 2. 「**接続**」を押します。
 
 - 登録するキーの数に上限はありません。起動時に、接続したプロバイダーのモデルを選択できます。
-- カードごとに、そのキーを使えるエージェントが「**使えるエージェント**」に出ます。
+- 複数のエージェントが使えるキーのページには、そのエージェントが「**使えるエージェント**」に並びます。
 - 「使わない（自分の鍵だけ）」と「無料モデルのみ」では、opencode.ai のキーを渡しません。キーは消えず、OpenCode のカードに「**この枠では注入しません**」と出たまま残ります。
 - opencode.ai のキーは、opencode.ai にログインして、課金の設定から発行します。Go と Zen で同じキーです。
 - 変更したキーを OpenCode が使うのは再起動のあとです。OpenCode のカードで再起動してください。
@@ -88,7 +88,7 @@ API キーや課金設定の変更は、`opencode serve` の再起動後に適�
 
 ## 動作設定
 
-**⚙設定** →「**エージェント**」の **OpenCode** カードの「**動作設定**」の項目は、[ほかのエージェントと共通](choose.ja.md#動作設定を選ぶ)です。
+**⚙設定** →「**エージェント**」→「**OpenCode**」の「**動作設定**」の項目は、[ほかのエージェントと共通](choose.ja.md#動作設定を選ぶ)です。
 RTK はコマンドを毎回書き換えます（[料金と使用量を確かめる](usage.ja.md#rtk-でトークンを節約する)）。
 
 ## セッションでの動作

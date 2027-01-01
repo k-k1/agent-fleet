@@ -1,6 +1,6 @@
 import { useT, type MsgKey } from "../../../lib/i18n/index.ts";
 
-type Payer = "subscription" | "metered" | "aws" | "own-server" | "provided";
+export type Payer = "subscription" | "metered" | "aws" | "own-server" | "provided";
 
 /** Who is paid for a route, and how. One missing here is shown without a label. */
 const PAYER: Record<string, Payer> = {
@@ -27,7 +27,7 @@ const PAYER: Record<string, Payer> = {
   "af-engine-llm": "provided",
   "member-llamacpp": "own-server",
 };
-const PAYER_LABEL = {
+export const PAYER_LABEL = {
   subscription: "agentpage.payer_subscription",
   metered: "agentpage.payer_metered",
   aws: "agentpage.payer_aws",
@@ -35,8 +35,10 @@ const PAYER_LABEL = {
   provided: "agentpage.payer_provided",
 } as const satisfies Record<Payer, MsgKey>;
 
+export const payerOf = (route: string): Payer | undefined => PAYER[route];
+
 export function PayerLabel({ route }: { route: string }) {
   const tr = useT();
-  const payer = PAYER[route];
+  const payer = payerOf(route);
   return payer ? <span className={`agent-payer agent-payer--${payer}`}>{tr(PAYER_LABEL[payer])}</span> : null;
 }

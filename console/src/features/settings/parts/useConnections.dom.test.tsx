@@ -18,6 +18,8 @@ vi.mock("../../../core/store/tenant.ts", () => ({ useTenantStore: tenantStore })
 
 const { useConnections, resetConnectionsCache } = await import("./useConnections.ts");
 const { useSettingsUI } = await import("../store.ts");
+const { subscribeUsage } = await import("../../../app/wsbar/usageAll.ts");
+const { readingsFor, recordUsageReading, useUsageReadings } = await import("../../../app/wsbar/usageReadings.ts");
 
 let latest: ReturnType<typeof useConnections> | null = null;
 function Probe() {
@@ -36,6 +38,9 @@ const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0))
 afterEach(() => {
   roots.splice(0).forEach((r) => act(() => r.unmount()));
   resetConnectionsCache();
+  // Another member: forgets the last logins seen, or the next test's would count as a change.
+  tenantStore.setState((s) => ({ identityRev: s.identityRev + 1 }));
+  useUsageReadings.setState({ tenant: "", byKind: {} });
   wsStore.setState({ state: "running" });
   api.mockReset();
   latest = null;
@@ -96,6 +101,22 @@ describe("useConnections", () => {
     expect(latest!.conns).toEqual({ opencode: { connected: false } });
   });
 
+  it("sends no retry once the snapshot was reset, whose answer would be dropped", async () => {
+    vi.useFakeTimers();
+    try {
+      api.mockImplementation(() => Promise.resolve({ error: { code: "http_503", message: "down" } }));
+      await mount();
+      act(() => latest!.reload());
+      await act(() => vi.advanceTimersByTimeAsync(1300));
+      expect(api).toHaveBeenCalledTimes(2); // it does retry while it is the current one
+      act(() => resetConnectionsCache());
+      await act(() => vi.advanceTimersByTimeAsync(5000));
+      expect(api).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the newer answer when a reload started earlier answers after a refresh", async () => {
     const reqs = deferred();
     await mount();
@@ -153,6 +174,81 @@ describe("useConnections", () => {
       expect(latest!.failed).toBe(false);
       expect(latest!.conns).toEqual({ opencode: { connected: true } });
     });
+  });
+
+  for (const [kind, was, now] of [
+    ["claude", { claude: { connected: true, email: "a@example.com" } }, { claude: { connected: true, email: "b@example.com" } }],
+    ["muse", { muse: { connected: true } }, { muse: { connected: false } }],
+    ["copilot", { copilot: { connected: true }, github: { username: "a" } }, { copilot: { connected: true }, github: { username: "b" } }],
+  ] as const) {
+    for (const each of [false, true]) {
+      it(`drops what was read for the former login of ${kind}, a late answer too, and reads again${each ? " (old Agent)" : ""}`, async () => {
+        let conns: unknown = was;
+        const out: Array<(pct: number) => void> = [];
+        const endpoint = `api/${kind}/usage`;
+        api.mockImplementation((path: string) => {
+          if (path === "api/connections") return Promise.resolve(conns);
+          if (each && path.startsWith("api/usage/all")) return Promise.resolve({ error: { code: "http_404" } });
+          return new Promise((r) => out.push((pct) => {
+            const u = { ok: true, authed: true, fiveHour: { pct, resetsAt: "x" } };
+            r(each ? u : { kinds: { [kind]: u } });
+          }));
+        });
+        const pct = () => readingsFor(useUsageReadings.getState(), "a")[kind]?.reading.fiveHour?.pct;
+        const off = subscribeUsage("a", kind, endpoint, (d) => recordUsageReading("a", kind, d));
+        try {
+          await mount();
+          await act(async () => latest!.reload());
+          await flush();
+          recordUsageReading("a", kind, { ok: true, fiveHour: { pct: 91, resetsAt: "x" } });
+          recordUsageReading("a", "codex", { ok: true, fiveHour: { pct: 7, resetsAt: "x" } });
+          expect(pct()).toBe(91);
+          expect(out.length).toBe(1);
+          conns = now;
+          await act(async () => latest!.reload());
+          await flush();
+          expect(pct()).toBeUndefined();
+          expect(readingsFor(useUsageReadings.getState(), "a").codex).toBeDefined();
+          expect(out.length).toBe(2);
+          out[0](92);
+          await flush();
+          expect(pct()).toBeUndefined();
+          out[1](12);
+          await flush();
+          expect(pct()).toBe(12);
+        } finally {
+          off();
+        }
+      });
+    }
+  }
+
+  // The limits are polled from the start, the connections only once something asks for them.
+  it("keeps a reading from before the first answer only when it names the account signed in", async () => {
+    const limits: string[] = [];
+    api.mockImplementation((path: string) => {
+      if (path === "api/connections")
+        return Promise.resolve({ claude: { connected: true, email: "a@example.com" }, codex: { connected: true, email: "b@example.com" }, muse: { connected: true }, agy: { connected: false } });
+      limits.push(path);
+      return new Promise(() => {});
+    });
+    const fiveHour = { pct: 91, resetsAt: "x" };
+    recordUsageReading("a", "claude", { ok: true, user: "A@example.com", fiveHour });
+    recordUsageReading("a", "codex", { ok: true, user: "a@example.com", fiveHour });
+    recordUsageReading("a", "muse", { ok: true, fiveHour });
+    recordUsageReading("a", "agy", { ok: false, authed: false });
+    const offs = ["claude", "codex", "muse", "agy"].map((k) => subscribeUsage("a", k, `api/${k}/usage`, (d) => recordUsageReading("a", k, d)));
+    try {
+      await flush();
+      limits.length = 0;
+      await mount();
+      await act(async () => latest!.reload());
+      await flush();
+      expect(Object.keys(readingsFor(useUsageReadings.getState(), "a")).sort()).toEqual(["agy", "claude"]);
+      expect(limits.map((p) => new URLSearchParams(p.split("?")[1]).get("kind"))).toEqual(["codex", "muse"]);
+    } finally {
+      offs.forEach((off) => off());
+    }
   });
 
   it("lets the latest reload win when an older request answers last", async () => {

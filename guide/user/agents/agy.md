@@ -1,6 +1,6 @@
 ---
 audience: "anyone who wants to run the Antigravity CLI in sessions"
-source_of_truth: "the Antigravity card in the Console's Settings > Model credentials, and its behavior in Settings > Agents"
+source_of_truth: "the Antigravity page in the Console's Settings > Agents"
 ---
 
 # Connect Antigravity
@@ -12,7 +12,7 @@ Its quota is shared with the Antigravity IDE and Jules on the same Google accoun
 
 ## Connect
 
-Open the **Antigravity** card in **⚙Settings → Model credentials**.
+Open **⚙Settings → Agents → Antigravity**.
 
 ![The Antigravity card before connecting: the "Google OAuth" method and the "Connect via OAuth" button](../../assets/agents-agy-en-light.webp)
 
@@ -28,7 +28,7 @@ After connecting, select "**Launch Antigravity**" from the launch menu. If authe
 
 ## Behavior
 
-The options under "**Behavior**" on the **Antigravity** card in **⚙Settings → Agents** are [the common agent settings](choose.md#choose-the-behavior). These settings apply to new sessions.
+The options under "**Behavior**" in **⚙Settings → Agents → Antigravity** are [the common agent settings](choose.md#choose-the-behavior). These settings apply to new sessions.
 
 - Enabling **RTK** adds an instruction in `AGENTS.md` to use rtk. The agent decides whether to use rtk (best effort) ([Check prices and usage](usage.md#save-tokens-with-rtk)).
 

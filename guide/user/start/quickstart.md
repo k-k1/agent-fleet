@@ -68,7 +68,7 @@ Each onboarding step corresponds to a permanent location in the Console:
 | Card item | Location in the Console |
 |---|---|
 | Start workspace | Power button on the workspace action bar |
-| Connect an agent | ⚙ Settings → Model credentials |
+| Connect an agent | ⚙ Settings → Agents |
 | Start chatting | the **+** icon (**"New chat"**) in the **"Assistants"** view (on the activity bar) |
 | Connect a git provider | ⚙ Settings → Git hosting |
 | Clone a repository and start a session | **"Start"** on the workspace action bar |

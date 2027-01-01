@@ -147,7 +147,7 @@ The status and its details can also show the following information.
 | Last used 2 min ago | Time of last use, while the engine is idle |
 | Stops at 11-11 19:50 · in 12 min | Scheduled automatic stop (omitted if no stop is scheduled) |
 
-- When you set your own llama.cpp endpoint under ⚙Settings → "Model credentials", the **Chat** status shows that endpoint's state ("**Connected**", "**Not reachable**", "**Checking**") instead ([Use lcpp](../user/agents/lcpp.md)).
+- When you set your own llama.cpp endpoint under ⚙Settings → Agents → llama.cpp, the **Chat** status shows that endpoint's state ("**Connected**", "**Not reachable**", "**Checking**") instead ([Use lcpp](../user/agents/lcpp.md)).
 - The image generation pane uses different status labels from the top bar ([Generate images](../user/images/generate.md)).
 
 ## Other badges

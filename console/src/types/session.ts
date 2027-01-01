@@ -427,6 +427,7 @@ export interface ProviderConn {
   // Account identity, where the Agent can read one (claude / codex / agy / cursor / kiro / muse).
   // `method` is codex's / agy's auth method ("apikey" for a pasted key); `name` is muse's full name.
   email?: string;
+  username?: string; // git connections: the account's login name
   plan?: string;
   method?: string;
   name?: string;

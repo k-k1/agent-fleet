@@ -30,7 +30,13 @@ const { useSettingsUI } = await import("../store.ts");
 const { resetConnectionsCache } = await import("../parts/useConnections.ts");
 const { getSettings, setSettings, settingsDefaults } = await import("../../../lib/settings.ts");
 const { t } = await import("../../../lib/i18n/index.ts");
+const { recordUsageReading, useUsageReadings } = await import("../../../app/wsbar/usageReadings.ts");
+const { agoText } = await import("../../../app/wsbar/usageCommon.tsx");
+const { useTenantStore } = await import("../../../core/store/tenant.ts");
 const { apiJSON } = await import("../../../core/api/client.ts");
+const { MODELS_RETRY_MS } = await import("../../../lib/agentModels.ts");
+// The model lists' retries outlive the page that asked, and would count as the next test's requests.
+MODELS_RETRY_MS.length = 0;
 
 type Kind = Record<string, unknown> & { kind: string };
 const catalogOf = (kinds: Kind[], access: Record<string, unknown> = {}) => ({ kinds, access: { policyConfirmed: true, ...access } });
@@ -54,6 +60,8 @@ const headings = (key: string) => [...page(key).querySelectorAll(".agent-page > 
 const rows = (key: string) =>
   [...page(key).querySelectorAll<HTMLElement>(".agent-providers li")].map((li) => [li.dataset.providerRoute, li.querySelector(".agent-state")?.textContent, li.querySelector("button")?.textContent]);
 const overview = () => [...page("agents").querySelectorAll<HTMLElement>("tbody tr")].map((tr) => [tr.dataset.agent, tr.querySelector(".agent-state")?.textContent]);
+const nameOf = (li: Element) => li.firstChild?.textContent;
+const runsOn = (kind: string) => [...page("agents").querySelectorAll(`tr[data-agent="${kind}"] [data-usable] li`)].map(nameOf);
 const button = (el: ParentNode, text: string) => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === text)!;
 
 beforeEach(() => {
@@ -71,7 +79,9 @@ afterEach(() => {
   toast.mockReset();
   useSettingsUI.setState({ settingsTarget: null, settingsSection: "display" });
   setSettings(settingsDefaults());
-  resetConnectionsCache();
+  // Another member: forgets the last logins seen too, or the next test's would count as a change.
+  useTenantStore.setState((s) => ({ identityRev: s.identityRev + 1 }));
+  useUsageReadings.setState({ tenant: "", byKind: {} });
 });
 
 describe("an agent's page", () => {
@@ -127,8 +137,7 @@ describe("an agent's page", () => {
       ["anthropic-api", t("agentpage.state_usable")],
     ]);
     expect(overview()).toEqual([["claude", t("agentpage.state_attention")]]);
-    const runsOn = page("agents").querySelector('tr[data-agent="claude"] td:last-child')!.textContent;
-    expect(runsOn).toBe(t("cred.route.anthropic-api"));
+    expect(runsOn("claude")).toEqual([t("cred.card_anthropic_key")]);
   });
 
   it("does not call a login ready before the connections are in", async () => {
@@ -138,7 +147,7 @@ describe("an agent's page", () => {
     // Codex has no usable route: its login may have expired as well as never been there.
     expect(rows("codex").map((r) => r[1] ?? "")).toEqual(["", t("agentpage.state_none")]);
     expect(page("claude").querySelector(".agent-page-name .agent-state")?.textContent ?? "").toBe("");
-    expect(page("agents").querySelector('tr[data-agent="claude"] td:last-child')!.textContent).toBe("");
+    expect(runsOn("claude")).toEqual([]);
   });
 
   it("takes the Agent's word for Pi's login, which the connections do not hold", async () => {
@@ -291,5 +300,225 @@ describe("the connection status", () => {
     await settle();
     expect(getSettings().agentEnabled).toEqual({});
     expect(overview().map(([k]) => k)).toEqual(["claude", "codex"]);
+  });
+
+  const map = () => page("agents").querySelector<HTMLElement>('[data-testid="agent-map"]');
+  const side = (of: "agent" | "provider") => [...map()!.querySelectorAll<HTMLElement>(`[data-map-${of}]`)].map((b) => b.dataset[of === "agent" ? "mapAgent" : "mapProvider"]);
+  const lines = (): Record<string, string[]> =>
+    Object.fromEntries([...map()!.querySelectorAll<SVGPathElement>("[data-link]")].map((p) => [p.dataset.link!, [...p.classList].filter((c) => /--(own|idle|unknown)$/.test(c)).map((c) => c.split("--")[1])]));
+  const legend = () => [...map()!.querySelectorAll(".agent-map-key li")].map((li) => li.textContent!.trim());
+  const show = (key: "agentpage.map_shared" | "agentpage.map_all") => act(() => button(map()!, t(key)).click());
+  const SHARED = [
+    { ...CLAUDE, usableRoutes: ["anthropic-subscription", "anthropic-api"] },
+    CODEX,
+    { kind: "opencode", routes: ["opencode-zen", "openai-api", "anthropic-api"], usableRoutes: ["anthropic-api"] },
+    { kind: "copilot", fixedRoutes: ["copilot-login"], usableRoutes: ["copilot-login"] },
+  ];
+
+  it("draws the providers several agents can use first, and all of them on request", async () => {
+    kinds = catalogOf(SHARED);
+    conns = { claude: { connected: true }, codex: {}, opencode: {}, copilot: { connected: true } };
+    await mount();
+    expect(side("agent")).toEqual(["codex", "opencode", "claude"]);
+    expect(side("provider")).toEqual(["openai-api", "anthropic-api"]);
+    // Codex keeps its own copy of the key, and neither can use one now.
+    expect(lines()).toEqual({
+      "codex openai-api": ["own", "idle"],
+      "opencode openai-api": ["idle"],
+      "opencode anthropic-api": [],
+      "claude anthropic-api": [],
+    });
+    expect(legend()).toEqual([t("agentpage.payer_metered"), t("agentpage.own"), t("agentpage.map_idle")]);
+    show("agentpage.map_all");
+    expect(button(map()!, t("agentpage.map_all")).getAttribute("aria-pressed")).toBe("true");
+    expect(side("provider")).toEqual(expect.arrayContaining(["chatgpt-subscription", "opencode-zen", "anthropic-subscription", "copilot-login"]));
+    expect(lines()).toMatchObject({ "claude anthropic-subscription": ["own"], "copilot copilot-login": [] });
+  });
+
+  it("opens the agent from a name on the left, the shared provider or the sign-in's agent from one on the right", async () => {
+    kinds = catalogOf(SHARED);
+    conns = { claude: { connected: true }, codex: {}, opencode: {}, copilot: {} };
+    await mount();
+    show("agentpage.map_all");
+    const opened = (sel: string) => {
+      act(() => map()!.querySelector<HTMLButtonElement>(sel)!.click());
+      return useSettingsUI.getState().settingsSection;
+    };
+    expect(opened('[data-map-agent="opencode"]')).toBe("opencode");
+    expect(opened('[data-map-provider="openai-api"]')).toBe("openai");
+    expect(opened('[data-map-provider="anthropic-subscription"]')).toBe("claude");
+  });
+
+  it("leads to Codex from an OpenAI key only Codex may use, and offers no choice with nothing shared", async () => {
+    kinds = catalogOf([CODEX]);
+    conns = { codex: {} };
+    await mount();
+    expect(map()!.querySelector(".choice-seg")).toBeNull();
+    expect(side("provider")).toEqual(["chatgpt-subscription", "openai-api"]);
+    act(() => map()!.querySelector<HTMLButtonElement>('[data-map-provider="openai-api"]')!.click());
+    expect(useSettingsUI.getState().settingsSection).toBe("codex");
+  });
+
+  it("names nothing the catalogue leaves out, in the diagram or in the table", async () => {
+    await mount();
+    expect(side("agent")).toEqual(["codex", "claude"]);
+    expect(page("agents").textContent).not.toMatch(/Bedrock|Gemini|Cursor|OpenCode/i);
+  });
+
+  it("says in the table all that the diagram shows by colour and line", async () => {
+    kinds = catalogOf(SHARED);
+    conns = { claude: { connected: true }, codex: { connected: true, expired: true }, opencode: {}, copilot: { connected: true } };
+    await mount();
+    show("agentpage.map_all");
+    const drawn = lines();
+    const rowsOf = (kind: string) => [...page("agents").querySelectorAll(`tr[data-agent="${kind}"] .agent-runs-on li`)];
+    const told = ["claude", "codex", "opencode", "copilot"].flatMap((k) => rowsOf(k).map((li) => [k, li] as const));
+    expect(told).toHaveLength(Object.keys(drawn).length);
+    for (const [link, marks] of Object.entries(drawn)) {
+      const [kind, route] = link.split(" ");
+      const name = map()!.querySelector(`[data-map-provider="${route}"]`)!.textContent;
+      const li = rowsOf(kind).find((x) => nameOf(x) === name)!;
+      expect(li.textContent!.includes(t("agentpage.own")), link).toBe(marks.includes("own"));
+      expect(!!li.closest("details"), link).toBe(marks.includes("idle"));
+    }
+    expect(page("agents").querySelector('tr[data-agent="codex"] [data-col="runs-on"]')!.textContent).toContain(t("agentpage.runs_on_none"));
+  });
+
+  it("puts an expired login first, with the way to sign in again", async () => {
+    conns = { claude: { connected: true }, codex: { connected: true, expired: true } };
+    await mount();
+    const needs = [...page("agents").querySelectorAll<HTMLElement>("[data-attention]")];
+    expect(needs.map((li) => li.dataset.attention)).toEqual(["codex"]);
+    act(() => needs[0].querySelector("button")!.click());
+    expect(useSettingsUI.getState().settingsSection).toBe("codex");
+  });
+
+  it("does not draw a login as unusable while the connections cannot be read", async () => {
+    conns = { error: { code: "http_502" } };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    try {
+      await mount();
+      // Nothing is drawn while the answer may still come.
+      expect(map()).toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(3000));
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(lines()).toMatchObject({ "claude anthropic-subscription": ["own", "unknown"], "claude anthropic-api": ["idle"] });
+    expect(legend()).toContain(t("agentpage.state_unknown"));
+    expect(page("agents").querySelector('tr[data-agent="claude"] [data-col="runs-on"]')!.textContent).not.toContain(t("agentpage.runs_on_none"));
+  });
+
+  it("lights the lines of the name pointed at or focused", async () => {
+    await mount();
+    const dim = () => [...map()!.querySelectorAll<SVGPathElement>(".agent-map-line--dim")].map((p) => p.dataset.link!.split(" ")[0]);
+    act(() => map()!.querySelector<HTMLButtonElement>('[data-map-agent="claude"]')!.focus());
+    expect(new Set(dim())).toEqual(new Set(["codex"]));
+    act(() => (document.activeElement as HTMLElement).blur());
+    expect(dim()).toEqual([]);
+  });
+
+  describe("what is left", () => {
+    const left = (kind: string) => page("agents").querySelector(`tr[data-agent="${kind}"] [data-col="left"]`)!.textContent;
+    const soon = () => new Date(Date.now() + 3600_000).toISOString();
+    // Read once the connections are known: a reading from before them has to name its account to stay.
+    const read = (r: object) => act(() => recordUsageReading(useTenantStore.getState().tenant, "claude", r));
+
+    it("is the limit that runs out first, and nothing for an agent without a reading", async () => {
+      await mount();
+      read({ ok: true, authed: true, fiveHour: { pct: 38, resetsAt: soon() }, sevenDay: { pct: 91, resetsAt: soon() } });
+      expect(left("claude")).toContain(t("agentpage.left", { label: t("wsbar.usage.claude.week"), pct: 9 }));
+      expect(left("codex")).toBe("—");
+    });
+
+    it("says when the figure was read, and keeps that up while no newer one comes", async () => {
+      vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+      try {
+        const units = [{ unit: "7d", usedPct: 40, observedAt: new Date(Date.now() - 7200_000).toISOString() }];
+        await mount();
+        read({ ok: true, authed: true, ageSec: 3, sevenDay: { pct: 40, resetsAt: new Date(Date.now() + 90 * 3600_000).toISOString() }, limits: { kinds: { claude: { units } } } });
+        const figure = t("agentpage.left", { label: t("wsbar.usage.claude.week"), pct: 60 });
+        expect(left("claude")).toBe(figure + t("wsbar.usage.fetched", { ago: agoText(7200) }));
+        read({ ok: false, authed: true }); // a failed read replaces nothing
+        act(() => void vi.advanceTimersByTime(3600_000));
+        expect(left("claude")).toBe(figure + t("wsbar.usage.fetched", { ago: agoText(10800) }));
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("dates the figure by its own window, not by the one read last", async () => {
+      const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+      const units = [{ unit: "5h", usedPct: 20, observedAt: ago(0) }, { unit: "7d", usedPct: 80.4, observedAt: ago(90) }];
+      const windows = { fiveHour: { pct: 20, resetsAt: soon() }, sevenDay: { pct: 80, resetsAt: soon() } };
+      const figure = t("agentpage.left", { label: t("wsbar.usage.claude.week"), pct: 20 });
+      await mount();
+      read({ ok: true, authed: true, ageSec: 3, ...windows, limits: { kinds: { claude: { units } } } });
+      expect(left("claude")).toBe(figure + t("wsbar.usage.fetched", { ago: agoText(5400) }));
+      // The envelope holds another figure than the one shown, or there is none: no time is claimed.
+      read({ ok: true, authed: true, ageSec: 3, ...windows, limits: { kinds: { claude: { units: [units[0], { ...units[1], usedPct: 85 }] } } } });
+      expect(left("claude")).toBe(figure + t("agentpage.left_undated"));
+      read({ ok: true, authed: true, ageSec: 3, ...windows });
+      expect(left("claude")).toBe(figure + t("agentpage.left_undated"));
+    });
+
+    it("takes the age of the read where that is the time of the figure", async () => {
+      kinds = catalogOf([{ kind: "copilot", fixedRoutes: ["copilot-login"], usableRoutes: ["copilot-login"] }]);
+      conns = { copilot: { connected: true } };
+      await mount();
+      act(() => recordUsageReading(useTenantStore.getState().tenant, "copilot", { ok: true, authed: true, ageSec: 7200, quotas: [{ id: "premium_interactions", remainingPct: 41 }] }));
+      expect(left("copilot")).toContain(t("wsbar.usage.fetched", { ago: agoText(7200) }));
+    });
+
+    // Claude Code's own age is the last redraw, which repeats figures it read hours before.
+    it.each([undefined, 3])("says so when one window has no time of its own, with an age of %s for the reading", async (ageSec) => {
+      await mount();
+      read({ ok: true, authed: true, ageSec, sevenDay: { pct: 40, resetsAt: soon() } });
+      expect(left("claude")).toBe(t("agentpage.left", { label: t("wsbar.usage.claude.week"), pct: 60 }) + t("agentpage.left_undated"));
+    });
+
+    it("leaves out a window whose figure is a guess", async () => {
+      await mount();
+      read({ ok: true, authed: true, fiveHour: { pct: 0, resetsAt: soon(), stale: true }, sevenDay: { pct: 40, resetsAt: soon() } });
+      expect(left("claude")).toContain(t("agentpage.left", { label: t("wsbar.usage.claude.week"), pct: 60 }));
+    });
+
+    it("is not given when it was read for another account than the one signed in", async () => {
+      conns = { claude: { connected: true, email: "a@example.com" }, codex: {} };
+      await mount();
+      read({ ok: true, authed: true, user: "A@example.com", fiveHour: { pct: 38, resetsAt: soon() } });
+      expect(left("claude")).toContain("62");
+      read({ ok: true, authed: true, user: "b@example.com", fiveHour: { pct: 38, resetsAt: soon() } });
+      expect(left("claude")).toBe("—");
+    });
+
+    it("is not given for a window the Agent does not count to the present login", async () => {
+      await mount();
+      const windows = { fiveHour: { pct: 20, resetsAt: soon() }, sevenDay: { pct: 80, resetsAt: soon() } };
+      const counted = (units: object[]) => read({ ok: true, authed: true, ...windows, limits: { kinds: { claude: { epoch: "b", units } } } });
+      counted([]);
+      expect(left("claude")).toBe("—");
+      counted([{ unit: "5h", usedPct: 20, observedAt: new Date().toISOString() }]);
+      expect(left("claude")).toContain(t("agentpage.left", { label: t("wsbar.usage.claude.five"), pct: 80 }));
+    });
+
+    it("compares GitHub Copilot's account with the GitHub connection's", async () => {
+      kinds = catalogOf([{ kind: "copilot", fixedRoutes: ["copilot-login"], usableRoutes: ["copilot-login"] }]);
+      conns = { copilot: { connected: true }, github: { connected: true, username: "octo-a" } };
+      const quotas = [{ id: "premium_interactions", remainingPct: 41 }];
+      const readAs = (user: string) => recordUsageReading(useTenantStore.getState().tenant, "copilot", { ok: true, authed: true, ageSec: 5, user, quotas });
+      await mount();
+      act(() => readAs("octo-a"));
+      expect(left("copilot")).toContain("41");
+      act(() => readAs("octo-b"));
+      expect(left("copilot")).toBe("—");
+    });
+
+    it("is not given for a login that has expired", async () => {
+      conns = { claude: { connected: true, expired: true }, codex: {} };
+      await mount();
+      read({ ok: true, authed: true, fiveHour: { pct: 38, resetsAt: soon() } });
+      expect(left("claude")).toBe("—");
+    });
   });
 });

@@ -71,7 +71,7 @@ The strip below the first prompt configures the agent, route, and model across t
 - **Agent chip (icon and name)**: Opens agent tiles; switching agents updates the model row accordingly.
 - **Route chip (`Route: default`)**: Shown for agents supporting multiple model routes to inspect options and explanations.
   - Non-default routes (API keys, Bedrock, or organization-provided routes) appear in an accent color because billing changes (routes saved as defaults in **⚙ Settings → Agents** are also accented to distinguish them from the plain default).
-  - Your default route from **⚙ Settings → Agents** is preselected when usable; routes showing `"no credential yet"` become selectable after adding a key or login under **⚙ Settings → Model credentials**.
+  - Your default route from **⚙ Settings → Agents** is preselected when usable; routes showing `"no credential yet"` become selectable after adding a key or login there.
   - When the organization restricts routes and your saved default route cannot be used now, the list offers no "Default": choose a route for this launch, or, if none can be chosen, change the default in **⚙ Settings → Agents**.
   - Only organization-permitted routes appear ([Amazon Bedrock route](../../ref/bedrock-route.md)).
 - **Model row**:

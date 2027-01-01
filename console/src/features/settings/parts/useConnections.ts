@@ -2,7 +2,10 @@ import { useCallback } from "react";
 import { create } from "zustand";
 import { getConnections } from "../connect/connectApi.ts";
 import { isOk } from "../api.ts";
+import { loginAccount } from "./loginAccount.ts";
 import { useTenantStore } from "../../../core/store/tenant.ts";
+import { dropUsageAnswers, refreshUsage } from "../../../app/wsbar/usageAll.ts";
+import { dropUsageReadings, readingsFor, useUsageReadings } from "../../../app/wsbar/usageReadings.ts";
 import { useWorkspaceStore } from "../../../core/store/workspace.ts";
 import { useSettingsUI } from "../store.ts";
 import type { ConnectionsStatus, ProviderConn } from "../../../types/session.ts";
@@ -86,10 +89,41 @@ useWorkspaceStore.subscribe?.((s, prev) => {
   if (s.state !== "running" && prev.state === "running") resetConnectionsCache();
 });
 
+// A subscription's limits belong to one login. When an agent's changes, what was read for the former
+// one is dropped, its answers still out included, and the limits are read again. The last login seen
+// outlives a cleared snapshot, so a sign-in while the workspace restarted is noticed too. At the first
+// one seen there is nothing to compare with, and the login may have changed since the limits were read:
+// a reading stays only when it names the same account.
+const LIMITED = ["claude", "codex", "muse", "agy", "copilot"] as const;
+const lastLogin = new Map<string, string>();
+useConnectionsCache.subscribe((s, prev) => {
+  if (!s.conns || s.conns === prev.conns) return;
+  for (const kind of LIMITED) {
+    const c = s.conns[kind];
+    if (!c) continue;
+    const login = JSON.stringify([!!c.connected, loginAccount(s.conns, kind)]);
+    const was = lastLogin.get(kind);
+    lastLogin.set(kind, login);
+    if (was === login) continue;
+    const { tenant } = useTenantStore.getState();
+    if (was === undefined) {
+      const r = readingsFor(useUsageReadings.getState(), tenant)[kind]?.reading;
+      const readFor = (r?.user ?? r?.account ?? "").toLowerCase();
+      if (!r?.ok || (readFor && readFor === loginAccount(s.conns, kind))) continue;
+    }
+    dropUsageAnswers(kind);
+    dropUsageReadings(kind);
+    void refreshUsage(tenant, kind);
+  }
+});
+
 // Switching tenant or member does not reload the page: the old snapshot (account emails and
 // all) must not show under the new one, and its requests still out must not land.
 useTenantStore.subscribe?.((s, prev) => {
-  if (s.tenant !== prev.tenant || s.identityRev !== prev.identityRev) resetConnectionsCache();
+  if (s.tenant !== prev.tenant || s.identityRev !== prev.identityRev) {
+    resetConnectionsCache();
+    lastLogin.clear(); // another member's logins are not a change of these
+  }
 });
 
 export function useConnections() {
@@ -114,6 +148,8 @@ export function useConnections() {
       useConnectionsCache.setState((s) => ({ ...(s.conns ? s : { conns: {}, failed: true }), failures: s.failures + 1, lastOk: false }));
     };
     const attempt = (retriesLeft: number) => {
+      // A newer reload or a reset came while a retry waited: its answer would be dropped.
+      if (id !== connSeq) return;
       const started = ++reqSeq;
       getConnections()
         .then((d) => {

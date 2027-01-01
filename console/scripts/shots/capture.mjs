@@ -1826,6 +1826,27 @@ const SCENES = [
     settle: 2500,
   },
   {
+    // Settings › Agents › Connection status: what needs attention, the diagram and the table.
+    name: "agents-status",
+    guide: true,
+    stubEnv: { SHOT_AGENTS_STATUS: "1" },
+    clip: ".agents-overview",
+    pad: 8,
+    sections: FOCUS_TREE,
+    settings: "agents",
+    width: 1300,
+    height: 1500,
+    layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
+    action: `(async () => {
+      document.querySelector(".acct-btn")?.click();
+      await new Promise((r) => setTimeout(r, 500));
+      const items = [...document.querySelectorAll(".acct-item")];
+      items.find((el) => /設定|Settings/.test(el.textContent || ""))?.click();
+    })()`,
+    settle: 2500,
+    verify: `!!document.querySelector(".agent-map-lines path") && !!document.querySelector("[data-attention]")`,
+  },
+  {
     // Settings › Agents › Claude Code › the sign-in card for the user guide's agent pages: connected, with
     // the account, plan and expiry, and Re-authenticate / Disconnect.
     name: "agents-claude",
@@ -2011,8 +2032,8 @@ const SCENES = [
     name: "agents-kiro",
     guide: true,
     stubEnv: { SHOT_AGENTS_GUIDE: "1" },
-    clip: '.p-card[data-settings-target="kiro"]',
-    pad: 0,
+    clip: [".agent-install", '.p-card[data-settings-target="kiro"]'],
+    pad: 12,
     sections: FOCUS_TREE,
     settings: "kiro",
     width: 1500,
@@ -2063,8 +2084,8 @@ const SCENES = [
     name: "agents-muse",
     guide: true,
     stubEnv: { SHOT_AGENTS_GUIDE: "1" },
-    clip: '.p-card[data-settings-target="muse"]',
-    pad: 0,
+    clip: [".agent-install", '.p-card[data-settings-target="muse"]'],
+    pad: 12,
     sections: FOCUS_TREE,
     settings: "muse",
     width: 1500,

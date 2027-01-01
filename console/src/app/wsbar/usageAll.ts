@@ -45,6 +45,25 @@ const POLL_MS = 300000;
 const FOLLOW_UP_MS = 5000;
 const MAX_FOLLOW_UPS = 6;
 
+// Count the members seen so far, and each agent's logins. An answer that was asked for a former one
+// reaches no chip.
+let member = 0;
+const logins = new Map<string, number>();
+
+/** Drops the answers still out: one agent's when its login changed (useConnections.ts), all of them
+ *  when another member is signed in (usageFeed.ts). */
+export function dropUsageAnswers(kind?: string): void {
+  if (kind) logins.set(kind, (logins.get(kind) ?? 0) + 1);
+  else member++;
+}
+
+// Called when a read starts; says of each kind whether its answer still counts when it comes.
+function asking(): (kind: string) => boolean {
+  const who = member;
+  const then = new Map(logins);
+  return (kind) => who === member && then.get(kind) === logins.get(kind);
+}
+
 // deliver hands each chip its kind's reading. A forced refresh delivers only the kind that was
 // asked for: every delivery is a new object to the chip, and claude/codex/muse chips post a
 // usage observation on each one.
@@ -52,9 +71,10 @@ function deliver(
   hub: Hub,
   kinds: Record<string, UsageReading>,
   only: string | null,
+  current: (kind: string) => boolean,
 ) {
   for (const s of hub.subs) {
-    if (only && s.kind !== only) continue;
+    if ((only && s.kind !== only) || !current(s.kind)) continue;
     const r = kinds[s.kind];
     if (r) s.listener(r);
   }
@@ -88,17 +108,18 @@ function fetchEach(hub: Hub, refreshKind: string | null): Promise<void> {
   // One request per endpoint however many subscribers a kind has (a chip plus the bar's own feed
   // subscribe the same kind): the endpoints are live upstream calls, and a forced refresh must
   // not be sent twice.
-  const byEndpoint = new Map<string, Listener[]>();
+  const byEndpoint = new Map<string, Sub[]>();
+  const current = asking();
   for (const s of hub.subs) {
     if (refreshKind && s.kind !== refreshKind) continue;
     const l = byEndpoint.get(s.endpoint);
-    if (l) l.push(s.listener);
-    else byEndpoint.set(s.endpoint, [s.listener]);
+    if (l) l.push(s);
+    else byEndpoint.set(s.endpoint, [s]);
   }
   return Promise.all(
-    [...byEndpoint].map(([endpoint, listeners]) =>
+    [...byEndpoint].map(([endpoint, subs]) =>
       api(endpoint + (refreshKind ? "?refresh=1" : ""))
-        .then((d: UsageReading | null) => d && listeners.forEach((fn) => fn(d)))
+        .then((d: UsageReading | null) => d && subs.forEach((s) => current(s.kind) && s.listener(d)))
         .catch(() => {}),
     ),
   ).then(() => {});
@@ -108,6 +129,7 @@ function fetchAll(hub: Hub, refreshKind: string | null): Promise<void> {
   const q = refreshKind
     ? `?refresh=1&kind=${encodeURIComponent(refreshKind)}`
     : "";
+  const current = asking();
   return api(USAGE_ALL + q).then(
     // api() resolves an HTTP error as {error}; only a network failure rejects. A JSON error
     // body carries `status`, a plain-text one (an old Agent's mux answers "404 page not
@@ -120,7 +142,7 @@ function fetchAll(hub: Hub, refreshKind: string | null): Promise<void> {
       } | null,
     ) => {
       if (d && typeof d.kinds === "object" && d.kinds !== null) {
-        deliver(hub, d.kinds, refreshKind);
+        deliver(hub, d.kinds, refreshKind, current);
         followUp(hub, d.pending);
         return;
       }

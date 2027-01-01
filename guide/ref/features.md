@@ -119,8 +119,8 @@ Open these options from their tabs in **Settings**. See the [settings reference]
 
 | Feature | Required role | Console location |
 |---|---|---|
-| Agent connections (sign-ins, API keys, endpoints) | member | Model credentials |
-| Agent behaviour (launch defaults, models you don't use, per-agent options) | member | Agents |
+| Agent connections (sign-ins, API keys, endpoints) | member | Agents → the agent's page, or the page under Shared keys and providers |
+| Agent behaviour (launch defaults, models you don't use, per-agent options) | member | Agents → the agent's page |
 | Instructions to agents | member | Agent instructions |
 | Agent Fleet shared memory management | member | Agent memory ([Read and correct agent memory](../user/memory/overview.md)) |
 | Version history of agents' own memory | member | Memory snapshots ([Restore memory from a snapshot](../user/memory/snapshots.md)) |

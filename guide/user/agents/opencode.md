@@ -1,6 +1,6 @@
 ---
 audience: "anyone who wants to run OpenCode in sessions"
-source_of_truth: "the OpenCode card in the Console's Settings > Model credentials, and its behavior in Settings > Agents"
+source_of_truth: "the OpenCode page in the Console's Settings > Agents"
 ---
 
 # Connect OpenCode
@@ -12,7 +12,7 @@ Register provider API keys or connect an opencode.ai subscription to use it in s
 
 ## Enable OpenCode
 
-The **OpenCode** card in **⚙Settings → Model credentials** includes the following settings.
+**⚙Settings → Agents → OpenCode** includes the following settings under "**Sign-in**".
 
 | Setting | Behavior |
 |---|---|
@@ -39,23 +39,23 @@ If you want to be billed on the route you chose, check your authentication or su
 
 ## Register API keys
 
-Configure each API key on its provider's card in **⚙Settings → Model credentials**. OpenCode can use stored provider keys permitted by organization policy. Claude Code's API-key route uses the Anthropic key.
+Save each API key in **⚙Settings → Agents**, on the page in the table. OpenCode can use stored provider keys permitted by organization policy. Claude Code's API-key route uses the Anthropic key.
 
-| Card (group) | Environment variable |
+| Page | Environment variable |
 |---|---|
-| OpenCode (opencode.ai), the key Go and Zen share | `OPENCODE_API_KEY` |
-| Anthropic API key (Anthropic) | `ANTHROPIC_API_KEY` |
-| OpenAI API key (OpenAI) | `OPENAI_API_KEY` |
-| Gemini API key (Google) | `GEMINI_API_KEY` |
-| Other provider keys (Other providers): OpenRouter | `OPENROUTER_API_KEY` |
-| Other provider keys (Other providers): Sakana AI (Fugu / Fugu Ultra) | `SAKANA_API_KEY` |
-| Other provider keys (Other providers): Custom… | User-specified name (for example, `GROQ_API_KEY`) |
+| OpenCode, under "Sign-in": the key Go and Zen share | `OPENCODE_API_KEY` |
+| Anthropic API key | `ANTHROPIC_API_KEY` |
+| OpenAI API key | `OPENAI_API_KEY` |
+| Gemini API key | `GEMINI_API_KEY` |
+| OpenCode, under "Keys only OpenCode uses": OpenRouter | `OPENROUTER_API_KEY` |
+| OpenCode, under "Keys only OpenCode uses": Sakana AI (Fugu / Fugu Ultra) | `SAKANA_API_KEY` |
+| OpenCode, under "Keys only OpenCode uses": Custom… | User-specified name (for example, `GROQ_API_KEY`) |
 
-1. On the card, paste the key (on "Other provider keys", pick the provider first).
+1. On the page, paste the key (under "Keys only OpenCode uses", pick the provider first).
 2. Press "**Connect**".
 
 - There is no limit on registered keys. At launch, select a model from a connected provider.
-- Each card says which agents can use its key ("**Usable by**").
+- The page of a key that several agents can use lists them ("**Agents that can use it**").
 - On "**None (my own keys)**" or "**Free models only**" the opencode.ai key is not passed. The OpenCode card keeps the saved key and marks it "**not injected on this route**".
 - An opencode.ai key is issued from the billing settings once you sign in to opencode.ai. Go and Zen use the same key.
 - OpenCode uses a changed key after it restarts: restart it on the OpenCode card.
@@ -88,7 +88,7 @@ Set the models (for a custom provider, under `provider.<id>.models`), then press
 
 ## Behavior
 
-The items under "**Behavior**" on the **OpenCode** card in **⚙Settings → Agents** are [the common agent settings](choose.md#choose-the-behavior).
+The items under "**Behavior**" in **⚙Settings → Agents → OpenCode** are [the common agent settings](choose.md#choose-the-behavior).
 RTK rewrites commands every time ([Check prices and usage](usage.md#save-tokens-with-rtk)).
 
 ## Behavior in sessions

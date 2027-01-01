@@ -74,7 +74,7 @@ You can run multiple tasks concurrently. Giving each session its own worktree pr
 
 ## opencode does not appear under new session kinds
 
-Both of the following conditions must be met on the `opencode` card under **⚙ Settings → Model credentials**:
+Both of the following conditions must be met under **⚙ Settings → Agents → OpenCode**:
 
 - **"Use opencode"** is enabled (when off, `opencode` is hidden even if keys are configured).
 - The option chosen under **"opencode.ai billing"** has its required credentials configured.

@@ -44,9 +44,20 @@ Both are terminal only, with no conversation, states or notifications.
 
 ## Connect
 
-Open **⚙Settings → Agents**. "**Connection status**" lists the agents your organization's policy allows, with whether each is ready. Open the one you want from the list and connect under "**Sign-in**". The steps differ per agent, so follow each page in the table above.
+Open **⚙Settings → Agents**. Open the agent you want from the list and connect under "**Sign-in**". The steps differ per agent, so follow each page in the table above.
 API keys that several agents can use (Anthropic, OpenAI, Gemini) each have a page under "**Shared keys and providers**" in the same list, which names the agents that can use the key ("**Agents that can use it**"). You cannot limit a key to some of them. Amazon Bedrock (the AWS profiles designated as model routes) and the deployment's engine have a page there too, with nothing to enter.
 The agents appear only while the workspace is running.
+
+"**Connection status**", the first page, shows every agent your organization's policy allows.
+
+![Connection status: a notice that a login has expired with a button to sign in again, a diagram with lines from the agents to the model providers they can use, and a table of the agents with their state, what they can use now and what is left](../../assets/agents-status-en-light.webp)
+
+- A login that has expired is listed at the top, with a button that opens the agent's page.
+- The diagram joins each agent to the model providers it can use. It starts with "**Only shared**", the providers that several agents can use. "**All**" adds the ones only one agent uses. A dashed line is a login or key that one agent keeps for itself. A faint one cannot be used now.
+- The table has the same as text, with each agent's state. "**Left**" is what remains of the subscription, for the limit closest to running out, and when it was read. It shows "—" when the agent reports no limit or its sign-in is not in use.
+- Select a name to open its page.
+
+Once connected:
 
 - A connected card reads "**Connected**". claude and codex also show the account's email and plan.
 - A change to a connection takes effect at once.
@@ -76,7 +87,7 @@ The page also has the following controls and information.
 
 A Bedrock default stores the designated AWS profile. A llama.cpp default stores the custom endpoint. If the default route is unavailable at launch, the launch fails without switching routes.
 
-![The Behavior block of the GitHub Copilot card, open: Default model, Default effort, Models to exclude (+ Add a model), Start mode, Tool permissions and RTK (token savings)](../../assets/agents-behavior-en-light.webp)
+!["Behavior" on the GitHub Copilot page: Default route, Default model, Default effort, Models to exclude (+ Add a model), Start mode, Tool permissions and RTK (token savings)](../../assets/agents-behavior-en-light.webp)
 
 | Setting | Behavior |
 |---|---|
