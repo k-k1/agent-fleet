@@ -545,6 +545,7 @@ POST /sessions/{name}/watches
 DELETE /sessions/{name}/watches/{id}
 GET /settings-backup
 POST /settings-backup
+POST /settings-restore
 GET /share-operations/{key}
 GET /skills/catalog
 GET /skills/file

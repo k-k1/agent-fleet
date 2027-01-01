@@ -27,6 +27,7 @@ var settingsRelays = []agentRelay{
 	// destinations are both inside the container, so this is only an Agent relay.
 	{route: "GET /api/settings-backup"},
 	{route: "POST /api/settings-backup", sign: signBody},
+	{route: "POST /api/settings-restore", sign: signBody},
 	{route: "GET /api/user-notes"},
 	// The save of whichever fields it carries. The Agent refuses it since every Console saves by the
 	// edit below; the Console still sends it to an Agent that has no edit yet.

@@ -43,6 +43,7 @@ var mutatingRelayAuditExempt = routeReasons(
 		"PUT /api/env/ui-prefs",
 		"POST /api/env/ui-prefs/edit",
 		"POST /api/settings-backup",
+		"POST /api/settings-restore",
 		"POST /api/env/databases/{engine}/{action}",
 		"POST /api/env/jdk-install",
 		"DELETE /api/env/jdk/{major}",
