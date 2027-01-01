@@ -33,8 +33,9 @@ Projects and the Assistant's sources are not in it either.
 A scan leaves out a field that looks like a secret, and the screen names what it left out. A scan does not find
 everything: **read the file before you give it to anyone**.
 
-Personal settings, instructions and workspace settings are read and checked by the workspace, so start it first. A part
-that could not be read or checked is named, in the file and on the screen, and is not written as empty.
+The workspace reads and scans what goes into the file, cloud profiles included, so start it before you download. A part
+that could not be read or checked is named, in the file and on the screen, and is not written as empty. A cloud profile
+or host the scan flags is left out whole and named by its place in the list, with the rows that depend on it.
 
 ## Download
 
@@ -56,7 +57,7 @@ it writes, it keeps a copy of the present settings and instructions; if it canno
 | Part | What happens |
 |---|---|
 | Personal settings and agent instructions | The ticked differences are written. The workspace must be running. |
-| Learned replies and prompt history | Added to what you have |
+| Learned replies and prompt history | Only what you do not have is added; nothing is replaced. The workspace must be running. |
 | AWS profiles and SSM hosts | Only added; one with the same name or the same host is left. Works while the workspace is stopped. |
 | AWS profiles that assume a role | Added only when the source profile, with the same label and sign-in, exists or is in the same file |
 | Google Cloud profiles | Only added; one with the same label is left, one without a label or a project is skipped |

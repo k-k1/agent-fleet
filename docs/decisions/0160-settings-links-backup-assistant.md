@@ -145,5 +145,5 @@ The write under decisions 8 and 9 is `POST /settings-restore`; the screen and do
 
 - **One screen** opens a file and one of the Agent's copies. Ordinary differences are ticked; careful and member-only ones are not, and ticking a member-only one is its confirmation.
 - **Learned data** is a part of its own, not ticked, and is added through the member's own save, as an import did before: it is in no automatic copy, and adding replaces nothing that accumulates.
-- **The scan** of a download is the Agent's (`POST /settings-scan`). With no scan to ask, the parts that hold typed text are left out and named; only cloud profiles are written while the workspace is stopped.
+- **The scan** of a download is the Agent's (`POST /settings-scan`). With no scan to ask (the workspace is stopped), every part that holds typed text is left out and named, cloud profiles included; a flagged cloud row is left out whole. Adding cloud profiles from a file still works while it is stopped.
 - Workspace settings and notification choices are written by item id and only shown beside the present ones.

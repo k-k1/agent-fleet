@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"sort"
 	"syscall"
 
@@ -65,6 +64,17 @@ func BeforeInstructions(old, next userinstr.State) (done func()) {
 	after := before
 	after.Instructions = next
 	return Change(before, after)
+}
+
+// ReadStored is the preferences as they were saved. Unlike uiprefs.Read, a file that cannot be read
+// is an error: a comparison or a download must not take it for an empty one.
+func ReadStored() (map[string]any, error) {
+	defer uiprefs.Lock()()
+	prefs, broken, err := uiprefs.ReadForWrite()
+	if err == nil {
+		err = prefsProblem(prefs, broken)
+	}
+	return prefs, err
 }
 
 // CopyBefore copies what the Agent holds ahead of a write that replaces much at once. An error
@@ -160,7 +170,7 @@ func HandleCopy(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "that is not a copy")
 		return
 	}
-	b, err := readCopy(filepath.Join(Dir(), name))
+	b, err := readCopy(Dir(), name)
 	if errors.Is(err, os.ErrNotExist) {
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "the copy is gone")
 		return
@@ -178,19 +188,49 @@ type copyWire struct {
 	Text string `json:"text"`
 }
 
-// readCopy reads a plain file of a copy's size: not a link or a pipe put under a copy's name.
-func readCopy(path string) ([]byte, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+// readCopy reads a plain file of a copy's size in the copies' own folder: not through a link or a
+// pipe put under the folder's name or a copy's.
+func readCopy(dir, name string) ([]byte, error) {
+	root, err := openPlainDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	at, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !at.Mode().IsRegular() || at.Size() > maxCopyBytes {
+		return nil, errors.New("not a copy")
+	}
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	fi, err := f.Stat()
+	if fi, err := f.Stat(); err != nil || !os.SameFile(at, fi) {
+		return nil, errors.Join(err, errors.New("not a copy"))
+	}
+	return io.ReadAll(io.LimitReader(f, maxCopyBytes))
+}
+
+// openPlainDir opens dir itself: a link in its place is refused, also one swapped in between the
+// look and the open.
+func openPlainDir(dir string) (*os.Root, error) {
+	at, err := os.Lstat(dir)
 	if err != nil {
 		return nil, err
 	}
-	if !fi.Mode().IsRegular() || fi.Size() > maxCopyBytes {
-		return nil, errors.New("not a copy")
+	if !at.IsDir() {
+		return nil, errors.New("not the copies' folder")
 	}
-	return io.ReadAll(io.LimitReader(f, maxCopyBytes))
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	if fi, err := root.Stat("."); err != nil || !os.SameFile(at, fi) {
+		root.Close()
+		return nil, errors.Join(err, errors.New("not the copies' folder"))
+	}
+	return root, nil
 }

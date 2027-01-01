@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { useWorkspaceStore } from "../../../core/store/workspace.ts";
-import { getSettings, settingsDefaults } from "../../../lib/settings.ts";
+import { getSettings, settingsDefaults, isDeviceLocalSetting, type Settings } from "../../../lib/settings.ts";
 import {
   bundleFileName,
   CATEGORY,
@@ -31,11 +31,13 @@ import {
 import { tCount, useT } from "../../../lib/i18n/index.ts";
 import { fmtDateTime, DATETIME_FULL } from "../../../lib/intl.ts";
 import { useSettingsUI } from "../store.ts";
-import { useScopeSwitches } from "../../../core/store/tenant.ts";
+import { waitPrefsSaved } from "../../../lib/settings/sync.ts";
+import { holdScope, useScopeSwitches } from "../../../core/store/tenant.ts";
 import { isOk } from "../api.ts";
 import {
   getSettingsBackups,
   getSettingsCopy,
+  getStoredPrefs,
   getUserNotes,
   listGcpProfiles,
   listSsmHostRows,
@@ -50,10 +52,11 @@ import { readNotifications, readWorkspaceSettings } from "./elsewhere.ts";
 import { scanned, splitLearned } from "./download.ts";
 
 type Picked = Record<SectionKey, boolean>;
+/** A list is null when it could not be read, which is not the same as empty. */
 interface Loaded {
-  profiles: BackupRow[];
-  hosts: BackupRow[];
-  gcpProfiles: GcpProfileRow[];
+  profiles: BackupRow[] | null;
+  hosts: BackupRow[] | null;
+  gcpProfiles: GcpProfileRow[] | null;
   instructions: UserNotes | null;
 }
 
@@ -69,7 +72,7 @@ function Backup() {
   const running = useWorkspaceStore((s) => s.state) === "running";
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const [loaded, setLoaded] = useState<Loaded>({ profiles: [], hosts: [], gcpProfiles: [], instructions: null });
+  const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [busy, setBusy] = useState(false);
   const [instrUnreadable, setInstrUnreadable] = useState(false);
   const [copies, setCopies] = useState<SettingsBackups | null>(null);
@@ -82,9 +85,9 @@ function Backup() {
   const opens = useRef(0);
   const reload = useCallback(async () => {
     const [profiles, hosts, gcpProfiles] = await Promise.all([
-      listSsmProfileRows(),
-      listSsmHostRows(),
-      listGcpProfiles(),
+      listSsmProfileRows().catch(() => null),
+      listSsmHostRows().catch(() => null),
+      listGcpProfiles().catch(() => null),
     ]);
     // The user instructions live in the Agent, so they are readable only while the workspace
     // is running. When it is stopped, drop the whole category so the UI can show it is absent
@@ -94,9 +97,9 @@ function Backup() {
     // An Agent from before these copies answers 404: the section is left out.
     setCopies(Array.isArray(backups?.copies) ? (backups as SettingsBackups) : null);
     setLoaded({
-      profiles: Array.isArray(profiles) ? profiles : [],
-      hosts: Array.isArray(hosts) ? hosts : [],
-      gcpProfiles: Array.isArray(gcpProfiles) ? gcpProfiles : [],
+      profiles: Array.isArray(profiles) ? profiles : null,
+      hosts: Array.isArray(hosts) ? hosts : null,
+      gcpProfiles: Array.isArray(gcpProfiles) ? gcpProfiles : null,
       // What could not be read is not the member's instructions: exported, its default switches
       // would turn things on in the workspace it is imported into.
       instructions: isOk(instructions) && !instructions.unreadable ? instructions : null,
@@ -108,36 +111,65 @@ function Backup() {
   }, [reload]);
 
   const prefsCount = Object.keys(splitLearned(exportablePrefs(getSettings(), settingsDefaults())).prefs).length;
-  const instrBytes = utf8Bytes(loaded.instructions?.text ?? "");
-  const canExport = !busy && Object.values(exportPick).some(Boolean);
+  const instrBytes = utf8Bytes(loaded?.instructions?.text ?? "");
+  const canExport = !!loaded && !busy && Object.values(exportPick).some(Boolean);
 
   const doExport = async () => {
+    if (!loaded) return;
+    // A switch of tenant or member remounts the tab but does not stop this: nothing read after it
+    // may join what was read before, and nothing may go to the other one's Agent.
+    const held = holdScope();
     setBusy(true);
     setNotes([]);
     try {
       const sections: BundleSections = {};
       const unread: SectionKey[] = [];
-      const split = splitLearned(exportablePrefs(getSettings(), settingsDefaults()));
-      // The preferences held here are the workspace's only once it has answered.
-      if (exportPick.prefs) sections.prefs = split.prefs;
-      if (exportPick.learned) sections.learned = split.learned;
-      if (exportPick.ssm) sections.ssm = toSsmSection(loaded.profiles, loaded.hosts);
-      if (exportPick.gcpProfiles) sections.gcpProfiles = toGcpSection(loaded.gcpProfiles);
+      if (exportPick.prefs || exportPick.learned) {
+        // What the workspace saved, and this browser's own choices over it.
+        let stored: Record<string, unknown> | null = null;
+        if (running && (await waitPrefsSaved()) && held()) {
+          stored = (await getStoredPrefs().catch(() => null)) as Record<string, unknown> | null;
+        }
+        if (!held()) return;
+        if (stored && !("error" in stored)) {
+          const defaults = settingsDefaults();
+          const local = Object.fromEntries(
+            Object.entries(getSettings()).filter(([k]) => isDeviceLocalSetting(k as keyof Settings)),
+          );
+          const split = splitLearned(exportablePrefs({ ...defaults, ...stored, ...local }, defaults));
+          if (exportPick.prefs) sections.prefs = split.prefs;
+          if (exportPick.learned) sections.learned = split.learned;
+        } else {
+          if (exportPick.prefs) unread.push("prefs");
+          if (exportPick.learned) unread.push("learned");
+        }
+      }
+      if (exportPick.ssm) {
+        if (loaded.profiles && loaded.hosts) sections.ssm = toSsmSection(loaded.profiles, loaded.hosts);
+        else unread.push("ssm");
+      }
+      if (exportPick.gcpProfiles) {
+        if (loaded.gcpProfiles) sections.gcpProfiles = toGcpSection(loaded.gcpProfiles);
+        else unread.push("gcpProfiles");
+      }
       if (exportPick.instructions) {
         if (loaded.instructions) sections.instructions = toInstructionsSection(loaded.instructions);
         else unread.push("instructions");
       }
       if (exportPick.workspace) {
         const ws = running ? await readWorkspaceSettings() : null;
+        if (!held()) return;
         if (ws) sections.workspace = ws;
         else unread.push("workspace");
       }
       if (exportPick.notifications) {
         const noti = await readNotifications();
+        if (!held()) return;
         if (noti) sections.notifications = noti;
         else unread.push("notifications");
       }
       const checked = await scanned(sections);
+      if (!held()) return;
       unread.push(...checked.unread);
       const now = new Date();
       const bundle = buildBundle(checked.sections, now.toISOString(), { unread, redacted: checked.redacted });
@@ -202,11 +234,11 @@ function Backup() {
         <ul className="backup-picks">
           {pick("prefs", tCount("backup.n_keys", prefsCount))}
           {pick("learned", "")}
-          {pick("ssm", tr("backup.n_ssm", { profiles: loaded.profiles.length, hosts: loaded.hosts.length }))}
-          {pick("gcpProfiles", tr("backup.n_gcp", { profiles: loaded.gcpProfiles.length }))}
+          {pick("ssm", tr("backup.n_ssm", { profiles: (loaded?.profiles?.length ?? 0), hosts: (loaded?.hosts?.length ?? 0) }))}
+          {pick("gcpProfiles", tr("backup.n_gcp", { profiles: (loaded?.gcpProfiles?.length ?? 0) }))}
           {pick(
             "instructions",
-            loaded.instructions
+            loaded?.instructions
               ? tCount("backup.n_bytes", instrBytes)
               : tr(instrUnreadable ? "instr.err_read_failed" : "backup.needs_ws"),
           )}

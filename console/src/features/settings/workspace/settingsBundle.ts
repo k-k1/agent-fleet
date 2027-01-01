@@ -111,8 +111,9 @@ export interface GcpProfileEntry {
 }
 
 export interface InstructionsSection {
-  text: string;
-  enabled: boolean;
+  /** Absent when the file does not say it, which is not the same as saying nothing. */
+  text?: string;
+  enabled?: boolean;
   targets: Record<string, boolean>;
 }
 
@@ -137,6 +138,8 @@ export interface SettingsBundle {
   unread?: SectionKey[];
   /** Fields the secret scan left out. */
   redacted?: string[];
+  /** Fields of a file that are missing or of the wrong type: never offered as a change. */
+  bad?: string[];
 }
 
 const str = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
@@ -313,6 +316,26 @@ type RawBundle = {
 
 export type ParseError = "bad_json" | "bad_kind" | "bad_version" | "empty";
 
+// Each field on its own: a missing or mistyped one must not read as "empty" or "on", which the
+// screen would offer to write.
+function readInstructions(v: Record<string, unknown>, bad: string[], redacted: readonly string[]): InstructionsSection {
+  const out: InstructionsSection = { targets: {} };
+  const missing = (field: string) => {
+    if (!redacted.includes(`instructions.${field}`)) bad.push(`instructions.${field}`);
+  };
+  if (typeof v.text === "string") out.text = v.text;
+  else missing("text");
+  if (typeof v.enabled === "boolean") out.enabled = v.enabled;
+  else missing("enabled");
+  const targets = record(v.targets);
+  if (!targets) missing("targets");
+  for (const [kind, on] of Object.entries(targets ?? {})) {
+    if (typeof on === "boolean") out.targets[kind] = on;
+    else bad.push(`instructions.targets.${kind}`);
+  }
+  return out;
+}
+
 /** Read the received JSON as a bundle. Failures come back as a reason code; the caller
  *  supplies the wording. */
 export function parseBundle(text: string): { bundle: SettingsBundle } | { error: ParseError } {
@@ -340,14 +363,10 @@ export function parseBundle(text: string): { bundle: SettingsBundle } | { error:
   if (Array.isArray(src.gcpProfiles)) {
     sections.gcpProfiles = src.gcpProfiles as GcpProfileEntry[];
   }
-  if (src.instructions && typeof src.instructions === "object") {
-    const t = src.instructions.targets;
-    sections.instructions = {
-      text: typeof src.instructions.text === "string" ? src.instructions.text : "",
-      enabled: src.instructions.enabled !== false,
-      targets: t && typeof t === "object" && !Array.isArray(t) ? (t as Record<string, boolean>) : {},
-    };
-  }
+  const redacted = strings(raw.redacted);
+  const bad: string[] = [];
+  const ins = record(src.instructions);
+  if (ins) sections.instructions = readInstructions(ins, bad, redacted);
   if (raw.version >= 2) {
     const learned = record(src.learned);
     const workspace = record(src.workspace);
@@ -365,6 +384,8 @@ export function parseBundle(text: string): { bundle: SettingsBundle } | { error:
       exportedAt: str(raw.exportedAt),
       sections,
       ...(unread.length && { unread }),
+      ...(redacted.length && { redacted }),
+      ...(bad.length && { bad }),
     },
   };
 }
@@ -382,15 +403,22 @@ export function parseCopy(text: string): { bundle: SettingsBundle } | { error: P
   if (!raw || !prefs) return { error: "bad_kind" };
   if (raw.version !== 1) return { error: "bad_version" };
   const sections: BundleSections = { prefs };
+  const redacted = strings(raw.left_out)
+    .filter((e) => e.startsWith("secret_scan:"))
+    .map((e) => e.slice("secret_scan:".length));
+  const bad: string[] = [];
   const ins = record(raw.instructions);
-  if (ins && typeof ins.text === "string") {
-    sections.instructions = {
-      text: ins.text,
-      enabled: ins.enabled !== false,
-      targets: (record(ins.targets) ?? {}) as Record<string, boolean>,
-    };
-  }
-  return { bundle: { kind: BUNDLE_KIND, version: BUNDLE_VERSION, exportedAt: str(raw.at), sections } };
+  if (ins) sections.instructions = readInstructions(ins, bad, redacted);
+  return {
+    bundle: {
+      kind: BUNDLE_KIND,
+      version: BUNDLE_VERSION,
+      exportedAt: str(raw.at),
+      sections,
+      ...(redacted.length && { redacted }),
+      ...(bad.length && { bad }),
+    },
+  };
 }
 
 // --- Import (personal settings) -------------------------------------------------
@@ -624,7 +652,7 @@ export function summarizeBundle(b: SettingsBundle): BundleSummary {
     profiles: s.ssm?.profiles.length ?? 0,
     hosts: s.ssm?.hosts.length ?? 0,
     gcpProfiles: s.gcpProfiles?.length ?? 0,
-    instructionBytes: s.instructions ? utf8Bytes(s.instructions.text) : 0,
+    instructionBytes: s.instructions ? utf8Bytes(s.instructions.text ?? "") : 0,
     instructions: !!s.instructions,
   };
 }

@@ -77,7 +77,7 @@ export const getSettingsCopy = (name: string): Promise<Reply<{ text: string }>> 
   api(`api/settings-backup/copy?name=${encodeURIComponent(name)}`);
 
 /** The preferences as the Agent stores them: what a restore compares with. */
-export const getStoredPrefs = (): Promise<Reply<Record<string, unknown>>> => api("api/env/ui-prefs");
+export const getStoredPrefs = (): Promise<Reply<Record<string, unknown>>> => api("api/env/ui-prefs?strict=1");
 
 /** The Agent's conditional write of the ticked differences, with the status that answered. */
 export const postRestore = (body: object): Promise<{ status: number; res: unknown }> =>

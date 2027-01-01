@@ -44,11 +44,27 @@ describe("the differences of a file", () => {
     expect(got).toEqual({ rows: [], not: ["instructions.targets.cursor"] });
   });
 
-  it("keeps learned data apart", () => {
-    expect(plan({ quickReplies: { a: { text: "a", count: 1, at: 1 } } })).toEqual({ rows: [], not: [] });
-    expect(Object.keys(learnedPatch({ quickRepliesPinned: ["a"], termSize: 1 }, { quickRepliesPinned: [] }))).toEqual([
-      "quickRepliesPinned",
-    ]);
+  it("only adds learned data, and only entries of the right shape", () => {
+    expect(plan({ quickReplies: { a: { text: "a", count: 1, at: 1 } } })).toEqual({ rows: [], not: [], invalid: [] });
+    const mine = { text: "mine", count: 5, at: 2 };
+    const got = learnedPatch(
+      {
+        quickReplies: { a: { text: "theirs", count: 1, at: 1 }, b: { text: "b", count: 1, at: 1 }, c: { text: 1 } },
+        quickRepliesPinned: ["x", 2, "y"],
+        launchHistory: { items: [{ repo: "r", text: "old", at: 1 }, { repo: "r", text: "new", at: 3 }, null] },
+        termSize: 1,
+      },
+      { quickReplies: { a: mine }, quickRepliesPinned: ["y", "z"], launchHistory: { items: [{ repo: "r", text: "old", at: 2 }], at: 9 } },
+    );
+    expect(got).toEqual({
+      quickReplies: { a: mine, b: { text: "b", count: 1, at: 1 } },
+      quickRepliesPinned: ["y", "z", "x"],
+      launchHistory: { items: [{ repo: "r", text: "old", at: 2 }, { repo: "r", text: "new", at: 3 }], at: 9 },
+    });
+  });
+
+  it("names a place below a setting that it has no rule for", () => {
+    expect(plan({ agentLaunchDefaults: { claude: { nope: 1 } } }).not).toEqual(["agentLaunchDefaults.claude.nope"]);
   });
 });
 
@@ -64,9 +80,27 @@ describe("what a screen reads", () => {
     expect(parseBundle(file(3))).toEqual({ error: "bad_version" });
   });
 
+  it("offers no instructions field a file does not state properly", () => {
+    const parsed = parseBundle(
+      JSON.stringify({ kind: "agent-fleet-settings", version: 2, sections: { instructions: { text: 3 } } }),
+    );
+    if (!("bundle" in parsed)) throw new Error("not read");
+    const seen = { text: "mine\n", enabled: false, targets: [] } as unknown as UserNotes;
+    expect(planInstructions(parsed.bundle.sections.instructions!, seen).rows).toEqual([]);
+    expect(parsed.bundle.bad).toEqual(["instructions.text", "instructions.enabled", "instructions.targets"]);
+  });
+
+  it("keeps a copy's switches when the scan left its text out", () => {
+    const got = parseCopy(
+      JSON.stringify({ version: 1, prefs: {}, instructions: { enabled: false, targets: {} }, left_out: ["secret_scan:instructions.text", "mcp"] }),
+    );
+    expect("bundle" in got && got.bundle.sections.instructions).toEqual({ enabled: false, targets: {} });
+    expect("bundle" in got && [got.bundle.redacted, got.bundle.bad]).toEqual([["instructions.text"], undefined]);
+  });
+
   it("reads a copy, and nothing of it that is no copy", () => {
     const got = parseCopy(JSON.stringify({ version: 1, at: "t", prefs: { a: 1 }, instructions: { enabled: false } }));
-    expect("bundle" in got && got.bundle.sections).toEqual({ prefs: { a: 1 } });
+    expect("bundle" in got && got.bundle.sections).toEqual({ prefs: { a: 1 }, instructions: { enabled: false, targets: {} } });
     expect(parseCopy("{}")).toEqual({ error: "bad_kind" });
     expect(parseCopy("no")).toEqual({ error: "bad_json" });
   });

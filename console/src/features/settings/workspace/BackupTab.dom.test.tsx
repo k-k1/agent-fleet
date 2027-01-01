@@ -33,6 +33,11 @@ vi.mock("../../../core/store/workspace.ts", () => ({
   useWorkspaceStore: (sel: (s: unknown) => unknown) => sel({ state: running ? "running" : "stopped" }),
   wsStartBusy: () => false,
 }));
+let saved: () => Promise<boolean> = () => Promise.resolve(true);
+vi.mock("../../../lib/settings/sync.ts", async (original) => ({
+  ...(await original<object>()),
+  waitPrefsSaved: () => saved(),
+}));
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 let confirm: () => Promise<boolean> = () => Promise.resolve(true);
 vi.mock("../../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => () => confirm() }));
@@ -99,6 +104,7 @@ beforeEach(() => {
   gcpRows = [];
   stored = { termSize: 12 };
   flagged = [];
+  saved = () => Promise.resolve(true);
   api.mockReset();
   rawJSON.mockReset();
   apiJSON.mockReset();
@@ -113,7 +119,7 @@ beforeEach(() => {
     if (path === "api/ssm/hosts") return Promise.resolve([]);
     if (path === "api/gcp/profiles") return Promise.resolve(gcpRows);
     if (path === "api/user-notes") return Promise.resolve({ text: "hi\n", enabled: true, targets: [] });
-    if (path === "api/env/ui-prefs") return Promise.resolve(stored);
+    if (path === "api/env/ui-prefs?strict=1") return Promise.resolve(stored);
     if (path === "api/env/ws-settings") return Promise.resolve({ autoImageRefresh: true, previewPublic: false });
     if (path === "api/env/toolchains") return Promise.resolve({ node: "22", java: "21", go: "1.25", timezone: "" });
     return Promise.resolve({});
@@ -179,15 +185,68 @@ describe("BackupTab", () => {
     const out = await download();
     expect(out.redacted).toEqual(flagged);
     expect(out.sections.prefs).not.toHaveProperty("termSize");
-    expect(out.sections).not.toHaveProperty("instructions");
+    expect(out.sections.instructions).toEqual({ enabled: true, targets: {} });
     expect(document.querySelector(".backup-tab")?.textContent).toContain("prefs.termSize");
   });
 
   it("writes no typed text it could not have checked", async () => {
     flagged = null;
+    gcpRows = [{ label: "typed", project: "p" }];
     const out = await download();
-    expect(Object.keys(out.sections).sort()).toEqual(["gcpProfiles", "ssm"]);
-    expect(out.unread).toContain("prefs");
+    expect(out.sections).toEqual({});
+    expect(out.unread).toEqual(expect.arrayContaining(["prefs", "ssm", "gcpProfiles", "instructions"]));
+    expect(JSON.stringify(out)).not.toContain("typed");
+  });
+
+  it("leaves out a flagged cloud row whole, with the rows that point at it, and names them by place", async () => {
+    const base = api.getMockImplementation()!;
+    api.mockImplementation((path: string) => {
+      if (path === "api/ssm/profiles")
+        return Promise.resolve([
+          { id: "a", label: "leaked" },
+          { id: "b", label: "ok" },
+          { id: "c", label: "role", kind: "assume_role", sourceProfileId: "a" },
+        ]);
+      if (path === "api/ssm/hosts") return Promise.resolve([{ alias: "h", profileId: "a", instanceId: "i" }]);
+      return base(path);
+    });
+    flagged = ["ssm.profiles.0"];
+    const out = await download();
+    expect(out.sections.ssm).toMatchObject({ profiles: [{ label: "ok" }], hosts: [] });
+    expect(out.redacted).toEqual(["ssm.profiles.0", "ssm.profiles.2", "ssm.hosts.0"]);
+    const sent = apiJSON.mock.calls.find((c) => c[0] === "api/settings-scan")![2] as { values: object };
+    expect(Object.keys(sent.values)).toEqual(expect.arrayContaining(["ssm.profiles.0", "ssm.profiles.1", "ssm.hosts.0"]));
+    expect(JSON.stringify(out)).not.toContain("leaked");
+  });
+
+  it("names a list it could not read instead of writing it as empty", async () => {
+    const base = api.getMockImplementation()!;
+    api.mockImplementation((path: string) =>
+      path === "api/ssm/profiles" || path === "api/gcp/profiles" || path === "api/env/ui-prefs?strict=1"
+        ? Promise.resolve({ error: { code: "read_failed" } })
+        : base(path),
+    );
+    const out = await download();
+    expect(out.unread).toEqual(expect.arrayContaining(["prefs", "ssm", "gcpProfiles"]));
+    expect(Object.keys(out.sections)).not.toContain("ssm");
+  });
+
+  it("sends nothing it read to another tenant's scan", async () => {
+    let answer!: (v: unknown) => void;
+    const base = api.getMockImplementation()!;
+    api.mockImplementation((path: string) =>
+      path === "api/env/ws-settings" ? new Promise((r) => (answer = r)) : base(path),
+    );
+    await mount();
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>(".ds-group button.primary")!.click();
+    });
+    await switchTenant();
+    await act(async () => {
+      answer({});
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(apiJSON).not.toHaveBeenCalled();
   });
 
   it("offers only the categories present in the file as import options", async () => {
@@ -347,7 +406,7 @@ describe("BackupTab", () => {
     const text = document.querySelector(".backup-preview")!.textContent!;
     expect(text).toContain("assistantAutoPilot");
     expect(text).toContain("agentLaunchDefaults.claude.skipPermissions");
-    expect(document.querySelector(".backup-text")!.textContent).toBe("from file\n");
+    expect(Array.from(document.querySelectorAll(".backup-text"), (e) => e.textContent)).toEqual(["hi\n", "from file\n"]);
     await press();
     expect(restores()).toEqual([{ prefs: [{ path: ["termSize"], was: 12, now: 15 }], confirmed: [] }]);
   });
@@ -392,6 +451,68 @@ describe("BackupTab", () => {
     await press();
     expect(restores()).toEqual([]);
     expect(rawJSON).toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a save still on its way", "unsaved"],
+    ["a switch during that wait", "switch"],
+  ])("posts no restore after %s", async (_, what) => {
+    let done!: (ok: boolean) => void;
+    await open({ prefs: { termSize: 15 } });
+    saved = () => new Promise((r) => (done = r));
+    await press();
+    if (what === "switch") await switchTenant();
+    await act(async () => {
+      done(what === "switch");
+    });
+    expect(restores()).toEqual([]);
+  });
+
+  it("asks again for a member-only tick after a refusal", async () => {
+    apiJSON.mockResolvedValue({ error: { code: "prefs_conflict" } });
+    await open({ prefs: { assistantAutoTurnLimit: 49 } });
+    await act(async () => {
+      picks()[0].click();
+    });
+    await press();
+    expect(picks()[0].checked).toBe(false);
+  });
+
+  it("wants a tick of its own for each item opencode's value changes", async () => {
+    await open({ prefs: { opencodeCatalog: "zen" } });
+    expect(picks()).toHaveLength(2);
+    await act(async () => {
+      picks()[0].click();
+    });
+    expect(apply().disabled).toBe(true);
+    await act(async () => {
+      picks()[1].click();
+    });
+    await press();
+    expect(restores()[0]).toMatchObject({ confirmed: ["credentials.opencode.enabled", "credentials.opencode.usage"] });
+  });
+
+  it("neither offers nor ticks a value the setting does not take", async () => {
+    await open({ prefs: { termSize: 9999, spawnChildLimit: "many" } });
+    expect(picks()).toHaveLength(0);
+    expect(document.querySelector(".backup-preview")!.textContent).toContain("termSize");
+  });
+
+  it("adds no Google Cloud profile when the present ones cannot be read", async () => {
+    const base = api.getMockImplementation()!;
+    await open({ gcpProfiles: [{ label: "dev", project: "p" }] });
+    api.mockImplementation((path: string) => (path === "api/gcp/profiles" ? Promise.reject(new Error("x")) : base(path)));
+    await press();
+    expect(rawJSON).not.toHaveBeenCalled();
+    expect(document.querySelectorAll(".backup-result li")).toHaveLength(1);
+  });
+
+  it("reports what was added when a later profile's request is lost", async () => {
+    rawJSON.mockImplementationOnce(() => Promise.resolve(new Response("{}", { status: 201 })));
+    rawJSON.mockImplementationOnce(() => Promise.reject(new TypeError("network")));
+    await open({ gcpProfiles: ["one", "two"].map((label) => ({ label, project: "p-" + label })) });
+    await press();
+    expect(document.querySelectorAll(".backup-result li")).toHaveLength(2);
   });
 
   it("shows workspace settings beside the present ones and writes none", async () => {

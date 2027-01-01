@@ -51,3 +51,24 @@ func TestOnlyACopyIsRead(t *testing.T) {
 		}
 	}
 }
+
+// A link in the place of the folder itself would serve any JSON that is named like a copy.
+func TestACopyIsNotReadThroughALinkedFolder(t *testing.T) {
+	clock(t)
+	name, err := Before(ReasonImport, prefs("termSize", 12))
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.Rename(Dir(), moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, Dir()); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	HandleCopy(w, httptest.NewRequest("GET", "/settings-backup/copy?name="+url.QueryEscape(name), nil))
+	if w.Code < 400 || strings.Contains(w.Body.String(), "termSize") {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+}

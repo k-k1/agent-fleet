@@ -6,7 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 import { errDetail } from "../../../core/api/client.ts";
 import { holdScope } from "../../../core/store/tenant.ts";
 import { useWorkspaceStore } from "../../../core/store/workspace.ts";
-import { getSettings, setSettings, settingsDefaults, isAccumulatedSetting, type Settings } from "../../../lib/settings.ts";
+import { getSettings, setSettings, settingsDefaults, type Settings } from "../../../lib/settings.ts";
 import { refreshUIPrefs, waitPrefsSaved } from "../../../lib/settings/sync.ts";
 import { useT, tCount } from "../../../lib/i18n/index.ts";
 import { fmtDateTime, DATETIME_FULL } from "../../../lib/intl.ts";
@@ -28,7 +28,7 @@ import {
   type InstructionRow,
   type Row,
 } from "./restorePlan.ts";
-import { CATEGORY, mergeImportedPrefs, planGcpImport, planSsmImport, sanitizeImportedPrefs, type BundleSections, type SettingsBundle } from "./settingsBundle.ts";
+import { CATEGORY, planGcpImport, planSsmImport, type BundleSections, type SettingsBundle } from "./settingsBundle.ts";
 import { countOutcomes, executeSsmPlan, loadSsmLists } from "./ssmImportExec.ts";
 
 type Tr = ReturnType<typeof useT>;
@@ -102,15 +102,16 @@ export function RestoreScreen({
 
   const prefs = s.prefs && present.prefs
     ? planPrefs(s.prefs, present.prefs, settingsDefaults() as unknown as Record<string, unknown>, restoreRules())
-    : { rows: [], not: [] };
+    : { rows: [], not: [], invalid: [] };
   const instructions = s.instructions && present.notes ? planInstructions(s.instructions, present.notes) : { rows: [], not: [] };
   const learned = learnedPatch({ ...s.prefs, ...s.learned }, getSettings() as unknown as Record<string, unknown>);
   // Careful and member-only rows start unticked: cost, what happens later, what cannot be taken back.
   const ticked = (key: string, byDefault: boolean) => picks[key] ?? byDefault;
-  const rowTicked = (r: Row) => ticked(r.key, r.class === "ordinary");
+  const rowTicked = (r: Row) =>
+    r.boxes ? r.boxes.every((id) => ticked(`${r.key}:${id}`, false)) : ticked(r.key, r.class === "ordinary");
   const chosenRows = prefs.rows.filter(rowTicked);
   const chosenInstr = instructions.rows.filter((r) => ticked(r.key, false));
-  const withLearned = Object.keys(learned).length > 0 && ticked("learned", false);
+  const withLearned = running && Object.keys(learned).length > 0 && ticked("learned", false);
   const withSsm = !!s.ssm && ticked("ssm", true);
   const withGcp = !!s.gcpProfiles && ticked("gcpProfiles", true);
   const nothing = chosenRows.length + chosenInstr.length === 0 && !withLearned && !withSsm && !withGcp;
@@ -130,25 +131,34 @@ export function RestoreScreen({
     try {
       if (chosenRows.length + chosenInstr.length > 0) {
         // A save still on its way would turn the values the screen saw into a conflict.
-        await waitPrefsSaved();
+        const saved = await waitPrefsSaved();
+        if (!held()) return;
+        if (!saved) {
+          setResult([tr("backup.res_unsaved")]);
+          return;
+        }
         const answer = await postRestore(restoreRequest(chosenRows, chosenInstr)).catch(() => null);
         if (!held()) return;
         const line = restoreLine(tr, answer, chosenRows.length + chosenInstr.length);
         await refreshUIPrefs();
+        if (!held()) return;
         onWritten();
         if (line.failed) {
           // Nothing else goes on a refusal: the differences are read and drawn anew.
           setResult([line.text]);
+          // What was ticked was ticked against values that may have changed: ask again.
+          setPicks((p) => Object.fromEntries(Object.entries(p).filter(([, on]) => !on)));
           await reload();
           return;
         }
         lines.push(line.text);
       }
       if (withLearned) {
-        const { patch } = sanitizeImportedPrefs(learned, settingsDefaults() as unknown as Record<string, unknown>);
-        const merged = mergeImportedPrefs(getSettings(), patch, (k) => isAccumulatedSetting(k as keyof Settings));
-        setSettings(merged as Partial<Settings>);
-        lines.push(tr("backup.res_learned"));
+        // Worked out again: the restore above has read the preferences anew.
+        setSettings(learnedPatch({ ...s.prefs, ...s.learned }, getSettings() as unknown as Record<string, unknown>) as Partial<Settings>);
+        const saved = await waitPrefsSaved();
+        if (!held()) return;
+        lines.push(tr(saved ? "backup.res_learned" : "backup.res_learned_unsaved"));
       }
       if (withSsm && s.ssm) lines.push(...(await importSsm(s.ssm, tr, held)));
       if (!held()) return;
@@ -164,10 +174,20 @@ export function RestoreScreen({
     }
   };
 
+  const name = (id: string, fallback: string) => {
+    const item = ITEMS.get(id);
+    return item ? itemName(tr, item) : fallback;
+  };
   const prefRow = (r: Row) => {
-    const item = ITEMS.get(r.ids[0]);
+    if (r.boxes) {
+      return r.boxes.map((id) => (
+        <Tick key={id} on={ticked(`${r.key}:${id}`, false)} onChange={set(`${r.key}:${id}`)} label={name(id, r.key)}>
+          <span className="muted"> {show(tr, r.present)} → {show(tr, r.change.now)}</span>
+        </Tick>
+      ));
+    }
     return (
-      <Tick key={r.key} on={rowTicked(r)} onChange={set(r.key)} label={item ? itemName(tr, item) : r.key}>
+      <Tick key={r.key} on={rowTicked(r)} onChange={set(r.key)} label={name(r.ids[0], r.key)}>
         <span className="muted"> {show(tr, r.present)} → {show(tr, r.change.now)}</span>
         {r.along && !same(r.along.was ?? "", r.along.now) && (
           <span className="muted"> ({tr("agents.default_effort")}: {show(tr, r.along.was)} → {show(tr, r.along.now)})</span>
@@ -185,7 +205,12 @@ export function RestoreScreen({
       label={r.field === "text" ? tr("backup.instr_text") : r.field === "enabled" ? tr("backup.instr_enabled") : tr("backup.instr_target", { kind: r.kind! })}
     >
       {r.field === "text" ? (
-        <pre className="backup-text">{(r.now as string) || tr("backup.instr_empty")}</pre>
+        <>
+          <p className="field-help">{tr("backup.instr_now")}</p>
+          <pre className="backup-text">{(r.was as string) || tr("backup.instr_empty")}</pre>
+          <p className="field-help">{tr("backup.instr_file")}</p>
+          <pre className="backup-text">{(r.now as string) || tr("backup.instr_empty")}</pre>
+        </>
       ) : (
         <span className="muted"> {show(tr, r.was)} → {show(tr, r.now)}</span>
       )}
@@ -212,6 +237,9 @@ export function RestoreScreen({
       {!!bundle.unread?.length && (
         <p className="warn-text">{tr("backup.file_unread", { parts: bundle.unread.map((k) => tr(CATEGORY[k])).join(", ") })}</p>
       )}
+      {!!bundle.redacted?.length && <p className="warn-text">{tr("backup.file_left_out", { fields: bundle.redacted.join(", ") })}</p>}
+      {!!bundle.bad?.length && <p className="warn-text">{tr("backup.file_bad", { fields: bundle.bad.join(", ") })}</p>}
+      {prefs.invalid.length > 0 && <p className="warn-text">{tr("backup.invalid_values", { fields: prefs.invalid.join(", ") })}</p>}
       {common.length > 0 && (
         <>
           <h5>{tr("backup.cat_prefs")}</h5>
@@ -228,15 +256,14 @@ export function RestoreScreen({
           </ul>
           {instructions.rows.length > 0 && present.notes && (
             <p className="field-help">
-              {tr("backup.instr_where", {
-                kinds: present.notes.targets.filter((t) => t.on).map((t) => t.kind).join(", ") || "-",
-              })}
+              {tr("backup.instr_where", { kinds: destinations(present.notes, []) })}{" "}
+              {tr("backup.instr_where_after", { kinds: destinations(present.notes, chosenInstr) })}
             </p>
           )}
         </>
       )}
       <ul className="backup-picks">
-        {Object.keys(learned).length > 0 && (
+        {running && Object.keys(learned).length > 0 && (
           <Tick on={ticked("learned", false)} onChange={set("learned")} label={tr("backup.cat_learned")} />
         )}
         {s.ssm && (
@@ -316,6 +343,17 @@ function Tick({
   );
 }
 
+// Where the instructions are delivered once the ticked rows are written.
+function destinations(notes: UserNotes, chosen: readonly InstructionRow[]): string {
+  const on = new Map(notes.targets.map((t) => [t.kind, t.on]));
+  let enabled = notes.enabled;
+  for (const r of chosen) {
+    if (r.field === "enabled") enabled = r.now as boolean;
+    else if (r.field === "targets") on.set(r.kind!, r.now as boolean);
+  }
+  return (enabled && [...on].filter(([, v]) => v).map(([k]) => k).join(", ")) || "-";
+}
+
 type Answer = { status: number; res: unknown } | null;
 
 function restoreLine(tr: Tr, answer: Answer, n: number): { text: string; failed: boolean } {
@@ -382,17 +420,22 @@ async function importGcp(
   held: () => boolean,
 ): Promise<string[]> {
   if (!held()) return [];
-  const cur = await listGcpProfiles();
-  const plan = planGcpImport(section, Array.isArray(cur) ? cur : []);
+  const cur = await listGcpProfiles().catch(() => null);
+  // As with AWS: adding only needs to know what exists.
+  if (!Array.isArray(cur)) return [tr("backup.res_gcp_unread")];
+  const plan = planGcpImport(section, cur);
   let added = 0;
   let failed = 0;
+  let unknown = 0;
   for (const p of plan.profiles) {
     if (!held()) break;
-    const res = await createGcpProfile(p);
-    if (res.ok) added++;
+    const res = await createGcpProfile(p).catch(() => null);
+    if (!res) unknown++;
+    else if (res.ok) added++;
     else failed++;
   }
   const lines = [tr("backup.res_gcp", { profiles: added, skipped: plan.skipped.length })];
   if (failed > 0) lines.push(tr("backup.res_gcp_failed", { n: failed }));
+  if (unknown > 0) lines.push(tr("backup.res_gcp_unknown", { n: unknown }));
   return lines;
 }

@@ -39,7 +39,7 @@ export async function readWorkspaceSettings(): Promise<Record<string, unknown> |
 export async function readNotifications(): Promise<PushPrefs | null> {
   try {
     const { off, offOrigins } = await getPushPrefs();
-    return { off, offOrigins };
+    return Array.isArray(off) && Array.isArray(offOrigins) ? { off, offOrigins } : null;
   } catch {
     return null;
   }
