@@ -184,11 +184,23 @@
   right: 0;
   bottom: 2px;
   height: 14px;
+  container-type: inline-size;
 }
+/* Centred under its tick (--at, 0 to 1 along the axis), and moved in just enough to end inside the
+   axis: the last tick of a weekly panel can stand at its very edge. In translateX a percentage is of
+   the label, cqw of the axis. */
 .lh-view .lh-xaxis span {
   position: absolute;
-  transform: translateX(-50%);
+  left: calc(var(--at) * 100%);
+  transform: translateX(clamp(var(--at) * -100cqw, -50%, (1 - var(--at)) * 100cqw - 100%));
   white-space: nowrap;
+}
+/* On a phone's axis five dates touch, so every other one goes (the gridlines stay). Counted from the
+   end, which keeps the newest. */
+@container (max-width: 380px) {
+  .lh-view .lh-xaxis span:nth-last-child(even) {
+    display: none;
+  }
 }
 .lh-grid--v {
   opacity: 0.5;

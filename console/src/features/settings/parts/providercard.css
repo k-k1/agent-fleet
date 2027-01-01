@@ -90,8 +90,9 @@
 .p-who {
   padding: 2px 13px 12px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 6px 10px;
 }
 
 /* The same row inside .p-body, which already supplies the 13px inset; the plain .p-who
@@ -121,6 +122,12 @@
 .p-who .p-exp {
   font-size: var(--fs-11);
   color: var(--warn);
+  flex: none;
+}
+
+/* The account gives way (.p-em, with an ellipsis), then the actions take a line of their own; they
+   never break. */
+.p-who > button {
   flex: none;
 }
 

@@ -2902,6 +2902,66 @@ export function teamGuideLimitBoard() {
 }
 // ---- end team pages ----
 
+// ---- settings at every width (SHOT_WIDE_SETTINGS in server.mjs, scripts/settings-widths) ----
+// The rows that only go wrong when there is much to show: a segmented control with as many choices
+// as a real catalogue gives it, the installed toolchains, and the subscription history.
+
+// Eight efforts on Codex and six models on Muse Code: the most the settings still draw as segments
+// (tooWideForSegments, AgentCardParts.tsx).
+export function wideModels(kind) {
+  const m = (id, label, efforts) => ({ id, label, efforts, defaultEffort: efforts[0] });
+  if (kind === "codex") {
+    const efforts = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+    return { models: [m("gpt-6.3-astra", "GPT-6.3-Astra", efforts), m("gpt-6.2-sol", "GPT-6.2-Sol", efforts.slice(0, 6)), m("gpt-6-luna", "GPT-6-Luna", efforts.slice(0, 5))] };
+  }
+  const efforts = ["minimal", "low", "medium", "high", "xhigh"];
+  return { models: ["1.4", "1.3", "1.2", "1.1", "1.0"].map((v) => m(`muse-spark-${v}`, `Muse Spark ${v}`, efforts)) };
+}
+
+export function wideToolchainInstalls() {
+  const gib = 1024 ** 3;
+  return {
+    java: [
+      { major: "21", version: "21.0.11+10", source: "system", bytes: 0, in_use: true, removable: false },
+      { major: "corretto-17", version: "17.0.19.10.1", source: "home", bytes: 0.33 * gib, in_use: false, removable: true },
+    ],
+    node: [
+      { major: "22", version: "v22.23.4", source: "home", bytes: 0.21 * gib, in_use: true, removable: false, reason: "selected" },
+      { major: "20", version: "v20.20.2", source: "home", bytes: 0.19 * gib, in_use: false, removable: true },
+    ],
+  };
+}
+
+export function wideToolVersions() {
+  const bin = (version, path = "/usr/local/bin") => ({ path, version, raw: version });
+  const tool = (name, title, v, over = {}) => ({ name, title, url: "https://example.com", pin: v, effective: bin(v), baked: bin(v), userLocal: null, overridden: false, ...over });
+  return {
+    checkedAt: new Date().toISOString(),
+    tools: [
+      tool("claude", "Claude Code", "2.1.210", { effective: bin("2.1.214", "/home/dev/.local/bin"), userLocal: bin("2.1.214"), overridden: true }),
+      tool("codex", "Codex CLI", "0.160.0"),
+      tool("cursor-agent", "Cursor CLI", "2026.12.18-3f2a91c", { baked: null }),
+      tool("gh", "GitHub CLI", "2.90.0"),
+    ],
+  };
+}
+
+// Four weeks of one weekly and two days of one 5-hour window, for two accounts.
+export function wideLimitHistory(kind) {
+  const at = (h) => new Date(Date.now() - h * 3600e3).toISOString();
+  const run = (from, to, usedPct, window, mins) => ({ windowId: window, windowReset: at(to - 2), resetApprox: false, windowMins: mins, usedPct, first: at(from), last: at(to), period: 1 });
+  const week = (n, used) => run(n * 168 + 160, n * 168 + 20, used, `w${n}`, 10080);
+  return {
+    enabled: true, member: "demo", kind, now: at(0), from: at(28 * 24), to: at(0), truncated: false,
+    accounts: [{ key: "aaaaaaaaaaaa", current: true, ordinal: 1 }, { key: "bbbbbbbbbbbb", current: false, ordinal: 2, nickname: "work" }],
+    units: [
+      { unit: "5h", forecast: { state: "none" }, series: [{ key: "aaaaaaaaaaaa", runs: [run(40, 37, 35, "a", 300), run(4, 1, 52, "b", 300)] }] },
+      { unit: "weekly", forecast: { state: "none" }, series: [{ key: "aaaaaaaaaaaa", runs: [week(2, 61), week(1, 48), week(0, 30)] }, { key: "bbbbbbbbbbbb", runs: [week(3, 80)] }] },
+    ],
+  };
+}
+// ---- end settings at every width ----
+
 // ---- user guide: chat pages (SHOT_CHATPAGES_GUIDE in server.mjs) ----
 // The three builtins under their real ids (the Console names them from its catalogue) and one
 // assistant the member made for translation, so the "+" picker shows both kinds.

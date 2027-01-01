@@ -441,6 +441,10 @@ result).
   the css-dup ceiling, vitest, two checks in real headless Chromium (`pdf:check`, `doc:check`) and the build.
 - The other scripts in `package.json` (screenshots, mirror and viewer scroll checks, the
   contrast check and more) drive a real headless browser too, but they are run by hand and
-  are not in CI.
+  are not in CI. After changing a settings page or a row that settings share, run
+  `npm run build && npm run settings:widths`: it opens every settings page at 390, 585, 800 and
+  1280 px and fails on text crushed to a few characters a line, cut off or cut short
+  (`--locale en`, `--only <page,page>`, `--out <dir>` for pictures). `e2e.yml` runs it over the
+  four pages that broke (#7603).
 - **End to end**: `console-e2e/` (Playwright), a real browser through the CP to a real
   container ([10 §10.4](10-development.md#104-testing)).

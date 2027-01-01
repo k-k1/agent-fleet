@@ -825,8 +825,9 @@
   white-space: nowrap;
 }
 
+/* Fills its row, and goes to the next line rather than down to a few characters before the "…". */
 .as-repo {
-  flex: 1;
+  flex: 1 1 120px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -865,7 +866,7 @@
 }
 
 .adm-allow-row .as-repo {
-  flex: 1;
+  flex: 1 1 120px;
 }
 
 /* Tenant-distributed MCP servers (docs/log/48 P4, McpAdminView). Row layout
@@ -891,7 +892,7 @@
 }
 
 .adm-mcp-row .as-repo {
-  flex: 1;
+  flex: 1 1 120px;
 }
 
 .limit-edit {

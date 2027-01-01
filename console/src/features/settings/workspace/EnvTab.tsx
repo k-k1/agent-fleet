@@ -263,77 +263,79 @@ function ToolVersions({ running, cliRelease }: { running: boolean; cliRelease?: 
       ) : !tv ? (
         <p className="muted ds-note">{busy ? tr("common.loading") : tr("env.fetch_failed")}</p>
       ) : (
-        <table className="tool-ver">
-          <thead>
-            <tr>
-              <th>{tr("env.th_tool")}</th>
-              <th>{tr("env.th_effective")}</th>
-              <th>{tr("env.th_image")}</th>
-              <th>~/.local</th>
-            </tr>
-          </thead>
-          <tbody>
-            {(tv.tools || []).map((t) => (
-              <tr key={t.name}>
-                <td className="tool-ver-name">
-                  {t.title && t.url ? (
-                    <a className="tool-ver-title" href={t.url} target="_blank" rel="noopener noreferrer">
-                      {t.title}
-                    </a>
-                  ) : (
-                    t.title && <span className="tool-ver-title">{t.title}</span>
-                  )}
-                  {/* The key stays visible beside the product name so a member can match the row to a shell. */}
-                  {t.title && " "}
-                  <code className="tool-ver-cmd">{t.name}</code>
-                </td>
-                <td>
-                  {cell(t.effective)}
-                  {/* What the start-time install said, so a bare "—" is not read as "this kind is
-                      not offered" when the install failed (typically a full home). */}
-                  {t.bootInstall?.status === "failed" && (
-                    <span className="tool-ver-pin is-behind" title={tr("env.boot_failed_title")}>
-                      {tr("env.boot_failed", { reason: tr(bootReasonKey(t.bootInstall.reason)) })}
-                    </span>
-                  )}
-                  {t.bootInstall?.status === "skipped" && t.bootInstall.reason === "no_space" && (
-                    <span className="tool-ver-pin" title={tr("env.boot_skipped_title")}>
-                      {tr("env.boot_skipped")}
-                    </span>
-                  )}
-                  {t.overridden && (
-                    <span className="tool-ver-badge" title={tr("env.override_title")}>
-                      override
-                    </span>
-                  )}
-                  {/* Drift between effective and the pin, shown for both the lean and the
-                      baked variant; pinDrift absorbs version-shape differences such as
-                      cursor's sha-suffixed pin. */}
-                  {pinBadge(t.effective, t.pin)}
-                </td>
-                {/* The pin comes from versions.json, so it can be shown even with nothing
-                    baked: the lean variant (BAKE_AGENT_CLIS=0) bakes no CLI into
-                    /usr/local, leaving baked=null, and this column would otherwise be a
-                    bare "—" with the pin invisible. Baked: the real version (with a badge
-                    when it drifts from the pin). Not baked but pinned: the pin in
-                    parentheses, marking that nothing is on disk. */}
-                <td>
-                  {!t.baked && t.pin ? (
-                    <span className="tool-ver-pin-only" title={tr("env.pin_only_title")}>
-                      {tr("env.pin_paren", { pin: t.pin })}
-                    </span>
-                  ) : (
-                    <>
-                      {cell(t.baked)}
-                      {pinBadge(t.baked, t.pin)}
-                    </>
-                  )}
-                </td>
-                <td>{cell(t.userLocal)}</td>
+        <div className="tool-ver-box">
+          <table className="tool-ver">
+            <thead>
+              <tr>
+                <th>{tr("env.th_tool")}</th>
+                <th>{tr("env.th_effective")}</th>
+                <th>{tr("env.th_image")}</th>
+                <th>~/.local</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {(tv.tools || []).map((t) => (
+                <tr key={t.name}>
+                  <td className="tool-ver-name">
+                    {t.title && t.url ? (
+                      <a className="tool-ver-title" href={t.url} target="_blank" rel="noopener noreferrer">
+                        {t.title}
+                      </a>
+                    ) : (
+                      t.title && <span className="tool-ver-title">{t.title}</span>
+                    )}
+                    {/* The key stays visible beside the product name so a member can match the row to a shell. */}
+                    {t.title && " "}
+                    <code className="tool-ver-cmd">{t.name}</code>
+                  </td>
+                  <td>
+                    {cell(t.effective)}
+                    {/* What the start-time install said, so a bare "—" is not read as "this kind is
+                        not offered" when the install failed (typically a full home). */}
+                    {t.bootInstall?.status === "failed" && (
+                      <span className="tool-ver-pin is-behind" title={tr("env.boot_failed_title")}>
+                        {tr("env.boot_failed", { reason: tr(bootReasonKey(t.bootInstall.reason)) })}
+                      </span>
+                    )}
+                    {t.bootInstall?.status === "skipped" && t.bootInstall.reason === "no_space" && (
+                      <span className="tool-ver-pin" title={tr("env.boot_skipped_title")}>
+                        {tr("env.boot_skipped")}
+                      </span>
+                    )}
+                    {t.overridden && (
+                      <span className="tool-ver-badge" title={tr("env.override_title")}>
+                        override
+                      </span>
+                    )}
+                    {/* Drift between effective and the pin, shown for both the lean and the
+                        baked variant; pinDrift absorbs version-shape differences such as
+                        cursor's sha-suffixed pin. */}
+                    {pinBadge(t.effective, t.pin)}
+                  </td>
+                  {/* The pin comes from versions.json, so it can be shown even with nothing
+                      baked: the lean variant (BAKE_AGENT_CLIS=0) bakes no CLI into
+                      /usr/local, leaving baked=null, and this column would otherwise be a
+                      bare "—" with the pin invisible. Baked: the real version (with a badge
+                      when it drifts from the pin). Not baked but pinned: the pin in
+                      parentheses, marking that nothing is on disk. */}
+                  <td>
+                    {!t.baked && t.pin ? (
+                      <span className="tool-ver-pin-only" title={tr("env.pin_only_title")}>
+                        {tr("env.pin_paren", { pin: t.pin })}
+                      </span>
+                    ) : (
+                      <>
+                        {cell(t.baked)}
+                        {pinBadge(t.baked, t.pin)}
+                      </>
+                    )}
+                  </td>
+                  <td>{cell(t.userLocal)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
       <p className="muted ds-note">{tr("env.tv_note")}</p>
       <WatcherRow cr={cliRelease} />
@@ -935,21 +937,23 @@ function InstalledVersions({ gen, running, reload }: { gen: number; running: boo
     <section className="ds-group env-installed" data-settings-item="env.installed">
       <h4 className="ds-title">{tr("env.installed_title")}</h4>
       <p className="muted ds-note">{tr("env.installed_note")}</p>
-      <table className="tool-ver">
-        <thead>
-          <tr>
-            <th>{tr("env.th_tool")}</th>
-            <th>{tr("env.installed_th_version")}</th>
-            <th>{tr("env.installed_th_where")}</th>
-            <th>{tr("env.installed_th_size")}</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          {list.java.map((e) => row("jdk", e))}
-          {list.node.map((e) => row("node", e))}
-        </tbody>
-      </table>
+      <div className="tool-ver-box">
+        <table className="tool-ver">
+          <thead>
+            <tr>
+              <th>{tr("env.th_tool")}</th>
+              <th>{tr("env.installed_th_version")}</th>
+              <th>{tr("env.installed_th_where")}</th>
+              <th>{tr("env.installed_th_size")}</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {list.java.map((e) => row("jdk", e))}
+            {list.node.map((e) => row("node", e))}
+          </tbody>
+        </table>
+      </div>
     </section>
   );
 }

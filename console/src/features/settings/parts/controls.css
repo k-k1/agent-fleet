@@ -8,11 +8,25 @@
  *
  * Load order is decided by the @import list in settings.css; rename this file there too.
  */
+/* A label and its control (.ds-row, .ps-row) stand side by side while both fit in the room the page
+   has, and the control goes below the label when they do not. Wrapping decides it, not a media
+   query: beside the list on the left the page is much narrower than the window (about 500px of an
+   800px one), and how much a row needs depends on its own control (Codex has 8 efforts). The label
+   keeps its width because a label that can shrink gives all of it to a wide control and breaks into
+   one character per line. */
 .ds-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 6px 12px;
   padding: 6px 0;
+}
+
+/* On a line of its own a control may still be wider than the page: it shrinks, and a segmented one
+   wraps. :where(), so that a control's own limits win. */
+:where(.ds-row, .ps-row) > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* 160px holds the common Japanese labels (about 12 characters at 13px) on one line; at 120px
@@ -34,7 +48,7 @@
 .ds-select {
   font-size: var(--fs-13);
   min-width: 200px;
-  max-width: min(320px, 60vw);
+  max-width: min(320px, 100%);
   cursor: pointer;
 }
 
@@ -99,49 +113,15 @@
   border-radius: 5px;
   color: var(--fg);
   min-width: 200px;
+  max-width: 100%;
 }
 
 .ps-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 6px 10px;
   min-height: 30px;
-}
-
-@media (max-width: 520px) {
-  /* Narrow screens: stack the label above its control so a wide segmented control
-     (e.g. copilot's 7-option effort) wraps across the full width instead of crushing
-     the label / overflowing the row. The control's .choice-seg already flex-wraps. */
-  .ps-row {
-      flex-direction: column;
-      align-items: stretch;
-      gap: 6px;
-    }
-
-  .ps-row .choice-seg,
-  .ps-row .ds-select {
-    width: 100%;
-    max-width: none;
-  }
-
-  /* The modal's own rows stack the same way: label 160 + gap + a 200px select is wider than
-     a phone's content column. */
-  .ds-row {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 6px;
-  }
-
-  .ds-label {
-    width: auto;
-  }
-
-  .ds-row .ds-select,
-  .ds-row input[type="text"] {
-    min-width: 0;
-    max-width: none;
-  }
-
 }
 
 /* AiModelRow: the select with the chosen model's price line under it (Issue #1021). */
