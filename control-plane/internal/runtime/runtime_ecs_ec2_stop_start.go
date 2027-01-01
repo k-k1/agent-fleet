@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 )
@@ -19,6 +20,10 @@ var errStartLockUnavailable = errors.New("claim lock unavailable")
 
 // errStartCountUnknown: the Start count could not be read, so ownership is unknown.
 var errStartCountUnknown = errors.New("start count unreadable")
+
+// claimLockWork bounds the undoing of a placement under the claim lock, which a Start and a
+// Stop wait for on a request.
+const claimLockWork = 30 * time.Second
 
 // startSuperseded is the cheap, unlocked check at step boundaries. An unreadable count
 // answers false: the locked check in underStart is the one that must not guess, and the
@@ -76,10 +81,21 @@ func (e *ecsEC2Runtime) claimForStart(ctx context.Context, gen int64, volumeID, 
 	}
 }
 
-// setPhaseOfStart publishes a placement step while the Start numbered gen still owns the
-// phase. A Stop clears the phase once, so one written after it would stay.
+// setPhaseOfStart publishes a step of the Start numbered gen, unless a Stop or a newer Start has
+// overtaken it. A Stop clears the phase once, so one written after it would stay.
+//
+// It takes no lock: a progress line is not worth a lease that the claim right after it may then
+// have to wait for. The second look is enough, because a Stop counts first and clears last: one
+// that it does not see has its clear still to come.
 func (e *ecsEC2Runtime) setPhaseOfStart(ctx context.Context, gen int64, phase string) {
-	e.ifCurrentStart(ctx, gen, func() { e.setPhase(phase) })
+	p := ec2Placement{gen: gen}
+	if e.superseded(ctx, p) {
+		return
+	}
+	e.setPhase(phase)
+	if e.superseded(ctx, p) {
+		startPhase.CompareAndDelete(e.base.name, phase)
+	}
 }
 
 // dropClaimOnStop removes the claim a converging Start put on the home, so State() reads

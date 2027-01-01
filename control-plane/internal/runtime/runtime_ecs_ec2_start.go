@@ -375,7 +375,7 @@ func (e *ecsEC2Runtime) placeHome(ctx context.Context, gen int64) (ec2Placement,
 		if e.slotNowReserved(ctx, s.id) {
 			// Reserved between the check above and the attach. Nothing is mounted yet, so
 			// stepping off is safe; see slotNowReserved for why the second check closes it.
-			if err := e.backOffReservedSlot(ctx, volID, s.id); err != nil {
+			if err := e.backOffReservedSlot(ctx, gen, volID, s.id); err != nil {
 				return ec2Placement{}, err
 			}
 			continue
@@ -439,7 +439,7 @@ func (e *ecsEC2Runtime) placeHome(ctx context.Context, gen int64) (ec2Placement,
 				log.Printf("ecs-ec2 start: could not mark %s as converging: %v", volID, claimErr)
 			}
 			if e.slotNowReserved(ctx, victim) {
-				if err := e.backOffReservedSlot(ctx, volID, victim); err != nil {
+				if err := e.backOffReservedSlot(ctx, gen, volID, victim); err != nil {
 					return ec2Placement{}, err
 				}
 				return ec2Placement{}, errReserved

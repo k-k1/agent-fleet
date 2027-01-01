@@ -356,7 +356,7 @@ func (e *ecsEC2Runtime) Start(ctx context.Context) error {
 
 // startFrom is a Start that has been counted (gen): prepare, place, and launch.
 func (e *ecsEC2Runtime) startFrom(ctx context.Context, gen int64) error {
-	e.setPhase("preparing")
+	e.setPhaseOfStart(ctx, gen, "preparing")
 	prep, err := e.prepare(ctx)
 	if err != nil {
 		e.setPhase("")

@@ -3,7 +3,10 @@ package runtime
 import (
 	"context"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -11,14 +14,16 @@ import (
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 )
 
-// stopAfterCall stops the workspace once, right after the first answer to call that comes while
-// a Start is counted and armed says so (nil: at once).
+// stopAfterCall stops the workspace once, at the first call named call that comes while a Start
+// is counted and armed says so (nil: at once): right after its answer, or for DescribeInstances
+// right before it, so that the answer shows what then did.
 type stopAfterCall struct {
 	ec2API
 	t     *testing.T
 	h     *ec2Harness
 	call  string
 	armed func() bool
+	then  func() // runs after the Stop
 	done  bool
 }
 
@@ -29,6 +34,9 @@ func (w *stopAfterCall) fire(call string) {
 	w.done = true
 	if err := w.h.rt.Stop(context.Background()); err != nil {
 		w.t.Errorf("Stop: %v", err)
+	}
+	if w.then != nil {
+		w.then()
 	}
 }
 
@@ -49,6 +57,14 @@ func (w *stopAfterCall) DescribeVolumes(ctx context.Context, in *ec2.DescribeVol
 	w.fire("DescribeVolumes")
 	return out, err
 }
+
+func (w *stopAfterCall) DescribeInstances(ctx context.Context, in *ec2.DescribeInstancesInput, o ...func(*ec2.Options)) (*ec2.DescribeInstancesOutput, error) {
+	w.fire("DescribeInstances")
+	return w.ec2API.DescribeInstances(ctx, in, o...)
+}
+
+// claimOn is the slot the claim on alice's home names.
+func claimOn(h *ec2Harness) string { return ec2TagValue(h.ec2.volumes["vol-1"].Tags, EC2TagClaim) }
 
 // stopAt puts the Stop in front of the harness' EC2.
 func stopAt(t *testing.T, h *ec2Harness, call string) *stopAfterCall {
@@ -74,7 +90,7 @@ func wantStopped(t *testing.T, h *ec2Harness, w *stopAfterCall) {
 	if !w.done {
 		t.Fatal("positive control: the Stop never came")
 	}
-	if got := ec2TagValue(h.ec2.volumes["vol-1"].Tags, EC2TagClaim); got != "" {
+	if got := claimOn(h); got != "" {
 		t.Errorf("the overtaken Start wrote a claim on %s", got)
 	}
 	if got := h.rt.State(context.Background()); got != "stopped" {
@@ -232,7 +248,7 @@ func TestECSEC2OvertakenStartLeavesItsReplacementToTheNextOne(t *testing.T) {
 	if err := h.rt.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := ec2TagValue(h.ec2.volumes["vol-1"].Tags, EC2TagClaim); got != "i-new1" {
+	if got := claimOn(h); got != "i-new1" {
 		t.Errorf("the next Start claimed %q, want the slot already launched", got)
 	}
 }
@@ -260,9 +276,214 @@ func TestECSEC2PlacementClaimOnAnUnreadCount(t *testing.T) {
 			if h.ec2.onAttach != nil {
 				t.Fatal("positive control: the home was never attached")
 			}
-			if got := ec2TagValue(h.ec2.volumes["vol-1"].Tags, EC2TagClaim); got != tc.want {
+			if got := claimOn(h); got != tc.want {
 				t.Errorf("claim = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// ownLocks gives a harness in a synctest bubble locks of its own, and drops them at the end: a
+// channel may not be shared across a bubble's edge.
+func ownLocks(h *ec2Harness) func() {
+	h.rt.replica = "bubble/"
+	return func() {
+		for _, m := range []*sync.Map{&homeMountLocks, &homeDetachLocks, &claimGenLocks, &startGen} {
+			m.Delete(h.rt.localKey())
+		}
+	}
+}
+
+// The count is checked and the claim written in one step: a Stop that comes while the write is
+// in flight waits for it, and drops it.
+func TestECSEC2PlacementClaimIsSerialisedWithStop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		h := homelessHarness(t)
+		defer ownLocks(h)()
+		h.ci.registered["i-hot"] = false
+		defer h.rt.setPhase("")
+		release := make(chan struct{})
+		inFlight := false
+		h.ec2.onCreateTags = func(_ context.Context, in *ec2.CreateTagsInput) {
+			if aws.ToString(in.Tags[0].Key) == EC2TagClaim {
+				h.ec2.onCreateTags, inFlight = nil, true
+				<-release
+			}
+		}
+		go func() {
+			if err := h.rt.Start(ctx); err != nil && !errors.Is(err, errStartSuperseded) {
+				t.Errorf("Start: %v", err)
+			}
+		}()
+		synctest.Wait()
+		if !inFlight {
+			t.Fatal("positive control: no claim is being written")
+		}
+		var stopped atomic.Bool
+		go func() {
+			if err := h.rt.Stop(ctx); err != nil {
+				t.Errorf("Stop: %v", err)
+			}
+			stopped.Store(true)
+		}()
+		synctest.Wait()
+		if stopped.Load() {
+			t.Error("the Stop completed while the claim was being written")
+		}
+		close(release)
+		synctest.Wait()
+		if !stopped.Load() {
+			t.Fatal("the Stop never completed")
+		}
+		if got := claimOn(h); got != "" {
+			t.Errorf("the claim on %s outlived the Stop", got)
+		}
+	})
+}
+
+// releaseFails is a lease store that fails the next `left` releases.
+type releaseFails struct {
+	*fakeLeaseStore
+	left atomic.Int32
+}
+
+func (s *releaseFails) ReleaseCPLease(ctx context.Context, name, holder string) error {
+	if s.left.Add(-1) >= 0 {
+		return errors.New("store down")
+	}
+	return s.fakeLeaseStore.ReleaseCPLease(ctx, name, holder)
+}
+
+// A lease that could not be given back at once is given back a moment later. Left to its expiry
+// it would hold up the next step of the same Start, on the member's request.
+func TestECSEC2StartOutlastsAFailedLeaseRelease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		h := homelessHarness(t)
+		defer ownLocks(h)()
+		defer h.rt.setPhase("")
+		h.ci.registered["i-hot"] = false
+		st := &releaseFails{fakeLeaseStore: newFakeLeaseStore()}
+		st.left.Store(1)
+		h.rt.leases = st
+		began := time.Now()
+		if err := h.rt.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if took := time.Since(began); took > 10*time.Second {
+			t.Errorf("the Start took %s", took)
+		}
+		if st.left.Load() >= 0 || claimOn(h) != "i-hot" {
+			t.Errorf("failures left %d, claim on %q, want i-hot", st.left.Load(), claimOn(h))
+		}
+		synctest.Wait()
+	})
+}
+
+// A Stop after the claim ends the move to a replacement slot too: the home stays on the old one,
+// and neither slot is terminated.
+func TestECSEC2StopAfterTheReplacementClaimEndsTheMove(t *testing.T) {
+	for name, setup := range map[string]func(*testing.T) *ec2Harness{
+		"reserved": func(t *testing.T) *ec2Harness { return reservedSlotHarness(t, true) },
+		"outdated": func(t *testing.T) *ec2Harness { h, _ := outdatedSlotHarness(t); return h },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := setup(t)
+			w := stopAt(t, h, "DescribeInstances")
+			w.armed = func() bool { return claimOn(h) != "" }
+			if err := h.rt.Start(context.Background()); !errors.Is(err, errStartSuperseded) {
+				t.Errorf("Start = %v, want errStartSuperseded", err)
+			}
+			wantStopped(t, h, w)
+			if got := attachedInstance(h.ec2.volumes["vol-1"]); got != "i-old" {
+				t.Errorf("the home is on %q, want it left on i-old", got)
+			}
+			if got := terminatedInstances(h); len(got) != 0 {
+				t.Errorf("terminated %v, want none", got)
+			}
+		})
+	}
+}
+
+// An overtaken Start that has to undo its placement leaves a newer Start's alone. Here its slot is
+// reserved after the claim, which is what makes it undo.
+func TestECSEC2OvertakenStartUndoesNothingOfANewerOne(t *testing.T) {
+	reserve := func(h *ec2Harness, id string) {
+		h.ec2.setInstanceTag(id, ec2TagSlotReplace, time.Now().UTC().Format(time.RFC3339))
+	}
+	t.Run("the replacement of a reserved slot", func(t *testing.T) {
+		ctx := context.Background()
+		h := reservedSlotHarness(t, true)
+		w := stopAt(t, h, "DescribeInstances")
+		w.armed = func() bool { return claimOn(h) != "" }
+		w.then = func() {
+			reserve(h, "i-new1")
+			if err := h.rt.Start(ctx); err != nil {
+				t.Errorf("the newer Start: %v", err)
+			}
+		}
+		if err := h.rt.Start(ctx); !errors.Is(err, errStartSuperseded) {
+			t.Errorf("Start = %v, want errStartSuperseded", err)
+		}
+		if got := claimOn(h); !w.done || got != "i-new2" {
+			t.Errorf("stopped = %v, claim on %q, want the newer Start's on i-new2", w.done, got)
+		}
+		for _, id := range terminatedInstances(h) {
+			if id != "i-old" {
+				t.Errorf("terminated %s", id)
+			}
+		}
+	})
+	t.Run("a free slot", func(t *testing.T) {
+		ctx := context.Background()
+		h := homelessHarness(t)
+		h.ci.registered["i-hot"] = false
+		w := stopAt(t, h, "DescribeInstances")
+		w.armed = func() bool { return claimOn(h) != "" }
+		w.then = func() {
+			if err := h.rt.Start(ctx); err != nil {
+				t.Errorf("the newer Start: %v", err)
+			}
+			reserve(h, "i-hot")
+		}
+		if err := h.rt.Start(ctx); !errors.Is(err, errStartSuperseded) {
+			t.Errorf("Start = %v, want errStartSuperseded", err)
+		}
+		if got := claimOn(h); !w.done || got != "i-hot" {
+			t.Errorf("stopped = %v, claim on %q, want the newer Start's on i-hot", w.done, got)
+		}
+		if got := attachedInstance(h.ec2.volumes["vol-1"]); got != "i-hot" {
+			t.Errorf("the home is on %q, want i-hot, where the newer Start put it", got)
+		}
+	})
+}
+
+// A Stop that runs between the look at the count and the write of a phase has cleared it already,
+// so the phase is taken back.
+func TestECSEC2PhaseWrittenAcrossAStopIsTakenBack(t *testing.T) {
+	ctx := context.Background()
+	h := memberWipeHarness(t)
+	defer h.rt.setPhase("")
+	st := &countHookStore{HomeLeaseStore: newFakeLeaseStore()}
+	h.rt.leases = st
+	gen, err := h.rt.beginStart(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.rt.setPhaseOfStart(ctx, gen, "slot: creating")
+	if got := h.rt.BootPhase(); got != "slot: creating" {
+		t.Fatalf("positive control: phase = %q", got)
+	}
+	stopped := false
+	st.hook = func(context.Context) {
+		if err := h.rt.Stop(ctx); err != nil {
+			t.Error(err)
+		}
+		stopped = true
+	}
+	h.rt.setPhaseOfStart(ctx, gen, "home: creating")
+	if got := h.rt.BootPhase(); !stopped || got != "" {
+		t.Errorf("stopped = %v, phase = %q, want none", stopped, got)
 	}
 }
