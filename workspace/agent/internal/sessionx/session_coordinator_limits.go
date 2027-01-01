@@ -99,30 +99,23 @@ func (c *createRun) checkCoordinatorChild() bool {
 // checkCoordinatorPlacement judges where the child will run, as the role is now. It runs once the
 // working copy is settled and the child has joined, or not.
 func (c *createRun) checkCoordinatorPlacement() bool {
-	project, err := coordinatedProject(c.spawnParent)
-	if err != nil {
-		httpx.WriteErr(c.w, http.StatusInternalServerError, "projects_unavailable", err.Error()+c.undoWorktree())
-		return false
-	}
-	if project == "" {
+	ref := c.coordinatorMoved()
+	if ref == nil {
 		return true
 	}
-	why := c.coordinatorPlacement(project)
-	if why == "" {
-		return true
-	}
-	ref := coordinatorRefusal(project, why)
-	left := c.takeBackWorktree()
-	httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message+left)
+	httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
 	return false
 }
 
-// coordinatorMoved is checkCoordinatorPlacement at the last look before the process starts: the
-// role can have come back to the parent while the start waited.
+// coordinatorMoved is the same judgement, also made at the last look before the process starts:
+// the role can have come back to the parent while the start waited.
+//
+// A refusal here leaves a new worktree where it is: another session can have entered it by its path,
+// and a copy with nothing changed in it does not show that.
 func (c *createRun) coordinatorMoved() *SpawnRefusal {
 	project, err := coordinatedProject(c.spawnParent)
 	if err != nil {
-		return &SpawnRefusal{Status: http.StatusInternalServerError, Code: "projects_unavailable", Message: err.Error() + c.takeBackWorktree()}
+		return &SpawnRefusal{Status: http.StatusInternalServerError, Code: "projects_unavailable", Message: err.Error() + c.keptWorktree()}
 	}
 	if project == "" {
 		return nil
@@ -132,30 +125,26 @@ func (c *createRun) coordinatorMoved() *SpawnRefusal {
 		return nil
 	}
 	ref := coordinatorRefusal(project, why)
-	ref.Message += c.takeBackWorktree()
+	ref.Message += c.keptWorktree()
 	return ref
 }
 
-// takeBackWorktree is undoWorktree that also says which branch stays.
-func (c *createRun) takeBackWorktree() string {
-	branch := ""
-	if c.createdWorktree != "" && !c.req.UseExisting {
-		branch = c.created.Branch
+// keptWorktree names the worktree this create made, which its refusal leaves: "" when it made none.
+func (c *createRun) keptWorktree() string {
+	if c.createdWorktree == "" {
+		return ""
 	}
-	left := c.undoWorktree()
-	if left == "" && branch != "" {
-		left = fmt.Sprintf(" (the branch %q made for this launch is still there)", branch)
-	}
-	return left
+	return fmt.Sprintf(" (the worktree %s made for this launch is still there, on branch %q: use it or tell your user)",
+		c.createdWorktree, c.created.Branch)
 }
 
-// undoCoordinatorsWorktree takes the new worktree back when a coordinator's create is refused before
-// the folder is settled, where checkCoordinatorPlacement is never reached.
-func (c *createRun) undoCoordinatorsWorktree() string {
+// coordinatorsKeptWorktree is keptWorktree for the refusals every create shares, which say it to a
+// coordinator only.
+func (c *createRun) coordinatorsKeptWorktree() string {
 	if project, err := coordinatedProject(c.spawnParent); project == "" || err != nil {
 		return ""
 	}
-	return c.takeBackWorktree()
+	return c.keptWorktree()
 }
 
 // coordinatorPlacement is why the child may not run where it would, "" when it may.

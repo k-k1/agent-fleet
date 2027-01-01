@@ -206,23 +206,66 @@ func TestTheRoleIsAskedAgainAtTheStart(t *testing.T) {
 	}
 }
 
-// A create refused before the folder is settled leaves no worktree behind.
-func TestARefusedSubdirLeavesNoWorktree(t *testing.T) {
+// A refusal that the limits add, or a coordinator's own subdir refusal, leaves the worktree it made:
+// another session can be in it, with nothing to show for it yet.
+func TestARefusedChildKeepsItsWorktree(t *testing.T) {
 	p := newCoordinatorProbe(t)
 	boss := p.coordinator(nil)
-	before := p.sideEffects()
-	for _, subdir := range []string{"nowhere", "../out"} {
-		status, out := p.spawn(boss.Name, map[string]any{"subdir": subdir})
-		if status != http.StatusBadRequest || errCode(out) != "bad_subdir" {
-			t.Errorf("%s: %d %v", subdir, status, out)
+	kept := func(what string, out map[string]any) {
+		t.Helper()
+		e, _ := out["error"].(map[string]any)
+		msg, _ := e["message"].(string)
+		_, rest, ok := strings.Cut(msg, "(the worktree ")
+		dir, _, _ := strings.Cut(rest, " made for")
+		if !ok || !session.DirExists(dir) || !strings.Contains(msg, "on branch ") {
+			t.Errorf("%s: %q", what, msg)
 		}
-		if after := p.sideEffects(); !reflect.DeepEqual(after, before) {
-			t.Errorf("%s: left behind %+v", subdir, after)
+	}
+	status, out := p.spawn(boss.Name, map[string]any{"subdir": "nowhere"})
+	if status != http.StatusBadRequest || errCode(out) != "bad_subdir" {
+		t.Errorf("%d %v", status, out)
+	}
+	kept("a missing subdir", out)
+
+	commitLink(t, p.repo, "away", p.home)
+	status, out = p.spawn(boss.Name, map[string]any{"subdir": "away"})
+	if status != http.StatusConflict || errCode(out) != "coordinator_child_place" {
+		t.Errorf("%d %v", status, out)
+	}
+	kept("a subdir that leads out", out)
+}
+
+// The same at the last look before the start, with another session in the worktree.
+func TestARefusalAtTheStartKeepsTheWorktree(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	boss := p.coordinator(nil)
+	next := p.starting(map[string]any{"coordinator_replaces": boss.Name})
+	made := ""
+	beforeLaunchLook = func() {
+		beforeLaunchLook = func() {}
+		trees, err := filepath.Glob(p.repo + "@*")
+		if err != nil || len(trees) != 1 {
+			t.Errorf("the new worktree was not found: %v %v", trees, err)
+			return
 		}
+		made = trees[0]
+		session.WriteMeta(session.Meta{Name: "sother1", Kind: "claude", Dir: made})
+		if err := unappoint(next.Name); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { beforeLaunchLook = func() {} })
+	// The successor has the role while the create is judged, so the predecessor's child is let
+	// through without joining the project, and is refused once the role is back.
+	status, out := p.spawn(boss.Name, nil)
+	if status != http.StatusConflict || errCode(out) != "coordinator_child_place" {
+		t.Errorf("%d %v", status, out)
+	}
+	if made == "" || !session.DirExists(made) {
+		t.Errorf("the worktree %q was removed", made)
 	}
 }
 
-// commitLink puts a link into the repository, so that a new worktree has it too.
 func commitLink(t *testing.T, repo, name, target string) {
 	t.Helper()
 	if err := os.Symlink(target, filepath.Join(repo, name)); err != nil {
@@ -251,13 +294,9 @@ func TestACoordinatorsChildStaysInItsCopy(t *testing.T) {
 	}
 	commitLink(t, p.repo, "away", other)
 
-	before := p.sideEffects()
 	status, out := p.spawn(boss.Name, map[string]any{"subdir": "away"})
 	if status != http.StatusConflict || errCode(out) != "coordinator_child_place" {
 		t.Errorf("a new worktree that leads into a listed repository: %d %v", status, out)
-	}
-	if after := p.sideEffects(); !reflect.DeepEqual(after, before) {
-		t.Errorf("left behind %+v", after)
 	}
 
 	first := p.child(boss.Name, nil)
