@@ -117,6 +117,8 @@ type threadHandle struct {
 	// startDone lets a replacement host wait for the old turn/start verdict before reading
 	// history. A turn can finish before its ACK, so Head alone cannot guard a second start.
 	startDone chan struct{}
+	// startMark is taken with the Commit of the start that is out.
+	startMark agents.SendMark
 	// unconfirmed is still the committed head. If starting is set, the original host can still
 	// start it. Otherwise the original session's history settles it on resume.
 	unconfirmed         *agents.UnconfirmedStart
@@ -1378,6 +1380,7 @@ func (h *threadHandle) accept(in agents.TurnInput, steer bool) (queued bool, err
 // stop reaches the input only through the turn it becomes. false: Commit refused it (a drop
 // reported it as not run), and nothing is out. Caller holds h.mu.
 func (h *threadHandle) commitLocked(t *agents.Taken, fromPump bool) (string, bool) {
+	h.startMark = agents.MarkSend(t.In)
 	if !h.tq().Commit(t) {
 		return "", false
 	}
@@ -1417,8 +1420,24 @@ func (h *threadHandle) receiptLocked(ids ...string) {
 func (h *threadHandle) launch(t *agents.Taken, id string) (queued bool, err error) {
 	h.mu.Lock()
 	h.awaitReceiptLocked(id, t.In)
+	mark := h.startMark
 	h.mu.Unlock()
-	disp, err := h.startTurn(t.In, id)
+	disp, err := h.startTurn(t.In, id, mark)
+	if errors.Is(err, msp.ErrNotAdmitted) {
+		// Nothing was written. Back in the queue, whose next Take judges it again.
+		time.Sleep(agents.SendRetry)
+		h.mu.Lock()
+		delete(h.unreceipted, id)
+		delete(h.sentImages, id)
+		if h.starting == id {
+			h.starting = ""
+			h.tq().Requeue(t)
+		}
+		h.finishStartLocked()
+		h.mu.Unlock()
+		go h.pump() // not on this goroutine: accept's caller holds the session's lease
+		return true, nil
+	}
 	h.mu.Lock()
 	var refused *msp.Error
 	switch {
@@ -1531,7 +1550,7 @@ func (h *threadHandle) startFailed(t *agents.Taken, id string, err error) (repor
 }
 
 // startTurn submits a turn under commandId id and returns the host's disposition.
-func (h *threadHandle) startTurn(in agents.TurnInput, id string) (msp.TurnStartDisposition, error) {
+func (h *threadHandle) startTurn(in agents.TurnInput, id string, mark agents.SendMark) (msp.TurnStartDisposition, error) {
 	h.mu.Lock()
 	cl, sid, effort := h.cl, h.sid, h.settings.Effort
 	h.mu.Unlock()
@@ -1552,7 +1571,7 @@ func (h *threadHandle) startTurn(in agents.TurnInput, id string) (msp.TurnStartD
 	if timeout == 0 {
 		timeout = callTimeout
 	}
-	raw, err := cl.Call(msp.MethodTurnStart, params, timeout)
+	raw, err := cl.CallAdmitted(msp.MethodTurnStart, params, timeout, mark.Stands)
 	if err != nil {
 		return "", unconfirmedIfAckLost(err)
 	}

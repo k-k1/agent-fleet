@@ -20,6 +20,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagex"
@@ -1535,5 +1536,62 @@ func TestPiAsksAboutADraftBeforeItHoldsTheSecrets(t *testing.T) {
 	err = h.dispatch(t.Context(), child, head, &attempt, func() (bool, error) { return true, nil })
 	if err != nil || !attempt.attempted {
 		t.Fatalf("dispatch = %v, attempted=%v", err, attempt.attempted)
+	}
+}
+
+// The wait for the secrets store comes after the draft was judged, and a record can change in it.
+func TestPiSendsBackADraftThatChangedWhileItWaited(t *testing.T) {
+	d, m := managedPiFixture(t)
+	was := agents.DraftHolds
+	t.Cleanup(func() { agents.DraftHolds = was })
+	asked := make(chan struct{}, 8)
+	var lapsed atomic.Bool
+	agents.DraftHolds = func(string, string) bool {
+		holds := !lapsed.Load()
+		asked <- struct{}{}
+		return holds
+	}
+	handle, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := handle.(*threadHandle)
+	h.mu.Lock()
+	h.q.Accept(agents.TurnInput{Prompt: "drafted", Origin: agents.Origin{Kind: agents.OriginMember},
+		Draft: &agents.DraftRef{Message: "m1", Key: "k1"}})
+	head, child := h.q.Take(), h.child
+	h.mu.Unlock()
+	if head == nil {
+		t.Fatal("fixture did not take the queued input")
+	}
+	<-asked
+	locked, release := make(chan struct{}), make(chan struct{})
+	updated := make(chan error, 1)
+	go func() {
+		updated <- secrets.Update(func(*secrets.Data) error {
+			close(locked)
+			<-release
+			return nil
+		})
+	}()
+	<-locked
+	attempt := promptAttempt{start: agents.UnconfirmedStart{SessionID: child.conversation.ID, CommandID: head.ID()}}
+	finished := make(chan error, 1)
+	go func() {
+		finished <- h.dispatch(t.Context(), child, head, &attempt, func() (bool, error) {
+			t.Error("wrote a draft that had lapsed")
+			return true, nil
+		})
+	}()
+	<-asked // judged ahead of the lock
+	done := sendgen.Write()
+	lapsed.Store(true)
+	done()
+	close(release)
+	if err := <-finished; !errors.Is(err, errHeldBack) || attempt.attempted {
+		t.Fatalf("dispatch = %v, attempted=%v", err, attempt.attempted)
+	}
+	if err := <-updated; err != nil {
+		t.Fatal(err)
 	}
 }

@@ -987,15 +987,15 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 			return errUnsent
 		}
 		// A pause can have come since Commit, and the wait for the project's block can be long.
-		mark := agents.MarkHold()
+		mark := agents.MarkSend(in)
 		h.mu.Lock()
 		held := h.tq().HeldBackNow(in)
 		h.mu.Unlock()
 		if held {
 			return errHeldBack
 		}
-		if !mark.Stands() { // a pause is being stored: ask again once it is
-			time.Sleep(holdRetry)
+		if !mark.Stands() { // a change is being stored: ask again once it is
+			time.Sleep(agents.SendRetry)
 			return errNotAdmitted
 		}
 		res, err = cl.callIf("turn/start", map[string]any{
@@ -1119,8 +1119,6 @@ var (
 	errHeldBack = errors.New("the project was paused before the turn was sent")
 	errUnsent   = errors.New("the input was dropped before the turn was sent")
 )
-
-const holdRetry = 10 * time.Millisecond
 
 // unsend takes back the turn of t, which was announced as starting and never written.
 func (h *threadHandle) unsend(t *agents.Taken, gen int, end chan agents.TurnState) {

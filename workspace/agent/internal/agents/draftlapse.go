@@ -1,5 +1,11 @@
 package agents
 
+import (
+	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
+)
+
 // A first prompt drafted by the Assistant (ADR 0159 decision 7) may become a turn only while what it
 // was drafted from is unchanged. It is judged where a pause is (TurnQueue.heldBack), so that every
 // path that sends queued input asks it; a pause keeps the input for later, a lapsed draft ends it as
@@ -25,6 +31,34 @@ func (in TurnInput) lapsed() bool {
 	}
 	return DraftHolds == nil || !DraftHolds(in.Draft.Message, in.Draft.Key)
 }
+
+// SendMark is what a driver holds between judging a queued input and writing it: nothing that a
+// pause or a draft is judged from has been written since.
+//
+// A driver takes it before the queue judges (Commit, HeldBackNow), and asks Stands after the last
+// thing that can wait, right before the bytes go, with the lock of that write held where there is
+// one. When it does not stand, nothing is written: the input goes back to the queue, whose next
+// judgement keeps it for a pause and ends it as refused for a lapsed draft. A change after that
+// point is a change after the send.
+type SendMark struct {
+	hold  HoldMark
+	draft func() bool
+}
+
+// MarkSend reads memory only, and so does Stands.
+func MarkSend(in TurnInput) SendMark {
+	m := SendMark{hold: MarkHold()}
+	if in.Draft != nil {
+		m.draft = sendgen.Now().Stayed
+	}
+	return m
+}
+
+func (m SendMark) Stands() bool { return m.hold.Stands() && (m.draft == nil || m.draft()) }
+
+// SendRetry is what a driver waits before it puts back an input whose mark did not stand, so that a
+// change still being stored is not asked about in a loop.
+const SendRetry = 10 * time.Millisecond
 
 // JudgeDraftAhead asks about t's draft now and answers that to every question until done is
 // called. Both run under the driver's handle lock.

@@ -696,6 +696,7 @@ func (h *threadHandle) dispatch(ctx context.Context, child *piRuntime, t *agents
 		return errors.New("Pi input was removed before dispatch")
 	}
 	// Before the secrets lock below: asking about a draft reads the same store.
+	mark := agents.MarkSend(t.In)
 	defer h.q.JudgeDraftAhead(t)()
 	lock, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -718,7 +719,9 @@ func (h *threadHandle) dispatch(ctx context.Context, child *piRuntime, t *agents
 					return ref
 				}
 			}
-			if h.q.HeldBackNow(t.In) { // the wait for the policy can be long
+			// The wait for the policy can be long, and the draft was judged before it. The mark is
+			// what covers the wait for the secrets lock too.
+			if h.q.HeldBackNow(t.In) || !mark.Stands() {
 				return errHeldBack
 			}
 			var err error

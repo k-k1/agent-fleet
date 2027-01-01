@@ -185,7 +185,14 @@ func (c *Client) Dead() bool {
 	}
 }
 
-func (c *Client) write(v any) error {
+func (c *Client) write(v any) error { return c.writeIf(v, nil) }
+
+// ErrNotAdmitted means nothing was written.
+var ErrNotAdmitted = errors.New("the message was held back")
+
+// writeIf is write for a message whose condition can end while it waits for the other writers:
+// admit is asked right before the write, nil for always. It must not call the client.
+func (c *Client) writeIf(v any, admit func() bool) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -194,6 +201,9 @@ func (c *Client) write(v any) error {
 	defer c.mu.Unlock()
 	if c.Dead() {
 		return c.errClosed
+	}
+	if admit != nil && !admit() {
+		return ErrNotAdmitted
 	}
 	_, err = c.stdin.Write(append(b, '\n'))
 	return err
@@ -210,6 +220,11 @@ func (c *Client) Call(method string, params any, timeout time.Duration) (json.Ra
 // driver can say the runtime has the input (ADR 0105 decision 3). written is not run when the
 // write fails. It runs on the caller's goroutine, ahead of the wait, so it must not block.
 func (c *Client) CallWritten(method string, params any, timeout time.Duration, written func()) (json.RawMessage, error) {
+	return c.callAdmitted(method, params, timeout, nil, written)
+}
+
+// callAdmitted is CallWritten that writes only while admit, asked under the writer lock, says yes.
+func (c *Client) callAdmitted(method string, params any, timeout time.Duration, admit func() bool, written func()) (json.RawMessage, error) {
 	c.mu.Lock()
 	c.nextID++
 	id := c.nextID
@@ -218,7 +233,7 @@ func (c *Client) CallWritten(method string, params any, timeout time.Duration, w
 	c.mu.Unlock()
 
 	req := map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}
-	if err := c.write(req); err != nil {
+	if err := c.writeIf(req, admit); err != nil {
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
