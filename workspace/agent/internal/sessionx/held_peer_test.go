@@ -33,7 +33,7 @@ func TestHeldPeerKeptByHalt(t *testing.T) {
 	m := session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindCodex, Driver: session.DriverManaged}
 	session.WriteMeta(m)
 	holdPeerMessage(t, name)
-	if _, err := haltSession(m, true); err != nil {
+	if _, err := haltSession(m, true, false); err != nil {
 		t.Fatal(err)
 	}
 	if n := agents.HeldCount(name); n != 1 {

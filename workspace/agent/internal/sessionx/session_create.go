@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -281,13 +282,14 @@ func (c *createRun) refuseStart() bool {
 	if !c.checkCoordinatorChild() {
 		return false
 	}
-	if err := reserveSpawnSlot(c.spawnParent); err != nil {
+	slot, err := reserveSpawnSlot(c.spawnParent)
+	if err != nil {
 		httpx.WriteErr(c.w, http.StatusConflict, "spawn_budget", err.Error())
 		return false
 	}
 	// The slot is handed over to the child's meta as that meta is written (spawnSlot.publish
 	// — the two are one atomic step). The caller's deferred release is the failure net.
-	c.slot = &spawnSlot{parent: c.spawnParent}
+	c.slot = slot
 	return true
 }
 
@@ -912,7 +914,7 @@ func (c *createRun) armMeta() (session.Meta, bool) {
 	// arm's instant is also the lower bound its completion evidence is cut by, and the launch
 	// task is precisely the work it is waiting for the end of.
 	if req.StopAfterTurn {
-		meta.StopAfterTurnAt = meta.CreatedAt
+		meta.StopAfterTurnAt, meta.StopArmID = meta.CreatedAt, rand.Text()
 	}
 	meta.SpendCapUSD = session.DefaultSpendCap()
 	if req.SpendCapUSD != nil {

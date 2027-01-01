@@ -16,6 +16,7 @@ package sessionx
 // The spend is an estimate (session.Spend), and the UI says so.
 
 import (
+	"crypto/rand"
 	"log"
 	"net/http"
 	"sort"
@@ -140,7 +141,7 @@ func armForCrossing(c *session.Meta, bound, now time.Time) {
 	if live {
 		c.SpendCapArmPrev = c.StopAfterTurnAt
 	}
-	c.StopAfterTurnAt = bound.Format(time.RFC3339)
+	c.StopAfterTurnAt, c.StopArmID = bound.Format(time.RFC3339), rand.Text()
 	c.SpendCapArmAt = c.StopAfterTurnAt
 	// Of the same second as a run's arm, which can then not be told from it and is not put back.
 	if c.StopRunArmAt == c.StopAfterTurnAt {
@@ -218,7 +219,7 @@ func setSpendCap(name string, usd float64, sp session.Spend) (session.Meta, bool
 			// Only the budget's own arm is released; one it displaced comes back, and an arm the
 			// user or a schedule set (before or after the crossing) is not the budget's to drop.
 			if session.SpendCapOwnsArm(*m) {
-				m.StopAfterTurnAt = m.SpendCapArmPrev
+				m.StopAfterTurnAt, m.StopArmID = m.SpendCapArmPrev, rand.Text()
 			}
 			m.SpendCapArmAt, m.SpendCapArmPrev = "", ""
 		}

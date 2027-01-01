@@ -308,6 +308,7 @@ export const sessions = {
   "arch.no_match": "一致するアーカイブはありません。",
   "arch.no_workdir": "作業ディレクトリなし",
   "arch.archived_on": " · {date} にアーカイブ",
+  "arch.archived_by": " · {name} がアーカイブ",
   "arch.folder_missing_suffix": " · フォルダなし",
   "arch.recreate": "ワークツリーを作り直す",
   "arch.recreate_title": "削除されたワークツリーを元のパスに作り直し、ここのセッションを再開できるようにします",

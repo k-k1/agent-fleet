@@ -120,6 +120,7 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool, arm 
 	}
 	if origin.IsMember() { // the chat bridge's replies; every automatic caller has its own origin
 		notePersonAct(name)
+		memberWrote(name)
 	}
 	if err := injectRefusal(name, origin, arrived); err != nil {
 		return err

@@ -198,6 +198,9 @@ func resumeManagedAs(d agents.Driver, m session.Meta, input, deliberate bool) (a
 			return nil, &StartRefusalError{ref}
 		}
 	}
+	if err := forgetFinishedStop(m.Name, !alive); err != nil {
+		return nil, err
+	}
 	h, err := d.Resume(m)
 	if err != nil {
 		return nil, err

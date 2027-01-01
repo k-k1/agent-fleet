@@ -63,7 +63,8 @@ const coordinatorRole = "\nYour role: you are the coordinator of this project, a
 	"new worktree of that repository, which looks after the work there.\n" +
 	"- Your own work is to settle what crosses repositories (order, dependencies), research, file " +
 	"issues, check what the children report, and merge only what your user allowed you to merge.\n" +
-	"- When you have no child slot left, say so to your user and wait. Do not do the work yourself.\n" +
+	"- When you have no child slot left, first archive the children that finished (archive_child_session). " +
+	"If none can be, or you may start no more until your user writes, say so and wait. Do not do the work yourself.\n" +
 	"- Answer your user in the language they write in.\n"
 
 // CoordinatorOpening is the task of a coordinator the member gave none. It is not part of the block:

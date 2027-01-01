@@ -460,6 +460,45 @@
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: answer_session_question","type":"text"}],"isError":true,"resultType":"complete"}}
+## archive_child_session absent
+[assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションはセッションの起動・操縦を許可されていません（設定 \u003e セッション）","type":"text"}],"isError":true,"resultType":"complete"}}
+[session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-imagegen session-studio session-queue-run]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: archive_child_session","type":"text"}],"isError":true,"resultType":"complete"}}
+[session-spawn session-all session-all-write]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"name（セッション名）が必要です","type":"text"}],"isError":true,"resultType":"complete"}}
+## archive_child_session empty {}
+[assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションはセッションの起動・操縦を許可されていません（設定 \u003e セッション）","type":"text"}],"isError":true,"resultType":"complete"}}
+[session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-imagegen session-studio session-queue-run]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: archive_child_session","type":"text"}],"isError":true,"resultType":"complete"}}
+[session-spawn session-all session-all-write]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"name（セッション名）が必要です","type":"text"}],"isError":true,"resultType":"complete"}}
+## archive_child_session unknown {"zz_unknown":1}
+[assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションはセッションの起動・操縦を許可されていません（設定 \u003e セッション）","type":"text"}],"isError":true,"resultType":"complete"}}
+[session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-imagegen session-studio session-queue-run]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: archive_child_session","type":"text"}],"isError":true,"resultType":"complete"}}
+[session-spawn session-all session-all-write]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"unknown argument \"zz_unknown\" for archive_child_session","type":"text"}],"isError":true,"resultType":"complete"}}
+## archive_child_session not-object [1]
+[assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags session-spawn session-all session-all-write]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"invalid arguments for archive_child_session: arguments must be a JSON object","type":"text"}],"isError":true,"resultType":"complete"}}
+[session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-imagegen session-studio session-queue-run]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: archive_child_session","type":"text"}],"isError":true,"resultType":"complete"}}
+## archive_child_session badtype-name {"name":[[{}]]}
+[assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags session-spawn session-all session-all-write]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"invalid argument \"name\" for archive_child_session: got a JSON array, want string","type":"text"}],"isError":true,"resultType":"complete"}}
+[session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-imagegen session-studio session-queue-run]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: archive_child_session","type":"text"}],"isError":true,"resultType":"complete"}}
+## archive_child_session full {"name":"child01"}
+[assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションはセッションの起動・操縦を許可されていません（設定 \u003e セッション）","type":"text"}],"isError":true,"resultType":"complete"}}
+[session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-imagegen session-studio session-queue-run]
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: archive_child_session","type":"text"}],"isError":true,"resultType":"complete"}}
+[session-spawn session-all session-all-write]
+  -> POST /sessions/child01/archive-child {"parent":"slot01"}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}
 ## archive_session absent
 [assistant-read assistant-read-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このアシスタントはセッションのアーカイブを許可されていません","type":"text"}],"isError":true,"resultType":"complete"}}
@@ -2123,7 +2162,7 @@
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: list_child_sessions","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-spawn session-all session-all-write]
   -> GET /sessions
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{\"sessions\":[],\"slotLimit\":3,\"slotsLeft\":3}","type":"text"}],"resultType":"complete","structuredContent":{"sessions":[],"slotLimit":3,"slotsLeft":3}}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{\"sessions\":[],\"slotLimit\":3,\"slotsLeft\":3,\"startsLeft\":30}","type":"text"}],"resultType":"complete","structuredContent":{"sessions":[],"slotLimit":3,"slotsLeft":3,"startsLeft":30}}}
 ## list_child_sessions empty {}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションはセッションの起動・操縦を許可されていません（設定 \u003e セッション）","type":"text"}],"isError":true,"resultType":"complete"}}
@@ -2131,7 +2170,7 @@
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: list_child_sessions","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-spawn session-all session-all-write]
   -> GET /sessions
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{\"sessions\":[],\"slotLimit\":3,\"slotsLeft\":3}","type":"text"}],"resultType":"complete","structuredContent":{"sessions":[],"slotLimit":3,"slotsLeft":3}}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{\"sessions\":[],\"slotLimit\":3,\"slotsLeft\":3,\"startsLeft\":30}","type":"text"}],"resultType":"complete","structuredContent":{"sessions":[],"slotLimit":3,"slotsLeft":3,"startsLeft":30}}}
 ## list_child_sessions unknown {"zz_unknown":1}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションはセッションの起動・操縦を許可されていません（設定 \u003e セッション）","type":"text"}],"isError":true,"resultType":"complete"}}

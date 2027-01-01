@@ -214,6 +214,10 @@ func HandleSessionDriver(w http.ResponseWriter, r *http.Request) {
 		// Unguarded: the meta on disk still says Terminal until this launch succeeds, which the
 		// guard would read as a stale caller (switch_guard.go).
 		d := managedDrivers[m.Kind]
+		if err := forgetFinishedStop(name, true); err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, "write_failed", err.Error())
+			return
+		}
 		if _, err := mcpx.StartManagedSession(d, m); err != nil {
 			writeRuntimeErr(w, err)
 			return
