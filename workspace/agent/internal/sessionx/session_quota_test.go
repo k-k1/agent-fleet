@@ -345,3 +345,42 @@ func TestSessionPlaceSkipsArchivedAndStoppedSessions(t *testing.T) {
 		t.Errorf("running = %v, want only up of the three", got)
 	}
 }
+
+// An automatic reviewer's verdict counts once the planner got it. A stopped planner at the session
+// limit refuses the reply, and the review loop stays on for the reply to be sent again.
+func TestRefusedReviewerReplyDoesNotEndTheReview(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		running []string
+		refused bool
+	}{
+		{"at the limit", []string{"other"}, true},
+		{"with a free place", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCarriedEnv(t, "")
+			session.WriteMeta(session.Meta{Name: "rev", Kind: session.KindClaude, Dir: t.TempDir()})
+			k := carriedKinds[1]
+			session.WriteMeta(session.Meta{Name: "s", Kind: k.kind, Driver: k.driver, Dir: t.TempDir(),
+				PlanReviewers: []session.PlanReviewer{{Path: "p.md", Reviewer: "rev", Auto: &session.PlanAuto{Enabled: true}}}})
+			useQuota(t, 1, tc.running...)
+
+			rec := postTo(t, HandleSessionInput, "s", "input",
+				`{"prompt":"## Verdict\napprove\n","peer_from":"rev","peer_intent":"answer"}`)
+			if got := strings.Contains(rec.Body.String(), errCodeQuotaSessions); got != tc.refused {
+				t.Fatalf("refused=%v, want %v: %d %s", got, tc.refused, rec.Code, rec.Body.String())
+			}
+			if !tc.refused {
+				select {
+				case <-c.handle.got:
+				case <-time.After(5 * time.Second):
+					t.Fatal("nothing was delivered")
+				}
+			}
+			m, _ := session.ReadMeta("s")
+			if on := m.PlanReviewers[0].Auto.Enabled; on != tc.refused {
+				t.Errorf("review loop on = %v, want %v", on, tc.refused)
+			}
+		})
+	}
+}

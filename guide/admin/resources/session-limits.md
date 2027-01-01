@@ -42,7 +42,7 @@ What a member sees at the limit is in [See how resources are used](overview.md#w
 
 ## What the limit stops
 
-The limit covers sessions that sessions start, not only what a member opens in the browser.
+The limit covers sessions that sessions start, not only what a member opens in the browser. It guards the Workspace's resources against what Agent Fleet's own tools and automatic features start; it is not a security boundary, and it does not stop a program that a session runs on its own.
 
 | At the limit | Result |
 |---|---|

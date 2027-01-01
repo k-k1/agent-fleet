@@ -20,7 +20,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"strings"
 	"sync"
 	"time"
 
@@ -123,9 +122,15 @@ func refreshLocked(ctx context.Context) error {
 		return err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+	// The body of a refusal is not quoted: an older CP's or a proxy's page does not belong in the
+	// Agent's log.
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("CP session limit answered %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return fmt.Errorf("CP session limit answered %d", resp.StatusCode)
+	}
+	// A body cut off in transit can still parse up to the cut, so a read error keeps the copy.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+	if err != nil {
+		return fmt.Errorf("CP session limit response was not read: %w", err)
 	}
 	var wire struct {
 		Limit *int `json:"limit"`

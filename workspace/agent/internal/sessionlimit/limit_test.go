@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -132,5 +133,29 @@ func TestStartsWaitForThePullUnderWay(t *testing.T) {
 		if n := <-got; n != 3 {
 			t.Errorf("limit = %d, want 3", n)
 		}
+	}
+}
+
+// A refusal's page does not reach the log, and a body cut off in transit does not set the limit,
+// however much of it parses.
+func TestAPullThatFailsHalfway(t *testing.T) {
+	status, body := bridge(t)
+	Current()
+	*status, *body = http.StatusBadGateway, `<html>request headers: secret-looking</html>`
+	if err := Refresh(context.Background()); err == nil || strings.Contains(err.Error(), "secret-looking") {
+		t.Errorf("err = %v, want the status alone", err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100") // more than is sent
+		_, _ = w.Write([]byte(`{"limit":9}`))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("AF_CP_BASE_URL", srv.URL)
+	if err := Refresh(context.Background()); err == nil {
+		t.Error("a truncated answer: no error")
+	}
+	if got := Current(); got != 3 {
+		t.Errorf("Current = %d, want the last answer 3", got)
 	}
 }
