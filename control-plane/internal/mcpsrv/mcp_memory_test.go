@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
@@ -24,8 +25,10 @@ func (r memRT) State(context.Context) string { return r.state }
 // memCP wires the three seams a memory tool call crosses: resolution, the Agent and the scope ladder.
 type memCP struct {
 	testCP
-	state     string
-	agentErr  error
+	state    string
+	agentErr error
+	// mu guards what AgentText records: some tools ask the Agent side by side.
+	mu        sync.Mutex
 	gotMethod string
 	gotPath   string
 	gotBody   string
@@ -49,6 +52,8 @@ func (c *memCP) AgentTextWhole(ctx context.Context, rt runtime.Runtime, method, 
 }
 
 func (c *memCP) AgentText(_ context.Context, _ runtime.Runtime, method, path string, body []byte) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.calls++
 	c.gotMethod, c.gotPath, c.gotBody = method, path, string(body)
 	if c.answer != "" {

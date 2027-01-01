@@ -8,7 +8,10 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentroutes"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
@@ -19,12 +22,17 @@ type hidingCP struct {
 	*memCP
 	byTenant map[string]map[string]bool
 	err      error
-	// paths records every Agent path asked, when set.
+	// paths records every Agent path asked, when set. mu guards it for tools that ask side by side.
 	paths *[]string
+	mu    *sync.Mutex
 }
 
 func (c hidingCP) AgentText(ctx context.Context, rt runtime.Runtime, method, path string, body []byte) (string, error) {
 	if c.paths != nil {
+		if c.mu != nil {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+		}
 		*c.paths = append(*c.paths, path)
 	}
 	return c.memCP.AgentText(ctx, rt, method, path, body)
@@ -279,7 +287,7 @@ func TestAgentUsageLeavesOutHiddenKinds(t *testing.T) {
 	run := func(cp hidingCP) (map[string]any, []string) {
 		t.Helper()
 		var paths []string
-		cp.paths = &paths
+		cp.paths, cp.mu = &paths, &sync.Mutex{}
 		text, err := runTool(t, cp, &prin, "get_agent_usage", nil)
 		if err != nil {
 			t.Fatal(err)
@@ -363,5 +371,94 @@ func TestKindRefusalAsksForARetryWhileThePolicyIsUnsettled(t *testing.T) {
 	}
 	if _, err := runTool(t, cp, &prin, "create_session", map[string]any{"kind": "shell"}); err != nil || !reflect.DeepEqual(paths, []string{"/sessions-mcp"}) {
 		t.Errorf("create_session(kind=shell) = %v, Agent paths %v, want it created as before", err, paths)
+	}
+}
+
+// usageFailingCP fails the Agent reads whose path is in broken; a "cut" value answers half a
+// body instead, which is what a dropped read looks like through AgentText.
+type usageFailingCP struct {
+	hidingCP
+	broken map[string]string
+}
+
+func (c usageFailingCP) AgentText(_ context.Context, _ runtime.Runtime, _, path string, _ []byte) (string, error) {
+	switch c.broken[path] {
+	case "error":
+		return "", errors.New("workspace agent unreachable")
+	case "cut":
+		return `{"ok":true,`, nil
+	}
+	return `{"ok":true}`, nil
+}
+
+// A failed usage read costs its own entry only; the tool fails when every read does.
+func TestAgentUsageKeepsTheReadableOnes(t *testing.T) {
+	base := newMemCP(t, memStore(t), "running")
+	prin := mcpPrincipal{identityID: base.prin.identityID, membershipID: base.prin.membershipID, scope: "write"}
+	for _, how := range []string{"error", "cut"} {
+		cp := usageFailingCP{hidingCP: hidingCP{memCP: base}, broken: map[string]string{"/connections/agy/usage": how}}
+		a := New(cp)
+		res, _ := cp.ResolveByMembership(context.Background(), "", "")
+		text, err := a.agentUsageText(context.Background(), res, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", how, err)
+		}
+		var out map[string]map[string]any
+		if err := json.Unmarshal([]byte(text), &out); err != nil {
+			t.Fatalf("%s: %v: %s", how, err, text)
+		}
+		if out["claude"]["ok"] != true || out["codex"]["ok"] != true {
+			t.Errorf("%s: readable entries lost: %s", how, text)
+		}
+		if msg, _ := out["agy"]["error"].(string); out["agy"]["ok"] != false || msg == "" {
+			t.Errorf("%s: agy = %v, want ok=false with an error", how, out["agy"])
+		}
+		if _, ok := out["agy"]["authed"]; ok {
+			t.Errorf("%s: a failed read must not speak about sign-in: %s", how, text)
+		}
+	}
+	all := usageFailingCP{hidingCP: hidingCP{memCP: base}, broken: map[string]string{
+		"/claude/usage": "error", "/codex/usage": "error", "/connections/agy/usage": "error",
+	}}
+	if _, err := runTool(t, all.hidingCP, &prin, "get_agent_usage", nil); err != nil {
+		t.Fatalf("control, nothing broken: %v", err)
+	}
+	res, _ := all.ResolveByMembership(context.Background(), "", "")
+	if text, err := New(all).agentUsageText(context.Background(), res, nil); err == nil {
+		t.Errorf("every read failed, want an error, got %s", text)
+	}
+}
+
+// usageBarrierCP holds every Agent read until want of them have arrived.
+type usageBarrierCP struct {
+	hidingCP
+	want    int32
+	arrived *atomic.Int32
+	all     chan struct{}
+}
+
+func (c usageBarrierCP) AgentText(context.Context, runtime.Runtime, string, string, []byte) (string, error) {
+	if c.arrived.Add(1) == c.want {
+		close(c.all)
+	}
+	select {
+	case <-c.all:
+		return `{"ok":true}`, nil
+	case <-time.After(2 * time.Second):
+		return "", errors.New("the other reads never started")
+	}
+}
+
+// The hosted tool reads side by side, so hung reads cost one client timeout and not one each.
+func TestAgentUsageReadsSideBySide(t *testing.T) {
+	base := newMemCP(t, memStore(t), "running")
+	cp := usageBarrierCP{hidingCP: hidingCP{memCP: base}, want: 3, arrived: &atomic.Int32{}, all: make(chan struct{})}
+	res, _ := cp.ResolveByMembership(context.Background(), "", "")
+	text, err := New(cp).agentUsageText(context.Background(), res, nil)
+	if err != nil || strings.Contains(text, `"error"`) {
+		t.Fatalf("reads were not concurrent: %s %v", text, err)
+	}
+	if n := cp.arrived.Load(); n != 3 {
+		t.Fatalf("control: %d reads, want 3 (%s)", n, text)
 	}
 }

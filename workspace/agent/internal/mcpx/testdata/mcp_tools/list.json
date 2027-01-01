@@ -1375,7 +1375,7 @@
       "name": "generate_image"
     },
     "get_agent_usage#1": {
-      "description": "各エージェント CLI のサブスクリプション使用量とレート制限を返す（claude / codex / agy / muse。opencode / copilot / cursor / grok / kiro は使用量ソースが無いため含まれない）。claude / codex は fiveHour（5時間利用枠）と sevenDay（週間利用枠）の pct が使用率（0–100）、resetsAt が解除日時（ISO 8601）で、codex は planType や resetCredits も付く。agy は形が異なり、account / plan と groups（クォータ枠ごとに label・remainingPct・resetsAt。Starter 等）を返す。muse は claude / codex と同じ形だが、値はホストが最後に観測したもので、稼働中の muse セッションがターンを1つも終えていない間は ok=false になる（使用量ゼロではなく観測が無いという意味）。windowMins は現在の利用枠の長さ（分）。authed=false はその CLI に未ログイン、ageSec は計測の古さ（秒）。『あとどれくらい使える?』『制限はいつ解除?』と聞かれた時や、大きなタスクをセッションに振る前の判断材料に呼ぶ。",
+      "description": "各エージェント CLI のサブスクリプション使用量とレート制限を返す（claude / codex / agy / muse。opencode / copilot / cursor / grok / kiro は使用量ソースが無いため含まれない）。claude / codex は fiveHour（5時間利用枠）と sevenDay（週間利用枠）の pct が使用率（0–100）、resetsAt が解除日時（ISO 8601）で、codex は planType や resetCredits も付く。agy は形が異なり、account / plan と groups（クォータ枠ごとに label・remainingPct・resetsAt。Starter 等）を返す。muse は claude / codex と同じ形だが、値はホストが最後に観測したもので、稼働中の muse セッションがターンを1つも終えていない間は ok=false になる（使用量ゼロではなく観測が無いという意味）。windowMins は現在の利用枠の長さ（分）。authed=false はその CLI に未ログイン、ageSec は計測の古さ（秒）。取得できなかった CLI は {ok:false, error} だけになる（使用量ゼロや未ログインではなく不明という意味。他の CLI の値は使える）。『あとどれくらい使える?』『制限はいつ解除?』と聞かれた時や、大きなタスクをセッションに振る前の判断材料に呼ぶ。",
       "inputSchema": {
         "properties": {},
         "type": "object"
@@ -1383,7 +1383,7 @@
       "name": "get_agent_usage"
     },
     "get_agent_usage#2": {
-      "description": "Agent Fleet: report each agent CLI's subscription usage and rate limits (claude / codex / agy / muse). pct is how much of a window is used, resetsAt when it lifts, authed=false means that CLI is not signed in. Call it before handing a long task to a kind you do not normally use - starting a session on a CLI that is out of quota or signed out wastes the launch. Not the same as get_session_usage, which is about context, not the plan.",
+      "description": "Agent Fleet: report each agent CLI's subscription usage and rate limits (claude / codex / agy / muse). pct is how much of a window is used, resetsAt when it lifts, authed=false means that CLI is not signed in. A CLI whose read failed comes back as {ok:false, error}: unknown, not zero or signed out. Call it before handing a long task to a kind you do not normally use - starting a session on a CLI that is out of quota or signed out wastes the launch. Not the same as get_session_usage, which is about context, not the plan.",
       "inputSchema": {
         "properties": {},
         "type": "object"

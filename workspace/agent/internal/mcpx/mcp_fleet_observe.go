@@ -2,10 +2,12 @@ package mcpx
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
@@ -95,6 +97,60 @@ func SessionOutputTail() int {
 		return n
 	}
 	return SessionOutputTailBytes
+}
+
+// agentUsageSources are the usage endpoints get_agent_usage merges, by response key. A CLI
+// with no usage source (opencode and others) is intentionally absent, and the tool
+// descriptions say so.
+var agentUsageSources = []struct{ kind, path string }{
+	{"claude", "/claude/usage"},
+	{"codex", "/codex/usage"},
+	// agy sits under the connections path with its own shape ({account, plan, groups}).
+	{"agy", "/connections/agy/usage"},
+	// muse's reading is the host's own last observation off the wire (ADR 0095 decision 10):
+	// it answers {ok:false, authed} until a muse turn has completed.
+	{"muse", "/muse/usage"},
+}
+
+// usageUnread stands in for a CLI whose usage could not be read. authed is left out on
+// purpose: a failed read says nothing about sign-in.
+type usageUnread struct {
+	OK    bool   `json:"ok"`
+	Error string `json:"error"`
+}
+
+// readAgentUsage merges the per-CLI usage endpoints. A failed read costs only its own entry:
+// agy's scrape can outlast agentGET's timeout, and losing the others to it leaves a caller
+// nothing to choose a CLI by. The reads run side by side so several hung ones cost one timeout,
+// not one each. It fails only when every read does, which means the Agent itself is unreachable.
+func readAgentUsage() (map[string]any, error) {
+	bodies := make([]string, len(agentUsageSources))
+	errs := make([]error, len(agentUsageSources))
+	var wg sync.WaitGroup
+	for i, src := range agentUsageSources {
+		wg.Go(func() {
+			bodies[i], errs[i] = agentGET(src.path)
+			// agentDo drops the body's read error, so a cut answer arrives as a success.
+			if errs[i] == nil && !json.Valid([]byte(bodies[i])) {
+				errs[i] = errors.New("incomplete answer from " + src.path)
+			}
+		})
+	}
+	wg.Wait()
+	out := make(map[string]any, len(agentUsageSources))
+	failed := 0
+	for i, src := range agentUsageSources {
+		if errs[i] != nil {
+			failed++
+			out[src.kind] = usageUnread{Error: errs[i].Error()}
+			continue
+		}
+		out[src.kind] = json.RawMessage(bodies[i])
+	}
+	if failed == len(agentUsageSources) {
+		return nil, errs[0]
+	}
+	return out, nil
 }
 
 // mcpListChildSessions answers list_child_sessions: the caller's own children, the state each
@@ -421,7 +477,7 @@ func fleetObserveTools() []toolSpec {
 			operator: func() map[string]any {
 				return map[string]any{
 					"name":        "get_agent_usage",
-					"description": "各エージェント CLI のサブスクリプション使用量とレート制限を返す（claude / codex / agy / muse。opencode / copilot / cursor / grok / kiro は使用量ソースが無いため含まれない）。claude / codex は fiveHour（5時間利用枠）と sevenDay（週間利用枠）の pct が使用率（0–100）、resetsAt が解除日時（ISO 8601）で、codex は planType や resetCredits も付く。agy は形が異なり、account / plan と groups（クォータ枠ごとに label・remainingPct・resetsAt。Starter 等）を返す。muse は claude / codex と同じ形だが、値はホストが最後に観測したもので、稼働中の muse セッションがターンを1つも終えていない間は ok=false になる（使用量ゼロではなく観測が無いという意味）。windowMins は現在の利用枠の長さ（分）。authed=false はその CLI に未ログイン、ageSec は計測の古さ（秒）。『あとどれくらい使える?』『制限はいつ解除?』と聞かれた時や、大きなタスクをセッションに振る前の判断材料に呼ぶ。",
+					"description": "各エージェント CLI のサブスクリプション使用量とレート制限を返す（claude / codex / agy / muse。opencode / copilot / cursor / grok / kiro は使用量ソースが無いため含まれない）。claude / codex は fiveHour（5時間利用枠）と sevenDay（週間利用枠）の pct が使用率（0–100）、resetsAt が解除日時（ISO 8601）で、codex は planType や resetCredits も付く。agy は形が異なり、account / plan と groups（クォータ枠ごとに label・remainingPct・resetsAt。Starter 等）を返す。muse は claude / codex と同じ形だが、値はホストが最後に観測したもので、稼働中の muse セッションがターンを1つも終えていない間は ok=false になる（使用量ゼロではなく観測が無いという意味）。windowMins は現在の利用枠の長さ（分）。authed=false はその CLI に未ログイン、ageSec は計測の古さ（秒）。取得できなかった CLI は {ok:false, error} だけになる（使用量ゼロや未ログインではなく不明という意味。他の CLI の値は使える）。『あとどれくらい使える?』『制限はいつ解除?』と聞かれた時や、大きなタスクをセッションに振る前の判断材料に呼ぶ。",
 					"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 				}
 			},
@@ -431,6 +487,7 @@ func fleetObserveTools() []toolSpec {
 					"description": "Agent Fleet: report each agent CLI's subscription usage and rate limits (claude / codex / agy / muse). " +
 						"pct is how much of a window is used, resetsAt when it lifts, authed=false means that CLI is not " +
 						"signed in. " +
+						"A CLI whose read failed comes back as {ok:false, error}: unknown, not zero or signed out. " +
 						"Call it before handing a long task to a kind you do not normally use - starting a session on a " +
 						"CLI that is out of quota or signed out wastes the launch. Not the same as get_session_usage, " +
 						"which is about context, not the plan.",
@@ -438,38 +495,11 @@ func fleetObserveTools() []toolSpec {
 				}
 			},
 			handle: handler(func(req mcpReq, p toolCallParams, a *noArgs) []byte {
-				// Read-only merge of the two WsBar usage endpoints (5h/weekly windows captured
-				// locally from statusline / rollout — no network call). opencode has no usage
-				// source, so it is intentionally absent from the result (said in the tool desc).
-				cl, err := agentGET("/claude/usage")
+				usage, err := readAgentUsage()
 				if err != nil {
 					return mcpToolErr(req.ID, "使用量の取得に失敗しました: "+err.Error())
 				}
-				cx, err := agentGET("/codex/usage")
-				if err != nil {
-					return mcpToolErr(req.ID, "使用量の取得に失敗しました: "+err.Error())
-				}
-				// agy usage lives under the connections path and has a different shape
-				// ({account, plan, groups}); it self-reports authed=false when signed out
-				// and never 500s, so a merge is safe. Absent when unsupported on this host.
-				ag, err := agentGET("/connections/agy/usage")
-				if err != nil {
-					return mcpToolErr(req.ID, "使用量の取得に失敗しました: "+err.Error())
-				}
-				// muse's reading is the host's own last observation off the wire (ADR 0095 decision
-				// 10), so unlike the three above it can be authed with nothing to report — a
-				// workspace whose muse sessions have all just started has seen no completion yet.
-				// It answers {ok:false, authed:...} in that case and never 500s, so the merge is safe.
-				ms, err := agentGET("/muse/usage")
-				if err != nil {
-					return mcpToolErr(req.ID, "使用量の取得に失敗しました: "+err.Error())
-				}
-				b, _ := json.Marshal(map[string]any{
-					"claude": json.RawMessage(cl),
-					"codex":  json.RawMessage(cx),
-					"agy":    json.RawMessage(ag),
-					"muse":   json.RawMessage(ms),
-				})
+				b, _ := json.Marshal(usage)
 				return mcpTextResult(req.ID, string(b))
 			}),
 		},
