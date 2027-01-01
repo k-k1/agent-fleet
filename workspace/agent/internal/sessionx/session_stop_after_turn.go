@@ -22,6 +22,7 @@ package sessionx
 // — it makes the stop happen after the end of the turn instead of instead of it.
 
 import (
+	"crypto/rand"
 	"net/http"
 	"time"
 
@@ -88,9 +89,9 @@ func setStopArm(name string, on bool) (session.Meta, bool) {
 
 func applyStopArm(m *session.Meta, on bool) {
 	if on {
-		m.StopAfterTurnAt = time.Now().Format(time.RFC3339)
+		m.StopAfterTurnAt, m.StopArmID = time.Now().Format(time.RFC3339), rand.Text()
 	} else {
-		m.StopAfterTurnAt = ""
+		m.StopAfterTurnAt, m.StopArmID = "", ""
 	}
 	// Whatever the user does to the arm now is theirs: the budget no longer owns it, and an
 	// arm it had displaced is superseded.
@@ -197,7 +198,7 @@ func rearmOverSpendCap(m session.Meta, keepLive bool) bool {
 		if _, live := session.StopArmedAt(*c, time.Now()); keepLive && live {
 			return false
 		}
-		c.StopAfterTurnAt = time.Now().Format(time.RFC3339)
+		c.StopAfterTurnAt, c.StopArmID = time.Now().Format(time.RFC3339), rand.Text()
 		c.SpendCapArmAt, c.SpendCapArmPrev = c.StopAfterTurnAt, ""
 		c.StopRunArmAt, c.StopRunAt = "", ""
 		return true
@@ -205,19 +206,20 @@ func rearmOverSpendCap(m session.Meta, keepLive bool) bool {
 	return true
 }
 
-// StopArmedSession halts a session whose arm has come due. Called by the report reconciler,
+// StopArmedSession halts a session whose arm has come due. arm is the session.StopArmKey of the arm
+// the caller judged to be due: one that replaced it since is for a later turn. Called by the report reconciler,
 // which owns the "the turn has ended" decision; this side owns only the folding.
 //
 // The order is halt first, clear second. Clearing first and then failing to kill the pane
 // would leave a session that was told to stop still running with nothing left to make it try
 // again; this way a failed halt keeps the arm and the next sweep retries.
-func StopArmedSession(name string) error {
+func StopArmedSession(name, arm string) error {
 	m, ok := session.ReadMeta(name)
 	if !ok {
 		return nil // the session is gone; nothing to stop and nothing to report
 	}
-	if _, live := session.StopArmedAt(m, time.Now()); !live {
-		return nil // released or expired between the decision and here
+	if _, live := session.StopArmedAt(m, time.Now()); !live || session.StopArmKey(m) != arm {
+		return nil // released, replaced or expired between the decision and here
 	}
 	halted, stopped, err := haltArmed(m) // consumes the arm itself, on every one of its exits
 	if err != nil || !stopped {

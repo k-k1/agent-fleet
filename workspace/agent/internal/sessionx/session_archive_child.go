@@ -119,7 +119,7 @@ func haltArmed(m session.Meta) (halted session.Meta, stopped bool, err error) {
 	}
 	defer x.Unlock()
 	cur, ok := session.ReadMeta(m.Name)
-	if !ok || cur.StopAfterTurnAt != m.StopAfterTurnAt {
+	if !ok || session.StopArmKey(cur) != session.StopArmKey(m) {
 		return m, false, nil
 	}
 	if _, live := session.StopArmedAt(cur, time.Now()); !live {

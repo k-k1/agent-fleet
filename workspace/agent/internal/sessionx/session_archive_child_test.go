@@ -435,7 +435,8 @@ func TestAnArmReleasedWhileTheStopWaitsStopsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- StopArmedSession("armed") }()
+	old := armKey(t, "armed")
+	go func() { done <- StopArmedSession("armed", old) }()
 	for lifegate.WritersWaiting("armed") == 0 {
 		time.Sleep(time.Millisecond)
 	}
@@ -447,26 +448,26 @@ func TestAnArmReleasedWhileTheStopWaitsStopsNothing(t *testing.T) {
 	if after := readChildMeta(t, m.Name); after.StoppedAt != "" {
 		t.Errorf("stopped by an arm that was released: %+v", after)
 	}
-	// Nor by an arm set while it waited: that one is for the turn that is beginning.
-	UpdateSessionMeta("armed", func(m *session.Meta) bool { m.StopAfterTurnAt = arm; return true })
+	// Nor by an arm set while it waited, in the same second: that one is for the turn beginning.
+	setStopArm("armed", true)
+	old = armKey(t, "armed")
 	if lease, err = lifegate.Enter(context.Background(), "armed"); err != nil {
 		t.Fatal(err)
 	}
-	go func() { done <- StopArmedSession("armed") }()
+	go func() { done <- StopArmedSession("armed", old) }()
 	for lifegate.WritersWaiting("armed") == 0 {
 		time.Sleep(time.Millisecond)
 	}
-	later := time.Now().Add(time.Second).Format(time.RFC3339)
-	UpdateSessionMeta("armed", func(m *session.Meta) bool { m.StopAfterTurnAt = later; return true })
+	setStopArm("armed", true)
 	lease.Release()
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if after := readChildMeta(t, m.Name); after.StoppedAt != "" || after.StopAfterTurnAt != later {
+	if after := readChildMeta(t, m.Name); after.StoppedAt != "" || after.StopAfterTurnAt == "" {
 		t.Errorf("stopped by a newer arm: %+v", after)
 	}
 	// Without the gate it stops nothing and keeps the arm.
-	UpdateSessionMeta("armed", func(m *session.Meta) bool { m.StopAfterTurnAt = arm; return true })
+	UpdateSessionMeta("armed", func(m *session.Meta) bool { m.StopAfterTurnAt, m.StopArmID = arm, ""; return true })
 	lease, err = lifegate.Enter(context.Background(), "armed")
 	if err != nil {
 		t.Fatal(err)
@@ -475,10 +476,72 @@ func TestAnArmReleasedWhileTheStopWaitsStopsNothing(t *testing.T) {
 	prev := haltProveWait
 	haltProveWait = 10 * time.Millisecond
 	defer func() { haltProveWait = prev }()
-	if err := StopArmedSession("armed"); err == nil {
+	if err := StopArmedSession("armed", armKey(t, "armed")); err == nil {
 		t.Error("the stop went ahead without the gate")
 	}
 	if after := readChildMeta(t, "armed"); after.StoppedAt != "" || after.StopAfterTurnAt != arm {
 		t.Errorf("%+v", after)
+	}
+}
+
+func armKey(t *testing.T, name string) string {
+	t.Helper()
+	return session.StopArmKey(readChildMeta(t, name))
+}
+
+// The arm the caller judged is the one that stops; one set between the judgement and the stop, within
+// the same second too, does not. An arm stored without an id stops while it is unchanged.
+func TestAReplacedArmStopsNothing(t *testing.T) {
+	childEnv(t)
+	f := fakeCodex(t)
+	m := managedChild(t, "rearmed")
+	f.name, f.alive = "rearmed", true
+	at := time.Now().Format(time.RFC3339)
+	UpdateSessionMeta("rearmed", func(m *session.Meta) bool { m.StopAfterTurnAt = at; return true })
+	legacy := armKey(t, "rearmed")
+	setStopArm("rearmed", true)
+	judged := armKey(t, "rearmed")
+	setStopArm("rearmed", true)
+	for _, old := range []string{legacy, judged} {
+		if err := StopArmedSession("rearmed", old); err != nil {
+			t.Fatal(err)
+		}
+		if after := readChildMeta(t, m.Name); after.StoppedAt != "" || after.StopAfterTurnAt == "" {
+			t.Errorf("stopped by an arm nobody judged (%s): %+v", old, after)
+		}
+	}
+	UpdateSessionMeta("rearmed", func(m *session.Meta) bool { m.StopAfterTurnAt, m.StopArmID = at, ""; return true })
+	if err := StopArmedSession("rearmed", armKey(t, "rearmed")); err != nil {
+		t.Fatal(err)
+	}
+	if after := readChildMeta(t, m.Name); after.StoppedAt == "" {
+		t.Errorf("an arm without an id did not stop: %+v", after)
+	}
+}
+
+// A line typed and never sent goes with its process.
+func TestTypedTextDoesNotOutliveItsProcess(t *testing.T) {
+	childEnv(t)
+	UpdateSessionMeta("boss", func(m *session.Meta) bool { m.ChildStarts = 7; return true })
+	forgetTypedInput("boss")
+	NoteMemberTyped("boss", []byte("abc"))
+	recordProcessStarted(readChildMeta(t, "boss"))
+	NoteMemberTyped("boss", []byte("\r"))
+	if got := readChildMeta(t, "boss").ChildStarts; got != 7 {
+		t.Errorf("an empty Enter in a new process counted as a message: %d", got)
+	}
+}
+
+// A stop drops the typed line too: an Enter into the empty box afterwards sends nothing.
+func TestAStopDropsTheTypedLine(t *testing.T) {
+	childEnv(t)
+	UpdateSessionMeta("boss", func(m *session.Meta) bool { m.ChildStarts = 7; return true })
+	NoteMemberTyped("boss", []byte("abc"))
+	if _, err := haltSessionMeta(readChildMeta(t, "boss")); err != nil {
+		t.Fatal(err)
+	}
+	NoteMemberTyped("boss", []byte("\r"))
+	if got := readChildMeta(t, "boss").ChildStarts; got != 7 {
+		t.Errorf("an empty Enter after a stop counted as a message: %d", got)
 	}
 }

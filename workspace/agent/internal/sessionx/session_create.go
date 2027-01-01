@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -913,7 +914,7 @@ func (c *createRun) armMeta() (session.Meta, bool) {
 	// arm's instant is also the lower bound its completion evidence is cut by, and the launch
 	// task is precisely the work it is waiting for the end of.
 	if req.StopAfterTurn {
-		meta.StopAfterTurnAt = meta.CreatedAt
+		meta.StopAfterTurnAt, meta.StopArmID = meta.CreatedAt, rand.Text()
 	}
 	meta.SpendCapUSD = session.DefaultSpendCap()
 	if req.SpendCapUSD != nil {

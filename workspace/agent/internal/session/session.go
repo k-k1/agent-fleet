@@ -969,6 +969,8 @@ type Meta struct {
 	// (stopArmMaxAge) instead of folding a session away hours later, in the middle of
 	// unrelated work.
 	StopAfterTurnAt string `json:"stopAfterTurnAt,omitempty"`
+	// StopArmID names this arm (StopArmKey). Every write that sets an arm gives it a new one.
+	StopArmID string `json:"stopArmId,omitempty"`
 	// StopRunArmAt is the StopAfterTurnAt value that a scheduled run's stop wrote, and StopRunAt
 	// (RFC3339Nano) when that run began. The arm is the run's exactly while the first equals
 	// StopAfterTurnAt, and is live only while RunStopStands says so.

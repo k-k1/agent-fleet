@@ -123,7 +123,7 @@ type Deps struct {
 	// (docs/log/85). Only the moment is decided here — the reconciler already owns "has the
 	// turn ended"; the fold itself stays on the session side, where the halt promotes a
 	// pending interaction out of the doomed process first and consumes the arm.
-	StopArmedSession func(name string) error
+	StopArmedSession func(name, arm string) error
 	// SweepSpendCaps checks every capped session's spend against its budget (#1054) and arms
 	// or forces the stop. It runs on this tick, just before the arms are swept, so an arm it
 	// sets is consumed by the same evidence and the same debounce as one the user set.

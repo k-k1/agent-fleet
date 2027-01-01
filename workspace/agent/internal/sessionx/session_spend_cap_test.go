@@ -231,7 +231,7 @@ func TestBudgetStopIsAnnouncedAsSpendBudget(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	over := cappedMeta(t, "cap6", 5)
 	evaluateSpendCap(over, session.Spend{USD: 6, Priced: true}, time.Now())
-	if err := StopArmedSession(over.Name); err != nil {
+	if err := StopArmedSession(over.Name, armKey(t, over.Name)); err != nil {
 		t.Fatal(err)
 	}
 	if k := outboxKinds(t, over.Name); len(k) != 1 || k[0] != "spend-budget" {
@@ -240,7 +240,7 @@ func TestBudgetStopIsAnnouncedAsSpendBudget(t *testing.T) {
 
 	plain := cappedMeta(t, "cap6plain", 5)
 	postStopAfterTurn(t, plain.Name, `{"on":true}`)
-	if err := StopArmedSession(plain.Name); err != nil {
+	if err := StopArmedSession(plain.Name, armKey(t, plain.Name)); err != nil {
 		t.Fatal(err)
 	}
 	if k := outboxKinds(t, plain.Name); len(k) != 1 || k[0] != "stop-after-turn" {

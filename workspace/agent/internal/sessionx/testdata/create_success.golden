@@ -14,7 +14,7 @@ status 201
 header Content-Type: application/json
 body "{\"name\":\"$NAME\",\"tmux\":\"claude_$NAME\",\"dir\":\"$HOME/repos/app\",\"kind\":\"claude\",\"launchRoute\":{\"route\":\"anthropic-subscription\"},\"origin\":\"user\",\"initialPromptState\":\"pending\",\"repo\":\"app\",\"space\":\"\",\"spaceFromRoot\":true,\"place\":{\"kind\":\"repo\",\"id\":\"app\"},\"workingCopyId\":\"wc_$ID\",\"title\":\"\",\"planReviewers\":[],\"display\":\"app @$STAMP\",\"color\":\"\",\"label\":\"[AF:$NAME] app @$STAMP\",\"started\":\"$STARTED\",\"createdAt\":\"$TIME1\",\"remoteUrl\":\"\",\"state\":\"idle\",\"alive\":true,\"resumable\":true,\"backgroundBusy\":false,\"branch\":\"main\",\"stopAfterTurnAt\":\"$TIME1\",\"spendCapUsd\":2.35}\n"
 delivered "go"
-meta {"name":"$NAME","dir":"$HOME/repos/app","launchRoot":"$HOME/repos/app","model":"","kind":"claude","launchRoute":{"route":"anthropic-subscription"},"title":"","color":"","label":"[AF:$NAME] app @$STAMP","repo":"app","place":{"kind":"repo","id":"app"},"branch":"main","createdAt":"$TIME1","stoppedAt":"","archived":false,"stopAfterTurnAt":"$TIME1","spendCapUsd":2.35,"origin":"user","initialPromptState":"pending"}
+meta {"name":"$NAME","dir":"$HOME/repos/app","launchRoot":"$HOME/repos/app","model":"","kind":"claude","launchRoute":{"route":"anthropic-subscription"},"title":"","color":"","label":"[AF:$NAME] app @$STAMP","repo":"app","place":{"kind":"repo","id":"app"},"branch":"main","createdAt":"$TIME1","stoppedAt":"","archived":false,"stopAfterTurnAt":"$TIME1","stopArmId":"$ID","spendCapUsd":2.35,"origin":"user","initialPromptState":"pending"}
 == tui_report_to
 status 201
 header Content-Type: application/json

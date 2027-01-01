@@ -125,6 +125,13 @@ func NoteMemberTyped(name string, b []byte) {
 	}
 }
 
+// forgetTypedBox drops what was typed and not sent: the process that held the line is gone.
+func forgetTypedBox(name string) {
+	typedMu.Lock()
+	defer typedMu.Unlock()
+	delete(typedBoxes, name)
+}
+
 // NoteTerminalInput is called with the bytes a person typed into name's terminal, before they are
 // written to it.
 func NoteTerminalInput(name string, b []byte) {
