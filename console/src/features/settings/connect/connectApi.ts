@@ -1,4 +1,4 @@
-// connectApi — typed wrappers for the endpoints behind the git-hosting (GitTab) and
+// connectApi — typed wrappers for the endpoints behind the git-hosting (GitCards) and
 // operations (OpsTab) connection cards. The paths stay string literals here:
 // control-plane/console_routes_test.go reads them as text to prove each one has a route.
 //

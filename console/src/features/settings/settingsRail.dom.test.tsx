@@ -11,6 +11,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import source from "./SettingsScreen.tsx?raw";
 import { GROUPS } from "./SettingsScreen.tsx";
 import { CARD_KINDS, isAgentPage, isProviderPage, PROVIDER_IDS } from "./agents/agentPages.ts";
+import { CONNECT_IDS, connectPageFor, isConnectPage } from "./connect/connectPages.ts";
 import { t } from "../../lib/i18n/index.ts";
 
 /** Every .ts/.tsx under a directory, recursively. */
@@ -30,7 +31,7 @@ describe("settings rail", () => {
     // on it.
     expect(groupOf("machine")).toBe("workspace");
     // AWS SSM registers an SSO profile and the hosts to log into — a connection.
-    expect(groupOf("ssm")).toBe("connections");
+    expect(groupOf("ssm")).toBe("connectcloud");
     // Agent memory is what the agent carries into a session, next to the instructions.
     expect(groupOf("memory")).toBe("personal");
     // Memory snapshots is a second entry in the same group, right after Agent memory (#2324):
@@ -43,11 +44,11 @@ describe("settings rail", () => {
     expect(groupOf("database")).toBe("workspace");
   });
 
-  // MCP tokens are inbound (outside → Workspace); every Connections tab is outbound (#2680).
+  // MCP tokens are inbound (outside → Workspace); every other page of the Connections scope is outbound (#2680).
   // The section key stays "tokens" so openSettings("tokens") and the remembered tab survive.
-  it("keeps the inbound MCP tokens tab out of Connections, in its own group", () => {
+  it("keeps the inbound MCP tokens tab apart from the outbound connections, in its own group", () => {
     expect(groupOf("tokens")).toBe("outside");
-    expect(groupOf("mcp")).toBe("connections");
+    expect(groupOf("mcp")).toBe("connecttools");
     const outside = GROUPS.find((g) => g.key === "outside")!;
     // Workspace SSH is inbound too but is not MCP (#6624): its own entry right after the tokens.
     expect(outside.items).toEqual([["tokens", "set.tab_tokens"], ["ssh", "set.tab_ssh"]]);
@@ -75,7 +76,12 @@ describe("settings rail", () => {
       ["agents", "agents"],
       ["agents", "agentpages"],
       ["agents", "shared"],
-      ["connections", "connections"],
+      ["connections", "connectadd"],
+      ["connections", "connectgit"],
+      ["connections", "connecttalk"],
+      ["connections", "connectops"],
+      ["connections", "connectcloud"],
+      ["connections", "connecttools"],
       ["connections", "outside"],
       ["me", "workspace"],
       ["reports", "reports"],
@@ -91,9 +97,16 @@ describe("settings rail", () => {
     expect(t("set.tab_agents")).toBe("Connection status");
   });
 
+  // ADR 0162 decision 8.
+  it("opens the Connections scope on what can be added, then a page per service", () => {
+    const pages = GROUPS.filter((g) => g.scope === "connections").map((g) => g.items.map(([k]) => k));
+    expect(pages.slice(0, 3)).toEqual([["addconnection"], ["github", "bitbucket", "forges", "svn", "gitidentity"], ["slack", "discord", "teams", "jira"]]);
+    expect(pages.slice(1, 3).flat()).toEqual([...CONNECT_IDS]);
+  });
+
   it("has a renderer for every item in the rail", () => {
     const missing = GROUPS.flatMap((g) => g.items.map(([k]) => k)).filter(
-      (k) => !source.includes(isAgentPage(k) ? "isAgentPage(section) && <AgentPage" : isProviderPage(k) ? "isProviderPage(section) && <ProviderPage" : `section === "${k}"`),
+      (k) => !source.includes(isAgentPage(k) ? "isAgentPage(section) && <AgentPage" : isProviderPage(k) ? "isProviderPage(section) && <ProviderPage" : isConnectPage(k) ? "isConnectPage(section) && <ConnectPage" : `section === "${k}"`),
     );
     expect(missing).toEqual([]);
   });
@@ -125,7 +138,7 @@ describe("settings rail", () => {
       if (path.includes(".test.")) continue;
       for (const m of readFileSync(path, "utf8").matchAll(/openSettings\("([a-z]+)(?::[a-z]+)?"\)/g)) {
         seen++;
-        if (!keys.has(m[1])) bad.push(`${path}: ${m[1]}`);
+        if (!keys.has(connectPageFor(m[1], undefined)?.section ?? m[1])) bad.push(`${path}: ${m[1]}`);
       }
     }
     // Positive control: a glob that matched nothing would make the check above vacuous.

@@ -15,7 +15,7 @@ import { NotificationTable } from "./NotificationTable.tsx";
 // masters, the browser's notification permission and the session voice notification switch. The
 // lower one is the master on/off for notifications to the chat integrations (Discord / Slack):
 // they are configured per connection on the server, so they stay out of the table; only a
-// connected service is operable, and an unconnected one offers a link to the chat settings.
+// connected service is operable, and an unconnected one offers a link to its page in Connections.
 // The master toggles the connection's notifyOff on the backend, which stops sending without
 // disconnecting. To avoid wiping the other detailed settings, the whole payload is rebuilt
 // from the current status and only notifyOff is replaced.
@@ -88,7 +88,7 @@ export function NotificationsTab() {
                 {st?.connected ? (
                   <OnOff value={st.notify !== false} onChange={(v) => setNotify(kind, st, v)} />
                 ) : (
-                  <button type="button" className="linklike" onClick={() => openSettings("chat")}>
+                  <button type="button" className="linklike" onClick={() => openSettings(kind)}>
                     {tr("noti.svc_open_chat")}
                   </button>
                 )}

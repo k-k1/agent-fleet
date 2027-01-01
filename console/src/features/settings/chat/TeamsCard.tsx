@@ -3,10 +3,11 @@ import { useToast } from "../../../ui/ToastProvider.tsx";
 import { t, useT, type MsgKey } from "../../../lib/i18n/index.ts";
 import { fmtDateTime } from "../../../lib/intl.ts";
 import { isOk, type Reply } from "../api.ts";
-import { ProviderCard, StatusPill, Hint, DisconnectButton } from "../parts/providerCard.tsx";
+import { Hint, DisconnectButton } from "../parts/providerCard.tsx";
 import { usePolling } from "../parts/usePolling.ts";
 import { openSignInTab } from "../parts/signInTab.ts";
 import { safeAuthorizeUrl } from "../mcp/mcpOAuth.ts";
+import { ConnectBox, ConnectSection } from "../connect/ConnectFrame.tsx";
 import { getConnections, replyError } from "../connect/connectApi.ts";
 import { confirmTeams, deleteTeams, discardTeams, startTeamsOAuth, type TeamsAccount, type TeamsConn } from "./chatApi.ts";
 import { announceTeams, onTeams, setTeamsSameTab } from "./teamsReturn.ts";
@@ -42,7 +43,7 @@ const mark = (c: TeamsConn | undefined) => `${c?.pending?.signInId ?? ""}/${c?.c
 
 // TeamsCard is the member's Microsoft Teams sign-in (ADR 0154). Coming back from Microsoft
 // connects it, unless another account is in use: then the card asks before that one is replaced.
-export function TeamsCard({ st, reload, available }: { st: TeamsConn | undefined; reload: () => void; available: boolean }) {
+export function TeamsCard({ st, reload, onSignIn, available }: { st: TeamsConn | undefined; reload: () => void; onSignIn: () => void; available: boolean }) {
   const tr = useT();
   const toast = useToast();
   const poll = usePolling();
@@ -104,6 +105,7 @@ export function TeamsCard({ st, reload, available }: { st: TeamsConn | undefined
       }
       if (tab.closed) return;
       tab.location.href = url;
+      onSignIn();
     } catch (e) {
       tab?.close();
       toast(tr("git.oauth_start_failed", { msg: e instanceof Error ? e.message : String(e) }), { kind: "warn" });
@@ -133,52 +135,50 @@ export function TeamsCard({ st, reload, available }: { st: TeamsConn | undefined
     });
   };
 
-  const live = !!st?.connected && !st.signInAgain;
   return (
-    <ProviderCard
-      id="teams"
-      data-settings-item="chat.teams"
-      name="Microsoft Teams"
-      status={
-        <StatusPill on={live}>
-          {st?.signInAgain ? tr("teams.sign_in_again") : live ? tr("conn.connected") : tr("conn.disconnected")}
-        </StatusPill>
-      }
-    >
-      <div className="p-body">
-        {st?.connected && (
-          <div className="p-who p-who-flush">
-            <span className="p-em">{accountText(st.account)}</span>
-            <DisconnectButton onClick={() => act(deleteTeams)} />
-          </div>
-        )}
-        {st?.signInAgain && <p className="ps-note ps-note-warn">{endedText(st)}</p>}
-        {pending ? (
-          <>
-            <p>{tr("teams.confirm_question", { account: accountText(pending.account) })}</p>
-            {st?.connected && <Hint>{tr("teams.confirm_replaces")}</Hint>}
-            <div className="flow">
-              <button disabled={busy} onClick={() => void act(() => confirmTeams(pending.signInId))}>
-                {tr("teams.confirm")}
-              </button>
-              <button disabled={busy} onClick={() => void act(() => discardTeams(pending.signInId))}>
-                {tr("teams.discard")}
-              </button>
+    <>
+      {(st?.connected || st?.signInAgain || pending) && (
+        <ConnectBox>
+          {st?.connected && (
+            <div className="p-who">
+              <span className="p-em">{accountText(st.account)}</span>
+              <DisconnectButton onClick={() => act(deleteTeams)} />
             </div>
-          </>
-        ) : (
-          <>
-            <div className="flow">
-              <button disabled={busy || !available} onClick={() => void start()}>
-                {st?.connected ? tr("teams.reconnect") : tr("teams.connect")}
-              </button>
+          )}
+          {st?.signInAgain && <p className="ps-note ps-note-warn p-card-note">{endedText(st)}</p>}
+          {pending && (
+            <div className="p-body">
+              <p>{tr("teams.confirm_question", { account: accountText(pending.account) })}</p>
+              {st?.connected && <Hint>{tr("teams.confirm_replaces")}</Hint>}
+              <div className="flow">
+                <button disabled={busy} onClick={() => void act(() => confirmTeams(pending.signInId))}>
+                  {tr("teams.confirm")}
+                </button>
+                <button disabled={busy} onClick={() => void act(() => discardTeams(pending.signInId))}>
+                  {tr("teams.discard")}
+                </button>
+              </div>
             </div>
-            {!available && <Hint>{tr("teams.unconfigured")}</Hint>}
-          </>
-        )}
-        {status && <p className="muted">{status}</p>}
-        <Hint>{tr("teams.hint")}</Hint>
-      </div>
-    </ProviderCard>
+          )}
+        </ConnectBox>
+      )}
+      {(!pending || status) && (
+        <ConnectSection title="connpage.ways">
+          <ConnectBox>
+            <div className="p-body">
+              {!pending && (
+                <div className="flow">
+                  <button disabled={busy || !available} onClick={() => void start()}>
+                    {st?.connected ? tr("teams.reconnect") : tr("teams.connect")}
+                  </button>
+                </div>
+              )}
+              {!pending && !available && <Hint>{tr("teams.unconfigured")}</Hint>}
+              {status && <p className="muted">{status}</p>}
+            </div>
+          </ConnectBox>
+        </ConnectSection>
+      )}
+    </>
   );
 }

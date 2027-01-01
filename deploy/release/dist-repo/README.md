@@ -119,7 +119,7 @@ af start
 ### Cloning private repositories
 
 Connect a personal GitHub, Bitbucket, GitLab, Gitea or Forgejo account under
-**Settings → Git hosting**. GitLab, Gitea and Forgejo use an HTTPS server URL and a
+**Settings → Connections**. GitLab, Gitea and Forgejo use an HTTPS server URL and a
 personal access token. See the guide for required scopes and private certificates.
 [Connect a Git service](https://github.com/k-k1/agent-fleet/blob/main/guide/user/code/connect-git.md)
 

@@ -1,6 +1,6 @@
 ---
 audience: "users who want to clone and push private repositories"
-source_of_truth: "the Console's Settings > \"Git hosting\""
+source_of_truth: "the Console's Settings > \"Connections\""
 ---
 
 # Connect a Git service
@@ -21,13 +21,15 @@ Connect GitHub, Bitbucket, GitLab, Gitea or Forgejo to clone private repositorie
 
 ## Prerequisites
 
-Connections are configured under **⚙ Settings → Git hosting**. Because authentication runs inside the workspace, start the workspace first. While stopped, the tab displays `External Git connections run inside the workspace`.
+Connections are configured under **⚙ Settings → Connections**. Because authentication runs inside the workspace, start the workspace first.
 
-![Git hosting. GitHub is not connected and offers Connect via OAuth and Connect with an access token; Bitbucket is connected and has its commit identity fields. Subversion and the default commit identity follow](../../assets/code-git-hosting-en-light.webp)
+Each service has its own page there. The list on the left has the services you connected, with their state; the others are under **Add a connection**. Choose a service to open its page.
+
+![The Connections settings. The list on the left has Bitbucket, Subversion and the default commit identity with their state. The GitHub page is open: not connected, with Connect via OAuth and Connect with an access token, and what uses the connection](../../assets/code-git-hosting-en-light.webp)
 
 ## Connect GitHub
 
-1. On the GitHub card, click **Connect via OAuth**.
+1. On the **GitHub** page, click **Connect via OAuth**.
 2. Click **Copy the code**, then click **Open the link and paste** to authorize in GitHub.
 3. Once approved on GitHub, the card displays **Connected** along with your account name and email.
 
@@ -49,7 +51,7 @@ If your tenant connects via a GitHub App, the card displays `This tenant connect
 
 ## Connect Bitbucket
 
-1. On the Bitbucket card, click **Connect via OAuth**.
+1. On the **Bitbucket** page, click **Connect via OAuth**.
 2. Approve access on the Atlassian authorization page that opens in a new tab.
 3. The card updates to **Connected**.
 
@@ -71,7 +73,7 @@ To authenticate without OAuth, select **Connect with an app token** and enter yo
 
 gitlab.com, a self-managed GitLab, and Gitea or Forgejo servers connect with a personal access token. Each server you connect gets its own card, and the repository picker gets a tab for it.
 
-1. On the **GitLab / Gitea / Forgejo** card, choose **GitLab** or **Gitea / Forgejo**.
+1. On the **GitLab / Gitea / Forgejo** page, choose **GitLab** or **Gitea / Forgejo**.
 2. Enter the server URL. GitLab comes with `https://gitlab.com` filled in. A URL can include a path when the server is served under one, such as `https://example.com/git`.
 3. Paste a personal access token and click **Connect**. To create the token, follow the card's link to the server's token page. On GitLab the card has two links with the scopes already selected: **Open the token page: with comment and merge** and **Open the token page: without comment and merge**. On Gitea / Forgejo, **Open the token page** opens the page where you choose the permissions yourself.
 
@@ -118,12 +120,12 @@ gitlab.com is allowed by default. When your administrator restricts outbound tra
 
 ## Choose the commit author
 
-Each connected service card includes a **Commit identity (this provider's default)** field. When left blank, commits use the connected account's name and email.
+The page of each connected service, and the card of each connected server, has a **Commit identity (this provider's default)** field. When left blank, commits use the connected account's name and email.
 
 | Setting location | Scope |
 |---|---|
 | **Change committer (override for this repo)** in the Changes pane | Applies only to that repository. |
-| **Commit identity (this provider's default)** on the service card | Applies to all repositories on that service or server. |
+| **Commit identity (this provider's default)** of the service or server | Applies to all repositories on that service or server. |
 | **Default commit identity (all Git)** | Applies to repositories not tied to any provider (such as repositories with no remote). |
 
 - Entries higher in the table take precedence.

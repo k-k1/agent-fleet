@@ -1196,10 +1196,7 @@ export const tools = {
   "tts.voice_default": "設定の話者",
   "tts.voice_polly": "Polly（{voice}）",
 
-  // --- Git 接続（features/settings/GitTab.tsx）---
-  "git.ws_required_title": "外部 Git 接続はワークスペース内で実行されます",
-  "git.ws_required_hint": "外部プロバイダの認証はコンテナ内の Agent を経由するため、ワークスペースの起動が必要です。",
-  "git.cat_hosting": "Git ホスティング",
+  // --- Git 接続（features/settings/connect/GitCards.tsx）---
   "git.cat_internal": "内部リポジトリ（フリート内）",
   "git.internal_name": "内部 Git",
   "git.count": "{count} 個",
@@ -1223,9 +1220,7 @@ export const tools = {
   "git.identity_saved": "コミット identity を保存しました",
   "git.name_placeholder_ex": "name（例: 山田太郎）",
   "git.identity_help": "空欄なら接続アカウントを使用します。端末 / claude のコミットにも適用され、リポジトリごとに上書きできます。",
-  // --- Subversion credentials (GitTab, docs/log/41 amendment) ---
-  "git.cat_svn": "Subversion",
-  "git.svn_saved_n": "{n} 件保存済み",
+  // --- Subversion credentials (GitCards, docs/log/41 amendment) ---
   "git.svn_no_user": "アカウントなし（証明書の信頼のみ）",
   "git.svn_trusted_cert": "証明書を信頼",
   "git.svn_prefix_ph": "リポジトリ URL",
@@ -1249,7 +1244,7 @@ export const tools = {
   "git.github_app_not_installed": "接続しましたが、GitHub App がアクセスできるどのアカウントにもインストールされていないため、まだどのリポジトリにも届きません。インストールしてリポジトリを選んでください。",
   "git.github_app_connected_hint": "テナントの GitHub App で接続した場合、届くのはアプリをインストールしたリポジトリだけです。追加・変更するには:",
   "git.github_token_expires": "接続しましたが、この GitHub App のトークンは約 8 時間で失効し、このワークスペースの Agent は古くて更新できません。ワークスペースを再起動して Agent を更新してから、GitHub に接続し直してください。",
-  "git.github_reconnect_needed": "GitHub の接続を更新できませんでした。認可が期限切れになったか、取り消されています。切断してから、もう一度 GitHub に接続してください。",
+  "git.github_reconnect_needed": "GitHub の接続を更新できませんでした。認可が期限切れになったか、取り消されています。下の「つなぎ方」から、もう一度接続してください。",
   // OAuth の導線そのものを出さないときの説明（docs/log/71）。押せないボタンを置いても、
   // 押した本人には直せない（設定はテナント管理者のもの）。
   "git.oauth_unregistered": "このテナントには OAuth アプリが登録されていないため、OAuth での接続は出していません。テナント管理者に「テナント設定 › 連携 › 連携アプリの OAuth」での登録を依頼してください。",
@@ -1325,7 +1320,7 @@ export const tools = {
   "tracker.jira_software_missing": "ボード・スプリント・エピック: 利用できません。この接続には Jira Software のスコープがありません。テナント管理者に、Atlassian アプリへスコープを追加し、テナントの Jira カードで「Jira Software」にチェックを入れてもらってから、Jira をつなぎ直してください。",
   "tracker.confluence_missing": "Confluence: 利用できません。この接続には Confluence のスコープがないため、confluence CLI は使えません。テナント管理者に、Atlassian アプリへスコープを追加し、テナントの Jira カードで「Confluence」にチェックを入れてもらってから、Jira をつなぎ直してください。",
   "tracker.confluence_outdated": "Confluence: 検索は使えますが、ページの操作にはこの接続より新しい Confluence のスコープが必要です。テナント管理者に Atlassian アプリへ追加してもらってから、Jira をつなぎ直してください。",
-  "tracker.intro": "左ペインの「課題管理」に課題を出すための接続です。GitHub の Issue / PR は設定 > Git の接続をそのまま使うので、ここに出るのは Jira だけです。認証情報はワークスペース内に暗号化保存され、Control Plane には渡りません。",
+  "tracker.intro": "左ペインの「課題管理」に課題を出すための接続です。GitHub などの Issue / PR は、そのサービスの接続をそのまま使います。認証情報はワークスペース内に暗号化保存され、Control Plane には渡りません。",
 
   // === リポジトリ設定モーダル（docs/log/56 P0 + docs/log/57、features/repos/ProjectModal.tsx）===
   "pmcp.title": "リポジトリ設定 — {repo}",

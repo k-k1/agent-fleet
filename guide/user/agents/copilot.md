@@ -13,10 +13,10 @@ Connect GitHub to run the GitHub Copilot CLI (copilot) in sessions. Copilot requ
 
 ![The GitHub Copilot card once GitHub is connected: it reads "Connected" and has no sign-in button of its own](../../assets/agents-copilot-en-light.webp)
 
-1. Connect GitHub in **⚙Settings → Git hosting** ([Use the GitHub CLI](../integrations/github-cli.md)).
+1. Connect GitHub in **⚙Settings → Connections → GitHub** ([Use the GitHub CLI](../integrations/github-cli.md)).
 2. Check that "**Sign-in**" in **⚙Settings → Agents → GitHub Copilot** reads "**Connected**".
 
-Until GitHub is connected, the card shows "**Connect GitHub first.**" and "**Open Git hosting**".
+Until GitHub is connected, the card shows "**Connect GitHub first.**" and "**Open the GitHub connection**".
 
 The GitHub account needs a **Copilot subscription** (the Free plan included). Without one, the first instruction fails with an error.
 

@@ -14,10 +14,10 @@ Copilot 専用のログインは不要です。
 
 ![GitHub を連携したあとの GitHub Copilot カード。「接続済み」と出ていて、ログインのボタンはない](../../assets/agents-copilot-ja-light.webp)
 
-1. **⚙設定** →「**Git ホスティング**」で GitHub を接続します（[GitHub の CLI を使う](../integrations/github-cli.ja.md)）。
+1. **⚙設定** → 接続 →「**GitHub**」で GitHub を接続します（[GitHub の CLI を使う](../integrations/github-cli.ja.md)）。
 2. **⚙設定** →「**エージェント**」→「**GitHub Copilot**」の「**ログイン**」の欄が「**接続済み**」になっていることを確かめます。
 
-GitHub をまだ接続していないときは、カードに「**先に GitHub を連携してください。**」と「**Git ホスティングを開く**」が出ます。
+GitHub をまだ接続していないときは、カードに「**先に GitHub を連携してください。**」と「**GitHub の接続を開く**」が出ます。
 
 GitHub アカウントには、Free プランを含む **Copilot のサブスクリプション**が必要です。未契約の場合は、最初の指示でエラーになります。
 

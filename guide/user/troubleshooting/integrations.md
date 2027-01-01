@@ -59,7 +59,7 @@ See [Connect a remote MCP client by signing in](../outside/oauth-client.md#conne
 
 ## Jira says boards, sprints and epics are "not available"
 
-The OAuth connection lacks Jira Software scopes. The Jira card under **⚙ Settings → Issue tracker** displays **"Boards, sprints and epics: not available. …"**, and `jira init` or board commands fail with authorization errors.
+The OAuth connection lacks Jira Software scopes. The Jira card under **⚙ Settings → Connections → Jira / Confluence** displays **"Boards, sprints and epics: not available. …"**, and `jira init` or board commands fail with authorization errors.
 
 1. Ask your tenant administrator to add the scopes to the Atlassian app and enable the Jira Software option on the tenant's Jira card.
 2. Reconnect Jira once those changes are made.

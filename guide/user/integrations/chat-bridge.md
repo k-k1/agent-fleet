@@ -1,6 +1,6 @@
 ---
 audience: "anyone who wants to follow sessions in Discord or Slack while away from the Console"
-source_of_truth: "the Console's Settings > \"Chat\" and the chat bridge that runs inside the workspace"
+source_of_truth: "the Console's Settings > \"Connections\" and the chat bridge that runs inside the workspace"
 ---
 
 # Connect Discord and Slack
@@ -13,13 +13,13 @@ Discord and Slack can be connected at the same time. Because the chat bridge run
 
 ## Connect Discord
 
-Open **⚙ Settings → "Chat"**.
+Open **⚙ Settings → Connections → "Discord"**. Until it is connected, Discord is under "**Add a connection**".
 
-![The "Chat" tab of Settings. The connected Discord card has its "Notification settings" open, with switches for thread per session, the user to mention, reply to steer, each kind of notification and full-text mode. Below it is the Slack card, not yet connected](../../assets/chat-settings-en-light.webp)
+![The Discord page of Settings, connected. "Settings of this connection" has switches for thread per session, the user to mention, reply to steer, each kind of notification and full-text mode](../../assets/chat-settings-en-light.webp)
 
 1. In the [Discord Developer Portal](https://discord.com/developers/applications), go to New Application → Bot → Reset Token and copy the bot token.
-2. Paste the token into the Discord card and select "**Verify token**".
-3. Select "**Invite to your server**" and add the bot to your server. The card advances automatically once the bot joins.
+2. Paste the token into the page and select "**Verify token**".
+3. Select "**Invite to your server**" and add the bot to your server. The page advances automatically once the bot joins.
 4. Pick the target channel and select "**Connect**".
 
 A test notification is sent once connected; receiving it confirms setup is complete.
@@ -33,7 +33,7 @@ A test notification is sent once connected; receiving it confirms setup is compl
 2. Add the required bot scopes, subscribe to message events, and install the app to your workspace.
 3. To answer by replying, also create an app-level token with the `connections:write` scope.
 4. Invite the bot to the notification channel with `/invite`.
-5. Paste the bot token (`xoxb-…`) and, if needed, the app-level token (`xapp-…`) into the Slack card, then select "**Verify token**".
+5. Paste the bot token (`xoxb-…`) and, if needed, the app-level token (`xapp-…`) into the **Slack** page (⚙ Settings → Connections), then select "**Verify token**".
 6. Pick the channel and select "**Connect**".
 
 The required bot scopes are:
@@ -48,7 +48,7 @@ reactions:write, users:read, users:read.email
 
 ## Choose which notifications arrive
 
-Open "**Notification settings**" on a connected card to adjust detailed options. Changes save immediately.
+The page of a connected service has the detailed options under "**Settings of this connection**". Changes save immediately.
 
 | Setting | Default | Behavior |
 |---|---|---|

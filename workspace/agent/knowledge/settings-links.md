@@ -440,29 +440,45 @@ A setting is changed by the reader, on its page. Never offer to change one, and 
 
 - `credentials.af-engine` このデプロイメントのエンジン / This deployment's engine
 
-### Git ホスティング / Git hosting
+### 接続を追加 / Add a connection
+
+- `addconnection.page` 接続を追加 / Add a connection
+
+### GitHub
 
 - `git.github` GitHub
+
+### Bitbucket
+
 - `git.bitbucket` Bitbucket
+
+### GitLab / Gitea / Forgejo
+
 - `git.forge` GitLab / Gitea / Forgejo
+
+### Subversion
+
 - `git.svn` Subversion
+
+### デフォルトのコミット identity / Default commit identity
+
 - `git.identity` デフォルトのコミット identity（すべての Git） / Default commit identity (all Git)
 
-### 運用・監視 / Ops & monitoring
+### Slack
 
-- `ops.pagerduty` インシデント管理 / Incident management: PagerDuty
-- `ops.pagerduty.eu` PagerDuty: EU リージョン / EU region
-- `ops.grafana` 監視 / メトリクス / Monitoring / metrics: Grafana
-- `ops.zabbix` 監視 / メトリクス / Monitoring / metrics: Zabbix
-- `ops.cloudwatch` 監視 / メトリクス / Monitoring / metrics: Amazon CloudWatch
-- `ops.aws` クラウド（構築・運用） / Cloud (build / operate): Agent Toolkit for AWS
-- `ops.aws.write` Agent Toolkit for AWS: 書き込みツール / Write tools
+- `chat.slack` Slack
+- `chat.slack.threads` Slack: セッション毎にスレッド分割 / Thread per session
+- `chat.slack.member-id` Slack: 自分の Slack メンバー ID / Your Slack member ID
+- `chat.slack.receive` Slack: 返信で操縦（双方向） / Reply to steer (two-way)
+- `chat.slack.mirror` Slack: 入力もスレッドへ写す / Mirror your input to the thread
+- `chat.slack.event.answer-ready` Slack: 回答あり（入力待ち） / Answer ready (awaiting input)
+- `chat.slack.event.question` Slack: 質問・計画承認 / Questions & plan approvals
+- `chat.slack.event.permission-request` Slack: 許可リクエスト / Permission requests
+- `chat.slack.event.exit` Slack: 異常終了 / Abnormal exits
+- `chat.slack.event.session-report` Slack: 完了報告 / Session reports
+- `chat.slack.full-text` Slack: 全文モード（応答本文をチャットに載せる） / Full-text mode (post the answer body to chat)
 
-### 課題管理 / Issue tracker
-
-- `tracker.jira` Jira
-
-### チャット連携 / Chat
+### Discord
 
 - `chat.discord` Discord
 - `chat.discord.threads` Discord: セッション毎にスレッド分割 / Thread per session
@@ -475,23 +491,24 @@ A setting is changed by the reader, on its page. Never offer to change one, and 
 - `chat.discord.event.exit` Discord: 異常終了 / Abnormal exits
 - `chat.discord.event.session-report` Discord: 完了報告 / Session reports
 - `chat.discord.full-text` Discord: 全文モード（応答本文をチャットに載せる） / Full-text mode (post the answer body to chat)
-- `chat.slack` Slack
-- `chat.slack.threads` Slack: セッション毎にスレッド分割 / Thread per session
-- `chat.slack.member-id` Slack: 自分の Slack メンバー ID / Your Slack member ID
-- `chat.slack.receive` Slack: 返信で操縦（双方向） / Reply to steer (two-way)
-- `chat.slack.mirror` Slack: 入力もスレッドへ写す / Mirror your input to the thread
-- `chat.slack.event.answer-ready` Slack: 回答あり（入力待ち） / Answer ready (awaiting input)
-- `chat.slack.event.question` Slack: 質問・計画承認 / Questions & plan approvals
-- `chat.slack.event.permission-request` Slack: 許可リクエスト / Permission requests
-- `chat.slack.event.exit` Slack: 異常終了 / Abnormal exits
-- `chat.slack.event.session-report` Slack: 完了報告 / Session reports
-- `chat.slack.full-text` Slack: 全文モード（応答本文をチャットに載せる） / Full-text mode (post the answer body to chat)
+
+### Microsoft Teams
+
 - `chat.teams` Microsoft Teams
 
-### MCP サーバー（セッションで使う） / MCP servers (used by sessions)
+### Jira / Confluence
 
-- `mcp.servers` MCP サーバー（セッションで使う） / MCP servers (used by sessions)
-- `mcp.catalog` MCP カタログ / MCP catalog
+- `tracker.jira` Jira
+
+### 運用・監視 / Ops & monitoring
+
+- `ops.pagerduty` インシデント管理 / Incident management: PagerDuty
+- `ops.pagerduty.eu` PagerDuty: EU リージョン / EU region
+- `ops.grafana` 監視 / メトリクス / Monitoring / metrics: Grafana
+- `ops.zabbix` 監視 / メトリクス / Monitoring / metrics: Zabbix
+- `ops.cloudwatch` 監視 / メトリクス / Monitoring / metrics: Amazon CloudWatch
+- `ops.aws` クラウド（構築・運用） / Cloud (build / operate): Agent Toolkit for AWS
+- `ops.aws.write` Agent Toolkit for AWS: 書き込みツール / Write tools
 
 ### AWS プロファイル/SSM / AWS profiles/SSM
 
@@ -504,6 +521,11 @@ A setting is changed by the reader, on its page. Never offer to change one, and 
 
 - `gcp.profiles` プロファイル / Profiles
 - `gcp.runs` 最近の実行 / Recent runs
+
+### MCP サーバー（セッションで使う） / MCP servers (used by sessions)
+
+- `mcp.servers` MCP サーバー（セッションで使う） / MCP servers (used by sessions)
+- `mcp.catalog` MCP カタログ / MCP catalog
 
 ### MCP トークン・接続アプリ / MCP tokens & apps
 

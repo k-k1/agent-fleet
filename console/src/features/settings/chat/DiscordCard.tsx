@@ -1,14 +1,17 @@
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useEffect, useRef, useState } from "react";
 import { errText, raw } from "../../../core/api/client.ts";
+import { connectionsResetSeq, useConnections } from "../parts/useConnections.ts";
+import type { ProviderConn } from "../../../types/session.ts";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { OnOff } from "../parts/controls.tsx";
-import { ProviderCard, StatusPill, Hint, DisconnectButton, IssueLink } from "../parts/providerCard.tsx";
+import { Hint, DisconnectButton, IssueLink } from "../parts/providerCard.tsx";
 import { getLocale, useT } from "../../../lib/i18n/index.ts";
 import { assertBody } from "../workspace/workspaceApi.ts";
 import { getConnections } from "../connect/connectApi.ts";
 import { isOk } from "../api.ts";
 import { inspectDiscord, listDiscordGuilds, putDiscordConn, type ChatConn } from "./chatApi.ts";
+import { ConnectBox, ConnectSection } from "../connect/ConnectFrame.tsx";
 import { SettingsPanel, PsRow, CHAT_EVENTS, ALL_EVENTS } from "./chatCardParts.tsx";
 import { useGuardedPoll } from "../../../lib/readGuard.ts";
 import { useReportDirty } from "../parts/dirtyScope.tsx";
@@ -19,6 +22,7 @@ import { useReportDirty } from "../parts/dirtyScope.tsx";
 export function DiscordCard({ st, reload }: { st: ChatConn | undefined; reload: () => void }) {
   const tr = useT();
   const toast = useToast();
+  const { patch } = useConnections();
   const [token, setToken] = useState("");
   const [insp, setInsp] = useState<{ botName: string; inviteUrl: string; token: string } | null>(null);
   const [chans, setChans] = useState<{ id: string; label: string; ownerId?: string; ownerName?: string }[] | null>(null);
@@ -145,6 +149,7 @@ export function DiscordCard({ st, reload }: { st: ChatConn | undefined; reload: 
     if (!insp || (dm ? !userId.trim() : !channel)) return;
     setBusy(true);
     try {
+      const since = connectionsResetSeq();
       const res = await putDiscordConn(body(insp.token));
       if (res && res.error) {
         toast(tr("conn.connect_failed", { msg: errText(res.error) }));
@@ -167,6 +172,8 @@ export function DiscordCard({ st, reload }: { st: ChatConn | undefined; reload: 
       }
       toast(res.testError ? tr("ops.dc_test_failed", { msg: String(res.testError) }) : tr("ops.dc_test_sent"), res.testError ? { kind: "error" } : { kind: "success" });
       setLocalSt(res);
+      // The list and a later visit know it from here, whether or not the read below comes through.
+      patch("discord", res as ProviderConn, since);
       setInsp(null);
       setChans(null);
     } finally {
@@ -180,6 +187,7 @@ export function DiscordCard({ st, reload }: { st: ChatConn | undefined; reload: 
   // notification fires on an edit (backend), so per-toggle saves don't spam the channel.
   const persist = async (over: Record<string, unknown> = {}) => {
     const seq = ++saveSeq.current;
+    const since = connectionsResetSeq();
     const res = await putDiscordConn(body("", over));
     if (res && res.error) {
       toast(tr("conn.connect_failed", { msg: errText(res.error) }));
@@ -198,6 +206,7 @@ export function DiscordCard({ st, reload }: { st: ChatConn | undefined; reload: 
       return;
     }
     setLocalSt(res);
+    if (seq === saveSeq.current) patch("discord", res as ProviderConn, since);
     reload();
   };
 
@@ -209,125 +218,129 @@ export function DiscordCard({ st, reload }: { st: ChatConn | undefined; reload: 
   };
 
   return (
-    <ProviderCard
-      id="discord"
-      data-settings-item="chat.discord"
-      name="Discord"
-      status={<StatusPill on={!!view}>{view ? tr("conn.connected") : tr("conn.disconnected")}</StatusPill>}
-    >
-      {view ? (
-        <>
+    <>
+      {view && (
+        <ConnectBox>
           <div className="p-who">
             <span className="p-em">{tr(view.mode === "channel" ? "ops.dc_connected_channel" : "ops.dc_connected_dm")}</span>
             {view.botName && <span className="p-pl">{view.botName}</span>}
             {view.operator && <span className="p-pl">{tr("ops.dc_pill_operator")}</span>}
             <DisconnectButton onClick={disconnect} />
           </div>
-          <SettingsPanel service="discord">
-            {view.mode === "channel" && (
-              <>
-                <PsRow data-settings-item="chat.discord.threads" label={tr("ops.dc_threads_label")} sub={tr("ops.dc_threads_sub")}>
-                  <OnOff value={threads} onChange={(v) => (setThreads(v), persist({ threads: v }))} />
-                </PsRow>
-                <PsRow data-settings-item="chat.discord.mention"
-                  label={tr("ops.dc_mention_label")}
-                  sub={autoMention && mention === autoMention.id && autoMention.name ? tr("ops.dc_mention_auto", { name: autoMention.name }) : undefined}
-                >
+        </ConnectBox>
+      )}
+      {!view && (
+        <ConnectSection title="connpage.ways">
+          <ConnectBox>
+            {!insp ? (
+              <div className="p-body">
+                <div className="flow">
                   <input {...NO_AUTOFILL}
                     className="cinput"
-                    type="text"
-                    style={{ maxWidth: "14em" }}
-                    placeholder={tr("ops.dc_mention_placeholder")}
-                    value={mention}
-                    onChange={(e) => setMention(e.target.value)}
-                    onBlur={() => persist()}
+                    type="password"
+                    placeholder={tr("ops.dc_token_placeholder")}
+                    value={token}
+                    onChange={(e) => setToken(e.target.value)}
                   />
-                </PsRow>
-                <PsRow data-settings-item="chat.discord.receive" label={tr("ops.dc_receive_label")} sub={tr("ops.dc_receive_sub")}>
-                  <OnOff value={receive} onChange={(v) => (setReceive(v), persist({ receive: v }))} />
-                </PsRow>
-                {threads && (
-                  <PsRow data-settings-item="chat.discord.mirror" label={tr("ops.dc_mirror_label")} sub={tr("ops.dc_mirror_sub")}>
-                    <OnOff value={mirror} onChange={(v) => (setMirror(v), persist({ mirrorInput: v }))} />
-                  </PsRow>
+                  <button disabled={busy || !token.trim()} onClick={verify}>
+                    {tr("ops.dc_verify")}
+                  </button>
+                </div>
+                <Hint>{tr("ops.dc_hint")}</Hint>
+                <IssueLink url="https://discord.com/developers/applications" />
+              </div>
+            ) : (
+              <div className="p-body">
+                <div className="flow">
+                  <span className="p-em">{insp.botName}</span>
+                  <button onClick={() => window.open(insp.inviteUrl, "_blank", "noopener")}>{tr("ops.dc_invite")}</button>
+                </div>
+                {dm ? (
+                  <div className="flow">
+                    <input {...NO_AUTOFILL}
+                      className="cinput"
+                      type="text"
+                      placeholder={tr("ops.dc_user_placeholder")}
+                      value={userId}
+                      onChange={(e) => setUserId(e.target.value)}
+                    />
+                    <button disabled={busy || !userId.trim()} onClick={connect}>
+                      {tr("conn.connect")}
+                    </button>
+                  </div>
+                ) : !found ? (
+                  <p className="muted">{tr("ops.dc_waiting_guild")}</p>
+                ) : (
+                  <div className="flow">
+                    <select className="cinput" value={channel} onChange={(e) => pickChannel(e.target.value)}>
+                      <option value="">{tr("ops.dc_channel_select")}</option>
+                      {chans!.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.label}
+                        </option>
+                      ))}
+                    </select>
+                    <button disabled={busy || !channel} onClick={connect}>
+                      {tr("conn.connect")}
+                    </button>
+                  </div>
                 )}
-              </>
+                <button className="linklike" onClick={() => setDm(!dm)}>
+                  {tr(dm ? "ops.dc_advanced_channel" : "ops.dc_advanced_dm")}
+                </button>
+              </div>
             )}
-            {CHAT_EVENTS.map(([key, label]) => (
-              <PsRow data-settings-item={`chat.discord.event.${key}`} key={key} label={tr(label as Parameters<typeof tr>[0])}>
-                <OnOff
-                  value={events.includes(key)}
-                  onChange={(on) => {
-                    const next = on ? [...events.filter((k) => k !== key), key] : events.filter((k) => k !== key);
-                    setEvents(next);
-                    persist({ events: next });
-                  }}
+          </ConnectBox>
+        </ConnectSection>
+      )}
+      {view && (
+        <SettingsPanel>
+          {view.mode === "channel" && (
+            <>
+              <PsRow data-settings-item="chat.discord.threads" label={tr("ops.dc_threads_label")} sub={tr("ops.dc_threads_sub")}>
+                <OnOff value={threads} onChange={(v) => (setThreads(v), persist({ threads: v }))} />
+              </PsRow>
+              <PsRow data-settings-item="chat.discord.mention"
+                label={tr("ops.dc_mention_label")}
+                sub={autoMention && mention === autoMention.id && autoMention.name ? tr("ops.dc_mention_auto", { name: autoMention.name }) : undefined}
+              >
+                <input {...NO_AUTOFILL}
+                  className="cinput"
+                  type="text"
+                  style={{ maxWidth: "14em" }}
+                  placeholder={tr("ops.dc_mention_placeholder")}
+                  value={mention}
+                  onChange={(e) => setMention(e.target.value)}
+                  onBlur={() => persist()}
                 />
               </PsRow>
-            ))}
-            <PsRow data-settings-item="chat.discord.full-text" label={tr("ops.dc_fulltext_label")} sub={tr("ops.dc_fulltext_sub")}>
-              <OnOff value={fullText} onChange={(v) => (setFullText(v), persist({ fullText: v }))} />
-            </PsRow>
-          </SettingsPanel>
-        </>
-      ) : !insp ? (
-        <div className="p-body">
-          <div className="flow">
-            <input {...NO_AUTOFILL}
-              className="cinput"
-              type="password"
-              placeholder={tr("ops.dc_token_placeholder")}
-              value={token}
-              onChange={(e) => setToken(e.target.value)}
-            />
-            <button disabled={busy || !token.trim()} onClick={verify}>
-              {tr("ops.dc_verify")}
-            </button>
-          </div>
-          <Hint>{tr("ops.dc_hint")}</Hint>
-          <IssueLink url="https://discord.com/developers/applications" />
-        </div>
-      ) : (
-        <div className="p-body">
-          <div className="flow">
-            <span className="p-em">{insp.botName}</span>
-            <button onClick={() => window.open(insp.inviteUrl, "_blank", "noopener")}>{tr("ops.dc_invite")}</button>
-          </div>
-          {dm ? (
-            <div className="flow">
-              <input {...NO_AUTOFILL}
-                className="cinput"
-                type="text"
-                placeholder={tr("ops.dc_user_placeholder")}
-                value={userId}
-                onChange={(e) => setUserId(e.target.value)}
-              />
-              <button disabled={busy || !userId.trim()} onClick={connect}>
-                {tr("conn.connect")}
-              </button>
-            </div>
-          ) : !found ? (
-            <p className="muted">{tr("ops.dc_waiting_guild")}</p>
-          ) : (
-            <div className="flow">
-              <select className="cinput" value={channel} onChange={(e) => pickChannel(e.target.value)}>
-                <option value="">{tr("ops.dc_channel_select")}</option>
-                {chans!.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.label}
-                  </option>
-                ))}
-              </select>
-              <button disabled={busy || !channel} onClick={connect}>
-                {tr("conn.connect")}
-              </button>
-            </div>
+              <PsRow data-settings-item="chat.discord.receive" label={tr("ops.dc_receive_label")} sub={tr("ops.dc_receive_sub")}>
+                <OnOff value={receive} onChange={(v) => (setReceive(v), persist({ receive: v }))} />
+              </PsRow>
+              {threads && (
+                <PsRow data-settings-item="chat.discord.mirror" label={tr("ops.dc_mirror_label")} sub={tr("ops.dc_mirror_sub")}>
+                  <OnOff value={mirror} onChange={(v) => (setMirror(v), persist({ mirrorInput: v }))} />
+                </PsRow>
+              )}
+            </>
           )}
-          <button className="linklike" onClick={() => setDm(!dm)}>
-            {tr(dm ? "ops.dc_advanced_channel" : "ops.dc_advanced_dm")}
-          </button>
-        </div>
+          {CHAT_EVENTS.map(([key, label]) => (
+            <PsRow data-settings-item={`chat.discord.event.${key}`} key={key} label={tr(label as Parameters<typeof tr>[0])}>
+              <OnOff
+                value={events.includes(key)}
+                onChange={(on) => {
+                  const next = on ? [...events.filter((k) => k !== key), key] : events.filter((k) => k !== key);
+                  setEvents(next);
+                  persist({ events: next });
+                }}
+              />
+            </PsRow>
+          ))}
+          <PsRow data-settings-item="chat.discord.full-text" label={tr("ops.dc_fulltext_label")} sub={tr("ops.dc_fulltext_sub")}>
+            <OnOff value={fullText} onChange={(v) => (setFullText(v), persist({ fullText: v }))} />
+          </PsRow>
+        </SettingsPanel>
       )}
-    </ProviderCard>
+    </>
   );
 }

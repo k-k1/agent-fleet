@@ -28,7 +28,12 @@ Open **Settings** from the account menu in the top bar. It fills the window, and
 | Agents | | Connection status |
 | Agents | Agents in use, Other agents | one tab per agent |
 | Agents | Shared keys and providers | one tab per provider your organisation allows |
-| Connections | Connections | Git hosting, Ops & monitoring, Issue tracker, Chat, MCP servers (used by sessions), AWS profiles/SSM, Google Cloud |
+| Connections | | Add a connection: the services that are not connected yet, in the same groups |
+| Connections | Git | One page each: GitHub, Bitbucket, GitLab / Gitea / Forgejo, Subversion, Default commit identity |
+| Connections | Chat and issues | One page each: Slack, Discord, Microsoft Teams (where the tenant offers it), Jira / Confluence |
+| Connections | Operations and monitoring | Ops & monitoring |
+| Connections | Cloud | AWS profiles/SSM, Google Cloud |
+| Connections | Tools | MCP servers (used by sessions) |
 | Connections | Outside access | MCP tokens & apps, Workspace SSH (where the deployment serves it) |
 | Reports | | Agent usage, Subscription usage, Cloud cost, Running time, MCP call counts |
 
@@ -61,10 +66,11 @@ The scopes **Tenant** and **Deployment** appear for the administrators of a tena
 | Connection status | logins that have expired; a diagram of which agent can use which model provider; a table of the agents with whether each is ready, needs attention, is not connected or is off, what it can use now and what is left of its subscription; removing stored credentials your organisation's policy does not allow, and resetting your own switches | [Choose an agent](../user/agents/choose.md#connect) |
 | Claude Code, Codex, OpenCode, Antigravity, GitHub Copilot, Pi, Cursor, Grok Build, Kiro, Muse Code, llama.cpp | one tab per agent your organisation allows, those in use first: on/off, install and update (Grok Build, Kiro, Muse Code), its own sign-in (for OpenCode also the billing choice and the keys only it uses, for llama.cpp your own server), the model providers it can use with who pays and whether each is ready, and its behaviour: default route, launch defaults (model, effort, start mode, tool permissions), models to exclude, thinking and streaming display, auto-resume, Remote Control, notifications, idle compaction, the 400K auto-compact window, RTK, Muse Code contributor mode | [Choose an agent](../user/agents/choose.md#choose-the-behavior), [Handle credentials safely](../user/security/credentials.md) |
 | Anthropic API key, OpenAI API key, Gemini API key, Amazon Bedrock, This deployment's engine | one tab per key or connection that several agents can use, with who pays and a read-only list of the agents that can use it. A key is saved and removed here; the AWS profiles marked as a model route and the deployment's engine are only shown | [Choose an agent](../user/agents/choose.md#connect), [Handle credentials safely](../user/security/credentials.md) |
-| Git hosting | GitHub, Bitbucket, GitLab, Gitea and Forgejo connections, Subversion credentials and commit identities | [Connect a Git service](../user/code/connect-git.md) |
+| GitHub, Bitbucket, GitLab / Gitea / Forgejo, Subversion, Default commit identity | the connection or the credentials, its commit identity, and the identity for repositories with no other | [Connect a Git service](../user/code/connect-git.md) |
 | Ops & monitoring | monitoring integrations | [Connect monitoring tools](../user/integrations/ops-monitoring.md) |
-| Issue tracker | Jira and the other work-item sources | [Connect an issue tracker](../user/integrations/issue-tracker.md) |
-| Chat | Discord / Slack bridge | [Connect Discord and Slack](../user/integrations/chat-bridge.md) |
+| Jira / Confluence | the Jira connection that feeds the Issue tracker view, and its site | [Connect an issue tracker](../user/integrations/issue-tracker.md) |
+| Slack, Discord | the chat bridge, and what it posts | [Connect Discord and Slack](../user/integrations/chat-bridge.md) |
+| Microsoft Teams | your sign-in to Microsoft; absent where the tenant has no app for it | [Use Microsoft Teams](../user/integrations/teams.md) |
 | MCP servers (used by sessions) | integration servers available to your agents, and catalog search and setup where enabled | [Add an MCP server to your sessions](../user/integrations/mcp-servers.md) |
 | AWS profiles/SSM | AWS profiles and remote login targets | [Use AWS SSO](../user/integrations/aws-sso.md), [Log in to EC2 with SSM](../user/integrations/aws-ssm.md) |
 | Google Cloud | Google Cloud profiles that `af-gcloud-exec` runs commands with | [Use Google Cloud](../user/integrations/gcloud.md) |
@@ -116,10 +122,10 @@ The scopes **Tenant** and **Deployment** appear for the administrators of a tena
 | Let agents share what they learn across kinds | Agent memory (Settings) |
 | Let a session see what the other sessions are doing | Nothing to set: every session can ([Let a session see the fleet](../user/fleet/fleet-visibility.md)) |
 | Have a session leave you a note about what it noticed | Nothing to set: every session can ([Let a session see the fleet](../user/fleet/fleet-visibility.md)) |
-| Clone a private repository | Git hosting |
+| Clone a private repository | Connections → GitHub, or the service that hosts it |
 | Get help investigating an incident | Ops & monitoring |
-| Start work from a ticket or an issue | Issue tracker |
-| Follow progress while away from the desk | Chat |
+| Start work from a ticket or an issue | Connections → Jira / Confluence |
+| Follow progress while away from the desk | Connections → Slack or Discord |
 | Let the AI use an in-house tool | MCP servers (used by sessions) |
 | Drive it from the Claude on my laptop | Connections → MCP tokens & apps |
 | Connect to my workspace over SSH, or sign a lost computer out | Connections → Workspace SSH |

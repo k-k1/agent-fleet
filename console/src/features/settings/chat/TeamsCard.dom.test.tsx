@@ -17,7 +17,7 @@ vi.mock("../../../core/api/client.ts", () => ({
   setTenant: () => {},
 }));
 
-const { ChatTab } = await import("./ChatTab.tsx");
+const { ConnectTestPage } = await import("../../../test/ConnectTestPage.tsx");
 const { TeamsOAuthReturn } = await import("./TeamsOAuthReturn.tsx");
 const { setTeamsSameTab, takeTeamsSameTab } = await import("./teamsReturn.ts");
 const { useWorkspaceStore } = await import("../../../core/store/workspace.ts");
@@ -44,7 +44,7 @@ const fakeTab = () =>
   ({ location: { href: "about:blank" }, opener: {}, closed: false, close: vi.fn() }) as unknown as Window & { close: ReturnType<typeof vi.fn> };
 
 const flush = () => act(async () => void (await vi.advanceTimersByTimeAsync(0)));
-async function render(node = <ChatTab />) {
+async function render(node = <ConnectTestPage id="teams" />) {
   await act(async () => {
     root.render(
       <ToastProvider>
@@ -84,7 +84,8 @@ describe("TeamsCard", () => {
   it("is not drawn while the tenant has no app", async () => {
     configured = false;
     await render();
-    expect(host.textContent).not.toContain("Microsoft Teams");
+    expect(button(t("teams.connect"))).toBeUndefined();
+    expect(host.textContent).not.toContain(t("teams.unconfigured"));
   });
 
   it("offers the sign-in and shows the account to confirm once it comes back", async () => {
@@ -100,7 +101,7 @@ describe("TeamsCard", () => {
     teams = PENDING;
     await act(async () => void (await vi.advanceTimersByTimeAsync(3000)));
     expect(host.textContent).toContain(t("teams.confirm_question", { account: "Alice · alice@example.com" }));
-    expect(host.textContent).toContain(t("conn.disconnected"));
+    expect(host.querySelector("h3")!.textContent).toBe("Microsoft Teams" + t("connpage.state_confirm"));
   });
 
   it("closes the blank tab and says so when the start fails or the network does", async () => {
@@ -132,7 +133,7 @@ describe("TeamsCard", () => {
   it("finishes waiting when the account was already confirmed in the other tab", async () => {
     vi.spyOn(window, "open").mockReturnValue(fakeTab());
     apiJSONMock.mockResolvedValue({ authorize_url: "https://login.example.com/authorize" });
-    await render(<StrictMode><ChatTab /></StrictMode>);
+    await render(<StrictMode><ConnectTestPage id="teams" /></StrictMode>);
     await act(async () => button(t("teams.connect"))!.click());
     teams = { connected: true, connectedAt: 5, account: { name: "Alice" } };
     await act(async () => void (await vi.advanceTimersByTimeAsync(3000)));
@@ -158,7 +159,7 @@ describe("TeamsCard", () => {
   it("does not show an ended sign-in as connected", async () => {
     teams = { connected: true, signInAgain: true, account: { name: "Bob" } };
     await render();
-    expect(host.textContent).toContain(t("teams.sign_in_again"));
+    expect(host.textContent).toContain(t("connpage.state_sign_in"));
     expect(button(t("teams.reconnect"))).toBeTruthy();
   });
 

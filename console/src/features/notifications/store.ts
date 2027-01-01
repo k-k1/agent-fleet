@@ -220,7 +220,7 @@ export async function openNotificationTarget(n: FleetNotification, split: boolea
   }
   // The Teams sign-in ended while a channel was watched: the card in Settings signs in again.
   if (n.kind === "teams-signin-ended") {
-    useSettingsUI.getState().openSettings("chat");
+    useSettingsUI.getState().openSettings("teams");
     return { opened: true };
   }
   // A handoff received from another member (docs/log/77). Its destination is the shared view,

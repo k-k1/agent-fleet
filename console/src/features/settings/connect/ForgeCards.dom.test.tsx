@@ -19,7 +19,7 @@ vi.mock("../../../core/api/client.ts", () => ({
   setTenant: () => {},
 }));
 
-const { GitTab } = await import("./GitTab.tsx");
+const { ConnectTestPage } = await import("../../../test/ConnectTestPage.tsx");
 const { useWorkspaceStore } = await import("../../../core/store/workspace.ts");
 const { ToastProvider } = await import("../../../ui/ToastProvider.tsx");
 const { ConfirmProvider } = await import("../../../ui/ConfirmProvider.tsx");
@@ -38,7 +38,7 @@ async function render(): Promise<void> {
     root!.render(
       <ToastProvider>
         <ConfirmProvider>
-          <GitTab />
+          <ConnectTestPage id="forges" />
         </ConfirmProvider>
       </ToastProvider>,
     );
@@ -46,12 +46,8 @@ async function render(): Promise<void> {
   await settle();
 }
 
-// Scoped to the forge cards: the GitHub card's "connect with a token" also contains the
-// connect label.
 const button = (label: string) =>
-  [...host.querySelectorAll<HTMLButtonElement>('[data-settings-target="forge"] button, [data-settings-target="gitlab"] button, [data-settings-target="gitea"] button')].find(
-    (b) => (b.textContent || "").trim() === label || (b.querySelector(".p-opt-t")?.textContent || "") === label,
-  );
+  [...host.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === label || (b.querySelector(".p-opt-t")?.textContent || "") === label);
 
 async function type(input: HTMLInputElement, value: string) {
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
@@ -63,7 +59,7 @@ async function type(input: HTMLInputElement, value: string) {
 
 async function fill(kind: "GitLab" | "Gitea / Forgejo", url: string | null, token: string) {
   await act(async () => button(kind)!.click());
-  const [urlInput, tokenInput] = [...host.querySelectorAll<HTMLInputElement>('[data-settings-target] .p-body .flow input')].slice(-2);
+  const [urlInput, tokenInput] = [...host.querySelectorAll<HTMLInputElement>('.p-body .flow input')].slice(-2);
   if (url !== null) await type(urlInput, url);
   await type(tokenInput, token);
   await act(async () => button(t("conn.connect"))!.click());
@@ -104,8 +100,6 @@ describe("GitLab / Gitea cards", () => {
       { host: "git.example.test", kind: "gitea", base_url: "https://git.example.test", connected: true },
     ];
     await render();
-
-    expect(host.querySelector('[data-settings-target="forge"] .p-badge .codicon-server[aria-hidden="true"]')).not.toBeNull();
 
     for (const [kind, label] of [["gitlab", "GitLab"], ["gitea", "Gitea / Forgejo"]]) {
       const icon = `.bi-service-${kind}[aria-hidden="true"]`;
@@ -282,20 +276,20 @@ describe("GitLab / Gitea cards", () => {
     expect(apiJSONMock).toHaveBeenCalledTimes(1);
   });
 
-  const card = (kind: "gitlab" | "gitea") => host.querySelector(`[data-settings-target="${kind}"]`)!;
-  const tokenLinks = (kind: "gitlab" | "gitea") =>
-    [...card(kind).querySelectorAll<HTMLAnchorElement>("a.p-issue")].map((a) => [a.textContent, a.href]);
+  /** The box that adds a server, which stands alone while none is connected. */
+  const adding = () => host.querySelector(".conn-box")!;
+  const tokenLinks = () => [...adding().querySelectorAll<HTMLAnchorElement>("a.p-issue")].map((x) => [x.textContent, x.href]);
 
   it("prefills `api` on the GitLab token page unless the member picks the narrow link", async () => {
     await render();
     await act(async () => button("GitLab")!.click());
 
     const page = "https://gitlab.com/-/user_settings/personal_access_tokens?name=Agent+Fleet&scopes=";
-    expect(tokenLinks("gitlab")).toEqual([
+    expect(tokenLinks()).toEqual([
       [t("git.forge_gitlab_link_api"), `${page}api`],
       [t("git.forge_gitlab_link_narrow"), `${page}read_api,read_repository,write_repository`],
     ]);
-    const hint = card("gitlab").querySelector(".p-hint")!;
+    const hint = adding().querySelector(".p-hint")!;
     expect(hint.textContent).toContain(t("git.forge_gitlab_scopes_note"));
     expect([...hint.querySelectorAll("code")].map((c) => c.textContent)).toEqual(["api", "read_api", "read_repository", "write_repository"]);
   });
@@ -303,10 +297,10 @@ describe("GitLab / Gitea cards", () => {
   it("names the issue scopes on the Gitea / Forgejo card", async () => {
     await render();
     await act(async () => button("Gitea / Forgejo")!.click());
-    await type(card("gitea").querySelector<HTMLInputElement>(".p-body .flow input")!, "https://git.example.test/forge");
+    await type(adding().querySelector<HTMLInputElement>(".p-body .flow input")!, "https://git.example.test/forge");
 
-    expect(tokenLinks("gitea")).toEqual([[t("provider.issue_link"), "https://git.example.test/forge/user/settings/applications"]]);
-    const codes = [...card("gitea").querySelectorAll(".p-hint code")].map((c) => c.textContent);
+    expect(tokenLinks()).toEqual([[t("provider.issue_link"), "https://git.example.test/forge/user/settings/applications"]]);
+    const codes = [...adding().querySelectorAll(".p-hint code")].map((c) => c.textContent);
     expect(codes).toEqual(["read:user", "write:repository", "write:issue", "read:issue"]);
   });
 

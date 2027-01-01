@@ -58,7 +58,7 @@ Agent Fleet の機能、必要なロール、Console 上の場所を確認でき
 | サインイン済みの `gh`・`bkt`・`glab`・`tea` をセッションで使う | メンバー | どのセッションでも | [GitHub の CLI を使う](../user/integrations/github-cli.ja.md)、[Bitbucket の CLI を使う](../user/integrations/bitbucket-cli.ja.md)、[GitLab と Gitea の CLI を使う](../user/integrations/gitlab-gitea-cli.ja.md)。サインイン済みの CLI の一覧は [コマンド](cli/README.ja.md#cli-の認証) |
 | サインイン済みの `jira` をセッションで使う | メンバー | どのセッションでも | [Jira を使う](../user/integrations/jira.ja.md) |
 | サインイン済みの `confluence`（Jira の接続）をセッションで使う | メンバー | どのセッションでも | [Confluence を使う](../user/integrations/confluence.ja.md) |
-| Microsoft Teams のチャネルとチャットを読み、確認のうえで投稿・送信・返信する | メンバー | 設定 → チャット連携、そのあとどのセッションでも | [Microsoft Teams を使う](../user/integrations/teams.ja.md) |
+| Microsoft Teams のチャネルとチャットを読み、確認のうえで投稿・送信・返信する | メンバー | 設定 → 接続 → Microsoft Teams、そのあとどのセッションでも | [Microsoft Teams を使う](../user/integrations/teams.ja.md) |
 | Teams のチャネルでの自分へのメンションを、セッションにウォッチさせる。返信はカードで確認するか、一度許可すればカードなし（Claude Code のターミナル（CLI）） | メンバー | Teams のツールを使えるセッションに頼む。カードなしの返信にはテナント設定での許可が必要 | [Microsoft Teams を使う](../user/integrations/teams.ja.md#チャネルでのメンションをウォッチさせる) |
 | スケジュールが Teams のチャネルまたはスレッド 1 つに、確認なしで投稿することを許可する（Claude Code のターミナル（CLI）） | メンバー | スケジュール → 詳細・編集 | [Microsoft Teams を使う](../user/integrations/teams.ja.md#スケジュールに自動で投稿させる) |
 | Jira コメントの編集と削除（`jira issue comment edit` / `delete`）| メンバー | どのセッションでも | [Jira を使う](../user/integrations/jira.ja.md#エージェントに頼む) |
@@ -105,7 +105,7 @@ Agent Fleet の機能、必要なロール、Console 上の場所を確認でき
 | 推論エンジンの稼働状況（チャット用と画像生成用のピル） | メンバー | 画面最上部のバー | [lcpp を使う](../user/agents/lcpp.ja.md) |
 | アシスタントチャット | メンバー | アシスタント | [アシスタントに質問する](../user/chat/assistant.ja.md) |
 | アシスタントの毎日のまとめ・日中のメッセージと「やること」（対応待ちの内容を確認し、その場で開始・回答） | メンバー | アシスタント → アシスタント | [対応待ちの内容を確認する](../user/chat/assistant.ja.md#対応待ちの内容を確認する) |
-| チャットブリッジ（Discord / Slack）| メンバー | 設定 → チャット連携 | [Discord・Slack とつなぐ](../user/integrations/chat-bridge.ja.md) |
+| チャットブリッジ（Discord / Slack）| メンバー | 設定 → 接続 → Slack・Discord | [Discord・Slack とつなぐ](../user/integrations/chat-bridge.ja.md) |
 | 返信候補 | メンバー | ミラーの入力欄 | [セッションに返事をする](../user/sessions/reply.ja.md#返信サジェストを使う) |
 | 削除ロック | メンバー | セッションの ⋯ メニュー | [終わったセッションを片付ける](../user/sessions/cleanup.ja.md#削除ロックをかける) |
 | クリーンアップとごみ箱 | メンバー | クリーンアップ | [終わったセッションを片付ける](../user/sessions/cleanup.ja.md#まとめて片付けるクリーンアップ) |
@@ -126,7 +126,7 @@ Agent Fleet の機能、必要なロール、Console 上の場所を確認でき
 | エージェント自身のメモリのバージョン管理 | メンバー | メモリのスナップショット（[スナップショットでメモリを戻す](../user/memory/snapshots.ja.md)） |
 | 外部エージェントからの Agent Fleet メモリの利用（デフォルトではオフ）| メンバー | エージェントメモリ → 設定（[外部のエージェントからメモリを使う](../user/memory/external.ja.md)） |
 | Muse Code の contributor モード（デフォルトではオフ）| メンバー | エージェント → Muse Code → 動作（[Muse Code を接続する](../user/agents/muse.ja.md#動作設定)）
-| Git ホスティングの接続 | メンバー | Git ホスティング |
+| Git ホスティングの接続 | メンバー | 接続 |
 | 内部リポジトリ | メンバー | 内部リポジトリ |
 | AWS プロファイルと SSM | メンバー | AWS プロファイル/SSM（[AWS SSO を使う](../user/integrations/aws-sso.ja.md)、[SSM で EC2 にログインする](../user/integrations/aws-ssm.ja.md)） |
 | Google Cloud のプロファイル | メンバー | Google Cloud（[Google Cloud を使う](../user/integrations/gcloud.ja.md)） |

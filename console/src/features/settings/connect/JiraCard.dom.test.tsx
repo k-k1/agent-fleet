@@ -18,7 +18,7 @@ vi.mock("../../../core/api/client.ts", () => ({
   setTenant: () => {},
 }));
 
-const { TrackerTab } = await import("./TrackerTab.tsx");
+const { ConnectTestPage } = await import("../../../test/ConnectTestPage.tsx");
 const { useWorkspaceStore } = await import("../../../core/store/workspace.ts");
 const { ToastProvider } = await import("../../../ui/ToastProvider.tsx");
 // A connected card renders the disconnect button, which requires useConfirm.
@@ -34,7 +34,7 @@ async function render(): Promise<void> {
     root!.render(
       <ToastProvider>
         <ConfirmProvider>
-          <TrackerTab />
+          <ConnectTestPage id="jira" />
         </ConfirmProvider>
       </ToastProvider>,
     );
@@ -63,7 +63,7 @@ afterEach(() => {
   host.remove();
 });
 
-describe("TrackerTab", () => {
+describe("the page of Jira", () => {
   it("disables the OAuth button and states why when no app is registered", async () => {
     apiMock.mockImplementation((p: string) => {
       if (p === "api/git-oauth") return Promise.resolve({ jira: { configured: false } });
@@ -142,6 +142,7 @@ describe("TrackerTab", () => {
     );
     await render();
     expect(text().includes(t("tracker.jira_software_missing"))).toBe(shown);
+    expect(host.querySelector("h3")!.textContent).toBe("Jira / Confluence" + t(shown ? "connpage.state_permission" : "conn.connected"));
   });
 
   it.each([
@@ -185,6 +186,6 @@ describe("TrackerTab", () => {
     useWorkspaceStore.setState({ state: "stopped" });
     apiMock.mockResolvedValue({ jira: { configured: true } });
     await render();
-    expect(text()).toContain(t("ops.ws_required_title"));
+    expect(text()).toContain(t("provpage.ws_required"));
   });
 });

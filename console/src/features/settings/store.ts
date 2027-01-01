@@ -7,6 +7,7 @@
 // are pushed by SettingsScreen as layers of useBackClose.
 import { create } from "zustand";
 import { pageFor } from "./agents/agentPages.ts";
+import { connectPageFor } from "./connect/connectPages.ts";
 
 // Each of the three (personal / tenant / deployment) remembers where it was left in localStorage, so
 // reopening lands there. First-ever open (nothing stored) uses the entrance: display for the
@@ -270,7 +271,7 @@ export const useSettingsUI = create<SettingsUIStore>((set, get) => ({
     // "connections" is a legacy alias for "agents" (the old connections tab was folded into it).
     // No explicit section → restore the last-opened one (localStorage), else display.
     const asked = section === "connections" ? "agents" : section || lastSection() || "display";
-    const moved = pageFor(asked, opts?.target);
+    const moved = pageFor(asked, opts?.target) ?? connectPageFor(asked, opts?.target);
     const to = moved?.section ?? asked;
     show(
       { area: "personal", section: to },

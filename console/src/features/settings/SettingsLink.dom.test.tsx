@@ -111,7 +111,7 @@ describe("with a sign-in return in the same URL", () => {
   it("does not change either return when there is no link", async () => {
     setTeamsSameTab(true);
     await load("/?teams_oauth=ok");
-    expect(state()).toMatchObject({ settingsOpen: true, settingsSection: "chat", settingsItem: null });
+    expect(state()).toMatchObject({ settingsOpen: true, settingsSection: "teams", settingsItem: null });
     act(() => state().closeSettings());
     act(() => root.unmount());
     root = createRoot(host);

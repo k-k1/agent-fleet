@@ -1,6 +1,6 @@
 ---
 audience: "anyone who wants agents to work with GitHub pull requests"
-source_of_truth: "the gh command in a session (Agent Fleet's wrapper) and the Console's Settings > \"Git hosting\""
+source_of_truth: "the gh command in a session (Agent Fleet's wrapper) and the Console's Settings > Connections > \"GitHub\""
 ---
 
 # Use the GitHub CLI
@@ -13,7 +13,7 @@ Connect GitHub so agents can create, read, and comment on pull requests and chec
 
 ## Prerequisites
 
-Connect GitHub (github.com) in **⚙ Settings → "Git hosting"**. It shares the same connection git uses to clone and push; see [Connect a Git service](../code/connect-git.md#connect-github).
+Connect GitHub (github.com) in **⚙ Settings → Connections → "GitHub"**. It shares the same connection git uses to clone and push; see [Connect a Git service](../code/connect-git.md#connect-github).
 
 - GitHub Enterprise cannot be connected from Settings; configure it manually under [Use your own setup](#use-your-own-setup).
 
@@ -73,7 +73,7 @@ When you configure tokens or logins yourself, `gh` uses them instead.
 
 ### `gh` says you are not logged in
 
-No connection exists, or the connection is no longer valid. Check that the GitHub card in **⚙ Settings → "Git hosting"** reads "**Connected**".
+No connection exists, or the connection is no longer valid. Check that the GitHub card in **⚙ Settings → Connections → "GitHub"** reads "**Connected**".
 
 - If the card shows "GitHub could not renew this connection: …", disconnect and connect again.
 - While `GH_TOKEN` or `GITHUB_TOKEN` is set, the Agent Fleet connection is bypassed.

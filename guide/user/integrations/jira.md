@@ -1,6 +1,6 @@
 ---
 audience: "anyone who wants agents to work with Jira issues"
-source_of_truth: "the jira command in a session (Agent Fleet's wrapper) and the Console's Settings > \"Issue tracker\""
+source_of_truth: "the jira command in a session (Agent Fleet's wrapper) and the Console's Settings > Connections > \"Jira / Confluence\""
 ---
 
 # Use Jira
@@ -13,7 +13,7 @@ Connect Jira so agents can read, create, comment on, and transition issues with 
 
 ## Prerequisites
 
-Connect Jira in **⚙ Settings → "Issue tracker"**. See [Connect an issue tracker](issue-tracker.md#connect-jira) for the steps.
+Connect Jira in **⚙ Settings → Connections → "Jira / Confluence"**. See [Connect an issue tracker](issue-tracker.md#connect-jira) for the steps.
 
 - Both OAuth and API tokens are supported. API tokens must be classic tokens ("Create API token"); scoped tokens are rejected.
 - Only Jira Cloud (`….atlassian.net`) can be connected from Settings. For Jira Data Center, see [Use Jira Data Center](#use-jira-data-center).
@@ -67,7 +67,7 @@ jira -c ~/.config/agent-fleet/jira/other-board.yml sprint list
 ```
 
 > [!NOTE]
-> With an OAuth connection, the tenant's Atlassian app requires the Jira Software scopes. Without them, the Jira card in Settings → "Issue tracker" shows "**Boards, sprints and epics: not available.**", and those commands and `jira init` fail. Ask a tenant administrator to add the scopes, then reconnect Jira.
+> With an OAuth connection, the tenant's Atlassian app requires the Jira Software scopes. Without them, the Jira card in Settings → Connections → "Jira / Confluence" shows "**Boards, sprints and epics: not available.**", and those commands and `jira init` fail. Ask a tenant administrator to add the scopes, then reconnect Jira.
 
 ## Have agents use the Atlassian MCP tool
 
@@ -93,7 +93,7 @@ jira issue view PROJ-1 --comments 5
 
 ### "the Jira connection is unusable"
 
-The connection has expired or been revoked. Reconnect Jira in **⚙ Settings → "Issue tracker"**.
+The connection has expired or been revoked. Reconnect Jira in **⚙ Settings → Connections → "Jira / Confluence"**.
 
 ### Creating an issue exited with status 3
 

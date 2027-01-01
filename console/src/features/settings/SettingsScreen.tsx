@@ -61,7 +61,7 @@ import { isIdle, isNamed, pageOffer, pageState, useAgentAccess, type AgentAccess
 import { isAgentPage, isCatalogPage, isProviderPage } from "./agents/agentPages.ts";
 import { AgentStateLabel } from "./agents/AgentStateLabel.tsx";
 import { AGENT_SECTIONS } from "./items/agents.ts";
-import { PROVIDER_SECTIONS } from "./items/connections.ts";
+import { CONNECT_SECTIONS, PROVIDER_SECTIONS } from "./items/connections.ts";
 import { itemText } from "./items/title.ts";
 import type { ItemText } from "./items/types.ts";
 import { ProviderPage } from "./credentials/ProviderPage.tsx";
@@ -73,12 +73,16 @@ import { AiAssistTab } from "./personal/AiAssistTab.tsx";
 import { InstructionsTab } from "./personal/InstructionsTab.tsx";
 import { SkillsTab } from "./personal/SkillsTab.tsx";
 import { TtsTab } from "./personal/TtsTab.tsx";
-import { GitTab } from "./connect/GitTab.tsx";
+import { ConnectPage } from "./connect/ConnectPage.tsx";
+import { AddConnectionPage } from "./connect/AddConnectionPage.tsx";
+import { ConnectFilter, type ConnectShow } from "./connect/ConnectFilter.tsx";
+import { ConnectStateLabel } from "./connect/ConnectStateLabel.tsx";
+import { useConnectAccess, type ConnectAccess } from "./connect/connectAccess.ts";
+import { connectState, isListed, needsAttention, type ConnectState } from "./connect/connectState.ts";
+import { ADD_CONNECTION, CONNECT_GROUPS, connectPageFor, isConnectPage, type ConnectGroup } from "./connect/connectPages.ts";
 import { SsmTab } from "./workspace/SsmTab.tsx";
 import { GcpTab } from "./workspace/GcpTab.tsx";
 import { OpsTab } from "./connect/OpsTab.tsx";
-import { TrackerTab } from "./connect/TrackerTab.tsx";
-import { ChatTab } from "./chat/ChatTab.tsx";
 import { McpTabForMember } from "./mcp/McpTab.tsx";
 import { TokensTab } from "./connect/TokensTab.tsx";
 // Workspace SSH (ADR 0152) is inbound like the tokens but is not MCP, so it is its own tab. The rail
@@ -115,6 +119,9 @@ const SCOPES: [Scope, MsgKey][] = [
   ["deployment", "set.scope_deployment"],
   ["reports", "set.scope_reports"],
 ];
+
+const connectItems = (group: ConnectGroup): [string, ItemText][] =>
+  CONNECT_SECTIONS.filter((s) => (CONNECT_GROUPS[group] as readonly string[]).includes(s.key)).map((s) => [s.key, s.label]);
 
 // Rail groups. Each item = [section key, label]. Order here IS the rail order.
 // Exported for settingsRail.dom.test.tsx: which group a section sits in is a decision, not an
@@ -184,15 +191,27 @@ export const GROUPS: { key: string; scope: Scope; label: string; items: [string,
     items: PROVIDER_SECTIONS.map((s) => [s.key, s.label]),
   },
   {
-    key: "connections",
+    // Where the scope opens: what is not connected is behind it (ADR 0162 decision 8). It stands above the
+    // groups, without a heading.
+    key: "connectadd",
     scope: "connections",
-    label: "set.group_connections",
+    label: "",
+    items: [[ADD_CONNECTION, "connpage.add"]],
+  },
+  // A page per service. The rail shows those connected, or not known to be not (connectGroups).
+  { key: "connectgit", scope: "connections", label: "connpage.group_git", items: connectItems("connectgit") },
+  { key: "connecttalk", scope: "connections", label: "connpage.group_talk", items: connectItems("connecttalk") },
+  {
+    key: "connectops",
+    scope: "connections",
+    label: "connpage.group_ops",
+    items: [["ops", "set.tab_ops"]],
+  },
+  {
+    key: "connectcloud",
+    scope: "connections",
+    label: "connpage.group_cloud",
     items: [
-      ["git", "set.tab_git"],
-      ["ops", "set.tab_ops"],
-      ["tracker", "set.tab_tracker"],
-      ["chat", "set.tab_chat"],
-      ["mcp", "set.tab_mcp"],
       // AWS SSM registers an SSO profile and the hosts to log into — an external
       // connection like the ones above it, not a property of the workspace.
       ["ssm", "set.tab_ssm"],
@@ -201,8 +220,14 @@ export const GROUPS: { key: string; scope: Scope; label: string; items: [string,
     ],
   },
   {
+    key: "connecttools",
+    scope: "connections",
+    label: "connpage.group_tools",
+    items: [["mcp", "set.tab_mcp"]],
+  },
+  {
     // Inbound: what drives this Workspace from outside (PATs and OAuth-connected apps via /mcp,
-    // and the computers that connect over SSH). Kept out of "connections", whose every other tab
+    // and the computers that connect over SSH). Apart from the groups above, whose every page
     // is outbound. The section key stays "tokens" so openSettings("tokens") and the remembered
     // tab keep working.
     key: "outside",
@@ -269,6 +294,29 @@ const railGroups = (groups: RailGroup[], access: AgentAccess): RailGroup[] =>
       { ...g, key: "agentpages-other", label: "set.group_agents_other", items: items.filter(idle) },
     ].filter((x) => x.items.length > 0);
   });
+/** The services that are connected, or not known to be not; narrowed, those that need the member, alone. */
+const connectGroups = (groups: RailGroup[], access: ConnectAccess, show: ConnectShow): RailGroup[] =>
+  groups
+    .map((g) => ({
+      ...g,
+      items: g.items.filter(([key]) => {
+        if (!isConnectPage(key)) return show === "all";
+        const state = connectState(key, access);
+        return show === "all" ? isListed(state) : needsAttention(state);
+      }),
+    }))
+    .filter((g) => g.items.length > 0);
+/** A section key from before its page was split, as browsers still hold it, in today's terms. */
+const todaysPage = (section: string): string => connectPageFor(section, undefined)?.section ?? section;
+/** Why it is not known whether a service needs the member, or null. The default identity never does. */
+const unreadState = (key: string, access: ConnectAccess) => {
+  const state = isConnectPage(key) && key !== "gitidentity" ? connectState(key, access) : null;
+  return state?.is === "unknown" ? state.why : null;
+};
+/** Whether a link may look for its setting on the page. Until the state is known the page draws nothing of the
+ *  service, or keeps what it drew hidden, so the link waits. Of a read that failed the page says so itself, with a
+ *  retry. */
+const connectOffer = (state: ConnectState): boolean | null => (state.is === "absent" ? false : state.is === "unknown" && state.why !== "stopped" ? null : true);
 /** Whether going from `here` to `to` leaves what the member typed where it is. */
 const stays = (here: SettingsPlace, to: SettingsPlace): boolean => {
   if (here.area !== to.area || here.section !== to.section) return false;
@@ -294,9 +342,10 @@ export function SettingsScreen() {
   const area = useSettingsUI((s) => s.settingsArea);
   // Initial section comes from the store (a requested deep-link, else the restored
   // last-opened one, else Display). Guard against a stale stored key from an older build.
-  const [asked, setAsked] = useState(
-    ALL_SECTIONS.includes(settingsSection) ? settingsSection : "display",
-  );
+  const [asked, setAsked] = useState(() => {
+    const first = todaysPage(settingsSection);
+    return ALL_SECTIONS.includes(first) ? first : "display";
+  });
   // A page this deployment is known not to have has no rail item to stand on and could be an empty
   // pane: the first page of its scope is shown for it. Only what is shown changes. `asked` is what is
   // remembered, so a page missing now, or whose answer could not be read, is back once it is offered.
@@ -306,9 +355,13 @@ export function SettingsScreen() {
   // Asked only while the scope is shown: it is a reason to wake no other page.
   const access = useAgentAccess(area === "personal" && scopeOf(asked) === "agents");
   const engines = useEnginesStore((s) => s.rows);
+  const connect = useConnectAccess(area === "personal" && scopeOf(asked) === "connections", asked);
+  const [show, setShow] = useState<ConnectShow>("all");
   const missing =
     isCatalogPage(asked)
       ? pageOffer(asked, access.catalog) === "absent"
+      : isConnectPage(asked)
+      ? connectState(asked, connect).is === "absent"
       : asked === "cost"
       ? !!costProfile && !costProfile.available
       : asked === "preview"
@@ -402,7 +455,9 @@ export function SettingsScreen() {
             ? whoamiKnown
               ? homeWipe
               : null
-            : true;
+            : isConnectPage(section)
+              ? connectOffer(connectState(section, connect))
+              : true;
   const linkMiss = useSettingsItemLink(contentRef, section, offered);
 
   // Remember the last-opened section (localStorage) so reopening lands here; the store's
@@ -449,12 +504,16 @@ export function SettingsScreen() {
       });
       return;
     }
-    const last = lastScopeSection(k);
+    const last = todaysPage(lastScopeSection(k));
     // A phone stays on the list, which now has this scope's pages.
     go(ALL_SECTIONS.includes(last) && scopeOf(last) === k ? last : firstPage(k), false);
   };
-  const groups = org ? org.groups : railGroups(GROUPS.filter((g) => g.scope === scope), access);
-  const current = org ? org.shown : section;
+  const scopeGroups = GROUPS.filter((g) => g.scope === scope);
+  const inConnections = !org && scope === "connections";
+  const groups = org ? org.groups : inConnections ? connectGroups(scopeGroups, connect, show) : railGroups(scopeGroups, access);
+  // A service that is not in the list stands behind the entry that adds it.
+  const unlisted = inConnections && isConnectPage(section) && !isListed(connectState(section, connect));
+  const current = org ? org.shown : unlisted ? ADD_CONNECTION : section;
   // A phone's bar does not hold every scope: bring the one shown into it. Only the bar is scrolled,
   // which scrollIntoView does not promise.
   const scopesRef = useRef<HTMLElement>(null);
@@ -513,23 +572,36 @@ export function SettingsScreen() {
               onLink={openSettingsItem}
             >
               {org?.railHead}
+              {inConnections && (
+                <ConnectFilter
+                  show={show}
+                  onShow={setShow}
+                  phase={scopeGroups.flatMap((g) => g.items).map(([key]) => unreadState(key, connect)).find(Boolean) ?? "ok"}
+                  found={groups.length}
+                  unread={scopeGroups
+                    .flatMap((g) => g.items)
+                    .filter(([key]) => (isConnectPage(key) ? unreadState(key, connect) : key !== ADD_CONNECTION && inRail(key)))
+                    .map(([, label]) => itemText(tr, label))}
+                />
+              )}
               {groups.map((g) => (
                 <div key={g.key} className="settings-rail-group">
-                  {/* A group alone in its scope is named by the scope. */}
-                  {groups.length > 1 && g.label && <div className="settings-rail-head">{tr(g.label as MsgKey)}</div>}
+                  {/* A group alone in its scope is named by the scope. One that the filter left alone is not. */}
+                  {(groups.length > 1 || inConnections) && g.label && <div className="settings-rail-head">{tr(g.label as MsgKey)}</div>}
                   {g.items
                     .filter(([key]) => !!org || inRail(key))
                     .map(([key, label]) => (
                       <button
                         key={key}
                         type="button"
-                        className={"settings-rail-item" + (current === key ? " settings-rail-item--active" : "") + (!org && isCatalogPage(key) ? " settings-rail-item--state" : "")}
+                        className={"settings-rail-item" + (current === key ? " settings-rail-item--active" : "") + (!org && (isCatalogPage(key) || isConnectPage(key)) ? " settings-rail-item--state" : "")}
                         data-section={org ? `${org.pagesOf}.${key}` : key}
-                        aria-current={current === key ? "page" : undefined}
+                        aria-current={current === key && !unlisted ? "page" : undefined}
                         onClick={() => (org ? org.pick(key) : pick(key))}
                       >
                         {itemText(tr, label as ItemText)}
                         {!org && isCatalogPage(key) && <AgentStateLabel state={pageState(key, access, engines)} />}
+                        {!org && isConnectPage(key) && <ConnectStateLabel state={connectState(key, connect)} />}
                       </button>
                     ))}
                 </div>
@@ -557,6 +629,13 @@ export function SettingsScreen() {
                     {section === "agents" && <AgentsOverview access={access} />}
                     {isAgentPage(section) && <AgentPage key={section} kind={section} access={access} />}
                     {isProviderPage(section) && <ProviderPage key={`provider:${section}`} id={section} access={access} />}
+                    {section === "addconnection" && (
+                      <AddConnectionPage
+                        access={connect}
+                        groups={scopeGroups.filter((g) => g.label).map((g) => ({ ...g, items: g.items.filter(([key]) => inRail(key)) }))}
+                      />
+                    )}
+                    {isConnectPage(section) && <ConnectPage key={`connect:${section}`} id={section} access={connect} />}
                     {section === "sessions" && <SessionsTab />}
                     {section === "imagegen" && <ImagegenTab />}
                     {section === "assistant" && <AssistantTab />}
@@ -566,7 +645,6 @@ export function SettingsScreen() {
                     {section === "tts" && <TtsTab />}
                     {section === "notifications" && <NotificationsTab />}
                     {section === "limits" && <LimitBoardView />}
-                    {section === "git" && <GitTab />}
                     {section === "usage" && <UsageView />}
                     {section === "subscription" && <LimitHistoryView />}
                     {section === "cost" && costProfile?.available && <MyCloudCostView />}
@@ -586,8 +664,6 @@ export function SettingsScreen() {
                     {section === "ssm" && <SsmTab />}
                     {section === "gcp" && <GcpTab />}
                     {section === "ops" && <OpsTab />}
-                    {section === "tracker" && <TrackerTab />}
-                    {section === "chat" && <ChatTab />}
                     {section === "mcp" && <McpTabForMember />}
                     {section === "tokens" && <TokensTab />}
                     {section === "ssh" && <SshDevices />}

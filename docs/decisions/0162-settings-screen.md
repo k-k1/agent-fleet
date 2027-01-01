@@ -4,7 +4,7 @@ English | [日本語](0162-settings-screen.ja.md)
 
 - Status: **accepted** (2026-12-30). The owner decided the two questions that shape it: a full-screen screen instead of dialogs (decision 1), and sign-ins on the agent's page (decision 4). The rest follows the prototype the owner tried and is the recommended option. It is built in the issues below
 - Tracking: #7483
-- Follow-ups: #7484, #7485, #7486, #7487, #7488, #4170
+- Follow-ups: #7484, #7485, #7486, #7487, #7488, #7569, #4170
 - Changes: [0138](0138-model-credentials.md) D16 (the two personal pages, "Model credentials" and "Agents") / [0160](0160-settings-links-backup-assistant.md) decisions 1, 2 and 6 (tenant and deployment items join the list)
 
 ## Context
@@ -44,6 +44,13 @@ Thirteen similar tools were compared from their documentation in December 2026 (
    - It is for reading and moving around. Pressing a name opens its page; nothing is connected by drawing.
    - It comes from the live catalogue. What a policy forbids is absent (0138 D10a), and everything the diagram says is also in the table.
 7. **How a change is saved shows in the page.** A single control saves at once. A form with several fields that belong together saves as one, and leaving it with unsaved input asks first.
+8. **Each connected service has its own page in the Connections scope, and the list shows its state.** Git hosting alone was one page of six cards, and a sign-in that had expired showed only after opening the right page.
+   - The list has the services that are connected or need attention, with the state in words next to the name, or the number of entries where a service holds several. The others are behind one entry, "Add a connection", in the same groups. The owner chose this over listing everything and hiding the rest with a filter (2027-01-01): a member uses a few of the services, and the list stays as long as what they use.
+   - A state that is not known (workspace stopped, still checking, could not be read) keeps the service in the list. It is never shown as "not connected" and never moved to "Add a connection", because that would invite a second sign-in. What the tenant does not offer is absent.
+   - The list is drawn at once and each state fills in as its read answers. One read can take more than 10 seconds on a real deployment.
+   - A page always has this order: state and account, ways to connect, the settings of this connection, what uses it. The settings appear once it is connected.
+   - The list can be narrowed to what needs attention. What the filter cannot judge it names, so that an empty list is not read as "all is well".
+   - Item ids stay. The former section keys (`git`, `chat`, `tracker`) lead to the service a link names, and without one to its group under "Add a connection", which also names the services that are in the list already.
 
 0138's route ids, policy, enforcement, "Use for" and the tenant and Admin "Model access" pages stay as they are. So does the launch dialog.
 
@@ -54,7 +61,8 @@ Thirteen similar tools were compared from their documentation in December 2026 (
 3. Search (#7486). It works in the present dialogs and is useful before the screen exists.
 4. The full-screen screen, with today's pages moved as they are (#7487).
 5. The agents' pages, the shared providers and the overview (#7488), in that order. With the first, the scope already opens on "Connection status", as a table, and "Model credentials" holds only what several agents can use.
-6. "Use for" (#4170), at which point the shared provider's list can be changed.
+6. One page per connected service (#7569): first the list with Git, chat and issues, then operations, cloud, tools and access from outside.
+7. "Use for" (#4170), at which point the shared provider's list can be changed.
 
 Moving first and redrawing afterwards keeps each change small enough to check. The order of items and the shared parts of the other pages follow page by page.
 
@@ -70,6 +78,6 @@ Moving first and redrawing afterwards keeps each change small enough to check. T
 ## Consequences
 
 - Every new item in tenant settings and Admin needs an entry in the list, as personal ones already do under 0160.
-- The section keys `agents` and `credentials`, stored in browsers and used by existing callers, have to keep leading somewhere useful.
+- The section keys `agents`, `credentials`, `git`, `chat` and `tracker`, stored in browsers and used by existing callers, have to keep leading somewhere useful.
 - The user guide pages that name the dialogs or "Model credentials" change with steps 4 and 5.
 - An agent's page is long for agents with many settings. In the prototype the longest pages were about 1,600 px, against about 2,800 px for today's page of all agents.

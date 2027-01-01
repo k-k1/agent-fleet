@@ -65,9 +65,10 @@ describe("searchSettings", () => {
     for (const locale of ["ja", "en"]) {
       setLocale(locale);
       const found = ids("GitHub");
-      // The connection is named so; the page of GitHub Copilot, earlier in the rail, only contains it.
-      expect(found.slice(0, 2)).toEqual(["git.github", "page:copilot"]);
-      expect(found.filter((x) => x !== "git.github")).toEqual(ids("GitHu").filter((x) => x !== "git.github"));
+      // The connection and its page are named so; the page of GitHub Copilot, earlier in the rail, only contains it.
+      const named = ["page:github", "git.github"];
+      expect(found.slice(0, 3)).toEqual([...named, "page:copilot"]);
+      expect(found.filter((x) => !named.includes(x))).toEqual(ids("GitHu").filter((x) => !named.includes(x)));
       expect(ids("　ｇｉｔｈｕｂ ")).toEqual(found);
     }
   });
@@ -95,6 +96,15 @@ describe("searchSettings", () => {
       expect(ids(vendor)).toContain(`credentials.${kind}`);
       expect(ids(vendor)).toContain(`agents.${kind}.enabled`);
     }
+  });
+
+  it("finds the page of every connected service by its name and by the tab it was on", () => {
+    for (const [words, page] of [["Bitbucket", "bitbucket"], ["GitLab", "forges"], ["Gitea", "forges"], ["Subversion", "svn"], ["Slack", "slack"], ["Discord", "discord"], ["Teams", "teams"], ["Jira", "jira"], ["Confluence", "jira"]]) {
+      expect(ids(words)).toContain(`page:${page}`);
+    }
+    for (const words of ["Git hosting", "Git ホスティング"]) expect(ids(words)).toEqual(expect.arrayContaining(["page:github", "page:bitbucket", "page:forges", "page:svn"]));
+    for (const words of ["チャット連携", "bridge"]) expect(ids(words)).toEqual(expect.arrayContaining(["page:slack", "page:discord", "page:teams"]));
+    for (const words of ["課題管理", "issue tracker"]) expect(ids(words)).toContain("page:jira");
   });
 
   it("finds every item of the list by its own label", () => {

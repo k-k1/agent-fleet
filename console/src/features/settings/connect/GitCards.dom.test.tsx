@@ -18,7 +18,7 @@ vi.mock("../../../core/api/client.ts", () => ({
   setTenant: () => {},
 }));
 
-const { GitTab } = await import("./GitTab.tsx");
+const { ConnectTestPage } = await import("../../../test/ConnectTestPage.tsx");
 const { useWorkspaceStore } = await import("../../../core/store/workspace.ts");
 const { ToastProvider } = await import("../../../ui/ToastProvider.tsx");
 const { ConfirmProvider } = await import("../../../ui/ConfirmProvider.tsx");
@@ -31,7 +31,7 @@ async function render(): Promise<void> {
     root!.render(
       <ToastProvider>
         <ConfirmProvider>
-          <GitTab />
+          <ConnectTestPage id="github" />
         </ConfirmProvider>
       </ToastProvider>,
     );
@@ -70,7 +70,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("GitTab GitHub App", () => {
+describe("the page of GitHub", () => {
   it("points at the install page before connecting when the tenant's app is a GitHub App", async () => {
     serve({ configured: true, app_type: "github_app", install_url: "https://github.com/apps/acme/installations/new" });
     await render();
@@ -178,6 +178,9 @@ describe("GitTab GitHub App", () => {
     );
     await render();
     expect(host.textContent).toContain(t("git.github_reconnect_needed"));
+    expect(host.querySelector("h3")!.textContent).toBe("GitHub" + t("connpage.state_sign_in"));
+    // Signing in again does not take a disconnect first.
+    expect(host.textContent).toContain(t("git.connect_oauth"));
 
     reconnect = false;
     act(() => root?.unmount());
@@ -185,5 +188,6 @@ describe("GitTab GitHub App", () => {
     await render();
     expect(host.textContent).toContain("octo");
     expect(host.textContent).not.toContain(t("git.github_reconnect_needed"));
+    expect(host.textContent).not.toContain(t("git.connect_oauth"));
   });
 });

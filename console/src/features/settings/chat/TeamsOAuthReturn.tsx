@@ -23,7 +23,7 @@ export function TeamsOAuthReturn({ booted }: { booted: boolean }) {
     );
     announceTeams(r);
     if (takeTeamsSameTab()) {
-      useSettingsUI.getState().openSettings("chat");
+      useSettingsUI.getState().openSettings("teams");
       toast(tr(`teams.return_${r}`), { kind: r === "ok" ? "success" : "warn" });
       return;
     }
@@ -38,7 +38,7 @@ export function TeamsOAuthReturn({ booted }: { booted: boolean }) {
       onStay={() => {
         setShown(null);
         // Under the card, a link in the same URL may have opened Settings at its item.
-        if (!useSettingsUI.getState().settingsOpen) useSettingsUI.getState().openSettings("chat");
+        if (!useSettingsUI.getState().settingsOpen) useSettingsUI.getState().openSettings("teams");
       }}
     />
   );

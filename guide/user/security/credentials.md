@@ -14,9 +14,9 @@ Register service credentials in their dedicated **⚙ Settings** tabs. Agents in
 
 | Credential type | Location | Details |
 |---|---|---|
-| GitHub, Bitbucket, GitLab and Gitea / Forgejo tokens | **⚙ Settings** → "**Git hosting**" | [Connect a Git service](../code/connect-git.md) |
+| GitHub, Bitbucket, GitLab and Gitea / Forgejo tokens | **⚙ Settings** → "**Connections**" | [Connect a Git service](../code/connect-git.md) |
 | Agent sign-ins, API keys, and endpoints | **⚙ Settings** → "**Agents**" | [Choose an agent](../agents/choose.md) |
-| Jira and Confluence | **⚙ Settings** → "**Issue tracker**" | [Use Jira](../integrations/jira.md) |
+| Jira and Confluence | **⚙ Settings** → Connections → "**Jira / Confluence**" | [Use Jira](../integrations/jira.md) |
 | AWS | An SSO profile in **⚙ Settings** → "**AWS profiles/SSM**" | [Use AWS SSO](../integrations/aws-sso.md) |
 | Google Cloud | **⚙ Settings** → "**Google Cloud**" | [Use Google Cloud](../integrations/gcloud.md) |
 | MCP server tokens and headers | "**Authentication**" in **⚙ Settings** → "**MCP servers (used by sessions)**" | [Add an MCP server to your sessions](../integrations/mcp-servers.md) |

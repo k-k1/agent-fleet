@@ -1,6 +1,6 @@
 ---
 audience: "エージェントに GitHub のプルリクエストを扱ってもらいたい人"
-source_of_truth: "セッションの gh コマンド（Agent Fleet のラッパー）と、Console の設定 >「Git ホスティング」"
+source_of_truth: "セッションの gh コマンド（Agent Fleet のラッパー）と、Console の設定 > 接続 >「GitHub」"
 ---
 
 # GitHub の CLI を使う
@@ -13,7 +13,7 @@ GitHub を接続しておくと、エージェントが `gh`（[GitHub CLI](http
 
 ## 前提条件
 
-**⚙設定** →「**Git ホスティング**」で GitHub（github.com）を接続します。git の clone や push と共通の接続です。手順は [Git のサービスを接続する](../code/connect-git.ja.md#github-を接続する)を参照してください。
+**⚙設定** → 接続 →「**GitHub**」で GitHub（github.com）を接続します。git の clone や push と共通の接続です。手順は [Git のサービスを接続する](../code/connect-git.ja.md#github-を接続する)を参照してください。
 
 - GitHub Enterprise は設定画面から接続できないため、[自分の設定で使う](#自分の設定で使う)の手順で設定します。
 
@@ -73,7 +73,7 @@ gh api -X PATCH repos/<owner>/<repo>/pulls/<N> -f title="新しいタイトル"
 
 ### `gh` がログインしていないと表示される
 
-接続が存在しないか、利用できなくなっています。**⚙設定** →「**Git ホスティング**」で GitHub のカードが「**接続済み**」になっているか確認してください。
+接続が存在しないか、利用できなくなっています。**⚙設定** → 接続 →「**GitHub**」で GitHub のカードが「**接続済み**」になっているか確認してください。
 
 - カードに「GitHub の接続を更新できませんでした。…」と表示されている場合は、切断してから再接続してください。
 - `GH_TOKEN` または `GITHUB_TOKEN` が設定されたままだと、Agent Fleet の接続は使用されません。

@@ -171,6 +171,44 @@
   margin-left: 0;
 }
 
+[data-connect-page] .p-card + section,
+[data-connect-page] > div + section {
+  margin-top: 28px;
+}
+
+[data-connect-page] > div > section:last-child {
+  margin-bottom: 0;
+}
+
+/* The box the parts of a connected service's page stand in (connect/ConnectFrame.tsx): a card without a
+   head, so what it starts with has no line above it. */
+.conn-box > :first-child {
+  border-top: 0;
+}
+
+.conn-box > .p-who:first-child {
+  padding-top: 12px;
+}
+
+.conn-box > .p-who {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.conn-box > .p-who .p-em {
+  font-weight: 600;
+}
+
+.conn-box > .p-hint {
+  margin: 0 13px 12px;
+}
+
+.conn-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
 /* numbered device-flow steps (copy code → open link → wait for approval) */
 .p-steps {
   display: flex;

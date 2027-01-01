@@ -43,8 +43,8 @@ const TOP_SLACK = 4;
 // Sections whose stub data renders no .ds-title at all. Anything else rendering none is a
 // failure: it means the section broke, not that it has no headings.
 const NO_HEADINGS = new Set([
-  "account", "memory", "memorysnapshots", "tracker", "chat", "mcp", "tokens", "usage", "cost", "uptime", "internalrepos",
-  "sessions", "imagegen", "agents", "ssh", "mcpcalls",
+  "account", "memory", "memorysnapshots", "mcp", "tokens", "usage", "cost", "uptime", "internalrepos",
+  "sessions", "imagegen", "ssh", "mcpcalls",
 ]);
 const SKILLS = "skills";
 const SKILLS_HEADINGS = 4;

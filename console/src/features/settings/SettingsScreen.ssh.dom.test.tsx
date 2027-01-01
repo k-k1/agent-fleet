@@ -72,7 +72,7 @@ describe("Workspace SSH tab", () => {
   it("sends a request for it to the first page of its scope rather than leaving an empty pane", async () => {
     serve(NOT_SERVED);
     const ui = await open("ssh");
-    expect(active()).toBe("git");
+    expect(active()).toBe("addconnection");
     expect(document.querySelector(".settings-content")!.textContent).not.toContain("SSH devices");
     expect(ui.getState().settingsSection).toBe("ssh"); // only the screen's own section moved
   });
@@ -86,7 +86,7 @@ describe("Workspace SSH tab", () => {
     expect(document.querySelector('[data-settings-item^="ssh."]')).toBeNull();
     // Without the link it is the empty pane again.
     await act(async () => ui.getState().openSettings("ssh"));
-    expect(active()).toBe("git");
+    expect(active()).toBe("addconnection");
     expect(document.querySelector(".settings-link-miss")).toBeNull();
   });
 
@@ -118,7 +118,7 @@ describe("Workspace SSH tab", () => {
     expect(railItem("ssh")).not.toBeNull();
     await act(async () => railItem("ssh")!.click());
     expect(deviceCalls()).toBe(2);
-    expect(active()).toBe("git");
+    expect(active()).toBe("addconnection");
     expect(document.querySelector(".settings-content")!.textContent).not.toContain("SSH devices");
     await act(async () => document.querySelector<HTMLElement>('[data-scope="connections"]')!.click());
     expect(railItem("tokens")).not.toBeNull();

@@ -9,7 +9,8 @@ import { BranchList, relTime } from "./BranchList.tsx";
 import type { Branch } from "./BranchList.tsx";
 import type { ConnectionsStatus } from "../../types/session.ts";
 import { useT } from "../../lib/i18n/index.ts";
-import { forgeConns, forgeName } from "../settings/connect/ForgeCards.tsx";
+import { forgeName } from "../settings/connect/ForgeCards.tsx";
+import { forgeConns } from "../settings/connect/connLists.ts";
 
 // Provider tabs, Bitbucket first (the default). "internal" is the tenant's
 // self-hosted git — its lists come from the CP (api/internal-git/*).
