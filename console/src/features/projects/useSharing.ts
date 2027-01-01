@@ -66,8 +66,8 @@ export function useSharing(): { shared: Set<string>; sharing: SharingCheck; chec
     current.current = mine;
     const from = useScopeSwitches.getState().n;
     const counts = () => current.current === mine && useScopeSwitches.getState().n === from;
-    const say = (sharing: SharingCheck) => setAnswer((a) => (a.scope === from ? { ...a, sharing } : { scope: from, sharing, copies: [], strangers: [], agreed: [] }));
-    say("checking");
+    const mark = (sharing: SharingCheck) => setAnswer((a) => (a.scope === from ? { ...a, sharing } : { scope: from, sharing, copies: [], strangers: [], agreed: [] }));
+    mark("checking");
     // The shares are only good for the copies that were there before and after they were read.
     let copies = await readCopies();
     let settled = false;
@@ -82,7 +82,7 @@ export function useSharing(): { shared: Set<string>; sharing: SharingCheck; chec
       copies = after;
     }
     if (!counts()) return;
-    if (!copies || !settled) return say("failed");
+    if (!copies || !settled) return mark("failed");
     // Of what the page held before the last read only: what came during it may be newer than the
     // ids, and has to ask again.
     const unplaced = strangers(copies, shares, repos);
