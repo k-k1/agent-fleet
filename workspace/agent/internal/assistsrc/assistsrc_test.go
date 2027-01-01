@@ -135,8 +135,12 @@ func TestWritingAndUndeclaredTools(t *testing.T) {
 		t.Fatalf("%d calls were made", n)
 	}
 	tools, err := e.Tools(context.Background(), "cal")
-	if err != nil || len(tools) != 2 || tools[0].Declared != ToolReads || tools[1].Declared != ToolUndeclared {
+	if err != nil || len(tools) != 3 || tools[0].Declared != ToolReads || tools[1].Declared != ToolUndeclared {
 		t.Fatalf("offered: %+v %v", tools, err)
+	}
+	// Listed so that the member sees why, with nothing to fill in.
+	if tools[2].Declared != ToolWrites || tools[2].InputSchema != nil {
+		t.Fatalf("writing tool as listed: %+v", tools[2])
 	}
 	for raw, want := range map[string]string{
 		`{"annotations":{"readOnlyHint":true,"destructiveHint":true}}`: ToolWrites,
@@ -734,5 +738,17 @@ func TestAReadWaitsForAWriteNoLongerThanItsCall(t *testing.T) {
 	}
 	if len(e.fake.called()) != calls {
 		t.Errorf("called: %v", e.fake.called())
+	}
+}
+
+// The list of servers names a server and why it is Refresh only: nothing of its definition.
+func TestListNamesTheServersASourceMayUse(t *testing.T) {
+	e := newEnv(t)
+	e.headers = map[string]string{"Authorization": "Bearer do-not-show"}
+	w := httptest.NewRecorder()
+	e.handleList(w, httptest.NewRequest(http.MethodGet, "/assistant/sources", nil))
+	want := `"servers":[{"id":"cal","name":"calendar","refreshOnly":"` + ReasonHeaderKey + `"}]`
+	if body := w.Body.String(); !strings.Contains(body, want) || strings.Contains(body, "do-not-show") {
+		t.Fatalf("list: %s", body)
 	}
 }

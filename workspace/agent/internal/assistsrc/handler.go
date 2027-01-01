@@ -39,10 +39,12 @@ func memberZone() *time.Location {
 	return time.Local
 }
 
-// listWire is the answer of GET /assistant/sources. Enabled is the tenant switch.
+// listWire is the answer of GET /assistant/sources. Enabled is the tenant switch, Servers what a
+// new source may name.
 type listWire struct {
-	Sources []View `json:"sources"`
-	Enabled bool   `json:"enabled"`
+	Sources []View       `json:"sources"`
+	Servers []ServerView `json:"servers"`
+	Enabled bool         `json:"enabled"`
 }
 
 // toolsWire is the answer of POST /assistant/sources/tools.
@@ -71,7 +73,12 @@ func (s *Service) handleList(w http.ResponseWriter, _ *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, listWire{Sources: list, Enabled: s.allowed()})
+	servers, err := s.Offered()
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, listWire{Sources: list, Servers: servers, Enabled: s.allowed()})
 }
 
 // signed decodes the body of a request that carries the member's mark.

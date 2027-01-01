@@ -4,6 +4,7 @@ package assistsrc
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -466,6 +467,31 @@ func (s *Service) Delete(id string) error {
 	return nil
 }
 
+// ServerView is a server the member may make a source of. It names nothing of the definition that
+// can hold a secret.
+type ServerView struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// RefreshOnly is why a source of it never runs in the daily run.
+	RefreshOnly string `json:"refreshOnly,omitempty"`
+}
+
+// Offered lists the servers a source may name, by name.
+func (s *Service) Offered() ([]ServerView, error) {
+	all, err := s.Servers()
+	if err != nil {
+		return nil, err
+	}
+	out := []ServerView{}
+	for id, srv := range all {
+		out = append(out, ServerView{ID: id, Name: srv.Def.Name, RefreshOnly: refreshOnly(srv.Def)})
+	}
+	slices.SortFunc(out, func(a, b ServerView) int {
+		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.ID, b.ID))
+	})
+	return out, nil
+}
+
 // ToolView is one tool of a server as the member picks from it.
 type ToolView struct {
 	Name     string `json:"name"`
@@ -474,7 +500,8 @@ type ToolView struct {
 	InputSchema json.RawMessage `json:"inputSchema,omitempty"`
 }
 
-// Tools lists the tools of a server that can be saved as a source: those that write are left out.
+// Tools lists the tools of a server. One that declares it writes cannot be run or saved: it is
+// listed by name so that the member sees why it is not offered.
 func (s *Service) Tools(ctx context.Context, serverID string) ([]ToolView, error) {
 	srv, err := s.server(serverID)
 	if err != nil {
@@ -488,7 +515,11 @@ func (s *Service) Tools(ctx context.Context, serverID string) ([]ToolView, error
 	out := []ToolView{}
 	for _, name := range c.Tools() {
 		def, ok := c.Tool(name)
-		if !ok || toolMode(def) == ToolWrites {
+		if !ok {
+			continue
+		}
+		if toolMode(def) == ToolWrites {
+			out = append(out, ToolView{Name: name, Declared: ToolWrites})
 			continue
 		}
 		var t struct {

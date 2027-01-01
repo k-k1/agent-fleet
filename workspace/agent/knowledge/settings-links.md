@@ -188,6 +188,7 @@ A setting is changed by the reader, on its page. Never offer to change one, and 
 - `assistant.writes` メインの会話 / Main conversation: アシスタントから書く / Let the Assistant write by itself
 - `assistant.summary-hour` メインの会話 / Main conversation: 毎日のまとめの時刻 / Daily summary at
 - `assistant.wake` メインの会話 / Main conversation: まとめのためにワークスペースを起動する / Start the workspace for the daily summary
+- `assistant.mcp-sources` MCP ソース / MCP sources
 - `assistant.day-limit` メインの会話 / Main conversation: 日中のメッセージの上限（1 日） / Messages during the day, at most
 - `assistant.quiet-from` メインの会話 / Main conversation: 静かな時間の開始 / Quiet hours from
 - `assistant.quiet-to` メインの会話 / Main conversation: 静かな時間の終了 / Quiet hours until

@@ -197,6 +197,7 @@ export const ASSISTANT: SettingsItem[] = [
   held("agent", "assistant.writes", "asst.main.voice.writes", "member", SWITCH, ["setw.unasked"], { under: "asst.main.voice.title" }),
   held("agent", "assistant.summary-hour", "asst.main.voice.hour", "member", range(0, 23, 1), ["setw.unasked"], { under: "asst.main.voice.title" }),
   held("control-plane", "assistant.wake", "asst.main.voice.wake", "member", SWITCH, ["setw.unasked"], { under: "asst.main.voice.title" }),
+  held("agent", "assistant.mcp-sources", "asst.src.title", "member", LIST, ["setw.assistant_sources", "setw.mcp"]),
   held("agent", "assistant.day-limit", "asst.main.voice.limit", "member", oneOf([0, 1, 3, 5, 10, 20]), ["setw.unasked"], { under: "asst.main.voice.title" }),
   held("agent", "assistant.quiet-from", "asst.main.voice.quiet_from", "member", range(0, 23, 1), ["setw.unasked"], { under: "asst.main.voice.title" }),
   held("agent", "assistant.quiet-to", "asst.main.voice.quiet_to", "member", range(0, 23, 1), ["setw.unasked"], { under: "asst.main.voice.title" }),
