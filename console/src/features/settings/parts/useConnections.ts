@@ -5,7 +5,7 @@ import { isOk } from "../api.ts";
 import { loginAccount } from "./loginAccount.ts";
 import { useTenantStore } from "../../../core/store/tenant.ts";
 import { dropUsageAnswers, refreshUsage } from "../../../app/wsbar/usageAll.ts";
-import { dropUsageReadings } from "../../../app/wsbar/usageReadings.ts";
+import { dropUsageReadings, readingsFor, useUsageReadings } from "../../../app/wsbar/usageReadings.ts";
 import { useWorkspaceStore } from "../../../core/store/workspace.ts";
 import { useSettingsUI } from "../store.ts";
 import type { ConnectionsStatus, ProviderConn } from "../../../types/session.ts";
@@ -91,7 +91,9 @@ useWorkspaceStore.subscribe?.((s, prev) => {
 
 // A subscription's limits belong to one login. When an agent's changes, what was read for the former
 // one is dropped, its answers still out included, and the limits are read again. The last login seen
-// outlives a cleared snapshot, so a sign-in while the workspace restarted is noticed too.
+// outlives a cleared snapshot, so a sign-in while the workspace restarted is noticed too. At the first
+// one seen there is nothing to compare with, and the login may have changed since the limits were read:
+// a reading stays only when it names the same account.
 const LIMITED = ["claude", "codex", "muse", "agy", "copilot"] as const;
 const lastLogin = new Map<string, string>();
 useConnectionsCache.subscribe((s, prev) => {
@@ -102,10 +104,16 @@ useConnectionsCache.subscribe((s, prev) => {
     const login = JSON.stringify([!!c.connected, loginAccount(s.conns, kind)]);
     const was = lastLogin.get(kind);
     lastLogin.set(kind, login);
-    if (was === undefined || was === login) continue;
+    if (was === login) continue;
+    const { tenant } = useTenantStore.getState();
+    if (was === undefined) {
+      const r = readingsFor(useUsageReadings.getState(), tenant)[kind]?.reading;
+      const readFor = (r?.user ?? r?.account ?? "").toLowerCase();
+      if (!r?.ok || (readFor && readFor === loginAccount(s.conns, kind))) continue;
+    }
     dropUsageAnswers(kind);
     dropUsageReadings(kind);
-    void refreshUsage(useTenantStore.getState().tenant, kind);
+    void refreshUsage(tenant, kind);
   }
 });
 

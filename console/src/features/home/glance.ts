@@ -25,6 +25,9 @@ export interface LimitWindowModel {
   /** When this window was observed, where the Agent says it of the window by itself. A reading's
    *  two windows can be hours apart, and the row's `ageSec` is not the older one's. */
   observedAt?: string;
+  /** The Agent's envelope leaves this window out: it is from before the present login, or nothing says
+   *  when it was observed. The figure may be another account's. */
+  unbacked?: boolean;
 }
 
 export interface LimitRowModel {
@@ -46,12 +49,15 @@ export function limitWindow(label: string, w: Pick<UsageWindow, "pct" | "stale">
   return { label, pct: Math.round(w.pct), resetsAt: w.resetsAt, note: "" };
 }
 
-/** The observation time of one window, from the Agent's per-window envelope (ADR 0148). Only of the
- *  figure on screen: the envelope can hold a later one than the reading beside it. `names`: muse calls its two
- *  windows otherwise than claude and codex do. */
+/** What the Agent's per-window envelope (ADR 0148) says of one window: when it was observed, or that it
+ *  is not the present login's (`unbacked`). The time is only that of the figure on screen: the envelope
+ *  can hold a later one than the reading beside it. `names`: muse calls its two windows otherwise than
+ *  claude and codex do. */
 function observedOf(u: UsageReading, kind: string, names: string[], w: LimitWindowModel): LimitWindowModel {
   const kinds = (u.limits as { kinds?: Record<string, { units?: { unit?: string; usedPct?: number; observedAt?: string }[] }> } | undefined)?.kinds;
-  const o = kinds?.[kind]?.units?.find((x) => names.includes(x.unit ?? ""));
+  const units = kinds?.[kind]?.units;
+  const o = units?.find((x) => names.includes(x.unit ?? ""));
+  if (units && !o) return { ...w, unbacked: true };
   if (!o || typeof o.usedPct !== "number" || Math.round(o.usedPct) !== w.pct || Number.isNaN(Date.parse(o.observedAt ?? ""))) return w;
   return { ...w, observedAt: o.observedAt };
 }

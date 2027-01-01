@@ -195,13 +195,13 @@ describe("useConnections", () => {
           }));
         });
         const pct = () => readingsFor(useUsageReadings.getState(), "a")[kind]?.reading.fiveHour?.pct;
-        recordUsageReading("a", kind, { ok: true, fiveHour: { pct: 91, resetsAt: "x" } });
-        recordUsageReading("a", "codex", { ok: true, fiveHour: { pct: 7, resetsAt: "x" } });
         const off = subscribeUsage("a", kind, endpoint, (d) => recordUsageReading("a", kind, d));
         try {
           await mount();
           await act(async () => latest!.reload());
           await flush();
+          recordUsageReading("a", kind, { ok: true, fiveHour: { pct: 91, resetsAt: "x" } });
+          recordUsageReading("a", "codex", { ok: true, fiveHour: { pct: 7, resetsAt: "x" } });
           expect(pct()).toBe(91);
           expect(out.length).toBe(1);
           conns = now;
@@ -222,6 +222,34 @@ describe("useConnections", () => {
       });
     }
   }
+
+  // The limits are polled from the start, the connections only once something asks for them.
+  it("keeps a reading from before the first answer only when it names the account signed in", async () => {
+    const limits: string[] = [];
+    api.mockImplementation((path: string) => {
+      if (path === "api/connections")
+        return Promise.resolve({ claude: { connected: true, email: "a@example.com" }, codex: { connected: true, email: "b@example.com" }, muse: { connected: true }, agy: { connected: false } });
+      limits.push(path);
+      return new Promise(() => {});
+    });
+    const fiveHour = { pct: 91, resetsAt: "x" };
+    recordUsageReading("a", "claude", { ok: true, user: "A@example.com", fiveHour });
+    recordUsageReading("a", "codex", { ok: true, user: "a@example.com", fiveHour });
+    recordUsageReading("a", "muse", { ok: true, fiveHour });
+    recordUsageReading("a", "agy", { ok: false, authed: false });
+    const offs = ["claude", "codex", "muse", "agy"].map((k) => subscribeUsage("a", k, `api/${k}/usage`, (d) => recordUsageReading("a", k, d)));
+    try {
+      await flush();
+      limits.length = 0;
+      await mount();
+      await act(async () => latest!.reload());
+      await flush();
+      expect(Object.keys(readingsFor(useUsageReadings.getState(), "a")).sort()).toEqual(["agy", "claude"]);
+      expect(limits.map((p) => new URLSearchParams(p.split("?")[1]).get("kind"))).toEqual(["codex", "muse"]);
+    } finally {
+      offs.forEach((off) => off());
+    }
+  });
 
   it("lets the latest reload win when an older request answers last", async () => {
     const reqs = deferred();

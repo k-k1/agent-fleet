@@ -34,6 +34,9 @@ const { recordUsageReading, useUsageReadings } = await import("../../../app/wsba
 const { agoText } = await import("../../../app/wsbar/usageCommon.tsx");
 const { useTenantStore } = await import("../../../core/store/tenant.ts");
 const { apiJSON } = await import("../../../core/api/client.ts");
+const { MODELS_RETRY_MS } = await import("../../../lib/agentModels.ts");
+// The model lists' retries outlive the page that asked, and would count as the next test's requests.
+MODELS_RETRY_MS.length = 0;
 
 type Kind = Record<string, unknown> & { kind: string };
 const catalogOf = (kinds: Kind[], access: Record<string, unknown> = {}) => ({ kinds, access: { policyConfirmed: true, ...access } });
@@ -418,11 +421,12 @@ describe("the connection status", () => {
   describe("what is left", () => {
     const left = (kind: string) => page("agents").querySelector(`tr[data-agent="${kind}"] [data-col="left"]`)!.textContent;
     const soon = () => new Date(Date.now() + 3600_000).toISOString();
-    const read = (r: object) => recordUsageReading(useTenantStore.getState().tenant, "claude", r);
+    // Read once the connections are known: a reading from before them has to name its account to stay.
+    const read = (r: object) => act(() => recordUsageReading(useTenantStore.getState().tenant, "claude", r));
 
     it("is the limit that runs out first, and nothing for an agent without a reading", async () => {
-      read({ ok: true, authed: true, fiveHour: { pct: 38, resetsAt: soon() }, sevenDay: { pct: 91, resetsAt: soon() } });
       await mount();
+      read({ ok: true, authed: true, fiveHour: { pct: 38, resetsAt: soon() }, sevenDay: { pct: 91, resetsAt: soon() } });
       expect(left("claude")).toContain(t("agentpage.left", { label: t("wsbar.usage.claude.week"), pct: 9 }));
       expect(left("codex")).toBe("—");
     });
@@ -431,8 +435,8 @@ describe("the connection status", () => {
       vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
       try {
         const units = [{ unit: "7d", usedPct: 40, observedAt: new Date(Date.now() - 7200_000).toISOString() }];
-        read({ ok: true, authed: true, ageSec: 3, sevenDay: { pct: 40, resetsAt: new Date(Date.now() + 90 * 3600_000).toISOString() }, limits: { kinds: { claude: { units } } } });
         await mount();
+        read({ ok: true, authed: true, ageSec: 3, sevenDay: { pct: 40, resetsAt: new Date(Date.now() + 90 * 3600_000).toISOString() }, limits: { kinds: { claude: { units } } } });
         const figure = t("agentpage.left", { label: t("wsbar.usage.claude.week"), pct: 60 });
         expect(left("claude")).toBe(figure + t("wsbar.usage.fetched", { ago: agoText(7200) }));
         read({ ok: false, authed: true }); // a failed read replaces nothing
@@ -448,44 +452,54 @@ describe("the connection status", () => {
       const units = [{ unit: "5h", usedPct: 20, observedAt: ago(0) }, { unit: "7d", usedPct: 80.4, observedAt: ago(90) }];
       const windows = { fiveHour: { pct: 20, resetsAt: soon() }, sevenDay: { pct: 80, resetsAt: soon() } };
       const figure = t("agentpage.left", { label: t("wsbar.usage.claude.week"), pct: 20 });
-      read({ ok: true, authed: true, ageSec: 3, ...windows, limits: { kinds: { claude: { units } } } });
       await mount();
+      read({ ok: true, authed: true, ageSec: 3, ...windows, limits: { kinds: { claude: { units } } } });
       expect(left("claude")).toBe(figure + t("wsbar.usage.fetched", { ago: agoText(5400) }));
       // The envelope holds another figure than the one shown, or there is none: no time is claimed.
-      act(() => read({ ok: true, authed: true, ageSec: 3, ...windows, limits: { kinds: { claude: { units: [units[0], { ...units[1], usedPct: 85 }] } } } }));
+      read({ ok: true, authed: true, ageSec: 3, ...windows, limits: { kinds: { claude: { units: [units[0], { ...units[1], usedPct: 85 }] } } } });
       expect(left("claude")).toBe(figure + t("agentpage.left_undated"));
-      act(() => read({ ok: true, authed: true, ageSec: 3, ...windows }));
+      read({ ok: true, authed: true, ageSec: 3, ...windows });
       expect(left("claude")).toBe(figure + t("agentpage.left_undated"));
     });
 
     it("takes the age of the read where that is the time of the figure", async () => {
       kinds = catalogOf([{ kind: "copilot", fixedRoutes: ["copilot-login"], usableRoutes: ["copilot-login"] }]);
       conns = { copilot: { connected: true } };
-      recordUsageReading(useTenantStore.getState().tenant, "copilot", { ok: true, authed: true, ageSec: 7200, quotas: [{ id: "premium_interactions", remainingPct: 41 }] });
       await mount();
+      act(() => recordUsageReading(useTenantStore.getState().tenant, "copilot", { ok: true, authed: true, ageSec: 7200, quotas: [{ id: "premium_interactions", remainingPct: 41 }] }));
       expect(left("copilot")).toContain(t("wsbar.usage.fetched", { ago: agoText(7200) }));
     });
 
     // Claude Code's own age is the last redraw, which repeats figures it read hours before.
     it.each([undefined, 3])("says so when one window has no time of its own, with an age of %s for the reading", async (ageSec) => {
-      read({ ok: true, authed: true, ageSec, sevenDay: { pct: 40, resetsAt: soon() } });
       await mount();
+      read({ ok: true, authed: true, ageSec, sevenDay: { pct: 40, resetsAt: soon() } });
       expect(left("claude")).toBe(t("agentpage.left", { label: t("wsbar.usage.claude.week"), pct: 60 }) + t("agentpage.left_undated"));
     });
 
     it("leaves out a window whose figure is a guess", async () => {
-      read({ ok: true, authed: true, fiveHour: { pct: 0, resetsAt: soon(), stale: true }, sevenDay: { pct: 40, resetsAt: soon() } });
       await mount();
+      read({ ok: true, authed: true, fiveHour: { pct: 0, resetsAt: soon(), stale: true }, sevenDay: { pct: 40, resetsAt: soon() } });
       expect(left("claude")).toContain(t("agentpage.left", { label: t("wsbar.usage.claude.week"), pct: 60 }));
     });
 
     it("is not given when it was read for another account than the one signed in", async () => {
-      read({ ok: true, authed: true, user: "A@example.com", fiveHour: { pct: 38, resetsAt: soon() } });
       conns = { claude: { connected: true, email: "a@example.com" }, codex: {} };
       await mount();
+      read({ ok: true, authed: true, user: "A@example.com", fiveHour: { pct: 38, resetsAt: soon() } });
       expect(left("claude")).toContain("62");
-      act(() => read({ ok: true, authed: true, user: "b@example.com", fiveHour: { pct: 38, resetsAt: soon() } }));
+      read({ ok: true, authed: true, user: "b@example.com", fiveHour: { pct: 38, resetsAt: soon() } });
       expect(left("claude")).toBe("—");
+    });
+
+    it("is not given for a window the Agent does not count to the present login", async () => {
+      await mount();
+      const windows = { fiveHour: { pct: 20, resetsAt: soon() }, sevenDay: { pct: 80, resetsAt: soon() } };
+      const counted = (units: object[]) => read({ ok: true, authed: true, ...windows, limits: { kinds: { claude: { epoch: "b", units } } } });
+      counted([]);
+      expect(left("claude")).toBe("—");
+      counted([{ unit: "5h", usedPct: 20, observedAt: new Date().toISOString() }]);
+      expect(left("claude")).toContain(t("agentpage.left", { label: t("wsbar.usage.claude.five"), pct: 80 }));
     });
 
     it("compares GitHub Copilot's account with the GitHub connection's", async () => {
@@ -493,17 +507,17 @@ describe("the connection status", () => {
       conns = { copilot: { connected: true }, github: { connected: true, username: "octo-a" } };
       const quotas = [{ id: "premium_interactions", remainingPct: 41 }];
       const readAs = (user: string) => recordUsageReading(useTenantStore.getState().tenant, "copilot", { ok: true, authed: true, ageSec: 5, user, quotas });
-      readAs("octo-a");
       await mount();
+      act(() => readAs("octo-a"));
       expect(left("copilot")).toContain("41");
       act(() => readAs("octo-b"));
       expect(left("copilot")).toBe("—");
     });
 
     it("is not given for a login that has expired", async () => {
-      read({ ok: true, authed: true, fiveHour: { pct: 38, resetsAt: soon() } });
       conns = { claude: { connected: true, expired: true }, codex: {} };
       await mount();
+      read({ ok: true, authed: true, fiveHour: { pct: 38, resetsAt: soon() } });
       expect(left("claude")).toBe("—");
     });
   });

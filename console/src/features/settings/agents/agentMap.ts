@@ -102,6 +102,6 @@ export function quotaLeft(
     return reading?.fiveHour || reading?.sevenDay ? null : (row?.ageSec ?? null);
   };
   const left = (row?.windows ?? [])
-    .flatMap((w) => (w.pct === null ? [] : [{ label: w.label, pct: Math.min(100, Math.max(0, 100 - w.pct)), ageSec: ageOf(w.observedAt) }]));
+    .flatMap((w) => (w.pct === null || w.unbacked ? [] : [{ label: w.label, pct: Math.min(100, Math.max(0, 100 - w.pct)), ageSec: ageOf(w.observedAt) }]));
   return left.length > 0 ? left.reduce((a, b) => (b.pct < a.pct ? b : a)) : null;
 }
