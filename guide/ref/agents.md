@@ -33,7 +33,7 @@ Agent Fleet provides 13 session kinds. Eleven run agents. lcpp, muse and Pi use 
 | Start in a git worktree | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
 | Scheduled (unattended) runs | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — | ✓ | — | — | — |
 | Chat bridge (Discord / Slack) | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — | ✓ | — | — | — |
-| Usable as the assistant chat | ✓ | ✓ | ✓ | — | ✓⁷ | — | — | ✓ | — | ✓¹¹ | — | — | — |
+| Usable as the assistant chat | ✓ | ✓ | ✓ | — | —⁷ | — | — | ✓ | — | ✓¹¹ | — | — | — |
 | Usage / remaining-quota chip | ✓ | ✓ | — | ✓ | — | — | — | ✓ | — | ✓¹⁵ | — | — | — |
 | Receives your agent instructions | ✓ | ✓ | ✓ | ✓ | —⁸ | ✓ | ✓ | ✓ | ✓¹⁰ | ✓¹⁶ | ✓ | — | — |
 | Receives integration (MCP) servers | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓¹⁸ | ✓¹⁷ | — | — | — |
@@ -57,7 +57,7 @@ The muse picker receives a list from the running session over its protocol. It i
 
 ⁶ Image paste in opencode depends on the model used with the provider key.
 
-⁷ The cursor assistant is read-only.
+⁷ cursor is not offered for assistant chats for now. Its sessions and AI assistance are not affected.
 
 ⁸ Cursor stores User Rules in the Cursor account. With no local per-user instruction file, cursor is the only agent in the table that cannot receive agent instructions. Settings displays the reason.
 

@@ -41,7 +41,7 @@ Answer with JSON only, no other text: {"calls":[{"tool":"<a tool name from the i
 When the member's words are empty, choose what a person would want checked for work: of mail, messages, calendars, tasks or documents that is a list or search of the recent or upcoming ones. Where a tool offers views, take one that includes the titles or subjects.
 Answer no calls only when no tool here lists or searches anything worth that.
 At most %CALLS% calls. Only calls that list or search recent or relevant items: never a call that opens one item, also when the member's words name one.
-Arguments must fit the tool's input schema. For a date write {{today}}, {{today-7}}, {{today+1}}, or {{today-7:start}} and {{today:end}} for a time; never a fixed date. {{today}} is filled in as YYYY-MM-DD; where a syntax wants YYYY/MM/DD write {{today-7:slash}}, and where it has a relative term such as newer_than:7d use that.
+Arguments must fit the tool's input schema. For a date write {{today}}, {{today-7}}, {{today+1}}, or {{today-7:start}} and {{today:end}} for a time; never a fixed date. Words such as "this week", "upcoming" or "today and later" ask for what is still to come: end such a range ahead of today, as {{today:start}} to {{today+7:end}} for a week. {{today}} is filled in as YYYY-MM-DD; where a syntax wants YYYY/MM/DD write {{today-7:slash}}, and where it has a relative term such as newer_than:7d use that.
 Write each note in %LANGUAGE%.`
 )
 

@@ -177,7 +177,7 @@ func HandleChatCreate(w http.ResponseWriter, r *http.Request) {
 	default:
 		// Legacy path: plain agent + optional model, generic persona, read-only fleet tools
 		// for claude (mirrors the pre-assistant default).
-		if _, ok := ChatProviders[req.Agent]; !ok {
+		if _, ok := ChatProviders[req.Agent]; !ok || !ChatOffered(req.Agent) {
 			httpx.WriteErr(w, http.StatusBadRequest, errCodeChatAgentUnsupported, "unsupported agent")
 			return
 		}
@@ -342,7 +342,7 @@ func HandleChatPatch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.Agent != nil {
-		if _, ok := ChatProviders[*req.Agent]; !ok {
+		if _, ok := ChatProviders[*req.Agent]; !ok || !ChatOffered(*req.Agent) {
 			httpx.WriteErr(w, http.StatusBadRequest, errCodeChatAgentUnsupported, "unsupported agent")
 			return
 		}
@@ -601,7 +601,9 @@ func HandleChatStream(w http.ResponseWriter, r *http.Request) {
 	}
 	// Tell the Console which backend is actually producing this turn before the first
 	// token arrives, so the live bubble/header switches immediately on fallback.
-	emit(map[string]any{"agent": actualAgent})
+	if actualAgent != "" {
+		emit(map[string]any{"agent": actualAgent})
+	}
 
 	// Detach the turn from the request context (WithoutCancel) so a browser reload —
 	// which aborts this SSE request — doesn't cancel the provider or lose the reply:

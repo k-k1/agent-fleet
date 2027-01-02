@@ -19,6 +19,8 @@ export interface LiveKindAccess {
   providedRoutes?: ProvidedRouteAccess[];
   /** The kind's assistant chat backend is offered (absent: the kind has none). */
   chat?: boolean;
+  /** False for a backend that runs no assistant chat, only the AI-assist one-shots. */
+  assistantChat?: boolean;
 }
 
 /** What the launch dialog shows of a provided route: the only models it takes, and what is left of
@@ -322,6 +324,11 @@ export function kindOfferedForRuns(kind: string, live: LiveKinds | null): boolea
 /** Whether kind's assistant chat backend may be offered: only when the catalogue says so. */
 export function chatOffered(kind: string, live: LiveKinds | null): boolean {
   return live?.get(kind)?.chat === true;
+}
+
+/** chatOffered for assistant chats, which the Agent may offer less of than the AI assist. */
+export function assistantChatOffered(kind: string, live: LiveKinds | null): boolean {
+  return chatOffered(kind, live) && live?.get(kind)?.assistantChat !== false;
 }
 
 /**

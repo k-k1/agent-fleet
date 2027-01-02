@@ -144,7 +144,8 @@ func applyInput(a *assistants.Assistant, in assistantInput) *inputError {
 	if name == "" {
 		return &inputError{code: errCodeAssistantNameRequired, msg: "name is required"}
 	}
-	if _, ok := chatx.ChatProviders[in.Agent]; !ok {
+	// An assistant that already names a kind that is not offered keeps it: its chats run on another.
+	if _, ok := chatx.ChatProviders[in.Agent]; !ok || !chatx.ChatOffered(in.Agent) && in.Agent != a.Agent {
 		return &inputError{code: errCodeAssistantAgentUnsupported, msg: "unsupported agent: " + in.Agent}
 	}
 	tools := in.Tools

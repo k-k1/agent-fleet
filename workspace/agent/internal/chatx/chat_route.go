@@ -26,7 +26,7 @@ func routeAvoid(kind, model string) bool {
 // model this conversation would run on it.
 func chatKindUsable(c *ChatConversation, kind string) bool {
 	m := chatRouteModel(c, kind)
-	return headlessAgentAvailable(kind) && !routeAvoid(kind, m) && chatKindAllowed(kind, m)
+	return ChatOffered(kind) && headlessAgentAvailable(kind) && !routeAvoid(kind, m) && chatKindAllowed(kind, m)
 }
 
 // chatKindAllowed reports whether a call on kind's backend with model would pass the credential
@@ -81,7 +81,8 @@ func FailoverTurn(c *ChatConversation, from string, v routehealth.Verdict) (next
 		return nil, "", ChatMessage{}, false
 	}
 	next, kind = chatRoute(c)
-	if kind == from {
+	// "" is the refusal: there is nothing to re-run on, and the failed turn's own error stands.
+	if kind == from || kind == "" {
 		return nil, "", ChatMessage{}, false
 	}
 	log.Printf("chat %s: %s failed (%s), re-running the turn on %s", c.ID, from, v.Class, kind)

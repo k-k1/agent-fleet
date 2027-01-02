@@ -8,7 +8,7 @@ import {
 } from "../../../lib/settings.ts";
 import { agentOf } from "../../../agents/registry.ts";
 import { mergeVisibleOrder } from "../../../agents/launchAccess.ts";
-import { useOfferedChatKinds } from "./offeredChatKinds.ts";
+import { useOfferedAssistantKinds } from "./offeredChatKinds.ts";
 import { SwatchGrid } from "../../../ui/SwatchGrid.tsx";
 import { Choice, OnOff, OrderList, Row, Select, Slider } from "../parts/controls.tsx";
 import { AiModelRow } from "../parts/aiModelRow.tsx";
@@ -49,7 +49,7 @@ export function AssistantTab() {
   const s = useSettings();
   // Only the backends the policy allows and the member has not switched off are listed; a hidden
   // one keeps its place in the stored order (mergeVisibleOrder).
-  const offered = useOfferedChatKinds();
+  const offered = useOfferedAssistantKinds();
   return (
     <>
       <VoiceSettings />
