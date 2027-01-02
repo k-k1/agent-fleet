@@ -58,10 +58,14 @@ func (s *Service) readAll(ctx context.Context, daily bool, paused func() bool) (
 		servers = nil // readOne says what could not be read
 	}
 	s.mu.Lock()
+	if perr := s.purgeLocked(); perr != nil {
+		s.logf("calls that are no longer read could not be removed: %v", perr)
+	}
 	f, err := s.loadLocked()
-	var standing map[string]bool
+	var standing, seated map[string]bool
 	if err == nil {
-		standing, err = s.standingLocked(f, servers)
+		// Once for the whole read: a place that comes free in it is taken by the next one.
+		standing, seated, err = s.seatedLocked(f, servers)
 	}
 	s.mu.Unlock()
 	if err != nil {
@@ -82,7 +86,7 @@ func (s *Service) readAll(ctx context.Context, daily bool, paused func() bool) (
 				out[i].Status, out[i].Reason = StatusSkipped, ReasonDailyPaused
 				return
 			}
-			out[i].Status, out[i].Reason, out[i].Mark = s.readOne(ctx, src, daily, paused)
+			out[i].Status, out[i].Reason, out[i].Mark = s.readOne(ctx, src, daily, paused, !src.Planned || seated[src.ID])
 		}()
 	}
 	wg.Wait()
@@ -90,7 +94,7 @@ func (s *Service) readAll(ctx context.Context, daily bool, paused func() bool) (
 }
 
 // readOne reads src, unless it is stopped, not for this kind of run or not due.
-func (s *Service) readOne(ctx context.Context, src Source, daily bool, paused func() bool) (status, reason, mark string) {
+func (s *Service) readOne(ctx context.Context, src Source, daily bool, paused func() bool, seated bool) (status, reason, mark string) {
 	if src.Stopped != "" {
 		return StatusStopped, src.Stopped, ""
 	}
@@ -118,6 +122,10 @@ func (s *Service) readOne(ctx context.Context, src Source, daily bool, paused fu
 	}
 	if srv.SignIn != src.SignIn {
 		return s.unread(s.stop(src, ReasonSignIn))
+	}
+	// After the checks above, which say why one without a place is not read.
+	if !seated {
+		return StatusSkipped, ReasonBusy, ""
 	}
 	if why, last := s.claim(src); why != "" {
 		return StatusSkipped, why, last

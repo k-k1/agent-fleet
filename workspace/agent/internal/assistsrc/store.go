@@ -45,6 +45,8 @@ type Source struct {
 	Order int `json:"order,omitempty"`
 	// Vendor is whose model a planned call was made by, and so whose its results may go to.
 	Vendor Vendor `json:"vendor,omitzero"`
+	// Consent is the switch's mark for the tool when a planned call was made.
+	Consent string `json:"consent,omitempty"`
 	// Planned says which file it is of.
 	Planned bool `json:"-"`
 }

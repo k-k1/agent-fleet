@@ -140,7 +140,7 @@ func TestTenCallsInAll(t *testing.T) {
 		for o := range maxPlanCalls {
 			tool := "t" + strconv.Itoa(o)
 			plan.Calls = append(plan.Calls, PlannedCall{Tool: tool, Args: []byte(`{}`)})
-			f.Sources = append(f.Sources, Source{ID: id + "." + strconv.Itoa(o), ServerID: id, Tool: tool, Args: []byte(`{}`), ServerHash: "h", Planned: true, Order: o, Vendor: testVendor})
+			f.Sources = append(f.Sources, Source{ID: id + "." + strconv.Itoa(o), ServerID: id, Tool: tool, Args: []byte(`{}`), ServerHash: "h", Planned: true, Order: o, Vendor: testVendor, Consent: "0.0"})
 		}
 		plans.Servers[id] = plan
 	}
@@ -472,5 +472,58 @@ func TestTheCheckedDatesAreTheSentOnes(t *testing.T) {
 	}
 	if sent := e.fake.called()[len(e.fake.called())-1]; !strings.Contains(sent, "2027-03-10") {
 		t.Errorf("sent %s", sent)
+	}
+}
+
+// A withdrawal is stored though the files of the calls cannot be read, and nothing comes back when
+// they can again.
+func TestAWithdrawalStandsThoughTheCallsCannotBeRemoved(t *testing.T) {
+	for _, broken := range []string{"sources.json", "planned.json"} {
+		e, _ := readEnv(t)
+		e.refresh(t)
+		path := filepath.Join(e.Dir, broken)
+		old, _ := os.ReadFile(path)
+		if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.Switch("cal", false, ""); err != nil {
+			t.Fatalf("%s: off: %v", broken, err)
+		}
+		var err error
+		if old == nil {
+			err = os.Remove(path)
+		} else {
+			err = os.WriteFile(path, old, 0o600)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if views, err := e.Switches(); err != nil || views[0].On {
+			t.Errorf("%s: still on: %v", broken, err)
+		}
+		if items := e.items(t); len(items) != 0 {
+			t.Errorf("%s: %d records", broken, len(items))
+		}
+		if err := e.Switch("cal", true, e.server1(t).Listed); err != nil {
+			t.Fatal(err)
+		}
+		if items := e.items(t); len(items) != 0 {
+			t.Errorf("%s: %d old records after on again", broken, len(items))
+		}
+	}
+}
+
+// A call without a place at the start of a read is not sent in it, though one is free by then.
+func TestACallWithoutAPlaceIsNotSent(t *testing.T) {
+	e, _ := readEnv(t)
+	e.refresh(t)
+	e.later()
+	f, err := e.loadLocked()
+	if err != nil || len(f.Sources) != 1 {
+		t.Fatalf("%+v, %v", f, err)
+	}
+	before := len(e.fake.called())
+	if status, reason, _ := e.readOne(context.Background(), f.Sources[0], false, nil, false); status != StatusSkipped || reason != ReasonBusy || len(e.fake.called()) != before {
+		t.Errorf("without a place: %s %s", status, reason)
 	}
 }
