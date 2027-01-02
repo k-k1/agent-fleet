@@ -69,16 +69,23 @@ func (s *Service) plannedPath() string { return filepath.Join(s.Dir, "planned.js
 // is stopped, or whose server is not in servers as it was planned, takes no place: it is not read,
 // and readOne says why. One saved by hand is replaced for good once its server has had a plan.
 func (s *Service) standingLocked(f file, servers map[string]mcpreg.SourceServer) (map[string]bool, error) {
+	out, _, err := s.seatedLocked(f, servers)
+	return out, err
+}
+
+// seatedLocked is standingLocked with the planned calls that hold one of the places: only those
+// may be sent.
+func (s *Service) seatedLocked(f file, servers map[string]mcpreg.SourceServer) (out, seated map[string]bool, _ error) {
 	switches, err := s.loadSwitchesLocked()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	plans, err := s.loadPlansLocked()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	now, known := s.vendor()
-	out := map[string]bool{}
+	out, seated = map[string]bool{}, map[string]bool{}
 	var planned []Source
 	for _, x := range f.Sources {
 		e := switches.Servers[x.ServerID]
@@ -90,7 +97,7 @@ func (s *Service) standingLocked(f file, servers map[string]mcpreg.SourceServer)
 		}
 		plan := plans.Servers[x.ServerID]
 		switch {
-		case !e.On || e.ServerHash != x.ServerHash || slices.Contains(e.Stopped, x.Tool):
+		case !e.On || e.ServerHash != x.ServerHash || slices.Contains(e.Stopped, x.Tool) || x.Consent != e.mark(x.Tool):
 		case !known || e.Vendor != now || plan.Vendor != now || x.Vendor != now:
 		case plan.ServerHash != x.ServerHash || plan.SignIn != x.SignIn || !slices.ContainsFunc(plan.Calls, x.is):
 		case x.ReadOnly && e.Allowed[x.Tool] != x.ToolHash:
@@ -108,11 +115,11 @@ func (s *Service) standingLocked(f file, servers map[string]mcpreg.SourceServer)
 		case x.Stopped != "" || !ok || serverHash(srv.Def) != x.ServerHash || srv.SignIn != x.SignIn:
 			out[x.ID] = true
 		case places > 0:
-			out[x.ID] = true
+			out[x.ID], seated[x.ID] = true, true
 			places--
 		}
 	}
-	return out, nil
+	return out, seated, nil
 }
 
 func (s *Service) stands(id string) bool {
@@ -157,9 +164,9 @@ func (s *Service) syncPlannedLocked(serverID, name string, e switchEntry, plan S
 		}
 		src := Source{ID: newID(), ServerID: serverID, Server: name, Tool: c.Tool, Args: c.Args, ReadOnly: c.ReadOnly,
 			SavedAt: s.now().UnixNano(), ServerHash: plan.ServerHash, SignIn: plan.SignIn, ToolHash: c.ToolHash,
-			Planned: true, Vendor: plan.Vendor}
+			Planned: true, Vendor: plan.Vendor, Consent: e.mark(c.Tool)}
 		if j := slices.IndexFunc(had, func(x Source) bool {
-			return x.is(c) && x.ServerHash == plan.ServerHash && x.SignIn == plan.SignIn && x.Vendor == plan.Vendor
+			return x.is(c) && x.ServerHash == plan.ServerHash && x.SignIn == plan.SignIn && x.Vendor == plan.Vendor && x.Consent == e.mark(c.Tool)
 		}); j >= 0 {
 			src = had[j]
 			had = slices.Delete(had, j, j+1)
@@ -346,13 +353,9 @@ func (s *Service) StopTool(serverID, tool string, stop bool) error {
 			return ErrToolFull
 		case stop && !has:
 			e.Stopped = append(e.Stopped, tool)
+			e.withdrawTool(tool)
 			slices.Sort(e.Stopped)
 		case !stop:
-			if has {
-				if err := s.dropPlannedLocked(serverID, func(x Source) bool { return x.Tool == tool }); err != nil {
-					return err
-				}
-			}
 			e.Stopped = slices.DeleteFunc(e.Stopped, func(x string) bool { return x == tool })
 		}
 		return nil
@@ -443,4 +446,18 @@ func (s *Service) fitsToday(def json.RawMessage, args json.RawMessage) bool {
 	}
 	t := planTool{InputSchema: d.InputSchema}
 	return t.compile() && fits(t, args)
+}
+
+// purgeLocked removes planned calls whose consent was withdrawn and that are still there.
+func (s *Service) purgeLocked() error {
+	switches, err := s.loadSwitchesLocked()
+	if err != nil {
+		return err
+	}
+	for id, e := range switches.Servers {
+		if err := s.dropPlannedLocked(id, func(x Source) bool { return x.Consent != e.mark(x.Tool) }); err != nil {
+			return err
+		}
+	}
+	return nil
 }

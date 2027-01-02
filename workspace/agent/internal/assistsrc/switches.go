@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -38,6 +39,30 @@ type switchEntry struct {
 	Vendor Vendor `json:"vendor,omitzero"`
 	// Stopped are the tools the member stopped reading.
 	Stopped []string `json:"stopped,omitempty"`
+	// Epoch counts the withdrawals of the server's consent, ToolEpoch those of one tool's. A
+	// planned call holds the count it was made under (mark), so that a withdrawal stored here alone
+	// ends it, whatever becomes of the file it is in.
+	Epoch     int            `json:"epoch,omitempty"`
+	ToolEpoch map[string]int `json:"toolEpoch,omitempty"`
+}
+
+// mark is what a planned call of tool has to hold to be of the present consent.
+func (e switchEntry) mark(tool string) string {
+	return strconv.Itoa(e.Epoch) + "." + strconv.Itoa(e.ToolEpoch[tool])
+}
+
+// withdrawTool ends the planned calls of one tool.
+func (e *switchEntry) withdrawTool(tool string) {
+	// Bounded: past it the whole server starts anew.
+	if _, ok := e.ToolEpoch[tool]; !ok && len(e.ToolEpoch) >= 2*maxAllowed {
+		e.Epoch++
+		e.ToolEpoch = nil
+		return
+	}
+	if e.ToolEpoch == nil {
+		e.ToolEpoch = map[string]int{}
+	}
+	e.ToolEpoch[tool]++
 }
 
 type switchFile struct {
@@ -92,8 +117,10 @@ func (s *Service) loadSwitchesLocked() (switchFile, error) {
 	return f, nil
 }
 
+// empty entries are not kept. A count of withdrawals is: starting it anew would bring back what it
+// ended.
 func (e switchEntry) empty() bool {
-	return !e.On && e.Words == "" && len(e.Allowed) == 0 && len(e.Stopped) == 0
+	return !e.On && e.Words == "" && len(e.Allowed) == 0 && len(e.Stopped) == 0 && e.Epoch == 0 && len(e.ToolEpoch) == 0
 }
 
 // change applies fn to one server's entry and drops an entry that holds nothing, so that taking
@@ -155,19 +182,22 @@ func (s *Service) give(serverID string) (stands func() bool, done func()) {
 	}
 }
 
-// takeBack is change for a consent taken back. The planned calls gone matches go first, under the
-// same lock: were the switch stored first, a process that ended in between would leave calls that
-// the consent, given again, would take up with their old answers.
+// takeBack is change for a consent taken back: fn counts the withdrawal, which is all it takes.
+// The planned calls gone matches are then removed with what they answered; if that fails, the next
+// read tries again.
 func (s *Service) takeBack(serverID string, fn func(*switchEntry) error, gone func(Source) bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if g := s.giving[serverID]; g != nil {
 		g.takenBack++
 	}
-	if err := s.dropPlannedLocked(serverID, gone); err != nil {
+	if err := s.changeLocked(serverID, nil, fn); err != nil {
 		return err
 	}
-	return s.changeLocked(serverID, nil, fn)
+	if err := s.dropPlannedLocked(serverID, gone); err != nil {
+		s.logf("calls that are no longer read could not be removed: %v", err)
+	}
+	return nil
 }
 
 func validServerID(id string) bool { return id != "" && len(id) <= maxServerID }
@@ -220,7 +250,13 @@ func (s *Service) Switch(serverID string, on bool, listed string, to Vendor) err
 		return ErrRequest
 	}
 	if !on {
-		return s.takeBack(serverID, func(e *switchEntry) error { e.On = false; return nil },
+		return s.takeBack(serverID, func(e *switchEntry) error {
+			if e.On {
+				e.On = false
+				e.Epoch++
+			}
+			return nil
+		},
 			func(Source) bool { return true })
 	}
 	stands, done := s.give(serverID)
@@ -244,12 +280,6 @@ func (s *Service) Switch(serverID string, on bool, listed string, to Vendor) err
 	err = s.change(serverID, last, func(e *switchEntry) error {
 		if !stands() {
 			return ErrNotOn
-		}
-		// Whatever is left from before it was off is not read under the new consent.
-		if !e.On {
-			if err := s.dropPlannedLocked(serverID, func(Source) bool { return true }); err != nil {
-				return err
-			}
 		}
 		// What was allowed of another definition says nothing about this one.
 		if e.ServerHash != hash {
@@ -296,7 +326,13 @@ func (s *Service) Allow(ctx context.Context, serverID, tool string, allow bool, 
 		return ErrRequest
 	}
 	if !allow {
-		err := s.takeBack(serverID, func(e *switchEntry) error { delete(e.Allowed, tool); return nil },
+		err := s.takeBack(serverID, func(e *switchEntry) error {
+			if _, ok := e.Allowed[tool]; ok {
+				delete(e.Allowed, tool)
+				e.withdrawTool(tool)
+			}
+			return nil
+		},
 			func(x Source) bool { return x.Tool == tool && x.ReadOnly })
 		if err == nil {
 			s.replan(serverID)
@@ -335,11 +371,6 @@ func (s *Service) Allow(ctx context.Context, serverID, tool string, allow bool, 
 		}
 		if _, ok := e.Allowed[tool]; !ok && len(e.Allowed) >= maxAllowed {
 			return ErrToolFull
-		}
-		if e.Allowed[tool] != toolHash {
-			if err := s.dropPlannedLocked(serverID, func(x Source) bool { return x.Tool == tool && x.ReadOnly }); err != nil {
-				return err
-			}
 		}
 		if e.Allowed == nil {
 			e.Allowed = map[string]string{}
