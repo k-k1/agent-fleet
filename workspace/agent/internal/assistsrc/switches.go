@@ -155,14 +155,18 @@ func (s *Service) give(serverID string) (stands func() bool, done func()) {
 	}
 }
 
-// takeBack is change for a consent taken back.
-func (s *Service) takeBack(serverID string, fn func(*switchEntry) error) error {
+// takeBack is change for a consent taken back. The planned calls gone matches go with it, under
+// the same lock.
+func (s *Service) takeBack(serverID string, fn func(*switchEntry) error, gone func(Source) bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if g := s.giving[serverID]; g != nil {
 		g.takenBack++
 	}
-	return s.changeLocked(serverID, nil, fn)
+	if err := s.changeLocked(serverID, nil, fn); err != nil {
+		return err
+	}
+	return s.dropPlannedLocked(serverID, gone)
 }
 
 func validServerID(id string) bool { return id != "" && len(id) <= maxServerID }
@@ -215,11 +219,8 @@ func (s *Service) Switch(serverID string, on bool, listed string, to Vendor) err
 		return ErrRequest
 	}
 	if !on {
-		if err := s.takeBack(serverID, func(e *switchEntry) error { e.On = false; return nil }); err != nil {
-			return err
-		}
-		s.dropPlannedResults(serverID)
-		return nil
+		return s.takeBack(serverID, func(e *switchEntry) error { e.On = false; return nil },
+			func(Source) bool { return true })
 	}
 	stands, done := s.give(serverID)
 	defer done()
@@ -288,7 +289,8 @@ func (s *Service) Allow(ctx context.Context, serverID, tool string, allow bool, 
 		return ErrRequest
 	}
 	if !allow {
-		err := s.takeBack(serverID, func(e *switchEntry) error { delete(e.Allowed, tool); return nil })
+		err := s.takeBack(serverID, func(e *switchEntry) error { delete(e.Allowed, tool); return nil },
+			func(x Source) bool { return x.Tool == tool && x.ReadOnly })
 		if err == nil {
 			s.replan(serverID)
 		}

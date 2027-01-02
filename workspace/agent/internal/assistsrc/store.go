@@ -1,6 +1,7 @@
 package assistsrc
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -42,6 +43,8 @@ type Source struct {
 
 	// Order is a planned call's place in its server's plan.
 	Order int `json:"order,omitempty"`
+	// Vendor is whose model a planned call was made by, and so whose its results may go to.
+	Vendor Vendor `json:"vendor,omitzero"`
 	// Planned says which file it is of.
 	Planned bool `json:"-"`
 }
@@ -133,6 +136,22 @@ func (s *Service) sweepLocked(f file) {
 	}
 }
 
+// writeIfChanged leaves a file that already says v, and does not make one to say nothing.
+func writeIfChanged(path string, v any, empty bool) error {
+	old, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) && empty {
+		return nil
+	}
+	b, merr := json.Marshal(v)
+	if merr != nil {
+		return merr
+	}
+	if err == nil && bytes.Equal(old, b) {
+		return nil
+	}
+	return writeJSONFile(path, v)
+}
+
 func writeJSONFile(path string, v any) error { return writeJSONChecked(path, v, nil) }
 
 // writeJSONChecked publishes v at path only if check, run once v is staged beside it, agrees.
@@ -156,10 +175,11 @@ func removeFile(path string) error {
 
 func (s *Service) saveLocked(f file) error {
 	planned := slices.DeleteFunc(slices.Clone(f.Sources), func(x Source) bool { return !x.Planned })
-	if err := writeJSONFile(s.plannedPath(), file{Sources: planned}); err != nil {
+	if err := writeIfChanged(s.plannedPath(), file{Sources: planned}, len(planned) == 0); err != nil {
 		return err
 	}
-	return writeJSONFile(s.path(), file{Sources: f.byHand()})
+	byHand := f.byHand()
+	return writeIfChanged(s.path(), file{Sources: byHand}, len(byHand) == 0)
 }
 
 // dropResult removes the raw results of a source that is gone or stopped.

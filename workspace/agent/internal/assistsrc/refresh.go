@@ -3,6 +3,7 @@ package assistsrc
 // The reads without a press on each source: Refresh and the daily run.
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -170,6 +171,16 @@ func (s *Service) readOne(ctx context.Context, src Source, daily bool, paused fu
 	res := Result{SourceID: src.ID, SavedAt: src.SavedAt, ReadAt: s.now().Unix(), Text: a.Text,
 		Structured: a.Structured, Gen: rand.Text(), KeyedBy: keyedBy, Records: recs, Truncated: truncated}
 	kept, err := s.update(src, func(x *Source) error {
+		// Under the lock a consent is taken back under: an answer that comes after it is dropped.
+		if x.Planned {
+			f, err := s.loadLocked()
+			if err != nil {
+				return err
+			}
+			if standing, err := s.standingLocked(f); err != nil || !standing[x.ID] {
+				return cmp.Or(err, error(Failure(ReasonBusy)))
+			}
+		}
 		x.Fails, x.Last, x.LastMark = 0, "", res.mark()
 		return writeJSONChecked(s.resultPath(x.ID, x.SavedAt), res, func() error {
 			_, err := s.current(x.ServerID, x.ServerHash, x.SignIn)
