@@ -1110,6 +1110,9 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 	if tr.Turn.ID != "" {
 		// Only the answer names the input: a turn/started of the thread can be another one's.
 		agents.NoteInputTaken(h.name, in)
+		if m, ok := session.ReadMeta(h.name); ok && agents.TurnStarted != nil {
+			agents.TurnStarted(m, tid)
+		}
 	} else {
 		agents.NoteInputNotTaken(h.name, in, false)
 	}

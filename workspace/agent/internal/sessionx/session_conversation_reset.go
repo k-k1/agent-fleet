@@ -72,13 +72,17 @@ var (
 	resetLocks sync.Map
 )
 
+// armFunc keeps what has to be on disk before the Enter; disarm takes it back when the Enter is not
+// pressed after all.
+type armFunc func() (disarm func(), err error)
+
 // resetPane is the terminal a reset looks at and types into; a test seam.
 var resetPane = struct {
 	alive func(m session.Meta) bool
 	// blocker is why nothing may be typed now, "" when the session waits at an empty input box.
 	blocker func(m session.Meta) string
 	// typeIn runs arm as the last step before the Enter.
-	typeIn func(m session.Meta, command string, same func() bool, arm func() error) (typed bool, err error)
+	typeIn func(m session.Meta, command string, same func() bool, arm armFunc) (typed bool, err error)
 	state  func(m session.Meta) string
 }{alive: SessionAlive, blocker: resetBlocker, typeIn: typeReset, state: func(m session.Meta) string { return DriveState(m, true, false) }}
 
@@ -257,12 +261,16 @@ func resetLocked(m session.Meta, check bool, confirmed, note string) conversatio
 		return refuse(resetOutdated)
 	}
 	// Kept as the Enter goes in, not before: a command never sent leaves nothing for a later /clear.
-	arm := func() error {
+	arm := func() (func(), error) {
 		if note == "" {
-			dropGivenNote(m.Name, before)
-			return nil
+			return func() {}, dropGivenNote(m.Name, before)
 		}
-		return setGivenNote(m.Name, before, note)
+		disarm := func() {
+			if err := dropGivenNote(m.Name, before); err != nil {
+				log.Printf("handover note of %s: %v", m.Name, err)
+			}
+		}
+		return disarm, setGivenNote(m.Name, before, note)
 	}
 	// Noted before the keys, and on disk: an Agent that restarts between them must not type it again.
 	if err := agent.NoteResetTyped(m, before); err != nil {
@@ -328,13 +336,17 @@ func resetManaged(m session.Meta, agent agents.ManagedResetter, check bool, conf
 		return refuse(agents.ErrResetChanged)
 	default:
 		// Kept first: the new thread is given it before the session moves.
-		if note == "" {
-			dropGivenNote(m.Name, confirmed)
-		} else if err := setGivenNote(m.Name, confirmed, note); err != nil {
+		keep := func() error { return dropGivenNote(m.Name, confirmed) }
+		if note != "" {
+			keep = func() error { return setGivenNote(m.Name, confirmed, note) }
+		}
+		if err := keep(); err != nil {
 			return refuse(err)
 		}
 		if err := agent.ResetConversation(m, confirmed); err != nil {
-			dropGivenNote(m.Name, confirmed)
+			if derr := dropGivenNote(m.Name, confirmed); derr != nil {
+				log.Printf("handover note of %s: %v", m.Name, derr)
+			}
 			return refuse(err)
 		}
 		if note != "" {
@@ -423,7 +435,7 @@ var resetKeys = struct {
 // ordinary send it presses no key it is not sure about: a screen it cannot read, a dialog that
 // opened or anything else in the box leaves the Enter unpressed and the box as it is. same says the
 // session is still in the conversation the member confirmed.
-func typeReset(m session.Meta, command string, same func() bool, arm func() error) (typed bool, err error) {
+func typeReset(m session.Meta, command string, same func() bool, arm armFunc) (typed bool, err error) {
 	g := typingGate(m.Name)
 	g.Lock()
 	defer g.Unlock()
@@ -440,25 +452,38 @@ func typeReset(m session.Meta, command string, same func() bool, arm func() erro
 		return false, err
 	}
 	resetKeys.pause(m.Name)
-	screen, read := resetKeys.screen(pane)
-	draft, _, box := claudeBox(screen)
-	state := resetKeys.state(m)
-	if !read || !box || squashSpace(draft) != squashSpace(command) || !tmuxx.ClaudeMainComposer(screen) ||
-		state == "question" || state == "plan" || state == "permission" {
-		// No key at all: nothing shows that the input box is what would get it.
-		return false, errResetBlocked
-	}
-	if !same() {
-		// The box takes keys and holds the command alone: it is taken out.
-		if err := resetKeys.erase(pane); err != nil {
-			log.Printf("reset the conversation of %s: take the command out: %v", m.Name, err)
+	// look says whether the Enter may still go in: asked again after arm, which can wait on a lock
+	// or a disk while a dialog opens or a command typed by hand is reported.
+	look := func() error {
+		screen, read := resetKeys.screen(pane)
+		draft, _, box := claudeBox(screen)
+		state := resetKeys.state(m)
+		if !read || !box || squashSpace(draft) != squashSpace(command) || !tmuxx.ClaudeMainComposer(screen) ||
+			state == "question" || state == "plan" || state == "permission" {
+			// No key at all: nothing shows that the input box is what would get it.
+			return errResetBlocked
 		}
-		return false, errResetChanged
+		if !same() {
+			// The box takes keys and holds the command alone: it is taken out.
+			if err := resetKeys.erase(pane); err != nil {
+				log.Printf("reset the conversation of %s: take the command out: %v", m.Name, err)
+			}
+			return errResetChanged
+		}
+		return nil
 	}
-	if err := arm(); err != nil {
+	if err := look(); err != nil {
+		return false, err
+	}
+	disarm, err := arm()
+	if err != nil {
 		if eerr := resetKeys.erase(pane); eerr != nil {
 			log.Printf("reset the conversation of %s: take the command out: %v", m.Name, eerr)
 		}
+		return false, err
+	}
+	if err := look(); err != nil {
+		disarm()
 		return false, err
 	}
 	return true, resetKeys.enter(pane)

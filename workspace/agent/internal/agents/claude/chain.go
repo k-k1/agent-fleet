@@ -301,12 +301,21 @@ func snapshot(slot string) (live string, chain conversationChain, ok bool) {
 // finished turn and does not yet hold the block: a launch of it has to give it.
 func NeedsBlock(slot, id string) bool {
 	chain, ok := readChain(slot)
-	if !ok || chain.Current != id || len(chain.Retired) == 0 || talked.Read(slot) == id {
+	if !ok || chain.Current != id || len(chain.Retired) == 0 {
 		return false
 	}
 	lines, _, _ := readConversation(byMtime(leftPaths(slot, id)), false)
-	return !holdsBlock(lines)
+	// A handover note still owed is given at a later launch too, whatever was said since.
+	if NoteOwed != nil && NoteOwed(slot, lastLeft(slot), id) &&
+		!slices.ContainsFunc(lines, func(ln []byte) bool { return bytesContains(ln, "handover-note-text") }) {
+		return true
+	}
+	return talked.Read(slot) != id && !holdsBlock(lines)
 }
+
+// NoteOwed says whether a handover note of the reset from from is still due to live. The sessions
+// layer installs it: the notes are its own.
+var NoteOwed func(slot, from, live string) bool
 
 var blockPart = regexp.MustCompile(regexp.QuoteMeta(ResetBlockMarker) + `, part (\d+) of (\d+)\)`)
 

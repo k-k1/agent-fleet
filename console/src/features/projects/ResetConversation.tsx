@@ -7,6 +7,7 @@ import { foldScopeKey } from "../../lib/foldStore.ts";
 import { t, useT } from "../../lib/i18n/index.ts";
 import type { MsgKey } from "../../lib/i18n/index.ts";
 import { Button } from "../../ui/Button.tsx";
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { Modal } from "../../ui/Modal.tsx";
 import { toast } from "../../ui/toast.ts";
@@ -108,10 +109,11 @@ export function ResetDialog({ session, first, onClose }: { session: string; firs
   const write = async () => {
     setBusy(true);
     setEdit(null);
-    const res = await resetConversation(session, false, { write: true });
+    const res = await resetConversation(session, false, { write: true, conversation });
     setBusy(false);
-    if (res.error !== undefined || !res.handoverNote) tell(res);
-    else take(res);
+    // A refusal is always said: it also carries the note's state, which alone would show nothing.
+    if (res.error !== undefined || res.outcome !== "ready") tell(res);
+    if (res.error === undefined && res.handoverNote) take(res);
   };
 
   const reset = async (withNote: string) => {
@@ -159,7 +161,7 @@ export function ResetDialog({ session, first, onClose }: { session: string; firs
           <label className="ui-field">
             <span className="ui-field-label">{tr("pjx.note_label")}</span>
             {note?.stale && <span className="ui-field-hint">{tr("pjx.note_stale")}</span>}
-            <textarea className="pjv-note" rows={10} maxLength={NOTE_MAX} value={text} onChange={(e) => setEdit({ of: shown(answer), text: e.target.value })} />
+            <textarea {...NO_AUTOFILL} className="pjv-note" rows={10} maxLength={NOTE_MAX} value={text} onChange={(e) => setEdit({ of: shown(answer), text: e.target.value })} />
           </label>
         )}
       </div>

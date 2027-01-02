@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -64,6 +65,8 @@ type givenNote struct {
 	// To is the one conversation it goes to, "" until that one is known.
 	To   string `json:"to,omitempty"`
 	Text string `json:"text"`
+	// Spent: the conversation it went to has had a turn, so nothing that replaces it gets it.
+	Spent bool `json:"spent,omitempty"`
 }
 
 var (
@@ -115,13 +118,23 @@ func setGivenNote(name, from, text string) error {
 	})
 }
 
-// dropGivenNote is for a reset without a note, which needs no working store: what cannot be read is
-// removed, so that nothing of it is given later.
-func dropGivenNote(name, from string) {
-	if err := setGivenNote(name, from, ""); err != nil {
-		log.Printf("handover note of %s: %v", name, err)
-		noteStore.Remove(name)
+// dropGivenNote sees to it that a reset without a note gives none. It writes only when there is
+// something to take back, and deletes nothing: a store that cannot be read is moved aside.
+func dropGivenNote(name, from string) error {
+	noteMu.Lock()
+	n, _, err := noteStore.Load(name)
+	noteMu.Unlock()
+	if err != nil {
+		log.Printf("handover note of %s: moving the unreadable store aside: %v", name, err)
+		path := noteStore.Path(name)
+		return os.Rename(path, path+".unreadable")
 	}
+	for _, g := range n.Given {
+		if g.From == from {
+			return setGivenNote(name, from, "")
+		}
+	}
+	return nil
 }
 
 // bindNote makes to the conversation the note of from goes to.
@@ -146,22 +159,58 @@ func givenNoteOf(name, from string) (givenNote, bool) {
 }
 
 // noteForConversation is the section for live, the conversation that follows from. The first one to
-// be given it is the only one.
+// be given it is the only one; when that cannot be recorded it is not given, and stays owed
+// (noteOwed).
 func noteForConversation(name, from, live string) string {
+	g, ok := givenNoteOf(name, from)
+	switch {
+	case !ok || from == "" || live == "" || g.To != "" && g.To != live:
+		return ""
+	case g.To == live:
+		return noteFrame(g.Text)
+	}
 	var text string
 	if err := updateNotes(name, func(n *handoverNotes) {
 		for i := range n.Given {
-			g := &n.Given[i]
-			if g.From != from || from == "" || live == "" || g.To != "" && g.To != live {
-				continue
+			if g := &n.Given[i]; g.From == from && (g.To == "" || g.To == live) {
+				g.To, text = live, g.Text
 			}
-			g.To, text = live, g.Text
 		}
 	}); err != nil {
 		log.Printf("give the handover note of %s: %v", name, err)
 		return ""
 	}
 	return noteFrame(text)
+}
+
+// noteOwed: a note is still due to live, the Claude conversation of slot that follows from.
+func noteOwed(slot, from, live string) bool {
+	for _, m := range session.ListMetas() {
+		if session.UUID(m.Dir, m.Name) != slot {
+			continue
+		}
+		if g, ok := givenNoteOf(m.Name, from); ok && from != "" && (g.To == "" || g.To == live) {
+			return true
+		}
+	}
+	return false
+}
+
+// noteTurnStarted records that the conversation the note of from went to has had a turn.
+func noteTurnStarted(name, from, conversation string) {
+	g, ok := givenNoteOf(name, from)
+	if !ok || from == "" || g.Spent || g.To != "" && g.To != conversation {
+		return
+	}
+	if err := updateNotes(name, func(n *handoverNotes) {
+		for i := range n.Given {
+			if n.Given[i].From == from {
+				n.Given[i].To, n.Given[i].Spent = conversation, true
+			}
+		}
+	}); err != nil {
+		log.Printf("handover note of %s: %v", name, err)
+	}
 }
 
 var noteEnvelope = regexp.MustCompile(`(?i)\[(\s*agent-fleet)`)
@@ -404,7 +453,7 @@ func lastLeftOf(m session.Meta) string {
 // noteForReplaced gives the note to a Managed thread that holds none: the one it went to was lost.
 func noteForReplaced(m session.Meta, from string) string {
 	g, ok := givenNoteOf(m.Name, from)
-	if !ok || from == "" {
+	if !ok || from == "" || g.Spent {
 		return ""
 	}
 	if err := bindNote(m.Name, from, conversationOf(m)); err != nil {

@@ -83,6 +83,9 @@ type ConversationLeaver interface {
 	LastLeft(m session.Meta) string
 }
 
+// TurnStarted is told that a Managed session began a turn in conversation; nil until installed.
+var TurnStarted func(m session.Meta, conversation string)
+
 // PastConversations is an agent that keeps the conversations a reset left apart from its
 // Transcript, which is the current one alone.
 type PastConversations interface {

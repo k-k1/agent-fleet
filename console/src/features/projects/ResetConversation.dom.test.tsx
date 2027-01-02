@@ -79,7 +79,7 @@ describe("reset conversation", () => {
     expect(dialog()!.textContent).toContain(t("pjx.note_stale"));
     type("the note, edited");
     await press(t("pjx.reset_with_note"));
-    expect(reset.mock.calls[1]).toEqual(["s", false, { write: true }]);
+    expect(reset.mock.calls[1]).toEqual(["s", false, { write: true, conversation: "c1" }]);
     expect(reset.mock.calls[5]).toEqual(["s", false, { conversation: "c1", note: "the note, edited" }]);
   });
 
@@ -90,6 +90,15 @@ describe("reset conversation", () => {
     await act(() => vi.advanceTimersByTimeAsync(5000));
     await press(t("common.cancel"));
     expect(reset.mock.calls).toEqual([["s", true], ["s", true]]);
+  });
+
+  it("says why a request for a note was refused", async () => {
+    reset
+      .mockResolvedValueOnce(answer({}))
+      .mockResolvedValue(answer({ outcome: "refused", reason: "changed", handoverNote: { state: "none" } }));
+    await open();
+    await press(t("pjx.note_write"));
+    expect(toast).toHaveBeenCalledWith(t("pjx.reset_changed"), { kind: "error" });
   });
 
   it("says when the note shown goes out of date", async () => {

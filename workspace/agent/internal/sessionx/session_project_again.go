@@ -22,6 +22,12 @@ import (
 func InstallProjectBlock() {
 	agents.ProjectBlock = blockAfterCompaction
 	agents.ResetBlock = blockForNewThread
+	claude.NoteOwed = noteOwed
+	agents.TurnStarted = func(m session.Meta, conversation string) {
+		if a, ok := AgentOf(m.Kind).(agents.ConversationLeaver); ok {
+			noteTurnStarted(m.Name, a.LastLeft(m), conversation)
+		}
+	}
 }
 
 // blockAfterCompaction is the block name was started with, its role included: what the project says

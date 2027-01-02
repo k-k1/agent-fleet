@@ -3,6 +3,7 @@ package sessionx
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -203,7 +204,7 @@ func TestANoteIsKeptOnlyWithItsEnterAndItsHook(t *testing.T) {
 	e := newResetEnv(t)
 	from := conversationOf(e.m)
 	typeIn := resetPane.typeIn
-	resetPane.typeIn = func(session.Meta, string, func() bool, func() error) (bool, error) {
+	resetPane.typeIn = func(session.Meta, string, func() bool, armFunc) (bool, error) {
 		return false, errResetBlocked
 	}
 	resetForMember(e.m, conversationResetReq{Session: e.m.Name, Conversation: from, Note: "n"})
@@ -234,5 +235,90 @@ func TestTheLargestBlockAndNoteFitTheHooks(t *testing.T) {
 	block := projectx.WithRole(projectx.Block(p, repos)) + note
 	if n := len(projectx.Again(block, claude.ProjectPartSize)); n > claude.ProjectParts {
 		t.Errorf("%d parts for %d hooks", n, claude.ProjectParts)
+	}
+}
+
+// A store that cannot be written loses nothing: the reset without a note writes only to take one
+// back, and one that cannot be read is moved aside, not deleted.
+func TestAResetWithoutANoteDeletesNoOtherNote(t *testing.T) {
+	e := newResetEnv(t)
+	if err := setGivenNote(e.m.Name, clearedSID, "an earlier one"); err != nil {
+		t.Fatal(err)
+	}
+	staging := filepath.Join(filepath.Dir(noteStore.Path(e.m.Name)), ".staging")
+	// A file where the store stages its writes: every write fails, every read works.
+	breakStaging := func() {
+		t.Helper()
+		if err := os.RemoveAll(staging); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(staging, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.RemoveAll(staging); err != nil {
+		t.Fatal(err)
+	}
+	breakStaging()
+	t.Cleanup(func() { _ = os.Remove(staging) })
+	if setGivenNote(e.m.Name, "x", "y") == nil {
+		t.Fatal("the store stages elsewhere")
+	}
+	if err := dropGivenNote(e.m.Name, conversationOf(e.m)); err != nil {
+		t.Fatal(err)
+	}
+	if g, _ := givenNoteOf(e.m.Name, clearedSID); g.Text != "an earlier one" {
+		t.Errorf("lost: %+v", g)
+	}
+	// The one recorded to live is read without a write; an unrecorded one is not given.
+	if err := os.Remove(staging); err != nil {
+		t.Fatal(err)
+	}
+	if err := setGivenNote(e.m.Name, "from", "the note"); err != nil {
+		t.Fatal(err)
+	}
+	breakStaging()
+	if got := noteForConversation(e.m.Name, "from", "live"); got != "" {
+		t.Errorf("given without a record: %s", got)
+	}
+	slot := session.UUID(e.m.Dir, e.m.Name)
+	if !noteOwed(slot, "from", "live") {
+		t.Error("not owed any more")
+	}
+	_ = os.Remove(staging)
+	if noteForConversation(e.m.Name, "from", "live") == "" {
+		t.Fatal("not given once it can be recorded")
+	}
+	breakStaging()
+	if noteForConversation(e.m.Name, "from", "live") == "" {
+		t.Error("reading a recorded one needs a write")
+	}
+	_ = os.Remove(staging)
+	if err := os.WriteFile(noteStore.Path(e.m.Name), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := dropGivenNote(e.m.Name, "from"); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(noteStore.Path(e.m.Name) + ".unreadable"); err != nil || string(b) != "{" {
+		t.Errorf("not kept aside: %q %v", b, err)
+	}
+}
+
+// A lost conversation is replaced with the note only while nothing was said in it.
+func TestOnlyAnUnstartedConversationIsReplacedWithTheNote(t *testing.T) {
+	e := newResetEnv(t)
+	if err := setGivenNote(e.m.Name, "a", "the note"); err != nil {
+		t.Fatal(err)
+	}
+	if err := bindNote(e.m.Name, "a", "b"); err != nil {
+		t.Fatal(err)
+	}
+	if noteForReplaced(e.m, "a") == "" {
+		t.Fatal("an unstarted one lost")
+	}
+	noteTurnStarted(e.m.Name, "a", conversationOf(e.m))
+	if got := noteForReplaced(e.m, "a"); got != "" {
+		t.Errorf("after a turn: %s", got)
 	}
 }

@@ -56,8 +56,8 @@ func newResetEnv(t *testing.T) *resetEnv {
 	}
 	resetPane.alive = func(session.Meta) bool { return !e.stopped }
 	resetPane.blocker = func(session.Meta) string { return e.blocked }
-	resetPane.typeIn = func(_ session.Meta, command string, _ func() bool, arm func() error) (bool, error) {
-		if err := arm(); err != nil {
+	resetPane.typeIn = func(_ session.Meta, command string, _ func() bool, arm armFunc) (bool, error) {
+		if _, err := arm(); err != nil {
 			return false, err
 		}
 		e.typed = append(e.typed, command)
@@ -251,7 +251,7 @@ func TestTheEnterOfAResetNeedsTheCommandAlone(t *testing.T) {
 		{"a permission asked", box("/clear"), "permission", true, []string{"text"}},
 	} {
 		screen, state, read, did = tc.screen, tc.state, tc.read, nil
-		typed, _ := typeReset(m, "/clear", func() bool { return true }, func() error { return nil })
+		typed, _ := typeReset(m, "/clear", func() bool { return true }, noArm)
 		if !slices.Equal(did, tc.want) || typed != slices.Contains(tc.want, "enter") {
 			t.Errorf("%s: did %q, typed %v", tc.name, did, typed)
 		}
@@ -298,14 +298,14 @@ func TestTheTypingOfAResetHoldsToOnePaneAndOneConversation(t *testing.T) {
 	release := HoldTyping(m.Name)
 	done := make(chan struct{})
 	go func() {
-		_, _ = typeReset(m, "/clear", func() bool { return true }, func() error { return nil })
+		_, _ = typeReset(m, "/clear", func() bool { return true }, noArm)
 		close(done)
 	}()
 	time.Sleep(20 * time.Millisecond)
 	active = "%2"
 	release()
 	<-done
-	if want := []string{"look %2", "text %2", "read %2", "enter %2"}; !slices.Equal(did, want) {
+	if want := []string{"look %2", "text %2", "read %2", "read %2", "enter %2"}; !slices.Equal(did, want) {
 		t.Errorf("did %q", did)
 	}
 
@@ -318,7 +318,7 @@ func TestTheTypingOfAResetHoldsToOnePaneAndOneConversation(t *testing.T) {
 	} {
 		did = nil
 		asked := 0
-		_, err := typeReset(m, "/clear", func() bool { asked++; return asked <= tc.changesAfter }, func() error { return nil })
+		_, err := typeReset(m, "/clear", func() bool { asked++; return asked <= tc.changesAfter }, noArm)
 		if !errors.Is(err, errResetChanged) || !slices.Equal(did, tc.want) {
 			t.Errorf("changed after %d looks: %v, did %q", tc.changesAfter, err, did)
 		}
@@ -409,5 +409,39 @@ func TestTheBlockOfAResetThatFailedIsNotPresented(t *testing.T) {
 	codex.RememberSid(slot, "in place of the new one")
 	if !given() {
 		t.Error("lost with the new thread")
+	}
+}
+
+var noArm armFunc = func() (func(), error) { return func() {}, nil }
+
+// arm can wait on a lock or a disk: what changed meanwhile is seen before the Enter, and what was
+// kept is taken back.
+func TestWhatChangesWhileTheNoteIsKeptStopsTheEnter(t *testing.T) {
+	old := resetKeys
+	t.Cleanup(func() { resetKeys = old })
+	for name, change := range map[string]func(state *string, moved *bool){
+		"a dialog opened":          func(state *string, _ *bool) { *state = "permission" },
+		"the conversation changed": func(_ *string, moved *bool) { *moved = true },
+	} {
+		rule := strings.Repeat("\u2500", 40)
+		state, moved, disarmed := "idle", false, false
+		var did []string
+		resetKeys.pane = func(string) string { return "%1" }
+		resetKeys.blocker = func(session.Meta, string) string { return "" }
+		resetKeys.state = func(session.Meta) string { return state }
+		resetKeys.pause = func(string) {}
+		resetKeys.screen = func(string) (string, bool) {
+			return rule + "\n\u276f /clear\n" + rule + "\n  \u23f5\u23f5 bypass permissions on (shift+tab to cycle)\n", true
+		}
+		resetKeys.text = func(string, string) error { return nil }
+		resetKeys.enter = func(string) error { did = append(did, "enter"); return nil }
+		resetKeys.erase = func(string) error { return nil }
+		typed, err := typeReset(session.Meta{Name: "arm"}, "/clear", func() bool { return !moved }, func() (func(), error) {
+			change(&state, &moved)
+			return func() { disarmed = true }, nil
+		})
+		if typed || err == nil || !disarmed || len(did) != 0 {
+			t.Errorf("%s: typed %v, err %v, disarmed %v, keys %q", name, typed, err, disarmed, did)
+		}
 	}
 }
