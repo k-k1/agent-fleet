@@ -130,9 +130,34 @@ function legacy(s: CellSettings, row: NotifyRow): boolean {
   return true;
 }
 
+// A project's sessions have their own cells for the rows their notifications fall in, stored beside
+// the others under "project-<row>". A cell the member has not set reads as the ordinary one, so the
+// saved choices keep holding, except a finished turn of a session below the coordinator: the
+// coordinator collects those, so they start off.
+const NOT_IN_PROJECTS: NotifyRow[] = ["usage-reset", "handoff", "assistant"];
+export const PROJECT_ROWS: NotifyRowDef[] = NOTIFY_ROWS.filter((r) => !NOT_IN_PROJECTS.includes(r.row)).map((r) =>
+  r.row === "turn-own"
+    ? { ...r, label: "noti.row_turn_coordinator", hint: "noti.row_turn_coordinator_hint" }
+    : r.row === "turn-child"
+      ? { ...r, label: "noti.row_turn_below", hint: "noti.row_turn_below_hint" }
+      : r,
+);
+
+export type CellGroup = "project" | undefined;
+
+/** The name a cell is stored and linked under. */
+export const cellKey = (row: NotifyRow, group?: CellGroup): string =>
+  group === "project" && !NOT_IN_PROJECTS.includes(row) ? `project-${row}` : row;
+
 /** Whether the cell is on. The read-aloud cell is further gated by its column master
  *  (ttsSessionNotify, or ttsEnabled for usage-reset) at the delivery site. */
-export function notifyCell(s: CellSettings, row: NotifyRow, effect: NotifyEffect): boolean {
+export function notifyCell(s: CellSettings, row: NotifyRow, effect: NotifyEffect, group?: CellGroup): boolean {
+  const key = cellKey(row, group);
+  if (key !== row) {
+    if (effect === "unread" && unreadFixed(row)) return true;
+    const own = effect === "unread" ? override(s.notifyUnread, key) : override(s.notifyDevice, `${key}.${effect}`);
+    return own ?? (row === "turn-child" ? false : notifyCell(s, row, effect));
+  }
   if (effect === "unread") {
     if (unreadFixed(row)) return true;
     if (row === "turn-child") return s.childIdleNotify !== false;
@@ -153,7 +178,13 @@ function cleanMap(map: unknown): Record<string, boolean> {
  *  childIdleNotify, and usageResetNotify follows "either usage cell is on" (an older tab gates
  *  both by it). Siblings that still fall back to a legacy key are pinned first, or flipping that
  *  key would flip them too. */
-export function notifyCellPatch(s: CellSettings, row: NotifyRow, effect: NotifyEffect, on: boolean): Partial<Settings> {
+export function notifyCellPatch(s: CellSettings, row: NotifyRow, effect: NotifyEffect, on: boolean, group?: CellGroup): Partial<Settings> {
+  const key = cellKey(row, group);
+  if (key !== row) {
+    // Stored either way: "on" is not what an unset project cell means.
+    if (effect !== "unread") return { notifyDevice: { ...cleanMap(s.notifyDevice), [`${key}.${effect}`]: on } };
+    return unreadFixed(row) ? {} : { notifyUnread: { ...cleanMap(s.notifyUnread), [key]: on } };
+  }
   if (effect === "unread") {
     if (unreadFixed(row)) return {};
     if (row === "turn-child") {

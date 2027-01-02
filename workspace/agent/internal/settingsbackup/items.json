@@ -854,6 +854,38 @@
     {
      "id": "notifications.other.unread",
      "class": "careful"
+    },
+    {
+     "id": "notifications.project-turn-own.unread",
+     "class": "careful"
+    },
+    {
+     "id": "notifications.project-turn-child.unread",
+     "class": "careful"
+    },
+    {
+     "id": "notifications.project-session-report.unread",
+     "class": "careful"
+    },
+    {
+     "id": "notifications.project-pull-request.unread",
+     "class": "careful"
+    },
+    {
+     "id": "notifications.project-rate-limit.unread",
+     "class": "careful"
+    },
+    {
+     "id": "notifications.project-schedule.unread",
+     "class": "careful"
+    },
+    {
+     "id": "notifications.project-terminal.unread",
+     "class": "careful"
+    },
+    {
+     "id": "notifications.project-other.unread",
+     "class": "careful"
     }
    ]
   },
@@ -1520,6 +1552,14 @@
   {"path":["museContributorMode"],"id":"agents.muse.contributor","class":"member","values":{"type":"switch"},"json":"boolean"},
   {"path":["notifyUnread","assistant"],"id":"notifications.assistant.unread","class":"careful","values":{"type":"switch"}},
   {"path":["notifyUnread","other"],"id":"notifications.other.unread","class":"careful","values":{"type":"switch"}},
+  {"path":["notifyUnread","project-other"],"id":"notifications.project-other.unread","class":"careful","values":{"type":"switch"}},
+  {"path":["notifyUnread","project-pull-request"],"id":"notifications.project-pull-request.unread","class":"careful","values":{"type":"switch"}},
+  {"path":["notifyUnread","project-rate-limit"],"id":"notifications.project-rate-limit.unread","class":"careful","values":{"type":"switch"}},
+  {"path":["notifyUnread","project-schedule"],"id":"notifications.project-schedule.unread","class":"careful","values":{"type":"switch"}},
+  {"path":["notifyUnread","project-session-report"],"id":"notifications.project-session-report.unread","class":"careful","values":{"type":"switch"}},
+  {"path":["notifyUnread","project-terminal"],"id":"notifications.project-terminal.unread","class":"careful","values":{"type":"switch"}},
+  {"path":["notifyUnread","project-turn-child"],"id":"notifications.project-turn-child.unread","class":"careful","values":{"type":"switch"}},
+  {"path":["notifyUnread","project-turn-own"],"id":"notifications.project-turn-own.unread","class":"careful","values":{"type":"switch"}},
   {"path":["notifyUnread","pull-request"],"id":"notifications.pull-request.unread","class":"careful","values":{"type":"switch"}},
   {"path":["notifyUnread","rate-limit"],"id":"notifications.rate-limit.unread","class":"careful","values":{"type":"switch"}},
   {"path":["notifyUnread","schedule"],"id":"notifications.schedule.unread","class":"careful","values":{"type":"switch"}},

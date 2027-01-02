@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -107,5 +108,91 @@ func TestAgentNotificationRowNamespacesTheEventID(t *testing.T) {
 		if agentNotificationRow(agentNotification{ID: cp}, "M2").EventID == cp {
 			t.Errorf("agent id %q stored unprefixed", cp)
 		}
+	}
+}
+
+// A row's origin reaches the Console, and each group's unread count covers rows the list cuts off.
+func TestListNotificationsByGroup(t *testing.T) {
+	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tenant, _ := st.EnsureDefaultTenant(ctx)
+	id, _ := st.UpsertIdentity(ctx, "group@example.com", "group", "")
+	m, _ := st.EnsureMembership(ctx, id.ID, tenant.ID, "member")
+	add := func(id, root string, child bool, project string) {
+		n := store.Notification{EventID: id, MembershipID: m.ID, Kind: "answer-ready", Payload: "{}", CreatedAt: store.NowTS(),
+			OriginRoot: root, OriginChild: child, OriginProject: project}
+		if err := st.InsertNotification(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("a", "assistant", false, "")
+	add("p", "project", true, "Fleet")
+	for i := range 60 {
+		add("o"+strconv.Itoa(i), "", false, "")
+	}
+	counts, err := st.CountUnseenNotificationsByOrigin(ctx, m.ID, "")
+	if err != nil || counts["project"] != 1 || counts["assistant"] != 1 || counts["own"] != 60 {
+		t.Fatalf("%v %v", counts, err)
+	}
+	rows, err := st.ListNotifications(ctx, m.ID, "", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]notificationDTO{}
+	for _, n := range rows {
+		got[n.EventID] = notificationToDTO(n)
+	}
+	if p := got["p"]; p.OriginRoot != "project" || !p.OriginChild || p.OriginProject != "Fleet" {
+		t.Errorf("%+v", p)
+	}
+	if o := got["o0"]; o.OriginRoot != "" || o.OriginChild {
+		t.Errorf("%+v", o)
+	}
+	// A busy group does not push another's rows out of the list, an older Agent's Assistant message is
+	// the Assistant's, and a group's list holds its newest rows and its unseen ones however old.
+	n := store.Notification{EventID: "old", MembershipID: m.ID, Kind: "assistant-message", Payload: "{}", CreatedAt: store.NowTS()}
+	if err := st.InsertNotification(ctx, n); err != nil {
+		t.Fatal(err)
+	}
+	var newest []string
+	for i := 10; i < 60; i++ {
+		newest = append(newest, "o"+strconv.Itoa(i))
+	}
+	if err := st.MarkNotificationsSeen(ctx, m.ID, newest, store.NowTS()); err != nil {
+		t.Fatal(err)
+	}
+	byGroup, err := st.ListNotificationsByGroup(ctx, m.ID, "", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	has := map[string]bool{}
+	for i, n := range byGroup {
+		has[n.EventID] = true
+		if i > 0 && byGroup[i-1].Seq < n.Seq {
+			t.Fatal("not newest first")
+		}
+	}
+	// a, p, old, the 50 newest ordinary rows (all seen) and the 10 older unseen ones.
+	if len(byGroup) != 63 || !has["a"] || !has["p"] || !has["old"] || !has["o0"] || !has["o10"] || !has["o59"] {
+		t.Fatalf("%d %v", len(byGroup), has)
+	}
+	// 50 old unread rows do not hide a newer one that was read on arrival.
+	for i := range 50 {
+		add("q"+strconv.Itoa(i), "project", false, "Fleet")
+	}
+	add("done", "project", true, "Fleet")
+	if err := st.MarkNotificationsSeen(ctx, m.ID, []string{"done"}, store.NowTS()); err != nil {
+		t.Fatal(err)
+	}
+	byGroup, err = st.ListNotificationsByGroup(ctx, m.ID, "", 50)
+	if err != nil || byGroup[0].EventID != "done" {
+		t.Fatalf("%v %v", byGroup[0].EventID, err)
 	}
 }

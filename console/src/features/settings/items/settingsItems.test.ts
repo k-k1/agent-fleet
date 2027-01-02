@@ -57,6 +57,7 @@ const NOT_ITEMS: NotItem[] = [
   ].map((at) => ({ at: S + at, source: "void startWs()", why: "starts the Workspace the page needs" })),
   { at: S + "agents/AccessNotice.tsx#AccessNotice", source: "access.refresh()", why: "reads the page again" },
   { at: S + "memory/MemorySnapshotsTab.tsx#MemorySnapshotsTab", source: "setReload(", why: "reads the page again" },
+  { at: S + "personal/NotificationTable.tsx#NotificationTable", source: "setGroup(g)", why: "picks which table is shown; nothing is saved" },
   { at: "features/push/PushSection.tsx#PushSection", source: "loadPrefs()", why: "reads the page again" },
   { at: "features/limits/LimitBoardView.tsx#LimitBoardView", source: "onClick={more}", why: "reads more of the list" },
   { at: "features/limits/LimitBoardView.tsx#LimitBoardView", source: "onClick={save}", why: "saves limits.audience, limits.members and limits.level" },

@@ -10,7 +10,7 @@ import { SPEND_CAP_DEFAULTS } from "../../sessions/spendBudget.ts";
 import { TTS_RESET, type Settings } from "../../../lib/settings/prefs.ts";
 import type { MsgKey } from "../../../lib/i18n/index.ts";
 import { agentOf } from "../../../agents/registry.ts";
-import { NOTIFY_ROWS, type NotifyEffect } from "../../notifications/prefs.ts";
+import { cellKey, NOTIFY_ROWS, PROJECT_ROWS, type NotifyEffect } from "../../notifications/prefs.ts";
 import { AI_ASSIST_FEATURES } from "../personal/aiAssistFeatures.ts";
 import { LIST, LIVE, NONE, SWITCH, TEXT, held, oneOf, pref, range } from "./define.ts";
 import type { ItemText, SettingsItem } from "./types.ts";
@@ -109,6 +109,10 @@ export const TTS: SettingsItem[] = [
 const EFFECT_LABEL: Record<NotifyEffect, MsgKey> = { unread: "noti.col_unread", os: "noti.col_os", voice: "noti.col_voice" };
 const NOTIFY_EFFECTS: NotifyEffect[] = ["unread", "os", "voice"];
 
+const PROJECT_EFFECT_LABEL: Record<NotifyEffect, MsgKey> = {
+  unread: "noti.project_col_unread", os: "noti.project_col_os", voice: "noti.project_col_voice",
+};
+
 export const NOTIFICATIONS: SettingsItem[] = [
   held("browser", "notifications.os-permission", "noti.col_os", "member", NONE, ["setw.notify_os"]),
   pref("notifications.voice", "tts.session_notify", "member", SWITCH, ["setw.notify_voice"], "ttsSessionNotify"),
@@ -123,6 +127,19 @@ export const NOTIFICATIONS: SettingsItem[] = [
         [e === "unread" ? "setw.notify_unread" : e === "os" ? "setw.notify_os" : "setw.notify_voice"],
         e !== "unread" ? "notifyDevice" : r.row === "turn-child" ? "childIdleNotify" : "notifyUnread",
         { under: EFFECT_LABEL[e] },
+      ),
+    ),
+  ),
+  ...PROJECT_ROWS.flatMap((r) =>
+    NOTIFY_EFFECTS.filter((e) => !(e === "unread" && r.unreadFixed)).map((e) =>
+      pref(
+        `notifications.${cellKey(r.row, "project")}.${e}`,
+        r.label,
+        e === "voice" ? "member" : "careful",
+        SWITCH,
+        [e === "unread" ? "setw.notify_unread" : e === "os" ? "setw.notify_os" : "setw.notify_voice"],
+        e === "unread" ? "notifyUnread" : "notifyDevice",
+        { under: PROJECT_EFFECT_LABEL[e] },
       ),
     ),
   ),
