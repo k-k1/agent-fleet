@@ -840,8 +840,43 @@ const recordSep = "\x00"
 // it (written before the id was kept, or by a hook that had none) read as id "".
 func splitCall(v string) (detail, command, toolUseID string) {
 	detail, rest, _ := strings.Cut(v, recordSep)
-	command, toolUseID, _ = strings.Cut(rest, recordSep)
+	command, rest, _ = strings.Cut(rest, recordSep)
+	toolUseID, _, _ = strings.Cut(rest, recordSep)
 	return detail, command, toolUseID
+}
+
+// A pending payload has a fourth part: the Rev of the "permission" record its hook wrote just
+// before it. The two are separate files, and their times cannot pair them: hooks of two prompts
+// can interleave, or write within one tick of the file clock.
+func joinPrompt(detail, command, toolUseID, rev string) string {
+	if rev == "" {
+		return joinCall(detail, command, toolUseID)
+	}
+	return strings.Join([]string{detail, command, toolUseID, rev}, recordSep)
+}
+
+// PermissionPrompt is the pending permission payload as one read of its file found it. Its parts
+// read one by one could be of two prompts.
+type PermissionPrompt struct {
+	// ToolUseID is the last PreToolUse's, which may be a parallel sibling of the call that asked;
+	// "" when none is known.
+	ToolUseID string
+	Rev       string // the record its hook wrote; "" from an older Agent's hook
+	At        time.Time
+}
+
+// ReadPermissionPrompt reads the pending permission prompt's identity.
+func ReadPermissionPrompt(sid string) (PermissionPrompt, bool) {
+	v, at, ok := pendingPerms.ReadAt(sid)
+	if !ok {
+		return PermissionPrompt{}, false
+	}
+	p := PermissionPrompt{At: at}
+	_, _, p.ToolUseID = splitCall(v)
+	if parts := strings.SplitN(v, recordSep, 4); len(parts) == 4 {
+		p.Rev = parts[3]
+	}
+	return p, true
 }
 
 func joinCall(detail, command, toolUseID string) string {
@@ -982,8 +1017,8 @@ func ReadToolCallLog(sid string) (ToolCallLog, error) {
 // The record itself is not removed: the published record is remembered (publishedTools) instead,
 // so a later prompt from a tool with no permtool hook does not inherit it, and only once the
 // payload was written. Which call a dialog belongs to is not decided from this record at all
-// (see the calls log).
-func PublishPermissionPrompt(sid, message string) {
+// (see the calls log). rev is the "permission" record this prompt's hook wrote.
+func PublishPermissionPrompt(sid, message, rev string) {
 	raw, ok := lastTools.Read(sid)
 	if ok {
 		if prev, done := publishedTools.Read(sid); done && prev == raw {
@@ -999,7 +1034,7 @@ func PublishPermissionPrompt(sid, message string) {
 	if message == "" {
 		message = "Claude needs your permission"
 	}
-	if err := pendingPerms.Write(sid, joinCall(message, command, toolUseID)); err != nil || !ok {
+	if err := pendingPerms.Write(sid, joinPrompt(message, command, toolUseID, rev)); err != nil || !ok {
 		return
 	}
 	_ = publishedTools.Write(sid, raw)
@@ -1011,17 +1046,10 @@ func WritePendingPermissionCommand(sid, message, command string) {
 }
 
 // WritePendingPermissionCall is WritePendingPermissionCommand plus the tool_use id of the call
-// the prompt is believed to be for.
+// the prompt is believed to be for. It pairs the payload with the record as it stands.
 func WritePendingPermissionCall(sid, message, command, toolUseID string) {
-	_ = pendingPerms.Write(sid, joinCall(message, command, toolUseID))
-}
-
-// ReadPendingPermissionToolUseID is the tool_use id stored with the pending payload. It comes
-// from the last PreToolUse before the prompt, so with parallel calls it can name a sibling of
-// the call that is really asking: never treat it as proof on its own.
-func ReadPendingPermissionToolUseID(sid string) (string, bool) {
-	_, _, id, _ := ReadPendingPermissionCall(sid)
-	return id, id != ""
+	st, _ := Read(sid)
+	_ = pendingPerms.Write(sid, joinPrompt(message, command, toolUseID, st.Rev))
 }
 
 // readPendingPermissionAt is ReadPendingPermission with the time that prompt was put.
