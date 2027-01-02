@@ -13,3 +13,15 @@
   background: var(--bg);
   color: var(--fg);
 }
+
+/* Before it is known who is signed in (IdentityGate). */
+.identity-wait {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
+}

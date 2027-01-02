@@ -1,6 +1,7 @@
 // The in-memory settings and their localStorage copy. One instance per page: everything that
 // reads or replaces the state goes through here, so lib/settings.ts and sync.ts share it without
 // importing each other.
+import { SETTINGS_OWNER_KEY } from "../keptStorageKeys.ts";
 import { applyCjkFont, applyLocale, applyTheme } from "./appearance.ts";
 import { fillRecommendedModelMaps, migrateAiAssistPrefs, normalizeAgentLaunchDefaults } from "./normalize.ts";
 import { DEFAULT_MODEL } from "./options.ts";
@@ -43,7 +44,7 @@ function load(raw: string | null): Settings {
 
 // Whose values the stored copy holds, as "tenant|user": localStorage outlives a sign-out, and every
 // tab writes the one copy, whatever tenant it shows.
-export const OWNER_KEY = "af-display-settings-owner";
+export const OWNER_KEY = SETTINGS_OWNER_KEY;
 // The stored settings are one owner's with another's changes on them, or being replaced: nobody's,
 // so that no later start takes them for its own. No owner looks like this.
 export const MIXED_OWNER = "mixed";

@@ -10,9 +10,15 @@ export const RELEASE_NOTICE_SEEN_KEY = "af.releaseNotice.seen";
 export const SIGNED_OUT_KEY = "af.signed-out";
 export const SIGNED_OUT_PREFIX = `${SIGNED_OUT_KEY}.`;
 
+/** The server's identity key of the member the stored texts are of (lib/storeOwner.ts). */
+export const STORE_OWNER_KEY = "af.store-owner";
+/** "this browser has had owners"; it names nobody. */
+export const STORE_OWNED_KEY = "af.store-owned";
+
 const KEPT: ReadonlySet<string> = new Set([
   RELEASE_NOTICE_SEEN_KEY,
   SIGNED_OUT_KEY,
+  STORE_OWNED_KEY,
   // How this screen is laid out, on this device.
   "af-left-view",
   "af-left-open",
@@ -29,11 +35,13 @@ export const DEVICE_SETTINGS = [
   "textContrast", "paneLayout", "swipeSwitch",
 ] as const;
 export const SETTINGS_RECORD_KEY = "af-display-settings";
+/** Whose the settings record is, as "tenant|name" (lib/settings/store.ts). */
+export const SETTINGS_OWNER_KEY = "af-display-settings-owner";
 
 /** The member's keys. One ending in `.`, `:` or `-` is a prefix. (The fold flags scoped to a
  *  member and tenant stay all the same: lib/foldStore.ts isScopedFold.) */
 export const MEMBER_KEYS: readonly string[] = [
-  SETTINGS_RECORD_KEY, "af-display-settings-owner", "af-display-settings-seal", "af-appearance-tenant:",
+  STORE_OWNER_KEY, SETTINGS_RECORD_KEY, "af-display-settings-owner", "af-display-settings-seal", "af-appearance-tenant:",
   "af-appearance-shuffle:", "af-tenant", "af-tenant-tab", "af-tenant-section", "af-tenant-slug",
   "af.layout2.", "af.popout.", "af.popout.mode", "af.ui-state:", "af.onboarding.dismissed",
   "af.onboarding.track", "af.toastLog", "af-rail-acked", "af.kind-lastused", "af-home-glance",

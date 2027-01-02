@@ -972,6 +972,8 @@ export const settings = {
   "auth.signed_out_title": "別のタブでログアウトしました",
   "auth.signed_out_body": "このタブは何も保存しません。続けるには再読み込みしてください。",
   "auth.signed_out_reload": "再読み込み",
+  "auth.identity_failed": "サインインしているユーザーを確認できません。",
+  "auth.identity_retry": "もう一度試す",
 
   // === サインイン方法が違うテナント（ProviderRequiredModal・docs/log/61 §61.9.4） ===
   "auth.provider_required_title": "このテナントには別のサインインが必要です",

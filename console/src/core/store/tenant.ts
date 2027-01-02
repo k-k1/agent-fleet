@@ -9,6 +9,7 @@ import { create } from "zustand";
 import { api, getTenant, getUser, isTransientErr, setTenant, setUser } from "../api/client.ts";
 import type { Whoami, Tenant } from "../../types/app.ts";
 import { invalidateJiraProjects } from "../../features/workitems/jiraProjects.ts";
+import { claimStore } from "../../lib/storeOwner.ts";
 import { confirmDirtyNavigation } from "../../features/editor/dirtyRegistry.ts";
 import { forgetPushOwner, recordPushOwner } from "../../features/push/pushOwner.ts";
 import { isTenantItemId } from "../../features/settings/items/linkUrl.ts";
@@ -46,6 +47,19 @@ export function holdScope(): () => boolean {
     if (now.tenant !== tenant || getTenant() !== sent) return false;
     return memberOf(now) === (member || (named === before ? "" : named.member));
   };
+}
+
+/** The answer IdentityGate already has, which init() takes instead of asking again. */
+let handedOver: Awaited<ReturnType<typeof api>> | null = null;
+export function handOverWhoami(who: Awaited<ReturnType<typeof api>>): void {
+  handedOver = who;
+}
+
+/** An identity read in the page itself: another member's ends it (lib/storeOwner.ts). */
+async function ofAnotherMember(who: Awaited<ReturnType<typeof api>>): Promise<boolean> {
+  if (await claimStore(who)) return false;
+  location.reload();
+  return true;
 }
 
 interface TenantStore {
@@ -205,7 +219,8 @@ export const useTenantStore = create<TenantStore>((set) => ({
     const attempt = async (): Promise<boolean> => {
       let who = null;
       try {
-        who = await api("api/whoami");
+        who = handedOver ?? (await api("api/whoami"));
+        handedOver = null;
       } catch {
         return false; // network drop — retry
       }
@@ -216,6 +231,7 @@ export const useTenantStore = create<TenantStore>((set) => ({
            going, but never setUser("") from an {error} payload: that would degrade
            the layout key to the shared no-user key. */
       } else {
+        if (await ofAnotherMember(who)) return true;
         set({ whoami: who });
         // Scope the persisted layout to this identity (email preferred, user as
         // fallback) so the next account on this browser gets a clean layout. Fast
@@ -260,6 +276,7 @@ export const useTenantStore = create<TenantStore>((set) => ({
     // Never clobber a resolved identity with an error payload (same rule as the
     // boot path): a 5xx during a CP restart must not blank the account chip.
     if (who && !who.error) {
+      if (await ofAnotherMember(who)) return;
       set({ whoami: who });
       // Identity can legitimately change here (re-login as another account in the
       // same tab) — keep the layout scoping key in step, exactly as init() does.

@@ -251,6 +251,13 @@ export function endMemberStore(): Promise<void> {
   return cleared;
 }
 
+/** Another member is signed in than the one this page was opened for: as a logout, here too. */
+export function leaveStore(): Promise<void> {
+  const cleared = endMemberStore();
+  showSignedOut();
+  return cleared;
+}
+
 /** A logout this page did not make. One that is not newer than what it knows changes nothing. */
 function signedOut(mark: string): void {
   if (compareGeneration(mark, known) <= 0) return;

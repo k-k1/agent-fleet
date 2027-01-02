@@ -49,7 +49,7 @@ The other Console tabs are covered by a sign-out notice, and store nothing until
 
 The browser is cleared before the server is asked to sign you out, so it is cleared even when that request fails. A tab closed at the very moment you signed out is cleaned up the next time the Console opens.
 
-A sign-out from the sign-up confirmation page (choosing another account there) and a sign-in that expires remove nothing. The latter so that your drafts are there when you sign in again. On a shared computer, sign out.
+A sign-out from the sign-up confirmation page (choosing another account there) and a sign-in that expires remove nothing by themselves, so that your drafts are there when you sign in again. When somebody else then signs in, what was kept is removed before their Console is shown. On a shared computer, sign out.
 
 ## Workspace action bar
 

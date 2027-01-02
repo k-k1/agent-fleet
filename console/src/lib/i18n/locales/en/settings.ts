@@ -976,6 +976,8 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "auth.signed_out_title": "You signed out in another tab",
   "auth.signed_out_body": "This tab saves nothing any more. Reload it to go on.",
   "auth.signed_out_reload": "Reload",
+  "auth.identity_failed": "Could not check who is signed in.",
+  "auth.identity_retry": "Try again",
 
   // === tenant requires another sign-in method (ProviderRequiredModal · docs/log/61 §61.9.4) ===
   "auth.provider_required_title": "This tenant needs a different sign-in",

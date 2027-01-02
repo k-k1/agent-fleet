@@ -3,6 +3,7 @@ import "../lib/memberStoreBoot.ts";
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
+import { IdentityGate } from "../features/auth/IdentityGate.tsx";
 import { SignedOutElsewhere } from "../features/auth/SignedOutElsewhere.tsx";
 import { ToastProvider } from "../ui/ToastProvider.tsx";
 import { LaunchDeliveryRecovery } from "../features/repos/LaunchDeliveryRetry.tsx";
@@ -55,10 +56,12 @@ listenPushOpen();
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <ToastProvider>
-      <LaunchDeliveryRecovery />
       <ConfirmProvider>
         <PaneHoverProvider>
-          <App />
+          <IdentityGate>
+            <LaunchDeliveryRecovery />
+            <App />
+          </IdentityGate>
           <SignedOutElsewhere />
         </PaneHoverProvider>
       </ConfirmProvider>
