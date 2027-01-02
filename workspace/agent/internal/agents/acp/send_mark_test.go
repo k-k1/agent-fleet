@@ -1,9 +1,11 @@
 package acp
 
 import (
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/sendmarktest"
@@ -56,6 +58,12 @@ func TestSendMark(t *testing.T) {
 			},
 			Detach: func() { h.Detach() },
 			Abort:  h.Abort,
+			State: func() agents.TurnState {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				return h.state
+			},
+			Down: func() { h.Down()() },
 		}
 	})
 }
@@ -91,5 +99,56 @@ func TestAnUnwrittenInputLeavesNoTranscriptRow(t *testing.T) {
 		if lapses && rows != 0 || !lapses && rows != 1 {
 			t.Fatalf("lapses %v: %d user rows", lapses, rows)
 		}
+	}
+}
+
+// brokenPipe takes nothing.
+type brokenPipe struct{}
+
+func (brokenPipe) Write([]byte) (int, error) { return 0, errors.New("broken pipe") }
+func (brokenPipe) Close() error              { return nil }
+
+// What changes while the row waits for the transcript is still seen, and a write that takes no byte
+// leaves no row behind.
+func TestTheTranscriptRowOfAnInputThatCanGoBack(t *testing.T) {
+	for _, what := range []string{"lapses while the transcript is held", "nothing written"} {
+		t.Run(what, func(t *testing.T) {
+			was := agents.DraftHolds
+			t.Cleanup(func() { agents.DraftHolds = was })
+			var lapsed atomic.Bool
+			agents.DraftHolds = func(string, string) bool { return !lapsed.Load() }
+			h, f := newTestHandle(t)
+			atWriter := make(chan struct{})
+			var once sync.Once
+			h.hooks.TurnWatch = func(string) func() string {
+				once.Do(func() {
+					if what == "nothing written" {
+						h.cl.stdin = brokenPipe{}
+					} else {
+						h.buf.mu.Lock()
+					}
+					close(atWriter)
+				})
+				return func() string { return "" }
+			}
+			if err := h.Send(agents.TurnInput{Prompt: "drafted", Origin: agents.Origin{Kind: agents.OriginMember},
+				Draft: &agents.DraftRef{Message: "m1", Key: "k1"}}); err != nil {
+				t.Fatal(err)
+			}
+			<-atWriter
+			if what != "nothing written" {
+				time.Sleep(30 * time.Millisecond) // into the transcript's lock
+				lapsed.Store(true)
+				sendgen.Basis()()
+				h.buf.mu.Unlock()
+			}
+			waitPumpIdle(t, h)
+			if got := f.promptTexts(); len(got) != 0 {
+				t.Fatalf("sent %q", got)
+			}
+			if rows := h.buf.Snapshot(); len(rows) != 0 {
+				t.Fatalf("rows = %+v", rows)
+			}
+		})
 	}
 }

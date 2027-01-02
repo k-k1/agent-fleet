@@ -594,6 +594,8 @@ type threadHandle struct {
 	// tools holds the tool calls the runtime reported started and not finished: a silent tool
 	// sends nothing while it runs, so this is the only trace of it (progress_managed.go).
 	tools agents.InFlight
+	// settingUp: prepare is pushing the settings of an input serve does not have.
+	settingUp bool
 	// wait is for the input put back because its mark did not stand.
 	wait agents.SettleWait
 	// beforeSend, when set, runs between the commit and the last look at the mark. Tests only.
@@ -792,6 +794,9 @@ func (h *threadHandle) pump() {
 		if h.alive && !h.wait.Holds(h.tq()) {
 			t = h.tq().Take()
 		}
+		if h.wait.Spent(h.tq()) {
+			h.idleIfEmptyLocked()
+		}
 		if t == nil {
 			// Settle the stop inside the same lock accept() takes. A gap between the
 			// empty check and clearing the flag strands input that arrives in it: it
@@ -900,7 +905,16 @@ func (h *threadHandle) prepare(t *agents.Taken) (agents.SendMark, *earlySettings
 	h.mu.Unlock()
 	early := &earlySettings{}
 	if head {
+		// While the settings go out nothing of this input is on serve, so taking it back asks
+		// serve to stop nothing. Not when another client's turn still runs there.
+		quiet := !serveSessionBusy(addr, ses)
+		h.mu.Lock()
+		h.settingUp = quiet
+		h.mu.Unlock()
 		early.err = applyV2Settings(addr, ses, st)
+		h.mu.Lock()
+		h.settingUp = false
+		h.mu.Unlock()
 	}
 	return agents.MarkSend(t.In), early
 }
@@ -968,6 +982,17 @@ func (h *threadHandle) runTurn(t *agents.Taken, lease *lifegate.Lease, mark agen
 	// here on aborts whatever runs, and an abort that reaches serve before the prompt finds
 	// nothing. A stop that arrived while the input was committed but not yet out lands here,
 	// before anything is sent.
+	// Everything that can wait on a lock comes before the last look: the subscription to serve's
+	// events and the daemon's password.
+	var events <-chan struct{}
+	if early != nil && early.err == nil {
+		var unwatch func()
+		events, unwatch = watchExec(ses)
+		defer unwatch()
+		if p := passwordFor(req.URL); p != "" {
+			req.SetBasicAuth(serveUser, p)
+		}
+	}
 	if h.beforeSend != nil {
 		h.beforeSend()
 	}
@@ -1005,9 +1030,7 @@ func (h *threadHandle) runTurn(t *agents.Taken, lease *lifegate.Lease, mark agen
 	case early.err != nil:
 		err = early.err
 	default:
-		events, unwatch := watchExec(ses)
 		res, err = sendPrompt(addr, ses, req, events)
-		unwatch()
 	}
 	if err != nil {
 		// A transport break means the daemon is gone or the turn was interrupted: fall
@@ -1121,6 +1144,7 @@ func (h *threadHandle) RemoveQueued(id string) (agents.QueueItem, error) {
 	item, err := h.tq().Remove(id)
 	// The head can have left although Remove answers an error: a pause's drop took its file first.
 	if h.wait.Gone(h.tq()) {
+		h.idleIfEmptyLocked()
 		h.resumePumpLocked()
 	}
 	return item, err
@@ -1162,7 +1186,7 @@ func (h *threadHandle) interrupt(opts agents.InterruptOpts, teardown bool) (agen
 	if h.wait.Gone(h.tq()) {
 		h.resumePumpLocked()
 	}
-	abort := running && out.Head != agents.HeadStopPending
+	abort := running && out.Head != agents.HeadStopPending && !(h.settingUp && out.Head == agents.HeadCancelled)
 	h.compacting = false // a stop ends any compaction with the turn (measured: the abort completes it)
 	if running {
 		// The member's stop settles the turn as cancelled: no retry note, live or failed, may outlive it.
@@ -1560,4 +1584,14 @@ func handleBySes(ses string) *threadHandle {
 		}
 	}
 	return nil
+}
+
+// idleIfEmptyLocked lands a handle that reads as queued when the input it waited for has left the
+// queue without becoming a turn and nothing else is there.
+func (h *threadHandle) idleIfEmptyLocked() {
+	if h.state != agents.TurnQueued || h.running || h.tq().Len() > 0 || h.tq().Head() != nil {
+		return
+	}
+	h.state = agents.TurnCancelled
+	h.emit(agents.Event{Kind: "turn_state", TurnState: agents.TurnCancelled})
 }

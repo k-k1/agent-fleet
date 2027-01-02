@@ -2,10 +2,13 @@ package lcpp
 
 import (
 	"fmt"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/sendmarktest"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/harness"
 )
@@ -68,6 +71,52 @@ func TestSendMark(t *testing.T) {
 			},
 			Detach: func() { dropAndWait(t, m.Name) },
 			Abort:  h.Abort,
+			State: func() agents.TurnState {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				return h.state
+			},
 		}
 	})
+}
+
+// A draft that lapses while the record waits for the store's writer is not written.
+func TestADraftThatLapsesAtTheStoreWriterIsNotWritten(t *testing.T) {
+	testHome(t)
+	wireEngine(t, &scriptedClient{turns: []harness.Turn{{Content: "done"}}})
+	was := agents.DraftHolds
+	t.Cleanup(func() { agents.DraftHolds = was })
+	var lapsed atomic.Bool
+	agents.DraftHolds = func(string, string) bool { return !lapsed.Load() }
+	m := testMeta(t, "lcpp-mark-writer")
+	handle, err := NewDriver().Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := handle.(*threadHandle)
+	h.store.mu.Lock()
+	if err := h.Send(agents.TurnInput{Prompt: "drafted", Origin: agents.Origin{Kind: agents.OriginMember},
+		Draft: &agents.DraftRef{Message: "m1", Key: "k1"}}); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+		h.mu.Lock()
+		committed := h.cancel != nil
+		h.mu.Unlock()
+		if committed {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("not committed")
+		}
+	}
+	time.Sleep(30 * time.Millisecond) // into the store's lock
+	lapsed.Store(true)
+	sendgen.Basis()()
+	h.store.mu.Unlock()
+	waitState(t, h, agents.TurnCancelled)
+	recs, _, err := Open(sidFor(m)).Records()
+	if err != nil || len(recs) != 0 {
+		t.Fatalf("records = %+v, %v", recs, err)
+	}
 }

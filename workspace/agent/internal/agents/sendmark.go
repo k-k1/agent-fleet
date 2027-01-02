@@ -129,6 +129,16 @@ func (w *SettleWait) Gone(q *TurnQueue) bool {
 	return true
 }
 
+// Spent reports, once, that the input a wait was for has left q without one: the judgement after
+// the wait ended it, so a handle that still reads as queued has to be landed.
+func (w *SettleWait) Spent(q *TurnQueue) bool {
+	if w.stopped || w.cur == nil || !w.cur.fired || q.holds(w.cur.id) {
+		return false
+	}
+	w.cur = nil
+	return true
+}
+
 func (w *SettleWait) cancel() {
 	if w.cur != nil && !w.cur.fired {
 		close(w.cur.quit)

@@ -529,6 +529,9 @@ func (h *threadHandle) pump() {
 		if !h.wait.Holds(h.q) {
 			t = h.q.Take()
 		}
+		if h.wait.Spent(h.q) {
+			h.idleIfEmptyLocked()
+		}
 		if t == nil {
 			h.pumping = false
 			h.mu.Unlock()
@@ -587,6 +590,26 @@ func (h *threadHandle) resumePumpLocked() {
 	}
 }
 
+// putBack takes back the turn whose record was not written because mark did not stand: the input
+// stays queued unless a stop was aimed at it, and then reports true. The turn ends in the same
+// critical section as the input returns.
+func (h *threadHandle) putBack(t *agents.Taken, mark agents.SendMark) (waits bool) {
+	// Not a turn's end: nothing ran, so nothing is reported as finished.
+	status.Persist(h.sid, "idle")
+	h.mu.Lock()
+	back := h.q.PutBack(t, h.q.StopPending(), false)
+	st := agents.TurnCancelled
+	if back {
+		st = agents.TurnQueued
+		h.pumping, h.running = false, false
+		h.wait.Start(&h.mu, t.ID(), mark, h.resumePumpLocked)
+	}
+	h.state, h.stopping = st, false
+	h.mu.Unlock()
+	h.emit(agents.Event{Kind: "turn_state", TurnState: st})
+	return back
+}
+
 // runTurn is Send's own "ループ1周（harness.Run）" (decision 4): append the real user input,
 // read the store's full history back, run the tool loop once against llama-server, and
 // persist exactly the delta Run produced (diff.go's newMessagesSince — see store.go's
@@ -618,27 +641,14 @@ func (h *threadHandle) runTurn(t *agents.Taken, lease *lifegate.Lease) (waits bo
 		h.finishTurn(agents.TurnCancelled)
 		return
 	}
-	if !mark.Stands() {
-		// In the section of the Commit: no stop has seen a committed head.
-		back := h.q.PutBack(t, false, false)
-		st := agents.TurnCancelled
-		if back {
-			st = agents.TurnQueued
-			h.pumping, h.running = false, false
-			h.wait.Start(&h.mu, t.ID(), mark, h.resumePumpLocked)
-		}
-		h.state = st
-		// Not a turn's end: nothing ran, so nothing is reported as finished. Under mu, so that
-		// it cannot overwrite the next turn's start.
-		status.Persist(h.sid, "idle")
-		h.mu.Unlock()
-		cancel()
-		h.emit(agents.Event{Kind: "turn_state", TurnState: st})
-		return back
-	}
 	// In-process, the runtime holds the input from here: a stop from now on cancels ctx.
 	h.cancel = cancel
-	stopNow := h.q.Received(t)
+	// An input that can be held is the loop's only once its record is written: until then it can
+	// go back. A stop meanwhile is left pending on the committed head.
+	stopNow := false
+	if mark.Free() {
+		stopNow = h.q.Received(t)
+	}
 	h.stopping = stopNow
 	settings := h.settings
 	todos := h.todos
@@ -653,7 +663,23 @@ func (h *threadHandle) runTurn(t *agents.Taken, lease *lifegate.Lease) (waits bo
 	}()
 
 	st := h.store
-	if _, err := st.AppendUser(t.In.Prompt); err != nil {
+	var err error
+	if mark.Free() {
+		_, err = st.AppendUser(t.In.Prompt)
+	} else {
+		_, err = st.appendIf(Record{Kind: KindUser, Content: t.In.Prompt}, mark.Stands)
+		if errors.Is(err, errNotAdmitted) {
+			return h.putBack(t, mark)
+		}
+		h.mu.Lock()
+		stopNow = h.q.Received(t)
+		h.stopping = h.stopping || stopNow
+		h.mu.Unlock()
+		if stopNow {
+			cancel()
+		}
+	}
+	if err != nil {
 		log.Printf("lcpp: persisting user turn: %v", err)
 		h.finishTurn(agents.TurnFailed)
 		return
@@ -829,6 +855,7 @@ func (h *threadHandle) RemoveQueued(id string) (agents.QueueItem, error) {
 	item, err := h.q.Remove(id)
 	// The head can have left although Remove answers an error: a pause's drop took its file first.
 	if h.wait.Gone(h.q) {
+		h.idleIfEmptyLocked()
 		h.resumePumpLocked()
 	}
 	return item, err
@@ -1086,4 +1113,14 @@ var interactionIDSeq uint64
 // ToolCall.ID instead, which is already unique).
 func newInteractionID() string {
 	return fmt.Sprintf("%d-%d", time.Now().UnixNano(), atomic.AddUint64(&interactionIDSeq, 1))
+}
+
+// idleIfEmptyLocked lands a handle that reads as queued when the input it waited for has left the
+// queue without becoming a turn and nothing else is there.
+func (h *threadHandle) idleIfEmptyLocked() {
+	if h.state != agents.TurnQueued || h.running || h.q.Len() > 0 || h.q.Head() != nil {
+		return
+	}
+	h.state = agents.TurnCancelled
+	h.emit(agents.Event{Kind: "turn_state", TurnState: agents.TurnCancelled})
 }

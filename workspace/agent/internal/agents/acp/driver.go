@@ -696,6 +696,9 @@ func (h *Handle) pump() {
 			return
 		}
 		t := h.q.Take()
+		if h.wait.Spent(h.q) {
+			h.idleIfEmptyLocked()
+		}
 		if t == nil {
 			h.pumping = false
 			h.mu.Unlock()
@@ -812,17 +815,20 @@ func (h *Handle) runTurn(t *agents.Taken, lease *lifegate.Lease) (waits bool) {
 	if stream {
 		h.calls.Reset() // a turn boundary on a live connection: nothing from before it is open
 	}
+	row := 0 // the transcript row added at the write, for an input that can go back
 	res, err := cl.callAdmitted("session/prompt", map[string]any{
 		"sessionId": sid,
 		"prompt":    []map[string]any{{"type": "text", "text": t.In.Prompt}},
 	}, 0, func() bool {
-		if !mark.Stands() {
-			return false
+		if mark.Free() {
+			return true
 		}
-		if stream && !mark.Free() {
-			h.buf.AddUserTurn(t.In.Prompt)
+		if !stream {
+			return mark.Stands()
 		}
-		return true
+		var ok bool
+		row, ok = h.buf.addUserTurnIf(t.In.Prompt, mark.Stands)
+		return ok
 	}, func() {
 		written = true
 		// The runtime has the input now. A write that fails keeps the lease (the deferred release)
@@ -832,6 +838,9 @@ func (h *Handle) runTurn(t *agents.Taken, lease *lifegate.Lease) (waits bool) {
 	}) // no timeout — a turn runs as long as it runs
 	if errors.Is(err, errNotAdmitted) {
 		return h.putBack(t, mark)
+	}
+	if errors.Is(err, errNothingWritten) && row != 0 {
+		h.buf.retract(row) // the same input can be sent again, and must not show twice
 	}
 	if stream {
 		h.calls.Reset()
@@ -992,6 +1001,7 @@ func (h *Handle) RemoveQueued(id string) (agents.QueueItem, error) {
 	item, err := h.q.Remove(id)
 	// The head can have left although Remove answers an error: a pause's drop took its file first.
 	if h.wait.Gone(h.q) {
+		h.idleIfEmptyLocked()
 		h.resumePumpLocked()
 	}
 	return item, err
@@ -1307,4 +1317,14 @@ func (h *Handle) callbacks() Callbacks {
 		OnRequest: h.onServerRequest,
 		OnNotify:  h.hooks.OnNotify,
 	}
+}
+
+// idleIfEmptyLocked lands a handle that reads as queued when the input it waited for has left the
+// queue without becoming a turn and nothing else is there.
+func (h *Handle) idleIfEmptyLocked() {
+	if h.state != agents.TurnQueued || h.running || h.q.Len() > 0 || h.q.Head() != nil {
+		return
+	}
+	h.state = agents.TurnCancelled
+	h.emit(agents.Event{Kind: "turn_state", TurnState: agents.TurnCancelled})
 }

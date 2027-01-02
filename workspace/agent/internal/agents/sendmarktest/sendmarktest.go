@@ -37,6 +37,10 @@ type Runtime struct {
 	Queued func() (queued, discards int)
 	// Detach is the stop / archive teardown, Abort the Agent's shutdown.
 	Detach, Abort func()
+	// Down is the other half of the shutdown, on the drivers that have one.
+	Down func()
+	// State is what the handle shows.
+	State func() agents.TurnState
 }
 
 const (
@@ -105,6 +109,7 @@ func Run(t *testing.T, newRuntime func(t *testing.T) Runtime) {
 			settle(t, r, nil, 1, 0)
 			r.Detach()
 			done()
+			r.State = nil // a dropped handle's state is read by nobody
 			settle(t, r, nil, 0, 0)
 		}},
 		{"shut down while waiting", func(t *testing.T, r Runtime, s *stubs) {
@@ -161,6 +166,18 @@ func Run(t *testing.T, newRuntime func(t *testing.T) Runtime) {
 			}
 			settle(t, r, []string{later}, 0, 0)
 		}},
+		{"the agent goes down at the write", func(t *testing.T, r Runtime, s *stubs) {
+			if r.Down == nil {
+				t.Skip("no Down")
+			}
+			r.AtWrite(func() { agents.ChangeHold()(); r.Down() })
+			send(t, r, peer())
+			settle(t, r, nil, 1, 0)
+			// The next start finds it.
+			if items := agents.DurableQueueItems(r.Name); len(items) != 1 {
+				t.Fatalf("saved = %+v", items)
+			}
+		}},
 		{"member's own input is not marked", func(t *testing.T, r Runtime, s *stubs) {
 			underWay(t, sendgen.Basis)
 			underWay(t, agents.ChangeHold)
@@ -212,6 +229,10 @@ func scheduled() agents.TurnInput {
 	return agents.TurnInput{Prompt: drafted, ClientMessageID: "af_sched", Origin: agents.Origin{Kind: agents.OriginSchedule}}
 }
 
+func peer() agents.TurnInput {
+	return agents.TurnInput{Prompt: drafted, ClientMessageID: "af_peer", Origin: agents.Origin{Kind: agents.OriginPeer, From: "other"}}
+}
+
 func send(t *testing.T, r Runtime, in agents.TurnInput) {
 	t.Helper()
 	if err := r.Handle.Send(in); err != nil {
@@ -236,6 +257,13 @@ func settle(t *testing.T, r Runtime, sent []string, queued, discards int) {
 		}
 		got = r.Sent()
 		q, d = r.Queued()
+		if q == 0 && r.State != nil {
+			// Nothing waits and nothing runs: it must not still read as working.
+			switch r.State() {
+			case agents.TurnQueued, agents.TurnStarting, agents.TurnRunning, agents.TurnInterrupting:
+				return false
+			}
+		}
 		return slices.Equal(got, sent) && q == queued && d == discards
 	}
 	for end := time.Now().Add(15 * time.Second); ; time.Sleep(5 * time.Millisecond) {
@@ -247,7 +275,11 @@ func settle(t *testing.T, r Runtime, sent []string, queued, discards int) {
 			}
 		}
 		if time.Now().After(end) {
-			t.Fatalf("sent %q, %d queued, %d discards, idle %v; want %q, %d, %d", got, q, d, r.Idle(), sent, queued, discards)
+			state := agents.TurnState("")
+			if r.State != nil {
+				state = r.State()
+			}
+			t.Fatalf("sent %q, %d queued, %d discards, idle %v, state %s; want %q, %d, %d", got, q, d, r.Idle(), state, sent, queued, discards)
 		}
 	}
 }

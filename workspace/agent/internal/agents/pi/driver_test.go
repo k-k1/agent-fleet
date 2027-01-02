@@ -1827,3 +1827,41 @@ func TestPiRemovingADroppedWaitingInputLetsTheRestGo(t *testing.T) {
 		return slices.ContainsFunc(history.Turns, func(turn transcript.Turn) bool { return turn.Text == "after it" })
 	})
 }
+
+// An input that waited and is removed leaves nothing to show as queued.
+func TestPiRemovingTheOnlyWaitingInputLandsTheHandle(t *testing.T) {
+	d, m := managedPiFixture(t)
+	was := agents.DraftHolds
+	t.Cleanup(func() { agents.DraftHolds = was })
+	agents.DraftHolds = func(string, string) bool { return true }
+	handle, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := handle.(*threadHandle)
+	t.Cleanup(func() { dropHandle(m.Name) })
+	defer sendgen.Basis()()
+	if err := h.Send(agents.TurnInput{Prompt: "drafted", ClientMessageID: "d1", Origin: agents.Origin{Kind: agents.OriginMember},
+		Draft: &agents.DraftRef{Message: "m1", Key: "k1"}}); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		h.mu.Lock()
+		back := !h.pumping && h.q.Len() == 1
+		h.mu.Unlock()
+		if back {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("the input did not go back")
+		}
+	}
+	if _, err := h.RemoveQueued("d1"); err != nil {
+		t.Fatal(err)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.state == agents.TurnQueued {
+		t.Fatal("still reads as queued")
+	}
+}

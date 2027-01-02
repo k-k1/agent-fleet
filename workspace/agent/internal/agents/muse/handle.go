@@ -1492,7 +1492,7 @@ func (h *threadHandle) putBack(t *agents.Taken, id string, mark agents.SendMark)
 	}
 	h.starting = ""
 	h.retryInput, h.retryCommand = t.ID(), id // an unwritten id can be used again
-	back := h.tq().PutBack(t, h.tq().StopPending() && !h.down, h.down || h.dropped)
+	back := h.tq().PutBack(t, h.tq().StopPending() && !h.down, h.dropped)
 	h.finishStartLocked()
 	if back {
 		h.wait.Start(&h.mu, t.ID(), mark, h.resumeLocked)
@@ -1696,6 +1696,9 @@ func (h *threadHandle) pump() {
 			return
 		}
 		t := h.tq().Take()
+		if h.wait.Spent(h.tq()) {
+			h.idleIfEmptyLocked()
+		}
 		if t == nil {
 			h.mu.Unlock()
 			lease.Release()
@@ -1892,6 +1895,7 @@ func (h *threadHandle) RemoveQueued(id string) (agents.QueueItem, error) {
 	item, err := h.tq().Remove(id)
 	// The head can have left although Remove answers an error: a pause's drop took its file first.
 	if h.wait.Gone(h.tq()) {
+		h.idleIfEmptyLocked()
 		go h.pump()
 	}
 	return item, err
@@ -2386,4 +2390,14 @@ func hostBusy(err error) bool {
 	}
 	d := e.Detail()
 	return d != nil && d.Retryable != nil && *d.Retryable
+}
+
+// idleIfEmptyLocked lands a handle that reads as queued when the input it waited for has left the
+// queue without becoming a turn and nothing else is there.
+func (h *threadHandle) idleIfEmptyLocked() {
+	if h.state != agents.TurnQueued || h.running || h.tq().Len() > 0 || h.tq().Head() != nil {
+		return
+	}
+	h.state = agents.TurnCancelled
+	h.emit(agents.Event{Kind: "turn_state", TurnState: agents.TurnCancelled})
 }

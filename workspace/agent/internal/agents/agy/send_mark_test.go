@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/sendmarktest"
 )
 
@@ -44,6 +45,12 @@ func TestSendMark(t *testing.T) {
 			},
 			Detach: func() { h.Detach() },
 			Abort:  h.Abort,
+			State: func() agents.TurnState {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				return h.state
+			},
+			Down: func() { h.Down()() },
 		}
 	})
 }

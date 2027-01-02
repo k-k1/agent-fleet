@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"time"
@@ -185,6 +186,9 @@ func (c *Client) Dead() bool {
 	}
 }
 
+// errNothingWritten marks a failed write of an admitted request that put no byte on the pipe.
+var errNothingWritten = errors.New("nothing was written")
+
 // errNotAdmitted is a request admit refused: nothing of it was written.
 var errNotAdmitted = errors.New("not admitted at the write")
 
@@ -204,7 +208,10 @@ func (c *Client) writeIf(v any, admit func() bool) error {
 	if admit != nil && !admit() {
 		return errNotAdmitted
 	}
-	_, err = c.stdin.Write(append(b, '\n'))
+	n, err := c.stdin.Write(append(b, '\n'))
+	if err != nil && n == 0 && admit != nil {
+		return fmt.Errorf("%w: %w", errNothingWritten, err)
+	}
 	return err
 }
 

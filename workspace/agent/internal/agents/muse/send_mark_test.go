@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/sendmarktest"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/msp"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/msp/msptest"
@@ -72,6 +73,12 @@ func TestSendMark(t *testing.T) {
 			},
 			Detach: func() { DropHandle(h.name) },
 			Abort:  h.Abort,
+			State: func() agents.TurnState {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				return h.state
+			},
+			Down: func() { h.Down()() },
 		}
 	})
 }

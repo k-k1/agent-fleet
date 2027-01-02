@@ -394,3 +394,20 @@ func TestRemovingADroppedWaitingInputLetsTheRestGo(t *testing.T) {
 	completeTurn(t, mock, h, 1)
 	waitPumpDone(t, h)
 }
+
+// An input that waited and is removed leaves nothing to show as queued.
+func TestRemovingTheOnlyWaitingInputLandsTheHandle(t *testing.T) {
+	stubDraft(t)
+	_, cl := newMockCodexServer(t)
+	h := newCodexTestHandle(t, cl, "codex-mark-lands")
+	registerCodexTestHandle(t, h)
+	underWay(t, sendgen.Basis)
+	if err := h.Send(draftedInput()); err != nil {
+		t.Fatal(err)
+	}
+	waitPumpExit(t, h)
+	if _, err := h.RemoveQueued("af_draft"); err != nil {
+		t.Fatal(err)
+	}
+	waitCodexState(t, h, agents.TurnCancelled)
+}

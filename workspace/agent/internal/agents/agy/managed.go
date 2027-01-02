@@ -696,6 +696,9 @@ func (h *streamHandle) pump() {
 		if !h.wait.Holds(h.q) {
 			t = h.q.Take()
 		}
+		if h.wait.Spent(h.q) {
+			h.idleIfEmptyLocked()
+		}
 		if t == nil {
 			h.pumping = false
 			h.armIdleLocked()
@@ -966,8 +969,12 @@ func (h *streamHandle) putBack(t *agents.Taken, gen int, mark agents.SendMark) a
 	// Not a turn's end: nothing ran, so nothing is reported as finished.
 	status.Persist(h.slotSid, "idle")
 	h.mu.Lock()
+	if h.gen != gen {
+		// A teardown came: the input waits for Resume, or is dropped with a detach.
+		return h.requeueLostLocked(t, gen)
+	}
 	st := agents.TurnCancelled
-	if h.q.PutBack(t, h.q.StopPending(), h.dropped || h.gen != gen) {
+	if h.q.PutBack(t, h.q.StopPending(), h.dropped) {
 		st = agents.TurnQueued
 		h.pumping = false
 		h.wait.Start(&h.mu, t.ID(), mark, h.resumePumpLocked)
@@ -1162,6 +1169,7 @@ func (h *streamHandle) RemoveQueued(id string) (agents.QueueItem, error) {
 	item, err := h.q.Remove(id)
 	// The head can have left although Remove answers an error: a pause's drop took its file first.
 	if h.wait.Gone(h.q) {
+		h.idleIfEmptyLocked()
 		h.resumePumpLocked()
 	}
 	return item, err
@@ -1311,4 +1319,14 @@ func (h *streamHandle) LiveState() string {
 		return "working"
 	}
 	return "idle"
+}
+
+// idleIfEmptyLocked lands a handle that reads as queued when the input it waited for has left the
+// queue without becoming a turn and nothing else is there.
+func (h *streamHandle) idleIfEmptyLocked() {
+	if h.state != agents.TurnQueued || h.running || h.q.Len() > 0 || h.q.Head() != nil {
+		return
+	}
+	h.state = agents.TurnCancelled
+	h.emit(agents.Event{Kind: "turn_state", TurnState: agents.TurnCancelled})
 }

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -105,6 +106,11 @@ func TestSendMark(t *testing.T) {
 			},
 			Detach: func() { DropHandle(h.name) },
 			Abort:  h.Abort,
+			State: func() agents.TurnState {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				return h.state
+			},
 		}
 	})
 }
@@ -131,5 +137,62 @@ func TestADraftThatLapsesWhileTheSettingsAreSetIsNotSent(t *testing.T) {
 	waitPumpIdle(t, h)
 	if got := s.sent(); len(got) != 0 || h.tq().Len() != 0 {
 		t.Fatalf("sent %q, %d queued", got, h.tq().Len())
+	}
+}
+
+func markedInput() agents.TurnInput {
+	return agents.TurnInput{Prompt: "drafted", ClientMessageID: "d1", Origin: agents.Origin{Kind: agents.OriginMember},
+		Draft: &agents.DraftRef{Message: "m1", Key: "k1"}}
+}
+
+// Stopping an input while its settings go out asks serve to stop nothing.
+func TestStoppingDuringTheSettingsAbortsNothing(t *testing.T) {
+	was := agents.DraftHolds
+	t.Cleanup(func() { agents.DraftHolds = was })
+	agents.DraftHolds = func(string, string) bool { return true }
+	s, h := newMarkServe(t)
+	s.onModel = func() {
+		if _, err := h.Interrupt(agents.InterruptOpts{}); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := h.Send(markedInput()); err != nil {
+		t.Fatal(err)
+	}
+	waitPumpIdle(t, h)
+	if got := s.sent(); len(got) != 0 {
+		t.Fatalf("sent %q", got)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.reqs {
+		if strings.HasSuffix(r, "/interrupt") || strings.HasSuffix(r, "/abort") {
+			t.Fatalf("serve was asked to stop: %q", s.reqs)
+		}
+	}
+}
+
+// The subscription to serve's events is made before the last look, so waiting for it is not a
+// window.
+func TestADraftThatLapsesWhileTheEventsAreWatchedIsNotSent(t *testing.T) {
+	was := agents.DraftHolds
+	t.Cleanup(func() { agents.DraftHolds = was })
+	var lapsed atomic.Bool
+	agents.DraftHolds = func(string, string) bool { return !lapsed.Load() }
+	s, h := newMarkServe(t)
+	var once sync.Once
+	held := make(chan struct{})
+	s.onModel = func() { once.Do(func() { v2Watches.mu.Lock(); close(held) }) }
+	if err := h.Send(markedInput()); err != nil {
+		t.Fatal(err)
+	}
+	<-held
+	time.Sleep(100 * time.Millisecond) // into the watch's lock
+	lapsed.Store(true)
+	sendgen.Basis()()
+	v2Watches.mu.Unlock()
+	waitPumpIdle(t, h)
+	if got := s.sent(); len(got) != 0 {
+		t.Fatalf("sent %q", got)
 	}
 }

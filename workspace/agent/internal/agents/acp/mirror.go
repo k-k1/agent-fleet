@@ -78,6 +78,10 @@ func (b *TranscriptBuf) Empty() bool {
 func (b *TranscriptBuf) AddUserTurn(text string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.addUserLocked(text)
+}
+
+func (b *TranscriptBuf) addUserLocked(text string) {
 	b.flushAsstLocked()
 	b.flushUserLocked()
 	b.idx++
@@ -85,6 +89,34 @@ func (b *TranscriptBuf) AddUserTurn(text string) {
 		Role: "user", Text: text, Idx: b.idx,
 		Parts: []transcript.Part{{Kind: "text", Text: text}},
 	})
+}
+
+// addUserTurnIf is AddUserTurn that asks admit once the buffer is this call's, so that nothing
+// waits between the answer and the write that follows. row is what retract takes.
+func (b *TranscriptBuf) addUserTurnIf(text string, admit func() bool) (row int, ok bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !admit() {
+		return 0, false
+	}
+	b.addUserLocked(text)
+	return b.idx, true
+}
+
+// retract takes back the user turn row, of a prompt of which nothing was written.
+func (b *TranscriptBuf) retract(row int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for i := len(b.turns) - 1; i >= 0; i-- {
+		if b.turns[i].Idx != row || b.turns[i].Role != "user" {
+			continue
+		}
+		b.turns = append(b.turns[:i:i], b.turns[i+1:]...)
+		if b.idx == row {
+			b.idx--
+		}
+		return
+	}
 }
 
 // UserChunk appends replayed user text (replay only; live user turns come from

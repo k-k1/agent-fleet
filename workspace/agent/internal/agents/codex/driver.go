@@ -880,6 +880,9 @@ func (h *threadHandle) pump() {
 		if h.alive && !h.running && !h.wait.Holds(h.tq()) {
 			t = h.tq().Take()
 		}
+		if h.wait.Spent(h.tq()) {
+			h.idleIfEmptyLocked()
+		}
 		if t == nil {
 			// Settle the stop inside the same lock accept takes. A gap between the empty
 			// check and a defer would strand input arriving in it: it sees pumping=true
@@ -1215,6 +1218,7 @@ func (h *threadHandle) RemoveQueued(id string) (agents.QueueItem, error) {
 	item, err := h.tq().Remove(id)
 	// The head can have left although Remove answers an error: a pause's drop took its file first.
 	if h.wait.Gone(h.tq()) {
+		h.idleIfEmptyLocked()
 		h.resumePumpLocked()
 	}
 	if errors.Is(err, agents.ErrNotQueued) {
@@ -1941,4 +1945,14 @@ func dispatchNotification(cl *appClient, msg rpcMsg) {
 			}
 		}
 	}
+}
+
+// idleIfEmptyLocked lands a handle that reads as queued when the input it waited for has left the
+// queue without becoming a turn and nothing else is there.
+func (h *threadHandle) idleIfEmptyLocked() {
+	if h.state != agents.TurnQueued || h.running || h.tq().Len() > 0 || h.tq().Head() != nil {
+		return
+	}
+	h.state = agents.TurnCancelled
+	h.emit(agents.Event{Kind: "turn_state", TurnState: agents.TurnCancelled})
 }
