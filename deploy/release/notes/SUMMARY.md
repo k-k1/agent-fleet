@@ -13,6 +13,47 @@ From 0.24.0, a line that came from a GitHub issue ends with its number, linked t
 <https://github.com/k-k1/agent-fleet/issues>, where bugs and requests are tracked.
 
 ---
+## [0.65.0](0.65.0.md) — 2027-01-02
+
+**New / Improved**
+
+- **[Projects]** A coordinator session divides a project's work among sessions in its repositories ([#7059](https://github.com/k-k1/agent-fleet/issues/7059), [#7625](https://github.com/k-k1/agent-fleet/issues/7625), [#7626](https://github.com/k-k1/agent-fleet/issues/7626))
+- **[Projects]** Merge permission for repository sessions, pause, and conversation reset with a handover note ([#7629](https://github.com/k-k1/agent-fleet/issues/7629), [#7059](https://github.com/k-k1/agent-fleet/issues/7059), [#7632](https://github.com/k-k1/agent-fleet/issues/7632))
+- **[Projects]** Project pane and grouping by project in the left pane ([#7630](https://github.com/k-k1/agent-fleet/issues/7630), [#7685](https://github.com/k-k1/agent-fleet/issues/7685))
+- **[Assistant]** Reads the MCP servers you turn on and suggests work ([#7679](https://github.com/k-k1/agent-fleet/issues/7679), [#7643](https://github.com/k-k1/agent-fleet/issues/7643))
+- **[Assistant]** **TODO(0.65.0, not merged)** readable records from its sources ([#7679](https://github.com/k-k1/agent-fleet/issues/7679))
+- **[Assistant]** Hour of the daily summary, and starting a stopped workspace for it ([#7621](https://github.com/k-k1/agent-fleet/issues/7621))
+- **[Assistant]** Hide entries, and turn off what it looks at ([#7088](https://github.com/k-k1/agent-fleet/issues/7088))
+- **[Settings]** One full-screen settings screen with search and links ([#7487](https://github.com/k-k1/agent-fleet/issues/7487), [#7486](https://github.com/k-k1/agent-fleet/issues/7486), [#7488](https://github.com/k-k1/agent-fleet/issues/7488), [#7569](https://github.com/k-k1/agent-fleet/issues/7569))
+- **[Settings]** Automatic copies, compare and restore ([#7645](https://github.com/k-k1/agent-fleet/issues/7645), [#7646](https://github.com/k-k1/agent-fleet/issues/7646))
+- **[Watch]** Watch a GitHub issue for new comments ([#7464](https://github.com/k-k1/agent-fleet/issues/7464))
+- **[Settings]** Changes saved elsewhere are no longer overwritten ([#7498](https://github.com/k-k1/agent-fleet/issues/7498), [#7620](https://github.com/k-k1/agent-fleet/issues/7620))
+- **[Notifications]** Groups with their own unread counts and switches ([#7683](https://github.com/k-k1/agent-fleet/issues/7683))
+- **[Sessions]** A parent can archive a finished child; at most 30 starts since you last wrote ([#7101](https://github.com/k-k1/agent-fleet/issues/7101))
+- **[Sessions]** The session limit covers sessions started by sessions and the Assistant ([#7628](https://github.com/k-k1/agent-fleet/issues/7628))
+- **[Schedules]** Session menu on rows, and archiving finished runs together ([#7634](https://github.com/k-k1/agent-fleet/issues/7634))
+- **[Tablet]** Swipe to switch views and sessions ([#7617](https://github.com/k-k1/agent-fleet/issues/7617))
+- **[Mirror]** The conversation stays readable after `/clear` ([#7632](https://github.com/k-k1/agent-fleet/issues/7632))
+- **[Assistant]** Chats with Claude, OpenCode and Codex have fewer tools
+- **[Assistant]** **TODO(0.65.0, not merged)** Cursor is no longer offered for chats
+- **[af-db]** PostgreSQL writes every commit to disk ([#7501](https://github.com/k-k1/agent-fleet/issues/7501))
+- **[Console]** Folder menu on space headings ([#7522](https://github.com/k-k1/agent-fleet/issues/7522))
+
+**Fixed**
+
+- **[ecs-ec2]** Homes detached too early, failed or stuck starts, slots left running ([#7499](https://github.com/k-k1/agent-fleet/issues/7499), [#7504](https://github.com/k-k1/agent-fleet/issues/7504), [#7523](https://github.com/k-k1/agent-fleet/issues/7523), [#7524](https://github.com/k-k1/agent-fleet/issues/7524), [#7560](https://github.com/k-k1/agent-fleet/issues/7560), [#7565](https://github.com/k-k1/agent-fleet/issues/7565), [#7597](https://github.com/k-k1/agent-fleet/issues/7597), [#7598](https://github.com/k-k1/agent-fleet/issues/7598))
+- **[Console]** Drafts kept after signing out in another tab ([#7666](https://github.com/k-k1/agent-fleet/issues/7666))
+- **[MCP]** Servers of the 2026-07-28 protocol refusing every tool call ([#7680](https://github.com/k-k1/agent-fleet/issues/7680))
+- **[Projects]** Repeated shared-repository warning, and unfolded first prompt with a picture ([#7606](https://github.com/k-k1/agent-fleet/issues/7606), [#7455](https://github.com/k-k1/agent-fleet/issues/7455))
+- **[Mirror]** Message refused while a Claude Code background agent is selected ([#7456](https://github.com/k-k1/agent-fleet/issues/7456))
+- **[Auto-run]** Run shown as waiting after a permission denial
+- **[Console]** Leftovers after a change of account or workspace ([#7441](https://github.com/k-k1/agent-fleet/issues/7441), [#7472](https://github.com/k-k1/agent-fleet/issues/7472))
+- **[Console]** Slow clone or launch taking over a dialog, and dropped SSM sign-in ([#7463](https://github.com/k-k1/agent-fleet/issues/7463), [#7474](https://github.com/k-k1/agent-fleet/issues/7474), [#7548](https://github.com/k-k1/agent-fleet/issues/7548))
+- **[Console]** Browser Back and Forward around dialogs ([#7564](https://github.com/k-k1/agent-fleet/issues/7564))
+- **[Workspace]** Stored prompts of deleted sessions, refused cleanup, usage tool and llama.cpp default model ([#7449](https://github.com/k-k1/agent-fleet/issues/7449), [#7469](https://github.com/k-k1/agent-fleet/issues/7469), [#7471](https://github.com/k-k1/agent-fleet/issues/7471), [#7533](https://github.com/k-k1/agent-fleet/issues/7533), [#7579](https://github.com/k-k1/agent-fleet/issues/7579))
+
+**CLI pins** — Antigravity 1.6.7
+
 ## [0.64.0](0.64.0.md) — 2026-12-30
 
 **New / Improved**
