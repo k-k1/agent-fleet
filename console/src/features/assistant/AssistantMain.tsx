@@ -686,8 +686,9 @@ function Summary({ m, view, onTodo, reload, draft, starts }: { m: Message; view:
         {fmtDateTime(m.at)}
       </time>
       <p>
-        {said?.opening ||
-          // With only the backlog named, what else there is to tell comes before it.
+        {/* With only the backlog named, a model's opening can say that something waits. */}
+        {((waiting || !facts.length) && said?.opening) ||
+          // What else there is to tell comes before the backlog.
           (facts.length && waiting ? tCount(opening, waiting) : tr(gave ? "asst.main.found.opening" : unsure.length || untold ? "asst.main.opening_unsure" : m.hidden ? "asst.main.todo_rest" : facts.length ? "asst.main.opening_backlog" : "asst.main.opening_none"))}
       </p>
       {m.said && !said && (

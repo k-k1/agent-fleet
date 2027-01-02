@@ -134,3 +134,14 @@ func TestOnlyTheBacklogStillTellsWhatIsOff(t *testing.T) {
 		t.Errorf("%+v", m)
 	}
 }
+
+// A model told of the backlog alone does not get to say that something waits.
+func TestAModelsOpeningIsLeftOutWhereOnlyTheBacklogIsNamed(t *testing.T) {
+	f, calls := speaking(t, `{"opening":"1 item is waiting.","proposals":[{"id":"f1","opinion":"Start it."}]}`)
+	f.own.Facts = nil
+	f.open(Fact{Fact: fact("work_item", "open")})
+	f.k.writes.Wait()
+	if m := f.last(); len(*calls) != 1 || m.Said == nil || m.Said.Opening != "" || len(m.Said.Proposals) != 1 || m.Said.Proposals[0].Opinion != "Start it." {
+		t.Errorf("%d calls, %+v", len(*calls), m.Said)
+	}
+}

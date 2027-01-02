@@ -751,3 +751,12 @@ it("says what could not be read before it says that only items nobody started wa
   await mount(view({ facts: backlog, messages: [{ id: "m1", kind: "summary", at, facts: backlog, more: 0, unsure: [{ source: "sessions", reasons: ["unreadable"] }] }] }));
   expect(host.textContent).not.toContain("Nothing is waiting for you now.");
 });
+
+it("does not show a model's opening over items nobody started", async () => {
+  const backlog = [fact({ kind: "work_item", reasons: ["open"], key: "w", sessions: [] })];
+  const said = { state: "done", opening: "1 item is waiting.", proposals: [{ key: "w", opinion: "Start it." }] };
+  await mount(view({ facts: backlog, messages: [{ id: "m1", kind: "summary", at, facts: backlog, more: 0, said }] }));
+  expect(host.textContent).not.toContain("1 item is waiting.");
+  expect(host.textContent).toContain("Nothing is waiting for you now.");
+  expect(host.textContent).toContain("Start it.");
+});

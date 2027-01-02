@@ -280,6 +280,11 @@ func (k *Keeper) speak(id string, to chatx.Destination, pressed bool, in materia
 		}
 	} else {
 		said.From = in.sources(quoted)
+		// A model was told these facts wait. Where "To do" numbers none of them, how things stand is
+		// told in fixed wording, and its words stay on the single proposals.
+		if !in.day && counted(in.facts) == 0 {
+			said.Opening = ""
+		}
 		m.Said, m.Facts, m.More = &said, chosen, beyond(in.facts, chosen)
 	}
 	if err := k.save(rec, nil); err != nil {
