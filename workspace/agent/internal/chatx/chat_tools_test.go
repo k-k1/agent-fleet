@@ -43,6 +43,10 @@ func TestAClaudeChatHasOnlyTheListedTools(t *testing.T) {
 			if !hasFlagValue(args, "--tools", want) {
 				t.Errorf("%s resume=%v: %q", name, session != "", args)
 			}
+			// This conversation has no server attached.
+			if !slices.Contains(args, "--strict-mcp-config") || !hasFlagValue(args, "--mcp-config", claudeEmptyMCPConfig) {
+				t.Errorf("%s resume=%v: servers nobody attached are not kept out: %q", name, session != "", args)
+			}
 			if !slices.Contains(args, "--no-chrome") {
 				t.Errorf("%s resume=%v: the browser tools are not kept out: %q", name, session != "", args)
 			}
