@@ -19,8 +19,7 @@
 - **[プロジェクト]** プロジェクトの仕事をリポジトリのセッションに割り振るまとめ役 ([#7059](https://github.com/k-k1/agent-fleet/issues/7059), [#7625](https://github.com/k-k1/agent-fleet/issues/7625), [#7626](https://github.com/k-k1/agent-fleet/issues/7626))
 - **[プロジェクト]** リポジトリ担当のマージ許可、一時停止、引き継ぎメモ付きの会話リセット ([#7629](https://github.com/k-k1/agent-fleet/issues/7629), [#7059](https://github.com/k-k1/agent-fleet/issues/7059), [#7632](https://github.com/k-k1/agent-fleet/issues/7632))
 - **[プロジェクト]** 左ペインのプロジェクトのペインと、プロジェクトごとのまとまり ([#7630](https://github.com/k-k1/agent-fleet/issues/7630), [#7685](https://github.com/k-k1/agent-fleet/issues/7685))
-- **[アシスタント]** オンにした MCP サーバーを読んで作業を提案 ([#7679](https://github.com/k-k1/agent-fleet/issues/7679), [#7643](https://github.com/k-k1/agent-fleet/issues/7643))
-- **[アシスタント]** **TODO(0.65.0、未マージ)** ソースの記録の読みやすい表示 ([#7679](https://github.com/k-k1/agent-fleet/issues/7679))
+- **[アシスタント]** オンにした MCP サーバーを読み、内容を一覧にして作業を提案 ([#7679](https://github.com/k-k1/agent-fleet/issues/7679), [#7643](https://github.com/k-k1/agent-fleet/issues/7643))
 - **[アシスタント]** 毎日のまとめの時刻と、そのための停止中ワークスペースの起動 ([#7621](https://github.com/k-k1/agent-fleet/issues/7621))
 - **[アシスタント]** 項目を隠す、見る対象をオフにする ([#7088](https://github.com/k-k1/agent-fleet/issues/7088))
 - **[設定]** 検索とリンクのある全画面の設定画面 ([#7487](https://github.com/k-k1/agent-fleet/issues/7487), [#7486](https://github.com/k-k1/agent-fleet/issues/7486), [#7488](https://github.com/k-k1/agent-fleet/issues/7488), [#7569](https://github.com/k-k1/agent-fleet/issues/7569))
@@ -34,7 +33,7 @@
 - **[タブレット]** スワイプでビューとセッションを切り替え ([#7617](https://github.com/k-k1/agent-fleet/issues/7617))
 - **[ミラー]** `/clear` のあとも会話が読める ([#7632](https://github.com/k-k1/agent-fleet/issues/7632))
 - **[アシスタント]** Claude、OpenCode、Codex のチャットのツールを限定
-- **[アシスタント]** **TODO(0.65.0、未マージ)** チャットで Cursor を選べなくなる
+- **[アシスタント]** チャットで Cursor は当面選べない ([#7707](https://github.com/k-k1/agent-fleet/pull/7707))
 - **[af-db]** PostgreSQL がコミットを毎回ディスクに書き込む ([#7501](https://github.com/k-k1/agent-fleet/issues/7501))
 - **[Console]** スペースの見出しのフォルダメニュー ([#7522](https://github.com/k-k1/agent-fleet/issues/7522))
 
@@ -49,7 +48,7 @@
 - **[Console]** アカウントやワークスペースを切り替えたあとの残り ([#7441](https://github.com/k-k1/agent-fleet/issues/7441), [#7472](https://github.com/k-k1/agent-fleet/issues/7472))
 - **[Console]** 時間のかかるクローンや起動がダイアログを奪う、SSM のサインインの取りこぼし ([#7463](https://github.com/k-k1/agent-fleet/issues/7463), [#7474](https://github.com/k-k1/agent-fleet/issues/7474), [#7548](https://github.com/k-k1/agent-fleet/issues/7548))
 - **[Console]** ダイアログでのブラウザの戻ると進む ([#7564](https://github.com/k-k1/agent-fleet/issues/7564))
-- **[ワークスペース]** 削除したセッションの保存プロンプト、クリーンアップの拒否、使用量のツール、llama.cpp の既定のモデル ([#7449](https://github.com/k-k1/agent-fleet/issues/7449), [#7469](https://github.com/k-k1/agent-fleet/issues/7469), [#7471](https://github.com/k-k1/agent-fleet/issues/7471), [#7533](https://github.com/k-k1/agent-fleet/issues/7533), [#7579](https://github.com/k-k1/agent-fleet/issues/7579))
+- **[ワークスペース]** 削除したセッションの保存プロンプト、クリーンアップの拒否、llama.cpp の既定のモデル ([#7449](https://github.com/k-k1/agent-fleet/issues/7449), [#7469](https://github.com/k-k1/agent-fleet/issues/7469), [#7471](https://github.com/k-k1/agent-fleet/issues/7471), [#7533](https://github.com/k-k1/agent-fleet/issues/7533), [#7579](https://github.com/k-k1/agent-fleet/issues/7579))
 
 **CLI ピン** — Antigravity 1.6.7
 
