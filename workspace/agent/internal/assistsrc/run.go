@@ -4,8 +4,11 @@ package assistsrc
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -54,6 +57,9 @@ type Call struct {
 	Args     json.RawMessage `json:"args"`
 	// ReadOnly is the member's statement that a tool which declares nothing only reads.
 	ReadOnly bool `json:"readOnly"`
+	// Listed is ToolView.Listed of the list the member chose from, if the screen has one: the run
+	// then sends nothing unless the server, its sign-in and the tool are still those.
+	Listed string `json:"listed,omitempty"`
 }
 
 type pendingRun struct {
@@ -70,8 +76,10 @@ type pendingRun struct {
 // to a fixed length, and one with a secret in it is not shown.
 type RunResult struct {
 	RunID string `json:"runId"`
-	// Args are the arguments that were sent, placeholders filled in.
+	// Args are the arguments that were sent, placeholders filled in. ArgsText is the same as a
+	// string: a browser rounds a long number of Args when it parses the answer.
 	Args        json.RawMessage `json:"args"`
+	ArgsText    string          `json:"argsText"`
 	KeyedBy     string          `json:"keyedBy"`
 	Records     []Preview       `json:"records"`
 	Truncated   bool            `json:"truncated,omitempty"`
@@ -299,6 +307,14 @@ func (s *Service) Run(ctx context.Context, in Call) (RunResult, error) {
 	}
 	p := pendingRun{call: c, server: srv.Def.Name, serverHash: serverHash(srv.Def), signIn: srv.SignIn}
 	mode := ""
+	var was listing
+	if c.Listed != "" {
+		was = parseListing(c.Listed)
+		// Before a connection is opened: a changed server must not even be started for it.
+		if err := was.changed(srv); err != nil {
+			return none, err
+		}
+	}
 	a, err := s.read(ctx, srv, c.Tool, args, func(def json.RawMessage) error {
 		b, err := canonical(def)
 		if err != nil {
@@ -309,6 +325,9 @@ func (s *Service) Run(ctx context.Context, in Call) (RunResult, error) {
 			return Failure(ReasonTool)
 		}
 		p.toolHash, mode = digest(b), toolMode(def)
+		if c.Listed != "" && was.tool != sealed("tool", p.toolHash) {
+			return Failure(ReasonTool)
+		}
 		return allowedMode(mode, c.ReadOnly)
 	}, func(context.Context) error { return s.bound(c.ServerID, p.serverHash, p.signIn) })
 	if err != nil {
@@ -318,7 +337,7 @@ func (s *Service) Run(ctx context.Context, in Call) (RunResult, error) {
 	p.result = Result{Text: a.Text, Structured: a.Structured, KeyedBy: keyedBy, Records: recs,
 		Truncated: truncated, ReadAt: s.now().Unix(), Gen: rand.Text()}
 	p.at = s.now()
-	out := RunResult{Args: args, KeyedBy: keyedBy, Records: []Preview{}, Truncated: truncated,
+	out := RunResult{Args: args, ArgsText: string(args), KeyedBy: keyedBy, Records: []Preview{}, Truncated: truncated,
 		Declared: mode, RefreshOnly: refreshOnly(srv.Def)}
 	for _, r := range recs {
 		out.Records = append(out.Records, s.preview(r))
@@ -466,19 +485,95 @@ func (s *Service) Delete(id string) error {
 	return nil
 }
 
+// listingKey seals what a tool list was made from. A plain digest of a definition would let a
+// guessed secret of it be checked outside the Agent.
+var listingKey = func() (k [32]byte) {
+	_, _ = rand.Read(k[:])
+	return k
+}()
+
+func sealed(what, v string) string {
+	m := hmac.New(sha256.New, listingKey[:])
+	m.Write([]byte(digest([]byte(what), []byte(v))))
+	return hex.EncodeToString(m.Sum(nil)[:16])
+}
+
+// listing is ToolView.Listed: good until the Agent restarts.
+type listing struct{ server, signIn, tool string }
+
+func (l listing) String() string { return l.server + "." + l.signIn + "." + l.tool }
+
+func parseListing(s string) listing {
+	p := strings.SplitN(s, ".", 3)
+	if len(p) != 3 {
+		return listing{}
+	}
+	return listing{p[0], p[1], p[2]}
+}
+
+// ServerView is a server the member may make a source of. It names nothing of the definition that
+// can hold a secret.
+type ServerView struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// RefreshOnly is why a source of it never runs in the daily run.
+	RefreshOnly string `json:"refreshOnly,omitempty"`
+	// Listed goes back when the tools are asked for: they come only from the server as this entry
+	// names it.
+	Listed string `json:"listed"`
+}
+
+// bindingOf is the part of a listing that stands for the server and its sign-in.
+func bindingOf(srv mcpreg.SourceServer) listing {
+	return listing{server: sealed("server", serverHash(srv.Def)), signIn: sealed("signin", srv.SignIn)}
+}
+
+// changed is why the server is no longer the one listed, nil when it is.
+func (l listing) changed(srv mcpreg.SourceServer) error {
+	switch now := bindingOf(srv); {
+	case l.server != now.server:
+		return Failure(ReasonServer)
+	case l.signIn != now.signIn:
+		return Failure(ReasonSignIn)
+	}
+	return nil
+}
+
+// offered lists the servers a source may name, by name.
+func offered(all map[string]mcpreg.SourceServer) []ServerView {
+	out := []ServerView{}
+	for id, srv := range all {
+		out = append(out, ServerView{ID: id, Name: srv.Def.Name, RefreshOnly: refreshOnly(srv.Def), Listed: bindingOf(srv).String()})
+	}
+	slices.SortFunc(out, func(a, b ServerView) int {
+		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.ID, b.ID))
+	})
+	return out
+}
+
 // ToolView is one tool of a server as the member picks from it.
 type ToolView struct {
 	Name     string `json:"name"`
 	Declared string `json:"declared"`
+	// Listed goes back with a run (Call.Listed). It says nothing about the definitions.
+	Listed string `json:"listed,omitempty"`
 	// InputSchema is the server's own, for the form of the arguments.
 	InputSchema json.RawMessage `json:"inputSchema,omitempty"`
 }
 
-// Tools lists the tools of a server that can be saved as a source: those that write are left out.
-func (s *Service) Tools(ctx context.Context, serverID string) ([]ToolView, error) {
+// Tools lists the tools of a server. One that declares it writes cannot be run or saved: it is
+// listed by name so that the member sees why it is not offered. listed is ServerView.Listed, if the
+// screen has one.
+func (s *Service) Tools(ctx context.Context, serverID, listed string) ([]ToolView, error) {
 	srv, err := s.server(serverID)
 	if err != nil {
 		return nil, err
+	}
+	// Before a connection is opened, as for a run.
+	if listed != "" {
+		if err := parseListing(listed).changed(srv); err != nil {
+			return nil, err
+		}
 	}
 	_, c, done, err := s.session(ctx, srv)
 	if err != nil {
@@ -488,14 +583,24 @@ func (s *Service) Tools(ctx context.Context, serverID string) ([]ToolView, error
 	out := []ToolView{}
 	for _, name := range c.Tools() {
 		def, ok := c.Tool(name)
-		if !ok || toolMode(def) == ToolWrites {
+		if !ok {
+			continue
+		}
+		if toolMode(def) == ToolWrites {
+			out = append(out, ToolView{Name: name, Declared: ToolWrites})
 			continue
 		}
 		var t struct {
 			InputSchema json.RawMessage `json:"inputSchema"`
 		}
 		_ = json.Unmarshal(def, &t)
-		out = append(out, ToolView{Name: name, Declared: toolMode(def), InputSchema: t.InputSchema})
+		listed := ""
+		if b, err := canonical(def); err == nil {
+			l := bindingOf(srv)
+			l.tool = sealed("tool", digest(b))
+			listed = l.String()
+		}
+		out = append(out, ToolView{Name: name, Declared: toolMode(def), Listed: listed, InputSchema: t.InputSchema})
 	}
 	return out, nil
 }

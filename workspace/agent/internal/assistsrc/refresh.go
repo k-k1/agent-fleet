@@ -300,21 +300,46 @@ type View struct {
 	Tool     string          `json:"tool"`
 	SavedAt  int64           `json:"savedAt"`
 	Args     json.RawMessage `json:"args"`
-	ReadOnly bool            `json:"readOnly,omitempty"`
-	Stopped  string          `json:"stopped,omitempty"`
-	Last     string          `json:"last,omitempty"`
-	LastRun  int64           `json:"lastRun,omitempty"` // unix seconds
+	// ArgsText is Args as a string, for a browser that would round a long number of it.
+	ArgsText string `json:"argsText"`
+	ReadOnly bool   `json:"readOnly,omitempty"`
+	Stopped  string `json:"stopped,omitempty"`
+	Last     string `json:"last,omitempty"`
+	LastRun  int64  `json:"lastRun,omitempty"` // unix seconds
 	// RefreshOnly is why the source never runs in the daily run.
 	RefreshOnly string `json:"refreshOnly,omitempty"`
 }
 
 func view(x Source, d mcpreg.ServerDef) View {
-	v := View{ID: x.ID, ServerID: x.ServerID, Server: x.Server, Tool: x.Tool, SavedAt: x.SavedAt, Args: x.Args, ReadOnly: x.ReadOnly,
+	v := View{ID: x.ID, ServerID: x.ServerID, Server: x.Server, Tool: x.Tool, SavedAt: x.SavedAt, Args: x.Args, ArgsText: string(x.Args), ReadOnly: x.ReadOnly,
 		Stopped: x.Stopped, Last: x.Last, RefreshOnly: refreshOnly(d)}
 	if x.LastRun != 0 {
 		v.LastRun = time.Unix(0, x.LastRun).Unix()
 	}
 	return v
+}
+
+// shown is the sources as the Console lists them. A source that was only run by hand shows that
+// run's time as its last reading.
+func (s *Service) shown(servers map[string]mcpreg.SourceServer) ([]View, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, err := s.loadLocked()
+	if err != nil {
+		return nil, err
+	}
+	out := []View{}
+	for _, x := range f.Sources {
+		v := view(x, servers[x.ServerID].Def)
+		if v.LastRun == 0 {
+			var r Result
+			if b, err := os.ReadFile(s.resultPath(x.ID, x.SavedAt)); err == nil && json.Unmarshal(b, &r) == nil {
+				v.LastRun = r.ReadAt
+			}
+		}
+		out = append(out, v)
+	}
+	return out, nil
 }
 
 // List is the saved sources. A source whose server is not there has no RefreshOnly.
