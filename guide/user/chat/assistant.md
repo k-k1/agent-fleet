@@ -38,7 +38,7 @@ What could not be checked is listed under "**Not fully known**". The reload butt
 
 | Message | When |
 |---|---|
-| Daily summary | At about 08:00 in your time zone, or the hour you choose, while the workspace runs, or else when you first open the pane after that. Before that hour you see the previous summary, if there is one. It names up to three things and how many more there are, counted as "**To do**" counts them, with at most one working copy. It names items nobody has started only when nothing else waits, or one that was opened since the previous summary. |
+| Daily summary | At about 08:00 in your time zone, or the hour you choose, while the workspace runs, or else when you first open the pane after that. Before that hour you see the previous summary, if there is one. It names up to three things and how many more there are, counted as "**To do**" counts them, with at most one working copy. It names items nobody has started only when nothing else waits, or one it first saw in that state after the previous summary. |
 | Message during the day | When something happens: failed checks or a conflict, a pull request that is ready to merge, a sign-in that ended, a failed turn, or a session that has waited for you for 15 minutes. At most five a day, and none from 22:00 to 08:00, unless you change that. |
 | "**New summary**" | When you press it. |
 

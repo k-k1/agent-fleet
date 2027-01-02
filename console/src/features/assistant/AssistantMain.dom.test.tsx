@@ -745,3 +745,9 @@ describe("what \"To do\" numbers", () => {
     expect(button("To do").textContent).toBe("To do");
   });
 });
+
+it("says what could not be read before it says that only items nobody started wait", async () => {
+  const backlog = [fact({ kind: "work_item", reasons: ["open"], key: "w", sessions: [] })];
+  await mount(view({ facts: backlog, messages: [{ id: "m1", kind: "summary", at, facts: backlog, more: 0, unsure: [{ source: "sessions", reasons: ["unreadable"] }] }] }));
+  expect(host.textContent).not.toContain("Nothing is waiting for you now.");
+});

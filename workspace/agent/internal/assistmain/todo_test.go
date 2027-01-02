@@ -104,3 +104,33 @@ func TestAModelsSummaryKeepsTheSameRule(t *testing.T) {
 		t.Errorf("the model's: %q and %d more", keys(m.Facts), m.More)
 	}
 }
+
+// Many working copies take one place of what a model is given, not all of them.
+func TestManyWorkingCopiesLeaveTheModelRoom(t *testing.T) {
+	f, calls := speaking(t, `{"opening":"o","proposals":[{"id":"f1"},{"id":"f2"}]}`)
+	f.own.Facts = nil
+	for i := range maxTold + 5 {
+		c := fact("working_copy", "uncommitted")
+		c.Key += strconv.Itoa(i)
+		f.own.Facts = append(f.own.Facts, c)
+	}
+	f.open(Fact{Fact: fact("work_item", "in_progress")})
+	f.k.writes.Wait()
+	if len(*calls) != 1 || strings.Count((*calls)[0].prompt, `"kind":"working_copy"`) != 1 || !strings.Contains((*calls)[0].prompt, `"kind":"work_item"`) || strings.Contains((*calls)[0].prompt, `"factsNotListed"`) {
+		t.Fatalf("calls %+v", *calls)
+	}
+	if m := f.last(); keys(m.Facts) != "working_copy:uncommitted0 work_item:in_progress" || m.More != 0 {
+		t.Errorf("%q and %d more", keys(m.Facts), m.More)
+	}
+}
+
+// A source that is off is told where nothing waits, the backlog notwithstanding.
+func TestOnlyTheBacklogStillTellsWhatIsOff(t *testing.T) {
+	f := setup(t)
+	f.own.Sources = []assistfacts.Source{{Name: assistfacts.SourceSessions, Read: true}}
+	f.source(assistfacts.SourceSessions, true)
+	v := f.open(Fact{Fact: fact("work_item", "open")})
+	if m := v.Messages[0]; len(m.Facts) != 1 || len(m.Unsure) != 1 {
+		t.Errorf("%+v", m)
+	}
+}

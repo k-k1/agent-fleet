@@ -274,7 +274,7 @@ func (k *Keeper) speak(id string, to chatx.Destination, pressed bool, in materia
 		if waits := v.hides.inSight(in.facts, k.Now()); verr == nil && len(waits) < len(in.facts) {
 			shown := named(waits, in.since)
 			m.Facts, m.More = shown, beyond(waits, shown)
-			if len(shown) == 0 {
+			if counted(waits) == 0 {
 				m.Hidden = len(in.facts)
 			}
 		}
@@ -499,10 +499,6 @@ func (k *Keeper) read(reply string, ids map[string]Fact, offers []Offer) (Said, 
 			continue
 		}
 		delete(ids, p.ID) // once
-		// One working copy stands for all of them.
-		if f.Kind == assistfacts.KindWorkingCopy && slices.ContainsFunc(chosen, func(c Fact) bool { return c.Kind == f.Kind }) {
-			continue
-		}
 		said := Proposal{Key: f.Key, Opinion: k.sentence(p.Opinion), Result: k.sentence(p.Result)}
 		if offered(offers, f) {
 			said.Prompt = k.own(p.Prompt, false, maxPromptPart)

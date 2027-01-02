@@ -323,8 +323,8 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 	if day, due := rec.due(at, k.Now().In(at.Location()), press, hour); due && !look {
 		shown := named(waits, since)
 		m := Message{ID: newID(), Kind: KindSummary, At: asked.UTC().Format(time.RFC3339), Day: day, Press: press,
-			Facts: shown, More: beyond(waits, shown), Unsure: unsure(v.Sources, now.hides, len(shown) == 0)}
-		if len(shown) == 0 {
+			Facts: shown, More: beyond(waits, shown), Unsure: unsure(v.Sources, now.hides, counted(waits) == 0)}
+		if counted(waits) == 0 {
 			m.Hidden = len(v.Hidden)
 		}
 		if err == nil && len(waits) > 0 && may() && !(press == "" && claims.day(day)) {

@@ -687,7 +687,8 @@ function Summary({ m, view, onTodo, reload, draft, starts }: { m: Message; view:
       </time>
       <p>
         {said?.opening ||
-          (facts.length && !waiting ? tr("asst.main.opening_backlog") : facts.length ? tCount(opening, waiting) : tr(gave ? "asst.main.found.opening" : unsure.length || untold ? "asst.main.opening_unsure" : m.hidden ? "asst.main.todo_rest" : "asst.main.opening_none"))}
+          // With only the backlog named, what else there is to tell comes before it.
+          (facts.length && waiting ? tCount(opening, waiting) : tr(gave ? "asst.main.found.opening" : unsure.length || untold ? "asst.main.opening_unsure" : m.hidden ? "asst.main.todo_rest" : facts.length ? "asst.main.opening_backlog" : "asst.main.opening_none"))}
       </p>
       {m.said && !said && (
         <p className="asstmain-faint" role="status">

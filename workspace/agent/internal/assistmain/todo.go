@@ -39,10 +39,19 @@ func counted(facts []Fact) (n int) {
 // beyond is how many things of all a message that names shown leaves to "To do".
 func beyond(all, shown []Fact) int { return max(0, counted(all)-counted(shown)) }
 
-// candidates are the facts of all a summary may name, in their order. The backlog is among them only
-// when nothing else waits, or for its newest item first seen after since, the last summary.
+// candidates are the facts of all a summary may name, in their order: the first working copy for all
+// of them, so that a long list of copies leaves a model room for the rest. The backlog is among them
+// only when nothing else waits, or for its newest item first seen after since, the last summary.
 func candidates(all []Fact, since time.Time) []Fact {
-	rest := slices.DeleteFunc(slices.Clone(all), backlog)
+	copied := false
+	rest := slices.DeleteFunc(slices.Clone(all), func(f Fact) bool {
+		if f.Kind != assistfacts.KindWorkingCopy {
+			return backlog(f)
+		}
+		again := copied
+		copied = true
+		return again
+	})
 	if len(rest) == 0 {
 		return all
 	}
@@ -59,21 +68,10 @@ func candidates(all []Fact, since time.Time) []Fact {
 	return rest
 }
 
-// named are the facts a summary in fixed wording names: the first candidates, one working copy at most.
+// named are the facts a summary in fixed wording names: the first candidates.
 func named(all []Fact, since time.Time) []Fact {
-	out, copied := []Fact{}, false
-	for _, f := range candidates(all, since) {
-		if f.Kind == assistfacts.KindWorkingCopy {
-			if copied {
-				continue
-			}
-			copied = true
-		}
-		if out = append(out, f); len(out) == maxProposals {
-			break
-		}
-	}
-	return out
+	c := candidates(all, since)
+	return append([]Fact{}, c[:min(len(c), maxProposals)]...)
 }
 
 // lastSummary is the instant of the newest summary, zero without one.
