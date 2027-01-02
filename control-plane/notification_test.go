@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -107,5 +108,51 @@ func TestAgentNotificationRowNamespacesTheEventID(t *testing.T) {
 		if agentNotificationRow(agentNotification{ID: cp}, "M2").EventID == cp {
 			t.Errorf("agent id %q stored unprefixed", cp)
 		}
+	}
+}
+
+// A row's origin reaches the Console, and each group's unread count covers rows the list cuts off.
+func TestListNotificationsByGroup(t *testing.T) {
+	st, err := openMigratedSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tenant, _ := st.EnsureDefaultTenant(ctx)
+	id, _ := st.UpsertIdentity(ctx, "group@example.com", "group", "")
+	m, _ := st.EnsureMembership(ctx, id.ID, tenant.ID, "member")
+	add := func(id, root string, child bool, project string) {
+		n := store.Notification{EventID: id, MembershipID: m.ID, Kind: "answer-ready", Payload: "{}", CreatedAt: store.NowTS(),
+			OriginRoot: root, OriginChild: child, OriginProject: project}
+		if err := st.InsertNotification(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("a", "assistant", false, "")
+	add("p", "project", true, "Fleet")
+	for i := range 50 {
+		add("o"+strconv.Itoa(i), "", false, "")
+	}
+	counts, err := st.CountUnseenNotificationsByOrigin(ctx, m.ID, "")
+	if err != nil || counts["project"] != 1 || counts["assistant"] != 1 || counts["own"] != 50 {
+		t.Fatalf("%v %v", counts, err)
+	}
+	rows, err := st.ListNotifications(ctx, m.ID, "", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]notificationDTO{}
+	for _, n := range rows {
+		got[n.EventID] = notificationToDTO(n)
+	}
+	if p := got["p"]; p.OriginRoot != "project" || !p.OriginChild || p.OriginProject != "Fleet" {
+		t.Errorf("%+v", p)
+	}
+	if o := got["o0"]; o.OriginRoot != "" || o.OriginChild {
+		t.Errorf("%+v", o)
 	}
 }

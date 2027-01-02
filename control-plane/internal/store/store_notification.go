@@ -32,6 +32,7 @@ type NotificationStore interface {
 	InsertNotification(ctx context.Context, n Notification) error
 	ListNotifications(ctx context.Context, membershipID, retainAfter string, limit int) ([]Notification, error)
 	CountUnseenNotifications(ctx context.Context, membershipID, retainAfter string) (int, error)
+	CountUnseenNotificationsByOrigin(ctx context.Context, membershipID, retainAfter string) (map[string]int, error)
 	MarkNotificationsSeenThrough(ctx context.Context, membershipID string, seq int64, seenAt string) error
 	MarkNotificationsSeen(ctx context.Context, membershipID string, eventIDs []string, seenAt string) error
 	SweepNotifications(ctx context.Context, retainBefore string) error
@@ -90,6 +91,25 @@ func (s *SQL) ListNotifications(ctx context.Context, membershipID, retainAfter s
 			return nil, err
 		}
 		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// CountUnseenNotificationsByOrigin counts the unseen rows per origin_root.
+func (s *SQL) CountUnseenNotificationsByOrigin(ctx context.Context, membershipID, retainAfter string) (map[string]int, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT origin_root, COUNT(*) FROM notification WHERE membership_id=? AND created_at>=? AND seen_at='' GROUP BY origin_root`, membershipID, retainAfter)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var root string
+		var n int
+		if err := rows.Scan(&root, &n); err != nil {
+			return nil, err
+		}
+		out[root] = n
 	}
 	return out, rows.Err()
 }

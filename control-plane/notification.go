@@ -34,6 +34,10 @@ type notificationDTO struct {
 	Payload   json.RawMessage `json:"payload"`
 	CreatedAt string          `json:"createdAt"`
 	Seen      bool            `json:"seen"`
+	// The origin that places a row in the Console's group; all absent for the member's own.
+	OriginRoot    string `json:"originRoot,omitempty"`
+	OriginChild   bool   `json:"originChild,omitempty"`
+	OriginProject string `json:"originProject,omitempty"`
 }
 
 type notificationAPI struct {
@@ -57,10 +61,15 @@ func notificationCutoff() string {
 }
 
 func notificationToDTO(n store.Notification) notificationDTO {
-	return notificationDTO{Seq: n.Seq, ID: n.EventID, Kind: n.Kind,
+	d := notificationDTO{Seq: n.Seq, ID: n.EventID, Kind: n.Kind,
 		Target:      notificationTargetDTO{Type: n.TargetType, ID: n.TargetID, Kind: n.TargetKind},
 		DisplayName: n.DisplayName, Payload: json.RawMessage(boundedPayload([]byte(n.Payload))),
-		CreatedAt: n.CreatedAt, Seen: n.SeenAt != ""}
+		CreatedAt: n.CreatedAt, Seen: n.SeenAt != "",
+		OriginChild: n.OriginChild, OriginProject: n.OriginProject}
+	if n.OriginRoot != "own" {
+		d.OriginRoot = n.OriginRoot
+	}
+	return d
 }
 
 // The bounds on the payload one notification keeps. The payload is kept as raw JSON and never
@@ -621,9 +630,13 @@ func (a notificationAPI) listPayload(ctx context.Context, res *resolved) (map[st
 	if err != nil {
 		return nil, internalErr(err)
 	}
-	unseen, err := a.store.CountUnseenNotifications(ctx, res.mv.MembershipID, cutoff)
+	byRoot, err := a.store.CountUnseenNotificationsByOrigin(ctx, res.mv.MembershipID, cutoff)
 	if err != nil {
 		return nil, internalErr(err)
+	}
+	unseen := 0
+	for _, c := range byRoot {
+		unseen += c
 	}
 	items := make([]notificationDTO, 0, len(rows))
 	var maxSeq int64
@@ -633,7 +646,9 @@ func (a notificationAPI) listPayload(ctx context.Context, res *resolved) (map[st
 			maxSeq = n.Seq
 		}
 	}
-	return map[string]any{"items": items, "maxSeq": maxSeq, "unseenCount": unseen, "sourceState": sourceState}, nil
+	return map[string]any{"items": items, "maxSeq": maxSeq, "unseenCount": unseen,
+		// The list is cut at its newest rows, so a group's count cannot be taken from it.
+		"unseenProject": byRoot["project"], "unseenAssistant": byRoot["assistant"], "sourceState": sourceState}, nil
 }
 
 func (a notificationAPI) list(w http.ResponseWriter, r *http.Request, res *resolved) {
