@@ -335,6 +335,11 @@ func sendTurn(addr, ses string, req *http.Request, st agents.ThreadSettings) (*h
 	if err := applyV2Settings(addr, ses, st); err != nil {
 		return nil, err
 	}
+	return sendPrompt(addr, ses, req, events)
+}
+
+// sendPrompt is sendTurn past the settings. events is watchExec's channel, armed by the caller.
+func sendPrompt(addr, ses string, req *http.Request, events <-chan struct{}) (*http.Response, error) {
 	res, err := turnClient.Do(req)
 	if err != nil || res.StatusCode >= 300 {
 		return res, err

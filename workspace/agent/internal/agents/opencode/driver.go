@@ -346,6 +346,7 @@ func (h *threadHandle) HoldsEntry() bool {
 
 func (h *threadHandle) Abort() {
 	h.mu.Lock()
+	h.wait.Stop() // shutdown waits for other sessions: a change stored meanwhile starts no turn here
 	running := h.running
 	h.mu.Unlock()
 	if running {
@@ -393,6 +394,7 @@ func DropHandle(name string) {
 	h.mu.Lock()
 	addr, ses, running := h.addr, h.ses, h.running
 	h.alive = false
+	h.wait.Stop()
 	h.compacting = false
 	// Teardown discards the queue (ADR 0105 decision 8), the input the pump holds included. An
 	// input already committed is left a pending stop, so the pump does not send it.
@@ -592,6 +594,10 @@ type threadHandle struct {
 	// tools holds the tool calls the runtime reported started and not finished: a silent tool
 	// sends nothing while it runs, so this is the only trace of it (progress_managed.go).
 	tools agents.InFlight
+	// wait is for the input put back because its mark did not stand.
+	wait agents.SettleWait
+	// beforeSend, when set, runs between the commit and the last look at the mark. Tests only.
+	beforeSend func()
 }
 
 // tq returns the handle's queue, creating it on first use. Caller holds h.mu.
@@ -783,7 +789,7 @@ func (h *threadHandle) pump() {
 		}
 		h.mu.Lock()
 		var t *agents.Taken
-		if h.alive {
+		if h.alive && !h.wait.Holds(h.tq()) {
 			t = h.tq().Take()
 		}
 		if t == nil {
@@ -812,8 +818,12 @@ func (h *threadHandle) pump() {
 		if serveSessionBusy(addr, ses) {
 			waitIdle(addr, ses, 60*time.Second)
 		}
+		mark, early := h.prepare(t)
 		if h.commit(t) {
-			h.runTurn(t, lease)
+			if h.runTurn(t, lease, mark, early) {
+				lease.Release()
+				return // putBack left the handle; the wait resumes the pump
+			}
 		} else {
 			h.setState(agents.TurnCancelled) // stopped before it was sent: it never becomes a turn
 		}
@@ -861,14 +871,38 @@ func (h *threadHandle) parkForMove(err error) {
 // resumePump starts the pump for what is queued, unless one runs.
 func (h *threadHandle) resumePump() {
 	h.mu.Lock()
-	start := !h.pumping && h.alive && h.tq().Len() > 0
-	if start {
+	defer h.mu.Unlock()
+	h.resumePumpLocked()
+}
+
+func (h *threadHandle) resumePumpLocked() {
+	if !h.pumping && h.alive && h.tq().Len() > 0 {
 		h.pumping = true
-	}
-	h.mu.Unlock()
-	if start {
 		go h.pump()
 	}
+}
+
+// earlySettings is the session's settings pushed to serve ahead of the judgement, with the
+// push's error.
+type earlySettings struct{ err error }
+
+// prepare does what can wait before the queue's judgement, and takes the mark of it. The settings
+// live on serve's session and cost two requests, so for an input that can be held they go first:
+// what changes meanwhile is judged by commit. They are the handle's current ones, so an input put
+// back leaves nothing the next turn would not push itself. The member's own input is sent as ever.
+func (h *threadHandle) prepare(t *agents.Taken) (agents.SendMark, *earlySettings) {
+	if mark := agents.MarkSend(t.In); mark.Free() {
+		return mark, nil
+	}
+	h.mu.Lock()
+	h.tq().Hold(t, false) // a stop from here on takes the input back, as before commit
+	addr, ses, st, head := h.addr, h.ses, h.settings, h.tq().Head() == t
+	h.mu.Unlock()
+	early := &earlySettings{}
+	if head {
+		early.err = applyV2Settings(addr, ses, st)
+	}
+	return agents.MarkSend(t.In), early
 }
 
 // commit is the pump's last act under the lock before it builds and sends the prompt: the line
@@ -895,7 +929,11 @@ func (h *threadHandle) commit(t *agents.Taken) bool {
 //
 // lease is the entry's hold on the lifecycle gate (pump), released once the request carrying the
 // input is written to serve; a turn can run for hours and must not hold a move off.
-func (h *threadHandle) runTurn(t *agents.Taken, lease *lifegate.Lease) {
+//
+// early is set for an input that can be held (prepare). waits reports that it is back in the
+// queue because its mark did not stand: the turn and the handle's running state are given up
+// already, and the pump ends.
+func (h *threadHandle) runTurn(t *agents.Taken, lease *lifegate.Lease, mark agents.SendMark, early *earlySettings) (waits bool) {
 	defer lease.Release()
 	in := t.In
 	agents.MarkTurnStartRun(h.ocSid, in)
@@ -905,7 +943,11 @@ func (h *threadHandle) runTurn(t *agents.Taken, lease *lifegate.Lease) {
 	// carried to the end so the operator report and the chat bridge body can say the turn
 	// ended in an error.
 	failure := ""
-	defer func() { agents.MarkTurnEndErr(h.ocSid, h.currentState(), failure) }()
+	defer func() {
+		if !waits {
+			agents.MarkTurnEndErr(h.ocSid, h.currentState(), failure)
+		}
+	}()
 	h.setState(agents.TurnStarting)
 	h.mu.Lock()
 	addr, ses := h.addr, h.ses
@@ -926,7 +968,16 @@ func (h *threadHandle) runTurn(t *agents.Taken, lease *lifegate.Lease) {
 	// here on aborts whatever runs, and an abort that reaches serve before the prompt finds
 	// nothing. A stop that arrived while the input was committed but not yet out lands here,
 	// before anything is sent.
+	if h.beforeSend != nil {
+		h.beforeSend()
+	}
+	// The last look before the input counts as serve's. A change during the POST's dial and
+	// write is not seen: net/http offers no moment to ask at that could still hold the body back.
 	h.mu.Lock()
+	if !mark.Stands() {
+		h.mu.Unlock()
+		return h.putBack(t, mark)
+	}
 	stopped := h.tq().Received(t)
 	if !stopped {
 		h.state = agents.TurnRunning
@@ -947,7 +998,17 @@ func (h *threadHandle) runTurn(t *agents.Taken, lease *lifegate.Lease) {
 			}
 		},
 	}))
-	res, err := sendTurn(addr, ses, req, st)
+	var res *http.Response
+	switch {
+	case early == nil:
+		res, err = sendTurn(addr, ses, req, st)
+	case early.err != nil:
+		err = early.err
+	default:
+		events, unwatch := watchExec(ses)
+		res, err = sendPrompt(addr, ses, req, events)
+		unwatch()
+	}
 	if err != nil {
 		// A transport break means the daemon is gone or the turn was interrupted: fall
 		// to unknown honestly and leave it to §6.
@@ -1013,6 +1074,31 @@ func (h *threadHandle) runTurn(t *agents.Taken, lease *lifegate.Lease) {
 	default:
 		h.setState(agents.TurnCompleted)
 	}
+	return false
+}
+
+// putBack takes back the turn whose prompt was not sent because mark did not stand: the input
+// stays queued unless a stop or a teardown was aimed at it, and then reports true. The turn ends
+// in the same critical section as the input returns: a stop in between would take the queued input
+// for one behind a running turn, and let it go out later.
+func (h *threadHandle) putBack(t *agents.Taken, mark agents.SendMark) (waits bool) {
+	// Not a turn's end: nothing ran, so nothing is reported as finished.
+	status.Persist(h.ocSid, "idle")
+	h.mu.Lock()
+	back := h.tq().PutBack(t, h.tq().StopPending(), false)
+	st := agents.TurnCancelled
+	if back {
+		st = agents.TurnQueued
+		h.pumping, h.running, h.turnSent, h.retry = false, false, false, nil
+		h.wait.Start(&h.mu, t.ID(), mark, h.resumePumpLocked)
+	}
+	if !h.alive {
+		st = h.state // what took the handle down says what it is
+	}
+	h.state = st
+	h.mu.Unlock()
+	h.emit(agents.Event{Kind: "turn_state", TurnState: st})
+	return back
 }
 
 // abortedWithoutRequest is the operator-facing reason for a turn the runtime cut short on
@@ -1032,7 +1118,12 @@ func (h *threadHandle) Interrupt(opts agents.InterruptOpts) (agents.InterruptRes
 func (h *threadHandle) RemoveQueued(id string) (agents.QueueItem, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.tq().Remove(id)
+	item, err := h.tq().Remove(id)
+	// The head can have left although Remove answers an error: a pause's drop took its file first.
+	if h.wait.Gone(h.tq()) {
+		h.resumePumpLocked()
+	}
+	return item, err
 }
 
 // DismissDiscard drops a kept discard once the member restored or dismissed it (decision 4).
@@ -1068,6 +1159,9 @@ func (h *threadHandle) interrupt(opts agents.InterruptOpts, teardown bool) (agen
 	// stop always has: this input's turn, or the other client's turn it waits behind.
 	running := h.running
 	out := h.tq().Interrupt(opts, running || foreign)
+	if h.wait.Gone(h.tq()) {
+		h.resumePumpLocked()
+	}
 	abort := running && out.Head != agents.HeadStopPending
 	h.compacting = false // a stop ends any compaction with the turn (measured: the abort completes it)
 	if running {

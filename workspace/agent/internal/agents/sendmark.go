@@ -37,6 +37,10 @@ func (m SendMark) Stands() bool {
 	return (!m.pause || m.hold.Stands()) && (m.draft == nil || m.draft.Stayed())
 }
 
+// Free says that m judges nothing, so it stands whatever happens: a driver can keep such an input
+// on its path as it is.
+func (m SendMark) Free() bool { return !m.pause && m.draft == nil }
+
 func (m SendMark) underWay() bool {
 	return m.pause && holdChanges.Load() != 0 || m.draft != nil && sendgen.UnderWay()
 }

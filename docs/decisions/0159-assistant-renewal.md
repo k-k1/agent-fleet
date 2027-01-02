@@ -201,3 +201,7 @@ A limit of the draft check: a draft is judged when its turn leaves the queue. On
 ## Note (2027-01-02): a draft is judged again at the write, Codex and Pi first (#7665)
 
 The limit of the draft check above is closed for the Codex and Pi managed drivers. They take a mark before the queue judges and ask it, from memory, right before the prompt is written. When a pause or anything the draft is judged from was stored or is being stored meanwhile, nothing is written: the input goes back to the head of the queue and is judged again once the change is through. The member's own input without a draft is not marked. An input whose mark stands goes out as before, a stop in that moment included. A change made by another process is not seen. Muse, the ACP runtimes, agy, opencode and lcpp keep the limit until the second part of #7665.
+
+## Note (2027-01-02): the other Managed drivers judge again at the write too (#7665)
+
+The second part of #7665: Muse, the ACP runtimes, agy, opencode and lcpp now take the mark and put an unwritten input back, as the note above says for Codex and Pi. With it the limit of the draft check is closed for every Managed driver (#7661). Two windows stay. opencode asks the mark right before it issues the prompt request, so a change during that request's dial and write is not seen; for an input that can be held it now sets the session's agent and model before the queue judges. lcpp has no wait after the queue judges, and asks the mark right there. A change made by another process is not seen anywhere.

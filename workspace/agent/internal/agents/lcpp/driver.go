@@ -23,6 +23,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpc"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
@@ -228,6 +229,7 @@ func (h *threadHandle) HoldsEntry() bool {
 
 func (h *threadHandle) Abort() {
 	h.mu.Lock()
+	h.wait.Stop() // shutdown waits for other sessions: a change stored meanwhile starts no turn here
 	running := h.running
 	h.mu.Unlock()
 	if running {
@@ -270,6 +272,9 @@ func dropHandle(name string) <-chan struct{} {
 	if !ok {
 		return nil
 	}
+	h.mu.Lock()
+	h.wait.Stop()
+	h.mu.Unlock()
 	_ = h.interruptAll()
 	// Close the store's cached write handle (Store.Close's own doc comment: optional, but
 	// this IS the "eventual session-shutdown path" it names) and the MCP manager (mcpMgr.Close,
@@ -405,6 +410,8 @@ type threadHandle struct {
 	// act and turns are the sign of life ManagedProgress reports (progress_managed.go).
 	act   agents.Activity
 	turns agents.InFlight
+	// wait is for the input put back because its mark did not stand.
+	wait agents.SettleWait
 }
 
 // bypassNow resolves the effective "run Mutates tools without asking" decision for mode (a
@@ -518,7 +525,10 @@ func (h *threadHandle) pump() {
 			return
 		}
 		h.mu.Lock()
-		t := h.q.Take()
+		var t *agents.Taken
+		if !h.wait.Holds(h.q) {
+			t = h.q.Take()
+		}
 		if t == nil {
 			h.pumping = false
 			h.mu.Unlock()
@@ -528,7 +538,9 @@ func (h *threadHandle) pump() {
 		h.running = true
 		h.mu.Unlock()
 
-		h.runTurn(t, lease)
+		if h.runTurn(t, lease) {
+			return // the input went back; the wait resumes the pump
+		}
 
 		h.mu.Lock()
 		h.q.Settle(t)
@@ -564,12 +576,13 @@ func (h *threadHandle) parkForMove(err error) {
 // resumePump starts the pump for what is queued, unless one runs.
 func (h *threadHandle) resumePump() {
 	h.mu.Lock()
-	start := !h.pumping && h.q.Len() > 0
-	if start {
+	defer h.mu.Unlock()
+	h.resumePumpLocked()
+}
+
+func (h *threadHandle) resumePumpLocked() {
+	if !h.pumping && h.q.Len() > 0 {
 		h.pumping = true
-	}
-	h.mu.Unlock()
-	if start {
 		go h.pump()
 	}
 }
@@ -582,11 +595,15 @@ func (h *threadHandle) resumePump() {
 //
 // lease is the entry's hold on the lifecycle gate (pump), released once the user turn is in the
 // store, which is this kind's transcript; a turn can run for hours and must not hold a move off.
-func (h *threadHandle) runTurn(t *agents.Taken, lease *lifegate.Lease) {
+//
+// waits reports that the input is back in the queue because its mark did not stand: the turn and
+// the handle's running state are given up already, and the pump ends.
+func (h *threadHandle) runTurn(t *agents.Taken, lease *lifegate.Lease) (waits bool) {
 	defer lease.Release()
 	defer h.enterTurn()()
 	agents.MarkTurnStartRun(h.sid, t.In)
 	h.setState(agents.TurnStarting)
+	mark := agents.MarkSend(t.In) // before Commit judges
 	if h.beforeCommit != nil {
 		h.beforeCommit()
 	}
@@ -600,6 +617,24 @@ func (h *threadHandle) runTurn(t *agents.Taken, lease *lifegate.Lease) {
 		cancel()
 		h.finishTurn(agents.TurnCancelled)
 		return
+	}
+	if !mark.Stands() {
+		// In the section of the Commit: no stop has seen a committed head.
+		back := h.q.PutBack(t, false, false)
+		st := agents.TurnCancelled
+		if back {
+			st = agents.TurnQueued
+			h.pumping, h.running = false, false
+			h.wait.Start(&h.mu, t.ID(), mark, h.resumePumpLocked)
+		}
+		h.state = st
+		// Not a turn's end: nothing ran, so nothing is reported as finished. Under mu, so that
+		// it cannot overwrite the next turn's start.
+		status.Persist(h.sid, "idle")
+		h.mu.Unlock()
+		cancel()
+		h.emit(agents.Event{Kind: "turn_state", TurnState: st})
+		return back
 	}
 	// In-process, the runtime holds the input from here: a stop from now on cancels ctx.
 	h.cancel = cancel
@@ -723,6 +758,7 @@ func (h *threadHandle) runTurn(t *agents.Taken, lease *lifegate.Lease) {
 	default:
 		h.finishTurn(agents.TurnCompleted)
 	}
+	return false
 }
 
 // failTurn ends runTurn as TurnFailed for a precondition it could not even attempt to satisfy
@@ -749,6 +785,9 @@ func (h *threadHandle) Interrupt(opts agents.InterruptOpts) (agents.InterruptRes
 	// runs. h.running alone also covers the pump's tail after a taken entry was cancelled or
 	// removed, when the runtime has no turn.
 	out := h.q.Interrupt(opts, h.q.Head() != nil)
+	if h.wait.Gone(h.q) {
+		h.resumePumpLocked()
+	}
 	h.stopLocked(out.Head)
 	return out.Result, out.Err
 }
@@ -787,7 +826,12 @@ func (h *threadHandle) stopLocked(head agents.HeadAction) {
 func (h *threadHandle) RemoveQueued(id string) (agents.QueueItem, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.q.Remove(id)
+	item, err := h.q.Remove(id)
+	// The head can have left although Remove answers an error: a pause's drop took its file first.
+	if h.wait.Gone(h.q) {
+		h.resumePumpLocked()
+	}
+	return item, err
 }
 
 // DismissDiscard drops a kept discard (decision 4).
