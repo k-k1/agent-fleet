@@ -245,15 +245,15 @@ describe("MCP sources", () => {
     expect(button("Run once")!.disabled).toBe(true);
   });
 
-  it("lists the tools again when the definition is not the one shown", async () => {
-    tools = () => json({ tools: [{ name: "events", declared: "read", version: "v1" }] });
-    run = () => json({ ...ran, version: "v2" });
+  it("sends the list's token with a run and lists again when the Agent refuses it", async () => {
+    tools = () => json({ tools: [{ name: "events", declared: "read", listed: "a.b.c" }] });
+    run = () => json({ error: { code: "assistant_source_server_changed" } }, 409);
     await mount();
     await openForm();
     await press("Run once");
+    expect(posted("run")[0]).toContain('"listed":"a.b.c"');
     expect(posted("tools")).toHaveLength(2);
-    expect(button("Save as a source")).toBeUndefined();
-    expect(host.textContent).toContain("definition changed");
+    expect(host.textContent).toContain("definition has changed");
   });
 
   it("writes out control characters and does not offer a name the Agent refuses", async () => {
@@ -290,5 +290,52 @@ describe("MCP sources", () => {
     expect(host.textContent).toContain("could not be read");
     expect(button("Delete")!.disabled).toBe(false);
     expect(button("Run again")).toBeUndefined();
+  });
+
+  const confirmDelete = () => act(async () => [...document.querySelectorAll("button")].filter((b) => b.textContent === "Delete").at(-1)!.click());
+
+  it("saves nothing beside a delete", async () => {
+    list = () => json({ enabled: true, servers, sources: [saved] });
+    remove = () => new Promise(() => {});
+    await mount();
+    await press("Run again");
+    await press("Run once");
+    await press("Delete");
+    await confirmDelete();
+    expect(button("Save as a source")!.disabled).toBe(true);
+  });
+
+  it("leaves the other rows usable when a delete takes a saving form away", async () => {
+    const other = { ...saved, id: "s2", server: "mail" };
+    list = () => json({ enabled: true, servers, sources: [saved, other] });
+    let done!: (r: Response) => void;
+    remove = () => new Promise((r) => (done = r));
+    await mount();
+    await press("Run again");
+    await press("Run once");
+    await press("Delete");
+    // The save starts before the answer: the dialog is still open while Save is reachable.
+    voice = () => new Promise<Response>(() => {}) as unknown as Response;
+    await press("Save as a source");
+    await confirmDelete();
+    await act(async () => done(new Response(null, { status: 204 })));
+    await tick();
+    expect(host.querySelector(".asstsrc-form")).toBeNull();
+    expect([...host.querySelectorAll<HTMLButtonElement>(".asstsrc-item button")].every((b) => !b.disabled)).toBe(true);
+  });
+
+  it("shows only the latest answer about the destination", async () => {
+    voice = () => json({ error: { code: "x" } }, 500);
+    await mount();
+    await openForm();
+    const answers: ((r: Response) => void)[] = [];
+    voice = () => new Promise<Response>((r) => answers.push(r)) as unknown as Response;
+    await press("Try again");
+    await press("Try again");
+    await act(async () => answers[1]!(json({ seen: true, to: { kind: "claude", route: "anthropic-subscription" } })));
+    await act(async () => answers[0]!(json({ error: { code: "x" } }, 500)));
+    await tick();
+    expect(host.textContent).toContain("are sent to Anthropic");
+    expect(button("Run once")!.disabled).toBe(false);
   });
 });

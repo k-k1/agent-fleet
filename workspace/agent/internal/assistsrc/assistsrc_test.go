@@ -764,12 +764,8 @@ func TestListSurvivesUnreadDefinitions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(r.ArgsText, "12345678901234567890") || r.Version == "" {
+	if !strings.Contains(r.ArgsText, "12345678901234567890") {
 		t.Fatalf("run: %+v", r)
-	}
-	tools, err := e.Tools(context.Background(), "cal")
-	if err != nil || tools[0].Version != r.Version {
-		t.Fatalf("versions: %+v %v", tools, err)
 	}
 	if _, err := e.Save(r.RunID, c); err != nil {
 		t.Fatal(err)
@@ -789,5 +785,41 @@ func TestListSurvivesUnreadDefinitions(t *testing.T) {
 	}
 	if w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("the list may be cached")
+	}
+}
+
+// A run made from a tool list sends nothing once the server, the sign-in or the tool is not what
+// the list showed.
+func TestRunRefusesAnOutdatedList(t *testing.T) {
+	e := newEnv(t)
+	list := func() Call {
+		tools, err := e.Tools(context.Background(), "cal")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := call("events", `{}`)
+		c.Listed = tools[0].Listed
+		return c
+	}
+	for want, change := range map[string]func(){
+		ReasonServer: func() { e.urlPath = "/moved" },
+		ReasonSignIn: func() { e.signIn = "another account" },
+	} {
+		c := list()
+		e.change(change)
+		if _, err := e.Run(context.Background(), c); reason(err) != want {
+			t.Errorf("after %s: %v", want, err)
+		}
+	}
+	c := list()
+	c.Listed = c.Listed[:strings.LastIndex(c.Listed, ".")+1] + "another-tool"
+	if _, err := e.Run(context.Background(), c); reason(err) != ReasonTool {
+		t.Errorf("another definition: %v", err)
+	}
+	if n := len(e.fake.called()); n != 0 {
+		t.Fatalf("%d calls were made", n)
+	}
+	if _, err := e.Run(context.Background(), list()); err != nil {
+		t.Fatalf("an unchanged list: %v", err)
 	}
 }

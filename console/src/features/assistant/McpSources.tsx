@@ -48,7 +48,8 @@ interface Listed {
 interface Tool {
   name: string;
   declared: string;
-  version?: string;
+  /** Goes back with a run: the Agent sends nothing if what the list showed has changed. */
+  listed?: string;
   inputSchema?: unknown;
 }
 
@@ -56,7 +57,6 @@ interface Ran {
   runId: string;
   args: unknown;
   argsText?: string;
-  version?: string;
   keyedBy: string;
   records: { key: string; text?: string; withheld?: boolean }[];
   truncated?: boolean;
@@ -152,6 +152,7 @@ function Of({ running }: { running: boolean }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const opener = useRef<HTMLElement | null>(null);
   const loads = useRef(0);
+  const asks = useRef(0);
   const gone = useRef(false);
 
   // Not through api(): it keeps a tagged answer for the whole tab, and the list holds arguments.
@@ -164,9 +165,11 @@ function Of({ running }: { running: boolean }) {
     if (r && Array.isArray((r as Listed).sources)) setListed(r as Listed);
     else setListed(res?.status === 404 ? false : null);
   }, []);
-  const askDest = useCallback(async () => {
+  // wanted: whether what asked is still on screen. Only the latest question is shown.
+  const askDest = useCallback(async (wanted: () => boolean = () => true) => {
+    const n = ++asks.current;
     const d = await readDest();
-    if (!gone.current) setDest(d);
+    if (!gone.current && n === asks.current && wanted()) setDest(d);
     return d;
   }, []);
   useEffect(() => {
@@ -312,6 +315,7 @@ function Of({ running }: { running: boolean }) {
                 dest={dest}
                 askDest={askDest}
                 onSaving={setSaving}
+                deleting={deleting !== ""}
                 onClose={close}
                 onSaved={() => {
                   close();
@@ -336,14 +340,17 @@ function Form({
   dest,
   askDest,
   onSaving,
+  deleting,
   onClose,
   onSaved,
 }: {
   servers: Offered[];
   source?: McpSource;
   dest: Dest | null;
-  askDest(): Promise<Dest>;
+  askDest(wanted?: () => boolean): Promise<Dest>;
   onSaving(on: boolean): void;
+  /** A delete is under way: nothing is saved beside it. */
+  deleting: boolean;
   onClose(): void;
   onSaved(): void;
 }) {
@@ -359,6 +366,7 @@ function Form({
   const [error, setError] = useState("");
   const call = useRef<AbortController | null>(null);
   const first = useRef<HTMLSelectElement>(null);
+  const alive = useRef(true);
   const result = useRef<HTMLDivElement>(null);
   const alert = useRef<HTMLParagraphElement>(null);
   useEffect(() => takeLost(result.current), [ran]);
@@ -399,9 +407,13 @@ function Form({
     first.current?.focus();
     first.current?.scrollIntoView?.({ block: "nearest" });
     if (serverId) void loadTools(serverId);
+    alive.current = true;
     return () => {
+      alive.current = false;
       call.current?.abort();
       call.current = null;
+      // A form taken away while it saved must not leave the rows disabled.
+      onSaving(false);
     };
     // Once, for the server a saved source names.
   }, []);
@@ -441,29 +453,28 @@ function Form({
     if (!dest) return;
     setRan(null);
     const ctl = start("run");
-    const now = await askDest();
+    const now = await askDest(() => call.current === ctl);
     if (call.current !== ctl) return;
     if (destKey(now) !== destKey(dest)) {
       stop();
       setError(tr("asst.src.to_changed"));
       return;
     }
-    const r = await send(ctl, "api/assistant/sources/run", body(head, args));
+    const r = await send(ctl, "api/assistant/sources/run", body({ ...head, listed: picked?.listed }, args));
     if (!r) return;
     if ("failed" in r) {
       const code = r.failed.code?.replace("assistant_source_", "");
-      if (code === "tool_changed" || code === "tool_missing" || code === "tool_writes" || code === "read_only_not_stated") return relist(failure(r.failed));
+      if (code === "server_changed" || code === "signin_changed" || code === "tool_changed" || code === "tool_missing" || code === "tool_writes" || code === "read_only_not_stated") return relist(failure(r.failed));
       return fail(r.failed);
     }
     const got = r.ok as Ran;
-    if (got.version && picked?.version && got.version !== picked.version) return relist(tr("asst.src.def_changed"));
     if (typeof got.runId === "string") setRan({ ...got, to: destKey(now) });
   };
   const save = async () => {
     if (!ran) return;
     const ctl = start("save");
     onSaving(true);
-    const now = await askDest();
+    const now = await askDest(() => call.current === ctl);
     if (call.current !== ctl) return;
     if (destKey(now) !== ran.to) {
       stop();
@@ -567,7 +578,7 @@ function Form({
             <li>{tr("asst.src.credentials")}</li>
           </ul>
           {dest?.state === "unknown" && (
-            <Button small icon="refresh" onClick={() => void askDest()}>
+            <Button small icon="refresh" onClick={() => void askDest(() => alive.current)}>
               {tr("asst.src.retry")}
             </Button>
           )}
@@ -607,7 +618,7 @@ function Form({
           {tr("asst.src.run")}
         </Button>
         {ran && (
-          <Button small variant="primary" icon="save" disabled={!!busy} onClick={() => void save()}>
+          <Button small variant="primary" icon="save" disabled={!!busy || deleting} onClick={() => void save()}>
             {tr("asst.src.save")}
           </Button>
         )}

@@ -484,7 +484,6 @@ export const assistant: Record<keyof typeof jaAssistant, string> = {
   "asst.src.to_none": "No model can be used now, so the results are sent nowhere. If one becomes usable, the main conversation names it before anything is sent to it.",
   "asst.src.to_unknown": "It is not known yet who the results would be sent to, so the call cannot be run.",
   "asst.src.to_changed": "Who the results are sent to has changed. Read it above, then run again.",
-  "asst.src.def_changed": "The tool's definition changed since it was listed. Check it and run again.",
   "asst.src.name_long": "not available: its name is too long",
   "asst.src.servers_unread": "The servers could not be read, so nothing can be added or run now.",
 };
