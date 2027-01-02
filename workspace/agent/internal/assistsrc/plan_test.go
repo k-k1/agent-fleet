@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -232,5 +233,106 @@ func TestPlanWithNothingToSay(t *testing.T) {
 	}
 	if _, err := e.plan(p, true); err == nil || len(p.inputs) != 1 {
 		t.Errorf("an unreadable file: %v, %d calls", err, len(p.inputs))
+	}
+}
+
+// A change while the tools are listed sends nothing.
+func TestNothingIsSentAfterAChangeDuringTheList(t *testing.T) {
+	for name, change := range map[string]func(e *env) error{
+		"off":     func(e *env) error { return e.Switch("cal", false, "") },
+		"words":   func(e *env) error { return e.SetWords("cal", "else") },
+		"revoked": func(e *env) error { return e.Allow(context.Background(), "cal", "search", false, "") },
+		"sign-in": func(e *env) error { e.change(func() { e.signIn = "another" }); return nil },
+		"moved and on again": func(e *env) error {
+			e.change(func() { e.urlPath = "/moved" })
+			return e.Switch("cal", true, e.server1(t).Listed)
+		},
+	} {
+		e, p := planEnv(t)
+		if err := e.Allow(context.Background(), "cal", "search", true, e.listedTool(t, "search")); err != nil {
+			t.Fatal(err)
+		}
+		var once sync.Once
+		e.fake.set(func() {
+			e.fake.onList = func() {
+				once.Do(func() {
+					if err := change(e); err != nil {
+						t.Errorf("%s: %v", name, err)
+					}
+				})
+			}
+		})
+		if _, err := e.plan(p, true); err == nil {
+			t.Errorf("%s: kept", name)
+		}
+		if len(p.inputs) != 0 {
+			t.Errorf("%s: sent %s", name, p.inputs[0])
+		}
+	}
+}
+
+func TestNoSecretOfAServersTextReachesTheModel(t *testing.T) {
+	e, p := planEnv(t)
+	named := strings.Replace(searchTool, `"find"`, `"SECRET-MARK"`, 1)
+	// The mark straddles the cut of the description.
+	long := strings.Replace(strings.Replace(searchTool, `"find"`, `"long"`, 1), "finds events", strings.Repeat("a", maxDescription-4)+"SECRET-MARK", 1)
+	e.fake.set(func() { e.fake.tools = []string{searchTool, named, long} })
+	p.reply = `{"calls":[{"tool":"find","args":{"since":"a"},"note":"` + strings.Repeat("a", maxNote-4) + `SECRET-MARK"}]}`
+	if _, err := e.plan(p, true); err != nil {
+		t.Fatal(err)
+	}
+	if in := p.inputs[0]; strings.Contains(in, "SECR") || strings.Contains(in, `"long"`) {
+		t.Errorf("input = %s", in)
+	}
+	if note := e.stored(t).Calls[0].Note; note != "" {
+		t.Errorf("note = %q", note)
+	}
+}
+
+func TestPlanHoldsTheWholeSchema(t *testing.T) {
+	e, p := planEnv(t)
+	tool := `{"name":"find","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","properties":{` +
+		`"ids":{"type":"array","maxItems":1},"max":{"type":"integer","maximum":10},` +
+		`"o":{"type":"object","additionalProperties":false},"day":{"type":"string","pattern":"^2027-[0-9-]+$"}}}}`
+	// A reference outside the schema leaves the tool out: nothing is loaded for it.
+	outside := `{"name":"outside","annotations":{"readOnlyHint":true},"inputSchema":{"$ref":"file:///etc/hostname"}}`
+	e.fake.set(func() { e.fake.tools = []string{tool, outside} })
+	p.reply = `{"calls":[{"tool":"find","args":{"ids":[1,2]}},{"tool":"find","args":{"max":100}},` +
+		`{"tool":"find","args":{"o":{"x":1}}},{"tool":"find","args":{"day":"{{today}}","max":10}}]}`
+	if _, err := e.plan(p, true); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(p.inputs[0], "outside") {
+		t.Errorf("input = %s", p.inputs[0])
+	}
+	if calls := e.stored(t).Calls; len(calls) != 1 || string(calls[0].Args) != `{"day":"{{today}}","max":10}` {
+		t.Errorf("calls = %+v", calls)
+	}
+}
+
+func TestPlanLanguageAndRefusedProposals(t *testing.T) {
+	e, p := planEnv(t)
+	in := func(language string) (PlanOutcome, error) {
+		return e.Plan(context.Background(), PlanRequest{ServerID: "cal", ByMember: true, Language: language, Write: p.write})
+	}
+	for _, step := range []struct {
+		language string
+		want     PlanOutcome
+	}{{"", PlanMade}, {"English", PlanKept}, {"Japanese", PlanMade}} {
+		if got, err := in(step.language); err != nil || got != step.want {
+			t.Errorf("language %q: %v, %v", step.language, got, err)
+		}
+	}
+	was := e.stored(t)
+	p.reply = `{"calls":[{"tool":"send","args":{}}]}`
+	if err := e.SetWords("cal", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in("Japanese"); !errors.Is(err, errPlanReply) || e.stored(t).Key != was.Key {
+		t.Errorf("only refused calls: %v", err)
+	}
+	p.reply = `{"calls":[]}`
+	if got, err := in("Japanese"); err != nil || got != PlanMade || len(e.stored(t).Calls) != 0 {
+		t.Errorf("an empty plan: %v, %v", got, err)
 	}
 }
