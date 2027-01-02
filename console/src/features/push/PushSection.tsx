@@ -3,6 +3,7 @@ import { useT } from "../../lib/i18n/index.ts";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import {
   PUSH_KINDS,
+  PUSH_PROJECT_SET,
   getPushPrefs,
   listPushDevices,
   putPushPrefs,
@@ -157,12 +158,13 @@ export function PushSection() {
     }
   };
 
-  // changed is the origin list this save replaces; the others are left as the CP has them.
-  const savePrefs = async (next: PushPrefs, changed?: "offOrigins" | "onOrigins") => {
+  // changed names the origin lists this save replaces; the others are left as the CP has them.
+  const savePrefs = async (next: PushPrefs, changed: ("offOrigins" | "onOrigins")[] = []) => {
     setBusy(true);
     try {
-      await putPushPrefs(changed ? { off: next.off, [changed]: next[changed] } : { off: next.off });
-      setPrefs(next);
+      const saved = await putPushPrefs({ off: next.off, ...Object.fromEntries(changed.map((c) => [c, next[c]])) });
+      // The CP's answer: a switch that follows another one moved with it.
+      setPrefs(saved ?? next);
     } catch (e) {
       fail(e);
     } finally {
@@ -174,10 +176,16 @@ export function PushSection() {
     if (prefs) void savePrefs({ ...prefs, off: flip(prefs.off, k, on) });
   };
   const toggleOrigin = (o: PushOrigin, on: boolean) => {
-    if (prefs) void savePrefs({ ...prefs, offOrigins: flip(prefs.offOrigins, o, on) }, "offOrigins");
+    if (!prefs) return;
+    const next = { ...prefs, offOrigins: flip(prefs.offOrigins, o, on) };
+    if ((o === "project" || o === "project-child") && prefs.onOrigins) {
+      void savePrefs({ ...next, onOrigins: flip(prefs.onOrigins, PUSH_PROJECT_SET, false) }, ["offOrigins", "onOrigins"]);
+    } else {
+      void savePrefs(next, ["offOrigins"]);
+    }
   };
   const toggleOptIn = (o: PushOptIn, on: boolean) => {
-    if (prefs?.onOrigins) void savePrefs({ ...prefs, onOrigins: flip(prefs.onOrigins, o, !on) }, "onOrigins");
+    if (prefs?.onOrigins) void savePrefs({ ...prefs, onOrigins: flip(prefs.onOrigins, o, !on) }, ["onOrigins"]);
   };
 
   const remove = async (d: PushDevice) => {

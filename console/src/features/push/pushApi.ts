@@ -153,6 +153,9 @@ export type PushOrigin = (typeof PUSH_ORIGINS)[number];
 export const PUSH_OPT_INS = ["project-child-turns"] as const;
 export type PushOptIn = (typeof PUSH_OPT_INS)[number];
 
+/** Sent in onOrigins with the first flip of a project switch; until then the CP has them follow the own ones. */
+export const PUSH_PROJECT_SET = "project-set";
+
 export interface PushPrefs {
   off: string[];
   offOrigins: string[];
@@ -182,11 +185,15 @@ export async function readPushPrefsStrict(): Promise<PushPrefs> {
   return { off: j.off, offOrigins: j.offOrigins, onOrigins: strings(j.onOrigins) ? j.onOrigins : undefined };
 }
 
-/** An origin list is left out when it did not change: the CP then keeps the saved one, so a stale screen cannot undo it. */
-export async function putPushPrefs(p: { off: string[]; offOrigins?: string[]; onOrigins?: string[] }): Promise<void> {
+/** Answers what holds after the save. An origin list is left out when it did not change: the CP then keeps the saved one, so a stale screen cannot undo it. */
+export async function putPushPrefs(p: { off: string[]; offOrigins?: string[]; onOrigins?: string[] }): Promise<PushPrefs | undefined> {
   const body = { off: p.off, ...(p.offOrigins && { offOrigins: p.offOrigins }), ...(p.onOrigins && { onOrigins: p.onOrigins }) };
   const r = await rawJSON("api/push/prefs", "PUT", body);
   if (!r.ok) throw new Error(String(r.status));
+  // The save stands even when the answer cannot be read; the caller then keeps what it sent.
+  const j = await r.json?.().catch(() => undefined);
+  if (!Array.isArray(j?.off) || !Array.isArray(j?.offOrigins)) return undefined;
+  return { off: j.off, offOrigins: j.offOrigins, onOrigins: Array.isArray(j.onOrigins) ? j.onOrigins : undefined };
 }
 
 /**

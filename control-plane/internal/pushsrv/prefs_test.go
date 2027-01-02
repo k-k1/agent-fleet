@@ -788,7 +788,8 @@ func TestProjectAndAssistantDefaults(t *testing.T) {
 			t.Errorf("project %s child=%v: sent %d, want %d", c.kind, c.child, got, c.want)
 		}
 	}
-	// Saved switches of the other origins do not reach a project's sessions, and the reverse.
+	// Once a project switch was flipped, the own switches no longer reach a project's sessions.
+	f.st.onOrigins = map[string][]string{"m1": {"project-set"}}
 	_ = f.st.PutPushOffOrigins(context.Background(), "m1", []string{"own", "own-child"})
 	if sent(noteFrom("question", "project", false)) != 1 || sent(noteFrom("question", "project", true)) != 1 {
 		t.Error("an own switch silenced a project")
@@ -858,5 +859,48 @@ func TestPrefsAPIOptIns(t *testing.T) {
 	}
 	if put(`{"off":["assistant-message"]}`).Code != 400 {
 		t.Fatal("the Assistant has no kind switch")
+	}
+}
+
+// Until a project switch is flipped, the saved own switches hold for a project: off stays off.
+func TestProjectSwitchesFollowOwnUntilFlipped(t *testing.T) {
+	f := newFixture(t)
+	f.subscribe(t, "m1")
+	ctx := context.Background()
+	sent := func(kind string, child bool) int {
+		before := f.count()
+		f.deliver(noteFrom(kind, "project", child))
+		return f.count() - before
+	}
+	_ = f.st.PutPushOffOrigins(ctx, "m1", []string{"own"})
+	if sent("question", false) != 0 || sent("question", true) != 1 {
+		t.Error("the coordinator alone should follow own")
+	}
+	_ = f.st.PutPushOffOrigins(ctx, "m1", []string{"own-child"})
+	if sent("question", false) != 1 || sent("question", true) != 0 || sent("answer-ready", false) != 1 {
+		t.Error("the sessions below alone should follow own-child")
+	}
+	_ = f.st.PutPushOffOrigins(ctx, "m1", nil)
+	if sent("question", true) != 1 || sent("answer-ready", true) != 0 {
+		t.Error("own-child on should leave the finished-turn default")
+	}
+
+	put := func(body string) string {
+		w := httptest.NewRecorder()
+		f.svc.PutPrefs(w, httptest.NewRequest("PUT", "/", strings.NewReader(body)), "m1")
+		return w.Body.String()
+	}
+	// The answer shows what holds, and an older Console saving it back does not count as a flip.
+	if got := put(`{"off":[],"offOrigins":["own"]}`); !strings.Contains(got, `"offOrigins":["own","project"]`) {
+		t.Fatalf("answer: %s", got)
+	}
+	if got := put(`{"off":[],"offOrigins":["project"]}`); !strings.Contains(got, `"offOrigins":[]`) {
+		t.Fatalf("own back on did not bring the project with it: %s", got)
+	}
+	// A flip detaches them: the coordinator on again while own stays off.
+	put(`{"off":[],"offOrigins":["own","own-child"]}`)
+	put(`{"off":[],"offOrigins":["own","own-child","project-child"],"onOrigins":["project-set"]}`)
+	if sent("question", false) != 1 || sent("question", true) != 0 {
+		t.Error("the flipped switches should hold on their own")
 	}
 }

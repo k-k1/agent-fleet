@@ -86,6 +86,7 @@ Web Push notifications reach your phone or computer even when the Console is clo
 
 - A push notification is sent only when both its kind switch and its origin switch are enabled. All kind and origin switches are on by default, while per-device activation is controlled separately in step 2.
 - Below a coordinator, only what needs an answer is pushed: a finished turn is not, because the coordinator collects the result. Turn on "**Their finished turns too**" in the "**Projects**" row to get those as well.
+- Until you flip a switch in the "**Projects**" row, it follows your "**You**" row: "**Coordinator**" follows "**The session**", and "**Sessions below it**" follows "**Sessions it starts**".
 - A push about the Assistant carries no text of its message.
 - For example, turning off "**Sessions it starts**" under "**Auto-run**" keeps notifications from the auto-run session itself while suppressing notifications from reviewer child sessions it starts.
 - Push notifications from an auto-run or a schedule prefix the title with a label such as `Auto-run · ` or `Scheduled · `; notifications from child sessions also add `Child · `. A project's carry the project's name, and the Assistant's `Assistant · `. Sessions you start directly carry no prefix.

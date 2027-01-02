@@ -146,7 +146,7 @@ describe("PushSection", () => {
     expect(puts[1]).toEqual({ off: ["answer-ready"], onOrigins: [] });
     await act(async () => void rows[0].querySelectorAll<HTMLInputElement>("input")[1].click());
     await flush();
-    expect(puts[2]).toEqual({ off: ["answer-ready"], offOrigins: ["project-child"] });
+    expect(puts[2]).toEqual({ off: ["answer-ready"], offOrigins: ["project-child"], onOrigins: ["project-set"] });
     expect(turns.disabled).toBe(true);
   });
   it("gives each of the six origin switches a distinct accessible name", async () => {

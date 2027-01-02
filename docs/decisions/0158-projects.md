@@ -303,4 +303,4 @@ Claude Code first; Codex and the handover note follow.
 
 ## Note 2027-01-02: a project's notifications are a group of their own (#7683)
 
-The Agent stamps origin `project`, with the project's name, on the notifications of a coordinator and of every session below one (at any depth). A session the member started in a project, and what it starts, stays an ordinary one. By default the coordinator sends to the phone like an ordinary session; below it only what needs an answer is sent, since the coordinator collects the finished turns. A member can turn those on.
+The Agent stamps origin `project`, with the project's name, on the notifications of a coordinator and of every session below one (at any depth). A session the member started in a project, and what it starts, stays an ordinary one. By default the coordinator sends to the phone like an ordinary session; below it only what needs an answer is sent, since the coordinator collects the finished turns. A member can turn those on. Until the member flips a project switch, the two follow the saved own and own-child switches, so one turned off stays off.

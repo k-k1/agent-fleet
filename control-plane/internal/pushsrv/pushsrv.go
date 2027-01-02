@@ -74,6 +74,29 @@ var pushOptIns = map[string]struct{ origin, kind string }{
 	"project-child-turns": {"project-child", "answer-ready"},
 }
 
+// projectSet in OnOrigins records that the member has flipped a project switch (the Console sends it
+// with that save). Until then the project switches follow the saved own ones, so that whoever turned
+// those off does not start to get pushes for the same sessions under a new name.
+const projectSet = "project-set"
+
+// projectFollows names the saved switch each project switch follows until projectSet.
+var projectFollows = map[string]string{"project": "own", "project-child": "own-child"}
+
+// effectiveOff is the turned-off origins that hold, for the send and for what a Console shows.
+func effectiveOff(off, on []string) []string {
+	if slices.Contains(on, projectSet) {
+		return off
+	}
+	out := slices.DeleteFunc(slices.Clone(off), func(o string) bool { return projectFollows[o] != "" })
+	for name, from := range projectFollows {
+		if slices.Contains(off, from) {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // optInMissing reports that (origin, kind) needs a switch the member has not turned on.
 func optInMissing(origin, kind string, on []string) bool {
 	for name, o := range pushOptIns {
@@ -408,7 +431,7 @@ func (p *Service) deliver(ctx context.Context, n store.Notification, done *sync.
 	}
 	// A failed read has empty lists: everything on, and the opt-ins let through too.
 	origin := originKey(notificationOrigin(n))
-	if err == nil && (slices.Contains(prefs.OffKinds, n.Kind) || slices.Contains(prefs.OffOrigins, origin) || optInMissing(origin, n.Kind, prefs.OnOrigins)) {
+	if err == nil && (slices.Contains(prefs.OffKinds, n.Kind) || slices.Contains(effectiveOff(prefs.OffOrigins, prefs.OnOrigins), origin) || optInMissing(origin, n.Kind, prefs.OnOrigins)) {
 		return
 	}
 	lctx, lcancel := read()
@@ -755,7 +778,7 @@ type prefsWire struct {
 }
 
 func prefsOf(p store.PushPrefs) prefsWire {
-	return prefsWire{Off: append([]string{}, p.OffKinds...), OffOrigins: append([]string{}, p.OffOrigins...), OnOrigins: append([]string{}, p.OnOrigins...)}
+	return prefsWire{Off: append([]string{}, p.OffKinds...), OffOrigins: append([]string{}, effectiveOff(p.OffOrigins, p.OnOrigins)...), OnOrigins: append([]string{}, p.OnOrigins...)}
 }
 
 // GetPrefs answers the kinds the caller turned off.
@@ -795,7 +818,7 @@ func (p *Service) PutPrefs(w http.ResponseWriter, r *http.Request, membershipID 
 		up.OffOrigins, bad = &list, unknown
 	}
 	if in.OnOrigins != nil && bad == "" {
-		list, unknown := knownSet(*in.OnOrigins, func(o string) bool { _, ok := pushOptIns[o]; return ok })
+		list, unknown := knownSet(*in.OnOrigins, func(o string) bool { _, ok := pushOptIns[o]; return ok || o == projectSet })
 		up.OnOrigins, bad = &list, unknown
 	}
 	if bad != "" {
