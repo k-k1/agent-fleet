@@ -143,33 +143,38 @@ function Of({ running }: { running: boolean }) {
   // The latest reading failed: what is shown is from an earlier one.
   const [stale, setStale] = useState(false);
   const [saved, setSaved] = useState<Saved[] | null | undefined>(undefined);
+  const [savedStale, setSavedStale] = useState(false);
   const [error, setError] = useState<{ server: string; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const loads = useRef(0);
   const gone = useRef(false);
   const live = useCallback(() => !gone.current && scope === getFoldScopeRev(), [scope]);
 
+  // Each of the two is shown as soon as it answers, whatever becomes of the other.
   const load = useCallback(async () => {
     if (!live()) return;
     const seq = ++loads.current;
-    const [servers, sources] = await Promise.all([
-      read<Servers>("api/assistant/servers"),
-      read<{ sources: Saved[] }>("api/assistant/sources"),
-    ]);
     // An older answer must not put back what a newer one no longer has.
-    if (!live() || seq !== loads.current) return;
-    if (servers.body && Array.isArray(servers.body.servers)) {
-      setList(servers.body);
-      setStale(false);
-    } else if (servers.status === 404) setList(false);
-    else {
+    const current = () => live() && seq === loads.current;
+    const servers = async () => {
+      const r = await read<Servers>("api/assistant/servers");
+      if (!current()) return;
+      if (r.body && Array.isArray(r.body.servers)) setList(r.body);
+      else if (r.status === 404) setList(false);
       // What was read before stays, with the text being typed in it.
-      setList((had) => had || null);
-      setStale(true);
-    }
-    if (sources.body && Array.isArray(sources.body.sources)) setSaved(sources.body.sources);
-    else if (sources.status === 404) setSaved([]);
-    else setSaved((had) => had || null);
+      else setList((had) => had || null);
+      setStale(!(r.body && Array.isArray(r.body.servers)) && r.status !== 404);
+    };
+    const sources = async () => {
+      const r = await read<{ sources: Saved[] }>("api/assistant/sources");
+      if (!current()) return;
+      const ok = !!r.body && Array.isArray(r.body.sources);
+      if (ok) setSaved(r.body!.sources);
+      else if (r.status === 404) setSaved([]);
+      else setSaved((had) => had || null);
+      setSavedStale(!ok && r.status !== 404);
+    };
+    await Promise.all([servers(), sources()]);
   }, [live]);
   useEffect(() => {
     gone.current = false;
@@ -214,10 +219,9 @@ function Of({ running }: { running: boolean }) {
       {list !== false && <p className="muted ds-note">{tr("asst.src.note")}</p>}
       {!running ? (
         <p className="muted ds-note">{tr("asst.src.stopped_workspace")}</p>
-      ) : list === undefined ? (
-        <p className="muted ds-note">{tr("common.loading")}</p>
       ) : (
         <>
+          {list === undefined && <p className="muted ds-note">{tr("common.loading")}</p>}
           {stale && (
             <>
               <p className="ds-note asstsrc-warn" role="alert">
@@ -238,18 +242,19 @@ function Of({ running }: { running: boolean }) {
                     enabled={list.enabled}
                     vendor={list.vendor}
                     busy={busy}
+                    stale={stale}
                     error={error?.server === s.id ? error.text : ""}
                     send={sendFor(s.id)}
                     live={live}
                   />
                 ))}
               </ul>
-              {list.servers.some((s) => s.on && !s.vendorChanged) && list.enabled && (
+              {list.servers.some((s) => s.on && !s.vendorChanged) && list.enabled && list.vendor && (
                 <ReadNow planning={list.servers.some((s) => s.plan === "planning")} reload={load} live={live} />
               )}
             </>
           )}
-          {saved === null && (
+          {savedStale && (
             <>
               <p className="ds-note asstsrc-warn">{tr("asst.src.saved_unread")}</p>
               {!stale && retry}
@@ -267,6 +272,7 @@ function Card({
   enabled,
   vendor,
   busy,
+  stale,
   error,
   send,
   live,
@@ -275,6 +281,8 @@ function Card({
   enabled: boolean;
   vendor?: Destination;
   busy: boolean;
+  /** What is shown is from an earlier reading than the latest change. */
+  stale: boolean;
   error: string;
   send: Send;
   live(): boolean;
@@ -296,11 +304,16 @@ function Card({
   // The text as typed, until it is saved; undefined shows the stored one.
   const [draft, setDraft] = useState<string>();
   const [kept, setKept] = useState(false);
-  const words = draft ?? s.words ?? "";
+  // The last text the Agent took, shown until a reading brings it back.
+  const [taken, setTaken] = useState<string>();
+  const stored = (stale && taken !== undefined ? taken : s.words) ?? "";
+  const words = draft ?? stored;
   // A consent that is stored stays shown and can be taken back, also while nothing is read under it:
   // the vendor or the definition has changed.
   const consented = s.on || !!s.changed;
-  const on = s.on && !s.vendorChanged;
+  // Read now only while the vendor is known and is the one agreed to.
+  const on = s.on && !s.vendorChanged && !!vendor;
+  const differs = !!s.changed || !!s.vendorChanged;
   const consent = () => void send("api/assistant/servers/switch", { serverId: s.id, on: true, listed: s.listed, vendor });
   const turn = (to: boolean) => {
     if (to) consent();
@@ -309,6 +322,7 @@ function Card({
   const save = async () => {
     const sent = words;
     if (!(await send("api/assistant/servers/words", { serverId: s.id, words: sent }))) return;
+    setTaken(sent);
     setDraft((d) => (d === sent ? undefined : d));
     setKept(true);
   };
@@ -323,7 +337,8 @@ function Card({
       <div id={about}>
         {s.changed && <p className="ds-note asstsrc-warn">{tr("asst.src.definition_changed")}</p>}
         {s.vendorChanged && <p className="ds-note asstsrc-warn">{tr("asst.src.vendor_changed")}</p>}
-        {!on && enabled && (
+        {s.on && !s.vendorChanged && !vendor && <p className="ds-note asstsrc-warn">{tr("asst.src.vendor_unknown")}</p>}
+        {!on && enabled && !(consented && !vendor) && (
           <p className="muted ds-note">{vendor ? tr("asst.src.consent", { to: destinationName(vendor) }) : tr("asst.src.no_vendor")}</p>
         )}
         {s.refreshOnly && <p className="muted ds-note">{tr(`asst.src.refresh_only.${s.refreshOnly === "key_in_header" ? "header" : "local"}`)}</p>}
@@ -337,7 +352,7 @@ function Card({
           describedBy={about}
           turn={turn}
         />
-        {consented && !on && (
+        {differs && (
           <Button small variant="primary" disabled={busy || !enabled || !vendor} onClick={consent}>
             {tr("asst.src.agree_again")}
           </Button>
@@ -359,7 +374,7 @@ function Card({
               }}
             />
           </label>
-          {draft !== undefined && draft !== (s.words ?? "") && (
+          {draft !== undefined && draft !== stored && (
             <div className="asstsrc-actions">
               <Button small variant="primary" icon="save" disabled={busy} onClick={() => void save()}>
                 {tr("common.save")}
@@ -382,7 +397,7 @@ function Card({
           {(s.plan === "failed" || s.plan === "done_today") && (
             <div className="asstsrc-actions">
               {/* The same text stored again asks for a new choice. */}
-              <Button small icon="refresh" disabled={busy || !enabled} onClick={() => void send("api/assistant/servers/words", { serverId: s.id, words: s.words ?? "" })}>
+              <Button small icon="refresh" disabled={busy || !enabled} onClick={() => void send("api/assistant/servers/words", { serverId: s.id, words: stored })}>
                 {tr("asst.src.choose_again")}
               </Button>
             </div>
@@ -540,9 +555,14 @@ function Undeclared({ server: s, enabled, busy, send, live }: { server: Server; 
               {t.outdated && <p className="ds-note asstsrc-warn">{tr("asst.src.outdated")}</p>}
             </div>
             {t.outdated && (
-              <Button small disabled={busy || asking || !enabled} onClick={() => set(t, true)}>
-                {tr("asst.src.allow_again")}
-              </Button>
+              <>
+                <Button small disabled={busy || asking || !enabled} onClick={() => set(t, true)}>
+                  {tr("asst.src.allow_again")}
+                </Button>
+                <Button small disabled={busy} aria-label={`${tr("asst.src.withdraw")}: ${isolate(t.name)}`} onClick={() => set(t, false)}>
+                  {tr("asst.src.withdraw")}
+                </Button>
+              </>
             )}
             <Toggle
               on={!!t.allowed}
@@ -554,6 +574,23 @@ function Undeclared({ server: s, enabled, busy, send, live }: { server: Server; 
             />
           </li>
         ))}
+        {/* Allowances of tools that are not in this list any more: gone, or declaring something now. */}
+        {tools &&
+          (s.allowed ?? [])
+            .filter((name) => !tools.some((t) => t.name === name))
+            .map((name) => (
+              <li key={name} className="asstsrc-call">
+                <div className="asstsrc-call-text">
+                  <code>
+                    <bdi>{shown(name)}</bdi>
+                  </code>
+                  <p className="muted ds-note">{tr("asst.src.held")}</p>
+                </div>
+                <Button small disabled={busy} aria-label={`${tr("asst.src.withdraw")}: ${isolate(name)}`} onClick={() => set({ name, declared: "" }, false)}>
+                  {tr("asst.src.withdraw")}
+                </Button>
+              </li>
+            ))}
       </ul>
     </details>
   );

@@ -199,6 +199,62 @@ describe("McpSources", () => {
     expect(button("Delete")).toBeDefined();
   });
 
+  const openUndeclared = async () => {
+    const fold = [...host.querySelectorAll("details")].find((d) => d.textContent!.startsWith("Tools that do not say"))!;
+    await act(async () => {
+      fold.open = true;
+      fold.dispatchEvent(new Event("toggle"));
+    });
+    await tick();
+  };
+
+  it("withdraws an allowance that is held but not in effect", async () => {
+    tools = () => json({ tools: [{ name: "search", declared: "undeclared", listed: "t2", outdated: true }, { name: "find", declared: "read" }] });
+    await mount({ servers: [{ ...on, allowed: ["find", "search"] }], enabled: true, vendor });
+    await openUndeclared();
+    for (const b of [...host.querySelectorAll("button")].filter((x) => x.textContent === "Withdraw")) await press(b);
+    expect(posted("servers/allow").map((x) => [x.tool, x.allow])).toEqual([
+      ["search", false],
+      ["find", false],
+    ]);
+  });
+
+  it("keeps the saved text on screen when reading it back fails", async () => {
+    await mount({ servers: [on], enabled: true, vendor });
+    const area = host.querySelector("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, "mail to answer");
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    servers = () => json({}, 502);
+    await press(button("Save")!);
+    expect(host.querySelector("textarea")!.value).toBe("mail to answer");
+    expect(button("Try again")).toBeDefined();
+  });
+
+  it("reads nothing while the vendor cannot be told, and still lets the consent be taken back", async () => {
+    await mount({ servers: [on], enabled: true });
+    expect(host.textContent).toContain("cannot be told now");
+    expect(button("Read now")).toBeUndefined();
+    expect(host.querySelector("textarea")).toBeNull();
+    await press(button("Off")!);
+    expect(posted("servers/switch")).toEqual([{ serverId: "cal", on: false }]);
+  });
+
+  it("lists what was saved while the servers do not answer", async () => {
+    servers = () => new Promise<Response>(() => {}) as unknown as Response;
+    saved = () => json({ sources: [{ id: "s1", server: "calendar", tool: "events" }] });
+    await act(async () => {
+      root.render(
+        <ConfirmProvider>
+          <McpSources />
+        </ConfirmProvider>,
+      );
+    });
+    await tick();
+    expect(button("Delete")).toBeDefined();
+  });
+
   it("shows nothing on an Agent without the switches", async () => {
     servers = () => json({}, 404);
     saved = () => json({ sources: [] });
