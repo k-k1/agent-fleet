@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -365,5 +366,31 @@ func TestAStaleInputDoesNotSettleTheProjectBlockFirst(t *testing.T) {
 	waitCodexCalls(t, mock, "turn/start", 2)
 	waitCodexState(t, h, agents.TurnRunning)
 	completeTurn(t, mock, h, 2)
+	waitPumpDone(t, h)
+}
+
+// A pause's drop can take the waiting input's file before the member removes it: Remove then
+// answers ErrNotQueued, and what is behind still goes on.
+func TestRemovingADroppedWaitingInputLetsTheRestGo(t *testing.T) {
+	stubDraft(t)
+	mock, cl := newMockCodexServer(t)
+	h := newCodexTestHandle(t, cl, "codex-mark-dropped")
+	registerCodexTestHandle(t, h)
+	underWay(t, agents.ChangeHold)
+	if err := h.Send(agents.TurnInput{Prompt: "scheduled", ClientMessageID: "af_sched", Origin: agents.Origin{Kind: agents.OriginSchedule}}); err != nil {
+		t.Fatal(err)
+	}
+	waitPumpExit(t, h)
+	agents.DropHeld(h.name, agents.DropPaused)
+	if err := h.Send(memberInput("after it", "af_after")); err != nil {
+		t.Fatal(err)
+	}
+	waitPumpExit(t, h)
+	if _, err := h.RemoveQueued("af_sched"); !errors.Is(err, agents.ErrNotQueued) {
+		t.Fatalf("remove = %v", err)
+	}
+	waitCodexCalls(t, mock, "turn/start", 1)
+	waitCodexState(t, h, agents.TurnRunning)
+	completeTurn(t, mock, h, 1)
 	waitPumpDone(t, h)
 }

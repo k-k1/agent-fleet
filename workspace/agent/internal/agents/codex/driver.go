@@ -1213,11 +1213,12 @@ func (h *threadHandle) RemoveQueued(id string) (agents.QueueItem, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	item, err := h.tq().Remove(id)
-	if errors.Is(err, agents.ErrNotQueued) {
-		return h.tq().RemoveParkedSteer(id)
-	}
+	// The head can have left although Remove answers an error: a pause's drop took its file first.
 	if h.wait.Gone(h.tq()) {
 		h.resumePumpLocked()
+	}
+	if errors.Is(err, agents.ErrNotQueued) {
+		return h.tq().RemoveParkedSteer(id)
 	}
 	if err == nil {
 		h.reopenAsk(id) // the member took their answer back

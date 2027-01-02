@@ -1787,3 +1787,43 @@ func TestPiLeavesAWaitingInputAlone(t *testing.T) {
 		t.Fatalf("drafted %d, after %d", drafted, after)
 	}
 }
+
+// A pause's drop can take the waiting input's file before the member removes it: Remove then
+// answers ErrNotQueued, and what is behind still goes on.
+func TestPiRemovingADroppedWaitingInputLetsTheRestGo(t *testing.T) {
+	d, m := managedPiFixture(t)
+	handle, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := handle.(*threadHandle)
+	t.Cleanup(func() { dropHandle(m.Name) })
+	defer agents.ChangeHold()()
+	if err := h.Send(agents.TurnInput{Prompt: "scheduled", ClientMessageID: "s1", Origin: agents.Origin{Kind: agents.OriginSchedule}}); err != nil {
+		t.Fatal(err)
+	}
+	until := func(what string, cond func() bool) {
+		t.Helper()
+		for end := time.Now().Add(10 * time.Second); !cond(); time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal(what)
+			}
+		}
+	}
+	until("the input did not go back", func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return !h.pumping && h.q.Len() == 1
+	})
+	agents.DropHeld(m.Name, agents.DropPaused)
+	if err := h.Send(agents.TurnInput{Prompt: "after it", ClientMessageID: "a1", Origin: agents.Origin{Kind: agents.OriginMember}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.RemoveQueued("s1"); !errors.Is(err, agents.ErrNotQueued) {
+		t.Fatalf("remove = %v", err)
+	}
+	until("the later input did not go out", func() bool {
+		history, _ := (agentImpl{}).Transcript(m)
+		return slices.ContainsFunc(history.Turns, func(turn transcript.Turn) bool { return turn.Text == "after it" })
+	})
+}

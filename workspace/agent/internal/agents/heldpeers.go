@@ -74,7 +74,6 @@ func ChangeHold() (done func()) {
 		holdEpoch.Add(1) // first, so that nobody sees neither
 		holdChanges.Add(-1)
 		sendgen.Notify()
-		sendgen.Notify()
 	}
 }
 

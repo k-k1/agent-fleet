@@ -834,8 +834,8 @@ func (h *threadHandle) RemoveQueued(id string) (agents.QueueItem, error) {
 	if errors.Is(err, agents.ErrNotQueued) {
 		item, err = agents.RemoveDurableInput(h.meta.Name, id, ledger)
 	}
-	h.wait.Gone(h.q)
-	if err == nil {
+	// The head can have left although Remove answers an error: a pause's drop took its file first.
+	if h.wait.Gone(h.q) || err == nil {
 		h.startPumpLocked()
 	}
 	return item, err
