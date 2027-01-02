@@ -133,6 +133,16 @@ describe("MCP sources", () => {
     expect(posted("run")[0]).toContain('"readOnly":true');
   });
 
+  it("takes the keyboard to the result when the run's button dropped it", async () => {
+    await mount();
+    await press("Add a source");
+    await choose(0, "cal");
+    await choose(1, "events");
+    (document.activeElement as HTMLElement).blur();
+    await press("Run once");
+    expect(document.activeElement?.textContent).toContain("Standup");
+  });
+
   it("drops a run that was cancelled", async () => {
     let answer!: (r: Response) => void;
     run = () => new Promise((r) => (answer = r));

@@ -10,6 +10,7 @@ import { getFoldScopeRev, subscribeFoldScope } from "../../lib/foldStore.ts";
 import { tMaybe, useT } from "../../lib/i18n/index.ts";
 import { Button } from "../../ui/Button.tsx";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 import { assistantVoice } from "./api.ts";
 import { destinationName } from "./FirstMessage.tsx";
 import "./McpSources.css";
@@ -68,6 +69,11 @@ const why = (reason: string): string => tMaybe(`asst.src.why.${reason}`) ?? tMay
 
 const failure = (e: ApiError): string =>
   (e.code?.startsWith("assistant_source_") && tMaybe(`asst.src.why.${e.code.slice("assistant_source_".length)}`)) || errText(e);
+
+/** A button that is disabled while its request runs drops the keyboard to the page; this takes it back. */
+const takeLost = (el: HTMLElement | null) => {
+  if (el && (document.activeElement === null || document.activeElement === document.body)) el.focus();
+};
 
 /** The request's body with the arguments as typed, so that a long number is not rounded on the way. */
 const body = (head: object, args: string): string => `${JSON.stringify(head).slice(0, -1)},"args":${args.trim() || "{}"}}`;
@@ -138,6 +144,8 @@ function Of({ running }: { running: boolean }) {
     if (editing?.source?.id === s.id) setEditing(null);
     await load();
     setDeleting("");
+    // The row went with its button.
+    setTimeout(() => takeLost(add.current), 0);
   };
 
   const close = () => {
@@ -256,6 +264,10 @@ function Form({
   const [error, setError] = useState("");
   const call = useRef<AbortController | null>(null);
   const first = useRef<HTMLSelectElement>(null);
+  const result = useRef<HTMLDivElement>(null);
+  const alert = useRef<HTMLParagraphElement>(null);
+  useEffect(() => takeLost(result.current), [ran]);
+  useEffect(() => takeLost(alert.current), [error]);
 
   // A request whose answer no longer belongs to what is on screen is dropped.
   const stop = useCallback(() => {
@@ -381,11 +393,11 @@ function Form({
           <label className="asstsrc-field">
             <span>{tr("asst.src.args")}</span>
             <textarea
+              {...NO_AUTOFILL}
               value={args}
               rows={6}
               spellCheck={false}
               autoCapitalize="off"
-              autoComplete="off"
               disabled={busy === "save"}
               aria-invalid={!valid}
               onChange={(e) => {
@@ -428,11 +440,15 @@ function Form({
         </p>
       )}
       {error && (
-        <p className="ds-note asstsrc-warn" role="alert">
+        <p ref={alert} tabIndex={-1} className="ds-note asstsrc-warn" role="alert">
           {error}
         </p>
       )}
-      {ran && <Result ran={ran} to={vendor} />}
+      {ran && (
+        <div ref={result} tabIndex={-1}>
+          <Result ran={ran} to={vendor} />
+        </div>
+      )}
       <div className="asstsrc-actions">
         <Button small icon="play" disabled={!ready || !!busy} onClick={() => void run()}>
           {tr("asst.src.run")}

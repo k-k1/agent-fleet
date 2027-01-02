@@ -197,3 +197,7 @@ A write that can take a send back is marked while it is under way, so it is neve
 A suggestion opens a dialog of its own, not the Start hub seeded with the draft: the hub's seed is shared, and another launch could then send the text without the draft's name the Agent checks. The member chooses the place there (a repository, a project, home or a new space). The Console shows nothing of the sources unless the Control Plane's answer says that it relays drafts, so an older one leaves the section out. Hidden records are no longer taken out of the Agent's answer: "To do" shows them again.
 
 A limit of the draft check: a draft is judged when its turn leaves the queue. One that lapses while a Managed driver waits for its writer or credential lock is still sent; the member has seen and started that text (#7665).
+
+## Note (2027-01-02): choosing a source in the Console (#7644)
+
+The screen is in Settings > Assistant, over the routes of step 2. Two things were added to them: the list names the servers a source may use (id, name and why it is read on "New summary" only, nothing else of the definition), and the tool list keeps a tool that declares it writes, by name, so that the member sees why it is not offered. The saved source holds the statement that a tool only reads; the destination of the results is shown before the run and is not stored, since the first message and the main conversation name it when it changes.
