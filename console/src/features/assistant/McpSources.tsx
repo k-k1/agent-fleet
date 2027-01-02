@@ -410,7 +410,8 @@ function Card({
               </Button>
             </div>
           )}
-          <h5 className="asstsrc-sub">{tr("asst.src.reads")}</h5>
+          {/* Not a heading over nothing: a choice being made, or one that failed, is said above. */}
+          {(calls.length > 0 || stopped.length > 0 || !(s.plan === "planning" || (s.plan && s.planEmpty))) && <h5 className="asstsrc-sub">{tr("asst.src.reads")}</h5>}
           {calls.some((c) => c.note) && <p className="muted ds-note">{tr("asst.src.by_model")}</p>}
           {calls.length === 0 && s.plan !== "planning" && !(s.plan && s.planEmpty) && (
             <p className={s.planEmpty ? "ds-note asstsrc-warn" : "muted ds-note"}>
@@ -623,7 +624,8 @@ function emptyReason(s: Server, tr: ReturnType<typeof useT>): string {
   return s.planEmpty ? tr(`asst.src.empty.${s.planEmpty}`, { n: s.planUnusable ?? 0 }) : "";
 }
 
-type Reading = "" | "reading" | "done" | "nothing" | "slow" | "failed";
+// "failed" is a press that was not taken, "broke" a summary that could not be made.
+type Reading = "" | "reading" | "done" | "nothing" | "slow" | "failed" | "broke";
 
 /** "New summary" from here: what is chosen is read at once, and the Assistant writes about it. The
  *  button keeps its progress until the result or the reason is there. */
@@ -639,7 +641,7 @@ function ReadNow({ servers, planning, reload, live }: { servers: Server[]; plann
       if (!live()) return;
       setFollowing(null);
       setProblems(found?.problems ?? []);
-      setState(!found ? "nothing" : found.state === "failed" ? "failed" : found.reads === 0 ? "nothing" : "done");
+      setState(!found ? "nothing" : found.state === "failed" ? "broke" : found.reads === 0 ? "nothing" : "done");
     },
     [reload, live],
   );
@@ -679,7 +681,7 @@ function ReadNow({ servers, planning, reload, live }: { servers: Server[]; plann
         {tr(state === "reading" ? "asst.src.reading" : "asst.src.read_now")}
       </Button>
       <div role="status">
-        <p className={state === "failed" ? "ds-note asstsrc-warn" : "muted ds-note"}>{tr(`asst.src.read.${state || "when"}`)}</p>
+        <p className={state === "failed" || state === "broke" ? "ds-note asstsrc-warn" : "muted ds-note"}>{tr(`asst.src.read.${state || "when"}`)}</p>
         {problems.map((p, i) => (
           <p key={i} className="ds-note asstsrc-warn asstsrc-line">
             {tr("asst.src.read.problem", { server: isolate(p.server ?? ""), reason: why(p.reason ?? "") })}

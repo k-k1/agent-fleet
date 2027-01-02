@@ -494,6 +494,7 @@ export const assistant: Record<keyof typeof jaAssistant, string> = {
   "asst.src.read.nothing": "Nothing was read.",
   "asst.src.read.slow": "Still working. The summary will appear on the Assistant screen.",
   "asst.src.read.failed": "That did not work. If the workspace is stopped, start it and try “New summary” on the Assistant screen.",
+  "asst.src.read.broke": "The summary could not be made.",
   "asst.src.read.problem": "{server}: {reason}",
   "asst.src.reading": "Reading…",
   "asst.src.plan.unfit": "The model's choices did not fit this server's tools, so nothing changed. Write what you want, then choose again.",

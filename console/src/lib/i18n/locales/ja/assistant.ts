@@ -492,6 +492,7 @@ export const assistant = {
   "asst.src.read.nothing": "何も読みませんでした。",
   "asst.src.read.slow": "まだ作業中です。まとめはアシスタントの画面に出ます。",
   "asst.src.read.failed": "できませんでした。ワークスペースが停止していれば起動して、アシスタントの画面の「新しいまとめ」を試してください。",
+  "asst.src.read.broke": "まとめを作れませんでした。",
   "asst.src.read.problem": "{server}: {reason}",
   "asst.src.reading": "読んでいます…",
   "asst.src.plan.unfit": "モデルが選んだものがこのサーバーのツールに合わなかったため、何も変えていません。読みたいものを書いて、選び直してください。",
