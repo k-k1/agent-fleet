@@ -1,6 +1,7 @@
 package chatx
 
 import (
+	"context"
 	"errors"
 	"slices"
 
@@ -18,6 +19,16 @@ func ChatOffered(kind string) bool { return !chatNotOffered[kind] }
 
 // ErrChatNotOffered answers a turn that only a kind that is not offered could have run.
 var ErrChatNotOffered = errors.New("cursor is not offered for assistant chats; sign in to claude, codex, opencode or agy under Settings > Agents")
+
+// notOfferedChat refuses a turn without being any agent's backend, so that no agent's own
+// switch or route answers for it instead.
+type notOfferedChat struct{}
+
+func (notOfferedChat) Send(context.Context, *ChatConversation, string) (string, error) {
+	return "", ErrChatNotOffered
+}
+
+func (notOfferedChat) kind() string { return "" }
 
 // offeredOrder is order without the kinds that are not offered.
 func offeredOrder(order []string) []string {

@@ -321,9 +321,9 @@ func chatRoute(c *ChatConversation) (ChatProvider, string) {
 	if prov, ok := ChatProviders[c.Agent]; ok && ChatOffered(c.Agent) && headlessAgentAvailable(c.Agent) {
 		return prov, c.Agent
 	}
-	// Nothing offered can take the turn: it goes to the backend that refuses it and says why.
+	// Nothing offered can take the turn: it is refused, and no agent is named for it.
 	if onlyNotOffered(c.Agent, assistantAgentOrderPref()) {
-		return ChatProviders[session.KindCursor], session.KindCursor
+		return notOfferedChat{}, ""
 	}
 	if k := PreferredHeadlessAgent(); ChatProviders[k] != nil {
 		return ChatProviders[k], k

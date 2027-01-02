@@ -601,7 +601,9 @@ func HandleChatStream(w http.ResponseWriter, r *http.Request) {
 	}
 	// Tell the Console which backend is actually producing this turn before the first
 	// token arrives, so the live bubble/header switches immediately on fallback.
-	emit(map[string]any{"agent": actualAgent})
+	if actualAgent != "" {
+		emit(map[string]any{"agent": actualAgent})
+	}
 
 	// Detach the turn from the request context (WithoutCancel) so a browser reload —
 	// which aborts this SSE request — doesn't cancel the provider or lose the reply:

@@ -75,3 +75,25 @@ func TestChatCannotBeMovedToCursor(t *testing.T) {
 		}
 	}
 }
+
+// A member who switched cursor off is told the same thing, and the stream names no agent.
+func TestAStoredCursorChatStreamsTheRefusal(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AF_USAGE_DIR", t.TempDir())
+	signedIn(t)
+	c := &ChatConversation{ID: RandUUID(), Agent: session.KindCursor}
+	prov, kind := chatRoute(c)
+	if kind != "" || ChatProviderKind(c, prov) != "" {
+		t.Errorf("names %q", kind)
+	}
+	if err := SaveConv(c); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"content":"hi"}`))
+	r.SetPathValue("id", c.ID)
+	HandleChatStream(w, r)
+	if out := w.Body.String(); !strings.Contains(out, "chat_agent_not_offered") || strings.Contains(out, `"agent":`) {
+		t.Errorf("%d %s", w.Code, out)
+	}
+}
