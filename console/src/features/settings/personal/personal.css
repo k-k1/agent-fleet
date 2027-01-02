@@ -630,8 +630,13 @@
 /* The notification settings table (NotificationTable). Three narrow switch columns beside a
    wrapping label column, so it stays a table at phone width instead of scrolling sideways. */
 .noti-groups {
-  align-self: flex-start;
+  /* Two labels of any length: the segments are as wide as their text, not the page. */
+  width: max-content;
+  max-width: 100%;
   margin-bottom: 8px;
+}
+.noti-groups .seg-btn {
+  padding-inline: 16px;
 }
 .noti-table {
   width: 100%;

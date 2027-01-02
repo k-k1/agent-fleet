@@ -305,3 +305,7 @@ Claude Code and Codex Managed; the handover note follows.
 ## Note 2027-01-02: a project's notifications are a group of their own (#7683)
 
 The Agent stamps origin `project`, with the project's name, on the notifications of a coordinator and of every session below one (at any depth). A session the member started in a project, and what it starts, stays an ordinary one. By default the coordinator sends to the phone like an ordinary session; below it only what needs an answer is sent, since the coordinator collects the finished turns. A member can turn those on. Each project switch follows the saved own or own-child switch by itself until the member flips it, so one turned off stays off.
+
+## Note 2027-01-02: the Console shows notifications by group (#7683)
+
+The notification center filters by All, Sessions, Projects and Assistant, each with its own unread count (counted by the Control Plane, past the list's 50 rows) and "mark all as read"; a project's row carries its name. Settings > Notifications has a second table for projects: an unset cell reads as the ordinary one, and a finished turn below a coordinator starts off, as on the phone. The Assistant needs no table of its own, its notifications being one kind.

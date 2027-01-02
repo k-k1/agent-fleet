@@ -139,7 +139,7 @@ export function NotificationCenter() {
           const n = f === "all" ? unseen : byGroup[f];
           return <Button key={f} className="notification-filter-btn"
             aria-pressed={filter === f} onClick={() => setFilter(f)}>
-            <span className="notification-filter-label">{tr(label)}</span>
+            <span>{tr(label)}</span>
             {n > 0 && <span className="notification-filter-count" aria-label={tr("noti.filter_unread", { n })}>{n > 99 ? "99+" : n}</span>}
           </Button>;
         })}
