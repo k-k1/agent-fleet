@@ -255,6 +255,28 @@ describe("McpSources", () => {
     expect(button("Delete")).toBeDefined();
   });
 
+  it("does not bring an older text back after a later reading showed another", async () => {
+    await mount({ servers: [on], enabled: true, vendor });
+    const area = () => host.querySelector("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area(), "mine");
+      area().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    servers = () => json({ servers: [{ ...on, words: "another tab's" }], enabled: true, vendor });
+    await press(button("Save")!);
+    expect(area().value).toBe("another tab's");
+    servers = () => json({}, 502);
+    await press(button("Stop")!);
+    expect(area().value).toBe("another tab's");
+  });
+
+  it("does not hold the buttons while a reading does not answer", async () => {
+    await mount({ servers: [on], enabled: true, vendor });
+    saved = () => new Promise<Response>(() => {}) as unknown as Response;
+    await press(button("Stop")!);
+    expect(button("Off")!.disabled).toBe(false);
+  });
+
   it("shows nothing on an Agent without the switches", async () => {
     servers = () => json({}, 404);
     saved = () => json({ sources: [] });

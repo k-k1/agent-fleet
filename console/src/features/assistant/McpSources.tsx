@@ -110,6 +110,13 @@ export function McpSources() {
 
 type Send = (path: string, body: object) => Promise<boolean>;
 
+/** A server as a change the Agent took leaves it. */
+function accepted(s: Server, path: string, body: { words?: string; on?: boolean }): Server {
+  if (path.endsWith("/words")) return { ...s, words: (body.words ?? "").trim() };
+  if (path.endsWith("/switch") && body.on === false) return { ...s, on: false, changed: false, vendorChanged: false };
+  return s;
+}
+
 /** A switch whose sides can be unavailable, which is then said to whoever cannot see it. */
 function Toggle({ on, canOn, canOff, label, describedBy, turn }: { on: boolean; canOn: boolean; canOff: boolean; label: string; describedBy?: string; turn(to: boolean): void }) {
   const tr = useT();
@@ -200,8 +207,11 @@ function Of({ running }: { running: boolean }) {
     const r = await apiJSON(path, "POST", body).catch(() => ({ error: {} as ApiError }));
     if (!live()) return false;
     if (r?.error) setError({ server, text: failure(r.error) });
-    await load();
-    if (live()) setBusy(false);
+    // What was accepted is put into the list there is, so that it is the one latest picture; the
+    // reading that confirms it is not waited for, and it holds no button.
+    else setList((had) => had && { ...had, servers: had.servers.map((x) => (x.id === server ? accepted(x, path, body) : x)) });
+    setBusy(false);
+    void load();
     return !r?.error;
   };
 
@@ -242,7 +252,6 @@ function Of({ running }: { running: boolean }) {
                     enabled={list.enabled}
                     vendor={list.vendor}
                     busy={busy}
-                    stale={stale}
                     error={error?.server === s.id ? error.text : ""}
                     send={sendFor(s.id)}
                     live={live}
@@ -272,7 +281,6 @@ function Card({
   enabled,
   vendor,
   busy,
-  stale,
   error,
   send,
   live,
@@ -281,8 +289,6 @@ function Card({
   enabled: boolean;
   vendor?: Destination;
   busy: boolean;
-  /** What is shown is from an earlier reading than the latest change. */
-  stale: boolean;
   error: string;
   send: Send;
   live(): boolean;
@@ -304,9 +310,7 @@ function Card({
   // The text as typed, until it is saved; undefined shows the stored one.
   const [draft, setDraft] = useState<string>();
   const [kept, setKept] = useState(false);
-  // The last text the Agent took, shown until a reading brings it back.
-  const [taken, setTaken] = useState<string>();
-  const stored = (stale && taken !== undefined ? taken : s.words) ?? "";
+  const stored = s.words ?? "";
   const words = draft ?? stored;
   // A consent that is stored stays shown and can be taken back, also while nothing is read under it:
   // the vendor or the definition has changed.
@@ -322,7 +326,6 @@ function Card({
   const save = async () => {
     const sent = words;
     if (!(await send("api/assistant/servers/words", { serverId: s.id, words: sent }))) return;
-    setTaken(sent);
     setDraft((d) => (d === sent ? undefined : d));
     setKept(true);
   };
