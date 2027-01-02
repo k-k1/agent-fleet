@@ -323,6 +323,9 @@ type Session struct {
 	MayMerge bool `json:"mayMerge,omitempty"`
 	// WorkerOf: the repository session a worker runs under, for the same labels.
 	WorkerOf string `json:"workerOf,omitempty"`
+	// ConversationUnsaved: claude's last change of conversation is not written yet, or was lost.
+	// Absent here the Console would show the session as if nothing were wrong.
+	ConversationUnsaved string `json:"conversationUnsaved,omitempty"`
 	// HeldByPause: the projects whose ended pause holds something back for the session. Absent here
 	// the Console could not offer to take it up, and it would wait for good.
 	HeldByPause []string `json:"heldByPause,omitempty"`

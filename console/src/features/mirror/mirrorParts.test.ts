@@ -181,3 +181,10 @@ describe("liveExchangeFrom", () => {
     expect(liveExchangeFrom([])).toBe(0);
   });
 });
+
+describe("awaitingReply across a reset", () => {
+  it("does not wait for an answer to a prompt of the conversation that was reset", () => {
+    expect(awaitingReply([{ role: "user" }, { role: "system", reset: true }])).toBe(false);
+    expect(awaitingReply([{ role: "system", reset: true }, { role: "user" }])).toBe(true);
+  });
+});

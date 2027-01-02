@@ -403,6 +403,8 @@ export function groupTurns(turns: Turn[], breaks: number[] = []): Group[] {
       last.sidechain === !!t.sidechain &&
       !last.compact &&
       !t.compact &&
+      !last.reset &&
+      !t.reset &&
       !last.bash &&
       !t.bash &&
       !last.cmd &&
@@ -456,6 +458,8 @@ export function groupTurns(turns: Turn[], breaks: number[] = []): Group[] {
         role: t.role,
         sidechain: !!t.sidechain,
         compact: !!t.compact,
+        reset: !!t.reset,
+        resetGone: !!t.resetGone,
         bash: !!t.bash,
         cmd: !!t.cmd,
         parts: [...parts],

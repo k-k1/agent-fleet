@@ -873,3 +873,26 @@ describe("a slash command sent with an attachment (#2823)", () => {
     expect(el.querySelector(".mt-imgs")).toBeNull();
   });
 });
+
+describe("the divider of a reset conversation", () => {
+  const turns: Turn[] = [
+    { role: "user", text: "before", idx: 0, ts: "2027-01-01T00:00:00Z" },
+    { role: "system", text: "Conversation reset", idx: 1, reset: true, ts: "2027-01-01T01:00:00Z" },
+    { role: "system", text: "Conversation reset", idx: 3, reset: true, resetGone: true, ts: "2027-01-01T02:00:00Z" },
+    { role: "user", text: "after", idx: 4, ts: "2027-01-01T03:00:00Z" },
+  ] as Turn[];
+
+  it("draws one line for each reset and says when what is above is gone", () => {
+    setLocale("en");
+    const el = render(turns, OWNER);
+    const dividers = [...el.querySelectorAll('[role="separator"].mirror-reset')];
+    expect(dividers).toHaveLength(2);
+    expect(dividers[0].textContent).toContain(tr("mirror.conversation_reset"));
+    expect(dividers[0].textContent).not.toContain(tr("mirror.conversation_gone"));
+    expect(dividers[1].textContent).toContain(tr("mirror.conversation_gone"));
+    // The divider's text is not drawn as anybody's message.
+    expect(el.textContent).not.toContain("Conversation reset" + "Conversation reset");
+    expect(el.textContent).toContain("before");
+    expect(el.textContent).toContain("after");
+  });
+});

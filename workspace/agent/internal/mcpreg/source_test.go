@@ -161,7 +161,7 @@ func TestRelayKeepsServerTextOfASourceOutOfTheLogs(t *testing.T) {
 	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(buf.String(), "upstream: the request failed") {
 		t.Fatalf("%d, log %q", resp.StatusCode, buf.String())
 	}
-	rows := waitLogRows(t, meterNow().UTC().Format("2006-01-02"), 1)
+	rows := waitLogRows(t, openDate(t), 1)
 	settleRelays(t)
 	if strings.Contains(buf.String(), marker) || rows[0].Tool != sourceToolLabel(marker) {
 		t.Fatalf("log %q, row %+v", buf.String(), rows[0])

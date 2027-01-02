@@ -257,6 +257,11 @@ export const mirror = {
   "mirror.skills_cli_desc.deep-research": "多段階の深い調査を行う",
   // CompactBlock
   "mirror.context_compacted": "コンテキストが圧縮されました",
+  "mirror.conversation_reset": "会話をリセットしました",
+  "mirror.conversation_gone": "これより前の会話は読めなくなりました",
+  "mirror.conversation_unsaved": "未保存",
+  "mirror.conversation_pending": "会話の切り替えがまだ保存できていません。Agent が保存を繰り返し試みています。",
+  "mirror.conversation_lost": "会話の切り替えを保存できず、失われました。これは切り替える前の会話です。",
   "mirror.token_change": "{before} → {after} トークン",
   "mirror.before_compact": "圧縮前",
   "mirror.after_compact": "圧縮後",
