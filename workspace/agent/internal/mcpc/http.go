@@ -95,9 +95,6 @@ func (h *httpConn) post(ctx context.Context, m rpcMsg, stateless bool, method st
 		// probeHTTP comment explains why: intermediaries can route without parsing).
 		req.Header.Set("MCP-Protocol-Version", ProtocolVersion)
 		req.Header.Set("Mcp-Method", method)
-		if name, ok := mirroredName(method, m.Params); ok {
-			req.Header.Set("Mcp-Name", headerValue(name))
-		}
 	} else {
 		req.Header.Set("MCP-Protocol-Version", ProtocolVersionLegacy)
 		h.mu.Lock()
@@ -109,6 +106,10 @@ func (h *httpConn) post(ctx context.Context, m rpcMsg, stateless bool, method st
 	}
 	for k, v := range h.headers {
 		req.Header.Set(k, v)
+	}
+	// After the configured headers: a server refuses a name that is not the body's.
+	if name, ok := mirroredName(method, m.Params); ok && stateless {
+		req.Header.Set("Mcp-Name", headerValue(name))
 	}
 
 	resp, err := h.client.Do(req)
@@ -124,7 +125,7 @@ func (h *httpConn) post(ctx context.Context, m rpcMsg, stateless bool, method st
 	}
 
 	if h.max > 0 {
-		reply, err := h.readStrict(resp, m.ID)
+		reply, err := h.readStrict(resp, m.ID, diagnosed(method))
 		logRefusal(method, resp.StatusCode, reply)
 		return reply, err
 	}
@@ -137,6 +138,11 @@ func (h *httpConn) post(ctx context.Context, m rpcMsg, stateless bool, method st
 		return rpcMsg{}, nil // notification ack, or empty 200 (call() callers ignore the zero value)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		// A list's refusal is logged by lcpp as it stands, so it carries none of the server's
+		// text; a call's goes to the model, which needs the reason.
+		if method == "tools/list" {
+			return rpcMsg{}, fmt.Errorf("mcpc: HTTP %d", resp.StatusCode)
+		}
 		return rpcMsg{}, fmt.Errorf("mcpc: HTTP %d: %s", resp.StatusCode, tail(respBody))
 	}
 	reply, err := decodeHTTPPayload(resp.Header.Get("Content-Type"), respBody)
@@ -167,6 +173,9 @@ func headerValue(v string) string {
 	return pre + base64.StdEncoding.EncodeToString([]byte(v)) + suf
 }
 
+// diagnosed are the methods whose refusal is logged.
+func diagnosed(method string) bool { return method == "tools/list" || method == "tools/call" }
+
 // errorBody is the JSON-RPC message of a refusal's body, or the zero value.
 func errorBody(contentType string, body []byte) rpcMsg {
 	m, _ := decodeHTTPPayload(contentType, body)
@@ -177,7 +186,7 @@ func errorBody(contentType string, body []byte) rpcMsg {
 // code, never the server's text. Other methods are left out, since the era probe is refused by
 // every older server.
 func logRefusal(method string, status int, reply rpcMsg) {
-	if method != "tools/list" && method != "tools/call" {
+	if !diagnosed(method) {
 		return
 	}
 	code := 0

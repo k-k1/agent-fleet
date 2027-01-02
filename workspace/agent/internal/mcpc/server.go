@@ -159,7 +159,7 @@ func (s *Server) fetchTools(ctx context.Context) error {
 		return err
 	}
 	if m.Error != nil {
-		return fmt.Errorf("tools/list refused: %s", m.Error.Message)
+		return fmt.Errorf("tools/list refused: JSON-RPC code %d", m.Error.Code)
 	}
 	var tr toolsListResult
 	if err := json.Unmarshal(m.Result, &tr); err != nil {

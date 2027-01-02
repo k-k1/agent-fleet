@@ -31,6 +31,9 @@ var (
 
 const toolsChanged = "notifications/tools/list_changed"
 
+// maxRefusalBody is what is read of a refusal to find its JSON-RPC code.
+const maxRefusalBody = 4 << 10
+
 // strictConn is what a strict connection adds to conn.
 type strictConn interface {
 	setLimit(n int)
@@ -147,7 +150,7 @@ func (s *Server) ReadTool(ctx context.Context, name string, args json.RawMessage
 
 // readStrict reads the answer to the request id as it arrives, so that a server which asks for
 // input and holds the stream open is seen at once. id is nil for a notification.
-func (h *httpConn) readStrict(resp *http.Response, id json.RawMessage) (rpcMsg, error) {
+func (h *httpConn) readStrict(resp *http.Response, id json.RawMessage, diagnose bool) (rpcMsg, error) {
 	limit := int(h.limit.Load())
 	body := &countingReader{r: io.LimitReader(resp.Body, int64(limit)+1)}
 	over := func(err error) error {
@@ -158,9 +161,14 @@ func (h *httpConn) readStrict(resp *http.Response, id json.RawMessage) (rpcMsg, 
 	}
 	// Redirects are not followed (strictClient), so one lands here as its status.
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		b, _ := io.ReadAll(body)
-		// The code alone goes back, for the log: the call still fails on the status.
-		return errorBody(resp.Header.Get("Content-Type"), b), fmt.Errorf("mcpc: HTTP %d", resp.StatusCode)
+		// The body is read only for a refusal that is logged, and only its code is used: the
+		// call fails on the status, at once for the era probe.
+		var refusal rpcMsg
+		if diagnose {
+			b, _ := io.ReadAll(io.LimitReader(body, maxRefusalBody))
+			refusal = errorBody(resp.Header.Get("Content-Type"), b)
+		}
+		return refusal, fmt.Errorf("mcpc: HTTP %d", resp.StatusCode)
 	}
 	ct, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if ct == "text/event-stream" {

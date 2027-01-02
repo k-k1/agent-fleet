@@ -90,13 +90,12 @@ func mirrorsName(w http.ResponseWriter, r *http.Request, id any, req map[string]
 	params, _ := req["params"].(map[string]any)
 	name, _ := params["name"].(string)
 	got := r.Header.Get("Mcp-Name")
-	if enc, ok := strings.CutPrefix(got, "=?base64?"); ok {
-		b, err := base64.StdEncoding.DecodeString(strings.TrimSuffix(enc, "?="))
-		if err == nil {
-			got = string(b)
-		}
+	valid := got != ""
+	if strings.HasPrefix(got, "=?base64?") && strings.HasSuffix(got, "?=") {
+		b, err := base64.StdEncoding.DecodeString(got[len("=?base64?") : len(got)-len("?=")])
+		got, valid = string(b), err == nil
 	}
-	if got != "" && got == name {
+	if valid && got == name {
 		return true
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -244,7 +243,7 @@ func TestHeaderValue(t *testing.T) {
 
 // Both kinds of connection carry Mcp-Name, whatever the name.
 func TestStatelessCallNamesTheTool(t *testing.T) {
-	for _, name := range []string{"echo", "検索"} {
+	for _, name := range []string{"echo", "検索", "=?base64?x?="} {
 		var seen atomic.Value
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var req map[string]any
@@ -264,7 +263,9 @@ func TestStatelessCallNamesTheTool(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req["id"], "result": res})
 		}))
 		defer srv.Close()
-		def := mcpreg.ServerDef{Name: "h", Transport: mcpreg.TransportHTTP, URL: srv.URL}
+		// A configured header of the same name, however it is spelled, does not replace the tool's.
+		def := mcpreg.ServerDef{Name: "h", Transport: mcpreg.TransportHTTP, URL: srv.URL,
+			Headers: map[string]string{"mcp-NAME": "other"}}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		loose, err := Connect(ctx, def)
@@ -312,5 +313,32 @@ func TestRefusalIsLoggedByCodeOnly(t *testing.T) {
 	want := "mcpc: tools/call refused: HTTP 400, JSON-RPC code -32020"
 	if got := logged.String(); strings.Count(got, want) != 2 || strings.Contains(got, "secret") {
 		t.Errorf("log = %q", got)
+	}
+}
+
+// What Manager hands lcpp to log about a refused list has none of the server's text.
+func TestRefusedListCarriesNoServerText(t *testing.T) {
+	for _, status := range []int{http.StatusBadRequest, http.StatusOK} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			out := map[string]any{"jsonrpc": "2.0", "id": req["id"], "result": map[string]any{}}
+			w.Header().Set("Content-Type", "application/json")
+			if req["method"] == "tools/list" {
+				delete(out, "result")
+				out["error"] = map[string]any{"code": -32603, "message": "secret server text"}
+				w.WriteHeader(status)
+			}
+			_ = json.NewEncoder(w).Encode(out)
+		}))
+		defer srv.Close()
+		m := NewManager(context.Background())
+		defer m.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		errs := m.Sync(ctx, []mcpreg.ServerDef{{Name: "h", Transport: mcpreg.TransportHTTP, URL: srv.URL}})
+		if err := errs["h"]; err == nil || strings.Contains(err.Error(), "secret") {
+			t.Errorf("status %d: Sync = %v", status, err)
+		}
 	}
 }
