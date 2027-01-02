@@ -51,9 +51,11 @@ For example, a translation assistant can use `"Send me text and I'll translate b
 
 | Tool permissions | Capabilities |
 |---|---|
-| None | Replies inside chat without external tools. Sufficient for translation and summarization. |
+| None | No access to Agent Fleet. Sufficient for translation and summarization. |
 | AF read | Reads your workspace's session list, states, and outputs (read-only). |
 | AF write | In addition to reading, sends prompts to sessions. Grant only to trusted workflows. |
+
+This choice is about Agent Fleet itself. The servers under "**MCP servers (optional)**" are separate: they are attached whatever you choose here.
 
 The built-in Fleet Operator uses "**AF write**" ([the Fleet Operator](../fleet/operator.md)).
 
