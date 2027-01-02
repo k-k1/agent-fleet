@@ -20,6 +20,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -323,12 +324,24 @@ type sendGuardKey struct{}
 
 // noteTurns reads the current conversation and what the session does; a variable for tests.
 var noteTurns = func(m session.Meta) (turns []transcript.Turn, state string, ok bool) {
-	td, ok := AgentOf(m.Kind).Transcript(m)
+	turns, ok = currentTurns(m)
 	state = "stopped"
 	if SessionAlive(m) {
 		state = DriveState(m, true, false)
 	}
-	return td.Turns, state, ok
+	return turns, state, ok
+}
+
+// currentTurns reads the conversation m is in, through the reader /messages uses: a kind with its
+// own messages path has no generic Transcript. Only the newest 1 MiB of text of such a log comes back.
+func currentTurns(m session.Meta) ([]transcript.Turn, bool) {
+	if transcriptTraitsOf(NormalizeKind(m.Kind)).ownMessagesPath {
+		// The live conversation only, so nothing from before a /clear.
+		lines, _, _ := claude.TranscriptPoll(session.UUID(m.Dir, m.Name))
+		return claude.CollectTurns(lines, 0, len(lines)), true
+	}
+	td, ok := AgentOf(m.Kind).Transcript(m)
+	return td.Turns, ok
 }
 
 // noteStatus is the note of the conversation the session is in.
@@ -381,9 +394,10 @@ func noteStatus(m session.Meta, conversation string) handoverNoteWire {
 func findNote(turns []transcript.Turn, id string, idle bool) (note string, asked, after bool) {
 	open := `<handover-note id="` + id + `">`
 	tag := regexp.MustCompile(`(?s)` + regexp.QuoteMeta(open) + `\s*(.*?)\s*</handover-note>`)
-	last, over := "", false
+	last, lastReq, over := "", "", false
 	for _, t := range turns {
-		if t.Sidechain || t.Compact {
+		// A CLI warning reads as an assistant turn and is not what the session said.
+		if t.Sidechain || t.Compact || claude.IsCLIWarning(t) {
 			continue
 		}
 		text := answerText(t)
@@ -393,7 +407,12 @@ func findNote(turns []transcript.Turn, id string, idle bool) (note string, asked
 		case t.Role == "user" && strings.TrimSpace(text) != "":
 			over, after = true, true
 		case t.Role == "assistant" && !over && strings.TrimSpace(text) != "":
-			last = text
+			// claude logs one response as a turn per content block.
+			if t.ReqID != "" && t.ReqID == lastReq {
+				last += "\n" + text
+			} else {
+				last, lastReq = text, t.ReqID
+			}
 		}
 	}
 	if !over && !idle {
