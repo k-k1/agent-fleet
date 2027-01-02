@@ -42,7 +42,7 @@ import { FIRST, FirstMessage } from "./FirstMessage.tsx";
 import { factActions } from "./actions.ts";
 import { Answer, questionFor } from "./Answer.tsx";
 import { offerFor, Start, startPrompt, threadFor, ThreadMessage } from "./Start.tsx";
-import { factState, factTitle, factWhy, gapSources, gapWhy, groupFacts, KIND_ICONS, kindName, lapsed, outOfSight, sourceName } from "./facts.ts";
+import { counted, factState, factTitle, factWhy, gapSources, gapWhy, groupFacts, isBacklog, KIND_ICONS, kindName, lapsed, outOfSight, sourceName } from "./facts.ts";
 import "./assistant.css";
 
 // The guide assistant (workspace/agent/assistants.go: afAssistantID). Until the Assistant answers
@@ -406,7 +406,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
   };
 
   const items = view ? sourceItems(view) : undefined;
-  const count = view ? inSight(view).length + items!.proposals.length + items!.records.length : 0;
+  const count = view ? counted(inSight(view)) + items!.proposals.length + items!.records.length : 0;
   const startWs = useWorkspaceStore((s) => s.start);
   return (
     <div className="asstmain">
@@ -640,8 +640,8 @@ function Talk({ view, newFrom, goTo, place, onTodo, onSeen, reload, draft, first
     <div className="asstmain-body" ref={body}>
       {!has && (
         <div className="asstmain-msg">
-          <p>{tr(inSight(view).length ? "asst.main.no_talk_some" : view.facts.length ? "asst.main.todo_rest" : "asst.main.no_talk")}</p>
-          {inSight(view).length > 0 && <Button onClick={onTodo}>{tr("asst.main.to_todo")}</Button>}
+          <p>{tr(counted(inSight(view)) ? "asst.main.no_talk_some" : counted(view.facts) ? "asst.main.todo_rest" : "asst.main.no_talk")}</p>
+          {counted(inSight(view)) > 0 && <Button onClick={onTodo}>{tr("asst.main.to_todo")}</Button>}
         </div>
       )}
       {messages.map((m, i) => (
@@ -676,6 +676,7 @@ function Summary({ m, view, onTodo, reload, draft, starts }: { m: Message; view:
   const untold = !!found && (found.state !== "done" || !!found.problems?.length);
   const facts = m.facts ?? [];
   const more = m.more ?? 0;
+  const waiting = counted(facts) + more;
   const unsure = m.unsure ?? [];
   const said = m.said?.state === "done" ? m.said : undefined;
   const opening = m.kind === "day" ? "asst.main.opening_day" : "asst.main.opening";
@@ -686,7 +687,7 @@ function Summary({ m, view, onTodo, reload, draft, starts }: { m: Message; view:
       </time>
       <p>
         {said?.opening ||
-          (facts.length ? tCount(opening, facts.length + more) : tr(gave ? "asst.main.found.opening" : unsure.length || untold ? "asst.main.opening_unsure" : m.hidden ? "asst.main.todo_rest" : "asst.main.opening_none"))}
+          (facts.length && !waiting ? tr("asst.main.opening_backlog") : facts.length ? tCount(opening, waiting) : tr(gave ? "asst.main.found.opening" : unsure.length || untold ? "asst.main.opening_unsure" : m.hidden ? "asst.main.todo_rest" : "asst.main.opening_none"))}
       </p>
       {m.said && !said && (
         <p className="asstmain-faint" role="status">
@@ -825,7 +826,9 @@ function Actions({ f, main, children }: { f: Fact; main?: boolean; children?: Re
 function Todo({ view, reload, draft }: { view: MainView; reload(): Promise<boolean>; draft(ref: DraftRef): void }) {
   const tr = useT();
   const gaps = gapSources(view);
-  const facts = inSight(view);
+  const inView = inSight(view);
+  const facts = inView.filter((f) => !isBacklog(f));
+  const backlog = inView.filter(isBacklog);
   const hidden = view.facts.filter((f) => typeof outOfSight(f, view) === "object");
   const opens = useOpens();
   const items = sourceItems(view);
@@ -838,30 +841,27 @@ function Todo({ view, reload, draft }: { view: MainView; reload(): Promise<boole
     <div className="asstmain-body">
       <p className="asstmain-faint">{tr("asst.main.as_of", { time: fmtDateTime(view.collectedAt) })}</p>
       {facts.length === 0 && !found && <p>{tr(whole && !unsure ? "asst.main.todo_none" : unsure ? "asst.main.todo_unsure" : "asst.main.todo_rest")}</p>}
-      {groupFacts(facts).map((g) => (
-        <section key={g.kind}>
-          <h3 className="asstmain-head">
-            {kindName(g.kind)} <span className="asstmain-count">{g.facts.length}</span>
-          </h3>
-          <ul className="asstmain-list">
-            {g.facts.map((f) => (
-              <li key={f.key}>
-                <FactText f={f} />
-                <span className="asstmain-faint">
-                  {tr("asst.main.since", { time: relTime(f.since) })}
-                  {f.seen === "last" && " · " + tr("asst.main.last_seen", { time: relTime(f.observedAt) })}
-                </span>
-                <Answer key={f.version} f={f} view={view} reload={reload} />
-                <Actions f={f}>
-                  <HideButtons f={f} view={view} />
-                </Actions>
-                <TodoStart f={f} view={view} reload={reload} />
-              </li>
-            ))}
-          </ul>
-        </section>
-      ))}
+      {groupFacts(facts).map((g) =>
+        // Several working copies are one thing to tidy up: one line, the copies inside.
+        g.kind === "working_copy" && g.facts.length > 1 ? (
+          <section key={g.kind}>
+            <Folded label={tCount("asst.main.copies", g.facts.length)} facts={g.facts} view={view} reload={reload} />
+          </section>
+        ) : (
+          <section key={g.kind}>
+            <h3 className="asstmain-head">
+              {kindName(g.kind)} <span className="asstmain-count">{g.facts.length}</span>
+            </h3>
+            <FactRows facts={g.facts} view={view} reload={reload} />
+          </section>
+        ),
+      )}
       <FoundTodo items={items} view={view} opens={opens} draft={draft} />
+      {backlog.length > 0 && (
+        <section>
+          <Folded label={tCount("asst.main.backlog", backlog.length)} facts={backlog} view={view} reload={reload} />
+        </section>
+      )}
       {hidden.length + items.hidden.length > 0 && (
         <section>
           <button type="button" className="linklike" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -887,6 +887,38 @@ function Todo({ view, reload, draft }: { view: MainView; reload(): Promise<boole
       {gaps.length > 0 && <Gaps sources={gaps} />}
       {off.length > 0 && <p className="asstmain-faint">{tr("asst.main.sources.off", { names: off.map((s) => sourceName(s.name)).join(tr("asst.main.join")) })}</p>}
     </div>
+  );
+}
+
+function FactRows({ facts, view, reload }: { facts: Fact[]; view: MainView; reload(): Promise<boolean> }) {
+  const tr = useT();
+  return (
+    <ul className="asstmain-list">
+      {facts.map((f) => (
+        <li key={f.key}>
+          <FactText f={f} />
+          <span className="asstmain-faint">
+            {tr("asst.main.since", { time: relTime(f.since) })}
+            {f.seen === "last" && " · " + tr("asst.main.last_seen", { time: relTime(f.observedAt) })}
+          </span>
+          <Answer key={f.version} f={f} view={view} reload={reload} />
+          <Actions f={f}>
+            <HideButtons f={f} view={view} />
+          </Actions>
+          <TodoStart f={f} view={view} reload={reload} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** Rows behind one line. */
+function Folded({ label, ...rows }: { label: string; facts: Fact[]; view: MainView; reload(): Promise<boolean> }) {
+  return (
+    <details className="asstmain-fold">
+      <summary>{label}</summary>
+      <FactRows {...rows} />
+    </details>
   );
 }
 

@@ -711,7 +711,8 @@ func join3(m *Message) {
 	if len(m.Facts) <= keep {
 		return
 	}
-	m.More += len(m.Facts) - keep
+	// What gives way joins what "To do" numbers.
+	m.More += counted(m.Facts) - counted(m.Facts[:keep])
 	m.Facts = m.Facts[:keep:keep]
 	if m.Said != nil {
 		s := *m.Said

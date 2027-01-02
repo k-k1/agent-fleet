@@ -4,7 +4,7 @@ import { setLocale, tMaybe } from "../../lib/i18n/index.ts";
 import { assistant as en } from "../../lib/i18n/locales/en/assistant.ts";
 import { assistant as ja } from "../../lib/i18n/locales/ja/assistant.ts";
 import type { Fact, Source } from "./api.ts";
-import { factState, factTitle, factWhy, gapSources, groupFacts } from "./facts.ts";
+import { counted, factState, factTitle, factWhy, gapSources, groupFacts } from "./facts.ts";
 
 const fact = (over: Partial<Fact>): Fact => ({
   key: "k", version: "1", kind: "session", reasons: ["question"], since: "2026-12-27T00:00:00Z", observedAt: "2026-12-27T00:00:00Z", seen: "now", ...over,
@@ -89,4 +89,17 @@ describe("what became of a fact", () => {
     const voice = { seen: true, off: false, extracts: true, sources: [{ name: "b", off: true }, { name: "c", off: false }] };
     expect(gapSources({ ...view, voice }).map((s) => s.name)).toEqual(["c"]);
   });
+});
+
+// The Agent's table: "ほか N 件" is counted there and the tab's number here.
+it("counts what waits as the Agent does", () => {
+  type Row = { kind: string; reasons: string[]; started?: boolean; times?: number };
+  const table = JSON.parse(readFileSync(new URL("../../../../workspace/agent/internal/assistmain/testdata/todo_count.json", import.meta.url), "utf8")) as { name: string; count: number; facts: Row[] }[];
+  expect(table.length).toBeGreaterThan(0);
+  for (const c of table) {
+    const facts = c.facts.flatMap((r) =>
+      Array.from({ length: r.times ?? 1 }, (_, i) => fact({ key: `${r.kind}${i}`, kind: r.kind, reasons: r.reasons, started: r.started ? [{ session: "x" }] : undefined })),
+    );
+    expect(counted(facts), c.name).toBe(c.count);
+  }
 });

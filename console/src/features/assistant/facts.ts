@@ -24,6 +24,17 @@ export function groupFacts(facts: Fact[]): { kind: string; facts: Fact[] }[] {
   return [...by].map(([kind, list]) => ({ kind, facts: list })).sort((a, b) => place(a.kind) - place(b.kind));
 }
 
+/** A work item that waits for nobody: merely open, with no session of the member's. */
+export const isBacklog = (f: Fact): boolean => f.kind === "work_item" && !f.started?.length && f.reasons.length === 1 && f.reasons[0] === "open";
+
+/** How many things of the facts wait: none of the backlog, and the working copies as one. The Agent
+ *  counts by the same rule (assistmain/todo.go); its testdata/todo_count.json holds both to it. */
+export function counted(facts: Fact[]): number {
+  const waiting = facts.filter((f) => !isBacklog(f));
+  const copies = waiting.filter((f) => f.kind === "working_copy").length;
+  return waiting.length - Math.max(0, copies - 1);
+}
+
 export const kindName = (kind: string): string => tMaybe(`asst.main.kind.${kind}`) ?? kind;
 export const sourceName = (name: string): string => tMaybe(`asst.main.source.${name}`) ?? name;
 

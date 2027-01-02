@@ -27,6 +27,8 @@ export interface Fact {
   /** "now", or "last" for an observation that may no longer hold. */
   seen: string;
   messages?: number;
+  /** Sessions once started for a work item. */
+  started?: { session: string }[];
 }
 
 export interface Gap {
