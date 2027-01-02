@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routehealth"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -95,5 +96,15 @@ func TestAStoredCursorChatStreamsTheRefusal(t *testing.T) {
 	HandleChatStream(w, r)
 	if out := w.Body.String(); !strings.Contains(out, "chat_agent_not_offered") || strings.Contains(out, `"agent":`) {
 		t.Errorf("%d %s", w.Code, out)
+	}
+}
+
+// A turn whose backend fails, with nothing offered left, keeps its own error.
+func TestNothingIsReRunOnTheRefusal(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	signedIn(t)
+	c := &ChatConversation{ID: RandUUID(), Agent: session.KindCursor}
+	if _, kind, _, ok := FailoverTurn(c, session.KindCodex, routehealth.Verdict{Class: routehealth.ClassRateLimit}); ok {
+		t.Errorf("re-run on %q", kind)
 	}
 }

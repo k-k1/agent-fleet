@@ -76,9 +76,10 @@ function agentAllows(item: SettingsItem, by: OfferedBy): boolean {
     return by.off(second) || listed(second, by.catalog!.kinds);
   }
   if ((section === "assistant" && second === "model") || (section === "aiassist" && (second === "short-model" || second === "prose-model"))) {
-    // A kind that runs no assistant chat has no row to bring back by switching it on.
-    if (section === "assistant" && kinds.get(third)?.assistantChat === false) return false;
-    return by.off(third) || (section === "assistant" ? assistantChatOffered : chatOffered)(third, kinds);
+    // No off-switch exception for assistant chats: a switched-off kind has no catalogue entry, so
+    // it cannot be told from one that switching on would not bring a row back for.
+    if (section === "assistant") return assistantChatOffered(third, kinds);
+    return by.off(third) || chatOffered(third, kinds);
   }
   if (section !== "credentials") return true;
   const takers = (id: string) => usableBy(CREDENTIAL_USE[id], kinds as Map<string, never>);

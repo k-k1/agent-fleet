@@ -81,7 +81,8 @@ func FailoverTurn(c *ChatConversation, from string, v routehealth.Verdict) (next
 		return nil, "", ChatMessage{}, false
 	}
 	next, kind = chatRoute(c)
-	if kind == from {
+	// "" is the refusal: there is nothing to re-run on, and the failed turn's own error stands.
+	if kind == from || kind == "" {
 		return nil, "", ChatMessage{}, false
 	}
 	log.Printf("chat %s: %s failed (%s), re-running the turn on %s", c.ID, from, v.Class, kind)
