@@ -32,8 +32,6 @@ type Item struct {
 	// Raw is the beginning of the record as the server gave it, which the member may open.
 	Raw string
 	Cut bool
-	// Values are all the strings of the whole record, which a draft is held against.
-	Values []string
 	// Plain is its readable form, and Words what the member wants from its server.
 	Plain Plain
 	Words string
@@ -116,7 +114,7 @@ func (s *Service) Items(max int) ([]Item, error) {
 			if len(r.parts) > 1 && len(r.parts[1]) > 0 {
 				full = r.parts[1]
 			}
-			it.Plain, it.Values = Plainly(string(full)), values(string(full))
+			it.Plain = Plainly(string(full))
 			it.Text, it.TextCut = forModel(string(full), max)
 			if it.Text == "" {
 				it.Text, it.TextCut = it.Raw, it.Cut

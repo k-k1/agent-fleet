@@ -85,13 +85,12 @@ func SourceInstructions(lang string) string {
 Choose at most 3 records that ask for something the person could have a coding agent do or prepare, such as "prepare for the 14:00 meeting". Choose none when nothing does. Answering someone or keeping an appointment is the person's own to do: put such a record in "lines" with "matters" and "you" true, not in "proposals".
 
 Reply with exactly one JSON object and nothing else:
-{"proposals":[{"id":"r1","title":"…","opinion":"…","result":"…","prompt":"…"}],"lines":[{"id":"r2","line":"…","matters":true,"you":true}]}
+{"proposals":[{"id":"r1","title":"…","opinion":"…","result":"…"}],"lines":[{"id":"r2","line":"…","matters":true,"you":true}]}
 - "lines": one for each record not in "proposals" that is worth showing, the ones that matter most first. "line": who, what, and when or what is asked, in one plain sentence of at most 100 characters. "matters": true when it is what the server's wish asks for, or without a wish, when the person should not miss it. "you": true when only the person can do what it asks, such as replying or keeping an appointment.
 - "id": the id of a record of the input.
 - "title": what to do, in a few words.
 - "opinion": one or two sentences: what you would do and why, worded as your opinion ("I would …").
 - "result": one sentence: what the person gets once it is done.
-- "prompt": up to three short sentences for the agent that takes the work on. Say what to do in your own words and do not copy the record's text. A link is added by the program.
 
 Write in English, in plain words, without Markdown and without links. Claim only what the input says.
 
@@ -104,13 +103,12 @@ Input:`
 コーディングエージェントに実行や準備を任せられる用件がある記録を、3 件まで選んでください。「14 時の打ち合わせの準備をする」のようなものです。無ければ 1 件も選ばないでください。返信や予定への出席は利用者本人がすることなので、その記録は "proposals" ではなく "lines" に、"matters" と "you" を true にして入れてください。
 
 返答は、次の形の JSON オブジェクト 1 つだけにしてください。
-{"proposals":[{"id":"r1","title":"…","opinion":"…","result":"…","prompt":"…"}],"lines":[{"id":"r2","line":"…","matters":true,"you":true}]}
+{"proposals":[{"id":"r1","title":"…","opinion":"…","result":"…"}],"lines":[{"id":"r2","line":"…","matters":true,"you":true}]}
 - "lines"："proposals" に入れなかった記録のうち、見せる価値があるものを 1 件につき 1 つ、大事な順に。"line" は、誰から・何の件・いつ（または何を求められているか）を 100 文字以内の平易な 1 文で。"matters" は、そのサーバへの希望に当たるものを true に。希望が無ければ、見落としてはいけないものを true に。"you" は、返信や予定への出席のように利用者本人にしかできないことを true に。
 - "id"：入力の records にある id。
 - "title"：何をするかを短い言葉で。
 - "opinion"：自分ならどうするかと、その理由を 1〜2 文で。「〜がよさそうです」のように、意見だと分かる書き方にします。
 - "result"：それが終わると利用者が何を得るかを 1 文で。
-- "prompt"：作業を引き受けるエージェントに宛てて、短い文で 3 つまで。何をするかを自分の言葉で書き、記録の本文は写さないでください。リンクはプログラムが付けます。
 
 日本語の、です・ます調の平易な言葉で書きます。Markdown とリンクは使いません。入力に書かれていることだけを述べます。
 

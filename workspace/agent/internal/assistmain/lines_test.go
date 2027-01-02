@@ -2,6 +2,7 @@ package assistmain
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -39,11 +40,10 @@ func TestTheModelsLinesSortTheRecords(t *testing.T) {
 		}
 		return out
 	}
-	// r2 (the newsletter) was proposed with a prompt that copies it: no proposal, but still picked out.
-	if len(got.Proposals) != 0 || keys(got.Listed) != "k1 k2 " || keys(got.Others) != "k3 k4 " {
+	if len(got.Proposals) != 1 || got.Proposals[0].Key != "k1" || keys(got.Listed) != "k2 " || keys(got.Others) != "k3 k4 " {
 		t.Fatalf("proposals %d listed %s others %s", len(got.Proposals), keys(got.Listed), keys(got.Others))
 	}
-	if r := got.Listed[1]; r.Line != "Sato asks for a reply." || !r.You || r.Plain == nil || r.Plain.Title != "返信のお願い" {
+	if r := got.Listed[0]; r.Line != "Sato asks for a reply." || !r.You || r.Plain == nil || r.Plain.Title != "返信のお願い" {
 		t.Errorf("%+v", r)
 	}
 	if got.Others[0].Line != "A build failed." || got.Others[1].Line != "" {
@@ -61,14 +61,6 @@ func TestAnOlderSummarysRecordsAreShownReadably(t *testing.T) {
 	}
 }
 
-// A member under a name no list knows, past the cut of the raw text, is still held against a draft.
-func TestAShortValueFarIntoARecordIsNotCopied(t *testing.T) {
-	it := assistsrc.Item{Raw: `{"meta":"aaaa`, Values: []string{"Review project Cerulean"}}
-	if !copies("Please review project Cerulean today.", []assistsrc.Item{it}) {
-		t.Error("the value passes")
-	}
-}
-
 // A line may say something of any record of its call, so it goes when one of their sources does.
 func TestALineGoesWithAnySourceOfItsCall(t *testing.T) {
 	of := map[string]int64{"a": 1, "b": 1}
@@ -81,14 +73,6 @@ func TestALineGoesWithAnySourceOfItsCall(t *testing.T) {
 	stored.Listed[0].Line, stored.Listed[0].LineOf = "said", of
 	if got := lapse(stored, both, hides{}, time.Now()); got.Listed[0].Line != "" || got.Listed[0].Matters {
 		t.Errorf("%+v", got.Listed[0])
-	}
-}
-
-// A short value of a record is not a copy until it is long enough to mean something.
-func TestAOneLetterValueDoesNotRefuseEveryDraft(t *testing.T) {
-	it := assistsrc.Item{Raw: `{"id":"a","title":"x"}`, Values: []string{"a", "x"}}
-	if copies("Prepare a draft of the answer.", []assistsrc.Item{it}) {
-		t.Error("refused")
 	}
 }
 
@@ -108,5 +92,42 @@ func TestLinesGoWhenTheRecordsMayNoLongerGoToAModel(t *testing.T) {
 	f.to = chatx.Destination{Kind: "claude", Route: "anthropic-api"}
 	if got := f.last().Found; got.Listed[0].Line != "" {
 		t.Errorf("%+v", got.Listed[0])
+	}
+}
+
+// No value of a record reaches a first prompt, whatever the model writes: the Agent's wording is all
+// of it but the link.
+func TestNoValueOfARecordReachesAFirstPrompt(t *testing.T) {
+	for name, leaf := range map[string]string{
+		"comma":        "Parker, Alex",
+		"quotes":       `"Bo" Li`,
+		"brackets":     "[ops] Max (Ito)",
+		"full width":   "ＡＢ　商事",
+		"name order":   "Alex Parker",
+		"local part":   "a.parker",
+		"short number": "4821",
+	} {
+		f, m, _ := sourcing(t)
+		b, _ := json.Marshal(map[string]string{"from": leaf, "id": "k1"})
+		m.items[0].Raw, m.items[0].Text, m.items[0].Plain = string(b), "from: "+leaf, assistsrc.Plainly(string(b))
+		f.ask = func(_ context.Context, _ chatx.Destination, _, persona, _ string) (string, error) {
+			if persona != SourcePersona("ja") && persona != SourcePersona("en") {
+				return factReply, nil
+			}
+			said, _ := json.Marshal("Write to " + leaf)
+			return `{"proposals":[{"id":"r1","title":"x","prompt":` + string(said) + `}]}`, nil
+		}
+		f.refresh("press-1")
+		got := f.last()
+		if got.Found == nil || len(got.Found.Proposals) != 1 {
+			t.Fatalf("%s: %+v", name, got.Found)
+		}
+		d, err := f.k.Draft(got.ID, "k1")
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if want := recordTask(f.k.Lang()) + "\n\n"; !strings.HasPrefix(d.Prompt, want) || strings.Contains(d.Prompt, leaf) {
+			t.Errorf("%s: %q", name, d.Prompt)
+		}
 	}
 }

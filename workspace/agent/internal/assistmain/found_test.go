@@ -258,7 +258,7 @@ func TestADraftLapsesWhereTheSessionIsStarted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(d.Prompt, "Prepare the meeting.") || !strings.Contains(d.Prompt, "https://mail.example.com/1") || strings.Contains(d.Prompt, mailText) {
+	if !strings.Contains(d.Prompt, recordTask("ja")) && !strings.Contains(d.Prompt, recordTask("en")) || !strings.Contains(d.Prompt, "https://mail.example.com/1") || strings.Contains(d.Prompt, mailText) {
 		t.Errorf("the first prompt: %q", d.Prompt)
 	}
 	if d.Quote != mailText {
@@ -389,27 +389,6 @@ func TestAPressReadsAndListsWithoutAModelRoute(t *testing.T) {
 	got := f.last()
 	if m.refresh != 1 || len(*calls) != 0 || got.Found == nil || len(got.Found.Listed) != 1 {
 		t.Errorf("reads %d, calls %d, found %+v", m.refresh, len(*calls), got.Found)
-	}
-}
-
-func TestAPromptThatCopiesARecordIsDropped(t *testing.T) {
-	f, m, _ := sourcing(t)
-	long := "Please wire the money to the account below before Friday noon"
-	m.items[0].Text = `{"body":"` + long + `"}`
-	f.ask = func(_ context.Context, _ chatx.Destination, _, persona, _ string) (string, error) {
-		if persona == SourcePersona("ja") || persona == SourcePersona("en") {
-			return `{"proposals":[{"id":"r1","title":"x","prompt":"` + long + `."}]}`, nil
-		}
-		return factReply, nil
-	}
-	f.refresh("press-1")
-	got := f.last()
-	// No proposal and no draft; the record stays as a line the model picked out.
-	if got.Found == nil || len(got.Found.Proposals) != 0 || len(got.Found.Listed) != 1 || got.Found.Listed[0].Line != "x" {
-		t.Errorf("found: %+v", got.Found)
-	}
-	if copies("Prepare the meeting.", m.items) {
-		t.Error("a draft in its own words")
 	}
 }
 
@@ -621,21 +600,6 @@ func TestAResultWrittenByAnotherReadIsNotTaken(t *testing.T) {
 	f.refresh("press-1")
 	if got := f.last(); len(*calls) != 1 || len(got.Found.Proposals)+len(got.Found.Listed)+len(got.Found.Others) != 0 {
 		t.Errorf("calls %d, found %+v", len(*calls), got.Found)
-	}
-}
-
-func TestAShortRecordIsNotQuotedWhole(t *testing.T) {
-	for text, draft := range map[string]string{
-		"Salary 9M":                              "Check this: salary 9M.",
-		`{"subject":"Salary 9M","state":"open"}`: "Answer the mail about Salary 9M",
-		`[{"note":"Buy Initech now"}]`:           "buy initech now",
-	} {
-		if !copies(draft, []assistsrc.Item{{Raw: text}}) {
-			t.Errorf("%q passes %q", draft, text)
-		}
-	}
-	if copies("Look at what is open.", []assistsrc.Item{{Raw: `{"state":"open","subject":"Salary 9M"}`}}) {
-		t.Error("a state is not a quote")
 	}
 }
 

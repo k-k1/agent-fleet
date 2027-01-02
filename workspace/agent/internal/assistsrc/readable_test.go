@@ -2,7 +2,6 @@ package assistsrc
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -88,30 +87,10 @@ func TestJSONInAFenceOrAStringIsNotShownAsText(t *testing.T) {
 	}
 }
 
-func TestWhatTheModelIsToldOfANameIsAmongTheValues(t *testing.T) {
-	record := `{"from":"Design Review <meet@example.invalid>"}`
-	if told, _ := forModel(record, 1200); !strings.Contains(told, "from: Design Review") {
-		t.Fatal(told)
-	}
-	if !slices.Contains(values(record), "Design Review") {
-		t.Errorf("%q", values(record))
-	}
+func TestAPlainArrayIsNotShownAsText(t *testing.T) {
 	for _, empty := range []string{"[]", "[1,2]", "[true]"} {
 		if got := Plainly(empty); got.Readable() {
 			t.Errorf("%s: %+v", empty, got)
-		}
-	}
-}
-
-func TestANameWithACommaIsAValueAsItIsShown(t *testing.T) {
-	for _, record := range []string{
-		`{"from":"\"Parker, Alex\" <sender@example.invalid>"}`,
-		`{"from":"Parker, Alex <sender@example.invalid>"}`,
-		`{"messages":[{"from":["Parker, Alex <a@example.invalid>","Lee, Sam <b@example.invalid>"]}]}`,
-	} {
-		told, _ := forModel(record, 1200)
-		if !strings.Contains(told, "Parker, Alex") || !slices.Contains(values(record), "Parker, Alex") {
-			t.Errorf("%q told %q values %q", record, told, values(record))
 		}
 	}
 }

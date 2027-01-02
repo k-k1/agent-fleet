@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,10 +33,6 @@ const (
 	maxOtherText = 200
 	// maxLine bounds a model's line about one record.
 	maxLine = 160
-	// copiedRun is how many letters and digits in a row of a record make a draft a copy of it.
-	copiedRun    = 30
-	copiedRecord = 1 // a record shorter than copiedRun, quoted whole
-	copiedValue  = 8 // a value of a JSON record; shorter ones are states and names drafts use
 	// findFor is how long the sources and the call may take, after which the part is taken for lost.
 	findFor = 15 * time.Minute
 )
@@ -581,13 +576,11 @@ func (k *Keeper) readSuggestions(reply string, ids map[string]assistsrc.Item) ([
 			Title   string `json:"title"`
 			Opinion string `json:"opinion"`
 			Result  string `json:"result"`
-			Prompt  string `json:"prompt"`
 		} `json:"proposals"`
 	}
 	if err := json.Unmarshal([]byte(unfence(strings.TrimSpace(reply))), &raw); err != nil || raw.Proposals == nil {
 		return nil, nil, errMalformed
 	}
-	all := slices.Collect(maps.Values(ids))
 	lines := []recordLine{}
 	told := map[string]bool{}
 	for _, l := range raw.Lines {
@@ -605,19 +598,9 @@ func (k *Keeper) readSuggestions(reply string, ids map[string]assistsrc.Item) ([
 		if !known || title == "" || len(out) == maxSuggested {
 			continue
 		}
-		prompt := k.own(p.Prompt, false, maxPromptPart)
-		if copies(prompt, all) {
-			// A first prompt never carries the text of a source. The record is still one the model
-			// picked out, so it stays as a line.
-			if !told[p.ID] {
-				told[p.ID] = true
-				lines = append([]recordLine{{item: it, line: title, matters: true}}, lines...)
-			}
-			continue
-		}
 		delete(ids, p.ID) // once
 		s := Suggestion{FoundRecord: record1(it), Title: title, Opinion: k.sentence(p.Opinion),
-			Result: k.sentence(p.Result), Prompt: prompt}
+			Result: k.sentence(p.Result), Prompt: recordTask(k.Lang())}
 		out = append(out, s)
 	}
 	return out, lines, nil
@@ -711,61 +694,6 @@ func (k *Keeper) storeFound(id string, pressed bool, found Found) {
 	if err := k.save(rec, nil); err != nil {
 		log.Printf("assistant: summary %s: %v", id, err)
 	}
-}
-
-// copies reports whether text holds a run of a record's own words, a short record in whole, or in
-// whole a value of one that is JSON. The model is asked not to, and that is a request: this is what
-// keeps a source's text out of a first prompt.
-func copies(text string, items []assistsrc.Item) bool {
-	letters := func(s string) []rune {
-		return []rune(strings.Map(func(r rune) rune {
-			if unicode.IsLetter(r) || unicode.IsDigit(r) {
-				return unicode.ToLower(r)
-			}
-			return -1
-		}, s))
-	}
-	t := letters(text)
-	whole := func(s string, least int) bool {
-		l := letters(s)
-		return len(l) >= least && len(l) < copiedRun && strings.Contains(string(t), string(l))
-	}
-	var value func(any) bool
-	value = func(v any) bool {
-		switch x := v.(type) {
-		case string:
-			return whole(x, copiedValue)
-		case []any:
-			return slices.ContainsFunc(x, value)
-		case map[string]any:
-			return slices.ContainsFunc(slices.Collect(maps.Values(x)), value)
-		}
-		return false
-	}
-	for _, it := range items {
-		var v any
-		if json.Unmarshal([]byte(it.Raw), &v) == nil {
-			if value(v) {
-				return true
-			}
-		}
-		if slices.ContainsFunc(it.Values, func(s string) bool { return whole(s, copiedValue) }) {
-			return true
-		}
-		// Only a whole record is a copy however short it is: a value such as "a" is in any draft.
-		if whole(it.Raw, copiedRecord) || whole(it.Text, copiedRecord) {
-			return true
-		}
-		for _, given := range append([]string{it.Raw, it.Text}, it.Values...) {
-			src := string(letters(given))
-			for i := 0; i+copiedRun <= len(t); i++ {
-				if strings.Contains(src, string(t[i:i+copiedRun])) {
-					return true
-				}
-			}
-		}
-	}
-	return false
 }
 
 // join3 leaves the message at most three proposals of both answers: those about facts, and at least
@@ -978,7 +906,18 @@ func (k *Keeper) Draft(message, key string) (Draft, error) {
 	return Draft{Title: s.Title, Prompt: firstPrompt(k.Lang(), s), Quote: s.Quote, Cut: s.Cut, Link: s.Link, Version: s.Version}, nil
 }
 
-// firstPrompt is the draft with a link to its source and none of the source's text.
+// recordTask is the whole task of a first prompt about a record. It is fixed wording: a model that
+// read the record can carry any value of it into words of its own, and no comparison of the two
+// holds for short values without refusing ordinary words. The model's text stays on the card.
+func recordTask(lang string) string {
+	if lang == "en" {
+		return "Look at the source below and tell me what needs to be done."
+	}
+	return "次の出典の内容を確認して、何をすればよいかを教えてください。"
+}
+
+// firstPrompt is recordTask with a link to the source. What an earlier Agent stored as a draft of the
+// model's is not used.
 func firstPrompt(lang string, s Suggestion) string {
 	at := s.Link
 	if at == "" {
@@ -988,7 +927,7 @@ func firstPrompt(lang string, s Suggestion) string {
 	if lang == "en" {
 		line = "Source: " + at
 	}
-	return strings.TrimSpace(strings.TrimSpace(s.Prompt) + "\n\n" + line)
+	return recordTask(lang) + "\n\n" + line
 }
 
 // StartingDraft is asked by the launch itself, so that a draft lapses where the session is started
