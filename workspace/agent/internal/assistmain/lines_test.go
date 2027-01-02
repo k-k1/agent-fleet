@@ -60,3 +60,26 @@ func TestAnOlderSummarysRecordsAreShownReadably(t *testing.T) {
 		t.Errorf("%+v %+v", got.Others[0].Plain, got.Others[1].Plain)
 	}
 }
+
+// A member under a name no list knows, past the cut of the raw text, is still held against a draft.
+func TestAShortValueFarIntoARecordIsNotCopied(t *testing.T) {
+	it := assistsrc.Item{Raw: `{"meta":"aaaa`, Values: []string{"Review project Cerulean"}}
+	if !copies("Please review project Cerulean today.", []assistsrc.Item{it}) {
+		t.Error("the value passes")
+	}
+}
+
+// A line may say something of any record of its call, so it goes when one of their sources does.
+func TestALineGoesWithAnySourceOfItsCall(t *testing.T) {
+	of := map[string]int64{"a": 1, "b": 1}
+	stored := Found{State: SaidDone, Listed: []FoundRecord{{Key: "k", Version: "1", Quote: "x", Line: "said", Matters: true, LineOf: of}}}
+	both := map[string]bool{sourceIdent("a", 1): true, sourceIdent("b", 1): true}
+	if got := lapse(stored, both, hides{}, time.Now()); got.Listed[0].Line != "said" {
+		t.Errorf("%+v", got.Listed[0])
+	}
+	delete(both, sourceIdent("b", 1))
+	stored.Listed[0].Line, stored.Listed[0].LineOf = "said", of
+	if got := lapse(stored, both, hides{}, time.Now()); got.Listed[0].Line != "" || got.Listed[0].Matters {
+		t.Errorf("%+v", got.Listed[0])
+	}
+}

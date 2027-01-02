@@ -111,6 +111,9 @@ type FoundRecord struct {
 	Line    string `json:"line,omitempty"`
 	Matters bool   `json:"matters,omitempty"`
 	You     bool   `json:"you,omitempty"`
+	// LineOf are the sources whose records the call for Line was given, each with its save: a line
+	// may say something of any of them, so it holds only while all stand. Kept, not shown.
+	LineOf map[string]int64 `json:"lineOf,omitempty"`
 	// ByResult: "Not needed" holds only while the whole result stays the same.
 	ByResult bool `json:"byResult,omitempty"`
 }
@@ -298,7 +301,7 @@ func (k *Keeper) writeFound(ctx context.Context, id string, by run, found Found)
 		if proposed(r) {
 			continue
 		}
-		r.Line, r.Matters, r.You = l.line, l.matters, l.you
+		r.Line, r.Matters, r.You, r.LineOf = l.line, l.matters, l.you, found.Given
 		if r.Matters && len(found.Listed) < maxListed {
 			found.Listed = append(found.Listed, r)
 		} else {
@@ -660,13 +663,15 @@ func (k *Keeper) storeFound(id string, pressed bool, found Found) {
 			found.Others = append(found.Others, shortened(p.FoundRecord))
 		}
 		found.Proposals = nil
-		for _, list := range [][]FoundRecord{found.Listed, found.Others} {
-			for j := range list {
-				list[j].Line, list[j].Matters, list[j].You = "", false, false
-			}
-		}
 	}
-	// A source of the input that may not be used any more takes every proposal with it.
+	if !v.speaks(pressed) || v.Seen == nil || !v.sourcesTo(*v.Seen) {
+		unsay(found.Listed, func(FoundRecord) bool { return true })
+		unsay(found.Others, func(FoundRecord) bool { return true })
+	}
+	// A source of the input that may not be used any more takes every line and proposal with it.
+	lost := func(r FoundRecord) bool { return !ok || !stillRead(r.LineOf, now) }
+	unsay(found.Listed, lost)
+	unsay(found.Others, lost)
 	if !stillRead(found.Given, now) {
 		for _, p := range found.Proposals {
 			found.Others = append(found.Others, shortened(p.FoundRecord))
@@ -744,12 +749,10 @@ func copies(text string, items []assistsrc.Item) bool {
 				return true
 			}
 		}
-		for _, s := range []string{it.Plain.Title, it.Plain.Who, it.Plain.Text} {
-			if whole(s, copiedValue) {
-				return true
-			}
+		if slices.ContainsFunc(it.Values, func(s string) bool { return whole(s, copiedValue) }) {
+			return true
 		}
-		for _, given := range []string{it.Raw, it.Text} {
+		for _, given := range append([]string{it.Raw, it.Text}, it.Values...) {
 			if whole(given, copiedRecord) {
 				return true
 			}
@@ -882,6 +885,12 @@ func lapse(f Found, now map[string]bool, h hides, at time.Time) *Found {
 	f.Given = nil
 	// Records stored without a readable form get one from what was stored of them.
 	f.Listed, f.Others = readable(f.Listed), readable(f.Others)
+	for _, list := range [][]FoundRecord{f.Listed, f.Others} {
+		unsay(list, func(r FoundRecord) bool { return !stillRead(r.LineOf, now) })
+		for i := range list {
+			list[i].LineOf = nil
+		}
+	}
 	f.Proposals = slices.Clone(f.Proposals)
 	for i := range f.Proposals {
 		s := &f.Proposals[i]
@@ -909,6 +918,15 @@ func readable(records []FoundRecord) []FoundRecord {
 		records[i].Plain = plainOf(records[i])
 	}
 	return records
+}
+
+// unsay takes the model's line off the records that may not keep it.
+func unsay(records []FoundRecord, may func(FoundRecord) bool) {
+	for i := range records {
+		if r := &records[i]; r.Line != "" && may(*r) {
+			r.Line, r.Matters, r.You, r.LineOf = "", false, false, nil
+		}
+	}
 }
 
 // ErrLapsed: the draft may not be started from any more.

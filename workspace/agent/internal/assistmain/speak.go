@@ -81,7 +81,11 @@ func (k *Keeper) shown(messages []Message) []Message {
 	}
 	out := slices.Clone(messages)
 	var now map[string]bool
-	if slices.ContainsFunc(out, func(m Message) bool { return m.Found != nil && len(m.Found.Proposals) > 0 }) {
+	said := func(r FoundRecord) bool { return r.Line != "" }
+	if slices.ContainsFunc(out, func(m Message) bool {
+		f := m.Found
+		return f != nil && (len(f.Proposals) > 0 || slices.ContainsFunc(f.Listed, said) || slices.ContainsFunc(f.Others, said))
+	}) {
 		now, _ = k.usable() // what cannot be told has lapsed
 	}
 	for i := range out {

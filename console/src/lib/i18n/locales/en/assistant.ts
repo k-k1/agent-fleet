@@ -400,7 +400,7 @@ export const assistant: Record<keyof typeof jaAssistant, string> = {
   "asst.main.found.reason.key_in_header": "a source with a key in a header is read only on Refresh",
   "asst.main.found.reason.assistant_paused": "the Assistant is paused",
   "asst.main.found.dialog": "Start from a suggestion",
-  "asst.main.found.given": "The part of the source the model was given when it wrote the draft:",
+  "asst.main.found.given": "An excerpt of what the server returned for this record:",
   "asst.main.found.where": "Where to start",
   "asst.main.found.home": "Home directory",
   "asst.main.found.space": "New space",

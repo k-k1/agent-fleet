@@ -66,3 +66,23 @@ func TestOtherShapesReadWithoutTheirIds(t *testing.T) {
 		}
 	}
 }
+
+func TestJSONInAFenceOrAStringIsNotShownAsText(t *testing.T) {
+	want := Plain{Title: "Design review"}
+	for _, record := range []string{
+		"```json\n{\"id\":\"e1\",\"summary\":\"Design review\"}\n```",
+		`{"content":"{\"summary\":\"Design review\"}"}`,
+	} {
+		if got := Plainly(record); got != want {
+			t.Errorf("%s: %+v", record, got)
+		}
+	}
+	for _, record := range []string{`{"content":"{\"broken"}`, "```\n{\"zz\n```"} {
+		if got := Plainly(record); got.Readable() {
+			t.Errorf("%s: %+v", record, got)
+		}
+	}
+	if got := Plainly("[example/repo] Run failed"); got.Text != "[example/repo] Run failed" {
+		t.Errorf("%+v", got)
+	}
+}

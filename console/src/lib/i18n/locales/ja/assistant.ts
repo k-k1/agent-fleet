@@ -398,7 +398,7 @@ export const assistant = {
   "asst.main.found.reason.key_in_header": "ヘッダーに鍵を持つソースは「更新」のときだけ読みます",
   "asst.main.found.reason.assistant_paused": "アシスタントを一時停止しています",
   "asst.main.found.dialog": "提案から始める",
-  "asst.main.found.given": "下書きを書いたときにモデルに渡した、ソースの該当部分:",
+  "asst.main.found.given": "このレコードについてサーバーが返した内容の抜粋:",
   "asst.main.found.where": "どこで始めるか",
   "asst.main.found.home": "ホームディレクトリ",
   "asst.main.found.space": "新しいスペース",

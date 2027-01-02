@@ -47,7 +47,11 @@ var (
 
 // Plainly is the readable form of a record's text: JSON, the beginning of JSON, or prose.
 func Plainly(text string) Plain {
-	v, ok := lenient(text)
+	text = unfenced(text)
+	v, ok := structured(text)
+	if !ok && looksJSON(text) {
+		return Plain{} // nothing to read out of it; it stays under the raw text
+	}
 	if !ok {
 		return Plain{Text: clip(prose(text), maxPlainText)}
 	}
@@ -58,7 +62,8 @@ func Plainly(text string) Plain {
 // forModel is the record compacted to max runes: what it is about first, so that a long list
 // further in never pushes it out, then its other members while there is room.
 func forModel(text string, max int) (string, bool) {
-	v, ok := lenient(text)
+	text = unfenced(text)
+	v, ok := structured(text)
 	if !ok {
 		s := prose(text)
 		return clip(s, max), len([]rune(s)) > max
@@ -330,6 +335,88 @@ func notes(v any, name string, depth int, give func(name, value string)) {
 	case bool:
 		give(name, strconv.FormatBool(x))
 	}
+}
+
+// unfenced is what a Markdown code fence holds, and any other text as it is.
+func unfenced(text string) string {
+	t := strings.TrimSpace(text)
+	_, body, ok := strings.Cut(t, "\n")
+	if !strings.HasPrefix(t, "```") || !ok {
+		return t
+	}
+	body, _, _ = strings.Cut(body, "```")
+	return strings.TrimSpace(body)
+}
+
+// looksJSON tells JSON from prose that starts with a bracket, as "[repo] Run failed" does.
+func looksJSON(s string) bool {
+	rest, ok := strings.CutPrefix(s, "{")
+	if !ok {
+		rest, ok = strings.CutPrefix(s, "[")
+	}
+	rest = strings.TrimSpace(rest)
+	return ok && (strings.HasPrefix(rest, `"`) || strings.HasPrefix(rest, "{") || strings.HasPrefix(rest, "["))
+}
+
+// structured is the tree of a JSON text, with the JSON that its strings carry read as well.
+func structured(text string) (any, bool) {
+	if !looksJSON(text) {
+		return nil, false
+	}
+	v, ok := lenient(text)
+	if !ok {
+		return nil, false
+	}
+	return expand(v, 0), true
+}
+
+func expand(v any, depth int) any {
+	if depth >= maxWalked {
+		return v
+	}
+	switch x := v.(type) {
+	case map[string]any:
+		for k, e := range x {
+			x[k] = expand(e, depth+1)
+		}
+	case []any:
+		for i, e := range x {
+			x[i] = expand(e, depth+1)
+		}
+	case string:
+		if s := unfenced(x); looksJSON(s) {
+			if in, ok := lenient(s); ok {
+				return expand(in, depth+1)
+			}
+			return ""
+		}
+	}
+	return v
+}
+
+// values are all the strings of a record, whatever their names.
+func values(text string) (out []string) {
+	v, ok := structured(unfenced(text))
+	if !ok {
+		return []string{text}
+	}
+	var walk func(any)
+	walk = func(x any) {
+		switch x := x.(type) {
+		case map[string]any:
+			for _, k := range sortedKeys(x) {
+				walk(x[k])
+			}
+		case []any:
+			for _, e := range x {
+				walk(e)
+			}
+		case string:
+			out = append(out, x)
+		}
+	}
+	walk(v)
+	return out
 }
 
 // lenient reads the JSON object or array text begins with, keeping what is whole of one that was
