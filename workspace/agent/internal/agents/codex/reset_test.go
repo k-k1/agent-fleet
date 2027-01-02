@@ -381,3 +381,29 @@ func TestAStuckObserverDoesNotHoldTheReset(t *testing.T) {
 	<-released
 	h.beside.Wait()
 }
+
+// The first reset of a session stops between its two writes, and its thread is then lost: nothing
+// was reset, whatever the session is recorded in afterwards.
+func TestAnUnfinishedFirstResetStaysUndone(t *testing.T) {
+	mock, h, m := newResettable(t, "reset11")
+	if err := leftThreads.Write(h.slotSid, []leftThread{{ID: "thr_test"}}); err != nil {
+		t.Fatal(err)
+	}
+	mock.mu.Lock()
+	mock.threadRPC = func(method string) (map[string]any, string) {
+		if method == "thread/resume" {
+			return nil, "no rollout found for thread"
+		}
+		return map[string]any{"thread": map[string]string{"id": "thr_again"}}, ""
+	}
+	mock.mu.Unlock()
+	h.mu.Lock()
+	h.tid, h.alive = "", false
+	h.mu.Unlock()
+	if _, err := (managedDriver{}).resumeThread(m, h.client, 2); err != nil {
+		t.Fatal(err)
+	}
+	if sids.Read(h.slotSid) != "thr_again" || (agentImpl{}).HasLeft(m, "thr_test") {
+		t.Errorf("in %s, reads as reset", sids.Read(h.slotSid))
+	}
+}

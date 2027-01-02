@@ -49,6 +49,19 @@ func left(slot, current string) []leftThread {
 	return all
 }
 
+// dropUnfinishedReset takes out of the ledger an entry for the thread the session is still recorded
+// in: a reset wrote it and stopped before it recorded the next one.
+func dropUnfinishedReset(slot string) error {
+	all, found, err := leftThreads.Load(slot)
+	if !found || err != nil {
+		return err
+	}
+	if kept := left(slot, sids.Read(slot)); len(kept) != len(all) {
+		return leftThreads.Write(slot, kept)
+	}
+	return nil
+}
+
 // threadTurns reads one thread. local leaves out what it inherited from a fork. ok is false when a
 // log that is there could not be read; path is "" when it is gone.
 func threadTurns(id, slot string, local bool) (turns []transcript.Turn, path string, ok bool) {

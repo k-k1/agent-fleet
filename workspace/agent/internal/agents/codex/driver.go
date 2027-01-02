@@ -232,6 +232,11 @@ func (managedDriver) resumeThread(m session.Meta, cl *appClient, gen int) (agent
 			tid = ""
 		}
 	}
+	// A reset that stopped between its two writes goes first, before anything moves the recorded
+	// thread past it and makes it read as done.
+	if err := dropUnfinishedReset(slotSid); err != nil {
+		return nil, err
+	}
 	// A conversation that was reset is not forked again when its empty thread is lost.
 	wasReset := len(left(slotSid, sids.Read(slotSid))) > 0
 	if tid == "" {
@@ -251,12 +256,6 @@ func (managedDriver) resumeThread(m session.Meta, cl *appClient, gen int) (agent
 		// layer's rolloutPath (sids.Read) and the exclusive switch (one conversation kept
 		// across cli⇄managed) both ride on it.
 		// Before input is taken: a turn in a thread the disk does not name would be lost.
-		// A reset that stopped between its two writes named the thread now being replaced.
-		if wasReset {
-			if err := leftThreads.Write(slotSid, left(slotSid, sids.Read(slotSid))); err != nil {
-				return nil, err
-			}
-		}
 		if err := sids.Put(slotSid, tid); err != nil {
 			return nil, err
 		}
