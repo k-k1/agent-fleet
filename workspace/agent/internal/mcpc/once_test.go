@@ -180,9 +180,16 @@ func onCall(t *testing.T, answer func(w http.ResponseWriter, id string)) (string
 		var req struct {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
+			Params struct {
+				Name string `json:"name"`
+			} `json:"params"`
 		}
 		_ = json.Unmarshal(b, &req)
 		w.Header().Set("Content-Type", "application/json")
+		if req.Method == "tools/call" && r.Header.Get("Mcp-Name") != req.Params.Name {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		switch req.Method {
 		case "server/discover":
 			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":`+string(req.ID)+`,"result":{}}`)

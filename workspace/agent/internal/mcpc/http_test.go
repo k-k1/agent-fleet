@@ -1,12 +1,19 @@
 package mcpc
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,10 +75,35 @@ func (f *fakeHTTPServer) handle(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 		f.writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"tools": fakeTools(v)}})
 	case "tools/call":
+		if f.mode == "modern" && !mirrorsName(w, r, id, req) {
+			return
+		}
 		f.handleCall(w, id, req)
 	default:
 		w.WriteHeader(http.StatusAccepted)
 	}
+}
+
+// mirrorsName refuses a stateless tools/call as a real server does when Mcp-Name is missing or
+// does not repeat params.name.
+func mirrorsName(w http.ResponseWriter, r *http.Request, id any, req map[string]any) bool {
+	params, _ := req["params"].(map[string]any)
+	name, _ := params["name"].(string)
+	got := r.Header.Get("Mcp-Name")
+	if enc, ok := strings.CutPrefix(got, "=?base64?"); ok {
+		b, err := base64.StdEncoding.DecodeString(strings.TrimSuffix(enc, "?="))
+		if err == nil {
+			got = string(b)
+		}
+	}
+	if got != "" && got == name {
+		return true
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadRequest)
+	_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": id,
+		"error": map[string]any{"code": -32020, "message": "Header mismatch: secret server text"}})
+	return false
 }
 
 func (f *fakeHTTPServer) handleCall(w http.ResponseWriter, id any, req map[string]any) {
@@ -191,5 +223,94 @@ func TestHTTPConnect_NoURL(t *testing.T) {
 	_, err := Connect(context.Background(), mcpreg.ServerDef{Name: "x", Transport: mcpreg.TransportHTTP})
 	if err == nil {
 		t.Fatal("Connect with an empty URL should fail")
+	}
+}
+
+// A name a header cannot carry goes as the base64 sentinel, and so does one that looks like it.
+func TestHeaderValue(t *testing.T) {
+	for in, want := range map[string]string{
+		"list_labels":  "list_labels",
+		"a b":          "a b",
+		" padded ":     "=?base64?IHBhZGRlZCA=?=",
+		"é":            "=?base64?w6k=?=",
+		"a\r\nX: y":    "=?base64?YQ0KWDogeQ==?=",
+		"=?base64?x?=": "=?base64?PT9iYXNlNjQ/eD89?=",
+	} {
+		if got := headerValue(in); got != want {
+			t.Errorf("headerValue(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Both kinds of connection carry Mcp-Name, whatever the name.
+func TestStatelessCallNamesTheTool(t *testing.T) {
+	for _, name := range []string{"echo", "検索"} {
+		var seen atomic.Value
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			res := map[string]any{}
+			switch req["method"] {
+			case "tools/list":
+				res["tools"] = []any{map[string]any{"name": name}}
+			case "tools/call":
+				seen.Store(r.Header.Get("Mcp-Name"))
+				if !mirrorsName(w, r, req["id"], req) {
+					return
+				}
+				res["content"] = []any{map[string]any{"type": "text", "text": "ok"}}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req["id"], "result": res})
+		}))
+		defer srv.Close()
+		def := mcpreg.ServerDef{Name: "h", Transport: mcpreg.TransportHTTP, URL: srv.URL}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		loose, err := Connect(ctx, def)
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		defer loose.Close()
+		if text, _, err := loose.CallTool(ctx, name, nil); err != nil || text != "ok" {
+			t.Fatalf("CallTool(%q) = %q, %v", name, text, err)
+		}
+		bounded, err := ConnectBounded(ctx, def, 64<<10)
+		if err != nil {
+			t.Fatalf("connect bounded: %v", err)
+		}
+		defer bounded.Close()
+		if a, err := bounded.ReadTool(ctx, name, json.RawMessage(`{}`)); err != nil || a.Text != "ok" {
+			t.Fatalf("ReadTool(%q) = %+v, %v", name, a, err)
+		}
+		if seen.Load() != headerValue(name) {
+			t.Errorf("Mcp-Name = %q", seen.Load())
+		}
+	}
+}
+
+// A refusal leaves the status and the JSON-RPC code in the log, and none of the server's text.
+func TestRefusalIsLoggedByCodeOnly(t *testing.T) {
+	url, _ := onCall(t, func(w http.ResponseWriter, id string) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":`+id+`,"error":{"code":-32020,"message":"secret server text"}}`)
+	})
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	if _, err := boundedHTTP(t, url); err == nil {
+		t.Fatal("ReadTool: no error")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	s, err := Connect(ctx, mcpreg.ServerDef{Name: "h", Transport: mcpreg.TransportHTTP, URL: url})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer s.Close()
+	_, _, _ = s.CallTool(ctx, "echo", nil)
+	want := "mcpc: tools/call refused: HTTP 400, JSON-RPC code -32020"
+	if got := logged.String(); strings.Count(got, want) != 2 || strings.Contains(got, "secret") {
+		t.Errorf("log = %q", got)
 	}
 }

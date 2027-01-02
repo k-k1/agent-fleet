@@ -158,7 +158,9 @@ func (h *httpConn) readStrict(resp *http.Response, id json.RawMessage) (rpcMsg, 
 	}
 	// Redirects are not followed (strictClient), so one lands here as its status.
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return rpcMsg{}, fmt.Errorf("mcpc: HTTP %d", resp.StatusCode)
+		b, _ := io.ReadAll(body)
+		// The code alone goes back, for the log: the call still fails on the status.
+		return errorBody(resp.Header.Get("Content-Type"), b), fmt.Errorf("mcpc: HTTP %d", resp.StatusCode)
 	}
 	ct, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if ct == "text/event-stream" {
