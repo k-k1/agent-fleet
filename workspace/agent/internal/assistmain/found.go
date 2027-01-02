@@ -863,7 +863,8 @@ func lapse(f Found, now map[string]bool, forms map[string]assistsrc.Item, h hide
 
 func plainOf(r FoundRecord) *assistsrc.Plain {
 	if r.Plain != nil {
-		return r.Plain
+		p := r.Plain.Cleaned()
+		return &p
 	}
 	p := assistsrc.Plainly(r.Quote)
 	return &p

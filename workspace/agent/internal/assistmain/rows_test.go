@@ -23,12 +23,16 @@ func TestRecordsStoredAsStubsAreReadFromTheStoredResult(t *testing.T) {
 	unlinked := old("k1", "v1", stub)
 	plain := assistsrc.Plainly(thread)
 	unlinked.Plain = &plain
+	// A former Agent took a cut JSON string for prose.
+	asText := old("k9", "v1", "")
+	asText.Plain = &assistsrc.Plain{Text: `"{\n  \"id\": \"r1\",\n  \"summ`}
 	stored := []Message{{ID: "m1", At: f.now.Format("2006-01-02T15:04:05Z07:00"), Found: &Found{State: SaidDone,
 		Others: []FoundRecord{
 			old("k1", "v1", stub),
 			old("k2", "v1", stub), // the stored result does not hold it any more
 			old("k1", "v0", stub), // nor this version of it
 			old("k3", "v1", ""),
+			asText,
 		},
 		// Nothing but a line, which a model that may not be given the records any more takes away.
 		Listed: []FoundRecord{unlinked, {SourceID: "s1", SavedAt: 1, Server: "google-gmail", Key: "k4", Version: "v1", Line: "said", LineOf: map[string]int64{"gone": 1}}},

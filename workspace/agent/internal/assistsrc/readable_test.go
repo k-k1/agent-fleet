@@ -104,12 +104,22 @@ func TestAStringOfJSONIsNeverShownAsText(t *testing.T) {
 	if got, _ := forModel(whole, 100); got != "title: Design review" {
 		t.Errorf("%q", got)
 	}
-	for _, cut := range []string{`"{\"id\":\"r1\",\"summa`, `"[{\"id\":\"r1\"`} {
+	for _, cut := range []string{`"{\"id\":\"r1\",\"summa`, `"[{\"id\":\"r1\"`, `"{\n  \"id\": \"r1\",\n  \"summ`, `"[\r\n\t{\n  \"id\": \"r`} {
 		if p := Plainly(cut); p != (Plain{}) {
 			t.Errorf("%q: %+v", cut, p)
 		}
 	}
 	if p := Plainly(`"Quoted" words of a mail`); p.Text != `"Quoted" words of a mail` {
 		t.Errorf("%+v", p)
+	}
+}
+
+func TestAStoredFormHoldingJSONIsEmptied(t *testing.T) {
+	stored := Plain{Title: "Design", Text: `"{\n  \"id\": \"r1\",\n  \"summ…`}
+	if p := stored.Cleaned(); p.Text != "" || p.Title != "Design" {
+		t.Errorf("%+v", p)
+	}
+	if p := (Plain{Text: "[repo] Run failed"}).Cleaned(); p.Text == "" {
+		t.Error("prose was emptied")
 	}
 }
