@@ -103,10 +103,21 @@ export const liftProject = (id: string): Promise<Written> => write("api/projects
 /** Starts a coordinator's conversation over, or with `check` asks whether it could be now. The Agent
  *  decides, per kind: `outcome` is "ready", "done", "refused" (with `reason`), "unconfirmed" or
  *  "unsupported". `queued` messages wait, and go to the new conversation. */
-export const resetConversation = (session: string, check: boolean, conversation?: string) =>
-  post<{ session: string; outcome: string; reason?: string; queued?: number; conversation?: string }>(
+export interface HandoverNote {
+  state: "none" | "writing" | "ready" | "failed";
+  text?: string;
+  stale?: boolean;
+  reason?: string;
+}
+
+export const resetConversation = (
+  session: string,
+  check: boolean,
+  extra: { conversation?: string; note?: string; write?: boolean } = {},
+) =>
+  post<{ session: string; outcome: string; reason?: string; queued?: number; conversation?: string; handoverNote?: HandoverNote }>(
     "api/projects/reset-conversation",
-    { session, check, conversation },
+    { session, check, ...extra },
     (r) => r.session === session && typeof r.outcome === "string",
   );
 

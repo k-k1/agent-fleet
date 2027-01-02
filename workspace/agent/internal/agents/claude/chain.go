@@ -447,7 +447,7 @@ func (s segment) lines(path string) [][]byte {
 }
 
 func (s segment) divider() []byte {
-	b, _ := json.Marshal(map[string]any{"type": resetLineType, "timestamp": s.left.At, "gone": s.gone()})
+	b, _ := json.Marshal(map[string]any{"type": resetLineType, "timestamp": s.left.At, "gone": s.gone(), "left": s.left.ID})
 	return b
 }
 
@@ -582,4 +582,25 @@ func ConversationLogs(slot string) []string {
 		}
 	}
 	return out
+}
+
+// LastLeft implements agents.ConversationLeaver.
+func (agentImpl) LastLeft(m session.Meta) string { return lastLeft(session.UUID(m.Dir, m.Name)) }
+
+func lastLeft(slot string) string {
+	if c, ok := readChain(slot); ok && len(c.Left) > 0 {
+		if id := c.Left[len(c.Left)-1].ID; ownsConversation(slot, id) {
+			return id
+		}
+	}
+	return ""
+}
+
+// ComingFrom is the conversation live follows in slot. The hook that records a switch runs beside the
+// one that asks: until it has written, the recorded conversation is still the one being left.
+func ComingFrom(slot, live string) string {
+	if cur := recordedID(slot); cur != live {
+		return cur
+	}
+	return lastLeft(slot)
 }

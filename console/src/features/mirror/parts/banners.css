@@ -204,3 +204,12 @@ suggestions, and the collapsed compaction summary left in the transcript (.mirro
 .mirror-route-switch .rs-credits {
   margin: 4px 0 0;
 }
+
+.mirror-reset-note {
+  margin: 0 32px;
+  font-size: 0.85em;
+  color: var(--muted);
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

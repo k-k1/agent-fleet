@@ -8,8 +8,10 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
@@ -35,6 +37,7 @@ const (
 	resetNotReady       = "not_ready"   // anything else than an idle input box
 	resetChanged        = "changed"     // not the conversation the member was asked about
 	resetUseManaged     = "use_managed" // only the Managed execution method can reset this kind
+	resetNoteTooLong    = "note_too_long"
 )
 
 type conversationResetReq struct {
@@ -43,6 +46,9 @@ type conversationResetReq struct {
 	Check bool `json:"check,omitempty"`
 	// Conversation is what the check answered: a confirmation is of that conversation alone.
 	Conversation string `json:"conversation,omitempty"`
+	// Write asks for a handover note instead of resetting; Note is what the member resets with.
+	Write bool   `json:"write,omitempty"`
+	Note  string `json:"note,omitempty"`
 }
 
 type conversationResetWire struct {
@@ -55,6 +61,8 @@ type conversationResetWire struct {
 	Conversation string `json:"conversation,omitempty"`
 	// Typed: this request did it (typed the command, or replaced the thread). The Control Plane audits those.
 	Typed bool `json:"typed,omitempty"`
+	// HandoverNote is the note of the conversation, on a check and on a request for one.
+	HandoverNote *handoverNoteWire `json:"handoverNote,omitempty"`
 }
 
 var (
@@ -102,12 +110,49 @@ func HandleProjectResetConversation(w http.ResponseWriter, r *http.Request) {
 	}
 	res := conversationResetWire{Session: m.Name, Outcome: resetRefused, Reason: resetNotCoordinator}
 	if is {
-		res = resetConversation(m, q.Check, q.Conversation)
+		res = resetForMember(m, q)
 	}
 	httpx.WriteJSON(w, http.StatusOK, res)
 }
 
-func resetConversation(m session.Meta, check bool, confirmed string) conversationResetWire {
+// resetForMember answers one request of the member's: a look, a handover note, or the reset.
+func resetForMember(m session.Meta, q conversationResetReq) conversationResetWire {
+	if utf8.RuneCountInString(q.Note) > maxHandoverNote {
+		return conversationResetWire{Session: m.Name, Outcome: resetRefused, Reason: resetNoteTooLong}
+	}
+	res := resetConversation(m, q.Check || q.Write, q.Conversation, strings.TrimSpace(q.Note))
+	if !q.Check && !q.Write || res.Outcome == resetUnsupported || res.Reason == resetUseManaged {
+		return res
+	}
+	conversation := res.Conversation
+	if conversation == "" {
+		conversation = conversationOf(m)
+	}
+	var note handoverNoteWire
+	switch {
+	case q.Write && res.Outcome == resetReady:
+		note = requestNote(m, conversation)
+	default:
+		// Also while a reset is refused: a note being written is what keeps the session busy.
+		note = noteStatus(m, conversation)
+	}
+	res.HandoverNote = &note
+	return res
+}
+
+// conversationOf is the conversation the session is recorded in.
+func conversationOf(m session.Meta) string {
+	if a, ok := AgentOf(m.Kind).(agents.TerminalResetter); ok && m.DriverKind() != session.DriverManaged {
+		return a.ConversationID(m)
+	}
+	if a, ok := AgentOf(m.Kind).(agents.ManagedResetter); ok {
+		st, _ := a.ResetState(m) // it names the conversation also when it refuses
+		return st.Conversation
+	}
+	return ""
+}
+
+func resetConversation(m session.Meta, check bool, confirmed, note string) conversationResetWire {
 	res := conversationResetWire{Session: m.Name, Outcome: resetRefused}
 	refuse := func(reason string) conversationResetWire { res.Reason = reason; return res }
 	managed, isManaged := AgentOf(m.Kind).(agents.ManagedResetter)
@@ -129,7 +174,7 @@ func resetConversation(m session.Meta, check bool, confirmed string) conversatio
 		return refuse(resetStopped)
 	}
 	if m.DriverKind() == session.DriverManaged {
-		return resetManaged(m, managed, check, confirmed)
+		return resetManaged(m, managed, check, confirmed, note)
 	}
 	if !agent.ResetReported(m) {
 		return refuse(resetOutdated)
@@ -175,6 +220,11 @@ func resetConversation(m session.Meta, check bool, confirmed string) conversatio
 	case confirmed != before:
 		return refuse(resetChanged)
 	}
+	// Kept before the keys: the hook of the new conversation reads it.
+	if err := setGivenNote(m.Name, before, note); err != nil {
+		log.Printf("keep the handover note of %s: %v", m.Name, err)
+		return refuse(resetNotReady)
+	}
 	// Noted before the keys, and on disk: an Agent that restarts between them must not type it again.
 	if err := agent.NoteResetTyped(m, before); err != nil {
 		log.Printf("reset the conversation of %s: %v", m.Name, err)
@@ -185,6 +235,7 @@ func resetConversation(m session.Meta, check bool, confirmed string) conversatio
 		log.Printf("reset the conversation of %s: %v", m.Name, err)
 		if !typed {
 			_ = agent.NoteResetTyped(m, "")
+			_ = setGivenNote(m.Name, before, "")
 			if errors.Is(err, errResetChanged) {
 				return refuse(resetChanged)
 			}
@@ -207,7 +258,7 @@ func resetConversation(m session.Meta, check bool, confirmed string) conversatio
 
 // resetManaged replaces the conversation of a Managed session. The move is the Agent's own write,
 // so it is never unconfirmed.
-func resetManaged(m session.Meta, agent agents.ManagedResetter, check bool, confirmed string) conversationResetWire {
+func resetManaged(m session.Meta, agent agents.ManagedResetter, check bool, confirmed, note string) conversationResetWire {
 	res := conversationResetWire{Session: m.Name, Outcome: resetRefused}
 	refuse := func(err error) conversationResetWire {
 		switch {
@@ -238,7 +289,12 @@ func resetManaged(m session.Meta, agent agents.ManagedResetter, check bool, conf
 	case confirmed != st.Conversation:
 		return refuse(agents.ErrResetChanged)
 	default:
+		// Kept first: the new thread is given it before the session moves.
+		if err := setGivenNote(m.Name, confirmed, note); err != nil {
+			return refuse(err)
+		}
 		if err := agent.ResetConversation(m, confirmed); err != nil {
+			_ = setGivenNote(m.Name, confirmed, "")
 			return refuse(err)
 		}
 		res.Outcome, res.Typed = resetDone, true

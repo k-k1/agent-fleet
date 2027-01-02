@@ -44,6 +44,8 @@ type ManagedResetter interface {
 	ResetState(m session.Meta) (ResetState, error)
 	// HasLeft: a reset took the session out of conversation.
 	HasLeft(m session.Meta, conversation string) bool
+	// Unstarted: nothing was said yet in the conversation the session is recorded in.
+	Unstarted(m session.Meta) bool
 	// ResetConversation starts an empty conversation in place of from. On an error the session
 	// stays in from.
 	ResetConversation(m session.Meta, from string) error
@@ -68,6 +70,12 @@ var (
 // "" for a session that has none. from is the conversation being left: what is composed counts only
 // once the session is no longer in it. Installed by the session layer; nil in a test binary without it.
 var ResetBlock func(name, from string) (string, error)
+
+// ConversationLeaver is an agent whose sessions can be reset: it says which conversation the last
+// reset left, "" for none.
+type ConversationLeaver interface {
+	LastLeft(m session.Meta) string
+}
 
 // PastConversations is an agent that keeps the conversations a reset left apart from its
 // Transcript, which is the current one alone.

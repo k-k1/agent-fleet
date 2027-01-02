@@ -17,7 +17,7 @@ const (
 	ProjectPartSize = 9000
 	// ProjectParts is how many hooks a coordinator has, one for each part. The block's own limits keep
 	// it within them (TestTheLargestBlockFitsTheHooks).
-	ProjectParts = 8
+	ProjectParts = 9
 	// ProjectGuardSubcommand is the agent subcommand that refuses a coordinator's edit of a
 	// repository file.
 	ProjectGuardSubcommand = "session-project-guard"

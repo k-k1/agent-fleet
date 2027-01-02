@@ -116,7 +116,7 @@ func (agentImpl) WithPast(m session.Meta, td agents.TranscriptData) agents.Trans
 		}
 		base += t.Span
 		gone := path == "" || !ok && len(turns) == 0
-		past = append(past, transcript.Turn{Role: "system", Idx: base, TS: t.At, Reset: true, ResetGone: gone})
+		past = append(past, transcript.Turn{Role: "system", Idx: base, TS: t.At, Reset: true, ResetGone: gone, Left: t.ID})
 		base++
 	}
 	if base == 0 {
@@ -162,6 +162,26 @@ func (h *threadHandle) idle() error {
 func (agentImpl) HasLeft(m session.Meta, conversation string) bool {
 	slot := session.UUID(m.Dir, m.Name)
 	return slices.ContainsFunc(left(slot, sids.Read(slot)), func(t leftThread) bool { return t.ID == conversation })
+}
+
+// LastLeft implements agents.ConversationLeaver.
+func (agentImpl) LastLeft(m session.Meta) string {
+	slot := session.UUID(m.Dir, m.Name)
+	if all := left(slot, sids.Read(slot)); len(all) > 0 {
+		return all[len(all)-1].ID
+	}
+	return ""
+}
+
+// Unstarted implements agents.ManagedResetter: no message of the thread's own is the member's.
+func (agentImpl) Unstarted(m session.Meta) bool {
+	slot := session.UUID(m.Dir, m.Name)
+	id := sids.Read(slot)
+	if noRollout(id) {
+		return true
+	}
+	turns, path, ok := threadTurns(id, slot, true)
+	return path != "" && ok && !slices.ContainsFunc(turns, func(t transcript.Turn) bool { return t.Role == "user" })
 }
 
 // ResetState implements agents.ManagedResetter.

@@ -258,6 +258,7 @@ export const mirror = {
   // CompactBlock
   "mirror.context_compacted": "コンテキストが圧縮されました",
   "mirror.conversation_reset": "会話をリセットしました",
+  "mirror.handover_note": "引き継ぎメモ",
   "mirror.conversation_gone": "これより前の会話は読めなくなりました",
   "mirror.conversation_unsaved": "未保存",
   "mirror.conversation_pending": "会話の切り替えがまだ保存できていません。Agent が保存を繰り返し試みています。",

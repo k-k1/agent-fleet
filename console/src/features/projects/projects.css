@@ -39,3 +39,13 @@ p.pjv-note { padding: 6px 12px; }
 .pjx-rail-state, .pjx-rail-none { font-size: var(--fs-11); white-space: nowrap; }
 .pjx-rail-state { margin-left: 3px; }
 .pjx-paused { flex: none; color: var(--warn); }
+
+.pjv-note {
+  width: 100%;
+  resize: vertical;
+}
+
+/* Four actions do not fit one row of the dialog. */
+.pjv-reset-dialog footer {
+  flex-wrap: wrap;
+}

@@ -147,13 +147,13 @@ func TestWhenAResetIsRefused(t *testing.T) {
 
 	opencode := e.m
 	opencode.Kind, opencode.Driver = session.KindOpencode, session.DriverManaged
-	if got := resetConversation(opencode, false, ""); got.Outcome != resetUnsupported || len(e.typed) != 0 {
+	if got := resetConversation(opencode, false, "", ""); got.Outcome != resetUnsupported || len(e.typed) != 0 {
 		t.Errorf("opencode: %+v", got)
 	}
 	// A Codex coordinator switched to the terminal is told the way back.
 	codex := e.m
 	codex.Kind, codex.Driver = session.KindCodex, ""
-	if got := resetConversation(codex, false, ""); got.Reason != resetUseManaged || len(e.typed) != 0 {
+	if got := resetConversation(codex, false, "", ""); got.Reason != resetUseManaged || len(e.typed) != 0 {
 		t.Errorf("codex in a terminal: %+v", got)
 	}
 	other := session.Meta{Name: "plain", Kind: session.KindClaude, Dir: t.TempDir()}
@@ -168,7 +168,7 @@ func TestTwoResetsAtOnceTypeOne(t *testing.T) {
 	var second conversationResetWire
 	e.onType = func() (bool, error) {
 		done := make(chan struct{})
-		go func() { second = resetConversation(e.m, false, ""); close(done) }()
+		go func() { second = resetConversation(e.m, false, "", ""); close(done) }()
 		<-done
 		return take()
 	}
@@ -326,6 +326,7 @@ type fakeManagedReset struct {
 }
 
 func (f *fakeManagedReset) HasLeft(session.Meta, string) bool                  { return false }
+func (f *fakeManagedReset) Unstarted(session.Meta) bool                        { return false }
 func (f *fakeManagedReset) ResetState(session.Meta) (agents.ResetState, error) { return f.state, f.err }
 func (f *fakeManagedReset) ResetConversation(_ session.Meta, from string) error {
 	f.from = append(f.from, from)
@@ -350,7 +351,7 @@ func TestTheAnswersOfAManagedReset(t *testing.T) {
 		{"asking", "", true, fakeManagedReset{err: agents.ErrResetAsking}, resetRefused, resetAsking, false},
 		{"unreadable", "a", false, fakeManagedReset{err: errors.New("x")}, resetRefused, resetNotReady, false},
 	} {
-		res := resetManaged(m, &tc.agent, tc.check, tc.confirmed)
+		res := resetManaged(m, &tc.agent, tc.check, tc.confirmed, "")
 		if res.Outcome != tc.outcome || res.Reason != tc.reason || res.Typed != tc.did || (len(tc.agent.from) == 1) != tc.did {
 			t.Errorf("%s: %+v, asked %v", tc.name, res, tc.agent.from)
 		}

@@ -195,15 +195,23 @@ export function TaskChecklist({ tasks, session }: { tasks: TaskItem[]; session: 
  * the model again. */
 export function ResetDivider({ turn }: { turn: Group }) {
   return (
-    <div className="mirror-reset" role="separator">
-      {/* One box for the words, so that the rules keep flanking them when they wrap. */}
-      <span className="mr-label">
-        <Icon name="clear-all" />
-        <span>{tr("mirror.conversation_reset")}</span>
-        {turn.ts && <span className="mr-time">{formatTS(turn.ts)}</span>}
-        {turn.resetGone && <span className="mr-gone">{tr("mirror.conversation_gone")}</span>}
-      </span>
-    </div>
+    <>
+      <div className="mirror-reset" role="separator">
+        {/* One box for the words, so that the rules keep flanking them when they wrap. */}
+        <span className="mr-label">
+          <Icon name="clear-all" />
+          <span>{tr("mirror.conversation_reset")}</span>
+          {turn.ts && <span className="mr-time">{formatTS(turn.ts)}</span>}
+          {turn.resetGone && <span className="mr-gone">{tr("mirror.conversation_gone")}</span>}
+        </span>
+      </div>
+      {turn.note && (
+        <details className="mirror-reset-note">
+          <summary>{tr("mirror.handover_note")}</summary>
+          <div>{turn.note}</div>
+        </details>
+      )}
+    </>
   );
 }
 
