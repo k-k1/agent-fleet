@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -50,12 +51,18 @@ func (s *Service) Daily(ctx context.Context, paused func() bool) ([]Outcome, err
 }
 
 func (s *Service) readAll(ctx context.Context, daily bool, paused func() bool) ([]Outcome, error) {
+	s.syncPlans(ctx, daily, paused)
 	s.mu.Lock()
 	f, err := s.loadLocked()
+	var standing map[string]bool
+	if err == nil {
+		standing, err = s.standingLocked(f)
+	}
 	s.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
+	f.Sources = slices.DeleteFunc(f.Sources, func(x Source) bool { return !standing[x.ID] })
 	out := make([]Outcome, len(f.Sources))
 	sem := make(chan struct{}, parallel)
 	var wg sync.WaitGroup
@@ -132,7 +139,7 @@ func (s *Service) readOne(ctx context.Context, src Source, daily bool, paused fu
 			return Failure(ReasonBusy)
 		}
 		// The server may have been long in listing its tools: the call is for the save claimed.
-		if !s.stillSaved(src) {
+		if !s.stillSaved(src) || !s.stands(src.ID) {
 			return Failure(ReasonBusy)
 		}
 		if err := s.bound(src.ServerID, src.ServerHash, src.SignIn); err != nil {
@@ -329,7 +336,7 @@ func (s *Service) shown(servers map[string]mcpreg.SourceServer) ([]View, error) 
 		return nil, err
 	}
 	out := []View{}
-	for _, x := range f.Sources {
+	for _, x := range f.byHand() {
 		v := view(x, servers[x.ServerID].Def)
 		if v.LastRun == 0 {
 			var r Result
@@ -355,7 +362,7 @@ func (s *Service) List() ([]View, error) {
 		return nil, err
 	}
 	out := []View{}
-	for _, x := range f.Sources {
+	for _, x := range f.byHand() {
 		out = append(out, view(x, servers[x.ServerID].Def))
 	}
 	return out, nil
@@ -381,10 +388,14 @@ func (s *Service) Results() ([]Result, error) {
 		srv, ok := servers[x.ServerID]
 		return x.Stopped == "" && ok && serverHash(srv.Def) == x.ServerHash && srv.SignIn == x.SignIn
 	}
+	standing, err := s.standingLocked(f)
+	if err != nil {
+		return nil, err
+	}
 	var read []Result
 	var of []Source
 	for _, x := range f.Sources {
-		if !usable(servers, x) {
+		if !standing[x.ID] || !usable(servers, x) {
 			continue
 		}
 		b, err := os.ReadFile(s.resultPath(x.ID, x.SavedAt))
@@ -408,9 +419,12 @@ func (s *Service) Results() ([]Result, error) {
 	if !s.allowed() {
 		return nil, nil
 	}
+	if standing, err = s.standingLocked(f); err != nil {
+		return nil, err
+	}
 	var out []Result
 	for i, r := range read {
-		if usable(servers, of[i]) {
+		if standing[of[i].ID] && usable(servers, of[i]) {
 			out = append(out, r)
 		}
 	}

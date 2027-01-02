@@ -20,7 +20,11 @@ type planner struct {
 	during func()
 }
 
-func (p *planner) write(_ context.Context, _, input string) (string, error) {
+func (p *planner) write(_ context.Context, _ Vendor, _, input string, allowed func() error) (string, error) {
+	// As the real call does right before the text leaves.
+	if err := allowed(); err != nil {
+		return "", err
+	}
 	p.inputs = append(p.inputs, input)
 	if p.during != nil {
 		p.during()

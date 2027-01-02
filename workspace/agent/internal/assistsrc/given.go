@@ -50,9 +50,13 @@ func (s *Service) Readable() (map[string]int64, error) {
 	if !s.allowed() {
 		return out, nil
 	}
+	standing, err := s.standingLocked(f)
+	if err != nil {
+		return nil, err
+	}
 	for _, x := range f.Sources {
 		srv, ok := servers[x.ServerID]
-		if x.Stopped == "" && x.Last == "" && ok && serverHash(srv.Def) == x.ServerHash && srv.SignIn == x.SignIn {
+		if standing[x.ID] && x.Stopped == "" && x.Last == "" && ok && serverHash(srv.Def) == x.ServerHash && srv.SignIn == x.SignIn {
 			out[x.ID] = x.SavedAt
 		}
 	}

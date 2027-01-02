@@ -44,7 +44,7 @@ If nothing is worth reading, answer {"calls":[]}. Write each note in %LANGUAGE%.
 )
 
 // ModelCall asks a model without tools. The caller wires it to the route the member was told of.
-type ModelCall func(ctx context.Context, system, input string) (string, error)
+type ModelCall func(ctx context.Context, to Vendor, system, input string, allowed func() error) (string, error)
 
 // PlanRequest is one occasion to plan a server.
 type PlanRequest struct {
@@ -171,12 +171,16 @@ func (s *Service) consented(serverID string) (mcpreg.SourceServer, switchEntry, 
 	if !e.On || e.ServerHash != serverHash(srv.Def) {
 		return srv, none, ErrNotOn
 	}
+	// The consent is for the vendor it named.
+	if now, ok := s.vendor(); !ok || e.Vendor != now {
+		return srv, none, ErrNotOn
+	}
 	return srv, e, nil
 }
 
 // usableTools lists the server and keeps the tools a plan may name: those that declare they only
 // read, and those declaring nothing that the member allowed as they now are.
-func (s *Service) usableTools(ctx context.Context, srv mcpreg.SourceServer, allowed map[string]string) ([]planTool, error) {
+func (s *Service) usableTools(ctx context.Context, srv mcpreg.SourceServer, entry switchEntry) ([]planTool, error) {
 	// The session's context ends when the tenant switch goes off: a fetch waits on that one.
 	sctx, c, done, err := s.session(ctx, srv)
 	if err != nil {
@@ -194,15 +198,15 @@ func (s *Service) usableTools(ctx context.Context, srv mcpreg.SourceServer, allo
 			return nil, Failure(reasonOf(cause(sctx, err)))
 		}
 	}
-	return s.usable(c, allowed), nil
+	return s.usable(c, entry), nil
 }
 
-func (s *Service) usable(c *mcpc.Server, allowed map[string]string) []planTool {
+func (s *Service) usable(c *mcpc.Server, entry switchEntry) []planTool {
 	out := []planTool{}
 	for _, name := range c.Tools() {
 		def, ok := c.Tool(name)
 		// The name goes to the model's vendor too.
-		if !ok || len(name) > 200 || len(out) == maxPlanTools || s.secret([]byte(name)) {
+		if !ok || len(name) > 200 || len(out) == maxPlanTools || s.secret([]byte(name)) || slices.Contains(entry.Stopped, name) {
 			continue
 		}
 		b, err := canonical(def)
@@ -213,7 +217,7 @@ func (s *Service) usable(c *mcpc.Server, allowed map[string]string) []planTool {
 		switch toolMode(def) {
 		case ToolReads:
 		case ToolUndeclared:
-			if allowed[name] != t.hash {
+			if entry.Allowed[name] != t.hash {
 				continue
 			}
 			t.undeclared = true
@@ -276,7 +280,7 @@ func (s *Service) Plan(ctx context.Context, req PlanRequest) (PlanOutcome, error
 	if err != nil {
 		return "", err
 	}
-	tools, err := s.usableTools(ctx, srv, entry.Allowed)
+	tools, err := s.usableTools(ctx, srv, entry)
 	if err != nil {
 		return "", err
 	}
@@ -324,7 +328,7 @@ func (s *Service) Plan(ctx context.Context, req PlanRequest) (PlanOutcome, error
 		if err := sendable(); err != nil {
 			return "", err
 		}
-		reply, err := req.Write(ctx, system, string(input))
+		reply, err := req.Write(ctx, entry.Vendor, system, string(input), sendable)
 		if err != nil {
 			return "", err
 		}
@@ -332,13 +336,14 @@ func (s *Service) Plan(ctx context.Context, req PlanRequest) (PlanOutcome, error
 			return "", err
 		}
 	}
-	return PlanMade, s.keepPlan(req.ServerID, entry, plan)
+	return PlanMade, s.keepPlan(req.ServerID, srv.Def.Name, entry, plan)
 }
 
 // sameConsent reports whether the member's decision is still the one the plan is made from. Every
 // allowed tool counts: one taken back may have been among those the model was given.
 func sameConsent(now, from switchEntry) bool {
-	return now.On && now.ServerHash == from.ServerHash && now.Words == from.Words && maps.Equal(now.Allowed, from.Allowed)
+	return now.On && now.ServerHash == from.ServerHash && now.Words == from.Words && now.Vendor == from.Vendor &&
+		maps.Equal(now.Allowed, from.Allowed) && slices.Equal(now.Stopped, from.Stopped)
 }
 
 // unchanged reports whether the server, its sign-in and the consent are still those of the plan.
@@ -407,7 +412,7 @@ func (s *Service) spend(req PlanRequest, key string, calls bool) (PlanOutcome, e
 }
 
 // keepPlan stores the plan if what it was made from still holds.
-func (s *Service) keepPlan(serverID string, from switchEntry, plan ServerPlan) error {
+func (s *Service) keepPlan(serverID, name string, from switchEntry, plan ServerPlan) error {
 	last := func() error { return s.bound(serverID, plan.ServerHash, plan.SignIn) }
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -431,7 +436,16 @@ func (s *Service) keepPlan(serverID string, from switchEntry, plan ServerPlan) e
 		}
 	}
 	f.Servers[serverID] = plan
-	return writeJSONChecked(s.planPath(), f, last)
+	if err := writeJSONChecked(s.planPath(), f, last); err != nil {
+		return err
+	}
+	if err := s.syncPlannedLocked(serverID, name, plan); err != nil {
+		// Without its key the plan is made again.
+		plan.Key = ""
+		f.Servers[serverID] = plan
+		return errors.Join(err, writeJSONFile(s.planPath(), f))
+	}
+	return nil
 }
 
 // acceptCalls reads the model's answer and keeps the calls the Agent would make: a usable tool,

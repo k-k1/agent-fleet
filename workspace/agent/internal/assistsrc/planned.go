@@ -1,0 +1,377 @@
+package assistsrc
+
+// Reads that follow the reading plan (ADR 0159 decision 7). A planned call is stored as a Source,
+// so the read, the results and the records are those of a saved source. It has a file of its own:
+// an Agent without the switches must not read one.
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"errors"
+	"maps"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+// maxPlannedCalls is how many planned calls of all servers are read, each server's first ones
+// before any server's second.
+const maxPlannedCalls = 10
+
+var (
+	// joinEdits is how long after the member's last change of a server its plan is made, so that
+	// changes made one after another make one call.
+	joinEdits = 3 * time.Second
+	// planTimeout bounds one plan made by itself after a change.
+	planTimeout = 5 * time.Minute
+)
+
+// Vendor is whose model the server's tools, the member's words and what is read go to.
+type Vendor struct {
+	Kind  string `json:"kind"`
+	Route string `json:"route"`
+}
+
+func (v Vendor) whole() bool { return v.Kind != "" && v.Route != "" }
+
+// ErrVendor: the vendor the member was shown is not the one a call would go to.
+var ErrVendor = errors.New("the model's vendor is not the one that was shown")
+
+// What the screen says of a server's plan, "" when there is nothing to say.
+const (
+	PlanStatePlanning = "planning"
+	PlanStateGuard    = string(PlanLate)
+	PlanStateToday    = string(PlanDone)
+	PlanStateFailed   = "failed"
+)
+
+// vendor is where a call would go now; ok is false while that cannot be told.
+func (s *Service) vendor() (Vendor, bool) {
+	if s.Vendor == nil {
+		return Vendor{}, false
+	}
+	v, ok := s.Vendor()
+	return v, ok && v.whole()
+}
+
+func (s *Service) plannedPath() string { return filepath.Join(s.Dir, "planned.json") }
+
+// standingLocked are the ids of the sources of f that may be read and used now. A planned one needs
+// its server on as it was planned, for the vendor still in use, its tool neither stopped nor, for
+// one that declares nothing, taken back, and a place among the first maxPlannedCalls. One saved by
+// hand is replaced once its server is on and has a plan.
+func (s *Service) standingLocked(f file) (map[string]bool, error) {
+	switches, err := s.loadSwitchesLocked()
+	if err != nil {
+		return nil, err
+	}
+	plans, err := s.loadPlansLocked()
+	if err != nil {
+		return nil, err
+	}
+	now, known := s.vendor()
+	out := map[string]bool{}
+	var planned []Source
+	for _, x := range f.Sources {
+		e := switches.Servers[x.ServerID]
+		if !x.Planned {
+			if _, has := plans.Servers[x.ServerID]; !e.On || !has {
+				out[x.ID] = true
+			}
+			continue
+		}
+		switch {
+		case !e.On || e.ServerHash != x.ServerHash || slices.Contains(e.Stopped, x.Tool):
+		case known && e.Vendor != now:
+		case x.ReadOnly && e.Allowed[x.Tool] != x.ToolHash:
+		default:
+			planned = append(planned, x)
+		}
+	}
+	slices.SortStableFunc(planned, func(a, b Source) int {
+		return cmp.Or(cmp.Compare(a.Order, b.Order), strings.Compare(a.ServerID, b.ServerID))
+	})
+	for _, x := range planned[:min(len(planned), maxPlannedCalls)] {
+		out[x.ID] = true
+	}
+	return out, nil
+}
+
+func (s *Service) stands(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, err := s.loadLocked()
+	if err != nil {
+		return false
+	}
+	ok, err := s.standingLocked(f)
+	return err == nil && ok[id]
+}
+
+// syncPlannedLocked makes the planned sources of serverID those of plan. A call that did not change
+// keeps its save, and with it its record keys and its state.
+func (s *Service) syncPlannedLocked(serverID, name string, plan ServerPlan) error {
+	f, err := s.loadLocked()
+	if err != nil {
+		return err
+	}
+	var had, rest []Source
+	for _, x := range f.Sources {
+		if x.Planned && x.ServerID == serverID {
+			had = append(had, x)
+		} else {
+			rest = append(rest, x)
+		}
+	}
+	for i, c := range plan.Calls {
+		src := Source{ID: newID(), ServerID: serverID, Server: name, Tool: c.Tool, Args: c.Args, ReadOnly: c.ReadOnly,
+			SavedAt: s.now().UnixNano(), ServerHash: plan.ServerHash, SignIn: plan.SignIn, ToolHash: c.ToolHash, Planned: true}
+		if j := slices.IndexFunc(had, func(x Source) bool {
+			return x.Tool == c.Tool && bytes.Equal(x.Args, c.Args) && x.ToolHash == c.ToolHash &&
+				x.ServerHash == plan.ServerHash && x.SignIn == plan.SignIn && x.ReadOnly == c.ReadOnly
+		}); j >= 0 {
+			src = had[j]
+			had = slices.Delete(had, j, j+1)
+		}
+		src.Order = i
+		rest = append(rest, src)
+	}
+	f.Sources = rest
+	if err := s.saveLocked(f); err != nil {
+		return err
+	}
+	for _, x := range had {
+		s.dropResult(x.ID)
+	}
+	return nil
+}
+
+// planJob is the plan of one server that the member's changes asked for.
+type planJob struct{ timer *time.Timer }
+
+// replan plans serverID shortly, joining the changes made until then.
+func (s *Service) replan(serverID string) {
+	if s.Write == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.jobs == nil {
+		s.jobs = map[string]*planJob{}
+	}
+	if j := s.jobs[serverID]; j != nil && j.timer.Stop() {
+		j.timer.Reset(joinEdits)
+		return
+	}
+	j := &planJob{}
+	s.jobs[serverID] = j
+	j.timer = time.AfterFunc(joinEdits, func() {
+		s.mu.Lock()
+		if s.jobs[serverID] == j {
+			delete(s.jobs, serverID)
+		}
+		busy := s.planning[serverID]
+		s.mu.Unlock()
+		if busy {
+			s.replan(serverID) // the one being made does not have this change
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), planTimeout)
+		defer cancel()
+		s.planNow(ctx, serverID, true, nil)
+	})
+}
+
+// planNow makes the plan of one server if it has to, and keeps what the screen says of it.
+func (s *Service) planNow(ctx context.Context, serverID string, byMember bool, paused func() bool) {
+	if s.Write == nil {
+		return
+	}
+	language := ""
+	if s.Language != nil {
+		language = s.Language()
+	}
+	outcome, err := s.Plan(ctx, PlanRequest{ServerID: serverID, ByMember: byMember, Language: language, Paused: paused, Write: s.Write})
+	state := ""
+	var why Failure
+	switch {
+	case errors.Is(err, ErrNotOn), errors.Is(err, ErrStale),
+		errors.As(err, &why) && (why == ReasonDailyPaused || why == ReasonBusy):
+		return
+	case err != nil:
+		s.logf("the plan of a server was not made: %v", err)
+		state = PlanStateFailed
+	case outcome == PlanLate:
+		state = PlanStateGuard
+	case outcome == PlanDone:
+		state = PlanStateToday
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.planState == nil {
+		s.planState = map[string]string{}
+	}
+	s.planState[serverID] = state
+}
+
+// syncPlans brings the plans of the servers that are on up to date before a read: a changed tool or
+// sign-in makes a new one, at most once a day by itself. daily leaves out the servers that are read
+// only on Refresh, which are not to be started.
+func (s *Service) syncPlans(ctx context.Context, daily bool, paused func() bool) {
+	if s.Write == nil || !s.allowed() {
+		return
+	}
+	servers, err := s.Servers()
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	f, err := s.loadSwitchesLocked()
+	s.mu.Unlock()
+	if err != nil {
+		s.logf("the switches could not be read: %v", err)
+		return
+	}
+	sem := make(chan struct{}, parallel)
+	var wg sync.WaitGroup
+	for _, id := range slices.Sorted(maps.Keys(f.Servers)) {
+		srv, ok := servers[id]
+		if !f.Servers[id].On || !ok || daily && refreshOnly(srv.Def) != "" {
+			continue
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			s.planNow(ctx, id, false, paused)
+		}()
+	}
+	wg.Wait()
+}
+
+// HasWork reports whether there is anything to read: a source saved by hand or a server turned on.
+func (s *Service) HasWork() (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, err := s.loadLocked()
+	if err != nil {
+		return false, err
+	}
+	switches, err := s.loadSwitchesLocked()
+	if err != nil {
+		return false, err
+	}
+	on := func(e switchEntry) bool { return e.On }
+	return len(f.Sources) > 0 || slices.ContainsFunc(slices.Collect(maps.Values(switches.Servers)), on), nil
+}
+
+// StopTool stops the reading of one tool of a server, which is then not planned again, or lets it
+// be planned again.
+func (s *Service) StopTool(serverID, tool string, stop bool) error {
+	if !validServerID(serverID) || tool == "" || len(tool) > 200 {
+		return ErrRequest
+	}
+	set := func(e *switchEntry) error {
+		has := slices.Contains(e.Stopped, tool)
+		switch {
+		case stop && !has && len(e.Stopped) >= maxAllowed:
+			return ErrToolFull
+		case stop && !has:
+			e.Stopped = append(e.Stopped, tool)
+			slices.Sort(e.Stopped)
+		case !stop:
+			e.Stopped = slices.DeleteFunc(e.Stopped, func(x string) bool { return x == tool })
+		}
+		return nil
+	}
+	var err error
+	if stop {
+		err = s.takeBack(serverID, set)
+	} else {
+		err = s.change(serverID, nil, set)
+	}
+	if err == nil {
+		s.replan(serverID)
+	}
+	return err
+}
+
+// PlannedView is one call of a server's plan as the member sees it.
+type PlannedView struct {
+	Tool string `json:"tool"`
+	// ArgsText is the arguments as the Agent holds them, placeholders unfilled.
+	ArgsText string `json:"argsText"`
+	// Note is the model's one line about the call.
+	Note    string `json:"note,omitempty"`
+	LastRun int64  `json:"lastRun,omitempty"` // unix seconds
+	Last    string `json:"last,omitempty"`
+	Stopped string `json:"stopped,omitempty"`
+	// Waiting: it is not read now, for the limit of calls in all or for a consent that is not there.
+	Waiting bool `json:"waiting,omitempty"`
+}
+
+// plannedViews are the planned calls of every server.
+func (s *Service) plannedViews() (map[string][]PlannedView, map[string]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, err := s.loadLocked()
+	if err != nil {
+		return nil, nil, err
+	}
+	plans, err := s.loadPlansLocked()
+	if err != nil {
+		return nil, nil, err
+	}
+	standing, err := s.standingLocked(f)
+	if err != nil {
+		return nil, nil, err
+	}
+	slices.SortStableFunc(f.Sources, func(a, b Source) int { return cmp.Compare(a.Order, b.Order) })
+	out := map[string][]PlannedView{}
+	for _, x := range f.Sources {
+		if !x.Planned {
+			continue
+		}
+		v := PlannedView{Tool: x.Tool, ArgsText: string(x.Args), Last: x.Last, Stopped: x.Stopped, Waiting: !standing[x.ID]}
+		for _, c := range plans.Servers[x.ServerID].Calls {
+			if c.Tool == x.Tool && bytes.Equal(c.Args, x.Args) {
+				v.Note = c.Note
+			}
+		}
+		if x.LastRun != 0 {
+			v.LastRun = time.Unix(0, x.LastRun).Unix()
+		}
+		out[x.ServerID] = append(out[x.ServerID], v)
+	}
+	state := maps.Clone(s.planState)
+	if state == nil {
+		state = map[string]string{}
+	}
+	for id := range s.jobs {
+		state[id] = PlanStatePlanning
+	}
+	for id := range s.planning {
+		state[id] = PlanStatePlanning
+	}
+	return out, state, nil
+}
+
+// dropPlannedResults removes what was read from a server that was turned off.
+func (s *Service) dropPlannedResults(serverID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, err := s.loadLocked()
+	if err != nil {
+		s.logf("the results of a server could not be removed: %v", err)
+		return
+	}
+	for _, x := range f.Sources {
+		if x.Planned && x.ServerID == serverID {
+			s.dropResult(x.ID)
+		}
+	}
+}

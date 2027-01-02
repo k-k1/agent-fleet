@@ -39,6 +39,11 @@ type Source struct {
 	// Last is why the latest read failed, "" when it did not.
 	Last    string `json:"last,omitempty"`
 	LastRun int64  `json:"lastRun,omitempty"` // unix nanoseconds
+
+	// Order is a planned call's place in its server's plan.
+	Order int `json:"order,omitempty"`
+	// Planned says which file it is of.
+	Planned bool `json:"-"`
 }
 
 // Result is what the latest read of a source answered. It holds the raw result, so it stays here.
@@ -59,8 +64,13 @@ type Result struct {
 // mark names the read a result came from: of which save, and which read of it.
 func (r Result) mark() string { return strconv.FormatInt(r.SavedAt, 10) + "." + r.Gen }
 
+// file is the sources of both files: those saved by hand and the planned ones.
 type file struct {
 	Sources []Source `json:"sources"`
+}
+
+func (f file) byHand() []Source {
+	return slices.DeleteFunc(slices.Clone(f.Sources), func(x Source) bool { return x.Planned })
 }
 
 func (s *Service) path() string { return filepath.Join(s.Dir, "sources.json") }
@@ -73,16 +83,25 @@ func (s *Service) resultPath(id string, savedAt int64) string {
 // loadLocked reads the sources. A file that cannot be read is an error, never "no sources":
 // writing over it would drop what the member saved.
 func (s *Service) loadLocked() (file, error) {
-	var f file
-	b, err := os.ReadFile(s.path())
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-	case err != nil:
-		return f, err
-	default:
-		if err := json.Unmarshal(b, &f); err != nil {
-			return f, err
+	var f, planned file
+	for _, part := range []struct {
+		path string
+		into *file
+	}{{s.path(), &f}, {s.plannedPath(), &planned}} {
+		b, err := os.ReadFile(part.path)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return file{}, err
+		default:
+			if err := json.Unmarshal(b, part.into); err != nil {
+				return file{}, err
+			}
 		}
+	}
+	for _, x := range planned.Sources {
+		x.Planned = true
+		f.Sources = append(f.Sources, x)
 	}
 	s.sweepLocked(f)
 	return f, nil
@@ -135,7 +154,13 @@ func removeFile(path string) error {
 	return os.Remove(path)
 }
 
-func (s *Service) saveLocked(f file) error { return writeJSONFile(s.path(), f) }
+func (s *Service) saveLocked(f file) error {
+	planned := slices.DeleteFunc(slices.Clone(f.Sources), func(x Source) bool { return !x.Planned })
+	if err := writeJSONFile(s.plannedPath(), file{Sources: planned}); err != nil {
+		return err
+	}
+	return writeJSONFile(s.path(), file{Sources: f.byHand()})
+}
 
 // dropResult removes the raw results of a source that is gone or stopped.
 func (s *Service) dropResult(id string) { s.dropResultsExcept(id, "") }
