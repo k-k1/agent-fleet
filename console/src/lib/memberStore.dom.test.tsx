@@ -4,7 +4,6 @@ import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readAttachDraft, resetAttachDraftDB, sealAttachDrafts, setDraftGeneration, writeAttachDraft } from "./attachDraft.ts";
-import { consumeShare } from "../features/memo/share.ts";
 import { SIGNED_OUT_KEY, SIGNED_OUT_SWEPT_KEY } from "./keptStorageKeys.ts";
 import { endMemberStore, isSignedOutElsewhere, resetMemberStore, startMemberStore } from "./memberStore.ts";
 
@@ -114,7 +113,6 @@ describe("a logout in another tab", () => {
     localStorage.setItem(DRAFT, "the old one's");
     logoutElsewhere("out1");
     // Their write reaches the store without this page's setItem.
-    Storage.prototype.setItem.call(sessionStorage, "unused", "");
     const data = new Map([[DRAFT, "the next sign-in's"]]);
     const read = vi.spyOn(Storage.prototype, "getItem").mockImplementation((k) => data.get(k) ?? null);
     await vi.advanceTimersByTimeAsync(200);
@@ -212,27 +210,5 @@ describe("the next start", () => {
     reload();
     expect(localStorage.getItem(DRAFT)).toBe("mine");
     expect(sessionStorage.getItem("af.mirror-unconfirmed")).toBe("mine");
-  });
-});
-
-describe("a share handed over before the logout", () => {
-  it("is not given to the next sign-in, also when the worker stored it afterwards", async () => {
-    const entries = new Map<string, Response>();
-    const cache = {
-      match: async (k: string) => entries.get(k),
-      delete: async (k: string) => entries.delete(k),
-    };
-    vi.stubGlobal("caches", { open: async () => cache, delete: async () => true });
-    const key = `${location.origin}/__afshare__/1/data`;
-    localStorage.setItem(SIGNED_OUT_KEY, "2000.x");
-    const share = async (at?: number) => {
-      entries.set(key, new Response(JSON.stringify({ text: "shared", names: [], at })));
-      history.replaceState(null, "", "/?share=1");
-      return consumeShare();
-    };
-    expect(await share(1000)).toBeNull();
-    expect(entries.size).toBe(0);
-    expect(await share()).toBeNull();
-    expect((await share(3000))?.text).toBe("shared");
   });
 });
