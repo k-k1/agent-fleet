@@ -251,3 +251,48 @@ func TestNothingIsAskedOfServeBetweenTheQuietCheckAndTheSettings(t *testing.T) {
 		t.Fatalf("%d status calls before the settings: %q", polls, s.reqs)
 	}
 }
+
+// The password decided ahead goes to the host:port it was looked up for, and no redirect carries
+// it to another.
+func TestADecidedPasswordDoesNotFollowARedirect(t *testing.T) {
+	const addr = "http://127.0.0.1:1"
+	routeServes.mu.Lock()
+	was := routeServes.byName["redirect-test"]
+	routeServes.byName["redirect-test"] = &routeServe{addr: addr, password: "pw-of-the-first"}
+	routeServes.mu.Unlock()
+	t.Cleanup(func() {
+		routeServes.mu.Lock()
+		defer routeServes.mu.Unlock()
+		if was == nil {
+			delete(routeServes.byName, "redirect-test")
+		} else {
+			routeServes.byName["redirect-test"] = was
+		}
+	})
+	seen := map[string]string{}
+	client := &http.Client{Transport: authTransport{base: roundTrip(func(r *http.Request) (*http.Response, error) {
+		seen[r.URL.Host] = r.Header.Get("Authorization")
+		res := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody, Request: r}
+		if r.URL.Host == "127.0.0.1:1" {
+			res.StatusCode = http.StatusTemporaryRedirect
+			res.Header.Set("Location", "http://127.0.0.1:2/next")
+		}
+		return res, nil
+	})}}
+	req, err := http.NewRequest(http.MethodPost, addr+"/prompt", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := client.Do(decideAuth(req))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if seen["127.0.0.1:1"] == "" || seen["127.0.0.1:2"] != "" {
+		t.Fatalf("Authorization by host = %q", seen)
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

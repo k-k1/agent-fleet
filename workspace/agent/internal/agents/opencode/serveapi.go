@@ -130,15 +130,16 @@ func serveRejectsAuth(addr string) bool {
 	return res.StatusCode == http.StatusUnauthorized
 }
 
-// authDecided marks a request whose password was looked up already, found or not, so that the
-// transport does not look again: the lookup can wait on a lock.
+// authDecided carries the password looked up ahead for one host:port, found or not, so that the
+// transport does not look again: the lookup can wait on a lock. It rides in the context and not in
+// the request's header, which the client would copy along a redirect to another port.
 type authDecided struct{}
 
+type decidedAuth struct{ host, password string }
+
 func decideAuth(req *http.Request) *http.Request {
-	if p := passwordFor(req.URL); p != "" {
-		req.SetBasicAuth(serveUser, p)
-	}
-	return req.WithContext(context.WithValue(req.Context(), authDecided{}, true))
+	d := decidedAuth{host: req.URL.Host, password: passwordFor(req.URL)}
+	return req.WithContext(context.WithValue(req.Context(), authDecided{}, d))
 }
 
 // authTransport adds Basic auth to every request that goes to the serve daemon. Wrapping
@@ -147,11 +148,15 @@ func decideAuth(req *http.Request) *http.Request {
 type authTransport struct{ base http.RoundTripper }
 
 func (t authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Context().Value(authDecided{}) == nil {
-		if p := passwordFor(req.URL); p != "" && req.Header.Get("Authorization") == "" {
-			req = req.Clone(req.Context())
-			req.SetBasicAuth(serveUser, p)
-		}
+	var p string
+	if d, ok := req.Context().Value(authDecided{}).(decidedAuth); ok && d.host == req.URL.Host {
+		p = d.password
+	} else {
+		p = passwordFor(req.URL)
+	}
+	if p != "" && req.Header.Get("Authorization") == "" {
+		req = req.Clone(req.Context())
+		req.SetBasicAuth(serveUser, p)
 	}
 	base := t.base
 	if base == nil {
