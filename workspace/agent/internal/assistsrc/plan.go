@@ -105,7 +105,9 @@ type ServerPlan struct {
 	Vendor Vendor        `json:"vendor,omitzero"`
 	Calls  []PlannedCall `json:"calls"`
 	MadeAt int64         `json:"madeAt"`
-	Rule   int           `json:"rule,omitempty"`
+	// SentAt is when the model was sent what the plan is made from, 0 when it was not asked.
+	SentAt int64 `json:"sentAt,omitempty"`
+	Rule   int   `json:"rule,omitempty"`
 	// Usable and Unusable count the tools the model was given and those that only read but could
 	// not be given; Rejected the model's choices that are not made. They are what the screen says
 	// of a plan that reads less than the member expects.
@@ -381,6 +383,8 @@ func (s *Service) Plan(ctx context.Context, req PlanRequest) (PlanOutcome, error
 		if err := sendable(); err != nil {
 			return "", err
 		}
+		// Taken before the call: what the member asks for while it runs is not answered by it.
+		plan.SentAt = s.now().UnixNano()
 		reply, err := req.Write(ctx, entry.Vendor, system, string(input), sendable)
 		if err != nil {
 			return "", err
@@ -441,7 +445,7 @@ func (s *Service) spend(req PlanRequest, key string, calls bool) (PlanOutcome, e
 	}
 	// With nothing usable there is no call to save, and the reason may have changed. An empty plan
 	// is made again when the member asks.
-	if old, ok := f.Servers[req.ServerID]; ok && old.Key == key && calls && !(len(old.Calls) == 0 && old.MadeAt < req.Asked) {
+	if old, ok := f.Servers[req.ServerID]; ok && old.Key == key && calls && !(len(old.Calls) == 0 && old.SentAt < req.Asked) {
 		return PlanKept, nil
 	}
 	if !calls {

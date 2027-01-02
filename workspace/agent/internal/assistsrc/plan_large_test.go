@@ -262,3 +262,30 @@ func TestPlanKeepsTheRealMailSearch(t *testing.T) {
 		t.Errorf("%+v", plan)
 	}
 }
+
+// Choosing again while the model is being asked is not answered by that call.
+func TestChoosingAgainDuringTheCallChoosesOnceMore(t *testing.T) {
+	e, p := planEnv(t)
+	p.reply = `{"calls":[]}`
+	tick := func() int64 {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.at = e.at.Add(time.Second)
+		return e.at.UnixNano()
+	}
+	var asked int64
+	during := func(ctx context.Context, v Vendor, system, input string, ok func() error) (string, error) {
+		asked = tick()
+		tick()
+		return p.write(ctx, v, system, input, ok)
+	}
+	if _, err := e.Plan(context.Background(), PlanRequest{ServerID: "cal", ByMember: true, Write: during}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Plan(context.Background(), PlanRequest{ServerID: "cal", ByMember: true, Asked: asked, Write: p.write}); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.inputs) != 2 {
+		t.Errorf("%d calls", len(p.inputs))
+	}
+}
