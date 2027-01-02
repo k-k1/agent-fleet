@@ -1686,7 +1686,8 @@ func haltSession(m session.Meta, promote, prove bool) (session.Meta, error) {
 	// First, and also for a session that is already stopped: a token of a pane that ended by
 	// itself may still be within its lifetime.
 	endRouteTokens(name)
-	forgetTypedBox(name) // what was typed and not sent goes with the process
+	forgetTypedBox(name)   // what was typed and not sent goes with the process
+	conversationUnsaved(m) // the stop is one of the times a held change is written
 	if m.DriverKind() == session.DriverManaged {
 		// Promote the carry-over BEFORE DropHandle (docs/log/75 P5): a pending Interaction
 		// lives only inside the runtime handle and is gone the moment it is dropped —

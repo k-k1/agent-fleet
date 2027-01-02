@@ -204,7 +204,7 @@ func Again(block string, limit int) []string {
 	}
 	flush()
 	for i, p := range parts {
-		parts[i] = fmt.Sprintf("(project context after a compaction, part %d of %d)\n%s", i+1, len(parts), p)
+		parts[i] = fmt.Sprintf("(project context, given again, part %d of %d)\n%s", i+1, len(parts), p)
 	}
 	return parts
 }

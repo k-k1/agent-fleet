@@ -121,9 +121,9 @@ func TestBuildLaunchLegacyDriftDoesNotFallBackToSlot(t *testing.T) {
 	}
 }
 
-// After the user chooses a new conversation, the stale slot log left behind by the lost live
-// one is set aside (kept) and the launch starts new instead of resuming it.
-func TestStartFreshSetsAsideStaleSlotLog(t *testing.T) {
+// After the user chooses a new conversation, the launch starts new instead of resuming the stale
+// slot log left behind by the lost live one; that log is not touched.
+func TestStartFreshDoesNotResumeTheStaleSlotLog(t *testing.T) {
 	cfg := isolateSlot(t)
 	m := session.Meta{Kind: session.KindClaude, Name: "fresh-drift", Dir: t.TempDir()}
 	sid := session.UUID(m.Dir, m.Name)
@@ -145,8 +145,8 @@ func TestStartFreshSetsAsideStaleSlotLog(t *testing.T) {
 	if err != nil || strings.Contains(plan.Program, "--resume") || !strings.Contains(plan.Program, "--session-id") {
 		t.Fatalf("plan %q err %v, want a fresh --session-id start", plan.Program, err)
 	}
-	if kept, _ := filepath.Glob(slotLog + ".superseded.*"); len(kept) != 1 {
-		t.Fatalf("old slot log was not kept: %v", kept)
+	if _, err := os.Stat(slotLog); err != nil {
+		t.Fatalf("the old slot log was moved: %v", err)
 	}
 }
 
@@ -168,45 +168,20 @@ func lostDrift(t *testing.T, cfg string, m session.Meta) (sid, slotLog string) {
 	return sid, slotLog
 }
 
-// A second fresh start on the same slot must not overwrite what the first one kept.
-func TestStartFreshNeverClobbersEarlierSetAside(t *testing.T) {
-	cfg := isolateSlot(t)
-	m := session.Meta{Kind: session.KindClaude, Name: "twice", Dir: t.TempDir()}
-	sid, slotLog := lostDrift(t, cfg, m)
-	if err := os.WriteFile(slotLog+".superseded", []byte("first"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := StartFresh(sid); err != nil {
-		t.Fatal(err)
-	}
-	if b, _ := os.ReadFile(slotLog + ".superseded"); string(b) != "first" {
-		t.Fatalf("earlier set-aside log was overwritten: %q", b)
-	}
-	if kept, _ := filepath.Glob(slotLog + ".superseded.*"); len(kept) != 1 {
-		t.Fatalf("new set-aside missing: %v", kept)
-	}
-}
-
-// If the log cannot be moved, nothing is forgotten and the next launch still refuses; once the
-// obstacle is gone the same call succeeds.
+// If the ledger cannot be written, nothing is forgotten and the next launch still refuses; once it
+// can, the same call succeeds.
 func TestStartFreshFailureKeepsConversationLost(t *testing.T) {
 	cfg := isolateSlot(t)
 	m := session.Meta{Kind: session.KindClaude, Name: "stuck", Dir: t.TempDir()}
-	sid, slotLog := lostDrift(t, cfg, m)
-	dir := filepath.Dir(slotLog)
-	if err := os.Chmod(dir, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	defer os.Chmod(dir, 0o700)
+	sid, _ := lostDrift(t, cfg, m)
+	restore := failLedgerWrites(t)
 	if err := StartFresh(sid); err == nil {
-		t.Skip("directory permissions not enforced here (running as root?)")
+		t.Fatal("no error")
 	}
 	if _, err := launchOf(t, m); !errors.Is(err, ErrTranscriptLost) {
 		t.Fatalf("after failed StartFresh: err = %v, want ErrTranscriptLost", err)
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	restore()
 	if err := StartFresh(sid); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
@@ -215,8 +190,9 @@ func TestStartFreshFailureKeepsConversationLost(t *testing.T) {
 	}
 }
 
-// The same slot id under two project directories (the cwd changed): both are set aside.
-func TestStartFreshSetsAsideEveryProjectCopy(t *testing.T) {
+// Copies of the slot id's log under two project directories are left where they are, and neither is
+// resumed.
+func TestStartFreshResumesNoCopyOfTheSlotLog(t *testing.T) {
 	cfg := isolateSlot(t)
 	m := session.Meta{Kind: session.KindClaude, Name: "two-projects", Dir: t.TempDir()}
 	sid, _ := lostDrift(t, cfg, m)
@@ -224,7 +200,7 @@ func TestStartFreshSetsAsideEveryProjectCopy(t *testing.T) {
 	if err := StartFresh(sid); err != nil {
 		t.Fatal(err)
 	}
-	if rest, _ := filepath.Glob(filepath.Join(cfg, "projects", "*", sid+".jsonl")); len(rest) != 0 {
+	if rest, _ := filepath.Glob(filepath.Join(cfg, "projects", "*", sid+".jsonl")); len(rest) != 2 {
 		t.Fatalf("copies left: %v", rest)
 	}
 	plan, err := launchOf(t, m)
@@ -234,23 +210,3 @@ func TestStartFreshSetsAsideEveryProjectCopy(t *testing.T) {
 }
 
 // An unreadable projects tree is an error, not "no logs": the evidence must survive so the
-// conversation is still lost (and the old log not resumed) once the tree is readable again.
-func TestStartFreshEnumerationErrorKeepsEvidence(t *testing.T) {
-	cfg := isolateSlot(t)
-	m := session.Meta{Kind: session.KindClaude, Name: "unreadable", Dir: t.TempDir()}
-	sid, _ := lostDrift(t, cfg, m)
-	root := filepath.Join(cfg, "projects")
-	if err := os.Chmod(root, 0o100); err != nil {
-		t.Fatal(err)
-	}
-	defer os.Chmod(root, 0o700)
-	if err := StartFresh(sid); err == nil {
-		t.Skip("directory permissions not enforced here (running as root?)")
-	}
-	if err := os.Chmod(root, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := launchOf(t, m); !errors.Is(err, ErrTranscriptLost) {
-		t.Fatalf("err = %v, want ErrTranscriptLost", err)
-	}
-}
