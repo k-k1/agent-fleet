@@ -146,19 +146,29 @@ export async function removePushDevice(id: string, signal?: AbortSignal): Promis
 }
 
 /** The origin switches a member may turn off for push; the CP refuses any other (pushsrv.PrefOrigins). */
-export const PUSH_ORIGINS = ["own", "own-child", "autorun", "autorun-child", "schedule", "schedule-child"] as const;
+export const PUSH_ORIGINS = ["own", "own-child", "autorun", "autorun-child", "schedule", "schedule-child", "project", "project-child", "assistant"] as const;
 export type PushOrigin = (typeof PUSH_ORIGINS)[number];
+
+/** Switches that are off until turned on (pushsrv.pushOptIns). */
+export const PUSH_OPT_INS = ["project-child-turns"] as const;
+export type PushOptIn = (typeof PUSH_OPT_INS)[number];
 
 export interface PushPrefs {
   off: string[];
   offOrigins: string[];
+  /** Absent from a Control Plane without the project and assistant switches. */
+  onOrigins?: string[];
 }
 
 export async function getPushPrefs(): Promise<PushPrefs> {
   const r = await raw("api/push/prefs");
   if (!r.ok) throw new Error(String(r.status));
   const j = await r.json();
-  return { off: Array.isArray(j?.off) ? j.off : [], offOrigins: Array.isArray(j?.offOrigins) ? j.offOrigins : [] };
+  return {
+    off: Array.isArray(j?.off) ? j.off : [],
+    offOrigins: Array.isArray(j?.offOrigins) ? j.offOrigins : [],
+    onOrigins: Array.isArray(j?.onOrigins) ? j.onOrigins : undefined,
+  };
 }
 
 /** For a download and a comparison, where a field the server did not send must not read as
@@ -169,12 +179,13 @@ export async function readPushPrefsStrict(): Promise<PushPrefs> {
   const j = await r.json();
   const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((e) => typeof e === "string");
   if (!strings(j?.off) || !strings(j?.offOrigins)) throw new Error("bad answer");
-  return { off: j.off, offOrigins: j.offOrigins };
+  return { off: j.off, offOrigins: j.offOrigins, onOrigins: strings(j.onOrigins) ? j.onOrigins : undefined };
 }
 
-/** `offOrigins` is left out when only kinds change: the CP then keeps the saved origins, so a stale screen cannot undo them. */
-export async function putPushPrefs(p: { off: string[]; offOrigins?: string[] }): Promise<void> {
-  const r = await rawJSON("api/push/prefs", "PUT", p.offOrigins ? { off: p.off, offOrigins: p.offOrigins } : { off: p.off });
+/** An origin list is left out when it did not change: the CP then keeps the saved one, so a stale screen cannot undo it. */
+export async function putPushPrefs(p: { off: string[]; offOrigins?: string[]; onOrigins?: string[] }): Promise<void> {
+  const body = { off: p.off, ...(p.offOrigins && { offOrigins: p.offOrigins }), ...(p.onOrigins && { onOrigins: p.onOrigins }) };
+  const r = await rawJSON("api/push/prefs", "PUT", body);
   if (!r.ok) throw new Error(String(r.status));
 }
 

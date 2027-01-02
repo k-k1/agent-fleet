@@ -22,6 +22,8 @@ func TestAgentNotificationRowOrigin(t *testing.T) {
 		{"autorun child", `{"id":"2","kind":"question","sessionName":"s","originRoot":"autorun","originChild":true}`, "autorun", true},
 		{"schedule root", `{"id":"3","kind":"question","sessionName":"s","originRoot":"schedule"}`, "schedule", false},
 		{"unknown root", `{"id":"4","kind":"question","sessionName":"s","originRoot":"x","originChild":true}`, "own", true},
+		{"project child", `{"id":"5","kind":"question","sessionName":"s","originRoot":"project","originChild":true,"originProject":"Fleet"}`, "project", true},
+		{"assistant", `{"id":"6","kind":"assistant-message","targetType":"assistant","originRoot":"assistant"}`, "assistant", false},
 	} {
 		n := agentNotificationRow(decode(c.body), "m1")
 		if n.OriginRoot != c.root || n.OriginChild != c.child {
@@ -39,10 +41,29 @@ func TestOutboxWithMalformedOriginStillDecodes(t *testing.T) {
 	if !ok || len(entries) != 2 {
 		t.Fatalf("ok=%v entries=%d", ok, len(entries))
 	}
-	if r, c := entries[0].originOf(); r != "own" || c {
+	if r, c, _ := entries[0].originOf(); r != "own" || c {
 		t.Errorf("malformed = (%q,%v)", r, c)
 	}
-	if r, c := entries[1].originOf(); r != "schedule" || !c {
+	if r, c, _ := entries[1].originOf(); r != "schedule" || !c {
 		t.Errorf("good = (%q,%v)", r, c)
+	}
+}
+
+// The project's name is kept under the project root only, and bounded.
+func TestOriginProjectName(t *testing.T) {
+	long := strings.Repeat("あ", 200)
+	for body, want := range map[string]string{
+		`{"originRoot":"project","originProject":"Fleet"}`:        "Fleet",
+		`{"originRoot":"own","originProject":"Fleet"}`:            "",
+		`{"originRoot":"project","originProject":7}`:              "",
+		`{"originRoot":"project","originProject":"` + long + `"}`: strings.Repeat("あ", maxOriginProject),
+	} {
+		var in agentNotification
+		if err := json.Unmarshal([]byte(body), &in); err != nil {
+			t.Fatal(err)
+		}
+		if got := agentNotificationRow(in, "m1").OriginProject; got != want {
+			t.Errorf("%.60s: got %q", body, got)
+		}
 	}
 }

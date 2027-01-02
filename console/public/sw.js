@@ -88,7 +88,7 @@ async function handleShare(req) {
 }
 
 // --- Web Push ---------------------------------------------------------------------------------
-// The payload is minimal by design (pushsrv.pushPayload): {v, kind, session, name, tenant?, origin, to?, text?}. The
+// The payload is minimal by design (pushsrv.pushPayload): {v, kind, session, name, tenant?, origin, project?, to?, text?}. The
 // wording is rendered here from kind, in the browser's language, so the push service never sees
 // it. A payload that does not parse still shows a generic notification: a push the browser
 // receives must show something (userVisibleOnly), and silence would let it revoke the permission.
@@ -99,6 +99,7 @@ const PUSH_TEXT = {
     "permission-request": "権限の許可待ちです",
     "answer-ready": "ターンが終わりました",
     "turn-failed": "自動実行のターンが失敗しました",
+    "assistant-message": "アシスタントからのメッセージがあります",
     other: "セッションが待っています",
   },
   en: {
@@ -107,6 +108,7 @@ const PUSH_TEXT = {
     "permission-request": "A permission request is waiting",
     "answer-ready": "A turn has finished",
     "turn-failed": "An auto-run turn failed",
+    "assistant-message": "The Assistant has a message for you",
     other: "A session needs you",
   },
 };
@@ -115,7 +117,8 @@ const OTHER_ACCOUNT_TEXT = {
   en: "This notification is for an account that is not signed in here",
 };
 // Title prefix per origin (pushsrv originKey). own has none; an unknown or absent origin (an older
-// server) is treated as own rather than shown raw.
+// server) is treated as own rather than shown raw. A project's name takes the place of the first
+// word of a project label.
 const ORIGIN_LABEL = {
   ja: {
     "own-child": "子 · ",
@@ -123,6 +126,9 @@ const ORIGIN_LABEL = {
     "autorun-child": "自動実行 · 子 · ",
     schedule: "スケジュール · ",
     "schedule-child": "スケジュール · 子 · ",
+    project: "プロジェクト · ",
+    "project-child": "プロジェクト · 子 · ",
+    assistant: "アシスタント · ",
   },
   en: {
     "own-child": "Child · ",
@@ -130,6 +136,9 @@ const ORIGIN_LABEL = {
     "autorun-child": "Auto-run · Child · ",
     schedule: "Scheduled · ",
     "schedule-child": "Scheduled · Child · ",
+    project: "Project · ",
+    "project-child": "Project · Child · ",
+    assistant: "Assistant · ",
   },
 };
 // Same rule as the Agent's session.ValidName: a name from a push may hold capitals and underscores.
@@ -163,7 +172,9 @@ function pushLines(data) {
   const text = data && typeof data.text === "string" ? data.text : "";
   const labels = ORIGIN_LABEL[lang];
   const origin = data && typeof data.origin === "string" && has(labels, data.origin) ? data.origin : "own";
-  const prefix = has(labels, origin) ? labels[origin] : "";
+  let prefix = has(labels, origin) ? labels[origin] : "";
+  const project = data && typeof data.project === "string" ? data.project : "";
+  if (project && (origin === "project" || origin === "project-child")) prefix = project + prefix.slice(prefix.indexOf(" · "));
   return { title: prefix + (name || "Agent Fleet"), body: text || table[kind], kind };
 }
 
@@ -200,7 +211,8 @@ self.addEventListener("push", (event) => {
         ...images,
         body,
         // One notification per tenant, session and kind: a repeat replaces the earlier one instead of stacking.
-        tag: session ? `af-${tenant ? `${tenant}/` : ""}${session}-${kind}` : undefined,
+        // The Assistant's message is about no session; its repeats replace each other the same way.
+        tag: session ? `af-${tenant ? `${tenant}/` : ""}${session}-${kind}` : kind === "assistant-message" ? "af-assistant" : undefined,
         data: { session, tenant },
       });
     })(),

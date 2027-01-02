@@ -300,16 +300,28 @@ type agentNotification struct {
 	// (readOutboxEntries); originOf reads them leniently.
 	OriginRoot  json.RawMessage `json:"originRoot"`
 	OriginChild json.RawMessage `json:"originChild"`
+	// OriginProject is the project's name when OriginRoot is project.
+	OriginProject json.RawMessage `json:"originProject"`
 }
 
+// maxOriginProject bounds the stored project name, in runes (the Agent's own cap).
+const maxOriginProject = 80
+
 // originOf reads the origin an Agent sent; anything that is not a string root / a boolean child
-// reads as own / not a child.
-func (in agentNotification) originOf() (string, bool) {
-	var root string
+// reads as own / not a child. A project name is kept under the project root only.
+func (in agentNotification) originOf() (string, bool, string) {
+	var root, project string
 	var child bool
 	_ = json.Unmarshal(in.OriginRoot, &root)
 	_ = json.Unmarshal(in.OriginChild, &child)
-	return normalizeOriginRoot(root), child
+	root = normalizeOriginRoot(root)
+	if root == "project" {
+		_ = json.Unmarshal(in.OriginProject, &project)
+		if r := []rune(project); len(r) > maxOriginProject {
+			project = string(r[:maxOriginProject])
+		}
+	}
+	return root, child, project
 }
 
 func (a notificationAPI) drainAgent(ctx context.Context, res *resolved) string {
@@ -342,7 +354,7 @@ func agentNotificationRow(in agentNotification, membershipID string) store.Notif
 		TargetType: targetType, TargetID: targetID, TargetKind: targetKind,
 		DisplayName: in.DisplayName, Payload: boundedPayload(in.Payload), CreatedAt: in.CreatedAt,
 	}
-	n.OriginRoot, n.OriginChild = in.originOf()
+	n.OriginRoot, n.OriginChild, n.OriginProject = in.originOf()
 	if n.CreatedAt == "" {
 		n.CreatedAt = store.NowTS()
 	}
@@ -879,11 +891,11 @@ func (a notificationAPI) recordBoardEnvelope(ctx context.Context, mv store.Membe
 	return nil
 }
 
-// normalizeOriginRoot keeps the three roots the push preferences know and reads anything else
+// normalizeOriginRoot keeps the roots the push preferences know and reads anything else
 // (empty from an older Agent, a value a newer one adds) as the member's own.
 func normalizeOriginRoot(r string) string {
 	switch r {
-	case "autorun", "schedule":
+	case "autorun", "schedule", "project", "assistant":
 		return r
 	}
 	return "own"

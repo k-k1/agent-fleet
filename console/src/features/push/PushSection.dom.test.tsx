@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 let key: string | null = "k";
 let off: string[] = ["answer-ready"];
 let offOrigins: string[] = [];
+let onOrigins: string[] | undefined;
 let prefsGate: Promise<void> | null = null;
 let sub: unknown = null;
 let matches = true;
@@ -19,12 +20,12 @@ let listCalls = 0;
 const row = (id: string) => ({ id, userAgent: "Mozilla/5.0 (iPhone) Safari/605", createdAt: "2026-11-22T00:00:00Z", lastOkAt: "" });
 let rows = [row("d1")];
 let listGate: Promise<void> | null = null;
-const puts: { off: string[]; offOrigins?: string[] }[] = [];
+const puts: { off: string[]; offOrigins?: string[]; onOrigins?: string[] }[] = [];
 vi.mock("./pushApi.ts", async (orig) => ({
   ...(await orig<typeof import("./pushApi.ts")>()),
   probePushKey: () => Promise.resolve(key),
-  getPushPrefs: () => (prefsGate ? prefsGate.then(() => ({ off, offOrigins })) : Promise.resolve({ off, offOrigins })),
-  putPushPrefs: (o: { off: string[]; offOrigins?: string[] }) => {
+  getPushPrefs: () => (prefsGate ? prefsGate.then(() => ({ off, offOrigins, onOrigins })) : Promise.resolve({ off, offOrigins, onOrigins })),
+  putPushPrefs: (o: { off: string[]; offOrigins?: string[]; onOrigins?: string[] }) => {
     puts.push(o);
     return Promise.resolve();
   },
@@ -74,6 +75,7 @@ beforeEach(() => {
   key = "k";
   off = ["answer-ready"];
   offOrigins = [];
+  onOrigins = undefined;
   prefsGate = null;
   sub = null;
   matches = true;
@@ -129,6 +131,23 @@ describe("PushSection", () => {
     expect(rows).toHaveLength(3);
     const states = rows.map((r) => [...r.querySelectorAll<HTMLInputElement>("input")].map((b) => b.checked));
     expect(states).toEqual([[true, true], [true, false], [true, true]]);
+  });
+  it("shows the project and Assistant switches only where the CP has them, finished turns below a coordinator off", async () => {
+    onOrigins = [];
+    const host = await mount();
+    const rows = [...host.querySelectorAll(".push-origin-row")].slice(3);
+    expect(rows.map((r) => [...r.querySelectorAll<HTMLInputElement>("input")].map((b) => b.checked))).toEqual([[true, true, false], [true]]);
+    const turns = rows[0].querySelectorAll<HTMLInputElement>("input")[2];
+    await act(async () => void turns.click());
+    await flush();
+    expect(puts).toEqual([{ off: ["answer-ready"], onOrigins: ["project-child-turns"] }]);
+    await act(async () => void turns.click());
+    await flush();
+    expect(puts[1]).toEqual({ off: ["answer-ready"], onOrigins: [] });
+    await act(async () => void rows[0].querySelectorAll<HTMLInputElement>("input")[1].click());
+    await flush();
+    expect(puts[2]).toEqual({ off: ["answer-ready"], offOrigins: ["project-child"] });
+    expect(turns.disabled).toBe(true);
   });
   it("gives each of the six origin switches a distinct accessible name", async () => {
     const host = await mount();

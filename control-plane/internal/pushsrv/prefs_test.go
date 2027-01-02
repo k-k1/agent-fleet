@@ -317,10 +317,10 @@ func (c ctxStore) PushDeliveryContext(ctx context.Context, mid string) (store.Pu
 	}
 	return c.memStore.PushDeliveryContext(ctx, mid)
 }
-func (c ctxStore) GetPushPrefs(ctx context.Context, mid string) ([]string, []string, error) {
+func (c ctxStore) GetPushPrefs(ctx context.Context, mid string) (store.PushPrefs, error) {
 	if c.stall == "prefs" {
 		<-ctx.Done()
-		return nil, nil, ctx.Err()
+		return store.PushPrefs{}, ctx.Err()
 	}
 	return c.memStore.GetPushPrefs(ctx, mid)
 }
@@ -700,7 +700,7 @@ func TestFailedPrefsReadStillPushes(t *testing.T) {
 func TestFailedPrefsSaveAnswers500AndChangesNothing(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	_, _, _ = f.st.PutPushPrefs(ctx, "m1", []string{"question"}, &[]string{"schedule"})
+	_, _ = f.st.PutPushPrefs(ctx, "m1", store.PushPrefsUpdate{OffKinds: []string{"question"}, OffOrigins: &[]string{"schedule"}})
 	f.st.prefsErr = errors.New("db down")
 	w := httptest.NewRecorder()
 	f.svc.PutPrefs(w, httptest.NewRequest("PUT", "/", strings.NewReader(`{"off":["answer-ready"],"offOrigins":["autorun"]}`)), "m1")
@@ -708,9 +708,9 @@ func TestFailedPrefsSaveAnswers500AndChangesNothing(t *testing.T) {
 		t.Fatalf("code %d", w.Code)
 	}
 	f.st.prefsErr = nil
-	k, o, _ := f.st.GetPushPrefs(ctx, "m1")
-	if len(k) != 1 || k[0] != "question" || len(o) != 1 || o[0] != "schedule" {
-		t.Fatalf("a failed save changed the stored prefs: %v %v", k, o)
+	got, _ := f.st.GetPushPrefs(ctx, "m1")
+	if len(got.OffKinds) != 1 || got.OffKinds[0] != "question" || len(got.OffOrigins) != 1 || got.OffOrigins[0] != "schedule" {
+		t.Fatalf("a failed save changed the stored prefs: %+v", got)
 	}
 }
 
@@ -762,5 +762,101 @@ func TestReleaseTokenBindsToTheLatestRegistration(t *testing.T) {
 	rel("") // an older Console sends no token: keys alone, as before
 	if held() != 0 {
 		t.Fatal("a release without a token must keep working")
+	}
+}
+
+// The defaults of #7683: a project's coordinator sends everything, the sessions below it only what
+// needs an answer until the member turns their finished turns on, and the Assistant is on.
+func TestProjectAndAssistantDefaults(t *testing.T) {
+	f := newFixture(t)
+	d := f.subscribe(t, "m1")
+	sent := func(n store.Notification) int {
+		before := f.count()
+		f.deliver(n)
+		return f.count() - before
+	}
+	for _, c := range []struct {
+		kind  string
+		child bool
+		want  int
+	}{
+		{"answer-ready", false, 1}, {"question", false, 1},
+		{"question", true, 1}, {"plan-approval", true, 1}, {"permission-request", true, 1},
+		{"answer-ready", true, 0},
+	} {
+		if got := sent(noteFrom(c.kind, "project", c.child)); got != c.want {
+			t.Errorf("project %s child=%v: sent %d, want %d", c.kind, c.child, got, c.want)
+		}
+	}
+	// Saved switches of the other origins do not reach a project's sessions, and the reverse.
+	_ = f.st.PutPushOffOrigins(context.Background(), "m1", []string{"own", "own-child"})
+	if sent(noteFrom("question", "project", false)) != 1 || sent(noteFrom("question", "project", true)) != 1 {
+		t.Error("an own switch silenced a project")
+	}
+	_ = f.st.PutPushOffOrigins(context.Background(), "m1", []string{"project-child"})
+	if sent(noteFrom("question", "project", true)) != 0 || sent(noteFrom("question", "project", false)) != 1 {
+		t.Error("project-child off does not cover exactly the sessions below")
+	}
+	n := noteFrom("answer-ready", "project", true)
+	n.OriginProject = "Fleet"
+	f.st.offOrigins = nil
+	f.st.onOrigins = map[string][]string{"m1": {"project-child-turns"}}
+	if sent(n) != 1 {
+		t.Fatal("the opt-in does not let the finished turn through")
+	}
+	if got := d.open(t, f.bodies[len(f.bodies)-1]); !strings.Contains(got, `"origin":"project-child"`) || !strings.Contains(got, `"project":"Fleet"`) {
+		t.Errorf("payload: %s", got)
+	}
+}
+
+func assistantNote(at time.Time) store.Notification {
+	return store.Notification{MembershipID: "m1", Kind: "assistant-message", TargetType: "assistant",
+		Payload: `{"text":"secret words"}`, CreatedAt: at.UTC().Format(time.RFC3339)}
+}
+
+// The Assistant's message is pushed under its own switch, with no text of it, and not when it was
+// drained long after the hours it was allowed in.
+func TestAssistantMessagePush(t *testing.T) {
+	f := newFixture(t)
+	d := f.subscribe(t, "m1")
+	f.st.includeTxt = true
+	n := assistantNote(time.Now())
+	if !pushable(n, time.Now()) || pushable(assistantNote(time.Now().Add(-time.Hour)), time.Now()) {
+		t.Fatal("pushable")
+	}
+	f.deliver(n)
+	if f.count() != 1 {
+		t.Fatalf("sent %d", f.count())
+	}
+	if got := d.open(t, f.bodies[0]); !strings.Contains(got, `"origin":"assistant"`) || strings.Contains(got, "secret") {
+		t.Errorf("payload: %s", got)
+	}
+	_ = f.st.PutPushOffOrigins(context.Background(), "m1", []string{"assistant"})
+	f.deliver(n)
+	if f.count() != 1 {
+		t.Fatal("pushed with the assistant switch off")
+	}
+}
+
+func TestPrefsAPIOptIns(t *testing.T) {
+	f := newFixture(t)
+	put := func(body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		f.svc.PutPrefs(w, httptest.NewRequest("PUT", "/", strings.NewReader(body)), "m1")
+		return w
+	}
+	if w := put(`{"off":[],"offOrigins":["assistant","project","project-child"],"onOrigins":["project-child-turns"]}`); w.Code != 200 ||
+		!strings.Contains(w.Body.String(), `"onOrigins":["project-child-turns"]`) {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	// An older Console sends no onOrigins and must not clear it.
+	if w := put(`{"off":[],"offOrigins":[]}`); !strings.Contains(w.Body.String(), `"onOrigins":["project-child-turns"]`) {
+		t.Fatalf("cleared: %s", w.Body)
+	}
+	if put(`{"off":[],"onOrigins":["own"]}`).Code != 400 {
+		t.Fatal("accepted an unknown opt-in")
+	}
+	if put(`{"off":["assistant-message"]}`).Code != 400 {
+		t.Fatal("the Assistant has no kind switch")
 	}
 }

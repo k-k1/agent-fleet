@@ -526,29 +526,30 @@ func checkPushPrefs(t *testing.T, st *SQL, tenantID, slug, a, b string) {
 	if off, _ := st.GetPushOffKinds(ctx, b); len(off) != 0 {
 		t.Fatalf("one member's opt-out leaked to another: %v", off)
 	}
-	if k, o, err := st.GetPushPrefs(ctx, b); err != nil || len(k) != 0 || len(o) != 0 {
-		t.Fatalf("default prefs=%v %v err=%v", k, o, err)
+	if got, err := st.GetPushPrefs(ctx, b); err != nil || len(got.OffKinds)+len(got.OffOrigins)+len(got.OnOrigins) != 0 {
+		t.Fatalf("default prefs=%+v err=%v", got, err)
 	}
-	// One statement writes both lists and answers what is stored; nil origins leave them alone.
-	k, o, err := st.PutPushPrefs(ctx, a, []string{"answer-ready", "question"}, &[]string{"autorun-child"})
-	if err != nil || len(k) != 2 || len(o) != 1 || o[0] != "autorun-child" {
-		t.Fatalf("put: %v %v %v", k, o, err)
+	// One statement writes the lists and answers what is stored; nil origin lists are left alone.
+	got, err := st.PutPushPrefs(ctx, a, PushPrefsUpdate{OffKinds: []string{"answer-ready", "question"},
+		OffOrigins: &[]string{"autorun-child"}, OnOrigins: &[]string{"project-child-turns"}})
+	if err != nil || len(got.OffKinds) != 2 || len(got.OffOrigins) != 1 || got.OffOrigins[0] != "autorun-child" || len(got.OnOrigins) != 1 {
+		t.Fatalf("put: %+v %v", got, err)
 	}
-	k, o, err = st.PutPushPrefs(ctx, a, []string{"question"}, nil)
-	if err != nil || len(k) != 1 || len(o) != 1 {
-		t.Fatalf("kinds-only put changed the origins: %v %v %v", k, o, err)
+	got, err = st.PutPushPrefs(ctx, a, PushPrefsUpdate{OffKinds: []string{"question"}})
+	if err != nil || len(got.OffKinds) != 1 || len(got.OffOrigins) != 1 || len(got.OnOrigins) != 1 {
+		t.Fatalf("kinds-only put changed the origins: %+v %v", got, err)
 	}
-	if k, o, _ = st.GetPushPrefs(ctx, a); len(k) != 1 || len(o) != 1 {
-		t.Fatalf("get: %v %v", k, o)
+	if got, _ = st.GetPushPrefs(ctx, a); len(got.OffKinds) != 1 || len(got.OffOrigins) != 1 || len(got.OnOrigins) != 1 {
+		t.Fatalf("get: %+v", got)
 	}
 	// A first save without origins creates the row with none.
-	if k, o, err = st.PutPushPrefs(ctx, b, []string{"question"}, nil); err != nil || len(k) != 1 || len(o) != 0 {
-		t.Fatalf("first kinds-only put: %v %v %v", k, o, err)
+	if got, err = st.PutPushPrefs(ctx, b, PushPrefsUpdate{OffKinds: []string{"question"}}); err != nil || len(got.OffKinds) != 1 || len(got.OffOrigins)+len(got.OnOrigins) != 0 {
+		t.Fatalf("first kinds-only put: %+v %v", got, err)
 	}
-	if _, _, err = st.PutPushPrefs(ctx, b, nil, nil); err != nil {
+	if _, err = st.PutPushPrefs(ctx, b, PushPrefsUpdate{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = st.PutPushPrefs(ctx, a, []string{"answer-ready", "question"}, &[]string{}); err != nil {
+	if _, err = st.PutPushPrefs(ctx, a, PushPrefsUpdate{OffKinds: []string{"answer-ready", "question"}, OffOrigins: &[]string{}}); err != nil {
 		t.Fatal(err)
 	}
 	dc, err := st.PushDeliveryContext(ctx, a)

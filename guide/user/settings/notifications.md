@@ -79,12 +79,16 @@ Web Push notifications reach your phone or computer even when the Console is clo
 | You | Sessions you started directly and the child sessions they start. |
 | Auto-run | Sessions started by an auto-run and the child sessions they start. |
 | Schedule | Sessions started by a schedule and the child sessions they start. |
+| Projects | "**Coordinator**": the project's coordinator. "**Sessions below it**": everything it started, at any depth. |
+| Assistant | "**Its messages**": the messages the [Assistant](../chat/assistant.md#see-what-waits-for-you) writes by itself, within its quiet hours and daily limit. |
 
 ![The "Push to this device" section of Settings, shown with this device not yet enabled and no devices listed: the "Push notifications on this device" switch, the "Send a push for" switches by kind, and under "Send a push for sessions started by" a row each for You, Auto-run and Schedule with "The session" and "Sessions it starts" switches](../../assets/settings-push-origins-en-light.webp)
 
 - A push notification is sent only when both its kind switch and its origin switch are enabled. All kind and origin switches are on by default, while per-device activation is controlled separately in step 2.
+- Below a coordinator, only what needs an answer is pushed: a finished turn is not, because the coordinator collects the result. Turn on "**Their finished turns too**" in the "**Projects**" row to get those as well.
+- A push about the Assistant carries no text of its message.
 - For example, turning off "**Sessions it starts**" under "**Auto-run**" keeps notifications from the auto-run session itself while suppressing notifications from reviewer child sessions it starts.
-- Push notifications from an auto-run or a schedule prefix the title with a label such as `Auto-run · ` or `Scheduled · `; notifications from child sessions also add `Child · `. Sessions you start directly carry no prefix.
+- Push notifications from an auto-run or a schedule prefix the title with a label such as `Auto-run · ` or `Scheduled · `; notifications from child sessions also add `Child · `. A project's carry the project's name, and the Assistant's `Assistant · `. Sessions you start directly carry no prefix.
 - Kind and origin switches are stored on the server and apply across all your devices. Enabling or disabling push on this device affects only this device.
 - Tapping a push notification opens the corresponding session in the Console.
 - Sessions currently open in the Console on another device do not generate push notifications. The Console reports the active screen approximately every 20 seconds, and each report remains valid for 45 seconds.

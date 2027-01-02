@@ -209,3 +209,7 @@ The screen is in Settings > Assistant, over the routes of step 2. Two things wer
 ## Note (2027-01-02): the other Managed drivers judge again at the write too (#7665)
 
 The second part of #7665: Muse, the ACP runtimes, agy, opencode and lcpp now take the mark and put an unwritten input back, as the note above says for Codex and Pi. With it the limit of the draft check is closed for every Managed driver (#7661). Two windows stay. opencode asks the mark right before it issues the prompt request, so a change during that request's dial and write is not seen; for an input that can be held it now sets the session's agent and model before the queue judges. lcpp asks it once its history file is held, right before the record is written. A change made by another process is not seen anywhere.
+
+## Note 2027-01-02: the Assistant's messages reach the phone (#7683)
+
+A message of the Assistant is pushed by Web Push under its own origin switch, on unless the member turns it off. The push holds the kind only, never the text. The quiet hours and the daily limit of decision 5 hold because the Agent raises no notification outside them; the Control Plane additionally sends no push for one drained more than 15 minutes after it was written. Its threads stay ordinary sessions.

@@ -9,7 +9,9 @@ import {
   removePushDevice,
   type PushDevice,
   type PushKind,
+  type PushOptIn,
   type PushOrigin,
+  type PushPrefs,
 } from "./pushApi.ts";
 import { usePushKey } from "./usePushKey.ts";
 import { currentSubscription, deviceIdFor, disablePush, dropLocalSubscription, enablePush, pushSupport, subscriptionMatchesKey, thisDeviceId } from "./webPush.ts";
@@ -28,6 +30,19 @@ const ORIGIN_ROWS = [
   { label: "push.origin_autorun", self: "autorun", child: "autorun-child" },
   { label: "push.origin_schedule", self: "schedule", child: "schedule-child" },
 ] as const satisfies readonly { label: string; self: PushOrigin; child: PushOrigin }[];
+
+// The groups of #7683, shown only where the CP knows them. turns is an opt-in: off until turned on.
+const GROUP_ROWS = [
+  {
+    label: "push.origin_project",
+    switches: [
+      { origin: "project", label: "push.origin_coordinator" },
+      { origin: "project-child", label: "push.origin_below" },
+    ],
+    turns: { optIn: "project-child-turns", of: "project-child", label: "push.origin_below_turns" },
+  },
+  { label: "push.origin_assistant", switches: [{ origin: "assistant", label: "push.origin_messages" }] },
+] as const satisfies readonly { label: string; switches: readonly { origin: PushOrigin; label: string }[]; turns?: { optIn: PushOptIn; of: PushOrigin; label: string } }[];
 
 // PushSection — Settings › Notifications: push to a phone with the Console closed (#4750). Absent
 // when the deployment has no Web Push (the config probe answers no key). The kind choices and the
@@ -55,7 +70,7 @@ export function PushSection() {
   const [myId, setMyId] = useState("");
   const [loaded, setLoaded] = useState(false);
   // null until the saved choices arrive: a write built from an empty guess would erase them.
-  const [prefs, setPrefs] = useState<{ off: string[]; offOrigins: string[] } | null>(null);
+  const [prefs, setPrefs] = useState<PushPrefs | null>(null);
   const [prefsFailed, setPrefsFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [perm, setPerm] = useState(() => ("Notification" in window ? Notification.permission : "unsupported"));
@@ -142,10 +157,11 @@ export function PushSection() {
     }
   };
 
-  const savePrefs = async (next: { off: string[]; offOrigins: string[] }, kindsOnly = false) => {
+  // changed is the origin list this save replaces; the others are left as the CP has them.
+  const savePrefs = async (next: PushPrefs, changed?: "offOrigins" | "onOrigins") => {
     setBusy(true);
     try {
-      await putPushPrefs(kindsOnly ? { off: next.off } : next);
+      await putPushPrefs(changed ? { off: next.off, [changed]: next[changed] } : { off: next.off });
       setPrefs(next);
     } catch (e) {
       fail(e);
@@ -155,10 +171,13 @@ export function PushSection() {
   };
   const flip = (list: string[], k: string, on: boolean) => (on ? list.filter((x) => x !== k) : [...list.filter((x) => x !== k), k]);
   const toggleKind = (k: PushKind, on: boolean) => {
-    if (prefs) void savePrefs({ ...prefs, off: flip(prefs.off, k, on) }, true);
+    if (prefs) void savePrefs({ ...prefs, off: flip(prefs.off, k, on) });
   };
   const toggleOrigin = (o: PushOrigin, on: boolean) => {
-    if (prefs) void savePrefs({ ...prefs, offOrigins: flip(prefs.offOrigins, o, on) });
+    if (prefs) void savePrefs({ ...prefs, offOrigins: flip(prefs.offOrigins, o, on) }, "offOrigins");
+  };
+  const toggleOptIn = (o: PushOptIn, on: boolean) => {
+    if (prefs?.onOrigins) void savePrefs({ ...prefs, onOrigins: flip(prefs.onOrigins, o, !on) }, "onOrigins");
   };
 
   const remove = async (d: PushDevice) => {
@@ -230,6 +249,24 @@ export function PushSection() {
             ))}
           </div>
         ))}
+        {prefs?.onOrigins &&
+          GROUP_ROWS.map((row) => (
+            <div key={row.label} className="push-origin-row">
+              <span className="push-origin-name">{tr(row.label)}</span>{" "}
+              {row.switches.map((w) => (
+                <label key={w.origin} className="push-origin" data-settings-item={`notifications.push.origin.${w.origin}`}>
+                  <input type="checkbox" role="switch" className="noti-switch" aria-label={`${tr(row.label)}: ${tr(w.label)}`} checked={!prefs.offOrigins.includes(w.origin)} onChange={(e) => toggleOrigin(w.origin, e.target.checked)} />{" "}
+                  {tr(w.label)}
+                </label>
+              ))}
+              {"turns" in row && (
+                <label className="push-origin" data-settings-item={`notifications.push.origin.${row.turns.optIn}`}>
+                  <input type="checkbox" role="switch" className="noti-switch" aria-label={`${tr(row.label)}: ${tr(row.turns.label)}`} disabled={prefs.offOrigins.includes(row.turns.of)} checked={prefs.onOrigins!.includes(row.turns.optIn)} onChange={(e) => toggleOptIn(row.turns.optIn, e.target.checked)} />{" "}
+                  {tr(row.turns.label)}
+                </label>
+              )}
+            </div>
+          ))}
       </fieldset>
       <h5 className="ds-title">{tr("push.devices")}</h5>
       {devices.length === 0 ? (

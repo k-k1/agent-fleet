@@ -13,10 +13,12 @@ type Notification struct {
 	Seq                                                           int64
 	EventID, MembershipID, Kind, TargetType, TargetID, TargetKind string
 	DisplayName, Payload, CreatedAt, SeenAt                       string
-	// OriginRoot is own, autorun or schedule ("" reads as own); OriginChild is true when the
+	// OriginRoot is own, autorun, schedule, project or assistant ("" reads as own); OriginChild is true when the
 	// session was itself started by another session.
 	OriginRoot  string
 	OriginChild bool
+	// OriginProject is the project's name under OriginRoot project, else "".
+	OriginProject string
 }
 
 type UsageNotificationState struct {
@@ -41,13 +43,13 @@ type NotificationStore interface {
 
 // --- Notification center -------------------------------------------------------
 
-const notificationCols = `SELECT seq, event_id, membership_id, kind, target_type, target_id, target_kind, display_name, payload, created_at, seen_at, origin_root, origin_child FROM notification`
+const notificationCols = `SELECT seq, event_id, membership_id, kind, target_type, target_id, target_kind, display_name, payload, created_at, seen_at, origin_root, origin_child, origin_project FROM notification`
 
 func scanNotification(row scanner) (Notification, error) {
 	var n Notification
 	var child int
 	err := row.Scan(&n.Seq, &n.EventID, &n.MembershipID, &n.Kind, &n.TargetType,
-		&n.TargetID, &n.TargetKind, &n.DisplayName, &n.Payload, &n.CreatedAt, &n.SeenAt, &n.OriginRoot, &child)
+		&n.TargetID, &n.TargetKind, &n.DisplayName, &n.Payload, &n.CreatedAt, &n.SeenAt, &n.OriginRoot, &child, &n.OriginProject)
 	n.OriginChild = child != 0
 	return n, err
 }
@@ -61,10 +63,10 @@ func (s *SQL) InsertNotification(ctx context.Context, n Notification) error {
 }
 
 func insertNotification(ctx context.Context, q memoQuerier, n Notification) (bool, error) {
-	return affected(q.ExecContext(ctx, `INSERT INTO notification(event_id, membership_id, kind, target_type, target_id, target_kind, display_name, payload, created_at, seen_at, origin_root, origin_child)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(membership_id, event_id) DO NOTHING`, n.EventID, n.MembershipID,
+	return affected(q.ExecContext(ctx, `INSERT INTO notification(event_id, membership_id, kind, target_type, target_id, target_kind, display_name, payload, created_at, seen_at, origin_root, origin_child, origin_project)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(membership_id, event_id) DO NOTHING`, n.EventID, n.MembershipID,
 		n.Kind, n.TargetType, n.TargetID, n.TargetKind, n.DisplayName, n.Payload, n.CreatedAt, n.SeenAt,
-		originRootOrOwn(n.OriginRoot), b2i(n.OriginChild)))
+		originRootOrOwn(n.OriginRoot), b2i(n.OriginChild), n.OriginProject))
 }
 
 // SetNotificationHook registers fn to be called, after the insert has committed, for every
