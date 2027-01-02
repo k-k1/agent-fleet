@@ -29,7 +29,7 @@ import type { useToast } from "../../../ui/ToastProvider.tsx";
 import { echoLanded, newMessageID, withoutDiscarded, withoutRemoved, withoutStoppedEcho } from "../pendingEcho.ts";
 import { closeStep, restoreStep } from "../stopQueue.ts";
 import { terminalScreenUp } from "../terminalScreen.ts";
-import { getSendEchoes, nextEchoId, sweptDiscards, type SendEcho } from "./sendEcho.ts";
+import { getSendEchoes, holdRefused, nextEchoId, sweptDiscards, takeRefused, useRefused, type SendEcho } from "./sendEcho.ts";
 import { isNoise } from "../transcript/model.ts";
 import type { MirrorState } from "./useMirrorState.ts";
 import type { useMirrorScroll } from "./useMirrorScroll.ts";
@@ -150,14 +150,24 @@ export function useMirrorActions({
     }
   };
 
+  const refused = useRefused(echoKey);
+  useEffect(() => {
+    if (!refused) return;
+    for (const r of takeRefused(echoKey)) {
+      // Ahead of what was typed since, so neither is lost.
+      setDraft((d) => (d && r.draft ? `${r.draft}\n${d}` : d || r.draft));
+      attach.revive(r.staged);
+    }
+  }, [refused, echoKey, setDraft, attach]);
+
   // A composer send clears the draft before submitting. Keep an uncertain send on the
   // conversation instead of reviving the draft or sending it again from the pre-send queue.
   // Plan feedback has a separate delivery contract and supplies no composer payload.
   const sendPrompt = async (
     text: string,
     paths?: string[],
-    composer?: { wire: string; draft?: string },
-  ): Promise<"sent" | "unconfirmed" | "refused"> => {
+    composer?: { wire: string; draft?: string; staged?: Attachment[] },
+  ): Promise<"sent" | "unconfirmed" | "refused" | "handed-over"> => {
     const trimmed = text.trim();
     if ((!trimmed && !paths?.length) || sendingRef.current || wsDown() || terminalScreenUp(st.termState)) return "refused";
 
@@ -181,6 +191,11 @@ export function useMirrorActions({
     applyEchoes((p) => p.filter((e) => e.id !== id));
     toastSendFailure(toast, res, tr("mirror.send_failed"), kind);
     // Held queue items have no draft to restore, and a response can arrive after a pane switch.
+    // A composer send cleared its draft and files: with this view gone they wait for the next one.
+    if (composer?.draft !== undefined && (!mountedRef.current || liveRef.current.echoKey !== echoKey)) {
+      holdRefused(echoKey, { draft: composer.draft, staged: composer.staged ?? [] });
+      return "handed-over";
+    }
     if ((!composer || composer.draft !== undefined) && liveRef.current.echoKey === echoKey) {
       setDraft((d) => d || composer?.draft || trimmed);
     }

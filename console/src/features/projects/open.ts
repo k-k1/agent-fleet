@@ -6,7 +6,9 @@ import { useLayoutStore } from "../../layout/store.ts";
 import { mobileMatches } from "../../lib/device.ts";
 import { foldScopeKey } from "../../lib/foldStore.ts";
 import { popoutMode } from "../../lib/popoutMode.ts";
-import { useSessionsStore } from "../sessions/store.ts";
+import { sessionListIsCurrent, useSessionsStore } from "../sessions/store.ts";
+import { isManagedSession } from "../../types/session.ts";
+import type { Session } from "../../types/session.ts";
 import { useProjectsStore } from "./store.ts";
 
 export interface OpenProjectOpts {
@@ -23,17 +25,26 @@ const projectListed = (projectId: string): boolean => {
   return owner === foldScopeKey() && !!projects?.some((p) => p.id === projectId);
 };
 
+/** The session list, or nothing while it is still another member's or tenant's. */
+const currentSessions = (): Session[] => {
+  const { sessions, owner } = useSessionsStore.getState();
+  return sessionListIsCurrent(owner, foldScopeKey()) ? sessions : [];
+};
+
+const coordinatorOf = (projectId: string): Session | undefined =>
+  currentSessions().find((s) => s.coordinator && s.projectId === projectId);
+
 /** The project this session coordinates now, "" when the Console knows of none: then the session
  *  opens as any other. */
 export function coordinatedProject(name: string): string {
-  const s = useSessionsStore.getState().sessions.find((x) => x.name === name);
+  const s = currentSessions().find((x) => x.name === name);
   return s?.coordinator && s.projectId && projectListed(s.projectId) ? s.projectId : "";
 }
 
 /** For a link that can arrive before the projects were read (a push tap at boot): the read to wait
  *  for when the session says it coordinates a project that is not listed, null when none is needed. */
 export function readCoordinatedProject(name: string): Promise<void> | null {
-  const s = useSessionsStore.getState().sessions.find((x) => x.name === name);
+  const s = currentSessions().find((x) => x.name === name);
   return s?.coordinator && s.projectId && !projectListed(s.projectId) ? useProjectsStore.getState().load() : null;
 }
 
@@ -43,11 +54,13 @@ export function readCoordinatedProject(name: string): Promise<void> | null {
  *  confirmation an unsaved file is waiting on. */
 export function openProject(projectId: string, { split = false, byKeyboard = false, coordinator: known }: OpenProjectOpts = {}): void {
   const { layout, commitAction } = useLayoutStore.getState();
-  const coordinator = known ?? useSessionsStore.getState().sessions.find((s) => s.coordinator && s.projectId === projectId)?.name ?? "";
+  const lead = coordinatorOf(projectId);
+  const coordinator = known ?? lead?.name ?? "";
   const next = openProjectPane(layout, projectId, coordinator, {
     // A minimal pop-out tab has one pane by design.
     split: split && popoutMode() !== "popout",
     phone: mobileMatches(),
+    managed: isManagedSession(currentSessions().find((s) => s.name === coordinator)),
   });
   if (JSON.stringify(next) === JSON.stringify(layout)) closeNavDrawer();
   void commitAction(next).then((opened) => {

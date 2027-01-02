@@ -17,7 +17,8 @@ const { useProjectsStore } = await import("./store.ts");
 const { useSessionsStore } = await import("../sessions/store.ts");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { foldScopeKey, setFoldScope } = await import("../../lib/foldStore.ts");
-const { openSessionByName } = await import("../../lib/sessionDeepLink.ts");
+const { openSessionByName, PROJECTS_WAIT_MS } = await import("../../lib/sessionDeepLink.ts");
+const { ownCell } = await import("../sessions/shown.ts");
 const { SessionMenu } = await import("../sessions/SessionMenu.tsx");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
@@ -89,10 +90,38 @@ describe("opening a coordinator by name", () => {
   });
 
   it("blanks the session's own pane when the project has one already", () => {
-    set(layout("split", 0, [terminal("p0", "lead", false)], [{ ...file("p1"), content: { kind: "project", projectId: "prj_1", showList: true } }]));
+    set(layout("split", 0, [terminal("p0", "lead")], [{ ...file("p1"), content: { kind: "project", projectId: "prj_1", showList: true } }]));
     open.openSessionChat("lead");
     expect(shape()).toEqual([[], ["project:prj_1"]]);
     expect(activePane(useLayoutStore.getState().layout)?.content).toEqual({ kind: "project", projectId: "prj_1" });
+  });
+
+  it("keeps a raw terminal beside the project's pane, which still shows the conversation", () => {
+    set(layout("split", 0, [terminal("p0", "lead", false)], [{ ...file("p1"), content: { kind: "project", projectId: "prj_1" } }]));
+    openProject("prj_1");
+    expect(shape()).toEqual([["lead"], ["project:prj_1"]]);
+    expect(ownCell(useLayoutStore.getState().layout, "lead")).toBe("");
+  });
+
+  it("takes the terminal of a managed session, which is its mirror", () => {
+    useSessionsStore.setState({ sessions: [{ ...lead, driver: "managed" }] });
+    set(layout("split", 0, [terminal("p0", "lead", false)]));
+    openProject("prj_1");
+    expect(shape()).toEqual([["project:prj_1"]]);
+  });
+
+  it("keeps the columns and widths of a tabbed split", () => {
+    const before = layout("tabs", 0, [terminal("p0", "lead")], [{ ...file("p1"), content: { kind: "project", projectId: "prj_1" } }]);
+    set({ ...before, colRatios: [0.3, 0.7] });
+    openProject("prj_1");
+    expect(shape()).toEqual([[], ["project:prj_1"]]);
+    expect(useLayoutStore.getState().layout.colRatios).toEqual([0.3, 0.7]);
+  });
+
+  it("opens as an ordinary session while the session list is another tenant's", () => {
+    useSessionsStore.setState({ owner: "someone else" });
+    open.openSessionChat("lead");
+    expect(shape()).toEqual([["lead"]]);
   });
 
   it("takes a hidden tab of the session too", () => {
@@ -100,6 +129,51 @@ describe("opening a coordinator by name", () => {
     openProject("prj_1");
     expect(shape()).toEqual([["file", "project:prj_1"]]);
     expect(activeKind()).toBe("project");
+  });
+});
+
+describe("a push tap that has to wait for the projects", () => {
+  let answer: (v: unknown) => void;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useProjectsStore.setState({ owner: null, projects: null });
+    listProjects.mockImplementation(() => new Promise((r) => (answer = r)));
+    useLayoutStore.setState({ hydrated: true });
+  });
+  afterEach(() => vi.useRealTimers());
+  const tick = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+  const answered = () => act(async () => answer({ projects: [project] }));
+
+  it("opens the session as any other after the wait, once", async () => {
+    openSessionByName("lead");
+    await tick(PROJECTS_WAIT_MS);
+    expect(shape()).toEqual([["lead"]]);
+    await answered();
+    expect(shape()).toEqual([["lead"]]);
+  });
+
+  it("is dropped when the member opened something else meanwhile", async () => {
+    openSessionByName("lead");
+    useLayoutStore.getState().openTarget({ content: { kind: "home" } });
+    await answered();
+    await tick(PROJECTS_WAIT_MS);
+    expect(shape()).toEqual([["home"]]);
+  });
+
+  it("is dropped after a switch of tenant, even with a session of the same name there", async () => {
+    openSessionByName("lead");
+    setFoldScope({ user: "u", tenant: "t2" });
+    useSessionsStore.setState({ sessions: [sess("lead")], owner: foldScopeKey() });
+    await tick(PROJECTS_WAIT_MS);
+    expect(shape()).toEqual([[]]);
+  });
+
+  it("is dropped for a later link", async () => {
+    openSessionByName("lead");
+    openSessionByName("former");
+    await answered();
+    await tick(PROJECTS_WAIT_MS);
+    expect(shape()).toEqual([["former"]]);
   });
 });
 

@@ -382,24 +382,26 @@ export function dropSplitTab(l: Layout, viewId: string, refCellId: string, dir: 
 }
 
 /** Shows a project's pane with the conversation of its coordinator. The session's own views leave
- *  the layout, since the pane gives way to them: one is turned into the project's pane where there
- *  is none yet, so the conversation stays where it was read. `phone` brings the pane into the only
- *  column a phone shows. */
+ *  mirrors leave the layout, since the pane gives way to them: one is turned into the project's pane
+ *  where there is none yet, so the conversation stays where it was read. Its raw terminals stay.
+ *  `managed` sessions have no terminal. `phone` brings the pane into the only column a phone shows. */
 export function openProjectPane(
   l: Layout,
   projectId: string,
   coordinator: string,
-  { split = false, phone = false }: { split?: boolean; phone?: boolean } = {},
+  { split = false, phone = false, managed = false }: { split?: boolean; phone?: boolean; managed?: boolean } = {},
 ): Layout {
   const target: OpenTarget = { content: { kind: "project", projectId }, session: null };
-  const own = coordinator ? allViews(l).filter((v) => v.content.kind === "terminal" && v.session === coordinator) : [];
+  const own = coordinator
+    ? allViews(l).filter((v) => v.content.kind === "terminal" && v.session === coordinator && (v.content.chat || managed))
+    : [];
   const shown = own.filter((v) => containingCell(l, v.id)!.selectedViewId === v.id);
   const pane = allViews(l).find((v) => sameTarget(v, target));
   const taken = pane ? undefined : shown.find((v) => containingCell(l, v.id)!.id === l.activeCellId) || shown[0] || own[0];
   let next = l;
   for (const v of own) {
-    // A tab takes its emptied cell with it; a split pane stays, blank, where it was.
-    if (v !== taken) next = closeTab(next, v.id, tabbed(next));
+    // The emptied cell stays, so the columns and their widths do not move.
+    if (v !== taken) next = closeView(next, v.id);
   }
   const id = (pane || taken)?.id;
   if (id) {

@@ -16,6 +16,9 @@ import { pushStamp } from "../core/push/events.ts";
 import { foldScopeKey } from "./foldStore.ts";
 import { setLandingTenantHint, useTenantStore } from "../core/store/tenant.ts";
 import { useSessionsStore } from "../features/sessions/store.ts";
+import { useLayoutStore } from "../layout/store.ts";
+import { activePane } from "../layout/ops.ts";
+import type { Layout } from "../layout/types.ts";
 import { agentOf } from "../agents/registry.ts";
 import { openSessionChat, openSessionTerminal } from "../features/sessions/open.ts";
 import { readCoordinatedProject } from "../features/projects/open.ts";
@@ -41,6 +44,38 @@ export function consumeSessionDeepLink(): void {
   openSessionByName(name, tenant);
 }
 
+/** How long a link waits for the projects before the session opens as any other. */
+export const PROJECTS_WAIT_MS = 5_000;
+let latestLink = 0;
+
+const place = (l: Layout): string => {
+  const v = activePane(l);
+  return JSON.stringify([l.activeCellId, v?.id, v?.session, v?.content]);
+};
+
+/** Opens after `read`, or after PROJECTS_WAIT_MS, whichever is first, and once. The request is
+ *  dropped when by then the member went somewhere else, changed tenant, or followed a later link:
+ *  a slow answer must not take over the pane. */
+function openWhenRead(read: Promise<void>, go: () => void): void {
+  const mine = ++latestLink;
+  const scope = foldScopeKey();
+  let moved = false;
+  // The first load of a layout, at boot or for another owner, is not a navigation.
+  const unsubscribe = useLayoutStore.subscribe((st, prev) => {
+    if (prev.hydrated && st.owner === prev.owner && place(st.layout) !== place(prev.layout)) moved = true;
+  });
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    unsubscribe();
+    if (!moved && mine === latestLink && foldScopeKey() === scope) go();
+  };
+  const timer = setTimeout(finish, PROJECTS_WAIT_MS);
+  void read.then(finish, finish);
+}
+
 /** Opens a session's pane once it is in the list (a workspace still coming up is waited for, up to
  *  ~90 s).
  *
@@ -56,8 +91,11 @@ export function openSessionByName(name: string, tenant = ""): void {
   const open = (kind: string) => {
     const go = () => (agentOf(kind).caps.chat ? openSessionChat : openSessionTerminal)(name);
     const read = readCoordinatedProject(name);
-    if (read) void read.then(go);
-    else go();
+    if (read) openWhenRead(read, go);
+    else {
+      latestLink++;
+      go();
+    }
   };
   const deadline = Date.now() + 90_000;
   let timer: ReturnType<typeof setTimeout> | undefined;
