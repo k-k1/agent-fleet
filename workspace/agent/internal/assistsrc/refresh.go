@@ -53,11 +53,15 @@ func (s *Service) Daily(ctx context.Context, paused func() bool) ([]Outcome, err
 
 func (s *Service) readAll(ctx context.Context, daily bool, paused func() bool) ([]Outcome, error) {
 	s.syncPlans(ctx, daily, paused)
+	servers, err := s.Servers()
+	if err != nil {
+		servers = nil // readOne says what could not be read
+	}
 	s.mu.Lock()
 	f, err := s.loadLocked()
 	var standing map[string]bool
 	if err == nil {
-		standing, err = s.standingLocked(f)
+		standing, err = s.standingLocked(f, servers)
 	}
 	s.mu.Unlock()
 	if err != nil {
@@ -129,8 +133,9 @@ func (s *Service) readOne(ctx context.Context, src Source, daily bool, paused fu
 		if err != nil || digest(b) != src.ToolHash {
 			return Failure(ReasonTool)
 		}
-		// A planned call was checked with the dates of the day it was planned: again with today's.
-		if src.Planned && !s.fitsToday(def, src.Args) {
+		// A planned call was checked with the dates of the day it was planned: again with the very
+		// arguments that are to be sent.
+		if src.Planned && !s.fitsToday(def, args) {
 			return Failure(ReasonFailed)
 		}
 		return allowedMode(toolMode(def), src.ReadOnly)
@@ -177,7 +182,11 @@ func (s *Service) readOne(ctx context.Context, src Source, daily bool, paused fu
 			if err != nil {
 				return err
 			}
-			if standing, err := s.standingLocked(f); err != nil || !standing[x.ID] {
+			servers, err := s.Servers()
+			if err != nil {
+				return err
+			}
+			if standing, err := s.standingLocked(f, servers); err != nil || !standing[x.ID] {
 				return cmp.Or(err, error(Failure(ReasonBusy)))
 			}
 		}
@@ -403,7 +412,7 @@ func (s *Service) Results() ([]Result, error) {
 		srv, ok := servers[x.ServerID]
 		return x.Stopped == "" && ok && serverHash(srv.Def) == x.ServerHash && srv.SignIn == x.SignIn
 	}
-	standing, err := s.standingLocked(f)
+	standing, err := s.standingLocked(f, servers)
 	if err != nil {
 		return nil, err
 	}
@@ -434,7 +443,7 @@ func (s *Service) Results() ([]Result, error) {
 	if !s.allowed() {
 		return nil, nil
 	}
-	if standing, err = s.standingLocked(f); err != nil {
+	if standing, err = s.standingLocked(f, servers); err != nil {
 		return nil, err
 	}
 	var out []Result

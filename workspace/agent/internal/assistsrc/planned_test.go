@@ -4,11 +4,15 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
 )
 
 // settle drops the plans that wait for the member's changes to end, as if they had been made.
@@ -150,7 +154,32 @@ func TestTenCallsInAll(t *testing.T) {
 	vendor := e.vendor
 	e.mu.Unlock()
 	e.Vendor = func() (Vendor, bool) { return vendor, true }
-	ok, err := e.standingLocked(f)
+	servers := map[string]mcpreg.SourceServer{}
+	d := mcpreg.ServerDef{ID: "x"}
+	for i := range 5 {
+		id := "s" + strconv.Itoa(i)
+		servers[id] = mcpreg.SourceServer{Def: d}
+	}
+	for i := range f.Sources {
+		f.Sources[i].ServerHash = serverHash(d)
+	}
+	for id, plan := range plans.Servers {
+		plan.ServerHash = serverHash(d)
+		plans.Servers[id] = plan
+		sw := switches.Servers[id]
+		sw.ServerHash = serverHash(d)
+		switches.Servers[id] = sw
+	}
+	if err := errors.Join(writeJSONFile(e.planPath(), plans), writeJSONFile(e.switchPath(), switches)); err != nil {
+		t.Fatal(err)
+	}
+	// One that is stopped takes no place.
+	spare := slices.Clone(f.Sources)
+	spare[0].Stopped = ReasonPaused
+	if got, err := e.standingLocked(file{Sources: spare}, servers); err != nil || len(got) != maxPlannedCalls+1 {
+		t.Fatalf("with one stopped = %d, %v", len(got), err)
+	}
+	ok, err := e.standingLocked(f, servers)
 	if err != nil || len(ok) != maxPlannedCalls {
 		t.Fatalf("standing = %d, %v", len(ok), err)
 	}
@@ -383,5 +412,65 @@ func TestAReadWaitsForTheMembersChanges(t *testing.T) {
 	e.refresh(t)
 	if len(p.inputs) != 0 {
 		t.Errorf("%d calls while a change waits", len(p.inputs))
+	}
+}
+
+// A file of planned calls from before the server was turned off does not come back with it.
+func TestOldPlannedCallsDoNotReturnWithTheConsent(t *testing.T) {
+	e, _ := readEnv(t)
+	e.refresh(t)
+	old, err := os.ReadFile(e.plannedPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := e.items(t)[0].SourceID
+	results := filepath.Join(e.Dir, "results")
+	kept := map[string][]byte{}
+	all, _ := os.ReadDir(results)
+	for _, f := range all {
+		kept[f.Name()], _ = os.ReadFile(filepath.Join(results, f.Name()))
+	}
+	if err := e.Switch("cal", false, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(e.plannedPath(), old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, b := range kept {
+		if err := os.WriteFile(filepath.Join(results, name), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.Switch("cal", true, e.server1(t).Listed); err != nil {
+		t.Fatal(err)
+	}
+	if items := e.items(t); len(items) != 0 {
+		t.Errorf("%d old records", len(items))
+	}
+	e.settle()
+	e.later()
+	if out := e.refresh(t); len(out) != 1 || out[0].SourceID == first {
+		t.Errorf("after on again: %+v", out)
+	}
+}
+
+// What is checked against the schema is what is sent, though the day turns while tools are listed.
+func TestTheCheckedDatesAreTheSentOnes(t *testing.T) {
+	e, _ := readEnv(t)
+	e.fake.set(func() {
+		e.fake.tools = []string{strings.Replace(searchTool, `"since":{"type":"string"}`, `"since":{"type":"string","pattern":"^2027-03-(09|10)"}`, 1)}
+	})
+	e.refresh(t)
+	e.later()
+	e.Write = nil // the next list is the read's
+	var once sync.Once
+	e.fake.set(func() {
+		e.fake.onList = func() { once.Do(func() { e.change(func() { e.at = e.at.Add(72 * time.Hour) }) }) }
+	})
+	if out := e.refresh(t); len(out) != 1 || out[0].Status != StatusRead {
+		t.Fatalf("outcomes = %+v", out)
+	}
+	if sent := e.fake.called()[len(e.fake.called())-1]; !strings.Contains(sent, "2027-03-10") {
+		t.Errorf("sent %s", sent)
 	}
 }

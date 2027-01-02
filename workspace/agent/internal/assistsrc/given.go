@@ -50,7 +50,7 @@ func (s *Service) Readable() (map[string]int64, error) {
 	if !s.allowed() {
 		return out, nil
 	}
-	standing, err := s.standingLocked(f)
+	standing, err := s.standingLocked(f, servers)
 	if err != nil {
 		return nil, err
 	}
