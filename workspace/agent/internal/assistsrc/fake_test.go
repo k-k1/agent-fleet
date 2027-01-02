@@ -35,8 +35,11 @@ type fake struct {
 	redirect string
 	// announce sends tools/list_changed before the answer of a call.
 	announce bool
-	calls    []string // the arguments of each tools/call
-	hits     int      // requests of any kind
+	// announceList, when it says so, sends tools/list_changed before the answer of a list, which
+	// holds the tools as they were.
+	announceList func() bool
+	calls        []string // the arguments of each tools/call
+	hits         int      // requests of any kind
 
 	url string
 }
@@ -96,6 +99,15 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 	case "tools/list":
 		if onList != nil {
 			onList()
+		}
+		f.mu.Lock()
+		changed := f.announceList != nil && f.announceList()
+		f.mu.Unlock()
+		if changed {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n"+
+				"data: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"tools\":[%s]}}\n\n", req.ID, tools)
+			return
 		}
 		answer(`{"tools":[` + tools + `]}`)
 	case "tools/call":

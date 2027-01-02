@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
 )
 
 // planner is a fake model: it answers reply and keeps what it was given.
@@ -334,5 +336,74 @@ func TestPlanLanguageAndRefusedProposals(t *testing.T) {
 	p.reply = `{"calls":[]}`
 	if got, err := in("Japanese"); err != nil || got != PlanMade || len(e.stored(t).Calls) != 0 {
 		t.Errorf("an empty plan: %v, %v", got, err)
+	}
+}
+
+// The tenant switch and the consent are looked at after whatever the last look waits for.
+func TestTheLastLookBeforeTheCall(t *testing.T) {
+	for name, want := range map[string]string{"tenant off during the registry": ReasonTenantOff, "off during the pause": ""} {
+		e, p := planEnv(t)
+		servers, looks, pauses := e.Servers, 0, 0
+		// The third look at the registry and the third pause are those right before the call.
+		e.Servers = func() (map[string]mcpreg.SourceServer, error) {
+			all, err := servers()
+			if looks++; looks == 3 && want != "" {
+				e.change(func() { e.on = false })
+			}
+			return all, err
+		}
+		_, err := e.Plan(context.Background(), PlanRequest{ServerID: "cal", Write: p.write, Paused: func() bool {
+			if pauses++; pauses == 3 && want == "" {
+				e.Servers = servers
+				if err := e.Switch("cal", false, ""); err != nil {
+					t.Error(err)
+				}
+			}
+			return false
+		}})
+		if err == nil || reason(err) != want && want != "" || len(p.inputs) != 0 {
+			t.Errorf("%s: %v, %d calls (looks %d, pauses %d)", name, err, len(p.inputs), looks, pauses)
+		}
+	}
+}
+
+// A call that is known not to be made does not use up the Assistant's one a day.
+func TestARefusedPlanKeepsTheDaysClaim(t *testing.T) {
+	e, p := planEnv(t)
+	var once sync.Once
+	e.fake.set(func() {
+		e.fake.onList = func() {
+			once.Do(func() {
+				if err := e.SetWords("cal", "else"); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+	})
+	if _, err := e.plan(p, false); !errors.Is(err, ErrStale) {
+		t.Fatalf("changed during the list: %v", err)
+	}
+	if got, err := e.plan(p, false); err != nil || got != PlanMade {
+		t.Errorf("the next one: %v, %v", got, err)
+	}
+}
+
+// A list the server calls changed is fetched again before it is used.
+func TestPlanFetchesAChangedListAgain(t *testing.T) {
+	e, p := planEnv(t)
+	var once sync.Once
+	e.fake.set(func() {
+		e.fake.announceList = func() (changed bool) {
+			once.Do(func() {
+				changed, e.fake.tools = true, []string{strings.Replace(searchTool, "finds events", "newer", 1)}
+			})
+			return changed
+		}
+	})
+	if _, err := e.plan(p, true); err != nil {
+		t.Fatal(err)
+	}
+	if in := p.inputs[0]; !strings.Contains(in, "newer") {
+		t.Errorf("input = %s", in)
 	}
 }

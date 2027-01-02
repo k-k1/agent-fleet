@@ -182,6 +182,15 @@ func (s *Service) usableTools(ctx context.Context, srv mcpreg.SourceServer, allo
 		return nil, Failure(reasonOf(err))
 	}
 	defer done()
+	// A list the server has since called changed is fetched again, as before a read.
+	for i := 0; c.ListChanged(); i++ {
+		if i == 2 {
+			return nil, Failure(ReasonFailed) // it does not hold still
+		}
+		if err := c.Reload(ctx); err != nil {
+			return nil, Failure(reasonOf(err))
+		}
+	}
 	return s.usable(c, allowed), nil
 }
 
@@ -281,6 +290,24 @@ func (s *Service) Plan(ctx context.Context, req PlanRequest) (PlanOutcome, error
 	plan := ServerPlan{ServerHash: serverHash(srv.Def), SignIn: srv.SignIn, Calls: []PlannedCall{}}
 	plan.Key = planKey(plan.ServerHash, plan.SignIn, system, in)
 
+	// sendable is the look before the server's text and the words leave. The tenant switch is read
+	// last, after everything that can take a while.
+	sendable := func() error {
+		if paused() {
+			return Failure(ReasonDailyPaused)
+		}
+		if err := s.unchanged(req.ServerID, entry, plan); err != nil {
+			return err
+		}
+		if !s.allowed() {
+			return Failure(ReasonTenantOff)
+		}
+		return nil
+	}
+	// Before the claim, so that a call known not to be made does not use up the day's.
+	if err := sendable(); err != nil {
+		return "", err
+	}
 	outcome, err := s.spend(req, plan.Key, len(tools) > 0)
 	if err != nil || outcome != PlanMade {
 		return outcome, err
@@ -290,12 +317,9 @@ func (s *Service) Plan(ctx context.Context, req PlanRequest) (PlanOutcome, error
 		if err != nil {
 			return "", err
 		}
-		// The last looks before the server's text and the words leave.
-		if err := s.unchanged(req.ServerID, entry, plan); err != nil {
+		// Again: the claim was written since.
+		if err := sendable(); err != nil {
 			return "", err
-		}
-		if paused() {
-			return "", Failure(ReasonDailyPaused)
 		}
 		reply, err := req.Write(ctx, system, string(input))
 		if err != nil {
