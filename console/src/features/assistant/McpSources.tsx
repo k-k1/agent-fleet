@@ -12,7 +12,7 @@ import { fmtDateTime } from "../../lib/intl.ts";
 import { Button } from "../../ui/Button.tsx";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
-import { assistantMain, type Destination } from "./api.ts";
+import { assistantMain, assistantMessage, type Destination, type Found, type SourceProblem } from "./api.ts";
 import { destinationName } from "./FirstMessage.tsx";
 import "./McpSources.css";
 
@@ -43,6 +43,11 @@ interface Server {
   stoppedNotes?: Record<string, string>;
   calls?: PlannedCall[];
   plan?: string;
+  /** Why the present choice reads nothing: "chose_none", "no_read_tool" or "unusable". */
+  planEmpty?: "chose_none" | "no_read_tool" | "unusable";
+  /** Reading tools the model could not be given, and choices of its own that are not made. */
+  planUnusable?: number;
+  planRejected?: number;
 }
 
 interface Servers {
@@ -259,7 +264,7 @@ function Of({ running }: { running: boolean }) {
                 ))}
               </ul>
               {list.servers.some((s) => s.on && !s.vendorChanged) && list.enabled && list.vendor && (
-                <ReadNow planning={list.servers.some((s) => s.plan === "planning")} reload={load} live={live} />
+                <ReadNow servers={list.servers} planning={list.servers.some((s) => s.plan === "planning")} reload={load} live={live} />
               )}
             </>
           )}
@@ -397,7 +402,7 @@ function Card({
               {tMaybe(`asst.src.plan.${s.plan}`) ?? tr("asst.src.plan.failed")}
             </p>
           )}
-          {(s.plan === "failed" || s.plan === "done_today") && (
+          {(s.plan === "failed" || s.plan === "done_today" || s.plan === "unfit" || (!!s.planEmpty && s.plan !== "planning")) && (
             <div className="asstsrc-actions">
               {/* The same text stored again asks for a new choice. */}
               <Button small icon="refresh" disabled={busy || !enabled} onClick={() => void send("api/assistant/servers/words", { serverId: s.id, words: stored })}>
@@ -407,7 +412,15 @@ function Card({
           )}
           <h5 className="asstsrc-sub">{tr("asst.src.reads")}</h5>
           {calls.some((c) => c.note) && <p className="muted ds-note">{tr("asst.src.by_model")}</p>}
-          {calls.length === 0 && s.plan !== "planning" && <p className="muted ds-note">{tr("asst.src.reads_none")}</p>}
+          {calls.length === 0 && s.plan !== "planning" && (
+            <p className={s.planEmpty ? "ds-note asstsrc-warn" : "muted ds-note"}>
+              {s.planEmpty ? tr(`asst.src.empty.${s.planEmpty}`, { n: s.planUnusable ?? 0 }) : tr("asst.src.reads_none")}
+            </p>
+          )}
+          {!!s.planUnusable && s.planEmpty !== "unusable" && s.plan !== "planning" && (
+            <p className="ds-note asstsrc-warn">{tr("asst.src.unusable", { n: s.planUnusable })}</p>
+          )}
+          {!!s.planRejected && s.plan !== "planning" && <p className="ds-note asstsrc-warn">{tr("asst.src.rejected", { n: s.planRejected })}</p>}
           <ul className="asstsrc-list">
             {calls.map((c) => (
               <li key={`${c.tool} ${c.argsText}`} className="asstsrc-call">
@@ -599,41 +612,84 @@ function Undeclared({ server: s, enabled, busy, send, live }: { server: Server; 
   );
 }
 
-/** How often, and how long, the list is read again after a reading was asked for. */
-const READ_POLLS = 10;
+/** How many times, POLL apart, a summary being made is looked at before the button stops waiting. */
+const READ_POLLS = 100;
 
-/** "New summary" from here: what is chosen is read at once, and the Assistant writes about it. */
-function ReadNow({ planning, reload, live }: { planning: boolean; reload(): Promise<void>; live(): boolean }) {
+/** Why a server that is on reads nothing, "" when it reads something or is still being looked at. */
+function emptyReason(s: Server, tr: ReturnType<typeof useT>): string {
+  if (!s.on || s.vendorChanged || s.plan === "planning" || (s.calls?.length ?? 0) > 0) return "";
+  if (s.planEmpty) return tr(`asst.src.empty.${s.planEmpty}`, { n: s.planUnusable ?? 0 });
+  return s.plan ? (tMaybe(`asst.src.plan.${s.plan}`) ?? tr("asst.src.plan.failed")) : "";
+}
+
+type Reading = "" | "reading" | "done" | "nothing" | "slow" | "failed";
+
+/** "New summary" from here: what is chosen is read at once, and the Assistant writes about it. The
+ *  button keeps its progress until the result or the reason is there. */
+function ReadNow({ servers, planning, reload, live }: { servers: Server[]; planning: boolean; reload(): Promise<void>; live(): boolean }) {
   const tr = useT();
-  const [state, setState] = useState<"" | "asking" | "asked" | "failed">("");
-  const [left, setLeft] = useState(0);
+  const [state, setState] = useState<Reading>("");
+  const [problems, setProblems] = useState<SourceProblem[]>([]);
+  // The summary being made, and how often it may still be looked at.
+  const [following, setFollowing] = useState<{ id: string; left: number } | null>(null);
+  const finish = useCallback(
+    async (found?: Found) => {
+      await reload();
+      if (!live()) return;
+      setFollowing(null);
+      setProblems(found?.problems ?? []);
+      setState(!found ? "nothing" : found.state === "failed" ? "failed" : "done");
+    },
+    [reload, live],
+  );
   useEffect(() => {
-    if (left <= 0) return;
-    const t = setTimeout(() => {
+    if (!following) return;
+    const t = setTimeout(async () => {
+      if (!live()) return;
+      // The list too: it says how far the choosing is.
       void reload();
-      setLeft(left - 1);
+      const m = await assistantMessage(following.id).catch(() => null);
+      if (!live()) return;
+      if (m && !("error" in m) && m.found?.state !== "writing") return void finish(m.found);
+      if (following.left > 1) return setFollowing({ id: following.id, left: following.left - 1 });
+      setFollowing(null);
+      setState("slow");
     }, POLL);
     return () => clearTimeout(t);
-  }, [left, reload]);
+  }, [following, reload, live, finish]);
   const ask = async () => {
     if (!live()) return;
-    setState("asking");
+    setState("reading");
+    setProblems([]);
     // Not randomUUID: it needs a secure context.
     const press = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
     const r = await assistantMain(press).catch(() => null);
     if (!live()) return;
     if (!r || "error" in r || r.workspace !== "read") return setState("failed");
-    setState("asked");
-    setLeft(READ_POLLS);
+    const m = r.messages?.find((x) => x.press === press);
+    if (m?.found?.state === "writing") return setFollowing({ id: m.id, left: READ_POLLS });
+    await finish(m?.found);
   };
+  const over = state !== "" && state !== "reading";
+  const reasons = over ? servers.map((s) => ({ server: s, why: emptyReason(s, tr) })).filter((x) => x.why) : [];
   return (
     <div className="asstsrc-now">
-      <Button small icon="sparkle" disabled={planning || state === "asking"} onClick={() => void ask()}>
-        {tr("asst.src.read_now")}
+      <Button small icon={state === "reading" ? "loading" : "sparkle"} disabled={planning || state === "reading"} aria-busy={state === "reading"} onClick={() => void ask()}>
+        {tr(state === "reading" ? "asst.src.reading" : "asst.src.read_now")}
       </Button>
-      <p className={state === "failed" ? "ds-note asstsrc-warn" : "muted ds-note"} role="status">
-        {tr(state === "asked" ? "asst.src.read_asked" : state === "failed" ? "asst.src.read_failed" : "asst.src.read_when")}
-      </p>
+      <div role="status">
+        <p className={state === "failed" ? "ds-note asstsrc-warn" : "muted ds-note"}>{tr(`asst.src.read.${state || "when"}`)}</p>
+        {problems.map((p, i) => (
+          <p key={i} className="ds-note asstsrc-warn asstsrc-line">
+            {tr("asst.src.read.problem", { server: isolate(p.server ?? ""), reason: why(p.reason ?? "") })}
+          </p>
+        ))}
+        {reasons.map((x) => (
+          <p key={x.server.id} className="ds-note asstsrc-warn asstsrc-line">
+            {tr("asst.src.read.problem", { server: isolate(x.server.name), reason: x.why })}
+          </p>
+        ))}
+      </div>
     </div>
   );
 }
