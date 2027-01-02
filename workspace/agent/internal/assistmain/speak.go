@@ -213,7 +213,9 @@ func (r record) told(id string) map[string]bool {
 
 // material is what one call is given.
 type material struct {
-	facts    []Fact
+	facts []Fact
+	// since is the summary before this one, for what of the backlog is new.
+	since    time.Time
 	offers   []Offer
 	extracts []assistfacts.Extract
 	unsure   []Unsure
@@ -274,15 +276,20 @@ func (k *Keeper) speak(id string, to chatx.Destination, pressed bool, in materia
 		m.Said = &Said{State: SaidFailed}
 		// Nobody has read it yet, so its fixed wording leaves out what was hidden meanwhile.
 		if waits := v.hides.inSight(in.facts, k.Now()); verr == nil && len(waits) < len(in.facts) {
-			n := min(len(waits), maxProposals)
-			m.Facts, m.More = waits[:n:n], len(waits)-n
-			if n == 0 {
+			shown := named(waits, in.since)
+			m.Facts, m.More = shown, beyond(waits, shown)
+			if counted(waits) == 0 {
 				m.Hidden = len(in.facts)
 			}
 		}
 	} else {
 		said.From = in.sources(quoted)
-		m.Said, m.Facts, m.More = &said, chosen, len(in.facts)-len(chosen)
+		// A model was told these facts wait. Where "To do" numbers none of them, how things stand is
+		// told in fixed wording, and its words stay on the single proposals.
+		if !in.day && counted(in.facts) == 0 {
+			said.Opening = ""
+		}
+		m.Said, m.Facts, m.More = &said, chosen, beyond(in.facts, chosen)
 	}
 	if err := k.save(rec, nil); err != nil {
 		log.Printf("assistant: summary %s: %v", id, err)
@@ -434,9 +441,14 @@ func (k *Keeper) input(in material) (data string, ids map[string]Fact, quoted bo
 		quoted = true
 	}
 	ids = map[string]Fact{}
-	for i, f := range in.facts {
+	// A day's message is of new events alone, which the choice of a summary is not for.
+	tell := in.facts
+	if !in.day {
+		tell = candidates(in.facts, in.since)
+	}
+	for i, f := range tell {
 		if i == maxTold {
-			out.NotTold = len(in.facts) - i
+			out.NotTold = len(tell) - i
 			break
 		}
 		t := toldFact{ID: "f" + strconv.Itoa(i+1), Kind: clean(f.Kind), Reasons: all(f.Reasons), Title: clean(f.Title), Item: clean(f.Item), Repo: clean(f.Repo),

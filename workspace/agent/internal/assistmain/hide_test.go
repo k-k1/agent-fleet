@@ -98,8 +98,8 @@ func TestASourceThatIsOff(t *testing.T) {
 	f, calls := speaking(t, good)
 	f.own.Sources = []assistfacts.Source{{Name: assistfacts.SourceSessions}, {Name: assistfacts.SourcePullRequests, Read: true}}
 	f.source(assistfacts.SourceSessions, true)
-	v := f.open(Fact{Fact: fact("work_item", "open")})
-	if m := v.Messages[0]; keys(m.Facts) != "pull_request:ready work_item:open" || len(m.Unsure) != 0 {
+	v := f.open(Fact{Fact: fact("work_item", "in_progress")})
+	if m := v.Messages[0]; keys(m.Facts) != "pull_request:ready work_item:in_progress" || len(m.Unsure) != 0 {
 		t.Errorf("message = %+v", m)
 	}
 	f.k.writes.Wait()

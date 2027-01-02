@@ -30,7 +30,7 @@ Click "**Assistant**" at the top of the "**Assistants**" view. The pane has two 
 | Tab | What it shows |
 |---|---|
 | **Conversation** | What the Assistant wrote: a summary each day and messages during the day. The newest 200 messages stay, and each entry says when its state has changed since. |
-| **To do** | Everything that waits, by kind: sessions that need an answer or whose last turn failed, pull requests, working copies with uncommitted or unpushed work, sign-ins that ended, work items, schedules, and message queues. |
+| **To do** | Everything that waits, by kind: sessions that need an answer or whose last turn failed, pull requests, working copies with uncommitted or unpushed work, sign-ins that ended, work items, schedules, and message queues. The tab's number is what waits. Two or more working copies are one line, "**N working copies not cleaned up**", counted as one. A work item that is only open, with no session of yours ever started for it, is not counted and is folded into "**N items not started**" at the end. Open either line to see the rows, with "**Later**" and "**Not needed**". |
 
 What could not be checked is listed under "**Not fully known**". The reload button collects the present state again.
 
@@ -38,7 +38,7 @@ What could not be checked is listed under "**Not fully known**". The reload butt
 
 | Message | When |
 |---|---|
-| Daily summary | At about 08:00 in your time zone, or the hour you choose, while the workspace runs, or else when you first open the pane after that. Before that hour you see the previous summary, if there is one. It names up to three things and how many more there are. |
+| Daily summary | At about 08:00 in your time zone, or the hour you choose, while the workspace runs, or else when you first open the pane after that. Before that hour you see the previous summary, if there is one. It names up to three things and how many more there are, counted as "**To do**" counts them, with at most one working copy. It names items nobody has started only when nothing else waits, or one it first saw in that state after the previous summary. |
 | Message during the day | When something happens: failed checks or a conflict, a pull request that is ready to merge, a sign-in that ended, a failed turn, or a session that has waited for you for 15 minutes. At most five a day, and none from 22:00 to 08:00, unless you change that. |
 | "**New summary**" | When you press it. |
 

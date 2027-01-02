@@ -424,7 +424,7 @@ func (k *Keeper) finish(ctx context.Context) error {
 		m.Said, m.Facts = d.said, d.chosen
 		m.Said.From = d.in.sources(d.quoted)
 	}
-	m.More = len(left) - len(m.Facts)
+	m.More = beyond(left, m.Facts)
 	rec.say(m)
 	if err := k.save(rec, nil); err != nil {
 		return err
