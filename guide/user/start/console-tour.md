@@ -37,6 +37,20 @@ Forms place field descriptions behind an **ⓘ** icon next to the label. Hover o
 
 References to "⚙ Settings" in this guide refer to the screen opened from **"Settings"** in the account menu. Selecting **"User guide"** opens this guide on the documentation site in a new browser tab.
 
+## What signing out removes from the browser
+
+**"Sign out"** in the account menu removes what the Console had kept in this browser about you, in every open Console tab: text you typed and did not send, attachments not sent yet, your settings copy and screen layout. What stays:
+
+- how this screen looks (theme, colors, contrast, pane layout, left pane);
+- which left-pane sections you folded. These records carry your account's address, the tenant and repository names, although another account is not shown them;
+- a few records with no name in them.
+
+The other Console tabs are covered by a sign-out notice, and store nothing until they are reloaded.
+
+The browser is cleared before the server is asked to sign you out, so it is cleared even when that request fails. A tab closed at the very moment you signed out is cleaned up the next time the Console opens.
+
+A sign-out from the sign-up confirmation page (choosing another account there) and a sign-in that expires remove nothing. The latter so that your drafts are there when you sign in again. On a shared computer, sign out.
+
 ## Workspace action bar
 
 | Item | Function |

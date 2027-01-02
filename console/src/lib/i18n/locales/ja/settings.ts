@@ -969,6 +969,9 @@ export const settings = {
   "auth.expired_body": "サインインセッションの有効期限が切れました。作業中のセッションはワークスペース上でそのまま動き続けています（ブラウザのサインイン切れでは停止しません）。",
   "auth.expired_relogin_hint": "再サインインすると、この画面に戻って作業を続けられます。",
   "auth.relogin": "再サインイン",
+  "auth.signed_out_title": "別のタブでログアウトしました",
+  "auth.signed_out_body": "このタブは何も保存しません。続けるには再読み込みしてください。",
+  "auth.signed_out_reload": "再読み込み",
 
   // === サインイン方法が違うテナント（ProviderRequiredModal・docs/log/61 §61.9.4） ===
   "auth.provider_required_title": "このテナントには別のサインインが必要です",

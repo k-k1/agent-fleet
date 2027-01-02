@@ -1,7 +1,9 @@
 // Console entry (docs/log/22 rebuild). Loaded by index.html.
+import "../lib/memberStoreBoot.ts";
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
+import { SignedOutElsewhere } from "../features/auth/SignedOutElsewhere.tsx";
 import { ToastProvider } from "../ui/ToastProvider.tsx";
 import { LaunchDeliveryRecovery } from "../features/repos/LaunchDeliveryRetry.tsx";
 import { ConfirmProvider } from "../ui/ConfirmProvider.tsx";
@@ -57,6 +59,7 @@ createRoot(document.getElementById("root")!).render(
       <ConfirmProvider>
         <PaneHoverProvider>
           <App />
+          <SignedOutElsewhere />
         </PaneHoverProvider>
       </ConfirmProvider>
     </ToastProvider>
