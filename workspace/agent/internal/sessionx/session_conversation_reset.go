@@ -477,8 +477,12 @@ func typeReset(m session.Meta, command string, same func() bool, arm armFunc) (t
 	}
 	disarm, err := arm()
 	if err != nil {
-		if eerr := resetKeys.erase(pane); eerr != nil {
-			log.Printf("reset the conversation of %s: take the command out: %v", m.Name, eerr)
+		// A dialog can have opened while arm waited: the command is taken out only of a box that
+		// still shows it alone. look has erased it already when the conversation changed.
+		if look() == nil {
+			if eerr := resetKeys.erase(pane); eerr != nil {
+				log.Printf("reset the conversation of %s: take the command out: %v", m.Name, eerr)
+			}
 		}
 		return false, err
 	}

@@ -435,12 +435,20 @@ func TestWhatChangesWhileTheNoteIsKeptStopsTheEnter(t *testing.T) {
 		}
 		resetKeys.text = func(string, string) error { return nil }
 		resetKeys.enter = func(string) error { did = append(did, "enter"); return nil }
-		resetKeys.erase = func(string) error { return nil }
+		resetKeys.erase = func(string) error { did = append(did, "erase"); return nil }
+		// A keep that fails presses no key into a dialog either.
+		if _, err := typeReset(session.Meta{Name: "arm"}, "/clear", func() bool { return !moved }, func() (func(), error) {
+			change(&state, &moved)
+			return nil, errors.New("disk full")
+		}); err == nil || slices.Contains(did, "enter") || state != "idle" && slices.Contains(did, "erase") {
+			t.Errorf("%s with a failed keep: err %v, keys %q", name, err, did)
+		}
+		state, moved, did = "idle", false, nil
 		typed, err := typeReset(session.Meta{Name: "arm"}, "/clear", func() bool { return !moved }, func() (func(), error) {
 			change(&state, &moved)
 			return func() { disarmed = true }, nil
 		})
-		if typed || err == nil || !disarmed || len(did) != 0 {
+		if typed || err == nil || !disarmed || slices.Contains(did, "enter") || state != "idle" && len(did) != 0 {
 			t.Errorf("%s: typed %v, err %v, disarmed %v, keys %q", name, typed, err, disarmed, did)
 		}
 	}
