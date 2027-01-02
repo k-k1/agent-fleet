@@ -13,13 +13,16 @@ import { Modal } from "../../ui/Modal.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { subscribeAuthExpired, relogin } from "../../core/auth/authExpired.ts";
 import { confirmDirtyNavigation } from "../editor/dirtyRegistry.ts";
+import { isSignedOutElsewhere } from "../../lib/memberStore.ts";
 
 export function AuthExpiredModal() {
   const tr = useT();
   const [shown, setShown] = useState(false);
   // subscribeAuthExpired fires immediately if the latch already flipped before mount.
   useEffect(() => subscribeAuthExpired(() => setShown(true)), []);
-  if (!shown) return null;
+  // Signed out in another tab: SignedOutElsewhere covers the page, and this dialog's way back would
+  // release the push subscription, which may be the next sign-in's by now.
+  if (!shown || isSignedOutElsewhere()) return null;
   const guardedRelogin = () => {
     void confirmDirtyNavigation("logout").then((proceed) => {
       if (proceed) void releasePushForSignOut().catch(() => {}).then(relogin);

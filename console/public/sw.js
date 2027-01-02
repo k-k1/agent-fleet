@@ -57,6 +57,19 @@ async function handleShare(req) {
   // scope root, with trailing slash — where the app lives; redirect back here.
   const home = self.registration.scope;
   try {
+    // Taken before the form is read: a logout can pass meanwhile, and the share is then of the
+    // generation that ended (console/src/lib/memberStore.ts).
+    const cache = await caches.open(SHARE_CACHE);
+    const pointers = `${self.location.origin}/__afshare__/generation/`;
+    // The newest, in the order of console/src/lib/generation.ts.
+    let mark = "";
+    for (const r of await cache.keys()) {
+      if (!r.url.startsWith(pointers)) continue;
+      const m = r.url.slice(pointers.length);
+      const by = (parseInt(m, 10) || 0) - (parseInt(mark, 10) || 0);
+      if (by > 0 || (by === 0 && m > mark)) mark = m;
+    }
+    const stamp = { "x-af-generation": mark };
     const form = await req.formData();
     const meta = {
       title: form.get("title") || "",
@@ -65,7 +78,6 @@ async function handleShare(req) {
       names: [],
     };
     const files = form.getAll("images").filter((f) => f && typeof f === "object" && f.size);
-    const cache = await caches.open(SHARE_CACHE);
     // A monotonic-ish id without Date.now dependence pitfalls: time is fine here (SW,
     // not a resumable workflow). Kept simple; collisions only matter within a session.
     const id = String(Date.now());
@@ -74,12 +86,12 @@ async function handleShare(req) {
       meta.names.push(f.name || `shared-${i}.png`);
       await cache.put(
         fileKey(id, i),
-        new Response(f, { headers: { "Content-Type": f.type || "application/octet-stream" } }),
+        new Response(f, { headers: { ...stamp, "Content-Type": f.type || "application/octet-stream" } }),
       );
     }
     await cache.put(
       dataKey(id),
-      new Response(JSON.stringify(meta), { headers: { "Content-Type": "application/json" } }),
+      new Response(JSON.stringify(meta), { headers: { ...stamp, "Content-Type": "application/json" } }),
     );
     return Response.redirect(home + "?share=" + id, 303);
   } catch {

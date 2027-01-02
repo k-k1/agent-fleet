@@ -450,7 +450,7 @@ export function TopBar({ toggleNav, toggleLeft, toggleLeftMode }: TopBarProps) {
                           // Drop all client-side state BEFORE bouncing to the CP logout,
                           // so a different account on this browser can't see the prior
                           // user's layout / drafts / tenant selection.
-                          clearLocalState();
+                          await clearLocalState();
                           location.assign(rel("oauth2/logout"));
                         });
                       }}

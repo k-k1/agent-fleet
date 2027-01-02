@@ -634,6 +634,10 @@ func buildMux() *http.ServeMux {
 	mux.Handle("POST /assistant/answer", memberorigin.Require(assistmain.AnswerMaxRequest, http.HandlerFunc(assistmain.HandleAnswer)))
 	mux.Handle("POST /assistant/start", memberorigin.Require(assistmain.StartMaxRequest, http.HandlerFunc(assistmain.HandleStart)))
 	// The MCP servers the member picked as its sources (decision 7), read without a model.
+	mux.HandleFunc("GET /assistant/servers", assistsrc.HandleSwitches)
+	mux.Handle("POST /assistant/servers/switch", memberorigin.Require(assistsrc.MaxRequest, http.HandlerFunc(assistsrc.HandleSwitch)))
+	mux.Handle("POST /assistant/servers/words", memberorigin.Require(assistsrc.MaxRequest, http.HandlerFunc(assistsrc.HandleWords)))
+	mux.Handle("POST /assistant/servers/allow", memberorigin.Require(assistsrc.MaxRequest, http.HandlerFunc(assistsrc.HandleAllow)))
 	mux.HandleFunc("GET /assistant/sources", assistsrc.HandleList)
 	mux.Handle("POST /assistant/sources/tools", memberorigin.Require(assistsrc.MaxRequest, http.HandlerFunc(assistsrc.HandleTools)))
 	mux.Handle("POST /assistant/sources/run", memberorigin.Require(assistsrc.MaxRequest, http.HandlerFunc(assistsrc.HandleRun)))

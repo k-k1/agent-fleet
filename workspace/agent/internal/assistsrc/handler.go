@@ -160,6 +160,89 @@ func (s *Service) handleDelete(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// switchesWire is the answer of GET /assistant/servers. Enabled is the tenant switch.
+type switchesWire struct {
+	Servers []SwitchView `json:"servers"`
+	Enabled bool         `json:"enabled"`
+}
+
+// HandleSwitches is GET /assistant/servers.
+func HandleSwitches(w http.ResponseWriter, r *http.Request) { agent.handleSwitches(w, r) }
+
+// HandleSwitch is POST /assistant/servers/switch {"serverId","on","listed"}: the member's consent.
+func HandleSwitch(w http.ResponseWriter, r *http.Request) { agent.handleSwitch(w, r) }
+
+// HandleWords is POST /assistant/servers/words {"serverId","words"}.
+func HandleWords(w http.ResponseWriter, r *http.Request) { agent.handleWords(w, r) }
+
+// HandleAllow is POST /assistant/servers/allow {"serverId","tool","allow","listed"}: it starts the
+// server.
+func HandleAllow(w http.ResponseWriter, r *http.Request) { agent.handleAllow(w, r) }
+
+func (s *Service) handleSwitches(w http.ResponseWriter, _ *http.Request) {
+	// The member's words are theirs: no cache keeps them.
+	w.Header().Set("Cache-Control", "no-store")
+	list, err := s.Switches()
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, switchesWire{Servers: list, Enabled: s.allowed()})
+}
+
+func (s *Service) handleSwitch(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ServerID string `json:"serverId"`
+		On       *bool  `json:"on"`
+		Listed   string `json:"listed"`
+	}
+	if !signed(w, r, &in) || !stated(w, in.On != nil) {
+		return
+	}
+	s.done(w, s.Switch(in.ServerID, *in.On, in.Listed))
+}
+
+func (s *Service) handleWords(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ServerID string  `json:"serverId"`
+		Words    *string `json:"words"`
+	}
+	if !signed(w, r, &in) || !stated(w, in.Words != nil) {
+		return
+	}
+	s.done(w, s.SetWords(in.ServerID, *in.Words))
+}
+
+func (s *Service) handleAllow(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ServerID string `json:"serverId"`
+		Tool     string `json:"tool"`
+		Allow    *bool  `json:"allow"`
+		Listed   string `json:"listed"`
+	}
+	if !signed(w, r, &in) || !stated(w, in.Allow != nil) {
+		return
+	}
+	s.done(w, s.Allow(r.Context(), in.ServerID, in.Tool, *in.Allow, in.Listed))
+}
+
+// stated refuses a body that leaves out the value to set: absent must not read as "take back".
+func stated(w http.ResponseWriter, ok bool) bool {
+	if !ok {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "the value to set is missing")
+	}
+	return ok
+}
+
+// done answers a change that returns nothing.
+func (s *Service) done(w http.ResponseWriter, err error) {
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // fail answers an error. A reason becomes the code assistant_source_<reason>; anything else that
 // is not the member's own mistake is logged and answered without its text.
 func (s *Service) fail(w http.ResponseWriter, err error) {
@@ -179,7 +262,11 @@ func (s *Service) fail(w http.ResponseWriter, err error) {
 		httpx.WriteErr(w, http.StatusBadRequest, "assistant_source_secret_args", err.Error())
 	case errors.Is(err, ErrFull):
 		httpx.WriteErr(w, http.StatusConflict, "assistant_source_full", err.Error())
-	case errors.Is(err, ErrRequest), errors.Is(err, errArgs), errors.Is(err, errPlaceholder), errors.Is(err, errNoDay):
+	case errors.Is(err, ErrNotOn):
+		httpx.WriteErr(w, http.StatusConflict, "assistant_server_off", err.Error())
+	case errors.Is(err, ErrToolFull):
+		httpx.WriteErr(w, http.StatusConflict, "assistant_server_tools_full", err.Error())
+	case errors.Is(err, ErrRequest), errors.Is(err, ErrWords), errors.Is(err, errArgs), errors.Is(err, errPlaceholder), errors.Is(err, errNoDay):
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", err.Error())
 	default:
 		s.logf("request failed: %v", err)

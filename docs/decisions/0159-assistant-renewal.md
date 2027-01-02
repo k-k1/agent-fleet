@@ -210,6 +210,22 @@ The screen is in Settings > Assistant, over the routes of step 2. Two things wer
 
 The second part of #7665: Muse, the ACP runtimes, agy, opencode and lcpp now take the mark and put an unwritten input back, as the note above says for Codex and Pi. With it the limit of the draft check is closed for every Managed driver (#7661). Two windows stay. opencode asks the mark right before it issues the prompt request, so a change during that request's dial and write is not seen; for an input that can be held it now sets the session's agent and model before the queue judges. lcpp asks it once its history file is held, right before the record is written. A change made by another process is not seen anywhere.
 
+## Note (2027-01-02): the member turns a server on, the Assistant chooses what to read (#7679)
+
+Replaces, in decision 7: that the member picks the server, tool and arguments, runs the call by hand and saves it; that a model never chooses a tool or an argument; that a changed definition, sign-in or tool stops the source until the member runs it again. The hand form goes once the new reading is in place. The first part stores what the member decides; nothing is planned or read from it yet.
+
+The member turns a server on for the Assistant. The switch is its own, off until turned on, bound to the server's definition, and names the vendor that the server's tool definitions, the member's words and what is read will be sent to. Turning it on is the consent: reads then start without a confirmation each time. The member may write, per server, what they want from it.
+
+A reading plan is made for each server by one call without tools. It gets that server's usable tool definitions and that server's words, and never a result of any read, a fact, or anything of another server. The Agent accepts a call only when the tool is usable, the arguments fit its input schema and the limits, and no secret is found in them. Dates are placeholders, filled in at each read. No argument comes from a result: nothing is opened item by item. The first version is to read lists and searches only. What the Agent guarantees is that no argument comes from a result, since the planner never sees one. That a planned call is a list or a search, and not the opening of one item the member's words name, is asked of the planner only, because the Agent cannot tell from a definition what a tool returns, and a model may depart from it. Whether that is enough is for the owner to confirm before anything reads (#7679).
+
+A usable tool declares that it only reads. One that declares nothing is left out until the member allows it, per tool; that consent is bound to the tool's definition and asked again when it changes. One that declares it writes is refused.
+
+A plan is kept until the switch, the words, an allowed tool, the server's definition, the sign-in or a tool's definition changes. Planning the member causes has no small daily quota, quick edits are joined into one call, and a guard of 100 a day in all stops a loop. A plan made again by itself is at most one per server per day. At the guard the screen says so and the old plan keeps being read, as far as it still matches the current consent, definitions and sign-in.
+
+The member sees each planned call (tool and arguments as the Agent holds them, the model's one-line description marked as the model's), when it last ran, and can stop it. A stopped tool is not planned again until the member allows it.
+
+Unchanged: the tenant switch, the pause, the secret scan, the limits on size, time and failures, the check of server, sign-in and tool at each call, servers with a local program or a header read only on Refresh, raw results staying in the Agent, the second call that gets records and no facts, and a launch dialog before any work starts.
+
 ## Note 2027-01-02: the Assistant's messages reach the phone (#7683)
 
 A message of the Assistant is pushed by Web Push under its own origin switch, on unless the member turns it off. The push holds the kind only, never the text. The quiet hours and the daily limit of decision 5 hold because the Agent raises no notification outside them; the Control Plane additionally sends no push for one drained more than 15 minutes after it was written. Its threads stay ordinary sessions.

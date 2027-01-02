@@ -45,6 +45,9 @@ POST /agents/memory/import/apply relay
 POST /agents/memory/snapshots relay
 POST /assistant/answer relay
 POST /assistant/hide relay
+POST /assistant/servers/allow relay
+POST /assistant/servers/switch relay
+POST /assistant/servers/words relay
 POST /assistant/sources/delete relay
 POST /assistant/sources/run relay
 POST /assistant/sources/save relay
