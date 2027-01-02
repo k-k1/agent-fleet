@@ -31,7 +31,7 @@ import { isPaused } from "../projects/api.ts";
 import type { Project } from "../projects/api.ts";
 import { assistantDraft } from "./api.ts";
 import type { Draft, DraftRef } from "./api.ts";
-import { Quote, SourceLink } from "./Found.tsx";
+import { Details, SourceLink } from "./Found.tsx";
 
 // The draft may not be started from any more. The second: the summary that held it has left the record.
 const GONE = ["assistant_draft_lapsed", "assistant_message_not_found"];
@@ -116,11 +116,8 @@ export function DraftLaunch({ target, rev, onClose, onStarted }: { target: Draft
           </div>
         </div>
       )}
-      <p className="ui-field-hint">{tr("asst.main.found.given")}</p>
-      <details className="asstmain-details">
-        <summary>{tr("asst.main.found.details")}</summary>
-        <Quote quote={draft.quote} cut={draft.cut} />
-      </details>
+      {(draft.plain?.title || draft.plain?.text) && <p className="ui-field-hint">{tr("asst.main.found.given")}</p>}
+      <Details plain={draft.plain} />
       <SourceLink link={draft.link} />
     </div>
   );

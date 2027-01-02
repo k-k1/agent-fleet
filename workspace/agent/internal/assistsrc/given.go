@@ -14,7 +14,7 @@ import (
 const maxLink = 500
 
 // linkNames are the members of a record that name its page, most specific first.
-var linkNames = []string{"htmlLink", "html_url", "webLink", "permalink", "url", "link"}
+var linkNames = []string{"htmlLink", "html_url", "webViewLink", "viewUrl", "webLink", "permalink", "url", "link"}
 
 // Item is one record of a usable source. A record with a finding of the scanner is not among them.
 type Item struct {

@@ -99,7 +99,7 @@ type FoundRecord struct {
 	Quote   string `json:"quote"`
 	Cut     bool   `json:"cut,omitempty"`
 	Link    string `json:"link,omitempty"`
-	// Plain is the Agent's readable form of the record; Quote is only what the member may open.
+	// Plain is the Agent's readable form of the record, all the member is shown of it.
 	Plain *assistsrc.Plain `json:"plain,omitempty"`
 	// Line is a model's one line about the record, drawn as plain text. Matters: under what the
 	// member wants from the server. You: only the member can do what it asks.
@@ -782,38 +782,65 @@ func stillRead(given map[string]int64, now map[string]bool) bool {
 // usable are the records the sources give now, by key and version, and the sources; ok is false when that cannot be
 // told, and then every draft has lapsed.
 func (k *Keeper) usable() (map[string]bool, bool) {
+	now, _, ok := k.standing()
+	return now, ok
+}
+
+// standing is usable with each of those records as the stored result gives it now, by formKey: what a
+// record an earlier Agent stored is read from again.
+func (k *Keeper) standing() (map[string]bool, map[string]assistsrc.Item, bool) {
 	if k.MCP == nil {
-		return nil, false
+		return nil, nil, false
 	}
 	items, err := k.MCP.Items(maxItemText)
 	if err != nil {
-		return nil, false
+		return nil, nil, false
 	}
 	// Asked after the records: a source stopped between the two looks takes its records with it.
 	sources, err := k.MCP.Readable()
 	if err != nil {
-		return nil, false
+		return nil, nil, false
 	}
-	out := map[string]bool{}
+	out, forms := map[string]bool{}, map[string]assistsrc.Item{}
 	for _, it := range items {
 		if saved, ok := sources[it.SourceID]; ok && saved == it.SavedAt {
 			out[record1(it).ident()] = true
+			forms[formKey(it.Key, it.Version)] = it
 		}
 	}
 	for id, saved := range sources {
 		out[sourceIdent(id, saved)] = true
 	}
-	return out, true
+	return out, forms, true
 }
+
+// formKey names a record by what it says: the key holds the source's server, tool and arguments.
+func formKey(key, version string) string { return key + "\n" + version }
+
+// reformed is r with the readable form and the link it lacks, from the stored result.
+func reformed(r FoundRecord, forms map[string]assistsrc.Item) FoundRecord {
+	it, ok := forms[formKey(r.Key, r.Version)]
+	if ok && (r.Plain == nil || !r.Plain.Readable()) {
+		r.Plain = &it.Plain
+	}
+	if ok && r.Link == "" {
+		r.Link = it.Link
+	}
+	r.Plain = plainOf(r)
+	return r
+}
+
+// blank reports a record with nothing to show but where it came from.
+func blank(r FoundRecord) bool { return r.Line == "" && (r.Plain == nil || !r.Plain.Readable()) }
 
 // lapse is f as it is shown: without what is only kept, and with no draft of a record that cannot be
 // told to stand as it did.
-func lapse(f Found, now map[string]bool, h hides, at time.Time) *Found {
+func lapse(f Found, now map[string]bool, forms map[string]assistsrc.Item, h hides, at time.Time) *Found {
 	f.Seen, f.Read, f.ReadDone = nil, nil, false
 	stands := stillRead(f.Given, now)
 	f.Given = nil
-	// Records stored without a readable form get one from what was stored of them.
-	f.Listed, f.Others = readable(f.Listed), readable(f.Others)
+	// Records stored without a readable form or a link get them from what was stored of them.
+	f.Listed, f.Others = readable(f.Listed, forms), readable(f.Others, forms)
 	for _, list := range [][]FoundRecord{f.Listed, f.Others} {
 		unsay(list, func(r FoundRecord) bool { return !stillRead(r.LineOf, now) })
 		for i := range list {
@@ -823,7 +850,7 @@ func lapse(f Found, now map[string]bool, h hides, at time.Time) *Found {
 	f.Proposals = slices.Clone(f.Proposals)
 	for i := range f.Proposals {
 		s := &f.Proposals[i]
-		s.Plain = plainOf(s.FoundRecord)
+		s.FoundRecord = reformed(s.FoundRecord, forms)
 		if !stands || !now[s.ident()] {
 			s.Lapsed, s.Prompt = true, ""
 		}
@@ -841,10 +868,10 @@ func plainOf(r FoundRecord) *assistsrc.Plain {
 	return &p
 }
 
-func readable(records []FoundRecord) []FoundRecord {
+func readable(records []FoundRecord, forms map[string]assistsrc.Item) []FoundRecord {
 	records = slices.Clone(records)
 	for i := range records {
-		records[i].Plain = plainOf(records[i])
+		records[i] = reformed(records[i], forms)
 	}
 	return records
 }
@@ -866,10 +893,12 @@ type Draft struct {
 	Title  string `json:"title"`
 	Prompt string `json:"prompt"`
 	// Quote is the part of the record the model was given, as it was when the draft was made.
-	Quote   string `json:"quote"`
-	Cut     bool   `json:"cut,omitempty"`
-	Link    string `json:"link,omitempty"`
-	Version string `json:"version"`
+	Quote string `json:"quote"`
+	Cut   bool   `json:"cut,omitempty"`
+	Link  string `json:"link,omitempty"`
+	// Plain is what the member is shown of the record; Quote is not drawn.
+	Plain   *assistsrc.Plain `json:"plain,omitempty"`
+	Version string           `json:"version"`
 }
 
 // draftOf is the suggestion of message for the record key, when it may be started from: its source
@@ -890,10 +919,11 @@ func (k *Keeper) draftOf(message, key string) (Suggestion, error) {
 		return Suggestion{}, ErrUnknownMessage
 	}
 	s := rec.Messages[i].Found.Proposals[j]
-	now, ok := k.usable()
+	now, forms, ok := k.standing()
 	if !ok || !now[s.ident()] || !stillRead(rec.Messages[i].Found.Given, now) {
 		return Suggestion{}, ErrLapsed
 	}
+	s.FoundRecord = reformed(s.FoundRecord, forms)
 	return s, nil
 }
 
@@ -903,7 +933,7 @@ func (k *Keeper) Draft(message, key string) (Draft, error) {
 	if err != nil {
 		return Draft{}, err
 	}
-	return Draft{Title: s.Title, Prompt: firstPrompt(k.Lang(), s), Quote: s.Quote, Cut: s.Cut, Link: s.Link, Version: s.Version}, nil
+	return Draft{Title: s.Title, Prompt: firstPrompt(k.Lang(), s), Quote: s.Quote, Cut: s.Cut, Link: s.Link, Plain: s.Plain, Version: s.Version}, nil
 }
 
 // recordTask is the whole task of a first prompt about a record. It is fixed wording: a model that
