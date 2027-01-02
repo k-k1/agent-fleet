@@ -855,14 +855,28 @@ func joinPrompt(detail, command, toolUseID, rev string) string {
 	return strings.Join([]string{detail, command, toolUseID, rev}, recordSep)
 }
 
-// pendingPermissionRev is the Rev stored with the pending payload, "" when it has none (written
-// by an older Agent's hook).
-func pendingPermissionRev(sid string) string {
-	v, _ := pendingPerms.Read(sid)
-	if p := strings.SplitN(v, recordSep, 4); len(p) == 4 {
-		return p[3]
+// PermissionPrompt is the pending permission payload as one read of its file found it. Its parts
+// read one by one could be of two prompts.
+type PermissionPrompt struct {
+	// ToolUseID is the last PreToolUse's, which may be a parallel sibling of the call that asked;
+	// "" when none is known.
+	ToolUseID string
+	Rev       string // the record its hook wrote; "" from an older Agent's hook
+	At        time.Time
+}
+
+// ReadPermissionPrompt reads the pending permission prompt's identity.
+func ReadPermissionPrompt(sid string) (PermissionPrompt, bool) {
+	v, at, ok := pendingPerms.ReadAt(sid)
+	if !ok {
+		return PermissionPrompt{}, false
 	}
-	return ""
+	p := PermissionPrompt{At: at}
+	_, _, p.ToolUseID = splitCall(v)
+	if parts := strings.SplitN(v, recordSep, 4); len(parts) == 4 {
+		p.Rev = parts[3]
+	}
+	return p, true
 }
 
 func joinCall(detail, command, toolUseID string) string {
@@ -1036,14 +1050,6 @@ func WritePendingPermissionCommand(sid, message, command string) {
 func WritePendingPermissionCall(sid, message, command, toolUseID string) {
 	st, _ := Read(sid)
 	_ = pendingPerms.Write(sid, joinPrompt(message, command, toolUseID, st.Rev))
-}
-
-// ReadPendingPermissionToolUseID is the tool_use id stored with the pending payload. It comes
-// from the last PreToolUse before the prompt, so with parallel calls it can name a sibling of
-// the call that is really asking: never treat it as proof on its own.
-func ReadPendingPermissionToolUseID(sid string) (string, bool) {
-	_, _, id, _ := ReadPendingPermissionCall(sid)
-	return id, id != ""
 }
 
 // readPendingPermissionAt is ReadPendingPermission with the time that prompt was put.

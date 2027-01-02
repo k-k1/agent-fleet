@@ -6,18 +6,17 @@ import (
 	"time"
 )
 
-func permPrompt(t *testing.T, sid, msg string) (rev string, at time.Time) {
+func permPrompt(t *testing.T, sid, msg string) PermissionPrompt {
 	t.Helper()
 	PublishPermissionPrompt(sid, msg, PersistRev(sid, "permission"))
-	st, _ := Read(sid)
-	at, _ = PendingPermissionAt(sid)
-	return st.Rev, at
+	p, _ := ReadPermissionPrompt(sid)
+	return p
 }
 
 func TestRetirePermissionIf(t *testing.T) {
 	isolate(t)
-	rev, at := permPrompt(t, "rp-ok", "Bash · ls")
-	if !RetirePermissionIf("rp-ok", rev, at) {
+	was := permPrompt(t, "rp-ok", "Bash · ls")
+	if !RetirePermissionIf("rp-ok", was) {
 		t.Fatal("unchanged prompt not retired")
 	}
 	if _, ok := ReadPendingPermission("rp-ok"); ok {
@@ -28,9 +27,9 @@ func TestRetirePermissionIf(t *testing.T) {
 	}
 
 	// Any hook write since the check (working, a turn end) wins.
-	rev, at = permPrompt(t, "rp-rev", "Bash · ls")
+	was = permPrompt(t, "rp-rev", "Bash · ls")
 	Persist("rp-rev", "working")
-	if RetirePermissionIf("rp-rev", rev, at) {
+	if RetirePermissionIf("rp-rev", was) {
 		t.Fatal("retired over a newer status write")
 	}
 	if st, _ := Read("rp-rev"); st.State != "working" {
@@ -39,36 +38,53 @@ func TestRetirePermissionIf(t *testing.T) {
 
 	// The next prompt's hook has persisted "permission" again but not yet written its payload:
 	// the state reads the same, the Rev does not.
-	rev, at = permPrompt(t, "rp-rev2", "Bash · ls")
+	was = permPrompt(t, "rp-rev2", "Bash · ls")
 	Persist("rp-rev2", "permission")
-	if RetirePermissionIf("rp-rev2", rev, at) {
+	if RetirePermissionIf("rp-rev2", was) {
 		t.Fatal("retired over the next prompt's state write")
 	}
 
-	// The same, with the record read after that write: the payload names the earlier record, even
-	// when the two files carry one time.
-	_, at = permPrompt(t, "rp-mixed", "Bash · ls")
-	next := PersistRev("rp-mixed", "permission")
-	if err := os.Chtimes(statusFiles.Path("rp-mixed"), at, at); err != nil {
-		t.Fatal(err)
-	}
-	if RetirePermissionIf("rp-mixed", next, at) {
-		t.Fatal("retired the next prompt's state on the earlier prompt's payload")
-	}
 	// Two hooks interleaved: the earlier prompt's payload lands after the next prompt's state.
 	first := PersistRev("rp-late", "permission")
-	next = PersistRev("rp-late", "permission")
+	Persist("rp-late", "permission")
 	PublishPermissionPrompt("rp-late", "Bash · ls", first)
-	at, _ = PendingPermissionAt("rp-late")
-	if RetirePermissionIf("rp-late", next, at) {
+	was, _ = ReadPermissionPrompt("rp-late")
+	if RetirePermissionIf("rp-late", was) {
 		t.Fatal("retired the next prompt's state on a late payload")
+	}
+	// The next prompt's payload in place of the judged one, both files with one time.
+	was = permPrompt(t, "rp-swap", "Bash · ls")
+	permPrompt(t, "rp-swap", "Bash · rm")
+	if err := os.Chtimes(pendingPerms.Path("rp-swap"), was.At, was.At); err != nil {
+		t.Fatal(err)
+	}
+	if RetirePermissionIf("rp-swap", was) {
+		t.Fatal("retired the next prompt in place of the judged one")
+	}
+	// An older Agent's payload names no record.
+	permPrompt(t, "rp-norev", "Bash · ls")
+	WritePendingPermission("rp-norev", "Bash · ls")
+	was, _ = ReadPermissionPrompt("rp-norev")
+	if RetirePermissionIf("rp-norev", was) {
+		t.Fatal("retired a payload that names no record")
+	}
+
+	// Neither does the record of an older Agent: two empty Revs are no match.
+	if err := statusFiles.Write("rp-norev", SessionStatus{State: "permission"}); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := Read("rp-norev"); st.Rev != "" || st.State != "permission" {
+		t.Fatalf("setup: %+v", st)
+	}
+	if RetirePermissionIf("rp-norev", was) {
+		t.Fatal("retired on two empty Revs")
 	}
 
 	// A newer prompt's payload is not the one answered.
-	rev, at = permPrompt(t, "rp-at", "Bash · ls")
+	was = permPrompt(t, "rp-at", "Bash · ls")
 	time.Sleep(10 * time.Millisecond)
 	WritePendingPermission("rp-at", "Bash · rm -rf build")
-	if RetirePermissionIf("rp-at", rev, at) {
+	if RetirePermissionIf("rp-at", was) {
 		t.Fatal("retired a newer payload")
 	}
 	if _, ok := ReadPendingPermission("rp-at"); !ok {
@@ -82,7 +98,7 @@ func TestRetirePermissionIfNextPromptDuringRetire(t *testing.T) {
 	isolate(t)
 	defer func() { afterCheck = func() {} }()
 	sid := "rp-race"
-	rev, at := permPrompt(t, sid, "Bash · ls")
+	was := permPrompt(t, sid, "Bash · ls")
 	done := make(chan struct{})
 	afterCheck = func() {
 		go func() {
@@ -93,7 +109,7 @@ func TestRetirePermissionIfNextPromptDuringRetire(t *testing.T) {
 		}()
 		time.Sleep(20 * time.Millisecond)
 	}
-	if !RetirePermissionIf(sid, rev, at) {
+	if !RetirePermissionIf(sid, was) {
 		t.Fatal("not retired")
 	}
 	<-done
@@ -111,8 +127,8 @@ func TestRetirePermissionIfKeepsTheFirstTurn(t *testing.T) {
 	const sid = "rp-first"
 	armed(t, sid, false)
 	PersistOpen(sid, "working", "p1")
-	rev, at := permPrompt(t, sid, "Bash · rm")
-	if !RetirePermissionIf(sid, rev, at) {
+	was := permPrompt(t, sid, "Bash · rm")
+	if !RetirePermissionIf(sid, was) {
 		t.Fatal("not retired")
 	}
 	if st, _ := Read(sid); st.PromptID != "p1" {

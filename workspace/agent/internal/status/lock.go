@@ -197,20 +197,19 @@ func PersistWorkingSince(sid string, before SendBaseline, input bool) (rev strin
 }
 
 // RetirePermissionIf retires a permission prompt that closed without a hook: it removes the
-// pending-permission payload and records working, but only while the record is still the write
-// wasRev and the payload is still the one captured at wasAt.
+// pending-permission payload and records working, but only while was is still the payload and the
+// record is still the one was names.
 //
 // working, not idle: only the prompt is known to be over. The turn usually goes on after the
 // denial, and an idle in between makes the next working count as a new turn (it voids the queue's
 // first turn and moves the turn's start). A turn that did end is settled by the pane's idle heal,
 // which looks for a failure or an interruption first.
 //
-// The hook persists the state (under the lock, minting a new Rev) before it writes the prompt's
-// payload, which names that Rev. A payload that names another record is another prompt's, whose
-// own payload is still to come: nothing is retired then. Otherwise the checks and the writes, all
-// under the per-sid lock, leave a newer prompt, a working or a turn end alone. Like PersistIf it
-// gives way on a lock it could not take or held too long.
-func RetirePermissionIf(sid, wasRev string, wasAt time.Time) bool {
+// The hook persists the state (under the lock, minting a new Rev) before it writes the payload that
+// names that Rev. So while the record is the one was names, no newer prompt has begun, and none can
+// until the lock is released: its payload cannot be the one removed. A working or a turn end also
+// changes the Rev. Like PersistIf it gives way on a lock it could not take or held too long.
+func RetirePermissionIf(sid string, was PermissionPrompt) bool {
 	unlock, ok := lockSid(sid)
 	defer unlock()
 	if !ok {
@@ -218,13 +217,10 @@ func RetirePermissionIf(sid, wasRev string, wasAt time.Time) bool {
 	}
 	acquired := time.Now()
 	st, has := Read(sid)
-	if !has || st.Rev != wasRev || st.State != "permission" {
+	if !has || was.Rev == "" || st.Rev != was.Rev || st.State != "permission" {
 		return false
 	}
-	if at, ok := PendingPermissionAt(sid); !ok || !at.Equal(wasAt) {
-		return false
-	}
-	if pendingPermissionRev(sid) != wasRev {
+	if now, ok := ReadPermissionPrompt(sid); !ok || now.Rev != was.Rev || now.ToolUseID != was.ToolUseID || !now.At.Equal(was.At) {
 		return false
 	}
 	afterCheck()

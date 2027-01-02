@@ -18,8 +18,8 @@ func TestPublishPermissionPromptLeavesTheRecord(t *testing.T) {
 	if d, c, _ := ReadPendingPermissionCommand(sid); d != "Bash · echo q" || c != "echo q" {
 		t.Fatalf("not published: %q %q", d, c)
 	}
-	if id, _ := ReadPendingPermissionToolUseID(sid); id != "toolu_q" {
-		t.Errorf("tool_use id: %q", id)
+	if p, _ := ReadPermissionPrompt(sid); p.ToolUseID != "toolu_q" {
+		t.Errorf("tool_use id: %q", p.ToolUseID)
 	}
 	if raw, _ := lastTools.Read(sid); raw != joinCall("Bash · echo q", "echo q", "toolu_q") {
 		t.Errorf("record changed by the publish: %q", raw)
@@ -32,8 +32,8 @@ func TestPublishPermissionPromptLeavesTheRecord(t *testing.T) {
 	// A new call's record is published again.
 	WriteLastToolCall(sid, "Bash · echo q", "echo q", "toolu_q2")
 	PublishPermissionPrompt(sid, "", "")
-	if id, _ := ReadPendingPermissionToolUseID(sid); id != "toolu_q2" {
-		t.Errorf("same text, new call: %q", id)
+	if p, _ := ReadPermissionPrompt(sid); p.ToolUseID != "toolu_q2" {
+		t.Errorf("same text, new call: %q", p.ToolUseID)
 	}
 	// No record at all: the fallback message.
 	PublishPermissionPrompt("s-none", "", "")
@@ -62,8 +62,8 @@ func TestPublishPermissionPromptFailedWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	PublishPermissionPrompt(sid, "", "")
-	if id, _ := ReadPendingPermissionToolUseID(sid); id != "toolu_q" {
-		t.Errorf("retry: %q", id)
+	if p, _ := ReadPermissionPrompt(sid); p.ToolUseID != "toolu_q" {
+		t.Errorf("retry: %q", p.ToolUseID)
 	}
 }
 

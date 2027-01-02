@@ -71,23 +71,23 @@ func surfacePermissionPrompt(pending map[string]any, sid, before string) {
 //     does not parse as a permission dialog either.
 //   - the transcript holds the payload call's tool_result, written after the payload. An older
 //     result is an earlier call's that needed no prompt.
-//   - that result is claude's own denial, which only the asking call gets. For any other result
-//     the payload's id, the last PreToolUse's, may be a parallel sibling's, so no other tracked
-//     call from before the payload may still be open (permissionCallsSettled).
-//   - a pane captured after the result was read draws the main conversation's input box. A dialog replaces it, one
-//     the menu parser cannot read included, and an empty capture is a tmux failure.
+//   - no other tracked call from before the payload is still open (permissionCallsSettled). The
+//     payload's id is the last PreToolUse's, which may be a parallel sibling's. claude's own denial
+//     text is no exception: it proves that call was denied, not that it raised this prompt.
+//   - a pane captured after the result was read draws the main conversation's input box. A dialog
+//     replaces it, one the menu parser cannot read included, and an empty capture is a tmux
+//     failure.
 //
 // Left open: a prompt of a tool with no permtool hook, raised beside a tracked call that finishes
 // later, is told apart by the pane alone. A subagent's denied call is never retired here: its
-// result is in the subagent's own log. RetirePermissionIf keeps a newer prompt, written between
-// these reads and the removal.
+// result is in the subagent's own log. While it is open, or a background call runs, a denied prompt
+// beside it stays too: a stale wait is the safe side.
 func sweepAnsweredPermission(sid, name string, read func() [][]byte) {
-	at, ok := status.PendingPermissionAt(sid)
-	if !ok {
+	prompt, ok := status.ReadPermissionPrompt(sid)
+	if !ok || prompt.ToolUseID == "" {
 		return
 	}
-	st, _ := status.Read(sid)
-	if st.State != "permission" {
+	if st, _ := status.Read(sid); st.State != "permission" || st.Rev != prompt.Rev {
 		return
 	}
 	if _, ok := status.ReadPendingQuestion(sid); ok {
@@ -96,20 +96,18 @@ func sweepAnsweredPermission(sid, name string, read func() [][]byte) {
 	if _, ok := status.ReadPendingPlan(sid); ok {
 		return
 	}
-	id, ok := status.ReadPendingPermissionToolUseID(sid)
-	if !ok {
+	lines := read()
+	if res, _, found := claude.ToolResultWindow(lines, prompt.ToolUseID); !found || !res.After(prompt.At) {
 		return
 	}
-	lines := read()
-	denied, found := claude.ToolResultSince(lines, id, at)
-	if !found || (!denied && !permissionCallsSettled(sid, at, lines)) {
+	if !permissionCallsSettled(sid, prompt.At, lines) {
 		return
 	}
 	pane := capturePermissionPane(tmuxx.SessionPaneID(session.TmuxName(name)))
 	if _, up := claude.ParsePermissionMenu(pane); up || !tmuxx.ClaudeMainComposer(pane) {
 		return
 	}
-	status.RetirePermissionIf(sid, st.Rev, at)
+	status.RetirePermissionIf(sid, prompt)
 }
 
 // sweepListedPermission is sweepAnsweredPermission for a list row. While a prompt is up claude

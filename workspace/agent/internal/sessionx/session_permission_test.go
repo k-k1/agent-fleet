@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -267,9 +268,12 @@ func TestSweepAnsweredPermission(t *testing.T) {
 			calls: func(sid string) { status.NoteCallStart(sid, "") }},
 		{name: "every call ended", toolUseID: id, pane: noDialog, lines: finished, swept: true,
 			calls: func(sid string) { status.NoteCallStart(sid, id) }},
-		// claude's own denial names the asking call, so a background call beside it says nothing.
-		{name: "denied beside a background call", toolUseID: id, pane: noDialog, lines: answered, swept: true,
-			calls: func(sid string) { status.NoteCallStart(sid, "toolu_01Subagent"); status.NoteCallStart(sid, id) }},
+		// B was denied and its id is on the payload, but A, still open, is the one that asked.
+		{name: "denied beside an open call", toolUseID: id, pane: noDialog, lines: answered,
+			calls: func(sid string) { status.NoteCallStart(sid, "toolu_01Asking"); status.NoteCallStart(sid, id) }},
+		// A record stamped long before the prompt can be written after the result.
+		{name: "an old record after the result", toolUseID: id, pane: noDialog, swept: true,
+			lines: append(slices.Clone(answered), []byte(`{"type":"system","timestamp":"2020-01-01T00:00:00Z"}`))},
 		{name: "dialog words in the conversation", toolUseID: id, pane: "● Do you want to keep it?\n" + noDialog, lines: answered, swept: true},
 		{name: "a background agent's input box", toolUseID: id, pane: string(agentView), lines: answered},
 		// A denied call fires no end hook; its result is its end.
@@ -349,6 +353,39 @@ func TestSweepRetiresAPromptTheHooksRecorded(t *testing.T) {
 	sweepAnsweredPermission(sid, "perm-hooks", func() [][]byte { return [][]byte{line} })
 	if st, _ := status.Read(sid); st.State != "working" {
 		t.Fatalf("state %q", st.State)
+	}
+}
+
+// The next prompt's hooks run while the sweep looks at the pane: the prompt it judged is gone, and
+// the new one stays whole.
+func TestSweepLeavesAPromptRaisedMeanwhile(t *testing.T) {
+	for _, late := range []bool{false, true} { // whether B's payload is still to come
+		withTempHome(t)
+		const id = "toolu_01First"
+		sid := permissionSession(t, "perm-next")
+		status.WritePendingPermissionCall(sid, "Bash · a", "a", id)
+		line := []byte(`{"type":"user","timestamp":"` + time.Now().Add(time.Second).UTC().Format(time.RFC3339Nano) +
+			`","message":{"content":[{"type":"tool_result","tool_use_id":"` + id + `","is_error":true}]}}`)
+		prev := capturePermissionPane
+		capturePermissionPane = func(string) string {
+			rev := status.PersistRev(sid, "permission")
+			if !late {
+				status.PublishPermissionPrompt(sid, "Bash · b", rev)
+			}
+			return composerPane
+		}
+		t.Cleanup(func() { capturePermissionPane = prev })
+		sweepAnsweredPermission(sid, "perm-next", func() [][]byte { return [][]byte{line} })
+		if st, _ := status.Read(sid); st.State != "permission" {
+			t.Fatalf("late=%v: the next prompt's state became %q", late, st.State)
+		}
+		want := "Bash · b"
+		if late {
+			want = "Bash · a"
+		}
+		if d, _ := status.ReadPendingPermission(sid); d != want {
+			t.Fatalf("late=%v: payload %q, want %q", late, d, want)
+		}
 	}
 }
 
@@ -448,8 +485,8 @@ func TestPendingPermissionKeepsTheToolUseID(t *testing.T) {
 	sid := "sid-3725"
 	status.WriteLastToolCall(sid, "Bash · echo hi", "echo hi", "toolu_01Keep")
 	applyPendingPayloads(sid, "permission", hookInput{})
-	if id, ok := status.ReadPendingPermissionToolUseID(sid); !ok || id != "toolu_01Keep" {
-		t.Fatalf("id = %q %v", id, ok)
+	if p, ok := status.ReadPermissionPrompt(sid); !ok || p.ToolUseID != "toolu_01Keep" {
+		t.Fatalf("id = %q %v", p.ToolUseID, ok)
 	}
 	if d, cmd, ok := status.ReadPendingPermissionCommand(sid); !ok || d != "Bash · echo hi" || cmd != "echo hi" {
 		t.Fatalf("detail=%q command=%q ok=%v", d, cmd, ok)
