@@ -451,7 +451,7 @@ export const assistant: Record<keyof typeof jaAssistant, string> = {
   "asst.src.undeclared_none": "This server has none.",
   "asst.src.allow": "Allow {tool}",
   "asst.src.saved": "Saved with the earlier form",
-  "asst.src.saved_note": "These are still read until their server is turned on above. They can be deleted.",
+  "asst.src.saved_note": "These are still read until a choice is made for their server above. They can be deleted.",
   "asst.src.why.tenant_off": "MCP sources are turned off for this tenant.",
   "asst.src.why.server_unavailable": "The server was removed or disabled, is no longer offered to the Assistant, or is not signed in.",
   "asst.src.why.server_changed": "The server's definition has changed.",

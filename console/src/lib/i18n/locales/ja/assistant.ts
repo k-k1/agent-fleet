@@ -449,7 +449,7 @@ export const assistant = {
   "asst.src.undeclared_none": "このサーバーにはありません。",
   "asst.src.allow": "{tool} を許可",
   "asst.src.saved": "以前のフォームで保存したもの",
-  "asst.src.saved_note": "上でそのサーバーをオンにするまでは、読み続けます。削除できます。",
+  "asst.src.saved_note": "上でそのサーバーの読むものが選ばれるまでは、読み続けます。削除できます。",
   "asst.src.why.tenant_off": "このテナントでは MCP ソースがオフです。",
   "asst.src.why.server_unavailable": "サーバーが削除・無効化されたか、アシスタントの対象から外れたか、サインインしていません。",
   "asst.src.why.server_changed": "サーバーの定義が変わりました。",
