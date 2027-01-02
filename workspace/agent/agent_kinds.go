@@ -105,6 +105,9 @@ type kindEntryWire struct {
 	// Chat says whether the kind's assistant chat backend is offered: true when it has one and the
 	// policy allows one of the backend's routes. Absent for a kind with no chat backend. Live only.
 	Chat *bool `json:"chat,omitempty"`
+	// AssistantChat is false for a kind whose backend does not run assistant chats although Chat is
+	// true (chatx.ChatOffered): the AI-assist one-shots still use it. Absent with Chat.
+	AssistantChat *bool `json:"assistantChat,omitempty"`
 	// InstructionsReason is instrUnsupportedOf's reason when Instructions is "no".
 	InstructionsReason string `json:"instructionsReason,omitempty"`
 }
@@ -273,6 +276,8 @@ func buildKindCatalog(live bool) kindCatalogWire {
 			if rs, ok := chatRoutes[k]; ok {
 				offered := !hiding || !hide.HidesKind(rs)
 				e.Chat = &offered
+				assistant := offered && chatx.ChatOffered(k)
+				e.AssistantChat = &assistant
 			}
 		}
 		out.Kinds = append(out.Kinds, e)

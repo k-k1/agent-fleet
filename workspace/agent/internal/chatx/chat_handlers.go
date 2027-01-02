@@ -177,7 +177,7 @@ func HandleChatCreate(w http.ResponseWriter, r *http.Request) {
 	default:
 		// Legacy path: plain agent + optional model, generic persona, read-only fleet tools
 		// for claude (mirrors the pre-assistant default).
-		if _, ok := ChatProviders[req.Agent]; !ok {
+		if _, ok := ChatProviders[req.Agent]; !ok || !ChatOffered(req.Agent) {
 			httpx.WriteErr(w, http.StatusBadRequest, errCodeChatAgentUnsupported, "unsupported agent")
 			return
 		}
@@ -342,7 +342,7 @@ func HandleChatPatch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.Agent != nil {
-		if _, ok := ChatProviders[*req.Agent]; !ok {
+		if _, ok := ChatProviders[*req.Agent]; !ok || !ChatOffered(*req.Agent) {
 			httpx.WriteErr(w, http.StatusBadRequest, errCodeChatAgentUnsupported, "unsupported agent")
 			return
 		}

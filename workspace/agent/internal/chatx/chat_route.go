@@ -26,7 +26,7 @@ func routeAvoid(kind, model string) bool {
 // model this conversation would run on it.
 func chatKindUsable(c *ChatConversation, kind string) bool {
 	m := chatRouteModel(c, kind)
-	return headlessAgentAvailable(kind) && !routeAvoid(kind, m) && chatKindAllowed(kind, m)
+	return ChatOffered(kind) && headlessAgentAvailable(kind) && !routeAvoid(kind, m) && chatKindAllowed(kind, m)
 }
 
 // chatKindAllowed reports whether a call on kind's backend with model would pass the credential

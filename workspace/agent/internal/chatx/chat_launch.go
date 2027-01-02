@@ -170,6 +170,8 @@ func streamErrEvent(err error) map[string]any {
 // error.
 func policyErrCode(err error) (int, string) {
 	switch {
+	case errors.Is(err, ErrChatNotOffered):
+		return http.StatusForbidden, "chat_agent_not_offered"
 	case errors.Is(err, ErrSwitchedOff):
 		return http.StatusForbidden, "agent_disabled"
 	case errors.Is(err, routepolicy.ErrUnconfirmed), errors.Is(err, routepolicy.ErrUnrecorded):

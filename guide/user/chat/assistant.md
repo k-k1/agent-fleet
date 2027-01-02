@@ -195,12 +195,11 @@ When set to "**Recommended**", each agent defaults to a fast, low-cost conversat
 | codex | Uses the newest Luna in the model list. |
 | opencode | Uses `opencode-go/glm-5.2` if available, otherwise `opencode/nemotron-3-ultra-free`. |
 | agy | Uses Gemini Hydrogen (Medium) (`gemini-4-hydrogen-medium`), or its newest version in the model list; without one, agy's own default. |
-| cursor | Uses Cursor's own default (`Auto`). |
 | muse | Uses the newest non-contributor model. |
 
 - Hidden models are never selected. If no matching model is available, the CLI's own default is used.
 - Changing these settings does not affect already-started conversations.
-- To check which agent kinds support assistant chat, see the `Usable as the assistant chat` row in [Agents — what each kind can do](../../ref/agents.md). A cursor assistant runs read-only.
+- To check which agent kinds support assistant chat, see the `Usable as the assistant chat` row in [Agents — what each kind can do](../../ref/agents.md). cursor is not offered for assistant chats for now: a chat or custom assistant set to cursor stays readable and runs its next turns on another signed-in agent. With only cursor signed in, sign in to claude, codex, opencode or agy under **⚙ Settings → Agents**.
 - Model pricing and context limits are listed in [Check prices and usage](../agents/usage.md#model-list-prices).
 
 The remaining settings on this tab (auto-responding to session reports, auto-pilot, auto-resuming interrupted turns, and the session output fetch limit) control Fleet Operator behavior ([Adjust the automatic replies](../fleet/operator.md#adjust-the-automatic-replies)).

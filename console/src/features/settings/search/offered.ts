@@ -7,7 +7,7 @@
 // is still empty. The agent policy is answered by the Agent alone, so it applies only while the
 // workspace runs.
 import { useEffect, useState } from "react";
-import { chatOffered, type LiveKinds } from "../../../agents/launchAccess.ts";
+import { assistantChatOffered, chatOffered, type LiveKinds } from "../../../agents/launchAccess.ts";
 import { useTenantStore } from "../../../core/store/tenant.ts";
 import { useWorkspaceStore } from "../../../core/store/workspace.ts";
 import { useSettings } from "../../../lib/settings.ts";
@@ -76,7 +76,7 @@ function agentAllows(item: SettingsItem, by: OfferedBy): boolean {
     return by.off(second) || listed(second, by.catalog!.kinds);
   }
   if ((section === "assistant" && second === "model") || (section === "aiassist" && (second === "short-model" || second === "prose-model"))) {
-    return by.off(third) || chatOffered(third, kinds);
+    return by.off(third) || (section === "assistant" ? assistantChatOffered : chatOffered)(third, kinds);
   }
   if (section !== "credentials") return true;
   const takers = (id: string) => usableBy(CREDENTIAL_USE[id], kinds as Map<string, never>);
