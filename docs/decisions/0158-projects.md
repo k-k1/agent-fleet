@@ -308,4 +308,4 @@ The Agent stamps origin `project`, with the project's name, on the notifications
 
 ## Note 2027-01-02: the Console shows notifications by group (#7683)
 
-The notification center filters by All, Sessions, Projects and Assistant, each with its own unread count and "mark all as read" (by the shown rows' ids). The list carries up to 50 rows of each group, unread first; a project's row carries its name. Settings > Notifications has a second table for projects: an unset cell reads as the ordinary one, and a finished turn below a coordinator starts off, as on the phone. The Assistant needs no table of its own, its notifications being one kind.
+The notification center filters by All, Sessions, Projects and Assistant, each with its own unread count and "mark all as read" (by the shown rows' ids). The list carries each group's 50 newest rows and up to 50 unread ones; a project's row carries its name. Settings > Notifications has a second table for projects: an unset cell reads as the ordinary one, and a finished turn below a coordinator starts off, as on the phone. The Assistant needs no table of its own, its notifications being one kind.

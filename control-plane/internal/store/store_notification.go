@@ -121,32 +121,47 @@ func (s *SQL) CountUnseenNotificationsByOrigin(ctx context.Context, membershipID
 	return out, rows.Err()
 }
 
-// ListNotificationsByGroup is up to perGroup rows of each of the Console's groups, the unseen ones
-// first, newest first overall. One cut over all rows would let a busy group push another's waiting
-// question out of the list.
+// ListNotificationsByGroup is, for each of the Console's groups, its perGroup newest rows and its
+// perGroup newest unseen ones, newest first overall. One cut over all rows would let a busy group push
+// another's waiting question out of the list, and unseen rows alone would hide what has just happened
+// behind old unread ones.
 func (s *SQL) ListNotificationsByGroup(ctx context.Context, membershipID, retainAfter string, perGroup int) ([]Notification, error) {
 	var out []Notification
-	for _, where := range []string{notificationGroup + `='project'`, notificationGroup + `='assistant'`, notificationGroup + ` NOT IN ('project','assistant')`} {
-		rows, err := s.db.QueryContext(ctx, notificationCols+` WHERE membership_id=? AND created_at>=? AND `+where+
-			` ORDER BY CASE WHEN seen_at='' THEN 0 ELSE 1 END, seq DESC LIMIT ?`, membershipID, retainAfter, perGroup)
-		if err != nil {
-			return nil, err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			n, err := scanNotification(rows)
+	have := map[int64]bool{}
+	for _, group := range []string{notificationGroup + `='project'`, notificationGroup + `='assistant'`, notificationGroup + ` NOT IN ('project','assistant')`} {
+		for _, state := range []string{``, ` AND seen_at=''`} {
+			got, err := s.queryNotifications(ctx, notificationCols+` WHERE membership_id=? AND created_at>=? AND `+group+state+
+				` ORDER BY seq DESC LIMIT ?`, membershipID, retainAfter, perGroup)
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, n)
+			for _, n := range got {
+				if !have[n.Seq] {
+					have[n.Seq] = true
+					out = append(out, n)
+				}
+			}
 		}
-		if err := rows.Err(); err != nil {
-			return nil, err
-		}
-		rows.Close()
 	}
 	slices.SortFunc(out, func(a, b Notification) int { return cmp.Compare(b.Seq, a.Seq) })
 	return out, nil
+}
+
+func (s *SQL) queryNotifications(ctx context.Context, query string, args ...any) ([]Notification, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Notification
+	for rows.Next() {
+		n, err := scanNotification(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
 }
 
 func (s *SQL) CountUnseenNotifications(ctx context.Context, membershipID, retainAfter string) (int, error) {

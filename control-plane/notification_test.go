@@ -156,7 +156,7 @@ func TestListNotificationsByGroup(t *testing.T) {
 		t.Errorf("%+v", o)
 	}
 	// A busy group does not push another's rows out of the list, an older Agent's Assistant message is
-	// the Assistant's, and an unseen row comes before newer seen ones of its group.
+	// the Assistant's, and a group's list holds its newest rows and its unseen ones however old.
 	n := store.Notification{EventID: "old", MembershipID: m.ID, Kind: "assistant-message", Payload: "{}", CreatedAt: store.NowTS()}
 	if err := st.InsertNotification(ctx, n); err != nil {
 		t.Fatal(err)
@@ -179,8 +179,20 @@ func TestListNotificationsByGroup(t *testing.T) {
 			t.Fatal("not newest first")
 		}
 	}
-	// a, p, old, and 50 of the ordinary rows: the 10 unseen old ones and the 40 newest seen.
-	if len(byGroup) != 53 || !has["a"] || !has["p"] || !has["old"] || !has["o0"] || !has["o59"] || has["o10"] {
+	// a, p, old, the 50 newest ordinary rows (all seen) and the 10 older unseen ones.
+	if len(byGroup) != 63 || !has["a"] || !has["p"] || !has["old"] || !has["o0"] || !has["o10"] || !has["o59"] {
 		t.Fatalf("%d %v", len(byGroup), has)
+	}
+	// 50 old unread rows do not hide a newer one that was read on arrival.
+	for i := range 50 {
+		add("q"+strconv.Itoa(i), "project", false, "Fleet")
+	}
+	add("done", "project", true, "Fleet")
+	if err := st.MarkNotificationsSeen(ctx, m.ID, []string{"done"}, store.NowTS()); err != nil {
+		t.Fatal(err)
+	}
+	byGroup, err = st.ListNotificationsByGroup(ctx, m.ID, "", 50)
+	if err != nil || byGroup[0].EventID != "done" {
+		t.Fatalf("%v %v", byGroup[0].EventID, err)
 	}
 }

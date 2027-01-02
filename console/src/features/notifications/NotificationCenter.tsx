@@ -82,7 +82,8 @@ export function NotificationCenter() {
   // Badge counts both unseen server notifications and unseen local toast-log entries.
   const unseen = unseenCount + logItems.reduce((n, i) => (i.seen ? n : n + 1), 0);
   const byGroup = unseenByGroup(store);
-  const shownUnseen = filter === "all" ? unseen : byGroup[filter];
+  // Under a filter, what "mark all as read" would mark: the rows shown.
+  const shownIds = items.filter((n) => !n.seen && notificationGroup(n) === filter).map((n) => n.id);
   // Opening the center is NOT an acknowledgement. The same unseen flag now draws the
   // per-session dots (rail rows, background pane tabs, folded nodes), so clearing everything
   // on a glance at the bell would wipe the dot of every session the user never opened —
@@ -93,7 +94,7 @@ export function NotificationCenter() {
     // Under a filter, only what the filter shows: marking what is hidden would be a surprise.
     if (filter !== "all") {
       // By id: exactly the rows on screen, whatever the Control Plane's version.
-      void useNotificationStore.getState().markSeen(undefined, items.filter((n) => !n.seen && notificationGroup(n) === filter).map((n) => n.id));
+      void useNotificationStore.getState().markSeen(undefined, shownIds);
       return;
     }
     if (maxSeq) void useNotificationStore.getState().markSeen(maxSeq);
@@ -135,7 +136,7 @@ export function NotificationCenter() {
           {/* Icon-only: the panel is 380px wide and the voice toggle beside it already
               carries a word. Disabled rather than hidden, so the control does not appear
               and vanish as notifications arrive. */}
-          <Button className="notification-readall" disabled={shownUnseen === 0}
+          <Button className="notification-readall" disabled={filter === "all" ? unseen === 0 : shownIds.length === 0}
             title={tr("noti.mark_all_read")} aria-label={tr("noti.mark_all_read")}
             onClick={markAllSeen}>
             <Icon name="check-all" />

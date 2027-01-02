@@ -73,6 +73,18 @@ describe("the notification center by group", () => {
     expect(s.unseenCount).toBe(11);
   });
 
+  it("counts an older Control Plane's groups by its loaded rows, and keeps its total", async () => {
+    await act(async () => useNotificationStore.setState({ items: [items()[1]], unseenCount: 52, unseenProject: undefined, unseenAssistant: undefined }));
+    expect(filters().map((b) => b.querySelector(".notification-filter-count")?.textContent)).toEqual(["52", undefined, undefined, "1"]);
+    await click(filters()[1]);
+    expect(host.querySelector<HTMLButtonElement>(".notification-readall")!.disabled).toBe(true);
+    await click(filters()[3]);
+    await click(host.querySelector(".notification-readall")!);
+    const s = useNotificationStore.getState();
+    expect(unseenByGroup(s)).toEqual({ sessions: 0, project: 0, assistant: 0 });
+    expect(s.unseenCount).toBe(51);
+  });
+
   it("drops an answer that lands after the store was reset for another tenant", async () => {
     let answer!: (v: object) => void;
     apiJSON.mockImplementationOnce(() => new Promise((r) => (answer = r)));

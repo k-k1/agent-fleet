@@ -357,24 +357,23 @@ let baselineScope = "";
 // seenState marks the rows `matches` names and lowers the counts by them; with `all` no unseen row is
 // left, loaded or not.
 function seenState(s: NotificationState, matches: (n: FleetNotification) => boolean, all: boolean) {
-  const count = (g: NotificationGroup, total: number) => {
-    if (all) return 0;
-    return Math.max(0, total - s.items.filter((n) => !n.seen && matches(n) && notificationGroup(n) === g).length);
-  };
-  const { project, assistant, sessions } = unseenByGroup(s);
-  const next = { sessions: count("sessions", sessions), project: count("project", project), assistant: count("assistant", assistant) };
+  const marked = s.items.filter((n) => !n.seen && matches(n));
+  const left = (total: number, g?: NotificationGroup) =>
+    all ? 0 : Math.max(0, total - marked.filter((n) => !g || notificationGroup(n) === g).length);
   return {
     items: s.items.map((n) => (matches(n) ? { ...n, seen: true } : n)),
-    unseenCount: next.sessions + next.project + next.assistant,
-    ...(s.unseenProject === undefined ? {} : { unseenProject: next.project, unseenAssistant: next.assistant }),
+    unseenCount: left(s.unseenCount),
+    ...(s.unseenProject !== undefined && { unseenProject: left(s.unseenProject, "project") }),
+    ...(s.unseenAssistant !== undefined && { unseenAssistant: left(s.unseenAssistant, "assistant") }),
   };
 }
 
-/** The unseen rows of each group. An older CP counts none apart: its loaded rows are counted. */
+/** The unseen rows of each group. An older CP counts none apart: then all three are its loaded rows,
+ *  since what is past them cannot be told to be anyone's. */
 export function unseenByGroup(s: Pick<NotificationState, "items" | "unseenCount" | "unseenProject" | "unseenAssistant">): Record<NotificationGroup, number> {
   const loaded = (g: NotificationGroup) => s.items.filter((n) => !n.seen && notificationGroup(n) === g).length;
-  const project = s.unseenProject ?? loaded("project");
-  const assistant = s.unseenAssistant ?? loaded("assistant");
+  const { unseenProject: project, unseenAssistant: assistant } = s;
+  if (project === undefined || assistant === undefined) return { sessions: loaded("sessions"), project: loaded("project"), assistant: loaded("assistant") };
   return { project, assistant, sessions: Math.max(0, s.unseenCount - project - assistant) };
 }
 
