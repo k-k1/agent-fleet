@@ -2,6 +2,10 @@ package sessionx
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +24,9 @@ type resetEnv struct {
 	blocked  string
 	stopped  bool
 	resetSID int
+	// confirmed is the conversation the next confirmation names.
+	confirmed string
+	cfg       string
 }
 
 // newResetEnv is a running coordinator with one thing said, its terminal faked.
@@ -28,6 +35,7 @@ func newResetEnv(t *testing.T) *resetEnv {
 	e := &resetEnv{t: t, p: newCoordinatorProbe(t)}
 	cfg := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	e.cfg = cfg
 	e.m = e.p.coordinator(nil)
 	slot := session.UUID(e.m.Dir, e.m.Name)
 	writeLog(t, cfg, slot, "one")
@@ -55,12 +63,19 @@ func newResetEnv(t *testing.T) *resetEnv {
 
 func (e *resetEnv) press(check bool) (outcome, reason string) {
 	e.t.Helper()
-	status, out := e.p.signed(HandleProjectResetConversation, map[string]any{"session": e.m.Name, "check": check})
+	if !check && e.confirmed == "" {
+		e.confirmed = claude.LiveSID(session.UUID(e.m.Dir, e.m.Name))
+	}
+	body := map[string]any{"session": e.m.Name, "check": check, "conversation": e.confirmed}
+	status, out := e.p.signed(HandleProjectResetConversation, body)
 	if status != 200 {
 		e.t.Fatalf("%d %v", status, out)
 	}
 	outcome, _ = out["outcome"].(string)
 	reason, _ = out["reason"].(string)
+	if c, ok := out["conversation"].(string); ok {
+		e.confirmed = c
+	}
 	return outcome, reason
 }
 
@@ -130,7 +145,7 @@ func TestWhenAResetIsRefused(t *testing.T) {
 
 	codex := e.m
 	codex.Kind, codex.Driver = session.KindCodex, session.DriverManaged
-	if got := resetConversation(codex, false); got.Outcome != resetUnsupported || len(e.typed) != 0 {
+	if got := resetConversation(codex, false, ""); got.Outcome != resetUnsupported || len(e.typed) != 0 {
 		t.Errorf("codex: %+v", got)
 	}
 	other := session.Meta{Name: "plain", Kind: session.KindClaude, Dir: t.TempDir()}
@@ -145,12 +160,91 @@ func TestTwoResetsAtOnceTypeOne(t *testing.T) {
 	var second conversationResetWire
 	e.onType = func() (bool, error) {
 		done := make(chan struct{})
-		go func() { second = resetConversation(e.m, false); close(done) }()
+		go func() { second = resetConversation(e.m, false, ""); close(done) }()
 		<-done
 		return take()
 	}
 	e.want(false, resetDone, "", 1)
 	if second.Outcome != resetRefused || second.Reason != resetBusy {
 		t.Errorf("the second: %+v", second)
+	}
+}
+
+// A dialog opened before a reset confirms nothing about the conversation after it.
+func TestAnOldConfirmationDoesNotResetTheNewConversation(t *testing.T) {
+	e := newResetEnv(t)
+	e.want(true, resetReady, "", 0)
+	old := e.confirmed
+	e.want(false, resetDone, "", 1) // the other tab
+	writeLog(t, e.cfg, clearedSID, "said since")
+	e.confirmed = old
+	e.want(false, resetRefused, resetChanged, 1)
+}
+
+// Nothing is typed when the note that keeps it from being typed twice cannot be written or read, or
+// when the conversation cannot be read.
+func TestAResetThatCannotBeSureTypesNothing(t *testing.T) {
+	e := newResetEnv(t)
+	slot := session.UUID(e.m.Dir, e.m.Name)
+	note := agents.NewSidStore("claude-reset-typed").Path(slot)
+	if err := os.MkdirAll(filepath.Join(note, "in-the-way"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	e.want(false, resetRefused, resetNotReady, 0)
+	if err := os.RemoveAll(note); err != nil {
+		t.Fatal(err)
+	}
+	writeLog(t, e.cfg, slot, "one")
+	path := filepath.Join(e.cfg, "projects", "-tmp-repo", slot+".jsonl")
+	if err := os.WriteFile(path, []byte(`{"type":"user","mess`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.want(false, resetRefused, resetNotReady, 0)
+}
+
+// The real typing over a fake pane: Enter goes only into a box that holds the command alone, and the
+// member's keys wait until then.
+func TestTheEnterOfAResetNeedsTheCommandAlone(t *testing.T) {
+	box := func(draft string) string {
+		rule := strings.Repeat("\u2500", 40)
+		return rule + "\n\u276f " + draft + "\n" + rule + "\n  \u23f5\u23f5 bypass permissions on (shift+tab to cycle)\n"
+	}
+	m := session.Meta{Name: "typing", Kind: session.KindClaude, Dir: t.TempDir()}
+	old := resetKeys
+	t.Cleanup(func() { resetKeys = old })
+	var screen, state string
+	var read bool
+	var did []string
+	resetKeys.pane = func(string) string { return "%1" }
+	resetKeys.blocker = func(session.Meta) string { return "" }
+	resetKeys.state = func(session.Meta) string { return state }
+	resetKeys.pause = func(string) {}
+	resetKeys.screen = func(string) (string, bool) {
+		if typingGate(m.Name).TryRLock() {
+			t.Error("the terminal takes keys while the command is in the box")
+		}
+		return screen, read
+	}
+	resetKeys.text = func(string, string) error { did = append(did, "text"); return nil }
+	resetKeys.enter = func(string) error { did = append(did, "enter"); return nil }
+	resetKeys.erase = func(string) error { did = append(did, "erase"); return nil }
+	for _, tc := range []struct {
+		name, screen, state string
+		read                bool
+		want                []string
+	}{
+		{"alone", box("/clear"), "idle", true, []string{"text", "enter"}},
+		{"unreadable", "", "idle", false, []string{"text"}},
+		{"more in the box", box("/clear and this"), "idle", true, []string{"text"}},
+		{"a dialog instead of the box", "Do you want to proceed?\n\u276f 1. Yes\n", "idle", true, []string{"text"}},
+		{"a permission asked", box("/clear"), "permission", true, []string{"text", "erase"}},
+	} {
+		screen, state, read, did = tc.screen, tc.state, tc.read, nil
+		typed, _ := typeReset(m, "/clear")
+		if !slices.Equal(did, tc.want) || typed != slices.Contains(tc.want, "enter") {
+			t.Errorf("%s: did %q, typed %v", tc.name, did, typed)
+		}
+		release := HoldTyping(m.Name) // free again
+		release()
 	}
 }

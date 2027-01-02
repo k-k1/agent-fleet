@@ -18,6 +18,7 @@ const REFUSED: Record<string, MsgKey> = {
   draft: "pjx.reset_draft",
   outdated: "pjx.reset_outdated",
   not_coordinator: "pjx.reset_not_coordinator",
+  changed: "pjx.reset_changed",
 };
 
 type Answer = Awaited<ReturnType<typeof resetConversation>>;
@@ -45,7 +46,7 @@ export async function resetFlow(session: string): Promise<void> {
   const waiting = check.queued ? " " + t("pjx.reset_queued", { n: check.queued }) : "";
   const ok = await askConfirm({ title: t("pjx.reset_title"), body: t("pjx.reset_body") + waiting, confirmLabel: t("pjx.reset"), danger: false });
   if (!ok || scope !== foldScopeKey()) return;
-  const res = await resetConversation(session, false);
+  const res = await resetConversation(session, false, check.conversation);
   if (scope !== foldScopeKey()) return;
   tell(res);
   await useSessionsStore.getState().refresh();

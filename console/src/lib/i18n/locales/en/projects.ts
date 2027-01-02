@@ -133,6 +133,7 @@ export const projects: Record<keyof typeof jaProjects, string> = {
   "pjx.reset_asking": "It is waiting for your answer. Answer or dismiss that first.",
   "pjx.reset_draft": "The terminal's input box has unsent text. Send or clear it first.",
   "pjx.reset_outdated": "This coordinator was started before an update. Stop it and resume it, then reset.",
+  "pjx.reset_changed": "The conversation changed since you were asked. Press the button again.",
   "pjx.reset_not_coordinator": "This session is no longer the coordinator of a project.",
   "pjx.reset_not_ready": "The session is not at its input box. Open its terminal to check.",
   "pjx.reset_unsupported": "Resetting is not available yet for this kind of session.",

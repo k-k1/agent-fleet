@@ -23,25 +23,26 @@ func (agentImpl) ResetCommand() string { return "/clear" }
 
 func (agentImpl) ConversationID(m session.Meta) string { return LiveSID(session.UUID(m.Dir, m.Name)) }
 
-func (agentImpl) ConversationEmpty(m session.Meta) bool {
-	lines, _, _ := TranscriptRead(session.UUID(m.Dir, m.Name))
-	return !HasConversation(lines)
+func (agentImpl) ConversationEmpty(m session.Meta) (bool, bool) {
+	lines, ok := TranscriptLinesChecked(LiveSID(session.UUID(m.Dir, m.Name)))
+	return ok && !HasConversation(lines), ok
 }
 
 func (agentImpl) ResetReported(m session.Meta) bool {
 	return resetHooked.Read(session.UUID(m.Dir, m.Name)) != ""
 }
 
-func (agentImpl) ResetTyped(m session.Meta) string {
-	return resetTyped.Read(session.UUID(m.Dir, m.Name))
+func (agentImpl) ResetTyped(m session.Meta) (string, error) {
+	return resetTyped.Lookup(session.UUID(m.Dir, m.Name))
 }
 
-func (agentImpl) NoteResetTyped(m session.Meta, conversation string) {
-	if slot := session.UUID(m.Dir, m.Name); conversation == "" {
+func (agentImpl) NoteResetTyped(m session.Meta, conversation string) error {
+	slot := session.UUID(m.Dir, m.Name)
+	if conversation == "" {
 		resetTyped.Remove(slot)
-	} else {
-		resetTyped.Write(slot, conversation)
+		return nil
 	}
+	return resetTyped.Put(slot, conversation)
 }
 
 // noteResetLaunch is BuildLaunch's part: what the new process reports, and nothing on its way.

@@ -301,6 +301,7 @@ func gatedInput(name string, done *atomic.Bool, write func(), b []byte) bool {
 	if !sessionx.NotePersonActInput(name, b) {
 		return true // could not be ordered against a retire in time: the bytes are dropped, the socket stays
 	}
+	defer sessionx.HoldTyping(name)() // a reset's command is alone in the box until its Enter
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	lease, err := lifegate.Enter(ctx, name)

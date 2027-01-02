@@ -545,6 +545,7 @@ func (c *inputRun) sendKeys() {
 		return
 	}
 	defer release()
+	defer HoldTyping(name)()
 	send := beginSend(name)
 	defer send.done()
 	submitsNothing := emptyEnter(send, pane, keys)
@@ -626,6 +627,7 @@ func (c *inputRun) sendSeq() {
 		return
 	}
 	defer release()
+	defer HoldTyping(name)()
 	send := beginSend(name)
 	defer send.done()
 	submitsNothing := emptyEnter(send, pane, seqKeys)

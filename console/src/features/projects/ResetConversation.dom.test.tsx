@@ -21,11 +21,11 @@ const answer = (over: object) => ({ session: "s", outcome: "ready", ...over });
 
 describe("resetFlow", () => {
   it("asks, says what waits, and resets once confirmed", async () => {
-    reset.mockResolvedValueOnce(answer({ queued: 2 })).mockResolvedValueOnce(answer({ outcome: "done" }));
+    reset.mockResolvedValueOnce(answer({ queued: 2, conversation: "c1" })).mockResolvedValueOnce(answer({ outcome: "done" }));
     askConfirm.mockResolvedValue(true);
     await resetFlow("s");
     expect(askConfirm.mock.calls[0][0].body).toBe(`${t("pjx.reset_body")} ${t("pjx.reset_queued", { n: 2 })}`);
-    expect(reset.mock.calls).toEqual([["s", true], ["s", false]]);
+    expect(reset.mock.calls).toEqual([["s", true], ["s", false, "c1"]]);
     expect(toast).toHaveBeenCalledWith(t("pjx.reset_done"), { kind: "success" });
   });
 
