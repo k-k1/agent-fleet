@@ -260,8 +260,8 @@ func (c *ChatConversation) afToolsEnabled() bool {
 // chat — only when the assistant granted af_write (docs/log/19 Q2 opt-in).
 func (c *ChatConversation) AFWriteEnabled() bool { return c.Tools == assistants.ToolsAFWrite }
 
-// chatOutputRule is appended to every chat's system prompt. The file/shell tools are hard-
-// disallowed (chatToolLimits), so a write attempt just fails — this steers the model away
+// chatOutputRule is appended to every chat's system prompt. A chat has no tool that writes a
+// file or runs a command (chatToolLimits), so an attempt just fails — this steers the model away
 // from even trying (it otherwise tends to "save the result to a file" at the end of a big
 // task, then fail) and to always return the full result as chat text.
 //
