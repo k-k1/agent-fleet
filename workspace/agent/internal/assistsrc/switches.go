@@ -90,6 +90,11 @@ type SwitchView struct {
 	StoppedNotes map[string]string `json:"stoppedNotes,omitempty"`
 	Calls        []PlannedView     `json:"calls,omitempty"`
 	Plan         string            `json:"plan,omitempty"`
+	// PlanEmpty says why the present plan reads nothing; PlanUnusable counts the reading tools the
+	// model could not be given, PlanRejected its choices that are not made.
+	PlanEmpty    string `json:"planEmpty,omitempty"`
+	PlanUnusable int    `json:"planUnusable,omitempty"`
+	PlanRejected int    `json:"planRejected,omitempty"`
 }
 
 // Errors of the member's own request about a server.
@@ -232,7 +237,7 @@ func (s *Service) Switches() ([]SwitchView, error) {
 	if err != nil {
 		return nil, err
 	}
-	calls, state, err := s.plannedViews(all)
+	calls, state, counts, err := s.plannedViews(all)
 	if err != nil {
 		return nil, err
 	}
@@ -242,7 +247,9 @@ func (s *Service) Switches() ([]SwitchView, error) {
 		sv := switchView(v, all[v.ID], f.Servers[v.ID])
 		sv.VendorChanged = sv.On && known && f.Servers[v.ID].Vendor != now
 		if sv.On {
+			c := counts[v.ID]
 			sv.Calls, sv.Plan = calls[v.ID], state[v.ID]
+			sv.PlanEmpty, sv.PlanUnusable, sv.PlanRejected = c.empty, c.unusable, c.rejected
 		}
 		out = append(out, sv)
 	}

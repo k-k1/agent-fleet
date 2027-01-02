@@ -417,15 +417,18 @@ func providerPolicy(v json.RawMessage) bool {
 		return len(v) > 0 && string(v) != "null" && string(v) != "[]"
 	}
 	for _, r := range rules {
-		var action string
-		if json.Unmarshal(r["action"], &action) != nil {
-			return true
-		}
-		if strings.Contains(action, "*") || strings.HasPrefix(action, "provider") {
+		var action any
+		if json.Unmarshal(r["action"], &action) != nil || reachesProvider(map[string]any{"action": action}) {
 			return true
 		}
 	}
 	return false
+}
+
+// reachesProvider reports whether one policies rule can reach provider.use.
+func reachesProvider(rule map[string]any) bool {
+	action, ok := rule["action"].(string)
+	return !ok || strings.Contains(action, "*") || strings.HasPrefix(action, "provider")
 }
 
 // --- the route's model menu ------------------------------------------------------------------

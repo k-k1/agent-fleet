@@ -670,8 +670,15 @@ func (codexChat) Send(ctx context.Context, c *ChatConversation, prompt string) (
 	return reply, nil
 }
 
+// codexChatOffFeatures are the codex features a chat runs without.
+var codexChatOffFeatures = []string{"apps", "plugins", "multi_agent", "image_generation"}
+
 func codexChatBaseArgs() []string {
-	return []string{"-a", "never", "-s", "read-only", "exec", "--json", "--skip-git-repo-check", "--color", "never", "-C", chatWorkdir()}
+	args := []string{"-a", "never", "-s", "read-only"}
+	for _, f := range codexChatOffFeatures {
+		args = append(args, "--disable", f)
+	}
+	return append(args, "exec", "--json", "--skip-git-repo-check", "--color", "never", "-C", chatWorkdir())
 }
 
 // chatCodexHome prepares the chat-only CODEX_HOME — the codex analog of claude's
@@ -826,9 +833,12 @@ func (opencodeChat) Send(ctx context.Context, c *ChatConversation, prompt string
 	spec := opencode.CurrentLaunch()
 	// Under a restriction the run is isolated like the shared serve (opencode.RunPolicyEnv); a
 	// run it refuses is a policy refusal, before any ledger row.
-	env, err := pin.Env(envWith(append(spec.Env(), opencodeConfigEnv(opencodeChatConfig(c))...)...), dir)
+	env, err := pin.ChatEnv(opencodeChatProcessEnv(spec.Env(), opencodeChatEnv(c)))
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", ErrRoutePolicy, err)
+	}
+	if env, err = opencodeChatIsolate(env); err != nil {
+		return "", err
 	}
 	ctx, done := trackCall(ctx, &call, time.Now())
 	defer done(&err)
@@ -883,20 +893,38 @@ func (opencodeChat) Send(ctx context.Context, c *ChatConversation, prompt string
 	return reply, nil
 }
 
-// opencodeChatPolicy is the chat contract every opencode chat run carries: file edits
-// and shell denied — the opencode analog of chatToolLimits. It rides BOTH config files
-// below because either one can be the only config a run gets: opencodeChatDir falls
-// back to the shared workdir (no project config) and opencodeChatConfig returns ""
-// without an af grant.
+// opencodeChatPolicy denies file edits and shell: the posture of opencode one-shots.
 //
 // Measured on 1.18.7 (`opencode debug config`, pinned by opencode_contract_test.go): opencode
 // MERGES every config source rather than letting one replace the others, and on a key
 // collision the nearest project config wins — precedence is
-// project(opencode.json) > OPENCODE_CONFIG > global(~/.config/opencode). Carrying the
-// same posture in both files is therefore consistent, never contradictory: a chat's
-// deny also beats whatever the user's global opencode config says.
+// project(opencode.json) > OPENCODE_CONFIG > global(~/.config/opencode).
 func opencodeChatPolicy() map[string]any {
 	return map[string]any{"edit": "deny", "bash": "deny"}
+}
+
+// opencodeChatTools are the opencode permissions a chat allows. The rest is denied, so a tool a
+// new CLI version adds is off until it is chosen.
+var opencodeChatTools = []string{
+	"read", "glob", "grep", // knowledge directories and attached files
+	"external_directory",    // they are outside the chat's working directory
+	"websearch", "webfetch", // looking something up, reading a page the member names
+	"execute",                                                   // MCP tools are called from it
+	"opencode_list_mcp_resources", "opencode_read_mcp_resource", // an attached server's resources
+}
+
+// opencodeChatPermission is the permission block of a chat with these MCP servers. A denied tool
+// is not offered at all (measured on 2.7.0). "*" sorts before every other key, and that order
+// matters: the later rule wins.
+func opencodeChatPermission(servers map[string]any) map[string]any {
+	perm := map[string]any{"*": "deny", "edit": "deny", "bash": "deny"}
+	for _, t := range opencodeChatTools {
+		perm[t] = "allow"
+	}
+	for name := range servers {
+		perm[name+"_*"] = "allow"
+	}
+	return perm
 }
 
 // opencodeRunArgs is the head of every headless `opencode run` af starts. `run` has no --dir
@@ -940,6 +968,16 @@ func opencodeHardDenyPolicies() []any {
 	return out
 }
 
+func addHardDenyPolicies(cfg map[string]any) {
+	exp, _ := cfg["experimental"].(map[string]any)
+	if exp == nil {
+		exp = map[string]any{}
+	}
+	pol, _ := exp["policies"].([]any)
+	exp["policies"] = append(pol, opencodeHardDenyPolicies()...)
+	cfg["experimental"] = exp
+}
+
 // opencodeInlineConfig is the config file's JSON for OPENCODE_CONFIG_CONTENT with the hard
 // deny policies added to its experimental block; "" when the file cannot be read as an object.
 func opencodeInlineConfig(path string) string {
@@ -951,13 +989,7 @@ func opencodeInlineConfig(path string) string {
 	if json.Unmarshal(b, &cfg) != nil || cfg == nil {
 		return ""
 	}
-	exp, _ := cfg["experimental"].(map[string]any)
-	if exp == nil {
-		exp = map[string]any{}
-	}
-	pol, _ := exp["policies"].([]any)
-	exp["policies"] = append(pol, opencodeHardDenyPolicies()...)
-	cfg["experimental"] = exp
+	addHardDenyPolicies(cfg)
 	out, err := json.Marshal(cfg)
 	if err != nil {
 		return ""
@@ -999,11 +1031,11 @@ func opencodeChatDir(c *ChatConversation) string {
 			grant = "write"
 		}
 	}
+	servers := mcpreg.OpencodeServers(c.mcpServersFor(session.KindOpencode))
 	cfg := map[string]any{
 		"$schema":    "https://opencode.ai/config.json",
-		"permission": opencodeChatPolicy(),
+		"permission": opencodeChatPermission(servers),
 	}
-	servers := mcpreg.OpencodeServers(c.mcpServersFor(session.KindOpencode))
 	if len(servers) > 0 {
 		cfg["mcp"] = servers
 	}
@@ -1021,62 +1053,130 @@ func opencodeChatDir(c *ChatConversation) string {
 	return dir
 }
 
-// opencodeChatConfig writes this conversation's own opencode config and returns its
-// path for OPENCODE_CONFIG (honored by opencode 1.18.5 — verified live: a server
-// defined only in the env-pointed file shows up connected in `opencode mcp list`).
+// opencodeChatConfigMap is this conversation's own opencode config: the chat permissions, the
+// attached registry servers (docs/log/48 §7) and, with an af grant, the af server.
 //
-// It exists because opencode's config is per FILE and the af MCP server must carry
-// `--conv <id>`: without it mcp-stdio has no conversation to attach report_to to, so
-// create_session / send_to_session arm no report and the operator never gets the
-// session report (【セッション報告】) it is told to wait for (docs/log/30). claude/codex/agy
-// pass --conv in their own per-conversation config; opencode has nowhere else to put it,
-// because its only other config is the per-GRANT project dir shared by every conversation.
-//
-// Pointing OPENCODE_CONFIG at a per-conversation file keeps --dir (the session's
-// project identity) untouched, so existing conversations resume normally. Returns ""
-// when the conversation holds no af grant, or when the file can't be written — the
-// run then falls back to the project config (policy intact, registry servers intact,
-// no af tools).
-//
-// The attached registry servers (docs/log/48 §7) ride here as well as in the project
-// config, for the same reason the policy does: opencodeChatDir degrades to the shared
-// chat workdir when it can't prepare its dir, and that fallback has no project config
-// at all — this file is then the only thing standing between the conversation and a
-// turn with none of its servers. Under the measured merge the project copy wins the
-// collision, but both are built from the same conversation, so they agree.
+// The af server must carry `--conv <id>`: without it mcp-stdio has no conversation to attach
+// report_to to, so create_session / send_to_session arm no report and the operator never gets
+// the session report (【セッション報告】) it is told to wait for (docs/log/30). That is per
+// conversation, so it cannot live in the per-GRANT project dir.
+func opencodeChatConfigMap(c *ChatConversation) map[string]any {
+	servers := mcpreg.OpencodeServers(c.mcpServersFor(session.KindOpencode))
+	if c.afToolsEnabled() && paths.ValidIDSegment(c.ID) {
+		mcpArgs := []string{paths.ExePath(), "mcp-stdio"}
+		if c.AFWriteEnabled() {
+			// --conv rides the write grant only: it exists for report_to / origin_conv,
+			// which are write-side plumbing (mcp_stdio.go).
+			mcpArgs = append(mcpArgs, "--write", "--conv", c.ID)
+		}
+		mcpArgs = append(mcpArgs, mcpreg.BrowserUnavailableArgs()...)
+		servers["af"] = map[string]any{"type": "local", "command": mcpArgs, "enabled": true}
+	}
+	// The chat moves opencode's XDG_CONFIG_HOME (opencodeChatIsolate) and a local server
+	// inherits it, so give servers the member's own one back.
+	for _, v := range servers {
+		e, _ := v.(map[string]any)
+		if e["type"] != "local" {
+			continue
+		}
+		env, _ := e["environment"].(map[string]any)
+		if env == nil {
+			env = map[string]any{}
+			e["environment"] = env
+		}
+		if _, ok := env["XDG_CONFIG_HOME"]; !ok {
+			env["XDG_CONFIG_HOME"] = memberXDGConfigHome()
+		}
+	}
+	cfg := map[string]any{
+		"$schema":    "https://opencode.ai/config.json",
+		"permission": opencodeChatPermission(servers),
+	}
+	if len(servers) > 0 {
+		cfg["mcp"] = servers
+	}
+	return cfg
+}
+
+func memberXDGConfigHome() string {
+	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" {
+		return x
+	}
+	return filepath.Join(paths.HomeDir(), ".config")
+}
+
+// opencodeChatConfig writes opencodeChatConfigMap for OPENCODE_CONFIG and returns its path, ""
+// without an af grant or when it cannot be written. The run itself is configured by
+// opencodeChatEnv's inline copy.
 func opencodeChatConfig(c *ChatConversation) string {
 	if !c.afToolsEnabled() || !paths.ValidIDSegment(c.ID) {
 		return ""
 	}
 	dir := filepath.Join(paths.AgentStateDir(), "chat-wd", "opencode-conv")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		log.Printf("opencode chat config: %v (af tools unavailable this turn)", err)
+		log.Printf("opencode chat config: %v", err)
 		return ""
 	}
-	mcpArgs := []string{paths.ExePath(), "mcp-stdio"}
-	if c.AFWriteEnabled() {
-		// --conv rides the write grant only: it exists for report_to / origin_conv,
-		// which are write-side plumbing (mcp_stdio.go).
-		mcpArgs = append(mcpArgs, "--write", "--conv", c.ID)
-	}
-	mcpArgs = append(mcpArgs, mcpreg.BrowserUnavailableArgs()...)
-	servers := mcpreg.OpencodeServers(c.mcpServersFor(session.KindOpencode))
-	servers["af"] = map[string]any{"type": "local", "command": mcpArgs, "enabled": true}
-	cfg := map[string]any{
-		"$schema":    "https://opencode.ai/config.json",
-		"permission": opencodeChatPolicy(),
-		"mcp":        servers,
-	}
-	b, err := json.MarshalIndent(cfg, "", "  ")
+	b, err := json.MarshalIndent(opencodeChatConfigMap(c), "", "  ")
 	if err != nil {
 		return ""
 	}
 	p := filepath.Join(dir, c.ID+".json")
 	if err := os.WriteFile(p, append(b, '\n'), 0o600); err != nil {
-		log.Printf("opencode chat config: %v (af tools unavailable this turn)", err)
+		log.Printf("opencode chat config: %v", err)
 		return ""
 	}
 	return p
+}
+
+// opencodeChatEnv configures a chat's run, with or without an af grant. The configuration is
+// inline: the member's providers and models, this conversation's config and the hard denies.
+// Project config is off because it includes ~/.opencode, which every directory under the home
+// reaches (measured on 2.7.0).
+func opencodeChatEnv(c *ChatConversation) []string {
+	cfg := opencode.MemberModelConfig()
+	for k, v := range opencodeChatConfigMap(c) {
+		cfg[k] = v
+	}
+	addHardDenyPolicies(cfg)
+	var env []string
+	if p := opencodeChatConfig(c); p != "" {
+		env = append(env, "OPENCODE_CONFIG="+p)
+	}
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		return env
+	}
+	return append(env, "OPENCODE_CONFIG_CONTENT="+string(b), "OPENCODE_DISABLE_PROJECT_CONFIG=1")
+}
+
+// opencodeChatProcessEnv is the Agent's environment with the chat's values, without the other
+// configuration sources the Agent may itself have inherited.
+func opencodeChatProcessEnv(base, chat []string) []string {
+	env := envWith(append(slices.Clone(base), chat...)...)
+	return slices.DeleteFunc(env, func(kv string) bool {
+		k, _, _ := strings.Cut(kv, "=")
+		switch k {
+		case "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "OPENCODE_CLI_CONFIG_CONTENT", "OPENCODE_CONFIG_CONTENT", "OPENCODE_PERMISSION":
+			return !slices.Contains(chat, kv)
+		}
+		return false
+	})
+}
+
+// opencodeChatIsolate points opencode's global configuration at an empty directory of the
+// chat's own, so the member's MCP servers and plugins are not in a chat unless attached. The
+// login lives in the data directory and stays. It runs on the environment the route pin built,
+// because that may set XDG_CONFIG_HOME itself.
+func opencodeChatIsolate(env []string) ([]string, error) {
+	dir := filepath.Join(paths.AgentStateDir(), "chat-wd", "opencode-xdg")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("opencode chat config: %w", err)
+	}
+	out := slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+		return strings.HasPrefix(kv, "XDG_CONFIG_HOME=") || strings.HasPrefix(kv, "OPENCODE_CONFIG_DIR=")
+	})
+	return append(out, "XDG_CONFIG_HOME="+dir), nil
 }
 
 // OpencodeOneShotConfig writes the static read-only policy config for opencode

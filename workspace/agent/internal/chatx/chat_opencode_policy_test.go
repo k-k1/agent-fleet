@@ -105,8 +105,7 @@ func TestOpencodeOneShotCannotReachARetainedLogin(t *testing.T) {
 	}
 }
 
-// The assistant chat on opencode runs isolated the same way, and a global config that would widen
-// the pin refuses it under a restriction as a policy refusal, before any ledger row.
+// The assistant chat on opencode runs isolated the same way.
 func TestOpencodeChatRunsIsolatedUnderThePolicy(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("AF_SECRET_KEY", "")
@@ -134,18 +133,23 @@ func TestOpencodeChatRunsIsolatedUnderThePolicy(t *testing.T) {
 		t.Errorf("the chat run was not isolated:\n%s", strings.Join(got, "\n"))
 	}
 
+	// The chat reads no config file, so one that would widen the pin does not stop it: what it takes
+	// from the member's file is pinned over, and their rules about providers can only deny.
 	g := filepath.Join(paths.OpencodeConfigDir(), "opencode.json")
 	if err := os.MkdirAll(filepath.Dir(g), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(g, []byte(`{"enabled_providers":["opencode"]}`), 0o600); err != nil {
+	if err := os.WriteFile(g, []byte(`{"enabled_providers":["opencode"],"experimental":{"policies":[
+		{"action":"provider.use","resource":"opencode","effect":"allow"},
+		{"action":"*","resource":"nope","effect":"deny"}]}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	before := len(usagex.ReadRows())
-	if _, err := (opencodeChat{}).Send(context.Background(), c, "hi"); !errors.Is(err, ErrRoutePolicy) {
-		t.Errorf("a chat over a config that widens the pin: %v", err)
+	if _, err := (opencodeChat{}).Send(context.Background(), c, "hi"); err != nil {
+		t.Fatalf("a chat beside a config it does not read: %v", err)
 	}
-	if n := len(usagex.ReadRows()); n != before {
-		t.Errorf("the refused chat left %d ledger rows", n-before)
+	inline := strings.Join(envOf(env(), "OPENCODE_CONFIG_CONTENT"), "")
+	if !strings.Contains(inline, `"enabled_providers":["openrouter"]`) || strings.Contains(inline, `"resource":"opencode"`) ||
+		!strings.Contains(inline, `"resource":"nope"`) || !strings.Contains(inline, `"resource":"subagent:*"`) {
+		t.Errorf("inline config: %s", inline)
 	}
 }

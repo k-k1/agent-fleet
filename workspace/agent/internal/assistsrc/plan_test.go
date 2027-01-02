@@ -334,7 +334,7 @@ func TestPlanLanguageAndRefusedProposals(t *testing.T) {
 	if err := e.SetWords("cal", "x"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := in("Japanese"); !errors.Is(err, errPlanReply) || e.stored(t).Key != was.Key {
+	if _, err := in("Japanese"); !errors.Is(err, errPlanUnfit) || e.stored(t).Key != was.Key {
 		t.Errorf("only refused calls: %v", err)
 	}
 	p.reply = `{"calls":[]}`

@@ -58,6 +58,9 @@ type Found struct {
 	State string `json:"state"` // SaidWriting, SaidDone or SaidFailed
 	// Problems are the sources that did not give a result, and why: none of them is "nothing to do".
 	Problems []SourceProblem `json:"problems,omitempty"`
+	// Reads counts the sources that gave a result. 0 is said: a summary is written also when none
+	// did. Absent from a summary of an earlier Agent and while the sources are being read.
+	Reads *int `json:"reads,omitempty"`
 	// Listed are new records in fixed wording, when no model wrote about them.
 	Listed []FoundRecord `json:"listed,omitempty"`
 	// Given are the sources whose records the call for them was given, each with its save. Every
@@ -189,7 +192,8 @@ func (k *Keeper) find(id string, pressed bool, date string) {
 		}
 		problems = append(problems, SourceProblem{Server: o.Server, Tool: o.Tool, Status: o.Status, Reason: o.Reason})
 	}
-	found := Found{State: SaidWriting, Problems: problems, Read: read, ReadDone: true}
+	reads := len(read)
+	found := Found{State: SaidWriting, Problems: problems, Reads: &reads, Read: read, ReadDone: true}
 	if err := k.noteRead(id, found); err != nil {
 		log.Printf("assistant: summary %s: %v", id, err)
 		return

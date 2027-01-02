@@ -11,10 +11,13 @@ import (
 )
 
 func TestCodexChatBaseArgsNeverPromptAndStayReadOnly(t *testing.T) {
-	wantPrefix := []string{"-a", "never", "-s", "read-only", "exec"}
+	wantPrefix := []string{"-a", "never", "-s", "read-only"}
 	got := codexChatBaseArgs()
 	if len(got) < len(wantPrefix) || !reflect.DeepEqual(got[:len(wantPrefix)], wantPrefix) {
 		t.Fatalf("codex args prefix = %q, want %q", got, wantPrefix)
+	}
+	if !containsString(got, "exec") {
+		t.Fatalf("codex args = %q, not an exec", got)
 	}
 }
 

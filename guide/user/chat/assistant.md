@@ -18,6 +18,11 @@ Use the "**Assistants**" view in the left pane to chat with an AI without attach
 
 An assistant chat has no working directory and does not create or edit files. For tasks that produce files, such as saving a translation to a new file, start a session instead ([Start a session](../sessions/start.md)).
 
+An opencode or codex chat has a limited set of tools:
+
+- **opencode**: a chat can read the files you hand it and its knowledge directories, search and read the web, and call the MCP servers attached to the assistant. Your own global MCP servers, plugins and global `AGENTS.md` are not loaded into a chat. To use a server there, attach it to the assistant ([Make your own assistant](purpose-assistants.md#make-your-own-assistant)).
+- **codex**: apps, plugins, subagents and image generation are off in a chat.
+
 ## See what waits for you
 
 Click "**Assistant**" at the top of the "**Assistants**" view. The pane has two tabs.
@@ -67,7 +72,9 @@ The Assistant can read MCP servers, such as a calendar, a mailbox or a ticket sy
 2. Read who the server's tool descriptions, your text and what is read are sent to, then set the server's switch to "**On**". It is then read without asking each time.
 3. Under "**What do you want from it?**", write what you are after in your own words, and press "**Save**". You can leave it empty.
 4. Wait while it chooses, usually about a minute. What it chose appears under "**What is read**".
-5. It is read when the next daily summary is made. Press "**Read now**" to have a new summary made at once.
+5. It is read when the next daily summary is made. Press "**Read now**" to have a new summary made at once. A server with nothing chosen yet is chosen first, and the button shows that it is working until the summary is written or the reason is shown.
+
+When nothing is chosen, the server says why: the model found nothing (write what you want and press "**Choose again**"), no tool says that it only reads, or the Assistant could not use its tools. It also says how many reading tools or choices it could not use. A tool with a very long definition is given to the model in a shortened form; its arguments are checked against the whole definition.
 
 | What you see | What it means and does |
 |---|---|

@@ -16,11 +16,11 @@ const maxArgs = 8 << 10
 var (
 	errArgs        = errors.New("arguments must be one JSON object of at most 8 KiB")
 	errNoDay       = errors.New("a date in the arguments does not exist in your time zone")
-	errPlaceholder = errors.New("a date placeholder is {{today}}, {{today+1}}, {{today-7:start}} or {{today:end}}")
+	errPlaceholder = errors.New("a date placeholder is {{today}}, {{today+1}}, {{today-7:slash}}, {{today-7:start}} or {{today:end}}")
 
 	// placeholderRE is anything that looks like a date placeholder; dateRE is what one may be.
 	placeholderRE = regexp.MustCompile(`\{\{\s*today[^}]*\}*`)
-	dateRE        = regexp.MustCompile(`^\{\{today([+-][0-9]{1,3})?(:start|:end)?\}\}$`)
+	dateRE        = regexp.MustCompile(`^\{\{today([+-][0-9]{1,3})?(:start|:end|:slash)?\}\}$`)
 )
 
 func decode(raw []byte) (any, error) {
@@ -77,7 +77,7 @@ func fixedArgs(raw json.RawMessage) (json.RawMessage, error) {
 }
 
 // dated is fixedArgs with its placeholders filled in for the day of now in loc: a plain date, or
-// with :start and :end the RFC 3339 time of that day's first and last second. A day the zone
+// with :slash the date written YYYY/MM/DD, with :start and :end the RFC 3339 time of that day's first and last second. A day the zone
 // skipped has neither.
 func dated(args json.RawMessage, now time.Time, loc *time.Location) (json.RawMessage, error) {
 	v, err := decode(args)
@@ -106,6 +106,8 @@ func dated(args json.RawMessage, now time.Time, loc *time.Location) (json.RawMes
 					return first.Format(time.RFC3339)
 				}
 				return last.Format(time.RFC3339)
+			case ":slash":
+				return day(n).Format("2006/01/02")
 			}
 			return day(n).Format(time.DateOnly)
 		})
