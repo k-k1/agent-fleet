@@ -305,23 +305,35 @@ describe("MCP sources", () => {
     expect(button("Save as a source")!.disabled).toBe(true);
   });
 
-  it("leaves the other rows usable when a delete takes a saving form away", async () => {
+  it("runs one delete at a time, from its question on", async () => {
     const other = { ...saved, id: "s2", server: "mail" };
     list = () => json({ enabled: true, servers, sources: [saved, other] });
-    let done!: (r: Response) => void;
-    remove = () => new Promise((r) => (done = r));
+    remove = () => new Promise(() => {});
     await mount();
     await press("Run again");
     await press("Run once");
+    const rows = () => [...host.querySelectorAll<HTMLButtonElement>("[data-delete]")];
     await press("Delete");
-    // The save starts before the answer: the dialog is still open while Save is reachable.
-    voice = () => new Promise<Response>(() => {}) as unknown as Response;
-    await press("Save as a source");
+    expect(rows().every((x) => x.disabled)).toBe(true);
+    expect(button("Save as a source")!.disabled).toBe(true);
     await confirmDelete();
-    await act(async () => done(new Response(null, { status: 204 })));
+    await act(async () => rows()[1]!.click());
+    expect(posted("delete")).toHaveLength(1);
+    expect(button("Save as a source")!.disabled).toBe(true);
+  });
+
+  it("has the server chosen again when it is no longer the one named", async () => {
+    let n = 0;
+    list = () => json({ enabled: true, sources: [], servers: [{ id: "cal", name: ++n === 1 ? "calendar" : "mail", listed: `t${n}` }] });
+    tools = () => json({ error: { code: "assistant_source_server_changed" } }, 409);
+    await mount();
+    await press("Add a source");
+    await choose(0, "cal");
     await tick();
-    expect(host.querySelector(".asstsrc-form")).toBeNull();
-    expect([...host.querySelectorAll<HTMLButtonElement>(".asstsrc-item button")].every((b) => !b.disabled)).toBe(true);
+    expect(posted("tools")).toEqual(['{"serverId":"cal","listed":"t1"}']);
+    expect(host.querySelectorAll("select")[0]!.value).toBe("");
+    expect(host.textContent).toContain("mail");
+    expect(host.textContent).toContain("definition has changed");
   });
 
   it("shows only the latest answer about the destination", async () => {

@@ -104,11 +104,12 @@ func signed(w http.ResponseWriter, r *http.Request, into any) bool {
 func (s *Service) handleTools(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		ServerID string `json:"serverId"`
+		Listed   string `json:"listed"`
 	}
 	if !signed(w, r, &in) {
 		return
 	}
-	tools, err := s.Tools(r.Context(), in.ServerID)
+	tools, err := s.Tools(r.Context(), in.ServerID, in.Listed)
 	if err != nil {
 		s.fail(w, err)
 		return

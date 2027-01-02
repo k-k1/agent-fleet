@@ -311,11 +311,8 @@ func (s *Service) Run(ctx context.Context, in Call) (RunResult, error) {
 	if c.Listed != "" {
 		was = parseListing(c.Listed)
 		// Before a connection is opened: a changed server must not even be started for it.
-		switch {
-		case was.server != sealed("server", p.serverHash):
-			return none, Failure(ReasonServer)
-		case was.signIn != sealed("signin", p.signIn):
-			return none, Failure(ReasonSignIn)
+		if err := was.changed(srv); err != nil {
+			return none, err
 		}
 	}
 	a, err := s.read(ctx, srv, c.Tool, args, func(def json.RawMessage) error {
@@ -521,13 +518,32 @@ type ServerView struct {
 	Name string `json:"name"`
 	// RefreshOnly is why a source of it never runs in the daily run.
 	RefreshOnly string `json:"refreshOnly,omitempty"`
+	// Listed goes back when the tools are asked for: they come only from the server as this entry
+	// names it.
+	Listed string `json:"listed"`
+}
+
+// bindingOf is the part of a listing that stands for the server and its sign-in.
+func bindingOf(srv mcpreg.SourceServer) listing {
+	return listing{server: sealed("server", serverHash(srv.Def)), signIn: sealed("signin", srv.SignIn)}
+}
+
+// changed is why the server is no longer the one listed, nil when it is.
+func (l listing) changed(srv mcpreg.SourceServer) error {
+	switch now := bindingOf(srv); {
+	case l.server != now.server:
+		return Failure(ReasonServer)
+	case l.signIn != now.signIn:
+		return Failure(ReasonSignIn)
+	}
+	return nil
 }
 
 // offered lists the servers a source may name, by name.
 func offered(all map[string]mcpreg.SourceServer) []ServerView {
 	out := []ServerView{}
 	for id, srv := range all {
-		out = append(out, ServerView{ID: id, Name: srv.Def.Name, RefreshOnly: refreshOnly(srv.Def)})
+		out = append(out, ServerView{ID: id, Name: srv.Def.Name, RefreshOnly: refreshOnly(srv.Def), Listed: bindingOf(srv).String()})
 	}
 	slices.SortFunc(out, func(a, b ServerView) int {
 		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.ID, b.ID))
@@ -546,11 +562,18 @@ type ToolView struct {
 }
 
 // Tools lists the tools of a server. One that declares it writes cannot be run or saved: it is
-// listed by name so that the member sees why it is not offered.
-func (s *Service) Tools(ctx context.Context, serverID string) ([]ToolView, error) {
+// listed by name so that the member sees why it is not offered. listed is ServerView.Listed, if the
+// screen has one.
+func (s *Service) Tools(ctx context.Context, serverID, listed string) ([]ToolView, error) {
 	srv, err := s.server(serverID)
 	if err != nil {
 		return nil, err
+	}
+	// Before a connection is opened, as for a run.
+	if listed != "" {
+		if err := parseListing(listed).changed(srv); err != nil {
+			return nil, err
+		}
 	}
 	_, c, done, err := s.session(ctx, srv)
 	if err != nil {
@@ -573,7 +596,9 @@ func (s *Service) Tools(ctx context.Context, serverID string) ([]ToolView, error
 		_ = json.Unmarshal(def, &t)
 		listed := ""
 		if b, err := canonical(def); err == nil {
-			listed = listing{sealed("server", serverHash(srv.Def)), sealed("signin", srv.SignIn), sealed("tool", digest(b))}.String()
+			l := bindingOf(srv)
+			l.tool = sealed("tool", digest(b))
+			listed = l.String()
 		}
 		out = append(out, ToolView{Name: name, Declared: toolMode(def), Listed: listed, InputSchema: t.InputSchema})
 	}

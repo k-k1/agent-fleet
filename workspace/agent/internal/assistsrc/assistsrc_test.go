@@ -136,7 +136,7 @@ func TestWritingAndUndeclaredTools(t *testing.T) {
 	if n := len(e.fake.called()); n != 0 {
 		t.Fatalf("%d calls were made", n)
 	}
-	tools, err := e.Tools(context.Background(), "cal")
+	tools, err := e.Tools(context.Background(), "cal", "")
 	if err != nil || len(tools) != 3 || tools[0].Declared != ToolReads || tools[1].Declared != ToolUndeclared {
 		t.Fatalf("offered: %+v %v", tools, err)
 	}
@@ -749,7 +749,7 @@ func TestListNamesTheServersASourceMayUse(t *testing.T) {
 	e.headers = map[string]string{"Authorization": "Bearer do-not-show"}
 	w := httptest.NewRecorder()
 	e.handleList(w, httptest.NewRequest(http.MethodGet, "/assistant/sources", nil))
-	want := `"servers":[{"id":"cal","name":"calendar","refreshOnly":"` + ReasonHeaderKey + `"}]`
+	want := `"servers":[{"id":"cal","name":"calendar","refreshOnly":"` + ReasonHeaderKey + `","listed":"`
 	if body := w.Body.String(); !strings.Contains(body, want) || strings.Contains(body, "do-not-show") {
 		t.Fatalf("list: %s", body)
 	}
@@ -793,7 +793,7 @@ func TestListSurvivesUnreadDefinitions(t *testing.T) {
 func TestRunRefusesAnOutdatedList(t *testing.T) {
 	e := newEnv(t)
 	list := func() Call {
-		tools, err := e.Tools(context.Background(), "cal")
+		tools, err := e.Tools(context.Background(), "cal", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -820,6 +820,31 @@ func TestRunRefusesAnOutdatedList(t *testing.T) {
 		t.Fatalf("%d calls were made", n)
 	}
 	if _, err := e.Run(context.Background(), list()); err != nil {
+		t.Fatalf("an unchanged list: %v", err)
+	}
+}
+
+// The tools come only from the server as the list of servers named it.
+func TestToolsRefuseAnOutdatedServerList(t *testing.T) {
+	e := newEnv(t)
+	listed := func() string {
+		all, err := e.Servers()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return offered(all)[0].Listed
+	}
+	for want, change := range map[string]func(){
+		ReasonServer: func() { e.urlPath = "/moved" },
+		ReasonSignIn: func() { e.signIn = "another account" },
+	} {
+		was := listed()
+		e.change(change)
+		if _, err := e.Tools(context.Background(), "cal", was); reason(err) != want {
+			t.Errorf("after %s: %v", want, err)
+		}
+	}
+	if _, err := e.Tools(context.Background(), "cal", listed()); err != nil {
 		t.Fatalf("an unchanged list: %v", err)
 	}
 }

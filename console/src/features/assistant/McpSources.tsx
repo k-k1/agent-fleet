@@ -34,6 +34,8 @@ interface Offered {
   id: string;
   name: string;
   refreshOnly?: string;
+  /** Goes back when the tools are asked for: they come only from the server as named here. */
+  listed?: string;
 }
 
 interface Listed {
@@ -146,13 +148,16 @@ function Of({ running }: { running: boolean }) {
   const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState<{ source?: McpSource; n: number } | null>(null);
   const [error, setError] = useState("");
-  const [deleting, setDeleting] = useState("");
+  const [deleting, setDeleting] = useState(false);
   const add = useRef<HTMLButtonElement>(null);
   const section = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const opener = useRef<HTMLElement | null>(null);
   const loads = useRef(0);
   const asks = useRef(0);
+  // One delete, from its question on, or one save at a time: never both.
+  const deletes = useRef(false);
+  const saves = useRef(false);
   const gone = useRef(false);
 
   // Not through api(): it keeps a tagged answer for the whole tab, and the list holds arguments.
@@ -183,16 +188,27 @@ function Of({ running }: { running: boolean }) {
     };
   }, [running, load, askDest]);
 
+  const onSaving = useCallback((on: boolean) => {
+    saves.current = on;
+    setSaving(on);
+  }, []);
+  const deletePending = useCallback(() => deletes.current, []);
   const remove = async (s: McpSource) => {
+    if (deletes.current || saves.current) return;
+    deletes.current = true;
+    setDeleting(true);
+    const done = () => {
+      deletes.current = false;
+      setDeleting(false);
+    };
     const yes = await confirm({
       title: tr("asst.src.delete_title"),
       body: tr("asst.src.delete_body", { server: isolate(s.server), tool: isolate(s.tool) }),
       confirmLabel: tr("asst.src.delete"),
       danger: true,
     });
-    if (!yes || gone.current) return;
+    if (!yes || gone.current) return done();
     const at = (listed || null)?.sources.findIndex((x) => x.id === s.id) ?? 0;
-    setDeleting(s.id);
     setError("");
     const r = await apiJSON("api/assistant/sources/delete", "POST", { id: s.id }).catch(() => ({ error: {} as ApiError }));
     if (gone.current) return;
@@ -200,7 +216,7 @@ function Of({ running }: { running: boolean }) {
     if (r?.error && r.error.code !== "assistant_source_not_found") setError(failure(r.error));
     setEditing((cur) => (cur?.source?.id === s.id ? null : cur));
     await load();
-    setDeleting("");
+    done();
     // The row went with its button: the next one's, else the one before it.
     setTimeout(() => {
       const rows = section.current?.querySelectorAll<HTMLElement>("[data-delete]");
@@ -279,7 +295,7 @@ function Of({ running }: { running: boolean }) {
                       small
                       icon="trash"
                       data-delete=""
-                      disabled={saving || deleting === s.id}
+                      disabled={saving || deleting}
                       aria-label={`${tr("asst.src.delete")}: ${isolate(s.server)} ${isolate(s.tool)}`}
                       onClick={() => void remove(s)}
                     >
@@ -314,8 +330,10 @@ function Of({ running }: { running: boolean }) {
                 source={editing.source}
                 dest={dest}
                 askDest={askDest}
-                onSaving={setSaving}
-                deleting={deleting !== ""}
+                onSaving={onSaving}
+                deleting={deleting}
+                deletePending={deletePending}
+                reload={load}
                 onClose={close}
                 onSaved={() => {
                   close();
@@ -341,6 +359,8 @@ function Form({
   askDest,
   onSaving,
   deleting,
+  deletePending,
+  reload,
   onClose,
   onSaved,
 }: {
@@ -351,6 +371,9 @@ function Form({
   onSaving(on: boolean): void;
   /** A delete is under way: nothing is saved beside it. */
   deleting: boolean;
+  deletePending(): boolean;
+  /** Reads the list again: the servers it names have changed. */
+  reload(): Promise<void>;
   onClose(): void;
   onSaved(): void;
 }) {
@@ -399,9 +422,18 @@ function Form({
   const loadTools = async (id: string) => {
     setTools(null);
     if (!id) return stop();
-    const r = await send(start("tools"), "api/assistant/sources/tools", JSON.stringify({ serverId: id }));
-    if (r && "failed" in r) fail(r.failed);
-    else if (r && Array.isArray(r.ok.tools)) setTools(r.ok.tools as Tool[]);
+    const listed = servers.find((s) => s.id === id)?.listed;
+    const r = await send(start("tools"), "api/assistant/sources/tools", JSON.stringify({ serverId: id, listed }));
+    if (r && "failed" in r) {
+      const code = r.failed.code?.replace("assistant_source_", "");
+      if (code !== "server_changed" && code !== "signin_changed") return fail(r.failed);
+      // The name on screen may be another server's by now: read it again and have it chosen again.
+      setServerId("");
+      setTool("");
+      setReadOnly(false);
+      await reload();
+      setError(failure(r.failed));
+    } else if (r && Array.isArray(r.ok.tools)) setTools(r.ok.tools as Tool[]);
   };
   useEffect(() => {
     first.current?.focus();
@@ -471,7 +503,7 @@ function Form({
     if (typeof got.runId === "string") setRan({ ...got, to: destKey(now) });
   };
   const save = async () => {
-    if (!ran) return;
+    if (!ran || deletePending()) return;
     const ctl = start("save");
     onSaving(true);
     const now = await askDest(() => call.current === ctl);
