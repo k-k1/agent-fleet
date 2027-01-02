@@ -47,9 +47,9 @@ type Service struct {
 	mu      sync.Mutex // the store and the fields below; never held across a call
 	pending map[string]pendingRun
 	reading map[string]bool // sources being read
-	// consents counts, per server, the changes of its switch and the permissions taken back, so
-	// that a permission still being listed for does not undo one of them.
-	consents map[string]uint64
+	// giving are the servers a consent is being given for right now, so that one taken back
+	// meanwhile is not undone.
+	giving map[string]*giving
 	swept    bool // unnamed results were removed
 }
 

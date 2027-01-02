@@ -190,6 +190,51 @@ func TestALateAllowDoesNotOverrideALaterChange(t *testing.T) {
 	}
 }
 
+// A consent taken back while the first look at the registry waits is not given after it.
+func TestAConsentTakenBackDuringTheFirstLookStays(t *testing.T) {
+	for name, give := range map[string]func(e *env, listed, tool string) error{
+		"on": func(e *env, listed, _ string) error { return e.Switch("cal", true, listed) },
+		"allow": func(e *env, _, tool string) error {
+			return e.Allow(context.Background(), "cal", "search", true, tool)
+		},
+	} {
+		e := newEnv(t)
+		listed := e.server1(t).Listed
+		if err := e.Switch("cal", true, listed); err != nil {
+			t.Fatal(err)
+		}
+		tool := e.listedTool(t, "search")
+		servers, first := e.Servers, true
+		e.Servers = func() (map[string]mcpreg.SourceServer, error) {
+			all, err := servers()
+			if first {
+				first = false
+				var back error
+				if name == "on" {
+					back = e.Switch("cal", false, "")
+				} else {
+					back = e.Allow(context.Background(), "cal", "search", false, "")
+				}
+				if back != nil {
+					t.Error(back)
+				}
+			}
+			return all, err
+		}
+		if err := give(e, listed, tool); !errors.Is(err, ErrNotOn) {
+			t.Errorf("%s: %v", name, err)
+		}
+		e.Servers = servers
+		v := e.server1(t)
+		if (name == "on" && v.On) || len(v.Allowed) != 0 {
+			t.Errorf("%s: %+v", name, v)
+		}
+		if len(e.giving) != 0 {
+			t.Errorf("%s: still held: %v", name, e.giving)
+		}
+	}
+}
+
 // Taking back what was never given writes nothing, and an entry that holds nothing goes.
 func TestNothingIsKeptForNothing(t *testing.T) {
 	e := newEnv(t)
@@ -201,6 +246,9 @@ func TestNothingIsKeptForNothing(t *testing.T) {
 		if err != nil {
 			t.Error(err)
 		}
+	}
+	if len(e.giving) != 0 {
+		t.Errorf("held in memory: %v", e.giving)
 	}
 	if _, err := os.Stat(e.switchPath()); !os.IsNotExist(err) {
 		t.Errorf("a file was written: %v", err)

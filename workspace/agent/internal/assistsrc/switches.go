@@ -112,15 +112,44 @@ func (s *Service) change(serverID string, check func() error, fn func(*switchEnt
 	return s.changeLocked(serverID, check, fn)
 }
 
-// consent is change for the switch and for a permission taken back.
-func (s *Service) consent(serverID string, check func() error, fn func(*switchEntry) error) error {
+// giving counts the consents in flight for one server and those taken back since.
+type giving struct {
+	n         int
+	takenBack uint64
+}
+
+// give is taken before anything that can wait when a consent is given: stands reports, under
+// s.mu, that none was taken back since. done must be called.
+func (s *Service) give(serverID string) (stands func() bool, done func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.consents == nil {
-		s.consents = map[string]uint64{}
+	if s.giving == nil {
+		s.giving = map[string]*giving{}
 	}
-	s.consents[serverID]++
-	return s.changeLocked(serverID, check, fn)
+	g := s.giving[serverID]
+	if g == nil {
+		g = &giving{}
+		s.giving[serverID] = g
+	}
+	g.n++
+	since := g.takenBack
+	return func() bool { return g.takenBack == since }, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if g.n--; g.n == 0 {
+			delete(s.giving, serverID)
+		}
+	}
+}
+
+// takeBack is change for a consent taken back.
+func (s *Service) takeBack(serverID string, fn func(*switchEntry) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if g := s.giving[serverID]; g != nil {
+		g.takenBack++
+	}
+	return s.changeLocked(serverID, nil, fn)
 }
 
 func validServerID(id string) bool { return id != "" && len(id) <= maxServerID }
@@ -161,8 +190,10 @@ func (s *Service) Switch(serverID string, on bool, listed string) error {
 		return ErrRequest
 	}
 	if !on {
-		return s.consent(serverID, nil, func(e *switchEntry) error { e.On = false; return nil })
+		return s.takeBack(serverID, func(e *switchEntry) error { e.On = false; return nil })
 	}
+	stands, done := s.give(serverID)
+	defer done()
 	if !s.allowed() {
 		return Failure(ReasonTenantOff)
 	}
@@ -176,7 +207,10 @@ func (s *Service) Switch(serverID string, on bool, listed string) error {
 	hash := serverHash(srv.Def)
 	// The tenant switch and the sign-in the screen showed are looked at again as it is stored.
 	last := func() error { return s.bound(serverID, hash, srv.SignIn) }
-	return s.consent(serverID, last, func(e *switchEntry) error {
+	return s.change(serverID, last, func(e *switchEntry) error {
+		if !stands() {
+			return ErrNotOn
+		}
 		// What was allowed of another definition says nothing about this one.
 		if e.ServerHash != hash {
 			e.Allowed = nil
@@ -214,8 +248,10 @@ func (s *Service) Allow(ctx context.Context, serverID, tool string, allow bool, 
 		return ErrRequest
 	}
 	if !allow {
-		return s.consent(serverID, nil, func(e *switchEntry) error { delete(e.Allowed, tool); return nil })
+		return s.takeBack(serverID, func(e *switchEntry) error { delete(e.Allowed, tool); return nil })
 	}
+	stands, done := s.give(serverID)
+	defer done()
 	srv, err := s.server(serverID)
 	if err != nil {
 		return err
@@ -228,7 +264,6 @@ func (s *Service) Allow(ctx context.Context, serverID, tool string, allow bool, 
 	hash := serverHash(srv.Def)
 	s.mu.Lock()
 	f, err := s.loadSwitchesLocked()
-	since := s.consents[serverID]
 	s.mu.Unlock()
 	if err != nil {
 		return err
@@ -242,7 +277,7 @@ func (s *Service) Allow(ctx context.Context, serverID, tool string, allow bool, 
 	}
 	// The server, its sign-in and the consent may have changed while it was listed.
 	return s.change(serverID, func() error { return s.bound(serverID, hash, srv.SignIn) }, func(e *switchEntry) error {
-		if !e.On || e.ServerHash != hash || s.consents[serverID] != since {
+		if !e.On || e.ServerHash != hash || !stands() {
 			return ErrNotOn
 		}
 		if _, ok := e.Allowed[tool]; !ok && len(e.Allowed) >= maxAllowed {
