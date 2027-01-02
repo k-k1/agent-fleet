@@ -413,15 +413,15 @@ function Card({
               <li key={`${c.tool} ${c.argsText}`} className="asstsrc-call">
                 <div className="asstsrc-call-text">
                   <bdi>{c.note ? shown(c.note) : tr("asst.src.no_note", { tool: isolate(c.tool) })}</bdi>
-                  <p className="muted ds-note">
+                  <p className="muted ds-note asstsrc-line">
                     {c.lastRun ? tr("asst.src.last_read", { time: when(c.lastRun) }) : tr("asst.src.never_read")}
                   </p>
                   {c.stopped ? (
-                    <p className="ds-note asstsrc-warn">{tr("asst.src.state_stopped", { reason: why(c.stopped) })}</p>
+                    <p className="ds-note asstsrc-warn asstsrc-line">{tr("asst.src.state_stopped", { reason: why(c.stopped) })}</p>
                   ) : c.last ? (
-                    <p className="ds-note asstsrc-warn">{tr("asst.src.state_failed", { reason: why(c.last) })}</p>
+                    <p className="ds-note asstsrc-warn asstsrc-line">{tr("asst.src.state_failed", { reason: why(c.last) })}</p>
                   ) : c.waiting ? (
-                    <p className="muted ds-note">{tr("asst.src.waiting")}</p>
+                    <p className="muted ds-note asstsrc-line">{tr("asst.src.waiting")}</p>
                   ) : null}
                   <details className="asstsrc-raw">
                     <summary>{tr("asst.src.details")}</summary>
@@ -451,7 +451,7 @@ function Card({
                 <li key={tool} className="asstsrc-call">
                   <div className="asstsrc-call-text muted">
                     <bdi>{note ? shown(note) : tr("asst.src.stopped_one")}</bdi>
-                    <p className="muted ds-note">{tr("asst.src.stopped_by_you")}</p>
+                    <p className="muted ds-note asstsrc-line">{tr("asst.src.stopped_by_you")}</p>
                     <details className="asstsrc-raw">
                       <summary>{tr("asst.src.details")}</summary>
                       <code>
@@ -555,7 +555,7 @@ function Undeclared({ server: s, enabled, busy, send, live }: { server: Server; 
               <code>
                 <bdi>{shown(t.name)}</bdi>
               </code>
-              {t.outdated && <p className="ds-note asstsrc-warn">{tr("asst.src.outdated")}</p>}
+              {t.outdated && <p className="ds-note asstsrc-warn asstsrc-line">{tr("asst.src.outdated")}</p>}
             </div>
             {t.outdated && (
               <>
@@ -587,7 +587,7 @@ function Undeclared({ server: s, enabled, busy, send, live }: { server: Server; 
                   <code>
                     <bdi>{shown(name)}</bdi>
                   </code>
-                  <p className="muted ds-note">{tr("asst.src.held")}</p>
+                  <p className="muted ds-note asstsrc-line">{tr("asst.src.held")}</p>
                 </div>
                 <Button small disabled={busy} aria-label={`${tr("asst.src.withdraw")}: ${isolate(name)}`} onClick={() => set({ name, declared: "" }, false)}>
                   {tr("asst.src.withdraw")}
@@ -677,7 +677,7 @@ function SavedSources({ saved, busy, send, error }: { saved: Saved[]; busy: bool
               <code>
                 <bdi>{shown(x.tool)}</bdi>
               </code>
-              <p className="muted ds-note">
+              <p className="muted ds-note asstsrc-line">
                 {x.stopped
                   ? tr("asst.src.state_stopped", { reason: why(x.stopped) })
                   : x.lastRun

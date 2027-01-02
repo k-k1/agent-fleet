@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -556,5 +557,88 @@ func TestTheToolListSaysWhichDefinitionIsAllowed(t *testing.T) {
 	})
 	if v := one(); v.Allowed || !v.Outdated {
 		t.Errorf("changed since: %+v", v)
+	}
+}
+
+// A consent taken back while the Control Plane is asked about the pause, which is after the last look
+// at the consent itself, still holds the call back.
+func TestAWithdrawalDuringTheLastLookStopsThePlannedCall(t *testing.T) {
+	for name, c := range map[string]struct {
+		tool     string
+		withdraw func(e *env) error
+	}{
+		"off":     {readTool, func(e *env) error { return e.Switch("cal", false, "") }},
+		"stopped": {readTool, func(e *env) error { return e.StopTool("cal", "find", true) }},
+		"disallowed": {plainTool, func(e *env) error {
+			return e.Allow(context.Background(), "cal", "search", false, "")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, p := readEnv(t)
+			if c.tool == plainTool {
+				e.fake.set(func() { e.fake.tools = []string{plainTool} })
+				p.reply = `{"calls":[{"tool":"search","arguments":{},"note":"n"}]}`
+				if err := e.Allow(context.Background(), "cal", "search", true, e.listedTool(t, "search")); err != nil {
+					t.Fatal(err)
+				}
+				e.settle()
+			}
+			if out := e.refresh(t); len(out) != 1 || out[0].Status != StatusRead {
+				t.Fatalf("before: %+v", out)
+			}
+			e.later()
+			// No planner in this run: it lists the server too, and the list is the read's cue.
+			e.Write = nil
+			sent := len(e.fake.called())
+			var listed atomic.Bool
+			var once sync.Once
+			e.fake.set(func() { e.fake.onList = func() { listed.Store(true) } })
+			_, err := e.Daily(context.Background(), func() bool {
+				if listed.Load() {
+					once.Do(func() {
+						if err := c.withdraw(e); err != nil {
+							t.Error(err)
+						}
+					})
+				}
+				return false
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !listed.Load() {
+				t.Fatal("the read never got as far as the server")
+			}
+			if got := len(e.fake.called()); got != sent {
+				t.Errorf("%d calls went out after the withdrawal", got-sent)
+			}
+		})
+	}
+}
+
+// The planner sends nothing once what it would send was changed, its words included.
+func TestAChangeDuringTheLastLookStopsThePlanner(t *testing.T) {
+	for name, change := range map[string]func(e *env) error{
+		"off":     func(e *env) error { return e.Switch("cal", false, "") },
+		"stopped": func(e *env) error { return e.StopTool("cal", "find", true) },
+		"words":   func(e *env) error { return e.SetWords("cal", "something else") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, p := readEnv(t)
+			// The fourth time the pause is asked is the model call's own last look.
+			looks := 0
+			_, err := e.Plan(context.Background(), PlanRequest{ServerID: "cal", Language: "English", Write: p.write,
+				Paused: func() bool {
+					if looks++; looks == 4 {
+						if err := change(e); err != nil {
+							t.Error(err)
+						}
+					}
+					return false
+				}})
+			if looks < 4 || err == nil || len(p.inputs) != 0 {
+				t.Errorf("err %v, %d calls to the model", err, len(p.inputs))
+			}
+		})
 	}
 }
