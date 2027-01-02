@@ -26,7 +26,7 @@ func TestNotificationOriginRoundTripSQLite(t *testing.T) {
 		return Notification{EventID: ev, MembershipID: m.ID, Kind: "k", Payload: "{}", CreatedAt: NowTS(), OriginRoot: root, OriginChild: child}
 	}
 	project := mk("e3", "project", true)
-	project.OriginProject = "Fleet"
+	project.OriginProject, project.PushUntil = "Fleet", "2027-01-02T22:00:00Z"
 	for _, n := range []Notification{mk("e1", "autorun", true), mk("e2", "", false), project} {
 		if err := st.InsertNotification(ctx, n); err != nil {
 			t.Fatal(err)
@@ -48,7 +48,7 @@ func TestNotificationOriginRoundTripSQLite(t *testing.T) {
 				t.Errorf("e2 = %+v", r)
 			}
 		case "e3":
-			if r.OriginRoot != "project" || r.OriginProject != "Fleet" {
+			if r.OriginRoot != "project" || r.OriginProject != "Fleet" || r.PushUntil != "2027-01-02T22:00:00Z" {
 				t.Errorf("e3 = %+v", r)
 			}
 		}
@@ -74,7 +74,7 @@ func TestPutPushPrefsIsOneStatementSQLite(t *testing.T) {
 		t.Fatal(err)
 	}
 	put := func(kinds []string, off *[]string) (PushPrefs, error) {
-		return st.PutPushPrefs(ctx, m.ID, PushPrefsUpdate{OffKinds: kinds, OffOrigins: off})
+		return st.PutPushPrefs(ctx, m.ID, PushPrefsUpdate{OffKinds: &kinds, OffOrigins: off})
 	}
 	if _, err := put([]string{"question"}, &[]string{"schedule"}); err != nil {
 		t.Fatal(err)

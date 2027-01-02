@@ -59,8 +59,7 @@ type PushSubscriptionStore interface {
 	// GetPushPrefs reads the member's push switches in one statement, so a send sees one saved
 	// state. A list that cannot be read counts as empty, without touching the others.
 	GetPushPrefs(ctx context.Context, membershipID string) (PushPrefs, error)
-	// PutPushPrefs replaces the kinds, and each origin list that is not nil (a nil one is left as
-	// saved), in one statement, and answers what is stored afterwards.
+	// PutPushPrefs replaces each list that is not nil (a nil one is left as saved), in one statement, and answers what is stored afterwards.
 	PutPushPrefs(ctx context.Context, membershipID string, up PushPrefsUpdate) (PushPrefs, error)
 	// PushDeliveryContext answers, for one send: whether the membership is still active, whether
 	// its tenant allows a question's text in the push (default false), the tenant's slug (the
@@ -304,57 +303,54 @@ func decodeOffList(raw string) []string {
 	return out
 }
 
-// PushPrefs is a member's push switches: the kinds and the origins turned off, and the origins
-// (pushsrv's opt-ins) turned on. All empty is the default.
+// PushPrefs is a member's push switches: the kinds and the origins turned off, the groups turned off
+// (kept apart from the origins, see migration 0224) and the opt-ins turned on. All empty is the default.
 type PushPrefs struct {
-	OffKinds, OffOrigins, OnOrigins []string
+	OffKinds, OffOrigins, OffGroups, OnOrigins []string
 }
 
-// PushPrefsUpdate replaces OffKinds, and an origin list only when it is not nil.
+// PushPrefsUpdate replaces the lists that are not nil.
 type PushPrefsUpdate struct {
-	OffKinds              []string
-	OffOrigins, OnOrigins *[]string
+	OffKinds, OffOrigins, OffGroups, OnOrigins *[]string
+}
+
+const pushPrefCols = `off_kinds, off_origins, off_groups, on_origins`
+
+func scanPushPrefs(row interface{ Scan(...any) error }) (PushPrefs, error) {
+	var k, off, groups, on string
+	if err := row.Scan(&k, &off, &groups, &on); err != nil {
+		return PushPrefs{}, err
+	}
+	return PushPrefs{OffKinds: decodeOffList(k), OffOrigins: decodeOffList(off), OffGroups: decodeOffList(groups), OnOrigins: decodeOffList(on)}, nil
 }
 
 func (s *SQL) GetPushPrefs(ctx context.Context, membershipID string) (PushPrefs, error) {
-	var k, off, on string
-	err := s.db.QueryRowContext(ctx, `SELECT off_kinds, off_origins, on_origins FROM push_pref WHERE membership_id=?`, membershipID).Scan(&k, &off, &on)
+	p, err := scanPushPrefs(s.db.QueryRowContext(ctx, `SELECT `+pushPrefCols+` FROM push_pref WHERE membership_id=?`, membershipID))
 	if err == sql.ErrNoRows {
 		return PushPrefs{}, nil
 	}
-	if err != nil {
-		return PushPrefs{}, err
-	}
-	return PushPrefs{OffKinds: decodeOffList(k), OffOrigins: decodeOffList(off), OnOrigins: decodeOffList(on)}, nil
-}
-
-func encodeList(l []string) string {
-	if l == nil {
-		return "[]"
-	}
-	b, _ := json.Marshal(l)
-	return string(b)
+	return p, err
 }
 
 func (s *SQL) PutPushPrefs(ctx context.Context, membershipID string, up PushPrefsUpdate) (PushPrefs, error) {
-	set := `off_kinds=excluded.off_kinds, updated_at=excluded.updated_at`
-	var off, on []string
-	if up.OffOrigins != nil {
-		off = *up.OffOrigins
-		set += `, off_origins=excluded.off_origins`
+	set := `updated_at=excluded.updated_at`
+	vals := []any{membershipID}
+	for _, c := range []struct {
+		col  string
+		list *[]string
+	}{{"off_kinds", up.OffKinds}, {"off_origins", up.OffOrigins}, {"off_groups", up.OffGroups}, {"on_origins", up.OnOrigins}} {
+		v := "[]"
+		if c.list != nil {
+			set += ", " + c.col + "=excluded." + c.col
+			if *c.list != nil {
+				b, _ := json.Marshal(*c.list)
+				v = string(b)
+			}
+		}
+		vals = append(vals, v)
 	}
-	if up.OnOrigins != nil {
-		on = *up.OnOrigins
-		set += `, on_origins=excluded.on_origins`
-	}
-	var k, o, n string
-	err := s.db.QueryRowContext(ctx, `INSERT INTO push_pref(membership_id, off_kinds, off_origins, on_origins, updated_at) VALUES(?,?,?,?,?)
-		ON CONFLICT(membership_id) DO UPDATE SET `+set+` RETURNING off_kinds, off_origins, on_origins`,
-		membershipID, encodeList(up.OffKinds), encodeList(off), encodeList(on), NowTS()).Scan(&k, &o, &n)
-	if err != nil {
-		return PushPrefs{}, err
-	}
-	return PushPrefs{OffKinds: decodeOffList(k), OffOrigins: decodeOffList(o), OnOrigins: decodeOffList(n)}, nil
+	return scanPushPrefs(s.db.QueryRowContext(ctx, `INSERT INTO push_pref(membership_id, `+pushPrefCols+`, updated_at) VALUES(?,?,?,?,?,?)
+		ON CONFLICT(membership_id) DO UPDATE SET `+set+` RETURNING `+pushPrefCols, append(vals, NowTS())...))
 }
 
 func (s *SQL) PushDeliveryContext(ctx context.Context, membershipID string) (PushDelivery, error) {

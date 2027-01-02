@@ -146,20 +146,25 @@ export async function removePushDevice(id: string, signal?: AbortSignal): Promis
 }
 
 /** The origin switches a member may turn off for push; the CP refuses any other (pushsrv.PrefOrigins). */
-export const PUSH_ORIGINS = ["own", "own-child", "autorun", "autorun-child", "schedule", "schedule-child", "project", "project-child", "assistant"] as const;
+export const PUSH_ORIGINS = ["own", "own-child", "autorun", "autorun-child", "schedule", "schedule-child"] as const;
 export type PushOrigin = (typeof PUSH_ORIGINS)[number];
+
+/** The switches saved apart, in offGroups (pushsrv.groupOrigins). */
+export const PUSH_GROUPS = ["project", "project-child", "assistant"] as const;
+export type PushGroup = (typeof PUSH_GROUPS)[number];
 
 /** Switches that are off until turned on (pushsrv.pushOptIns). */
 export const PUSH_OPT_INS = ["project-child-turns"] as const;
 export type PushOptIn = (typeof PUSH_OPT_INS)[number];
 
-/** Sent in onOrigins with the first flip of a project switch; until then the CP has them follow the own ones. */
+/** Sent in offGroups with the first flip of a project switch; until then the CP has them follow the own ones. */
 export const PUSH_PROJECT_SET = "project-set";
 
 export interface PushPrefs {
   off: string[];
   offOrigins: string[];
-  /** Absent from a Control Plane without the project and assistant switches. */
+  /** The turned-off project and assistant switches; absent from a Control Plane without them, as is onOrigins. */
+  offGroups?: string[];
   onOrigins?: string[];
 }
 
@@ -167,11 +172,8 @@ export async function getPushPrefs(): Promise<PushPrefs> {
   const r = await raw("api/push/prefs");
   if (!r.ok) throw new Error(String(r.status));
   const j = await r.json();
-  return {
-    off: Array.isArray(j?.off) ? j.off : [],
-    offOrigins: Array.isArray(j?.offOrigins) ? j.offOrigins : [],
-    onOrigins: Array.isArray(j?.onOrigins) ? j.onOrigins : undefined,
-  };
+  const list = (v: unknown): string[] | undefined => (Array.isArray(v) ? v : undefined);
+  return { off: list(j?.off) ?? [], offOrigins: list(j?.offOrigins) ?? [], offGroups: list(j?.offGroups), onOrigins: list(j?.onOrigins) };
 }
 
 /** For a download and a comparison, where a field the server did not send must not read as
@@ -182,18 +184,18 @@ export async function readPushPrefsStrict(): Promise<PushPrefs> {
   const j = await r.json();
   const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((e) => typeof e === "string");
   if (!strings(j?.off) || !strings(j?.offOrigins)) throw new Error("bad answer");
-  return { off: j.off, offOrigins: j.offOrigins, onOrigins: strings(j.onOrigins) ? j.onOrigins : undefined };
+  return { off: j.off, offOrigins: j.offOrigins, offGroups: strings(j.offGroups) ? j.offGroups : undefined, onOrigins: strings(j.onOrigins) ? j.onOrigins : undefined };
 }
 
-/** Answers what holds after the save. An origin list is left out when it did not change: the CP then keeps the saved one, so a stale screen cannot undo it. */
-export async function putPushPrefs(p: { off: string[]; offOrigins?: string[]; onOrigins?: string[] }): Promise<PushPrefs | undefined> {
-  const body = { off: p.off, ...(p.offOrigins && { offOrigins: p.offOrigins }), ...(p.onOrigins && { onOrigins: p.onOrigins }) };
-  const r = await rawJSON("api/push/prefs", "PUT", body);
+/** A list is left out when it did not change: the CP then keeps the saved one, so a stale screen cannot
+ *  undo it. Answers what holds after the save, undefined when that cannot be read. */
+export async function putPushPrefs(p: Partial<PushPrefs>): Promise<PushPrefs | undefined> {
+  const r = await rawJSON("api/push/prefs", "PUT", p);
   if (!r.ok) throw new Error(String(r.status));
   // The save stands even when the answer cannot be read; the caller then keeps what it sent.
   const j = await r.json?.().catch(() => undefined);
   if (!Array.isArray(j?.off) || !Array.isArray(j?.offOrigins)) return undefined;
-  return { off: j.off, offOrigins: j.offOrigins, onOrigins: Array.isArray(j.onOrigins) ? j.onOrigins : undefined };
+  return { off: j.off, offOrigins: j.offOrigins, offGroups: Array.isArray(j.offGroups) ? j.offGroups : undefined, onOrigins: Array.isArray(j.onOrigins) ? j.onOrigins : undefined };
 }
 
 /**

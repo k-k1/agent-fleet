@@ -19,6 +19,8 @@ type Notification struct {
 	OriginChild bool
 	// OriginProject is the project's name under OriginRoot project, else "".
 	OriginProject string
+	// PushUntil (RFC3339) is the instant after which the row is not pushed, "" for none.
+	PushUntil string
 }
 
 type UsageNotificationState struct {
@@ -43,13 +45,13 @@ type NotificationStore interface {
 
 // --- Notification center -------------------------------------------------------
 
-const notificationCols = `SELECT seq, event_id, membership_id, kind, target_type, target_id, target_kind, display_name, payload, created_at, seen_at, origin_root, origin_child, origin_project FROM notification`
+const notificationCols = `SELECT seq, event_id, membership_id, kind, target_type, target_id, target_kind, display_name, payload, created_at, seen_at, origin_root, origin_child, origin_project, push_until FROM notification`
 
 func scanNotification(row scanner) (Notification, error) {
 	var n Notification
 	var child int
 	err := row.Scan(&n.Seq, &n.EventID, &n.MembershipID, &n.Kind, &n.TargetType,
-		&n.TargetID, &n.TargetKind, &n.DisplayName, &n.Payload, &n.CreatedAt, &n.SeenAt, &n.OriginRoot, &child, &n.OriginProject)
+		&n.TargetID, &n.TargetKind, &n.DisplayName, &n.Payload, &n.CreatedAt, &n.SeenAt, &n.OriginRoot, &child, &n.OriginProject, &n.PushUntil)
 	n.OriginChild = child != 0
 	return n, err
 }
@@ -63,10 +65,10 @@ func (s *SQL) InsertNotification(ctx context.Context, n Notification) error {
 }
 
 func insertNotification(ctx context.Context, q memoQuerier, n Notification) (bool, error) {
-	return affected(q.ExecContext(ctx, `INSERT INTO notification(event_id, membership_id, kind, target_type, target_id, target_kind, display_name, payload, created_at, seen_at, origin_root, origin_child, origin_project)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(membership_id, event_id) DO NOTHING`, n.EventID, n.MembershipID,
+	return affected(q.ExecContext(ctx, `INSERT INTO notification(event_id, membership_id, kind, target_type, target_id, target_kind, display_name, payload, created_at, seen_at, origin_root, origin_child, origin_project, push_until)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(membership_id, event_id) DO NOTHING`, n.EventID, n.MembershipID,
 		n.Kind, n.TargetType, n.TargetID, n.TargetKind, n.DisplayName, n.Payload, n.CreatedAt, n.SeenAt,
-		originRootOrOwn(n.OriginRoot), b2i(n.OriginChild), n.OriginProject))
+		originRootOrOwn(n.OriginRoot), b2i(n.OriginChild), n.OriginProject, n.PushUntil))
 }
 
 // SetNotificationHook registers fn to be called, after the insert has committed, for every

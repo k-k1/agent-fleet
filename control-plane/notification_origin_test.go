@@ -67,3 +67,19 @@ func TestOriginProjectName(t *testing.T) {
 		}
 	}
 }
+
+// The deadline is kept as sent; one of the wrong type becomes unreadable, which pushes nothing.
+func TestPushUntilIsCarried(t *testing.T) {
+	for body, want := range map[string]string{
+		`{}`: "", `{"pushUntil":null}`: "", `{"pushUntil":7}`: "invalid",
+		`{"pushUntil":"2027-01-02T22:00:00Z"}`: "2027-01-02T22:00:00Z",
+	} {
+		var in agentNotification
+		if err := json.Unmarshal([]byte(body), &in); err != nil {
+			t.Fatal(err)
+		}
+		if got := agentNotificationRow(in, "m1").PushUntil; got != want {
+			t.Errorf("%s: got %q", body, got)
+		}
+	}
+}

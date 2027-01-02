@@ -265,6 +265,9 @@ func handOverSpawnLineage(name string) {
 		if !session.InUnattendedChain(*old) {
 			return false
 		}
+		if old.RepositorySessionOf != "" {
+			old.NoticeProject = old.RepositorySessionOf
+		}
 		old.OriginSession, old.RepositorySessionOf = "", ""
 		return true
 	})

@@ -73,8 +73,11 @@ func TestOriginWalkProject(t *testing.T) {
 		// The coordinator was archived, which drops its key.
 		"oldcoord": {Origin: session.OriginUser, ProjectID: "p1", Archived: true},
 		"kept":     {Origin: session.OriginSession, OriginSession: "oldcoord", ProjectID: "p1", RepositorySessionOf: "p1"},
-		"dead":     {Origin: session.OriginUser, ProjectID: "gone", CoordinatorKey: "k"},
-		"deadkid":  {Origin: session.OriginSession, OriginSession: "dead", ProjectID: "gone"},
+		// A repository session replaced by a recreate, and its worker.
+		"replaced":       {Origin: session.OriginSession, ProjectID: "p1", NoticeProject: "p1", Archived: true},
+		"replacedworker": {Origin: session.OriginSession, OriginSession: "replaced", ProjectID: "p1"},
+		"dead":           {Origin: session.OriginUser, ProjectID: "gone", CoordinatorKey: "k"},
+		"deadkid":        {Origin: session.OriginSession, OriginSession: "dead", ProjectID: "gone"},
 	}
 	read := func(n string) (session.Meta, bool) { m, ok := metas[n]; return m, ok }
 	project := func(id string) (string, bool) { return "Fleet", id == "p1" }
@@ -82,6 +85,7 @@ func TestOriginWalkProject(t *testing.T) {
 	for name, want := range map[string]Origin{
 		"coord": {Root: "project", Project: "Fleet"},
 		"repo":  below, "worker": below, "direct": below, "kept": below,
+		"replacedworker": below, "replaced": {Root: "own", Child: true},
 		"member": {Root: "own"}, "memberkid": {Root: "own", Child: true}, "handoff": {Root: "own"},
 		"dead": {Root: "own"}, "deadkid": {Root: "own", Child: true},
 	} {

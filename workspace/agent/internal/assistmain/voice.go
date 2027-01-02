@@ -122,6 +122,24 @@ func (v Voice) quiet(local time.Time) bool {
 	return h >= q.From || h < q.To
 }
 
+// quietNext is when the quiet hours begin next after local, local itself inside them, and the zero
+// time when the member has none.
+func (v Voice) quietNext(local time.Time) time.Time {
+	q := v.hours()
+	switch {
+	case q.From == q.To:
+		return time.Time{}
+	case v.quiet(local):
+		return local
+	}
+	y, m, d := local.Date()
+	next := time.Date(y, m, d, q.From, 0, 0, 0, local.Location())
+	if !next.After(local) {
+		next = time.Date(y, m, d+1, q.From, 0, 0, 0, local.Location())
+	}
+	return next
+}
+
 // speaks reports whether a model may be asked at all, pressed for a press of the member.
 func (v Voice) speaks(pressed bool) bool {
 	return v.Seen != nil && v.Seen.Whole() && (pressed || !v.Off)

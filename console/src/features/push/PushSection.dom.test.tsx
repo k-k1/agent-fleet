@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 let key: string | null = "k";
 let off: string[] = ["answer-ready"];
 let offOrigins: string[] = [];
+let offGroups: string[] | undefined;
 let onOrigins: string[] | undefined;
 let prefsGate: Promise<void> | null = null;
 let sub: unknown = null;
@@ -20,12 +21,12 @@ let listCalls = 0;
 const row = (id: string) => ({ id, userAgent: "Mozilla/5.0 (iPhone) Safari/605", createdAt: "2026-11-22T00:00:00Z", lastOkAt: "" });
 let rows = [row("d1")];
 let listGate: Promise<void> | null = null;
-const puts: { off: string[]; offOrigins?: string[]; onOrigins?: string[] }[] = [];
+const puts: { off?: string[]; offOrigins?: string[]; offGroups?: string[]; onOrigins?: string[] }[] = [];
 vi.mock("./pushApi.ts", async (orig) => ({
   ...(await orig<typeof import("./pushApi.ts")>()),
   probePushKey: () => Promise.resolve(key),
-  getPushPrefs: () => (prefsGate ? prefsGate.then(() => ({ off, offOrigins, onOrigins })) : Promise.resolve({ off, offOrigins, onOrigins })),
-  putPushPrefs: (o: { off: string[]; offOrigins?: string[]; onOrigins?: string[] }) => {
+  getPushPrefs: () => (prefsGate ? prefsGate.then(() => ({ off, offOrigins, offGroups, onOrigins })) : Promise.resolve({ off, offOrigins, offGroups, onOrigins })),
+  putPushPrefs: (o: { off?: string[]; offOrigins?: string[]; offGroups?: string[]; onOrigins?: string[] }) => {
     puts.push(o);
     return Promise.resolve();
   },
@@ -75,6 +76,7 @@ beforeEach(() => {
   key = "k";
   off = ["answer-ready"];
   offOrigins = [];
+  offGroups = undefined;
   onOrigins = undefined;
   prefsGate = null;
   sub = null;
@@ -133,21 +135,25 @@ describe("PushSection", () => {
     expect(states).toEqual([[true, true], [true, false], [true, true]]);
   });
   it("shows the project and Assistant switches only where the CP has them, finished turns below a coordinator off", async () => {
-    onOrigins = [];
+    [offGroups, onOrigins] = [[], []];
     const host = await mount();
     const rows = [...host.querySelectorAll(".push-origin-row")].slice(3);
     expect(rows.map((r) => [...r.querySelectorAll<HTMLInputElement>("input")].map((b) => b.checked))).toEqual([[true, true, false], [true]]);
     const turns = rows[0].querySelectorAll<HTMLInputElement>("input")[2];
     await act(async () => void turns.click());
     await flush();
-    expect(puts).toEqual([{ off: ["answer-ready"], onOrigins: ["project-child-turns"] }]);
+    expect(puts).toEqual([{ onOrigins: ["project-child-turns"] }]);
     await act(async () => void turns.click());
     await flush();
-    expect(puts[1]).toEqual({ off: ["answer-ready"], onOrigins: [] });
+    expect(puts[1]).toEqual({ onOrigins: [] });
     await act(async () => void rows[0].querySelectorAll<HTMLInputElement>("input")[1].click());
     await flush();
-    expect(puts[2]).toEqual({ off: ["answer-ready"], offOrigins: ["project-child"], onOrigins: ["project-set"] });
+    expect(puts[2]).toEqual({ offGroups: ["project-child", "project-set"] });
     expect(turns.disabled).toBe(true);
+    // A legacy origin saved to such a CP sends that list alone.
+    await act(async () => void host.querySelectorAll<HTMLInputElement>(".push-origin-row input")[0].click());
+    await flush();
+    expect(puts[3]).toEqual({ offOrigins: ["own"] });
   });
   it("gives each of the six origin switches a distinct accessible name", async () => {
     const host = await mount();

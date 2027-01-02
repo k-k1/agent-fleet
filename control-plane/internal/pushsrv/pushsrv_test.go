@@ -39,6 +39,7 @@ type memStore struct {
 	off        map[string][]string
 	offOrigins map[string][]string
 	onOrigins  map[string][]string
+	offGroups  map[string][]string
 	prefsErr   error
 	inactive   map[string]bool
 	includeTxt bool
@@ -68,7 +69,7 @@ func (m *memStore) GetPushPrefs(_ context.Context, mid string) (store.PushPrefs,
 	if m.prefsErr != nil {
 		return store.PushPrefs{}, m.prefsErr
 	}
-	return store.PushPrefs{OffKinds: m.off[mid], OffOrigins: m.offOrigins[mid], OnOrigins: m.onOrigins[mid]}, nil
+	return store.PushPrefs{OffKinds: m.off[mid], OffOrigins: m.offOrigins[mid], OffGroups: m.offGroups[mid], OnOrigins: m.onOrigins[mid]}, nil
 }
 func (m *memStore) PutPushPrefs(_ context.Context, mid string, up store.PushPrefsUpdate) (store.PushPrefs, error) {
 	m.mu.Lock()
@@ -85,14 +86,18 @@ func (m *memStore) PutPushPrefs(_ context.Context, mid string, up store.PushPref
 	if m.onOrigins == nil {
 		m.onOrigins = map[string][]string{}
 	}
-	m.off[mid] = up.OffKinds
-	if up.OffOrigins != nil {
-		m.offOrigins[mid] = *up.OffOrigins
+	if m.offGroups == nil {
+		m.offGroups = map[string][]string{}
 	}
-	if up.OnOrigins != nil {
-		m.onOrigins[mid] = *up.OnOrigins
+	for _, c := range []struct {
+		up *[]string
+		to map[string][]string
+	}{{up.OffKinds, m.off}, {up.OffOrigins, m.offOrigins}, {up.OffGroups, m.offGroups}, {up.OnOrigins, m.onOrigins}} {
+		if c.up != nil {
+			c.to[mid] = *c.up
+		}
 	}
-	return store.PushPrefs{OffKinds: m.off[mid], OffOrigins: m.offOrigins[mid], OnOrigins: m.onOrigins[mid]}, nil
+	return store.PushPrefs{OffKinds: m.off[mid], OffOrigins: m.offOrigins[mid], OffGroups: m.offGroups[mid], OnOrigins: m.onOrigins[mid]}, nil
 }
 func (m *memStore) GetPushOffOrigins(_ context.Context, mid string) ([]string, error) {
 	m.mu.Lock()

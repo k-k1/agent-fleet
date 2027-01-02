@@ -302,6 +302,8 @@ type agentNotification struct {
 	OriginChild json.RawMessage `json:"originChild"`
 	// OriginProject is the project's name when OriginRoot is project.
 	OriginProject json.RawMessage `json:"originProject"`
+	// PushUntil is the instant after which the event is not pushed.
+	PushUntil json.RawMessage `json:"pushUntil"`
 }
 
 // maxOriginProject bounds the stored project name, in runes (the Agent's own cap).
@@ -355,6 +357,12 @@ func agentNotificationRow(in agentNotification, membershipID string) store.Notif
 		DisplayName: in.DisplayName, Payload: boundedPayload(in.Payload), CreatedAt: in.CreatedAt,
 	}
 	n.OriginRoot, n.OriginChild, n.OriginProject = in.originOf()
+	// A limit that is not a string stays as an unreadable one, which pushes nothing.
+	if raw := string(in.PushUntil); raw != "" && raw != "null" {
+		if json.Unmarshal(in.PushUntil, &n.PushUntil) != nil || len(n.PushUntil) > 40 {
+			n.PushUntil = "invalid"
+		}
+	}
 	if n.CreatedAt == "" {
 		n.CreatedAt = store.NowTS()
 	}

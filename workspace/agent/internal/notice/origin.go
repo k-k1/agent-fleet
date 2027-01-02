@@ -54,6 +54,12 @@ func originWalk(name string, read func(string) (session.Meta, bool), project fun
 				return Origin{Root: OriginRootProject, Child: !(self && coordinator), Project: title}
 			}
 		}
+		// A recreated repository session, seen from a worker: see Meta.NoticeProject.
+		if !self && m.NoticeProject != "" && project != nil {
+			if title, ok := project(m.NoticeProject); ok {
+				return Origin{Root: OriginRootProject, Child: true, Project: title}
+			}
+		}
 		self = false
 		switch m.Origin {
 		case session.OriginQueue:

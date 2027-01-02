@@ -9,6 +9,7 @@ import {
   putPushPrefs,
   removePushDevice,
   type PushDevice,
+  type PushGroup,
   type PushKind,
   type PushOptIn,
   type PushOrigin,
@@ -43,7 +44,7 @@ const GROUP_ROWS = [
     turns: { optIn: "project-child-turns", of: "project-child", label: "push.origin_below_turns" },
   },
   { label: "push.origin_assistant", switches: [{ origin: "assistant", label: "push.origin_messages" }] },
-] as const satisfies readonly { label: string; switches: readonly { origin: PushOrigin; label: string }[]; turns?: { optIn: PushOptIn; of: PushOrigin; label: string } }[];
+] as const satisfies readonly { label: string; switches: readonly { origin: PushGroup; label: string }[]; turns?: { optIn: PushOptIn; of: PushGroup; label: string } }[];
 
 // PushSection — Settings › Notifications: push to a phone with the Console closed (#4750). Absent
 // when the deployment has no Web Push (the config probe answers no key). The kind choices and the
@@ -158,11 +159,13 @@ export function PushSection() {
     }
   };
 
-  // changed names the origin lists this save replaces; the others are left as the CP has them.
-  const savePrefs = async (next: PushPrefs, changed: ("offOrigins" | "onOrigins")[] = []) => {
+  // Only the changed lists are sent, and next is what the screen shows if the answer cannot be read.
+  const savePrefs = async (next: PushPrefs, changed: (keyof PushPrefs)[]) => {
     setBusy(true);
     try {
-      const saved = await putPushPrefs({ off: next.off, ...Object.fromEntries(changed.map((c) => [c, next[c]])) });
+      // A CP without the groups requires the kinds on every save.
+      const keys: (keyof PushPrefs)[] = next.offGroups || changed.includes("off") ? changed : ["off", ...changed];
+      const saved = await putPushPrefs(Object.fromEntries(keys.map((k) => [k, next[k]])));
       // The CP's answer: a switch that follows another one moved with it.
       setPrefs(saved ?? next);
     } catch (e) {
@@ -173,18 +176,19 @@ export function PushSection() {
   };
   const flip = (list: string[], k: string, on: boolean) => (on ? list.filter((x) => x !== k) : [...list.filter((x) => x !== k), k]);
   const toggleKind = (k: PushKind, on: boolean) => {
-    if (prefs) void savePrefs({ ...prefs, off: flip(prefs.off, k, on) });
+    if (prefs) void savePrefs({ ...prefs, off: flip(prefs.off, k, on) }, ["off"]);
   };
   const toggleOrigin = (o: PushOrigin, on: boolean) => {
-    if (!prefs) return;
-    const next = { ...prefs, offOrigins: flip(prefs.offOrigins, o, on) };
-    if ((o === "project" || o === "project-child") && prefs.onOrigins) {
-      void savePrefs({ ...next, onOrigins: flip(prefs.onOrigins, PUSH_PROJECT_SET, false) }, ["offOrigins", "onOrigins"]);
-    } else {
-      void savePrefs(next, ["offOrigins"]);
-    }
+    if (prefs) void savePrefs({ ...prefs, offOrigins: flip(prefs.offOrigins, o, on) }, ["offOrigins"]);
+  };
+  const toggleGroup = (o: PushGroup, on: boolean) => {
+    if (!prefs?.offGroups) return;
+    const offGroups = flip(prefs.offGroups, o, on);
+    // A project switch that was flipped no longer follows the own one.
+    void savePrefs({ ...prefs, offGroups: o === "assistant" ? offGroups : flip(offGroups, PUSH_PROJECT_SET, false) }, ["offGroups"]);
   };
   const toggleOptIn = (o: PushOptIn, on: boolean) => {
+    // The list holds what is on, so flip takes the opposite.
     if (prefs?.onOrigins) void savePrefs({ ...prefs, onOrigins: flip(prefs.onOrigins, o, !on) }, ["onOrigins"]);
   };
 
@@ -257,19 +261,19 @@ export function PushSection() {
             ))}
           </div>
         ))}
-        {prefs?.onOrigins &&
+        {prefs?.offGroups &&
           GROUP_ROWS.map((row) => (
             <div key={row.label} className="push-origin-row">
               <span className="push-origin-name">{tr(row.label)}</span>{" "}
               {row.switches.map((w) => (
                 <label key={w.origin} className="push-origin" data-settings-item={`notifications.push.origin.${w.origin}`}>
-                  <input type="checkbox" role="switch" className="noti-switch" aria-label={`${tr(row.label)}: ${tr(w.label)}`} checked={!prefs.offOrigins.includes(w.origin)} onChange={(e) => toggleOrigin(w.origin, e.target.checked)} />{" "}
+                  <input type="checkbox" role="switch" className="noti-switch" aria-label={`${tr(row.label)}: ${tr(w.label)}`} checked={!prefs.offGroups!.includes(w.origin)} onChange={(e) => toggleGroup(w.origin, e.target.checked)} />{" "}
                   {tr(w.label)}
                 </label>
               ))}
               {"turns" in row && (
                 <label className="push-origin" data-settings-item={`notifications.push.origin.${row.turns.optIn}`}>
-                  <input type="checkbox" role="switch" className="noti-switch" aria-label={`${tr(row.label)}: ${tr(row.turns.label)}`} disabled={prefs.offOrigins.includes(row.turns.of)} checked={prefs.onOrigins!.includes(row.turns.optIn)} onChange={(e) => toggleOptIn(row.turns.optIn, e.target.checked)} />{" "}
+                  <input type="checkbox" role="switch" className="noti-switch" aria-label={`${tr(row.label)}: ${tr(row.turns.label)}`} disabled={prefs.offGroups!.includes(row.turns.of)} checked={(prefs.onOrigins ?? []).includes(row.turns.optIn)} onChange={(e) => toggleOptIn(row.turns.optIn, e.target.checked)} />{" "}
                   {tr(row.turns.label)}
                 </label>
               )}

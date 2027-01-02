@@ -39,7 +39,7 @@ interface Present {
   prefs: Record<string, unknown> | null;
   notes: UserNotes | null;
   workspace: Record<string, unknown> | null;
-  notifications: { off: string[]; offOrigins: string[]; onOrigins?: string[] } | null;
+  notifications: { off: string[]; offOrigins: string[]; offGroups?: string[]; onOrigins?: string[] } | null;
 }
 
 const ITEMS = new Map(SETTINGS_ITEMS.map((i) => [i.id, i]));
@@ -404,11 +404,14 @@ function besideRows(tr: Tr, s: BundleSections, present: Present) {
       const file = s.notifications[list];
       for (const name of new Set([...now, ...file])) add(prefix + name, !now.includes(name), !file.includes(name));
     }
-    // The opt-ins name what is on; compared only when both sides know them.
-    const now = present.notifications.onOrigins;
-    const file = s.notifications.onOrigins;
-    if (now && file) {
-      for (const name of new Set([...now, ...file])) add("notifications.push.origin." + name, now.includes(name), file.includes(name));
+    // A file from before the groups chose nothing about them, so they are compared only when both
+    // sides name them. The values are the ones that hold, followed or chosen; the marker that tells
+    // the two apart has no row (no item carries its name). offGroups names what is off, onOrigins on.
+    for (const [list, on] of [["offGroups", false], ["onOrigins", true]] as const) {
+      const now = present.notifications[list];
+      const file = s.notifications[list];
+      if (!now || !file) continue;
+      for (const name of new Set([...now, ...file])) add("notifications.push.origin." + name, now.includes(name) === on, file.includes(name) === on);
     }
   }
   return rows;
