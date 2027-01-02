@@ -339,7 +339,7 @@ func TestARefreshHandsOnNoRecordWithASecret(t *testing.T) {
 			t.Fatalf("%s: %+v", name, o)
 		}
 		items, err := e.Items(10_000)
-		if err != nil || len(items) != 1 || !strings.Contains(items[0].Text, "good") || strings.Contains(items[0].Text, "SECRET-MARK") {
+		if err != nil || len(items) != 1 || !strings.Contains(items[0].Raw, "good") || strings.Contains(items[0].Raw+items[0].Text, "SECRET-MARK") {
 			t.Errorf("%s: %+v %v", name, items, err)
 		}
 	}

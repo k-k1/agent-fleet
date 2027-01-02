@@ -77,6 +77,14 @@ export interface FoundRecord {
   link?: string;
   /** "Not needed" holds only while the whole result stays the same. */
   byResult?: boolean;
+  /** The Agent's readable form of the record. `quote` is only what the member may open. */
+  plain?: { title?: string; who?: string; when?: string; text?: string };
+  /** A model's one line about the record. */
+  line?: string;
+  /** Under what the member wants from the server. */
+  matters?: boolean;
+  /** Only the member can do what it asks. */
+  you?: boolean;
 }
 
 /** What a model suggests for one record. Its only action is the launch dialog. */
