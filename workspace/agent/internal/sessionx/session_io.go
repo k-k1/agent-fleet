@@ -418,6 +418,11 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 	}
 	bootGuard := guard
 	guard = func() error { // the question can open during any wait above
+		if own, ok := ctx.Value(sendGuardKey{}).(func() error); ok {
+			if err := own(); err != nil {
+				return err
+			}
+		}
 		if bootGuard != nil {
 			if err := bootGuard(); err != nil {
 				return err

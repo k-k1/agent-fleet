@@ -301,12 +301,21 @@ func snapshot(slot string) (live string, chain conversationChain, ok bool) {
 // finished turn and does not yet hold the block: a launch of it has to give it.
 func NeedsBlock(slot, id string) bool {
 	chain, ok := readChain(slot)
-	if !ok || chain.Current != id || len(chain.Retired) == 0 || talked.Read(slot) == id {
+	if !ok || chain.Current != id || len(chain.Retired) == 0 {
 		return false
 	}
 	lines, _, _ := readConversation(byMtime(leftPaths(slot, id)), false)
-	return !holdsBlock(lines)
+	// A handover note still owed is given at a later launch too, whatever was said since.
+	if NoteOwed != nil && NoteOwed(slot, lastLeft(slot), id) &&
+		!slices.ContainsFunc(lines, func(ln []byte) bool { return bytesContains(ln, "handover-note-text") }) {
+		return true
+	}
+	return talked.Read(slot) != id && !holdsBlock(lines)
 }
+
+// NoteOwed says whether a handover note of the reset from from is still due to live. The sessions
+// layer installs it: the notes are its own.
+var NoteOwed func(slot, from, live string) bool
 
 var blockPart = regexp.MustCompile(regexp.QuoteMeta(ResetBlockMarker) + `, part (\d+) of (\d+)\)`)
 
@@ -447,7 +456,7 @@ func (s segment) lines(path string) [][]byte {
 }
 
 func (s segment) divider() []byte {
-	b, _ := json.Marshal(map[string]any{"type": resetLineType, "timestamp": s.left.At, "gone": s.gone()})
+	b, _ := json.Marshal(map[string]any{"type": resetLineType, "timestamp": s.left.At, "gone": s.gone(), "left": s.left.ID})
 	return b
 }
 
@@ -582,4 +591,25 @@ func ConversationLogs(slot string) []string {
 		}
 	}
 	return out
+}
+
+// LastLeft implements agents.ConversationLeaver.
+func (agentImpl) LastLeft(m session.Meta) string { return lastLeft(session.UUID(m.Dir, m.Name)) }
+
+func lastLeft(slot string) string {
+	if c, ok := readChain(slot); ok && len(c.Left) > 0 {
+		if id := c.Left[len(c.Left)-1].ID; ownsConversation(slot, id) {
+			return id
+		}
+	}
+	return ""
+}
+
+// ComingFrom is the conversation live follows in slot. The hook that records a switch runs beside the
+// one that asks: until it has written, the recorded conversation is still the one being left.
+func ComingFrom(slot, live string) string {
+	if cur := recordedID(slot); cur != live {
+		return cur
+	}
+	return lastLeft(slot)
 }

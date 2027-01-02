@@ -5,11 +5,13 @@ package codex
 // the search and the usage figures still have them.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"hash/crc32"
 	"log"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -42,7 +44,14 @@ var leftThreads = fstore.JSON[[]leftThread](paths.AgentStateDir, "codex-conversa
 // ledger is written first, so the two are of one moment. Cutting at current also drops the entry a
 // reset that stopped between its writes left behind.
 func left(slot, current string) []leftThread {
-	all, _ := leftThreads.Read(slot)
+	all, _, _ := loadLeft(slot)
+	return before(all, current)
+}
+
+// loadLeft is a variable so that a test can make a read fail.
+var loadLeft = leftThreads.Load
+
+func before(all []leftThread, current string) []leftThread {
 	if i := slices.IndexFunc(all, func(t leftThread) bool { return t.ID == current }); i >= 0 {
 		return all[:i]
 	}
@@ -52,11 +61,12 @@ func left(slot, current string) []leftThread {
 // dropUnfinishedReset takes out of the ledger an entry for the thread the session is still recorded
 // in: a reset wrote it and stopped before it recorded the next one.
 func dropUnfinishedReset(slot string) error {
-	all, found, err := leftThreads.Load(slot)
+	all, found, err := loadLeft(slot)
 	if !found || err != nil {
 		return err
 	}
-	if kept := left(slot, sids.Read(slot)); len(kept) != len(all) {
+	// Cut from this reading: a second one that failed would empty the ledger.
+	if kept := before(all, sids.Read(slot)); len(kept) != len(all) {
 		return leftThreads.Write(slot, kept)
 	}
 	return nil
@@ -108,7 +118,7 @@ func (agentImpl) WithPast(m session.Meta, td agents.TranscriptData) agents.Trans
 		}
 		base += t.Span
 		gone := path == "" || !ok && len(turns) == 0
-		past = append(past, transcript.Turn{Role: "system", Idx: base, TS: t.At, Reset: true, ResetGone: gone})
+		past = append(past, transcript.Turn{Role: "system", Idx: base, TS: t.At, Reset: true, ResetGone: gone, Left: t.ID})
 		base++
 	}
 	if base == 0 {
@@ -154,6 +164,56 @@ func (h *threadHandle) idle() error {
 func (agentImpl) HasLeft(m session.Meta, conversation string) bool {
 	slot := session.UUID(m.Dir, m.Name)
 	return slices.ContainsFunc(left(slot, sids.Read(slot)), func(t leftThread) bool { return t.ID == conversation })
+}
+
+// LastLeft implements agents.ConversationLeaver.
+func (agentImpl) LastLeft(m session.Meta) string {
+	slot := session.UUID(m.Dir, m.Name)
+	if all := left(slot, sids.Read(slot)); len(all) > 0 {
+		return all[len(all)-1].ID
+	}
+	return ""
+}
+
+// Unstarted implements agents.ManagedResetter: no message of the thread's own is the member's.
+func (agentImpl) Unstarted(m session.Meta) bool {
+	slot := session.UUID(m.Dir, m.Name)
+	id := sids.Read(slot)
+	if noRollout(id) {
+		return true
+	}
+	turns, path, ok := threadTurns(id, slot, true)
+	if path == "" || !ok || slices.ContainsFunc(turns, func(t transcript.Turn) bool { return t.Role == "user" }) {
+		return false
+	}
+	raw, err := os.ReadFile(path)
+	return err == nil && !bytes.Contains(raw, []byte("handover-note-text"))
+}
+
+// SendIfIdle implements agents.ManagedResetter. Every input and every queued turn enters the
+// lifecycle gate, so holding it exclusively keeps the look true until the input is accepted.
+func (agentImpl) SendIfIdle(m session.Meta, conversation, prompt string) error {
+	h := handleFor(m.Name)
+	if h == nil {
+		return agents.ErrResetStopped
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), resetLockWait)
+	defer cancel()
+	x, err := lifegate.Lock(ctx, m.Name)
+	if err != nil {
+		return agents.ErrResetBusy
+	}
+	defer x.Unlock()
+	h.mu.Lock()
+	err = h.idle()
+	if err == nil && h.tid != conversation {
+		err = agents.ErrResetChanged
+	}
+	h.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return h.Send(agents.TurnInput{Prompt: prompt})
 }
 
 // ResetState implements agents.ManagedResetter.

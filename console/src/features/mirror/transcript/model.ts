@@ -460,6 +460,7 @@ export function groupTurns(turns: Turn[], breaks: number[] = []): Group[] {
         compact: !!t.compact,
         reset: !!t.reset,
         resetGone: !!t.resetGone,
+        note: t.note,
         bash: !!t.bash,
         cmd: !!t.cmd,
         parts: [...parts],

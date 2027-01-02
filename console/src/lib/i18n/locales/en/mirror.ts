@@ -245,6 +245,7 @@ export const mirror: Record<keyof typeof jaMirror, string> = {
   "mirror.skills_cli_desc.deep-research": "Multi-step, in-depth research",
   "mirror.context_compacted": "Context was compacted",
   "mirror.conversation_reset": "Conversation reset",
+  "mirror.handover_note": "Handover note",
   "mirror.conversation_gone": "The conversation above is no longer available",
   "mirror.conversation_unsaved": "Not saved",
   "mirror.conversation_pending": "The change of conversation is not saved yet. The Agent keeps trying.",

@@ -179,6 +179,7 @@ var Entries = []string{
 	"claude-sid",
 	"claude-conversations",
 	"codex-conversations",
+	"session-handover-note",
 	"claude-unsaved",
 	"claude-backup-owed",
 	"claude-reset-hook",

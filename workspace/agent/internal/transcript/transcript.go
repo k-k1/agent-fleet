@@ -233,8 +233,11 @@ type Turn struct {
 	Compact bool `json:"compact,omitempty"`
 	// Reset: this "turn" is the divider where a conversation of the session ended and the next
 	// began; ResetGone says that the one above it can no longer be read.
-	Reset     bool `json:"reset,omitempty"`
-	ResetGone bool `json:"resetGone,omitempty"`
+	Reset bool `json:"reset,omitempty"`
+	// Left, on a divider, is the conversation above it; Note what was handed over from it.
+	Left      string `json:"-"`
+	Note      string `json:"note,omitempty"`
+	ResetGone bool   `json:"resetGone,omitempty"`
 }
 
 // Context is a session-level reading reported by the agent. The Console draws

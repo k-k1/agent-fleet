@@ -295,7 +295,7 @@ The owner decided that a coordinator's conversation can be reset while it stays 
 
 ## Note 2027-01-02: "Reset conversation" in the project's pane (#7632)
 
-Claude Code and Codex Managed; the handover note follows.
+Claude Code and Codex Managed; the handover note is the next note.
 
 - **One path.** `POST /projects/reset-conversation`, signed as the member's (no session, message, queue or `/mcp` call can make it), types `/clear` into the coordinator's input box. It changes no id itself: claude's hook records the switch as for one typed by hand, with the same ownership check.
 - **The Agent answers** done, refused with a reason, not confirmed, or not available for this kind; `check` asks without changing anything, before the member is asked. It refuses while stopped, during a turn, with a question, plan or permission open, with anything in the input box, and for a process launched before the block was given after `/clear`. A paused project does not refuse it.
@@ -305,6 +305,13 @@ Claude Code and Codex Managed; the handover note follows.
 ## Note 2027-01-02: a project's notifications are a group of their own (#7683)
 
 The Agent stamps origin `project`, with the project's name, on the notifications of a coordinator and of every session below one (at any depth). A session the member started in a project, and what it starts, stays an ordinary one. By default the coordinator sends to the phone like an ordinary session; below it only what needs an answer is sent, since the coordinator collects the finished turns. A member can turn those on. Each project switch follows the saved own or own-child switch by itself until the member flips it, so one turned off stays off.
+
+## Note 2027-01-02: a handover note before the reset (#7632)
+
+- **One turn of the conversation writes it.** Only when the member chooses it in the dialog, a fixed request goes to the coordinator as the member's input. No new tool, the same for Claude and Codex. It is sent only while the conversation the member looked at waits for input, with no other input able to come between that look and the send. The request carries an id; the note is what is wrapped in a tag with that id in the last answer of that request's own turn, once the turn is over. An answer to another input, a tool's output, a subagent's words and a fragment are not taken. It asks for work in progress, decisions and what is waited for, to name no secret and to change nothing. When no note comes or the note cannot be read the dialog says so and offers the reset without one, which does not depend on the note store.
+- **What the member sends is what is given.** The Agent keeps one draft a session and shows it again when the dialog is reopened, saying it is out of date when something was said after it, in a dialog left open too. An edit belongs to that conversation and that note, is dropped when either changes, and both are checked again right before sending. The text (6000 UTF-16 units at most) is kept under the id of the conversation left, right before the Enter of `/clear` (for Codex, before the new thread is made), so a command never sent leaves nothing; the screen and the conversation are checked once more after that write, which is taken back if they changed. A reset without a note writes only when there is a note to take back, and an unreadable store is moved aside, not deleted.
+- **It goes to one conversation only**, after the project block, framed as information written by the previous conversation, neither instructions nor approval. `<`, `[agent-fleet` and the block's own label are broken in the note, so it can neither close the frame nor imitate an envelope. Only the project's present setting gives a permission to merge. The id of the first conversation given it is recorded and no other gets it; when it cannot be recorded it is not given and is tried again at the next launch. Claude gets it from the `SessionStart` hook of the conversation switched to, again at each launch while that log lacks the block. A process launched without the hook for the note's part is not reset with a note (without one it is). Codex gets it injected into the new thread, and a thread that replaces one lost before any turn began gets it instead (the start of a turn is recorded apart from the log). It is not given again after a compaction. No turn starts.
+- **It reads under the divider.** The last 20 are kept, and go with the session.
 
 ## Note 2027-01-02: the Console shows notifications by group (#7683)
 

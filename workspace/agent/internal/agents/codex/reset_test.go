@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -405,5 +406,59 @@ func TestAnUnfinishedFirstResetStaysUndone(t *testing.T) {
 	}
 	if sids.Read(h.slotSid) != "thr_again" || (agentImpl{}).HasLeft(m, "thr_test") {
 		t.Errorf("in %s, reads as reset", sids.Read(h.slotSid))
+	}
+}
+
+// The ledger is read once: a read that fails after the first must not have it written away.
+func TestUndoingAResetReadsTheLedgerOnce(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const slot = "sid-once"
+	want := []leftThread{{ID: "thr_a"}, {ID: "thr_b"}}
+	if err := leftThreads.Write(slot, want); err != nil {
+		t.Fatal(err)
+	}
+	sids.Write(slot, "thr_b") // thr_b's reset did not finish
+	prev, reads := loadLeft, 0
+	t.Cleanup(func() { loadLeft = prev })
+	loadLeft = func(s string) ([]leftThread, bool, error) {
+		if reads++; reads > 1 {
+			return nil, false, errors.New("cannot be read")
+		}
+		return prev(s)
+	}
+	if err := dropUnfinishedReset(slot); err != nil {
+		t.Fatal(err)
+	}
+	loadLeft = prev
+	if got, _ := leftThreads.Read(slot); !slices.Equal(got, want[:1]) {
+		t.Errorf("the ledger is %+v", got)
+	}
+}
+
+// A thread that already holds the handover note is not given it again, and a request for one goes
+// only into the idle thread it was meant for.
+func TestWhoIsGivenTheNoteAndAskedForOne(t *testing.T) {
+	mock, h, m := newResettable(t, "note")
+	sids.Write(h.slotSid, "thr_note")
+	_, write := logOf(t, "thr_note")
+	write(`{"timestamp":"2026-06-29T00:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<agent_fleet_project_context>p</agent_fleet_project_context>"}]}}`)
+	if !(agentImpl{}).Unstarted(m) {
+		t.Error("a thread with the block alone")
+	}
+	write(`{"timestamp":"2026-06-29T00:00:02Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<agent_fleet_project_context><handover-note-text>n</handover-note-text></agent_fleet_project_context>"}]}}`)
+	if (agentImpl{}).Unstarted(m) {
+		t.Error("a thread that holds the note")
+	}
+	if err := (agentImpl{}).SendIfIdle(m, "thr_other", "write it"); !errors.Is(err, agents.ErrResetChanged) {
+		t.Errorf("another thread: %v", err)
+	}
+	h.mu.Lock()
+	h.running = true
+	h.mu.Unlock()
+	if err := (agentImpl{}).SendIfIdle(m, h.tid, "write it"); !errors.Is(err, agents.ErrResetBusy) {
+		t.Errorf("during a turn: %v", err)
+	}
+	if got := strings.Join(mock.methods(), " "); strings.Contains(got, "turn/start") {
+		t.Errorf("sent %s", got)
 	}
 }

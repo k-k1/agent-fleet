@@ -193,6 +193,7 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	turns := collect(lines, lo, hi, rewound)
 	hist.StripForkAnchors(turns)
+	notesUnderDividers(name, turns)
 	// A page of older history, or a fork's preview of its source: the client never asks for these
 	// lines again, so nothing can be held back from them for a later poll.
 	neverReread := forkPreview || r.URL.Query().Get("before") != ""
@@ -568,6 +569,7 @@ func handleGenericMessages(w http.ResponseWriter, r *http.Request, meta session.
 	}
 	// userfile parts exist here too (codex imagegen's generated file) — map their
 	// paths browse-root-relative so the Console's shared-files panel can open them.
+	notesUnderDividers(meta.Name, turns)
 	resolveUserFiles(turns)
 	tagInjectedTurns(meta.Name, turns) // Source=operator/discord/… on injected user turns (docs/log/30 ②, docs/log/37 P2a)
 	resp := map[string]any{
