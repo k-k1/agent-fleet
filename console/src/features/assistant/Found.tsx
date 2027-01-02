@@ -28,13 +28,20 @@ export function SourceLink({ link }: { link?: string }) {
   );
 }
 
-export function Quote({ quote, cut }: { quote: string; cut?: boolean }) {
+/** What was kept of a record, in its readable fields, and the tool that was read. The record as the
+ *  server sent it is never drawn; one with nothing readable has no details. */
+export function Details({ plain, tool }: { plain?: FoundRecord["plain"]; tool?: string }) {
   const tr = useT();
+  if (!plain?.title && !plain?.text) return null;
   return (
-    <>
-      <blockquote className="asstmain-quote">{quote}</blockquote>
-      {cut && <p className="asstmain-faint">{tr("asst.main.found.cut")}</p>}
-    </>
+    <details className="asstmain-details">
+      <summary>{tr("asst.main.found.details")}</summary>
+      {plain.title && <div className="asstmain-title">{plain.title}</div>}
+      {plain.who && <p className="asstmain-faint">{plain.who}</p>}
+      {plain.when && <p className="asstmain-faint">{plain.when}</p>}
+      {plain.text && <blockquote className="asstmain-quote">{plain.text}</blockquote>}
+      {tool && <p className="asstmain-faint">{tool}</p>}
+    </details>
   );
 }
 
@@ -80,7 +87,7 @@ function SuggestionCard({ s, message, view, opens, draft }: FoundActions & { s: 
       {s.opinion && <p>{s.opinion}</p>}
       {s.result && <p className="asstmain-faint">{tr("asst.main.said.result", { result: s.result })}</p>}
       <SourceLink link={s.link} />
-      <Details r={s} />
+      <Details plain={s.plain} tool={s.tool} />
       {s.byResult && <p className="asstmain-faint">{tr("asst.main.found.by_result")}</p>}
       {thread && <ThreadState t={thread} opens={opens} />}
       <div className="asstmain-actions">
@@ -94,18 +101,6 @@ function SuggestionCard({ s, message, view, opens, draft }: FoundActions & { s: 
         <HideRecord r={s} name={s.title} view={view} />
       </div>
     </div>
-  );
-}
-
-/** Which tool was read and what it sent, only for the member who asks for them. */
-function Details({ r }: { r: FoundRecord }) {
-  const tr = useT();
-  return (
-    <details className="asstmain-details">
-      <summary>{tr("asst.main.found.details")}</summary>
-      {r.tool && <p className="asstmain-faint">{r.tool}</p>}
-      {r.quote && <Quote quote={r.quote} cut={r.cut} />}
-    </details>
   );
 }
 
@@ -132,7 +127,7 @@ function Record({ r, view }: { r: FoundRecord; view: MainView }) {
       )}
       <SourceLink link={r.link} />
       {r.byResult && <p className="asstmain-faint">{tr("asst.main.found.by_result")}</p>}
-      <Details r={r} />
+      <Details plain={r.plain} tool={r.tool} />
       <div className="asstmain-actions">
         <HideRecord r={r} name={oneLine(r) || from} view={view} />
       </div>
@@ -149,7 +144,7 @@ function Others({ records, view }: { records: FoundRecord[]; view: MainView }) {
       <summary>{tCount("asst.main.found.others", records.length)}</summary>
       <ul>
         {records.map((r) => {
-          const line = oneLine(r) || [r.server, r.plain?.when].filter(Boolean).join(" · ");
+          const line = oneLine(r);
           return (
             <li key={r.key + r.version}>
               <details>
@@ -159,7 +154,7 @@ function Others({ records, view }: { records: FoundRecord[]; view: MainView }) {
                 </summary>
                 <p className="asstmain-faint">{tr("asst.main.found.record", { from: r.server })}</p>
                 <SourceLink link={r.link} />
-                <Details r={r} />
+                <Details plain={r.plain} tool={r.tool} />
                 <div className="asstmain-actions">
                   <HideRecord r={r} name={line} view={view} />
                 </div>
@@ -218,11 +213,12 @@ export function FoundTodo({ items, ...a }: FoundActions & { items: SourceItems }
   const tr = useT();
   // The folded records are not counted: their row has its own number.
   const n = items.proposals.length + items.records.length;
+  // With no card there is no number: a 0 above the folded row reads as nothing there.
   if (!n && !items.others.length && !items.problems.length) return null;
   return (
     <section>
       <h3 className="asstmain-head">
-        {tr("asst.main.found.head")} <span className="asstmain-count">{n}</span>
+        {tr("asst.main.found.head")} {n > 0 && <span className="asstmain-count">{n}</span>}
       </h3>
       <Problems problems={items.problems} />
       {items.proposals.map(({ message, s }) => (
@@ -240,7 +236,7 @@ export function FoundTodo({ items, ...a }: FoundActions & { items: SourceItems }
 export function HiddenRecord({ r, view }: { r: FoundRecord; view: MainView }) {
   return (
     <>
-      <div className="asstmain-title">{"title" in r ? String((r as Suggestion).title) : oneLine(r) || r.server}</div>
+      <div className="asstmain-title">{"title" in r ? String((r as Suggestion).title) : oneLine(r)}</div>
       <HideRecord r={r} name={r.server} view={view} />
     </>
   );

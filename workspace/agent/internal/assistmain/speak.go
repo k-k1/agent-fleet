@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistsrc"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagex"
 )
@@ -81,25 +82,28 @@ func (k *Keeper) shown(messages []Message) []Message {
 	}
 	out := slices.Clone(messages)
 	var now map[string]bool
-	said := func(r FoundRecord) bool { return r.Line != "" }
+	var forms map[string]assistsrc.Item
 	if slices.ContainsFunc(out, func(m Message) bool {
 		f := m.Found
-		return f != nil && (len(f.Proposals) > 0 || slices.ContainsFunc(f.Listed, said) || slices.ContainsFunc(f.Others, said))
+		return f != nil && len(f.Proposals)+len(f.Listed)+len(f.Others) > 0
 	}) {
-		now, _ = k.usable() // what cannot be told has lapsed
+		now, forms, _ = k.standing() // what cannot be told has lapsed
 	}
 	to, known := k.To()
 	mayTell := known && v.sourcesTo(to)
 	for i := range out {
 		out[i].Zone, out[i].Covers = "", nil
 		if f := out[i].Found; f != nil {
-			out[i].Found = lapse(*f, now, v.hides, k.Now())
+			out[i].Found = lapse(*f, now, forms, v.hides, k.Now())
 			// A model's words about a record are shown while the records may still go to a model;
 			// when that cannot be told, they may not.
 			if !mayTell {
 				unsay(out[i].Found.Listed, func(FoundRecord) bool { return true })
 				unsay(out[i].Found.Others, func(FoundRecord) bool { return true })
 			}
+			// Last, as a record can lose the line that was all it had.
+			out[i].Found.Listed = slices.DeleteFunc(out[i].Found.Listed, blank)
+			out[i].Found.Others = slices.DeleteFunc(out[i].Found.Others, blank)
 			if at, err := time.Parse(time.RFC3339, out[i].At); f.State == SaidWriting && (err != nil || k.Now().Sub(at) > findFor) {
 				out[i].Found.State = SaidFailed
 			}

@@ -77,7 +77,7 @@ export interface FoundRecord {
   link?: string;
   /** "Not needed" holds only while the whole result stays the same. */
   byResult?: boolean;
-  /** The Agent's readable form of the record. `quote` is only what the member may open. */
+  /** The Agent's readable form of the record, all that is drawn of it: `quote` is not. */
   plain?: { title?: string; who?: string; when?: string; text?: string };
   /** A model's one line about the record. */
   line?: string;
@@ -125,6 +125,9 @@ export interface Draft {
   quote: string;
   cut?: boolean;
   link?: string;
+  /** What is drawn of the record; `quote` is not. */
+  plain?: FoundRecord["plain"];
+  tool?: string;
   version: string;
 }
 

@@ -113,7 +113,7 @@ beforeEach(() => {
   localStorage.clear();
   calls.length = 0;
   main = () => view();
-  draft = () => json({ title: "Prepare the meeting", prompt: "Draft an agenda.", quote: "Meeting at 14:00", version: "1" });
+  draft = () => json({ title: "Prepare the meeting", prompt: "Draft an agenda.", quote: "{\"id\":1}", plain: { text: "Meeting at 14:00" }, version: "1" });
   create = () => json({ name: "s1" });
   sessions = [];
   useSessionsStore.setState({ sessions: [], loaded: false });
@@ -380,20 +380,28 @@ describe("records from one day to the next", () => {
     expect(text()).toContain("Nothing is waiting for you.");
   });
 
-  it("never draws a record's JSON as a card: the line, what can be read, or the folded rows", async () => {
+  it("never draws a record's JSON, and no row that says only where it came from", async () => {
     const raw = '{"id":"18c2a9f0","messages":[{"addressDisplayNames":[';
     const mail = record({ key: "a", quote: raw, plain: {}, line: "Sato asks for the quote by Friday.", matters: true, you: true });
-    const empty = record({ key: "b", quote: raw, plain: { when: "2026-10-01 14:05" } });
-    main = () => view({ messages: [{ id: "m1", kind: "summary", at, facts: [], found: { state: "done", listed: [mail, empty] } }] });
+    const stub = record({ key: "b", quote: raw, plain: { when: "2026-10-01 14:05" } });
+    const read = record({ key: "c", quote: raw, tool: "search_threads", plain: { title: "Estimate", who: "Sato", when: "2026-10-01 14:05", text: "By Friday?" } });
+    main = () => view({ messages: [{ id: "m1", kind: "summary", at, facts: [], found: { state: "done", listed: [mail, stub], others: [read, stub] } }] });
     await show();
-    const cards = host.querySelectorAll(".asstmain-card");
-    expect(cards).toHaveLength(1);
-    expect(cards[0]!.textContent).toContain("Sato asks for the quote by Friday.");
-    expect(cards[0]!.textContent).toContain("Needs you");
+    expect(host.querySelectorAll(".asstmain-card")).toHaveLength(1);
     const others = host.querySelector(".asstmain-others")!;
     expect(others.querySelector("summary")!.textContent).toBe("1 other");
-    expect(others.querySelector("li summary")!.textContent).toBe("mail · 2026-10-01 14:05");
-    // The raw text is there only behind "Details".
-    for (const q of host.querySelectorAll(".asstmain-quote")) expect(q.closest("details")).not.toBeNull();
+    const details = others.querySelector(".asstmain-details")!.textContent;
+    for (const s of ["Estimate", "Sato", "2026-10-01 14:05", "By Friday?", "search_threads"]) expect(details).toContain(s);
+    // The card whose line is all that can be read has no details.
+    expect(host.querySelector(".asstmain-card .asstmain-details")).toBeNull();
+    expect(host.textContent).not.toContain("addressDisplayNames");
+  });
+
+  it("puts no number over the folded rows when there is no card", async () => {
+    main = () => view({ messages: [{ id: "m1", kind: "summary", at, facts: [], found: { state: "done", others: [record({ key: "c" })] } }] });
+    await show();
+    await press("To do");
+    const head = [...host.querySelectorAll("h3")].find((h) => h.textContent!.startsWith("From your sources"))!;
+    expect(head.textContent!.trim()).toBe("From your sources");
   });
 });
