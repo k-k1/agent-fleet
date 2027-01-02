@@ -197,3 +197,7 @@ A write that can take a send back is marked while it is under way, so it is neve
 A suggestion opens a dialog of its own, not the Start hub seeded with the draft: the hub's seed is shared, and another launch could then send the text without the draft's name the Agent checks. The member chooses the place there (a repository, a project, home or a new space). The Console shows nothing of the sources unless the Control Plane's answer says that it relays drafts, so an older one leaves the section out. Hidden records are no longer taken out of the Agent's answer: "To do" shows them again.
 
 A limit of the draft check: a draft is judged when its turn leaves the queue. One that lapses while a Managed driver waits for its writer or credential lock is still sent; the member has seen and started that text (#7665).
+
+## Note (2027-01-02): a draft is judged again at the write, Codex and Pi first (#7665)
+
+The limit of the draft check above is closed for the Codex and Pi managed drivers. They take a mark before the queue judges and ask it, from memory, right before the prompt is written. When a pause or anything the draft is judged from was stored or is being stored meanwhile, nothing is written: the input goes back to the head of the queue and is judged again once the change is through. The member's own input without a draft is not marked. An input whose mark stands goes out as before, a stop in that moment included. A change made by another process is not seen. Muse, the ACP runtimes, agy, opencode and lcpp keep the limit until the second part of #7665.
