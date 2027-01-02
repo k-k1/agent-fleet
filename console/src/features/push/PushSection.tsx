@@ -3,7 +3,6 @@ import { useT } from "../../lib/i18n/index.ts";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import {
   PUSH_KINDS,
-  PUSH_PROJECT_SET,
   getPushPrefs,
   listPushDevices,
   putPushPrefs,
@@ -14,6 +13,7 @@ import {
   type PushOptIn,
   type PushOrigin,
   type PushPrefs,
+  type PushPrefsSave,
 } from "./pushApi.ts";
 import { usePushKey } from "./usePushKey.ts";
 import { currentSubscription, deviceIdFor, disablePush, dropLocalSubscription, enablePush, pushSupport, subscriptionMatchesKey, thisDeviceId } from "./webPush.ts";
@@ -159,37 +159,41 @@ export function PushSection() {
     }
   };
 
-  // Only the changed lists are sent, and next is what the screen shows if the answer cannot be read.
-  const savePrefs = async (next: PushPrefs, changed: (keyof PushPrefs)[]) => {
+  // Only what changed is sent, and next is what the screen shows if the answer cannot be read.
+  const savePrefs = async (next: PushPrefs, save: PushPrefsSave) => {
     setBusy(true);
     try {
       // A CP without the groups requires the kinds on every save.
-      const keys: (keyof PushPrefs)[] = next.offGroups || changed.includes("off") ? changed : ["off", ...changed];
-      const saved = await putPushPrefs(Object.fromEntries(keys.map((k) => [k, next[k]])));
+      const saved = await putPushPrefs(next.offGroups ? save : { off: next.off, ...save });
       // The CP's answer: a switch that follows another one moved with it.
       setPrefs(saved ?? next);
     } catch (e) {
       fail(e);
+      // The CP may have been rolled back since the read, which changes the shape of a save.
+      void loadPrefs();
     } finally {
       setBusy(false);
     }
   };
   const flip = (list: string[], k: string, on: boolean) => (on ? list.filter((x) => x !== k) : [...list.filter((x) => x !== k), k]);
   const toggleKind = (k: PushKind, on: boolean) => {
-    if (prefs) void savePrefs({ ...prefs, off: flip(prefs.off, k, on) }, ["off"]);
+    if (!prefs) return;
+    const off = flip(prefs.off, k, on);
+    void savePrefs({ ...prefs, off }, { off });
   };
   const toggleOrigin = (o: PushOrigin, on: boolean) => {
-    if (prefs) void savePrefs({ ...prefs, offOrigins: flip(prefs.offOrigins, o, on) }, ["offOrigins"]);
+    if (!prefs) return;
+    const offOrigins = flip(prefs.offOrigins, o, on);
+    void savePrefs({ ...prefs, offOrigins }, { offOrigins });
   };
   const toggleGroup = (o: PushGroup, on: boolean) => {
-    if (!prefs?.offGroups) return;
-    const offGroups = flip(prefs.offGroups, o, on);
-    // A project switch that was flipped no longer follows the own one.
-    void savePrefs({ ...prefs, offGroups: o === "assistant" ? offGroups : flip(offGroups, PUSH_PROJECT_SET, false) }, ["offGroups"]);
+    if (prefs?.offGroups) void savePrefs({ ...prefs, offGroups: flip(prefs.offGroups, o, on) }, { setGroups: { [o]: on } });
   };
   const toggleOptIn = (o: PushOptIn, on: boolean) => {
     // The list holds what is on, so flip takes the opposite.
-    if (prefs?.onOrigins) void savePrefs({ ...prefs, onOrigins: flip(prefs.onOrigins, o, !on) }, ["onOrigins"]);
+    if (!prefs?.onOrigins) return;
+    const onOrigins = flip(prefs.onOrigins, o, !on);
+    void savePrefs({ ...prefs, onOrigins }, { onOrigins });
   };
 
   const remove = async (d: PushDevice) => {

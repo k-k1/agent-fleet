@@ -789,12 +789,12 @@ func TestProjectAndAssistantDefaults(t *testing.T) {
 		}
 	}
 	// Once a project switch was flipped, the own switches no longer reach a project's sessions.
-	f.st.offGroups = map[string][]string{"m1": {"project-set"}}
+	f.st.offGroups = map[string][]string{"m1": {"project-child-set", "project-set"}}
 	_ = f.st.PutPushOffOrigins(context.Background(), "m1", []string{"own", "own-child"})
 	if sent(noteFrom("question", "project", false)) != 1 || sent(noteFrom("question", "project", true)) != 1 {
 		t.Error("an own switch silenced a project")
 	}
-	f.st.offGroups["m1"] = []string{"project-child", "project-set"}
+	f.st.offGroups["m1"] = []string{"project-child", "project-child-set", "project-set"}
 	if sent(noteFrom("question", "project", true)) != 0 || sent(noteFrom("question", "project", false)) != 1 {
 		t.Error("project-child off does not cover exactly the sessions below")
 	}
@@ -812,7 +812,8 @@ func TestProjectAndAssistantDefaults(t *testing.T) {
 
 func assistantNote(at time.Time) store.Notification {
 	return store.Notification{MembershipID: "m1", Kind: "assistant-message", TargetType: "assistant",
-		Payload: `{"text":"secret words"}`, CreatedAt: at.UTC().Format(time.RFC3339)}
+		Payload: `{"text":"secret words"}`, CreatedAt: at.UTC().Format(time.RFC3339),
+		PushUntil: at.Add(time.Hour).UTC().Format(time.RFC3339)}
 }
 
 // The Assistant's message is pushed under its own switch, with no text of it, and not when it was
@@ -822,7 +823,7 @@ func TestAssistantMessagePush(t *testing.T) {
 	d := f.subscribe(t, "m1")
 	f.st.includeTxt = true
 	n := assistantNote(time.Now())
-	if !pushable(n, time.Now()) || pushable(assistantNote(time.Now().Add(-time.Hour)), time.Now()) {
+	if !pushable(n, time.Now()) || pushable(assistantNote(time.Now().Add(-2*time.Hour)), time.Now()) {
 		t.Fatal("pushable")
 	}
 	f.deliver(n)
@@ -846,7 +847,7 @@ func TestPrefsAPIOptIns(t *testing.T) {
 		f.svc.PutPrefs(w, httptest.NewRequest("PUT", "/", strings.NewReader(body)), "m1")
 		return w
 	}
-	if w := put(`{"offGroups":["assistant","project-set"],"onOrigins":["project-child-turns"]}`); w.Code != 200 ||
+	if w := put(`{"setGroups":{"assistant":false,"project":true},"onOrigins":["project-child-turns"]}`); w.Code != 200 ||
 		!strings.Contains(w.Body.String(), `"offGroups":["assistant","project-set"],"onOrigins":["project-child-turns"]`) {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
@@ -860,7 +861,7 @@ func TestPrefsAPIOptIns(t *testing.T) {
 	if w := put(`{"onOrigins":[]}`); !strings.Contains(w.Body.String(), `"off":["question"]`) {
 		t.Fatalf("an opt-in save changed the kinds: %s", w.Body)
 	}
-	if put(`{}`).Code != 400 || put(`{"offOrigins":["project"]}`).Code != 400 || put(`{"offGroups":["own"]}`).Code != 400 {
+	if put(`{}`).Code != 400 || put(`{"offOrigins":["project"]}`).Code != 400 || put(`{"setGroups":{"own":false}}`).Code != 400 {
 		t.Fatal("accepted a body that saves nothing or a switch in the wrong list")
 	}
 	if put(`{"off":[],"onOrigins":["own"]}`).Code != 400 {
@@ -908,9 +909,14 @@ func TestProjectSwitchesFollowOwnUntilFlipped(t *testing.T) {
 	}
 	// A flip detaches them: the coordinator on again while own stays off.
 	put(`{"offOrigins":["own","own-child"]}`)
-	put(`{"offGroups":["project-child","project-set"]}`)
+	put(`{"setGroups":{"project":true}}`)
 	if sent("question", false) != 1 || sent("question", true) != 0 {
-		t.Error("the flipped switches should hold on their own")
+		t.Error("the flipped switch should hold on its own, the other still follow")
+	}
+	// The untouched switch of the row keeps following, whatever screen flipped its neighbour.
+	put(`{"offOrigins":["own"]}`)
+	if sent("question", false) != 1 || sent("question", true) != 1 {
+		t.Error("the switch below did not follow own-child back on")
 	}
 }
 
@@ -941,10 +947,8 @@ func TestPushDeadline(t *testing.T) {
 	if !pushable(with(at(time.Minute)), now) || pushable(with(at(-time.Second)), now) || pushable(with("invalid"), now) {
 		t.Error("the named deadline is not what decides")
 	}
-	bad := assistantNote(now)
-	bad.CreatedAt = "?"
-	if pushable(bad, now) {
-		t.Error("a message of unknown age was pushable")
+	if pushable(with(""), now) {
+		t.Error("an Assistant's message without a deadline was pushable")
 	}
 	until := now.Add(2 * time.Minute)
 	if got := ttlUntil(until, now); got != 2*time.Minute {
@@ -960,5 +964,20 @@ func TestPushDeadline(t *testing.T) {
 	f.svc.run(sendJob{membershipID: "m1", sub: sub, body: []byte("{}"), plain: []byte("{}"), queued: time.Now(), until: time.Now().Add(-time.Second)})
 	if f.count() != 0 {
 		t.Fatal("sent past the deadline")
+	}
+}
+
+// Two screens flip different switches: neither undoes the other with what it last showed.
+func TestGroupSavesAreSwitchBySwitch(t *testing.T) {
+	f := newFixture(t)
+	put := func(body string) string {
+		w := httptest.NewRecorder()
+		f.svc.PutPrefs(w, httptest.NewRequest("PUT", "/", strings.NewReader(body)), "m1")
+		return w.Body.String()
+	}
+	put(`{"setGroups":{"assistant":false}}`)
+	put(`{"offOrigins":["own-child"]}`)
+	if got := put(`{"setGroups":{"project":false}}`); !strings.Contains(got, `"offGroups":["assistant","project","project-child","project-set"]`) {
+		t.Fatalf("%s", got)
 	}
 }

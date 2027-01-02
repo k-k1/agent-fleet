@@ -531,9 +531,14 @@ func checkPushPrefs(t *testing.T, st *SQL, tenantID, slug, a, b string) {
 	}
 	// One statement writes the lists and answers what is stored; nil origin lists are left alone.
 	got, err := st.PutPushPrefs(ctx, a, PushPrefsUpdate{OffKinds: &[]string{"answer-ready", "question"},
-		OffGroups: &[]string{"assistant"}, OffOrigins: &[]string{"autorun-child"}, OnOrigins: &[]string{"project-child-turns"}})
+		EditGroups: func([]string) []string { return []string{"assistant"} }, OffOrigins: &[]string{"autorun-child"}, OnOrigins: &[]string{"project-child-turns"}})
 	if err != nil || len(got.OffKinds) != 2 || len(got.OffOrigins) != 1 || got.OffOrigins[0] != "autorun-child" || len(got.OnOrigins) != 1 {
 		t.Fatalf("put: %+v %v", got, err)
+	}
+	// An edit sees what is saved.
+	var saw []string
+	if _, err = st.PutPushPrefs(ctx, a, PushPrefsUpdate{EditGroups: func(l []string) []string { saw = l; return l }}); err != nil || len(saw) != 1 || saw[0] != "assistant" {
+		t.Fatalf("edit saw %v %v", saw, err)
 	}
 	got, err = st.PutPushPrefs(ctx, a, PushPrefsUpdate{OffKinds: &[]string{"question"}})
 	if err != nil || len(got.OffKinds) != 1 || len(got.OffOrigins) != 1 || len(got.OffGroups) != 1 || len(got.OnOrigins) != 1 {

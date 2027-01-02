@@ -18,6 +18,16 @@ func TestQuietNext(t *testing.T) {
 	if got := v.quietNext(at(2, 21)); !got.Equal(start(3, 0)) {
 		t.Errorf("past midnight: %s", got)
 	}
+	// New York skips 02:00 on 2027-03-14: the quiet hours from 2 begin at the jump, at 03:00.
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.day.Quiet = &Quiet{From: 2, To: 7}
+	now := time.Date(2027, 3, 14, 1, 55, 0, 0, ny)
+	if got := v.quietNext(now); got.Sub(now) != 5*time.Minute {
+		t.Errorf("spring forward: %s", got)
+	}
 	v.day.Quiet = &Quiet{From: 9, To: 9}
 	if got := v.quietNext(at(2, 21)); !got.IsZero() {
 		t.Errorf("no quiet hours: %s", got)

@@ -21,13 +21,15 @@ let listCalls = 0;
 const row = (id: string) => ({ id, userAgent: "Mozilla/5.0 (iPhone) Safari/605", createdAt: "2026-11-22T00:00:00Z", lastOkAt: "" });
 let rows = [row("d1")];
 let listGate: Promise<void> | null = null;
-const puts: { off?: string[]; offOrigins?: string[]; offGroups?: string[]; onOrigins?: string[] }[] = [];
+const puts: { off?: string[]; offOrigins?: string[]; setGroups?: Record<string, boolean>; onOrigins?: string[] }[] = [];
+let putFails = false;
 vi.mock("./pushApi.ts", async (orig) => ({
   ...(await orig<typeof import("./pushApi.ts")>()),
   probePushKey: () => Promise.resolve(key),
   getPushPrefs: () => (prefsGate ? prefsGate.then(() => ({ off, offOrigins, offGroups, onOrigins })) : Promise.resolve({ off, offOrigins, offGroups, onOrigins })),
-  putPushPrefs: (o: { off?: string[]; offOrigins?: string[]; offGroups?: string[]; onOrigins?: string[] }) => {
+  putPushPrefs: (o: (typeof puts)[number]) => {
     puts.push(o);
+    if (putFails) return Promise.reject(new Error("400"));
     return Promise.resolve();
   },
   listPushDevices: async () => {
@@ -92,6 +94,7 @@ beforeEach(() => {
   rows = [row("d1")];
   listGate = null;
   puts.length = 0;
+  putFails = false;
 });
 afterEach(() => {
   act(() => root?.unmount());
@@ -148,12 +151,25 @@ describe("PushSection", () => {
     expect(puts[1]).toEqual({ onOrigins: [] });
     await act(async () => void rows[0].querySelectorAll<HTMLInputElement>("input")[1].click());
     await flush();
-    expect(puts[2]).toEqual({ offGroups: ["project-child", "project-set"] });
+    expect(puts[2]).toEqual({ setGroups: { "project-child": false } });
     expect(turns.disabled).toBe(true);
     // A legacy origin saved to such a CP sends that list alone.
     await act(async () => void host.querySelectorAll<HTMLInputElement>(".push-origin-row input")[0].click());
     await flush();
     expect(puts[3]).toEqual({ offOrigins: ["own"] });
+  });
+  it("reads the choices again after a refused save, so a rolled-back CP gets its own shape", async () => {
+    [offGroups, onOrigins] = [[], []];
+    const host = await mount();
+    const own = () => host.querySelectorAll<HTMLInputElement>(".push-origin-row input")[0];
+    [offGroups, onOrigins, putFails] = [undefined, undefined, true];
+    await act(async () => void own().click());
+    await flush();
+    putFails = false;
+    await act(async () => void own().click());
+    await flush();
+    expect(puts[1]).toEqual({ off: ["answer-ready"], offOrigins: ["own"] });
+    expect(host.querySelectorAll(".push-origin-row")).toHaveLength(3);
   });
   it("gives each of the six origin switches a distinct accessible name", async () => {
     const host = await mount();

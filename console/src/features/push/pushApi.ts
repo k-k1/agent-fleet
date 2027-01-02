@@ -157,9 +157,6 @@ export type PushGroup = (typeof PUSH_GROUPS)[number];
 export const PUSH_OPT_INS = ["project-child-turns"] as const;
 export type PushOptIn = (typeof PUSH_OPT_INS)[number];
 
-/** Sent in offGroups with the first flip of a project switch; until then the CP has them follow the own ones. */
-export const PUSH_PROJECT_SET = "project-set";
-
 export interface PushPrefs {
   off: string[];
   offOrigins: string[];
@@ -187,9 +184,14 @@ export async function readPushPrefsStrict(): Promise<PushPrefs> {
   return { off: j.off, offOrigins: j.offOrigins, offGroups: strings(j.offGroups) ? j.offGroups : undefined, onOrigins: strings(j.onOrigins) ? j.onOrigins : undefined };
 }
 
+export type PushPrefsSave = Partial<Omit<PushPrefs, "offGroups">> & {
+  /** The group switches this save flipped, name to on; the CP applies them to what it has saved. */
+  setGroups?: Partial<Record<PushGroup, boolean>>;
+};
+
 /** A list is left out when it did not change: the CP then keeps the saved one, so a stale screen cannot
  *  undo it. Answers what holds after the save, undefined when that cannot be read. */
-export async function putPushPrefs(p: Partial<PushPrefs>): Promise<PushPrefs | undefined> {
+export async function putPushPrefs(p: PushPrefsSave): Promise<PushPrefs | undefined> {
   const r = await rawJSON("api/push/prefs", "PUT", p);
   if (!r.ok) throw new Error(String(r.status));
   // The save stands even when the answer cannot be read; the caller then keeps what it sent.

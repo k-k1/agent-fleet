@@ -122,22 +122,21 @@ func (v Voice) quiet(local time.Time) bool {
 	return h >= q.From || h < q.To
 }
 
-// quietNext is when the quiet hours begin next after local, local itself inside them, and the zero
-// time when the member has none.
+// quietNext is the first instant from local on that quiet holds for, and the zero time when the
+// member has no quiet hours. It asks quiet itself, so a clock change cannot part the two: where the
+// hour they begin at is skipped, they begin at the jump.
 func (v Voice) quietNext(local time.Time) time.Time {
-	q := v.hours()
-	switch {
-	case q.From == q.To:
-		return time.Time{}
-	case v.quiet(local):
+	if v.quiet(local) {
 		return local
 	}
-	y, m, d := local.Date()
-	next := time.Date(y, m, d, q.From, 0, 0, 0, local.Location())
-	if !next.After(local) {
-		next = time.Date(y, m, d+1, q.From, 0, 0, 0, local.Location())
+	// Every zone's offset is a multiple of a quarter hour, so a local hour begins on one.
+	const step = 15 * time.Minute
+	for t := local.Truncate(step).Add(step); t.Sub(local) < 72*time.Hour; t = t.Add(step) {
+		if v.quiet(t) {
+			return t
+		}
 	}
-	return next
+	return time.Time{}
 }
 
 // speaks reports whether a model may be asked at all, pressed for a press of the member.

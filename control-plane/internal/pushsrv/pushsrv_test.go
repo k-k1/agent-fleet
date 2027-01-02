@@ -92,10 +92,13 @@ func (m *memStore) PutPushPrefs(_ context.Context, mid string, up store.PushPref
 	for _, c := range []struct {
 		up *[]string
 		to map[string][]string
-	}{{up.OffKinds, m.off}, {up.OffOrigins, m.offOrigins}, {up.OffGroups, m.offGroups}, {up.OnOrigins, m.onOrigins}} {
+	}{{up.OffKinds, m.off}, {up.OffOrigins, m.offOrigins}, {up.OnOrigins, m.onOrigins}} {
 		if c.up != nil {
 			c.to[mid] = *c.up
 		}
+	}
+	if up.EditGroups != nil {
+		m.offGroups[mid] = up.EditGroups(m.offGroups[mid])
 	}
 	return store.PushPrefs{OffKinds: m.off[mid], OffOrigins: m.offOrigins[mid], OffGroups: m.offGroups[mid], OnOrigins: m.onOrigins[mid]}, nil
 }

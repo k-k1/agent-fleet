@@ -309,9 +309,12 @@ type PushPrefs struct {
 	OffKinds, OffOrigins, OffGroups, OnOrigins []string
 }
 
-// PushPrefsUpdate replaces the lists that are not nil.
+// PushPrefsUpdate replaces the lists that are not nil. The groups are edited, not replaced: EditGroups
+// gets the saved list under the row's write lock, so a switch flipped on one screen cannot be undone
+// by another screen's older copy.
 type PushPrefsUpdate struct {
-	OffKinds, OffOrigins, OffGroups, OnOrigins *[]string
+	OffKinds, OffOrigins, OnOrigins *[]string
+	EditGroups                      func([]string) []string
 }
 
 const pushPrefCols = `off_kinds, off_origins, off_groups, on_origins`
@@ -338,19 +341,40 @@ func (s *SQL) PutPushPrefs(ctx context.Context, membershipID string, up PushPref
 	for _, c := range []struct {
 		col  string
 		list *[]string
-	}{{"off_kinds", up.OffKinds}, {"off_origins", up.OffOrigins}, {"off_groups", up.OffGroups}, {"on_origins", up.OnOrigins}} {
+	}{{"off_kinds", up.OffKinds}, {"off_origins", up.OffOrigins}, {"off_groups", nil}, {"on_origins", up.OnOrigins}} {
 		v := "[]"
 		if c.list != nil {
 			set += ", " + c.col + "=excluded." + c.col
-			if *c.list != nil {
-				b, _ := json.Marshal(*c.list)
-				v = string(b)
-			}
+			v = encodeList(*c.list)
 		}
 		vals = append(vals, v)
 	}
-	return scanPushPrefs(s.db.QueryRowContext(ctx, `INSERT INTO push_pref(membership_id, `+pushPrefCols+`, updated_at) VALUES(?,?,?,?,?,?)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return PushPrefs{}, err
+	}
+	defer tx.Rollback()
+	// The write comes first: it takes the row's lock, which the group edit below reads under.
+	out, err := scanPushPrefs(tx.QueryRowContext(ctx, `INSERT INTO push_pref(membership_id, `+pushPrefCols+`, updated_at) VALUES(?,?,?,?,?,?)
 		ON CONFLICT(membership_id) DO UPDATE SET `+set+` RETURNING `+pushPrefCols, append(vals, NowTS())...))
+	if err != nil {
+		return PushPrefs{}, err
+	}
+	if up.EditGroups != nil {
+		out.OffGroups = up.EditGroups(out.OffGroups)
+		if _, err := tx.ExecContext(ctx, `UPDATE push_pref SET off_groups=? WHERE membership_id=?`, encodeList(out.OffGroups), membershipID); err != nil {
+			return PushPrefs{}, err
+		}
+	}
+	return out, tx.Commit()
+}
+
+func encodeList(l []string) string {
+	if l == nil {
+		return "[]"
+	}
+	b, _ := json.Marshal(l)
+	return string(b)
 }
 
 func (s *SQL) PushDeliveryContext(ctx context.Context, membershipID string) (PushDelivery, error) {

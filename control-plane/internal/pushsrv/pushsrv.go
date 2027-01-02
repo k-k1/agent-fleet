@@ -49,22 +49,15 @@ var pushKinds = map[string]bool{
 // hours and daily limit (ADR 0159 decision 5), so the push needs no clock of its own.
 const kindAssistant = "assistant-message"
 
-// assistantMaxAge limits an Assistant's message from an Agent that names no PushUntil: one drained
-// long after it was written could land in the quiet hours it kept out of; it stays in the center.
-const assistantMaxAge = 15 * time.Minute
-
 // pushDeadline is the instant after which n must not reach a phone, zero for none; ok is false when
-// n names a limit that cannot be told, which sends nothing.
+// n names a limit that cannot be told, which sends nothing. An Assistant's message has to name one:
+// without it the quiet hours cannot be kept, so one from an older Agent stays in the center.
 func pushDeadline(n store.Notification) (until time.Time, ok bool) {
 	if n.PushUntil != "" {
 		t, err := time.Parse(time.RFC3339, n.PushUntil)
 		return t, err == nil
 	}
-	if n.Kind != kindAssistant {
-		return time.Time{}, true
-	}
-	at, err := time.Parse(time.RFC3339, n.CreatedAt)
-	return at.Add(assistantMaxAge), err == nil
+	return time.Time{}, n.Kind != kindAssistant
 }
 
 // ttlUntil is how long the push service may hold a message with this deadline, 0 once it has passed.
@@ -104,27 +97,44 @@ var pushOptIns = map[string]struct{ origin, kind string }{
 	"project-child-turns": {"project-child", "answer-ready"},
 }
 
-// projectSet in OffGroups records that the member has flipped a project switch (the Console sends it
-// with that save). Until then the project switches follow the saved own ones, so that whoever turned
-// those off does not start to get pushes for the same sessions under a new name.
-const projectSet = "project-set"
+// flipped is the entry in OffGroups that records that the member has flipped the project switch name.
+// Until then it follows a saved own one, so that whoever turned that off does not start to get pushes
+// for the same sessions under a new name.
+func flipped(name string) string { return name + "-set" }
 
-// projectFollows names the saved switch each project switch follows until projectSet.
+// projectFollows names the saved switch each project switch follows until it is flipped.
 var projectFollows = map[string]string{"project": "own", "project-child": "own-child"}
 
 // effectiveGroups is the turned-off groups that hold, for the send and for what a Console shows.
 func effectiveGroups(p store.PushPrefs) []string {
-	if slices.Contains(p.OffGroups, projectSet) {
-		return p.OffGroups
-	}
-	out := slices.DeleteFunc(slices.Clone(p.OffGroups), func(o string) bool { return projectFollows[o] != "" })
+	out := slices.Clone(p.OffGroups)
 	for name, from := range projectFollows {
+		if slices.Contains(p.OffGroups, flipped(name)) {
+			continue
+		}
+		out = slices.DeleteFunc(out, func(o string) bool { return o == name })
 		if slices.Contains(p.OffOrigins, from) {
 			out = append(out, name)
 		}
 	}
 	slices.Sort(out)
 	return out
+}
+
+// setGroups applies the switches a save flipped (name to on) to the saved list.
+func setGroups(saved []string, set map[string]bool) []string {
+	out := slices.Clone(saved)
+	for name, on := range set {
+		out = slices.DeleteFunc(out, func(o string) bool { return o == name })
+		if !on {
+			out = append(out, name)
+		}
+		if projectFollows[name] != "" {
+			out = append(out, flipped(name))
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // optInMissing reports that (origin, kind) needs a switch the member has not turned on.
@@ -820,8 +830,8 @@ func PrefOrigins() []string {
 type prefsWire struct {
 	Off        []string `json:"off"`
 	OffOrigins []string `json:"offOrigins"`
-	// OffGroups are the turned-off project and assistant switches, with projectSet once it is saved.
-	// Its presence also tells a Console that they exist here.
+	// OffGroups are the turned-off project and assistant switches, with "<name>-set" for a project
+	// switch once flipped. Its presence also tells a Console that they exist here.
 	OffGroups []string `json:"offGroups"`
 	// OnOrigins are the opt-ins turned on.
 	OnOrigins []string `json:"onOrigins"`
@@ -852,16 +862,17 @@ func (p *Service) PutPrefs(w http.ResponseWriter, r *http.Request, membershipID 
 		return
 	}
 	// A list absent (null) leaves the saved one alone, so a client that does not know it cannot
-	// clear it by saving, and a save of one list cannot undo another with a stale copy.
+	// clear it by saving, and a save of one list cannot undo another with a stale copy. The groups
+	// are saved switch by switch (setGroups: name to on) for the same reason.
 	var in struct {
-		Off        *[]string `json:"off"`
-		OffOrigins *[]string `json:"offOrigins"`
-		OffGroups  *[]string `json:"offGroups"`
-		OnOrigins  *[]string `json:"onOrigins"`
+		Off        *[]string       `json:"off"`
+		OffOrigins *[]string       `json:"offOrigins"`
+		SetGroups  map[string]bool `json:"setGroups"`
+		OnOrigins  *[]string       `json:"onOrigins"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&in); err != nil ||
-		in.Off == nil && in.OffOrigins == nil && in.OffGroups == nil && in.OnOrigins == nil {
-		writeErr(w, http.StatusBadRequest, "bad_request", `body must be {"off":[...],"offOrigins":[...],"offGroups":[...],"onOrigins":[...]}`)
+		in.Off == nil && in.OffOrigins == nil && len(in.SetGroups) == 0 && in.OnOrigins == nil {
+		writeErr(w, http.StatusBadRequest, "bad_request", `body must be {"off":[...],"offOrigins":[...],"setGroups":{...},"onOrigins":[...]}`)
 		return
 	}
 	var up store.PushPrefsUpdate
@@ -873,7 +884,6 @@ func (p *Service) PutPrefs(w http.ResponseWriter, r *http.Request, membershipID 
 	}{
 		{in.Off, &up.OffKinds, "bad_kind", "unknown push kind: ", func(k string) bool { return pushKinds[k] }},
 		{in.OffOrigins, &up.OffOrigins, "bad_origin", "unknown push origin: ", func(o string) bool { _, ok := pushOrigins[o]; return ok && !groupOrigins[o] }},
-		{in.OffGroups, &up.OffGroups, "bad_origin", "unknown push origin: ", func(o string) bool { return groupOrigins[o] || o == projectSet }},
 		{in.OnOrigins, &up.OnOrigins, "bad_origin", "unknown push origin: ", func(o string) bool { _, ok := pushOptIns[o]; return ok }},
 	} {
 		if l.in == nil {
@@ -885,6 +895,15 @@ func (p *Service) PutPrefs(w http.ResponseWriter, r *http.Request, membershipID 
 			return
 		}
 		*l.out = &list
+	}
+	for name := range in.SetGroups {
+		if !groupOrigins[name] {
+			writeErr(w, http.StatusBadRequest, "bad_origin", "unknown push origin: "+name)
+			return
+		}
+	}
+	if len(in.SetGroups) > 0 {
+		up.EditGroups = func(saved []string) []string { return setGroups(saved, in.SetGroups) }
 	}
 	saved, err := p.store.PutPushPrefs(r.Context(), membershipID, up)
 	if err != nil {
