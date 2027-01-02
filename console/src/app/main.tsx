@@ -1,4 +1,5 @@
 // Console entry (docs/log/22 rebuild). Loaded by index.html.
+import "../lib/memberStoreBoot.ts";
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";

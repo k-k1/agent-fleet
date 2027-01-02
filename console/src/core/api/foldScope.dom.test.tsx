@@ -2,10 +2,12 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { clearLocalState, setTenant, setUser } from "./client.ts";
+import { resetMemberStore } from "../../lib/memberStore.ts";
 import { usePersistedOpen } from "../../lib/usePersistedOpen.ts";
 import { foldKey, readFold, readFoldValue, writeFold, writeFoldValue } from "../../lib/foldStore.ts";
 
 beforeEach(() => {
+  resetMemberStore(); // a new page: the one a logout left stores nothing more
   localStorage.clear();
   setUser("alice");
   setTenant("t1");

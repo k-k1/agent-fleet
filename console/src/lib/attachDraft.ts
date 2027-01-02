@@ -136,6 +136,7 @@ function run<T>(
     (db) =>
       new Promise<T | null>((resolve) => {
         if (!db || (guard && !guard())) return resolve(null);
+        if (mode === "readwrite" && sealed) return resolve(null);
         let tx: IDBTransaction | undefined;
         try {
           tx = db.transaction(STORE, mode);
@@ -147,6 +148,30 @@ function run<T>(
           // Some writers queue several requests. Abort if a later request could not be queued.
           try { tx?.abort(); } catch { /* The transaction already ended. */ }
           resolve(null);
+        }
+      }),
+  );
+}
+
+// A page that has been logged out writes nothing more; lib/memberStore.ts says when, since its
+// hold on setItem does not reach a database.
+let sealed = false;
+export function sealAttachDrafts(on: boolean): void {
+  sealed = on;
+}
+
+/** Everything, for a logout: not through run(), which a logged-out page is refused by. */
+export function clearAllAttachDrafts(): Promise<void> {
+  return openDB().then(
+    (db) =>
+      new Promise<void>((resolve) => {
+        if (!db) return resolve();
+        try {
+          const tx = db.transaction(STORE, "readwrite");
+          tx.objectStore(STORE).clear();
+          tx.oncomplete = tx.onabort = () => resolve();
+        } catch {
+          resolve();
         }
       }),
   );
