@@ -47,6 +47,30 @@ var agentKeeper = &Keeper{Path: recordPath, Seed: seedPath, Now: time.Now, Colle
 		return chatx.OneShotDenyAllTo(ctx, to, allowed, usagex.FeatureAssistantSummary, chatx.OneShotProse, persona, prompt)
 	}}
 
+// The reading plans of the sources are made by the Assistant's own no-tools call.
+func init() { wirePlanner(assistsrc.Default(), agentKeeper) }
+
+// wirePlanner gives s the vendor and the model call of k.
+func wirePlanner(s *assistsrc.Service, k *Keeper) {
+	s.Vendor = func() (assistsrc.Vendor, bool) {
+		to, ok := k.To()
+		return assistsrc.Vendor{Kind: to.Kind, Route: to.Route}, ok
+	}
+	s.Language = k.Lang
+	s.Write = func(byMember bool) assistsrc.ModelCall {
+		trigger := usagex.TriggerAuto
+		if byMember {
+			trigger = usagex.TriggerManual
+		}
+		return func(ctx context.Context, to assistsrc.Vendor, system, input string, allowed func() error) (string, error) {
+			ctx, cancel := context.WithTimeout(ctx, writeTimeout)
+			defer cancel()
+			// Sent to the vendor the member agreed to, or not at all.
+			return k.Ask(ctx, chatx.Destination{Kind: to.Kind, Route: to.Route}, allowed, trigger, system, input)
+		}
+	}
+}
+
 // What this start of the workspace was for, which only its environment says.
 func init() { agentKeeper.booked.Store(bookedFrom(os.Getenv(startEnv))) }
 

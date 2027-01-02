@@ -45,8 +45,9 @@ type Service struct {
 	Zone func() *time.Location
 	// Vendor is whose model a planning call would reach now; ok is false while that cannot be told.
 	Vendor func() (Vendor, bool)
-	// Write makes the planning call; without it no plan is made.
-	Write ModelCall
+	// Write makes the planning call; without it no plan is made. byMember says whose change the
+	// call follows.
+	Write func(byMember bool) ModelCall
 	// Language the model is asked to describe its calls in.
 	Language func() string
 

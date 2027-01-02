@@ -128,6 +128,10 @@ func (s *Service) readOne(ctx context.Context, src Source, daily bool, paused fu
 		if err != nil || digest(b) != src.ToolHash {
 			return Failure(ReasonTool)
 		}
+		// A planned call was checked with the dates of the day it was planned: again with today's.
+		if src.Planned && !s.fitsToday(def, src.Args) {
+			return Failure(ReasonFailed)
+		}
 		return allowedMode(toolMode(def), src.ReadOnly)
 	}, func(cctx context.Context) error {
 		// What can wait first, the registry and the switch as the last look at a file, the Control

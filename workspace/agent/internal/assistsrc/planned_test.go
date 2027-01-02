@@ -16,7 +16,7 @@ func readEnv(t *testing.T) (*env, *planner) {
 	joinEdits = time.Hour // the tests make the plans themselves
 	t.Cleanup(func() { joinEdits = was })
 	e, p := planEnv(t)
-	e.Write = p.write
+	e.Write = func(bool) ModelCall { return p.write }
 	return e, p
 }
 
@@ -157,9 +157,11 @@ func TestEditsAreJoined(t *testing.T) {
 	e := newEnv(t)
 	e.fake.set(func() { e.fake.tools = []string{searchTool} })
 	made := make(chan string, 8)
-	e.Write = func(_ context.Context, _ Vendor, _, input string, _ func() error) (string, error) {
-		made <- input
-		return goodPlan, nil
+	e.Write = func(bool) ModelCall {
+		return func(_ context.Context, _ Vendor, _, input string, _ func() error) (string, error) {
+			made <- input
+			return goodPlan, nil
+		}
 	}
 	if err := e.Switch("cal", true, e.server1(t).Listed); err != nil {
 		t.Fatal(err)
@@ -199,9 +201,9 @@ func TestTheDailyRunDoesNotPlanARefreshOnlyServer(t *testing.T) {
 	e := newEnv(t)
 	e.headers = map[string]string{"Authorization": "x"}
 	e.fake.set(func() { e.fake.tools = []string{searchTool} })
-	e.Write = func(context.Context, Vendor, string, string, func() error) (string, error) {
-		t.Error("a call was made")
-		return "", errors.New("no")
+	e.Write = func(bool) ModelCall {
+		t.Error("a plan was asked for")
+		return nil
 	}
 	was := joinEdits
 	joinEdits = time.Hour
@@ -211,5 +213,21 @@ func TestTheDailyRunDoesNotPlanARefreshOnlyServer(t *testing.T) {
 	}
 	if out, err := e.Daily(context.Background(), nil); err != nil || len(out) != 0 {
 		t.Errorf("daily = %+v, %v", out, err)
+	}
+}
+
+// Dates that fitted the schema when planned are checked again with the day of the read.
+func TestAPlannedCallIsCheckedWithTheDaysDates(t *testing.T) {
+	e, p := readEnv(t)
+	e.fake.set(func() {
+		e.fake.tools = []string{strings.Replace(searchTool, `"since":{"type":"string"}`, `"since":{"type":"string","pattern":"^2027-03-(09|10)"}`, 1)}
+	})
+	if out := e.refresh(t); len(out) != 1 || out[0].Status != StatusRead {
+		t.Fatalf("on the day of the plan: %+v, %d calls", out, len(p.inputs))
+	}
+	e.change(func() { e.at = e.at.Add(72 * time.Hour) })
+	before := len(e.fake.called())
+	if out := e.refresh(t); len(out) != 1 || out[0].Status != StatusFailed || len(e.fake.called()) != before {
+		t.Errorf("three days on: %+v", out)
 	}
 }

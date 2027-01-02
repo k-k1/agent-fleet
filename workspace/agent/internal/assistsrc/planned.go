@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"path/filepath"
@@ -194,7 +195,7 @@ func (s *Service) planNow(ctx context.Context, serverID string, byMember bool, p
 	if s.Language != nil {
 		language = s.Language()
 	}
-	outcome, err := s.Plan(ctx, PlanRequest{ServerID: serverID, ByMember: byMember, Language: language, Paused: paused, Write: s.Write})
+	outcome, err := s.Plan(ctx, PlanRequest{ServerID: serverID, ByMember: byMember, Language: language, Paused: paused, Write: s.Write(byMember)})
 	state := ""
 	var why Failure
 	switch {
@@ -374,4 +375,16 @@ func (s *Service) dropPlannedResults(serverID string) {
 			s.dropResult(x.ID)
 		}
 	}
+}
+
+// fitsToday reports whether args, dated now, still fit the input schema of the tool's definition.
+func (s *Service) fitsToday(def json.RawMessage, args json.RawMessage) bool {
+	var d struct {
+		InputSchema json.RawMessage `json:"inputSchema"`
+	}
+	if json.Unmarshal(def, &d) != nil {
+		return false
+	}
+	t := planTool{InputSchema: d.InputSchema}
+	return t.compile() && s.argsFit(t, args)
 }

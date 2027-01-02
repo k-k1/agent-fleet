@@ -66,6 +66,7 @@ func TestMemberOriginRoutesAreTheMemberWrites(t *testing.T) {
 		"POST /api/assistant/answer",
 		"POST /api/assistant/hide",
 		"POST /api/assistant/servers/allow",
+		"POST /api/assistant/servers/stop",
 		"POST /api/assistant/servers/switch",
 		"POST /api/assistant/servers/words",
 		"POST /api/assistant/sources/delete",

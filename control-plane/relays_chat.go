@@ -45,6 +45,7 @@ var assistantRelays = []agentRelay{
 	{route: "POST /api/assistant/servers/switch", passive: true, sign: signBody},
 	{route: "POST /api/assistant/servers/words", passive: true, sign: signBody},
 	{route: "POST /api/assistant/servers/allow", passive: true, sign: signBody},
+	{route: "POST /api/assistant/servers/stop", passive: true, sign: signBody},
 	{route: "GET /api/assistant/sources", passive: true},
 	{route: "POST /api/assistant/sources/tools", passive: true, sign: signBody},
 	{route: "POST /api/assistant/sources/run", passive: true, sign: signBody},
