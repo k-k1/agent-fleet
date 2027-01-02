@@ -4,7 +4,7 @@ import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readAttachDraft, resetAttachDraftDB, clearAttachDraft, writeAttachDraft } from "./attachDraft.ts";
-import { SIGNED_OUT_KEY } from "./keptStorageKeys.ts";
+import { SIGNED_OUT_PREFIX } from "./keptStorageKeys.ts";
 import { endMemberStore, isSignedOutElsewhere, resetMemberStore, startMemberStore } from "./memberStore.ts";
 
 const DRAFT = "af.memo-draft";
@@ -16,19 +16,22 @@ const reload = () => {
 };
 /** A page that started when `mark` was the last logout it could see: also a tab from before a
  *  logout, whose view of the store is still that old one. The real mark is put back after. */
+const markKeys = () => Object.keys(localStorage).filter((k) => k.startsWith(SIGNED_OUT_PREFIX));
+const lastMark = () => markKeys().map((k) => k.slice(SIGNED_OUT_PREFIX.length)).sort().at(-1) ?? null;
 const pageOf = (mark: string) => {
-  const now = localStorage.getItem(SIGNED_OUT_KEY);
-  localStorage.setItem(SIGNED_OUT_KEY, mark);
+  const now = markKeys();
+  for (const k of now) localStorage.removeItem(k);
+  if (mark) localStorage.setItem(SIGNED_OUT_PREFIX + mark, "1");
   reload();
-  if (now) localStorage.setItem(SIGNED_OUT_KEY, now);
+  for (const k of now) localStorage.setItem(k, "1");
 };
 const OUT = "2000.out";
 /** The names as stored, generations included. */
 const stored = () => Object.keys(localStorage).join("\n");
 /** What another tab's logout looks like from here: its mark, then the event. */
 const logoutElsewhere = (mark: string) => {
-  localStorage.setItem(SIGNED_OUT_KEY, mark);
-  window.dispatchEvent(new StorageEvent("storage", { key: SIGNED_OUT_KEY, newValue: mark }));
+  localStorage.setItem(SIGNED_OUT_PREFIX + mark, "1");
+  window.dispatchEvent(new StorageEvent("storage", { key: SIGNED_OUT_PREFIX + mark, newValue: "1" }));
 };
 
 beforeEach(() => {
@@ -72,7 +75,7 @@ describe("a logout in this tab", () => {
 
   it("leaves a mark that names nobody", async () => {
     await endMemberStore();
-    expect(localStorage.getItem(SIGNED_OUT_KEY)).toMatch(/^\d+\.[0-9a-z]+$/);
+    expect(lastMark()).toMatch(/^\d+\.[0-9a-z]+$/);
   });
 
   it("does not hang on a database that never answers", async () => {
@@ -83,6 +86,45 @@ describe("a logout in this tab", () => {
     await vi.advanceTimersByTimeAsync(2000);
     vi.useRealTimers();
     expect(done).toBe(true);
+  });
+});
+
+// A tab may open and write under the new generation while the clearing one still waits for its
+// database.
+describe("the logout's own clearing", () => {
+  it("leaves what is of a later generation", async () => {
+    const later = "9999999999999999.z";
+    const key = "af.launch-attach.repo";
+    pageOf(later);
+    await writeAttachDraft(key, staged);
+    localStorage.setItem(DRAFT, "later");
+    pageOf("");
+    for (const k of markKeys()) localStorage.removeItem(k);
+    await endMemberStore(); // its mark is the clock's: older than `later`
+    pageOf(later);
+    expect(localStorage.getItem(DRAFT)).toBe("later");
+    expect(await readAttachDraft(key)).toHaveLength(staged.length);
+  });
+});
+
+describe("two logouts at once", () => {
+  it.each([
+    ["in order", "2000.a", "2000.b"],
+    ["the other way round", "2000.b", "2000.a"],
+  ])("end in the same generation, heard %s", (_n, first, second) => {
+    logoutElsewhere(first);
+    logoutElsewhere(second);
+    reload();
+    localStorage.setItem(DRAFT, "mine");
+    expect(Object.keys(localStorage)).toContain(`${DRAFT}\u00012000.b`);
+  });
+
+  it("do not move a page's own generation back", () => {
+    pageOf("2000.b");
+    logoutElsewhere("2000.a");
+    localStorage.setItem(DRAFT, "mine");
+    expect(localStorage.getItem(DRAFT)).toBe("mine");
+    expect(isSignedOutElsewhere()).toBe(false);
   });
 });
 
@@ -115,7 +157,7 @@ describe("a logout in another tab", () => {
 
   it("is seen by a page back from the back/forward cache", () => {
     sessionStorage.setItem("af.mirror-unconfirmed", "mine");
-    localStorage.setItem(SIGNED_OUT_KEY, OUT); // no event
+    localStorage.setItem(SIGNED_OUT_PREFIX + OUT, "1"); // no event
     window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
     expect(sessionStorage.getItem("af.mirror-unconfirmed")).toBeNull();
     expect(isSignedOutElsewhere()).toBe(true);
@@ -214,9 +256,10 @@ describe("the next start", () => {
   });
 
   it("starts a later generation also when the clock has gone back", async () => {
-    localStorage.setItem(SIGNED_OUT_KEY, "99999999999999.x");
+    localStorage.setItem(`${SIGNED_OUT_PREFIX}99999999999999.x`, "1");
     await endMemberStore();
-    expect(parseInt(localStorage.getItem(SIGNED_OUT_KEY)!, 10)).toBe(100000000000000);
+    expect(parseInt(lastMark()!, 10)).toBe(100000000000000);
+    expect(markKeys()).toHaveLength(1);
   });
 });
 
@@ -232,10 +275,15 @@ describe("the shares handed to the service worker", () => {
     vi.stubGlobal("caches", { open: async () => cache });
     const share = (id: string, of: string) =>
       entries.set(`${location.origin}/__afshare__/${id}/data`, new Response("{}", { headers: { "x-af-generation": of } }));
+    entries.set(`${location.origin}/__afshare__/generation/1000.late`, new Response(""));
     share("old", "");
     share("new", OUT);
     pageOf(OUT);
-    await vi.waitFor(() => expect([...entries.keys()].map((k) => k.split("__afshare__/")[1]).sort()).toEqual(["generation", "new/data"]));
+    await vi.waitFor(() => expect([...entries.keys()].map((k) => k.split("__afshare__/")[1]).sort()).toEqual([`generation/${OUT}`, "new/data"]));
+    // A page of an older generation writing late does not set the worker back.
+    pageOf("1500.late");
+    await new Promise((done) => setTimeout(done, 20));
+    expect([...entries.keys()].some((k) => k.endsWith(`generation/${OUT}`))).toBe(true);
   });
 });
 
@@ -245,7 +293,7 @@ describe("a full store", () => {
     let refused = 0;
     resetMemberStore();
     const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k, v) {
-      if (k === SIGNED_OUT_KEY && this.getItem(DRAFT) !== null) {
+      if (k.startsWith(SIGNED_OUT_PREFIX) && this.getItem(DRAFT) !== null) {
         refused++;
         throw new DOMException("full", "QuotaExceededError");
       }
@@ -256,7 +304,6 @@ describe("a full store", () => {
     await endMemberStore();
     full.mockRestore();
     expect(refused).toBe(1);
-    expect(localStorage.getItem(SIGNED_OUT_KEY)).not.toBeNull();
+    expect(lastMark()).not.toBeNull();
   });
 });
-

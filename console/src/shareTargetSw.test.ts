@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 
 type Listener = (e: { request: unknown; respondWith: (p: Promise<unknown>) => void }) => void;
 
-function loadSw(told?: string) {
+function loadSw(told: string[] = []) {
   const src = readFileSync(resolve(__dirname, "../public/sw.js"), "utf8");
   const listeners: Record<string, Listener> = {};
   const stash: string[] = [];
@@ -29,8 +29,8 @@ function loadSw(told?: string) {
   const stamps: unknown[] = [];
   const caches = {
     open: async () => ({
-      // The page's note of the generation (src/lib/memberStore.ts).
-      match: async () => (told ? { text: async () => told } : undefined),
+      // The page's notes of the generations (src/lib/memberStore.ts).
+      keys: async () => told.map((m) => ({ url: `https://console.test/__afshare__/generation/${m}` })),
       put: async (k: string, v: FakeResponse) => {
         stash.push(k);
         stamps.push((v.init as { headers: Record<string, string> }).headers["x-af-generation"]);
@@ -41,7 +41,7 @@ function loadSw(told?: string) {
   return { listeners, stash, stamps };
 }
 
-async function share(headers: Record<string, string>, referrer = "", told?: string) {
+async function share(headers: Record<string, string>, referrer = "", told?: string[]) {
   const { listeners, stash, stamps } = loadSw(told);
   let answered: Promise<unknown> | undefined;
   const request = {
@@ -63,7 +63,7 @@ describe("share-target service worker", () => {
   });
   it("stamps what it keeps with the generation the page told it", async () => {
     expect((await share({ "Sec-Fetch-Site": "none" })).stamps).toEqual([""]);
-    expect((await share({ "Sec-Fetch-Site": "none" }, "", "2000.x")).stamps).toEqual(["2000.x"]);
+    expect((await share({ "Sec-Fetch-Site": "none" }, "", ["2000.b", "2000.a", "1000.z"])).stamps).toEqual(["2000.b"]);
   });
   it("accepts a same-origin share", async () => {
     const { res } = await share({ Origin: "https://console.test" }, "https://console.test/");

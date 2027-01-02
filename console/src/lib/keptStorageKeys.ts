@@ -4,8 +4,11 @@
 //
 // A key stays only when keeping it cannot show the next account anything of the previous one.
 export const RELEASE_NOTICE_SEEN_KEY = "af.releaseNotice.seen";
-/** The mark of the last logout: its time and a random part (lib/memberStore.ts). It names nobody. */
+/** A logout's mark is its time and a random part (lib/memberStore.ts); it names nobody. In
+ *  localStorage each is a key of its own, `af.signed-out.<mark>`, and the newest counts: one shared
+ *  value would go to whichever of two logouts wrote last. sessionStorage holds this key. */
 export const SIGNED_OUT_KEY = "af.signed-out";
+export const SIGNED_OUT_PREFIX = `${SIGNED_OUT_KEY}.`;
 
 const KEPT: ReadonlySet<string> = new Set([
   RELEASE_NOTICE_SEEN_KEY,
@@ -16,7 +19,7 @@ const KEPT: ReadonlySet<string> = new Set([
   "af-left-mode",
 ]);
 
-export const isKeptOnLogout = (k: string): boolean => KEPT.has(k);
+export const isKeptOnLogout = (k: string): boolean => KEPT.has(k) || k.startsWith(SIGNED_OUT_PREFIX);
 
 /** The settings record also holds the member's own (prompt history, templates, quick replies), so
  *  a logout cuts it down to how this device looks. */
@@ -54,9 +57,10 @@ export const MEMBER_KEYS: readonly string[] = [
   "af-active-expanded", "af-active-groups-folded", "af-active-groups-opened",
 ];
 
-// In the share cache: where the page writes the generation for the service worker, which cannot
-// read localStorage, and the header the worker stamps each entry with (public/sw.js).
-export const SHARE_GENERATION_PATH = "/__afshare__/generation";
+// In the share cache: one entry per generation under this path, written by the page for the service
+// worker, which cannot read localStorage (an entry each, so a late write cannot set it back), and
+// the header the worker stamps each entry with (public/sw.js).
+export const SHARE_GENERATION_PATH = "/__afshare__/generation/";
 export const SHARE_GENERATION_HEADER = "x-af-generation";
 
 /** IndexedDB databases (lib/attachDraft.ts): emptied at a logout. */

@@ -60,8 +60,16 @@ async function handleShare(req) {
     // Taken before the form is read: a logout can pass meanwhile, and the share is then of the
     // generation that ended (console/src/lib/memberStore.ts).
     const cache = await caches.open(SHARE_CACHE);
-    const mark = await cache.match(`${self.location.origin}/__afshare__/generation`);
-    const stamp = { "x-af-generation": mark ? await mark.text() : "" };
+    const pointers = `${self.location.origin}/__afshare__/generation/`;
+    // The newest, in the order of console/src/lib/generation.ts.
+    let mark = "";
+    for (const r of await cache.keys()) {
+      if (!r.url.startsWith(pointers)) continue;
+      const m = r.url.slice(pointers.length);
+      const by = (parseInt(m, 10) || 0) - (parseInt(mark, 10) || 0);
+      if (by > 0 || (by === 0 && m > mark)) mark = m;
+    }
+    const stamp = { "x-af-generation": mark };
     const form = await req.formData();
     const meta = {
       title: form.get("title") || "",

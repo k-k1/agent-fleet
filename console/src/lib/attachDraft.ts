@@ -20,7 +20,7 @@
 // the draft just doesn't persist, exactly as before this file existed.
 
 import { useEffect, useRef, useState } from "react";
-import { generationAge, generationName, splitGeneration } from "./generation.ts";
+import { compareGeneration, generationName, splitGeneration } from "./generation.ts";
 
 const DB_NAME = "af-drafts";
 const DB_VERSION = 1;
@@ -116,7 +116,7 @@ function prune(db: IDBDatabase): void {
       const { key, mark } = splitGeneration(String(cur.key));
       // Only what is older than this page's own: a page opened before a logout must leave the
       // next sign-in's drafts alone.
-      const ended = generationAge(mark) < generationAge(generation);
+      const ended = compareGeneration(mark, generation) < 0;
       if (!rec || typeof rec.at !== "number" || ended || (rec.at < cutoff && !isSnapshotFiles(key))) {
         cur.delete();
         if (rec?.data !== undefined) store.delete(generationName(snapshotFilesKey(key), mark));
@@ -181,7 +181,7 @@ export function pruneAttachDrafts(): Promise<void> {
 
 /** Everything of the generations older than `before`, for a logout: not through run(), which a
  *  logged-out page is refused by. */
-export function clearAllAttachDrafts(before = Infinity): Promise<void> {
+export function clearAllAttachDrafts(before: string): Promise<void> {
   return openDB().then(
     (db) =>
       new Promise<void>((resolve) => {
@@ -192,7 +192,7 @@ export function clearAllAttachDrafts(before = Infinity): Promise<void> {
           req.onsuccess = () => {
             const cur = req.result;
             if (!cur) return;
-            if (generationAge(splitGeneration(String(cur.key)).mark) < before) tx.objectStore(STORE).delete(cur.primaryKey);
+            if (compareGeneration(splitGeneration(String(cur.key)).mark, before) < 0) tx.objectStore(STORE).delete(cur.primaryKey);
             cur.continue();
           };
           tx.oncomplete = tx.onabort = () => resolve();

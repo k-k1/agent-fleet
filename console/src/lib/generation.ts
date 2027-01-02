@@ -11,5 +11,12 @@ export function splitGeneration(name: string): { key: string; mark: string } {
   return at < 0 ? { key: name, mark: "" } : { key: name.slice(0, at), mark: name.slice(at + 1) };
 }
 
-/** Marks begin with a number that only grows; "" is the oldest. */
-export const generationAge = (mark: string): number => parseInt(mark, 10) || 0;
+/** One order for all marks, "" oldest: by the number they begin with, then by the whole text, so
+ *  that two logouts of the same millisecond are ordered too. public/sw.js has a copy. */
+export function compareGeneration(a: string, b: string): number {
+  const by = (parseInt(a, 10) || 0) - (parseInt(b, 10) || 0);
+  return by || (a < b ? -1 : a > b ? 1 : 0);
+}
+
+export const newestGeneration = (marks: string[]): string =>
+  marks.reduce((newest, m) => (compareGeneration(m, newest) > 0 ? m : newest), "");

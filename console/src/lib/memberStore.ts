@@ -15,10 +15,10 @@
 // Nothing waits on another tab.
 import { clearAllAttachDrafts, pruneAttachDrafts, sealAttachDrafts, setDraftGeneration } from "./attachDraft.ts";
 import { isScopedFold } from "./foldStore.ts";
-import { generationAge, generationName, splitGeneration } from "./generation.ts";
+import { compareGeneration, generationName, newestGeneration, splitGeneration } from "./generation.ts";
 import {
   DEVICE_SETTINGS, isKeptOnLogout, MEMBER_CACHES, SETTINGS_RECORD_KEY, SHARE_GENERATION_HEADER, SHARE_GENERATION_PATH,
-  SIGNED_OUT_KEY,
+  SIGNED_OUT_KEY, SIGNED_OUT_PREFIX,
 } from "./keptStorageKeys.ts";
 
 const isMemberKey = (k: string): boolean => k.startsWith("af") && !isScopedFold(k) && !isKeptOnLogout(k);
@@ -71,6 +71,29 @@ const put = (name: Name, key: string, value: string): boolean => {
   }
 };
 
+const marks = (): string[] => {
+  const found: string[] = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k?.startsWith(SIGNED_OUT_PREFIX)) found.push(k.slice(SIGNED_OUT_PREFIX.length));
+    }
+  } catch {
+    /* no storage */
+  }
+  return found;
+};
+const latestMark = (): string => newestGeneration(marks());
+
+/** False when the store refuses it. Older marks go only once this one is there. */
+function publish(mark: string): boolean {
+  if (!put("localStorage", SIGNED_OUT_PREFIX + mark, "1")) return false;
+  for (const m of marks()) {
+    if (compareGeneration(m, mark) < 0) localStorage.removeItem(SIGNED_OUT_PREFIX + m);
+  }
+  return true;
+}
+
 /** The device's part of the settings record, "" when it has none. */
 function deviceSettings(raw: string | null): string {
   try {
@@ -82,9 +105,10 @@ function deviceSettings(raw: string | null): string {
   }
 }
 
-/** Removes the member's keys of the generations older than `before`, by their stored names. The
- *  device's settings move on to `into`. sessionStorage has no generations: it is one tab's. */
-function sweep(name: Name, before: number, into: string): void {
+/** Removes the member's keys of the generations older than `before`, by their stored names; never
+ *  a newer one's, which a tab may have written while this one was busy. The device's settings move
+ *  on to `before`. sessionStorage has no generations: it is one tab's, and goes whole. */
+function sweep(name: Name, before: string): void {
   try {
     const store = globalThis[name];
     const key = native?.key ?? store.key;
@@ -97,13 +121,13 @@ function sweep(name: Name, before: number, into: string): void {
       const k = key.call(store, i);
       if (!k) continue;
       const of = splitGeneration(k);
-      if (isMemberKey(of.key) && (!shared || generationAge(of.mark) < before)) old.push(k);
+      if (isMemberKey(of.key) && (!shared || compareGeneration(of.mark, before) < 0)) old.push(k);
     }
     for (const k of old) {
       const record = splitGeneration(k).key === SETTINGS_RECORD_KEY;
       const device = record ? deviceSettings(read.call(store, k)) : "";
       remove.call(store, k);
-      const next = generationName(SETTINGS_RECORD_KEY, shared ? into : "");
+      const next = generationName(SETTINGS_RECORD_KEY, shared ? before : "");
       try {
         if (device && read.call(store, next) === null) write.call(store, next, device);
       } catch {
@@ -119,33 +143,33 @@ function sweep(name: Name, before: number, into: string): void {
  *  handed over in older ones. */
 async function sweepShares(mark: string): Promise<void> {
   if (typeof globalThis.caches === "undefined") return;
-  const at = `${location.origin}${SHARE_GENERATION_PATH}`;
+  const pointers = `${location.origin}${SHARE_GENERATION_PATH}`;
   for (const name of MEMBER_CACHES) {
     const cache = await globalThis.caches.open(name);
-    await cache.put(at, new Response(mark));
+    await cache.put(pointers + mark, new Response(""));
     for (const req of await cache.keys()) {
-      if (req.url === at) continue;
-      const of = (await cache.match(req))?.headers.get(SHARE_GENERATION_HEADER) ?? "";
-      if (generationAge(of) < generationAge(mark)) await cache.delete(req);
+      const of = req.url.startsWith(pointers)
+        ? req.url.slice(pointers.length)
+        : ((await cache.match(req))?.headers.get(SHARE_GENERATION_HEADER) ?? "");
+      if (compareGeneration(of, mark) < 0) await cache.delete(req);
     }
   }
 }
 
 /** The database and the cache. Never longer than IDB_WAIT_MS: a logout must not hang on another
  *  tab's transaction; what is left is of an ended generation and goes at a later start. */
-function sweepDrafts(before: number, mark: string): Promise<void> {
+function sweepDrafts(before: string): Promise<void> {
   return Promise.race([
-    Promise.allSettled([clearAllAttachDrafts(before), sweepShares(mark)]).then(() => {}),
+    Promise.allSettled([clearAllAttachDrafts(before), sweepShares(before)]).then(() => {}),
     new Promise<void>((done) => setTimeout(done, IDB_WAIT_MS)),
   ]);
 }
 
-/** Everything of the member, gone from this tab's and the shared stores; the Storages before it
- *  returns. For a logout, and for any other end of a member's stay. */
-export function clearMemberData(): Promise<void> {
-  sweep("localStorage", Infinity, known);
-  sweep("sessionStorage", Infinity, "");
-  return sweepDrafts(Infinity, known);
+/** What is of the member and older than the logout `mark`: the Storages before it returns. */
+function clearBefore(mark: string): Promise<void> {
+  sweep("localStorage", mark);
+  sweep("sessionStorage", mark);
+  return sweepDrafts(mark);
 }
 
 /** On the prototypes, so that no reader or writer, present or later, can be left out (a test keeps
@@ -211,55 +235,56 @@ function holdKeys(e: Event): void {
   if (signedOutHere) e.stopImmediatePropagation();
 }
 
-/** The logout of this tab. The Storages are cleared before it returns. */
+/** The logout of this tab, and any other end of a member's stay: reload afterwards, it stores no
+ *  more. The Storages are cleared before it returns. */
 export function endMemberStore(): Promise<void> {
   // Larger than the last one also when the device's clock has gone back.
-  const last = generationAge(get("localStorage", SIGNED_OUT_KEY));
+  const last = parseInt(latestMark(), 10) || 0;
   known = `${Math.max(Date.now(), last + 1)}.${Math.random().toString(36).slice(2)}`;
   seal();
-  const marked = put("localStorage", SIGNED_OUT_KEY, known);
-  const cleared = clearMemberData();
+  const marked = publish(known);
+  const cleared = clearBefore(known);
   // A full store refuses the mark; clearing has just made room.
-  if (!marked) put("localStorage", SIGNED_OUT_KEY, known);
+  if (!marked) publish(known);
   // Reaches the other tabs also when no mark can be stored at all.
   channel?.postMessage(known);
   return cleared;
 }
 
-/** A logout this page did not make. Safe however late: it removes older generations only. */
+/** A logout this page did not make. One that is not newer than what it knows changes nothing. */
 function signedOut(mark: string): void {
+  if (compareGeneration(mark, known) <= 0) return;
   known = mark;
   seal();
-  sweep("localStorage", generationAge(mark), mark);
-  sweep("sessionStorage", Infinity, "");
-  void sweepDrafts(generationAge(mark), mark);
+  void clearBefore(mark);
   showSignedOut();
 }
 
 function onStorage(e: StorageEvent): void {
-  if (e.key === SIGNED_OUT_KEY && e.newValue && e.newValue !== known) signedOut(e.newValue);
+  if (e.key?.startsWith(SIGNED_OUT_PREFIX) && e.newValue !== null) signedOut(e.key.slice(SIGNED_OUT_PREFIX.length));
 }
 
 // A page back from the back/forward cache was sent no events while it was there.
 function onPageShow(e: PageTransitionEvent): void {
-  const mark = get("localStorage", SIGNED_OUT_KEY);
-  // `sealed`: this page made the logout itself and "back" has returned to it.
-  if (e.persisted && (mark !== known || sealed)) signedOut(mark);
+  if (!e.persisted) return;
+  signedOut(latestMark());
+  // This page made the logout itself and "back" has returned to it.
+  if (sealed) showSignedOut();
 }
 
 /** Run before anything reads a store (see memberStoreBoot.ts). */
 export function startMemberStore(): void {
-  const mark = get("localStorage", SIGNED_OUT_KEY);
+  const mark = latestMark();
   known = generation = mark;
   patch();
   setDraftGeneration(mark);
   // A tab that was discarded or asleep keeps its sessionStorage across somebody else's logout.
   if (get("sessionStorage", SIGNED_OUT_KEY) !== mark) {
-    sweep("sessionStorage", Infinity, "");
+    sweep("sessionStorage", mark);
     put("sessionStorage", SIGNED_OUT_KEY, mark);
   }
   if (mark) {
-    sweep("localStorage", generationAge(mark), mark);
+    sweep("localStorage", mark);
     void pruneAttachDrafts();
     void sweepShares(mark).catch(() => {});
   }
@@ -271,7 +296,7 @@ export function startMemberStore(): void {
   if (typeof BroadcastChannel !== "undefined") {
     channel = new BroadcastChannel(CHANNEL);
     channel.onmessage = (e: MessageEvent) => {
-      if (typeof e.data === "string" && e.data !== known) signedOut(e.data);
+      if (typeof e.data === "string") signedOut(e.data);
     };
   }
 }

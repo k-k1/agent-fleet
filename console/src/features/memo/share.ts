@@ -4,23 +4,26 @@
 // ?share=<id> launch, evicts it, and returns the shared text + image File objects for
 // the composer to prefill and upload. Keys are origin-absolute and match the SW's.
 
-import { generationAge } from "../../lib/generation.ts";
-import { SHARE_GENERATION_HEADER, SHARE_GENERATION_PATH, SIGNED_OUT_KEY } from "../../lib/keptStorageKeys.ts";
+import { compareGeneration, newestGeneration } from "../../lib/generation.ts";
+import { SHARE_GENERATION_HEADER, SHARE_GENERATION_PATH, SIGNED_OUT_PREFIX } from "../../lib/keptStorageKeys.ts";
 
 const SHARE_CACHE = "af-share-v1";
 const dataKey = (id: string) => `${location.origin}/__afshare__/${id}/data`;
 const fileKey = (id: string, n: number) => `${location.origin}/__afshare__/${id}/f${n}`;
 
-/** The generation now: what the page last told the worker, or the stored mark if that is newer. */
-async function currentGeneration(cache: Cache): Promise<number> {
-  const told = await cache.match(`${location.origin}${SHARE_GENERATION_PATH}`);
-  let marked = "";
+/** The generation now: the newest the worker was told of, or stored mark if newer still. */
+async function currentGeneration(cache: Cache): Promise<string> {
+  const pointers = `${location.origin}${SHARE_GENERATION_PATH}`;
+  const marks = (await cache.keys()).filter((r) => r.url.startsWith(pointers)).map((r) => r.url.slice(pointers.length));
   try {
-    marked = localStorage.getItem(SIGNED_OUT_KEY) ?? "";
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k?.startsWith(SIGNED_OUT_PREFIX)) marks.push(k.slice(SIGNED_OUT_PREFIX.length));
+    }
   } catch {
     /* no storage */
   }
-  return Math.max(generationAge(told ? await told.text() : ""), generationAge(marked));
+  return newestGeneration(marks);
 }
 
 // registerShareSW installs the service worker so the PWA becomes a share target. The
@@ -61,7 +64,7 @@ export async function consumeShare(): Promise<SharePayload | null> {
     const names = meta.names || [];
     // Handed over before the last logout: the worker can finish writing it after the cache was
     // swept, so it is judged here too.
-    if (generationAge(dRes.headers.get(SHARE_GENERATION_HEADER) ?? "") < (await currentGeneration(cache))) {
+    if (compareGeneration(dRes.headers.get(SHARE_GENERATION_HEADER) ?? "", await currentGeneration(cache)) < 0) {
       void cache.delete(dataKey(id));
       for (let i = 0; i < names.length; i++) void cache.delete(fileKey(id, i));
       return null;

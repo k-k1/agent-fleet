@@ -1,6 +1,6 @@
 // A share sheet's payload and the logout it may straddle (public/sw.js stamps when it was handed over).
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SIGNED_OUT_KEY } from "../../lib/keptStorageKeys.ts";
+import { SIGNED_OUT_PREFIX } from "../../lib/keptStorageKeys.ts";
 import { consumeShare } from "./share.ts";
 
 afterEach(() => {
@@ -14,6 +14,7 @@ describe("a share handed over before the logout", () => {
     const cache = {
       match: async (k: string) => entries.get(k),
       delete: async (k: string) => entries.delete(k),
+      keys: async () => [...entries.keys()].map((url) => ({ url })),
     };
     vi.stubGlobal("caches", { open: async () => cache });
     const key = `${location.origin}/__afshare__/1/data`;
@@ -23,13 +24,13 @@ describe("a share handed over before the logout", () => {
       return consumeShare();
     };
     expect((await share(""))?.text).toBe("shared");
-    localStorage.setItem(SIGNED_OUT_KEY, "2000.x");
+    localStorage.setItem(`${SIGNED_OUT_PREFIX}2000.x`, "1");
     expect(await share("1000.x")).toBeNull();
     expect(entries.has(key)).toBe(false);
     expect((await share("2000.x"))?.text).toBe("shared");
     // No mark could be stored: what the page told the worker still counts.
     localStorage.clear();
-    entries.set(`${location.origin}/__afshare__/generation`, new Response("3000.x"));
+    entries.set(`${location.origin}/__afshare__/generation/3000.x`, new Response(""));
     expect(await share("2000.x")).toBeNull();
   });
 });
