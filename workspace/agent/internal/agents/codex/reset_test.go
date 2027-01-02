@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -36,7 +38,7 @@ func newResettable(t *testing.T, name string) (*mockCodexServer, *threadHandle, 
 	_, write := logOf(t, "thr_test")
 	write(saidLine("before the reset"))
 	prev := agents.ResetBlock
-	agents.ResetBlock = func(string) (string, error) { return "[block]", nil }
+	agents.ResetBlock = func(string, string) (string, error) { return "[block]", nil }
 	t.Cleanup(func() { agents.ResetBlock = prev })
 	return mock, h, m
 }
@@ -70,6 +72,7 @@ func TestAResetMovesTheSessionToANewThread(t *testing.T) {
 	if err := a.ResetConversation(m, st.Conversation); err != nil {
 		t.Fatal(err)
 	}
+	h.beside.Wait()
 	// The block is in the thread before the session is, so no turn can be ahead of it.
 	if got := strings.Join(mock.methods(), " "); !strings.Contains(got, "thread/start thread/settings/update thread/inject_items thread/unsubscribe") {
 		t.Errorf("calls: %s", got)
@@ -157,6 +160,7 @@ func TestAResetThatFailsKeepsTheThread(t *testing.T) {
 	}
 	mock.mu.Unlock()
 	keeps("without the block", nil)
+	h.beside.Wait()
 	if raw, _ := mock.lastCall("thread/unsubscribe"); !strings.Contains(string(raw), "thr_new") {
 		t.Errorf("the unused thread was kept: %s", raw)
 	}
@@ -213,5 +217,103 @@ func TestAForkWithNothingOfItsOwnIsNotEmpty(t *testing.T) {
 	st, err := (agentImpl{}).ResetState(m)
 	if err != nil || st.Empty {
 		t.Errorf("state %+v, %v", st, err)
+	}
+}
+
+// The usage reading is of one moment: a reset between the stamp and the turns, or between the two
+// readings of UsageTurns, neither hides a thread nor counts one twice.
+func TestTheReadingsAreOfOneMoment(t *testing.T) {
+	_, h, m := newResettable(t, "reset5")
+	a := agentImpl{}
+	src, ok := a.UsageSource(m)
+	td, _ := readTranscript(m) // as a poll of the mirror holds it
+	if !ok {
+		t.Fatal("no source")
+	}
+	if err := a.ResetConversation(m, "thr_test"); err != nil {
+		t.Fatal(err)
+	}
+	h.beside.Wait()
+	_, write := logOf(t, "thr_new")
+	write(saidLine("after it"))
+	turns, fresh := src.Turns()
+	if !fresh || len(turns) != 1 || turns[0].Parts[0].Text != "before the reset" {
+		t.Errorf("the turns of the old stamp: %+v", turns)
+	}
+	var got []string
+	for _, turn := range a.WithPast(m, td).Turns {
+		got = append(got, turn.Parts[0].Text)
+	}
+	if strings.Join(got, "|") != "before the reset" {
+		t.Errorf("a transcript read before the reset: %v", got)
+	}
+}
+
+// A lost log is counted, so that cursors of before are not trusted.
+func TestAGoneLogIsCounted(t *testing.T) {
+	_, h, m := newResettable(t, "reset6")
+	if err := (agentImpl{}).ResetConversation(m, "thr_test"); err != nil {
+		t.Fatal(err)
+	}
+	h.beside.Wait()
+	if err := os.Remove(rolloutPath("thr_test")); err != nil {
+		t.Fatal(err)
+	}
+	rolloutPaths.forget("thr_test")
+	td, _ := readTranscript(m)
+	if got := (agentImpl{}).WithPast(m, td); got.Gone != 1 || len(got.Turns) != 1 || !got.Turns[0].ResetGone {
+		t.Errorf("%d gone, %+v", got.Gone, got.Turns)
+	}
+}
+
+// The Control Plane gives up on a request after 30s: a move that cannot be made in time is not made.
+func TestASlowResetDoesNotMoveLate(t *testing.T) {
+	mock, h, m := newResettable(t, "reset7")
+	prev := resetBudget
+	t.Cleanup(func() { resetBudget = prev })
+	slow := func(d time.Duration) {
+		mock.mu.Lock()
+		mock.threadRPC = func(string) (map[string]any, string) {
+			time.Sleep(d)
+			return map[string]any{"thread": map[string]string{"id": "thr_new"}}, ""
+		}
+		mock.mu.Unlock()
+	}
+	resetBudget = 100 * time.Millisecond
+	slow(300 * time.Millisecond)
+	if err := (agentImpl{}).ResetConversation(m, "thr_test"); err == nil {
+		t.Fatal("moved after its time")
+	}
+	if h.tid != "thr_test" || sids.Read(h.slotSid) != "thr_test" {
+		t.Errorf("in %s", h.tid)
+	}
+	resetBudget = prev
+	slow(50 * time.Millisecond)
+	if err := (agentImpl{}).ResetConversation(m, "thr_test"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The ledger is written before the session's record of its thread. When that second write does not
+// happen, the session was not reset: a lost fork is forked again.
+func TestAResetThatCouldNotBeRecordedDidNotHappen(t *testing.T) {
+	_, h, m := newResettable(t, "reset8")
+	dir := filepath.Dir(sids.Path(h.slotSid))
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	err := (agentImpl{}).ResetConversation(m, "thr_test")
+	if cerr := os.Chmod(dir, 0o700); cerr != nil {
+		t.Fatal(cerr)
+	}
+	if err == nil || len(left(h.slotSid, "")) != 0 {
+		t.Fatalf("%v, ledger %+v", err, left(h.slotSid, ""))
+	}
+	// A stop between the two writes leaves the entry.
+	if err := leftThreads.Write(h.slotSid, []leftThread{{ID: "thr_test"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := left(h.slotSid, sids.Read(h.slotSid)); len(got) != 0 {
+		t.Errorf("reads as reset: %+v", got)
 	}
 }

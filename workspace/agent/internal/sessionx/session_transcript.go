@@ -519,6 +519,11 @@ func openQuestionTurnRuns(m session.Meta) bool {
 	return t.MissedTurnEnd == nil || !t.MissedTurnEnd(m)
 }
 
+// goneEpoch tags a cursor with how many left conversations can no longer be read. A page position
+// counts turns, so one that disappears moves all that follows it: a cursor of another count is answered
+// with a reload.
+const goneEpoch = 1 << 40
+
 // handleGenericMessages windows the normalized transcript of a non-Claude agent.
 func handleGenericMessages(w http.ResponseWriter, r *http.Request, meta session.Meta, alive bool, state string) {
 	td, _ := AgentOf(meta.Kind).Transcript(meta)
@@ -537,6 +542,13 @@ func handleGenericMessages(w http.ResponseWriter, r *http.Request, meta session.
 	total := len(all)
 
 	query := r.URL.Query()
+	if since, _ := strconv.Atoi(query.Get("since")); since > 0 {
+		pos := since % goneEpoch
+		if since/goneEpoch != td.Gone {
+			pos = goneEpoch // past the end of any transcript
+		}
+		query.Set("since", strconv.Itoa(pos))
+	}
 	window := genericMessageWindow
 	if td.StepIndexed {
 		window = stepIndexedMessageWindow
@@ -551,6 +563,9 @@ func handleGenericMessages(w http.ResponseWriter, r *http.Request, meta session.
 	turns, cursor, firstLine, reset, hasMore := window(all, query, alive)
 	if td.MissingPrefix && !td.StepIndexed && cursor > 0 {
 		cursor += forkPreviewCursor
+	}
+	if cursor > 0 {
+		cursor += td.Gone * goneEpoch
 	}
 	// userfile parts exist here too (codex imagegen's generated file) — map their
 	// paths browse-root-relative so the Console's shared-files panel can open them.

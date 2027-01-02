@@ -11,6 +11,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -323,6 +324,7 @@ type fakeManagedReset struct {
 	from  []string
 }
 
+func (f *fakeManagedReset) ConversationID(session.Meta) string                 { return f.state.Conversation }
 func (f *fakeManagedReset) ResetState(session.Meta) (agents.ResetState, error) { return f.state, f.err }
 func (f *fakeManagedReset) ResetConversation(_ session.Meta, from string) error {
 	f.from = append(f.from, from)
@@ -351,5 +353,39 @@ func TestTheAnswersOfAManagedReset(t *testing.T) {
 		if res.Outcome != tc.outcome || res.Reason != tc.reason || res.Typed != tc.did || (len(tc.agent.from) == 1) != tc.did {
 			t.Errorf("%s: %+v, asked %v", tc.name, res, tc.agent.from)
 		}
+	}
+}
+
+// The block composed for a new thread counts once the session has left the old one: a reset that
+// fails changes nothing of what the old one is given after a compaction.
+func TestTheBlockOfAResetThatFailedIsNotPresented(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	m := p.coordinator(nil)
+	m.Kind, m.Driver = session.KindCodex, session.DriverManaged
+	session.WriteMeta(m)
+	slot := session.UUID(m.Dir, m.Name)
+	codex.RememberSid(slot, "old")
+	stored, ok := projectPrompts.Read(m.Name)
+	if !ok {
+		t.Fatal("no stored prompt")
+	}
+	stored.Reset = &resetPromptBlock{From: "old", Block: "composed later"}
+	if err := projectPrompts.Write(m.Name, stored); err != nil {
+		t.Fatal(err)
+	}
+	given := func() string {
+		t.Helper()
+		b, err := blockAfterCompaction(m.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	if strings.Contains(given(), "composed later") {
+		t.Error("presented to the thread it was not composed for")
+	}
+	codex.RememberSid(slot, "new")
+	if !strings.Contains(given(), "composed later") {
+		t.Error("not presented to the new thread")
 	}
 }

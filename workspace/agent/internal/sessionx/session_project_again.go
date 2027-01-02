@@ -21,7 +21,7 @@ import (
 // at boot.
 func InstallProjectBlock() {
 	agents.ProjectBlock = blockAfterCompaction
-	agents.ResetBlock = func(name string) (string, error) { return blockAfterReset(name, true) }
+	agents.ResetBlock = blockForNewThread
 }
 
 // blockAfterCompaction is the block name was started with, its role included: what the project says
@@ -57,11 +57,37 @@ func blockAfterCompaction(name string) (string, error) {
 	if err != nil || p.Project != m.ProjectID {
 		return "", err
 	}
+	// What a reset composed counts once the session has left the conversation it was composed over.
+	if p.Reset != nil {
+		if a, ok := AgentOf(m.Kind).(agents.ManagedResetter); ok && a.ConversationID(m) != p.Reset.From {
+			p.Block = p.Reset.Block
+		}
+	}
 	if p.Block == "" {
 		return "", nil
 	}
 	// A coordinator started before the role existed gets it here.
 	return projectx.WithRole(p.Block), nil
+}
+
+// blockForNewThread composes the block for the thread that takes from's place, and stores it beside
+// the one from has: a reset that fails leaves from's as it was, and one that stops right after it took
+// still presents the new one.
+func blockForNewThread(name, from string) (string, error) {
+	block, err := blockAfterReset(name, false)
+	if block == "" || err != nil {
+		return "", err
+	}
+	p, found, err := projectPrompts.Load(name)
+	if !found || err != nil {
+		return block, err
+	}
+	// An earlier reset that took is the block from has.
+	if p.Reset != nil && p.Reset.From != from {
+		p.Block = p.Reset.Block
+	}
+	p.Reset = &resetPromptBlock{From: from, Block: block}
+	return block, projectPrompts.Write(name, p)
 }
 
 // sessionStartOutput is what claude reads from a SessionStart hook.

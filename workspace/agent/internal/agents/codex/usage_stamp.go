@@ -16,9 +16,10 @@ var _ agents.UsageSourcer = agentImpl{}
 // The stamped and unstamped usage paths must agree on the local turn count.
 // What was said before a reset is still the session's spend.
 func (agentImpl) UsageTurns(m session.Meta) []transcript.Turn {
-	td, _ := readTranscriptFresh(m, false)
 	slot := session.UUID(m.Dir, m.Name)
-	past, _ := pastUsage(slot, sids.Read(slot))
+	cur := sids.Read(slot)
+	past, _ := pastUsage(slot, left(slot, cur))
+	td, _ := readThreadFresh(m, cur, false)
 	return append(past, td.Turns...)
 }
 
@@ -36,8 +37,10 @@ func (agentImpl) UsageSource(m session.Meta) (agents.UsageSource, bool) {
 	slot := session.UUID(m.Dir, m.Name)
 	cur := sids.Read(slot)
 	p := rolloutPath(cur)
+	// One reading of where the session is: the stamp and the turns are of the same threads.
+	before := left(slot, cur)
 	var past []string
-	for _, t := range left(slot, cur) {
+	for _, t := range before {
 		if lp := rolloutPath(t.ID); lp != "" {
 			past = append(past, lp)
 		}
@@ -60,12 +63,12 @@ func (agentImpl) UsageSource(m session.Meta) (agents.UsageSource, bool) {
 	return agents.UsageSource{
 		Stamp: stamp.String(),
 		Turns: func() ([]transcript.Turn, bool) {
-			before, ok := pastUsage(slot, cur)
+			turns, ok := pastUsage(slot, before)
 			if p == "" {
-				return before, ok
+				return turns, ok
 			}
-			td, fresh := readTranscriptFresh(m, false)
-			return append(before, td.Turns...), ok && fresh
+			td, fresh := readThreadFresh(m, cur, false)
+			return append(turns, td.Turns...), ok && fresh
 		},
 	}, true
 }

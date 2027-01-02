@@ -37,6 +37,8 @@ type projectPrompt struct {
 	// Block is the text about the project, "" for a task it must not stand in front of.
 	Block string `json:"block,omitempty"`
 	Task  string `json:"task,omitempty"`
+	// Reset is the block a reset composed (blockForNewThread).
+	Reset *resetPromptBlock `json:"reset,omitempty"`
 	// Files are the attachments the prompt was sent with.
 	Files []string `json:"files,omitempty"`
 	// Attempts counts the deliveries begun. Until the first, the prompt waits for its
@@ -56,6 +58,11 @@ type projectPrompt struct {
 	Doubt *bool `json:"doubt,omitempty"`
 	// Draft is the Assistant's suggestion Task was drafted from, checked again by every delivery.
 	Draft *DraftRef `json:"draft,omitempty"`
+}
+
+type resetPromptBlock struct {
+	From  string `json:"from"`
+	Block string `json:"block"`
 }
 
 var projectPrompts = fstore.JSON[projectPrompt](paths.AgentStateDir, "session-project-prompt", ".json")
