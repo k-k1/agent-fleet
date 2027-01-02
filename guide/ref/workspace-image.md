@@ -44,7 +44,7 @@ The tables list the tools provided by the workspace image, their versions, and t
 | [GitLab CLI (`glab`)](https://gitlab.com/gitlab-org/cli) | GitLab merge requests and pipelines with the Git hosting connection | `1.141.0` | [MIT](https://gitlab.com/gitlab-org/cli/-/blob/v1.141.0/LICENSE) |
 | [Gitea CLI (`tea`)](https://gitea.com/gitea/tea) | Gitea and Forgejo pull requests and issues with the Git hosting connection | `0.16.0` | [MIT](https://gitea.com/gitea/tea/src/tag/v0.16.0/LICENSE) |
 | [Jira CLI (`jira`)](https://github.com/ankitpokhrel/jira-cli) | Jira issues with the issue tracker connection | `1.7.0` | [MIT](https://github.com/ankitpokhrel/jira-cli/blob/v1.7.0/LICENSE) |
-| [Confluence CLI (`confluence`)](https://github.com/pchuri/confluence-cli) | Confluence pages with the same Atlassian connection as Jira | `2.31.9` | [MIT](https://github.com/pchuri/confluence-cli/blob/v2.31.9/LICENSE) |
+| [Confluence CLI (`confluence`)](https://github.com/pchuri/confluence-cli) | Confluence pages with the same Atlassian connection as Jira | `2.31.10` | [MIT](https://github.com/pchuri/confluence-cli/blob/v2.31.10/LICENSE) |
 | [Apache Subversion (`svn`)](https://subversion.apache.org/) | Subversion repository access with the connection credentials | Debian 13 (trixie) package | [Apache-2.0](https://github.com/apache/subversion/blob/trunk/LICENSE) |
 | [AWS CLI (`aws`)](https://github.com/aws/aws-cli) | AWS command-line access through `af-aws-exec` | `2.44.11` | [Apache-2.0](https://github.com/aws/aws-cli/blob/2.44.11/LICENSE.txt) |
 | [Session Manager plugin](https://github.com/aws/session-manager-plugin) | SSM sessions from the AWS CLI | `1.2.835.0` | [Apache-2.0](https://github.com/aws/session-manager-plugin/blob/1.2.835.0/LICENSE) |
