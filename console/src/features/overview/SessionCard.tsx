@@ -163,9 +163,9 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
   useEffect(() => {
     if (readOnly) setMenuAt(null);
   }, [readOnly]);
-  const openIt = (newPane: boolean) => {
+  const openIt = (newPane: boolean, byKeyboard = false) => {
     if (inert) return;
-    openSessionFromList(s, newPane || beside, running);
+    openSessionFromList(s, newPane || beside, running, byKeyboard);
   };
   // Menu key on the focused open button. Enter / Space need no code: they are its click.
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
@@ -218,7 +218,7 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
         if (!onCard(e)) return;
         // A click on plain content is not focusable, so the Menu key would find nothing.
         cardRef.current?.querySelector<HTMLElement>(".ovw-open")?.focus({ preventScroll: true });
-        openIt(e.ctrlKey || e.metaKey);
+        openIt(e.ctrlKey || e.metaKey, e.detail === 0);
       }}
       onAuxClick={(e) => {
         if (e.button !== 1 || !onCard(e)) return;

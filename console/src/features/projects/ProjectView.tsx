@@ -123,7 +123,7 @@ export function ProjectView({ paneId, projectId, showList = false, active, heade
       <div className="pjv-body">
         {showTalk && (
           <section className="pjv-talk" aria-label={tr("pjx.view_talk")}>
-            <Conversation key={coordinator.name} paneId={paneId} session={coordinator} active={active} elsewhere={ownCell(layout, coordinator.name)} />
+            <Conversation key={coordinator.name} paneId={paneId} session={coordinator} active={active} elsewhere={ownCell(layout, coordinator.name, isManagedSession(coordinator))} />
           </section>
         )}
         {(!showTalk || !narrow) && <section className="pjv-sessions" aria-label={tr("pjx.view_sessions")}>

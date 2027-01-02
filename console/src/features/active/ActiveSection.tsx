@@ -98,7 +98,10 @@ export const ActiveSection = memo(function ActiveSection() {
   const usedUp = usedUpKinds(rail.access.kinds);
   const layout = useLayoutStore((s) => s.layout);
   const sPanes = useMemo(() => (paneCount(layout) > 1 ? sessionPanes(layout) : null), [layout]);
-  const activeSession = activePane(layout)?.session ?? null;
+  const current = activePane(layout);
+  // The project's pane shows its coordinator; the session it keeps as a binding is not on screen.
+  const shownProject = current?.content.kind === "project" ? current.content.projectId : "";
+  const activeSession = shownProject ? null : (current?.session ?? null);
   const actions = useSessionActions();
   const [expanded, toggleStored] = useActiveExpanded();
   const [foldedGroups, toggleGroupStored] = useActiveFoldedGroups();
@@ -215,7 +218,7 @@ export const ActiveSection = memo(function ActiveSection() {
                     <SessionCard
                       s={s}
                       rail
-                      selected={activeSession === s.name}
+                      selected={activeSession === s.name || (!!shownProject && !!s.coordinator && s.projectId === shownProject)}
                       opens={sPanes?.get(s.name) || []}
                       beside={false}
                       running={running}

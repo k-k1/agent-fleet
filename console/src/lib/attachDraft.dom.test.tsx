@@ -86,6 +86,24 @@ afterEach(async () => {
 });
 
 describe("useAttachDraft", () => {
+  it("reads after a write the previous view still has landing", async () => {
+    await mount();
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => (release = r));
+    const real = File.prototype.arrayBuffer;
+    vi.spyOn(File.prototype, "arrayBuffer").mockImplementation(function (this: File) {
+      return held.then(() => real.call(this));
+    });
+    await click(".add");
+    await act(async () => root?.unmount());
+    await mount();
+    await act(async () => release());
+    await settle();
+    expect(names()).toEqual(["shot.png"]);
+    await reopen();
+    expect(names()).toEqual(["shot.png"]);
+  });
+
   it("brings a staged file back after a close and reopen", async () => {
     await mount();
     await click(".add");

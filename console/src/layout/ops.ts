@@ -381,6 +381,63 @@ export function dropSplitTab(l: Layout, viewId: string, refCellId: string, dir: 
   return { ...next, cols: next.cols.map((c) => c.id === refCol.id ? { ...c, rowRatio: 0.5, cells: [...c.cells, cell] } : c), activeCellId: cell.id };
 }
 
+/** A phone shows the first column only: brings the active cell into it, changing places with the
+ *  cell that was active there (`wasActive`), or its first. */
+export function bringForward(l: Layout, wasActive: string): Layout {
+  const cell = activeCell(l);
+  const first = l.cols[0].cells;
+  if (!cell || first.some((c) => c.id === cell.id)) return l;
+  const front = first.find((c) => c.id === wasActive) || first[0];
+  return { ...swapPanes(l, cell.id, front.id), activeCellId: cell.id };
+}
+
+/** Whether openInNew can take a cell without replacing what another one shows. */
+const hasRoom = (l: Layout, phone: boolean): boolean => {
+  if (allCells(l).some((c) => !c.views.length)) return true;
+  if (!phone) return l.cols.length < MAX_COLS || l.cols.some((c) => c.cells.length < 2);
+  const col = l.cols.find((c) => c.cells.some((g) => g.id === l.activeCellId)) || l.cols[0];
+  return col.cells.length < 2;
+};
+
+/** Shows a project's pane with the conversation of its coordinator. The session's own views leave
+ *  mirrors leave the layout, since the pane gives way to them: one is turned into the project's pane
+ *  where there is none yet, so the conversation stays where it was read. Its raw terminals stay.
+ *  A raw terminal is kept too while there is room beside it; otherwise, or in a window of `single`
+ *  pane, opening the project is the ordinary replacement of the active pane. `managed` sessions have no terminal. `phone` brings the pane into the only column a phone shows. */
+export function openProjectPane(
+  l: Layout,
+  projectId: string,
+  coordinator: string,
+  { split = false, phone = false, managed = false, single = false }: { split?: boolean; phone?: boolean; managed?: boolean; single?: boolean } = {},
+): Layout {
+  const target: OpenTarget = { content: { kind: "project", projectId }, session: null };
+  const own = coordinator
+    ? allViews(l).filter((v) => v.content.kind === "terminal" && v.session === coordinator && (v.content.chat || managed))
+    : [];
+  const shown = own.filter((v) => containingCell(l, v.id)!.selectedViewId === v.id);
+  const pane = allViews(l).find((v) => sameTarget(v, target));
+  const taken = pane ? undefined : shown.find((v) => containingCell(l, v.id)!.id === l.activeCellId) || shown[0] || own[0];
+  let next = l;
+  for (const v of own) {
+    // The emptied cell stays, so the columns and their widths do not move.
+    if (v !== taken) next = closeView(next, v.id);
+  }
+  const id = (pane || taken)?.id;
+  if (id) {
+    const view = viewById(next, id)!;
+    const content = view.content;
+    // The list of sessions of a narrow pane gives way to the conversation.
+    if (content.kind !== "project" || content.showList) next = replaceView(next, id, applyTarget(view, { content: target.content, session: content.kind === "project" ? undefined : null }));
+    next = selectView(next, id);
+  } else {
+    const at = { content: target.content };
+    const front = activeView(next);
+    const raw = !!coordinator && front?.content.kind === "terminal" && front.session === coordinator;
+    next = split || (raw && !single && hasRoom(next, phone)) ? openInNew(next, at, { mobile: phone }) : openActive(next, at);
+  }
+  return phone ? bringForward(next, l.activeCellId) : next;
+}
+
 export function closeSessionPanes(l: Layout, name: string): Layout {
   const ids = allViews(l).filter((v) => v.content.kind === "terminal" && v.session === name).map((v) => v.id);
   return ids.reduce((next, id) => closeView(next, id), l);

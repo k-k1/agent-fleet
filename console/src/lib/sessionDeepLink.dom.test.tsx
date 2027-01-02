@@ -22,7 +22,10 @@ vi.mock("../core/store/tenant.ts", () => ({
 
 let sessions: Row[] = [];
 const applyList = vi.fn((list: Row[], _owner?: string) => void (sessions = list));
-vi.mock("../features/sessions/store.ts", () => ({ useSessionsStore: { getState: () => ({ sessions, applyList }) } }));
+vi.mock("../features/sessions/store.ts", () => ({
+  useSessionsStore: { getState: () => ({ sessions, applyList }) },
+  sessionListIsCurrent: () => true,
+}));
 vi.mock("../agents/registry.ts", () => ({ agentOf: (k: string) => ({ caps: { chat: k === "claude" } }) }));
 let stamp = 0;
 vi.mock("../core/push/events.ts", () => ({ pushStamp: () => stamp }));
