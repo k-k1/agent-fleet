@@ -19,6 +19,7 @@ const REFUSED: Record<string, MsgKey> = {
   outdated: "pjx.reset_outdated",
   not_coordinator: "pjx.reset_not_coordinator",
   changed: "pjx.reset_changed",
+  use_managed: "pjx.reset_use_managed",
 };
 
 type Answer = Awaited<ReturnType<typeof resetConversation>>;

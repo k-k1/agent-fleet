@@ -59,6 +59,9 @@ func exportTurns(m session.Meta) []transcript.Turn {
 	if !ok {
 		return nil
 	}
+	if p, ok := AgentOf(m.Kind).(agents.PastConversations); ok {
+		td = p.WithPast(m, td)
+	}
 	return withPendingQuestions(td.Turns, td.Pending)
 }
 
