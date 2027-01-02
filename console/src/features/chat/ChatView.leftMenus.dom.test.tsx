@@ -8,7 +8,7 @@ const api = vi.hoisted(() => ({ chatGet: vi.fn(), chatCompact: vi.fn(), assistan
 vi.mock("./api.ts", async (orig) => ({ ...((await orig()) as object), ...api }));
 vi.mock("../settings/personal/offeredChatKinds.ts", () => {
   const kinds = new Set(["claude"]);
-  return { useOfferedChatKinds: () => kinds };
+  return { useOfferedChatKinds: () => kinds, useOfferedAssistantKinds: () => kinds };
 });
 // A message body that opens the path menu, as a file link in it does.
 vi.mock("./parts/ChatMarkdown.tsx", async (orig) => {

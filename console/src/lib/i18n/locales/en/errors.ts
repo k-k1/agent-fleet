@@ -230,6 +230,7 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   // docs/log/28 P3: workspace/agent handler stable codes (mirror of errcodes.go).
   "err.chat_assistant_not_found": "Assistant not found.",
   "err.chat_agent_unsupported": "Unsupported agent.",
+  "err.chat_agent_not_offered": "Cursor is not offered for assistant chats. Sign in to claude, codex, opencode or agy under Settings → Agents.",
   "err.chat_prompt_empty": "The prompt is empty.",
   "err.chat_title_empty": "The display name is empty.",
   "err.chat_message_empty": "The message is empty.",

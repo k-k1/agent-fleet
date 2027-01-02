@@ -1305,6 +1305,7 @@ export async function chatStream(
         delta?: string;
         step?: ChatStep;
         error?: unknown;
+        code?: string;
         done?: boolean;
         conversation?: Conversation;
       };
@@ -1316,6 +1317,8 @@ export async function chatStream(
       if (obj.agent) h.onAgent?.(obj.agent);
       else if (typeof obj.delta === "string") h.onDelta?.(obj.delta);
       else if (obj.step) h.onStep?.(obj.step);
+      // A streamed error is the Agent's line; for this code the catalogue's own is shown.
+      else if (obj.code === "chat_agent_not_offered") h.onError?.(errText({ code: obj.code } as ApiError));
       else if (obj.error != null) h.onError?.(errText(obj.error as ApiError) || String(obj.error));
       else if (obj.done) h.onDone?.(obj.conversation);
     }

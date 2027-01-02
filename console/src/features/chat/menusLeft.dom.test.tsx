@@ -31,7 +31,7 @@ vi.mock("./ChatView.tsx", () => ({ ChatView: () => <div className="chat-stub" />
 vi.mock("../viewer/MarkdownView.tsx", () => ({ MarkdownView: () => <div /> }));
 vi.mock("../settings/personal/offeredChatKinds.ts", () => {
   const kinds = new Set(["claude"]);
-  return { useOfferedChatKinds: () => kinds };
+  return { useOfferedChatKinds: () => kinds, useOfferedAssistantKinds: () => kinds };
 });
 
 const conv: ConversationMeta = { id: "c1", slug: "ac1", agent: "claude", title: "Of the first", created_at: 0, updated_at: 0, message_count: 2 };

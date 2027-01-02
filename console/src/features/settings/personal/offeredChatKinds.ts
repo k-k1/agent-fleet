@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { ASSISTANT_AGENT_KINDS } from "../../../lib/settings.ts";
-import { chatOffered } from "../../../agents/launchAccess.ts";
+import { assistantChatOffered, chatOffered, type LiveKinds } from "../../../agents/launchAccess.ts";
 import { useWorkspaceStore } from "../../../core/store/workspace.ts";
 import { useMemberCatalog } from "../credentials/memberCatalog.ts";
 
@@ -11,7 +11,16 @@ import { useMemberCatalog } from "../credentials/memberCatalog.ts";
  * stopped, the answer out or failed): nothing is listed then, rather than every backend.
  */
 export function useOfferedChatKinds(): Set<string> | null {
+  return useOffered(chatOffered);
+}
+
+/** useOfferedChatKinds for assistant chats. */
+export function useOfferedAssistantKinds(): Set<string> | null {
+  return useOffered(assistantChatOffered);
+}
+
+function useOffered(offered: (kind: string, live: LiveKinds | null) => boolean): Set<string> | null {
   const running = useWorkspaceStore((s) => s.state) === "running";
   const { kinds } = useMemberCatalog(running);
-  return useMemo(() => (kinds ? new Set(ASSISTANT_AGENT_KINDS.filter((k) => chatOffered(k, kinds))) : null), [kinds]);
+  return useMemo(() => (kinds ? new Set(ASSISTANT_AGENT_KINDS.filter((k) => offered(k, kinds))) : null), [kinds, offered]);
 }

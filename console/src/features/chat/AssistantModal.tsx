@@ -14,7 +14,7 @@ import { mcpPickRows, togglePick, type OpsConns } from "./assistantMcpRows.ts";
 import { readerVoiceChoices } from "./tts.ts";
 import { loadSpeakers } from "./ttsSpeakers.ts";
 import { useT, type MsgKey } from "../../lib/i18n/index.ts";
-import { useOfferedChatKinds } from "../settings/personal/offeredChatKinds.ts";
+import { useOfferedAssistantKinds } from "../settings/personal/offeredChatKinds.ts";
 import { watchLeft } from "./useLeft.ts";
 
 // AssistantModal creates or edits a user-defined assistant template (docs/log/19 Q2):
@@ -50,7 +50,7 @@ export function AssistantModal({ initial, onClose, onSave }: AssistantModalProps
   // Only the backends the policy allows and the member has not switched off are offered (ADR 0138
   // D10a); the assistant's own backend stays listed when editing. A new assistant's default moves
   // to the first offered backend once the catalogue answers, unless the member already chose.
-  const offered = useOfferedChatKinds();
+  const offered = useOfferedAssistantKinds();
   const agentTouched = useRef(!!initial);
   const shownKinds = chatKinds.filter((k) => k === initial?.agent || !!offered?.has(k));
   useEffect(() => {
@@ -202,6 +202,8 @@ export function AssistantModal({ initial, onClose, onSave }: AssistantModalProps
             ))}
           </div>
         </div>
+
+        {offered && initial?.agent === agent && !offered.has(agent) && <p className="muted ds-note">{tr("asst.agent_not_offered")}</p>}
 
         {shownKinds.length > 1 && (
           <div className="ui-field">

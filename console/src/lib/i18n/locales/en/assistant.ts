@@ -85,6 +85,7 @@ export const assistant: Record<keyof typeof jaAssistant, string> = {
   "asst.desc_hint": "A self-introduction shown before the conversation starts. Sum up what it can do in a line.",
   "asst.desc_ph": "e.g. Send me text and I'll translate between Japanese and English.",
   "asst.icon": "Icon",
+  "asst.agent_not_offered": "This agent is not offered for assistant chats now. Chats of this assistant run on another agent, if one can be used.",
   "asst.agent": "Agent",
   "asst.model": "Model (optional)",
   "asst.model_ph": "Default model",
