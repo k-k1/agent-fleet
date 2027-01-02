@@ -373,6 +373,7 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "srow.handoff_member": "Hand off to a member…",
   "srow.share": "Share…",
   "srow.section_run": "Run",
+  "srow.open_as_session": "Open as a session",
   "srow.section_view": "View & names",
   "srow.section_keep": "Hand over & keep",
   "srow.section_behaviour": "Behaviour",

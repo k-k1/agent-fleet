@@ -18,6 +18,7 @@ import { setLandingTenantHint, useTenantStore } from "../core/store/tenant.ts";
 import { useSessionsStore } from "../features/sessions/store.ts";
 import { agentOf } from "../agents/registry.ts";
 import { openSessionChat, openSessionTerminal } from "../features/sessions/open.ts";
+import { readCoordinatedProject } from "../features/projects/open.ts";
 
 export function consumeSessionDeepLink(): void {
   let name = "";
@@ -52,7 +53,12 @@ export function consumeSessionDeepLink(): void {
  *  request that hangs is given up on after 10 s and asked again. */
 export function openSessionByName(name: string, tenant = ""): void {
   if (!/^[A-Za-z0-9_-]{1,40}$/.test(name)) return;
-  const open = (kind: string) => (agentOf(kind).caps.chat ? openSessionChat : openSessionTerminal)(name);
+  const open = (kind: string) => {
+    const go = () => (agentOf(kind).caps.chat ? openSessionChat : openSessionTerminal)(name);
+    const read = readCoordinatedProject(name);
+    if (read) void read.then(go);
+    else go();
+  };
   const deadline = Date.now() + 90_000;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let done = false;

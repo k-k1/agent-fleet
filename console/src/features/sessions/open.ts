@@ -18,16 +18,29 @@ import { railOrder, rotatableSessions, rotateTarget, rotationCurrent, sessionsEl
 import type { RotateTarget } from "./rotate.ts";
 import type { Session } from "../../types/session.ts";
 import { openImagegen } from "../imagegen/open.ts";
+import { coordinatedProject, openProject } from "../projects/open.ts";
 import { useReposStore } from "../repos/store.ts";
 
-// A session bound to an image studio opens in the studio pane (ADR 0100 decision 10), which
-// embeds its mirror: a second mirror on the same session would fight it over the composer
-// draft, the attachments and the send echo. True when it was routed there.
-function openStudioOf(name: string, split: boolean, studio?: string): boolean {
-  const id = studio ?? useSessionsStore.getState().sessions.find((s) => s.name === name)?.studio;
-  if (!id) return false;
-  void openImagegen({ studioId: id, newPane: split });
+// Where opening a session by name means another pane than its own. Every ordinary opener asks
+// here: a session bound to an image studio opens in the studio pane (ADR 0100 decision 10), and a
+// project's coordinator in the project's pane (ADR 0158 decision 12). Both embed the mirror, and a
+// second mirror on the same session would fight it over the composer draft, the attachments and
+// the send echo. True when it was routed there.
+function openHostOf(name: string, { split = false, studio, byKeyboard = false }: { split?: boolean; studio?: string; byKeyboard?: boolean } = {}): boolean {
+  const studioId = studio ?? useSessionsStore.getState().sessions.find((s) => s.name === name)?.studio;
+  if (studioId) {
+    void openImagegen({ studioId, newPane: split });
+    return true;
+  }
+  const projectId = coordinatedProject(name);
+  if (!projectId) return false;
+  openProject(projectId, { split, byKeyboard });
   return true;
+}
+
+/** The session's own pane on purpose, for a coordinator that would otherwise open its project. */
+export function openSessionOwnPane(name: string): void {
+  useLayoutStore.getState().openTarget({ content: { kind: "terminal", chat: true }, session: name });
 }
 
 export function openSessionTerminal(name: string): void {
@@ -47,22 +60,23 @@ export function openSessionTerminalSplit(name: string): void {
 // by default — alive: the PTY still attaches in the background; stopped: the
 // history shows read-only without resuming ("resume and continue" resumes explicitly).
 export function openSessionChat(name: string): void {
-  if (openStudioOf(name, false)) return;
-  useLayoutStore.getState().openTarget({ content: { kind: "terminal", chat: true }, session: name });
+  if (openHostOf(name)) return;
+  openSessionOwnPane(name);
 }
 
 export function openSessionChatSplit(name: string): void {
-  if (openStudioOf(name, true)) return;
+  if (openHostOf(name, { split: true })) return;
   useLayoutStore.getState().openTargetInNew({ content: { kind: "terminal", chat: true }, session: name });
 }
 
 // openSessionDefault — the ordinary way to open a running session: a chat-capable kind
 // (claude and friends) opens the mirror, anything else the terminal. Same rule as clicking
 // a row in the left rail (SessionRow), so that other routes in — rotating by swipe — do not
-// land on a different surface.
+// land on a different surface. A coordinator stays in its own pane here: rotation swaps the
+// session of the active pane, and the project's pane has none to rotate from.
 export function openSessionDefault(s: Session): void {
-  if (openStudioOf(s.name, false, s.studio)) return;
-  (agentOf(s.kind).caps.chat ? openSessionChat : openSessionTerminal)(s.name);
+  if (s.studio && openHostOf(s.name, { studio: s.studio })) return;
+  (agentOf(s.kind).caps.chat ? openSessionOwnPane : openSessionTerminal)(s.name);
 }
 
 // openSessionFromList — where a row from a list opens. The destination depends on whether
@@ -76,10 +90,11 @@ export function openSessionDefault(s: Session): void {
 //   stopped, no transcript   → terminal replay, but only when the folder still exists
 //                              (resumable !== false) and the workspace is running
 //
+// byKeyboard = a key opened it; a project's pane then takes the focus.
 // running = whether the workspace is running. Returns false when nothing could be opened, so
 // the caller does not silently let a click do nothing.
-export function openSessionFromList(s: Session, split: boolean, running: boolean): boolean {
-  if (openStudioOf(s.name, split, s.studio)) return true;
+export function openSessionFromList(s: Session, split: boolean, running: boolean, byKeyboard = false): boolean {
+  if (openHostOf(s.name, { split, studio: s.studio, byKeyboard })) return true;
   if (!sessionOpenable(s, running)) return false;
   const caps = agentOf(s.kind).caps;
   if (s.alive) {

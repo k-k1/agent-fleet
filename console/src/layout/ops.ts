@@ -381,6 +381,44 @@ export function dropSplitTab(l: Layout, viewId: string, refCellId: string, dir: 
   return { ...next, cols: next.cols.map((c) => c.id === refCol.id ? { ...c, rowRatio: 0.5, cells: [...c.cells, cell] } : c), activeCellId: cell.id };
 }
 
+/** Shows a project's pane with the conversation of its coordinator. The session's own views leave
+ *  the layout, since the pane gives way to them: one is turned into the project's pane where there
+ *  is none yet, so the conversation stays where it was read. `phone` brings the pane into the only
+ *  column a phone shows. */
+export function openProjectPane(
+  l: Layout,
+  projectId: string,
+  coordinator: string,
+  { split = false, phone = false }: { split?: boolean; phone?: boolean } = {},
+): Layout {
+  const target: OpenTarget = { content: { kind: "project", projectId }, session: null };
+  const own = coordinator ? allViews(l).filter((v) => v.content.kind === "terminal" && v.session === coordinator) : [];
+  const shown = own.filter((v) => containingCell(l, v.id)!.selectedViewId === v.id);
+  const pane = allViews(l).find((v) => sameTarget(v, target));
+  const taken = pane ? undefined : shown.find((v) => containingCell(l, v.id)!.id === l.activeCellId) || shown[0] || own[0];
+  let next = l;
+  for (const v of own) {
+    // A tab takes its emptied cell with it; a split pane stays, blank, where it was.
+    if (v !== taken) next = closeTab(next, v.id, tabbed(next));
+  }
+  const id = (pane || taken)?.id;
+  if (id) {
+    const view = viewById(next, id)!;
+    const content = view.content;
+    // The list of sessions of a narrow pane gives way to the conversation.
+    if (content.kind !== "project" || content.showList) next = replaceView(next, id, applyTarget(view, { content: target.content, session: content.kind === "project" ? undefined : null }));
+    next = selectView(next, id);
+  } else {
+    const at = { content: target.content };
+    next = split ? openInNew(next, at, { mobile: phone }) : openActive(next, at);
+  }
+  const cell = activeCell(next);
+  const first = next.cols[0].cells;
+  if (!phone || !cell || first.some((c) => c.id === cell.id)) return next;
+  const front = first.find((c) => c.id === l.activeCellId) || first[0];
+  return { ...swapPanes(next, cell.id, front.id), activeCellId: cell.id };
+}
+
 export function closeSessionPanes(l: Layout, name: string): Layout {
   const ids = allViews(l).filter((v) => v.content.kind === "terminal" && v.session === name).map((v) => v.id);
   return ids.reduce((next, id) => closeView(next, id), l);

@@ -1,20 +1,54 @@
-// openProject opens a project's pane, or focuses the one that shows it. Apart from the view, so
-// that a caller does not pull the conversation view in.
+// Opening a project's pane, and deciding when opening a session means that pane. Apart from the
+// view, so that a caller does not pull the conversation view in.
 import { closeNavDrawer } from "../../app/useNavDrawer.ts";
-import { allCells, openActive } from "../../layout/ops.ts";
+import { openProjectPane } from "../../layout/ops.ts";
 import { useLayoutStore } from "../../layout/store.ts";
+import { mobileMatches } from "../../lib/device.ts";
+import { foldScopeKey } from "../../lib/foldStore.ts";
+import { popoutMode } from "../../lib/popoutMode.ts";
+import { useSessionsStore } from "../sessions/store.ts";
+import { useProjectsStore } from "./store.ts";
 
-export function openProject(projectId: string): void {
-  useLayoutStore.getState().openTarget({ content: { kind: "project", projectId } });
+export interface OpenProjectOpts {
+  /** Open in another pane, when none shows the project or its coordinator yet. */
+  split?: boolean;
+  /** A keyboard user lands on the project's pane instead of staying where the key was pressed. */
+  byKeyboard?: boolean;
+  /** The coordinator to show, for a caller that knows it before the session list does. */
+  coordinator?: string;
 }
 
-/** From the left pane: a keyboard user lands on the project's pane instead of staying in a list
- *  that is gone. The phone's drawer closes with the layout change, as on any navigation, so it is
- *  closed by hand only when there is none. Closing it early would pop its history entry, which
- *  cancels the confirmation an unsaved file is waiting on. */
-export function openProjectFromRail(projectId: string, byKeyboard: boolean): void {
+const projectListed = (projectId: string): boolean => {
+  const { owner, projects } = useProjectsStore.getState();
+  return owner === foldScopeKey() && !!projects?.some((p) => p.id === projectId);
+};
+
+/** The project this session coordinates now, "" when the Console knows of none: then the session
+ *  opens as any other. */
+export function coordinatedProject(name: string): string {
+  const s = useSessionsStore.getState().sessions.find((x) => x.name === name);
+  return s?.coordinator && s.projectId && projectListed(s.projectId) ? s.projectId : "";
+}
+
+/** For a link that can arrive before the projects were read (a push tap at boot): the read to wait
+ *  for when the session says it coordinates a project that is not listed, null when none is needed. */
+export function readCoordinatedProject(name: string): Promise<void> | null {
+  const s = useSessionsStore.getState().sessions.find((x) => x.name === name);
+  return s?.coordinator && s.projectId && !projectListed(s.projectId) ? useProjectsStore.getState().load() : null;
+}
+
+/** Opens a project's pane, or focuses the one that shows it, with its coordinator's conversation.
+ *  The phone's drawer closes with the layout change, as on any navigation, so it is closed by hand
+ *  only when there is none. Closing it early would pop its history entry, which cancels the
+ *  confirmation an unsaved file is waiting on. */
+export function openProject(projectId: string, { split = false, byKeyboard = false, coordinator: known }: OpenProjectOpts = {}): void {
   const { layout, commitAction } = useLayoutStore.getState();
-  const next = openActive(layout, { content: { kind: "project", projectId } });
+  const coordinator = known ?? useSessionsStore.getState().sessions.find((s) => s.coordinator && s.projectId === projectId)?.name ?? "";
+  const next = openProjectPane(layout, projectId, coordinator, {
+    // A minimal pop-out tab has one pane by design.
+    split: split && popoutMode() !== "popout",
+    phone: mobileMatches(),
+  });
   if (JSON.stringify(next) === JSON.stringify(layout)) closeNavDrawer();
   void commitAction(next).then((opened) => {
     if (!opened || !byKeyboard) return;
@@ -25,12 +59,7 @@ export function openProjectFromRail(projectId: string, byKeyboard: boolean): voi
   });
 }
 
-/** The same with the coordinator's conversation showing: a narrow pane that is there already can be
- *  on its list of sessions. */
-export function openProjectTalk(projectId: string): void {
-  openProject(projectId);
-  const { layout, setPaneTarget } = useLayoutStore.getState();
-  for (const { id, content: c } of allCells(layout).flatMap((x) => x.views)) {
-    if (c.kind === "project" && c.projectId === projectId && c.showList) setPaneTarget(id, { content: { kind: "project", projectId } });
-  }
+/** From the left pane's own buttons. */
+export function openProjectFromRail(projectId: string, byKeyboard: boolean): void {
+  openProject(projectId, { byKeyboard });
 }

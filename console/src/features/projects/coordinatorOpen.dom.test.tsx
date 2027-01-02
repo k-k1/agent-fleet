@@ -1,0 +1,142 @@
+// Opening a project's coordinator by name opens the project's pane (ADR 0158 decision 12).
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import type { Session } from "../../types/session.ts";
+import type { Layout, PaneContent } from "../../layout/types.ts";
+
+const listProjects = vi.fn();
+vi.mock("./api.ts", async (orig) => ({ ...((await orig()) as object), listProjects: () => listProjects() }));
+vi.mock("../sessions/useSessionActions.tsx", () => ({ useSessionActions: () => ({}) }));
+
+const { useLayoutStore } = await import("../../layout/store.ts");
+const { allViews, activePane } = await import("../../layout/ops.ts");
+const open = await import("../sessions/open.ts");
+const { openProject } = await import("./open.ts");
+const { useProjectsStore } = await import("./store.ts");
+const { useSessionsStore } = await import("../sessions/store.ts");
+const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
+const { foldScopeKey, setFoldScope } = await import("../../lib/foldStore.ts");
+const { openSessionByName } = await import("../../lib/sessionDeepLink.ts");
+const { SessionMenu } = await import("../sessions/SessionMenu.tsx");
+const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
+const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
+const { t } = await import("../../lib/i18n/index.ts");
+
+const project = { id: "prj_1", name: "Shop", instructions: "", repos: [], revision: 1, createdAt: "", updatedAt: "" };
+const sess = (name: string, extra: Partial<Session> = {}): Session => ({ name, kind: "claude", alive: true, state: "idle", createdAt: "2026-11-01T00:00:00Z", ...extra });
+const lead = sess("lead", { projectId: "prj_1", coordinator: true });
+const former = sess("former", { projectId: "prj_1" });
+const orphan = sess("orphan", { projectId: "prj_gone", coordinator: true });
+
+const terminal = (id: string, session: string, chat = true) => ({ id, session, wrap: null, content: { kind: "terminal", chat } as PaneContent });
+const file = (id: string) => ({ id, session: null, wrap: null, content: { kind: "file", filePath: "/a" } as PaneContent });
+type V = ReturnType<typeof terminal | typeof file>;
+const layout = (mode: "split" | "tabs", active: number, ...cells: V[][]): Layout => ({
+  version: 3, mode, activeCellId: "g" + active, colRatios: cells.map(() => 1 / cells.length),
+  cols: cells.map((views, i) => ({ id: "c" + i, rowRatio: 0.5, cells: [{ id: "g" + i, selectedViewId: views[0]?.id ?? null, views }] })),
+});
+const shape = () =>
+  useLayoutStore.getState().layout.cols.flatMap((c) => c.cells).map((c) =>
+    c.views.map((v) => (v.content.kind === "project" ? "project:" + v.content.projectId : v.content.kind === "terminal" ? v.session : v.content.kind)));
+const activeKind = () => activePane(useLayoutStore.getState().layout)?.content.kind;
+const set = (l: Layout) => useLayoutStore.setState({ layout: l });
+const known = () => useProjectsStore.setState({ owner: foldScopeKey(), projects: [project], error: "" });
+
+beforeEach(() => {
+  localStorage.clear();
+  setFoldScope({ user: "u", tenant: "t1" });
+  useWorkspaceStore.setState({ state: "running" });
+  useSessionsStore.setState({ sessions: [lead, former, orphan], owner: foldScopeKey(), loaded: true });
+  listProjects.mockReset().mockResolvedValue({ projects: [project] });
+  known();
+  set(layout("split", 0, []));
+});
+
+describe("opening a coordinator by name", () => {
+  it.each([
+    ["openSessionChat", () => open.openSessionChat("lead")],
+    ["openSessionChatSplit", () => open.openSessionChatSplit("lead")],
+    ["openSessionFromList", () => void open.openSessionFromList(lead, false, true)],
+    ["openSessionFromList beside", () => void open.openSessionFromList(lead, true, true)],
+    ["openSessionByName", () => open.openSessionByName("lead")],
+  ])("%s opens the project's pane", (_, go) => {
+    go();
+    expect(allViews(useLayoutStore.getState().layout).map((v) => v.content)).toEqual([{ kind: "project", projectId: "prj_1" }]);
+  });
+
+  it.each(["former", "orphan"])("opens %s as an ordinary session", (name) => {
+    open.openSessionChat(name);
+    expect(shape()).toEqual([[name]]);
+  });
+
+  it("opens as an ordinary session while the projects are not read", () => {
+    useProjectsStore.setState({ owner: null, projects: null });
+    open.openSessionChat("lead");
+    expect(shape()).toEqual([["lead"]]);
+  });
+
+  it("keeps the terminal openers on the session's own pane", () => {
+    open.openSessionTerminal("lead");
+    expect(shape()).toEqual([["lead"]]);
+  });
+
+  it("turns the session's own pane into the project's, where it was", () => {
+    set(layout("split", 0, [terminal("p0", "former")], [terminal("p1", "lead")]));
+    open.openSessionChat("lead");
+    expect(shape()).toEqual([["former"], ["project:prj_1"]]);
+    expect(useLayoutStore.getState().layout.activeCellId).toBe("g1");
+  });
+
+  it("blanks the session's own pane when the project has one already", () => {
+    set(layout("split", 0, [terminal("p0", "lead", false)], [{ ...file("p1"), content: { kind: "project", projectId: "prj_1", showList: true } }]));
+    open.openSessionChat("lead");
+    expect(shape()).toEqual([[], ["project:prj_1"]]);
+    expect(activePane(useLayoutStore.getState().layout)?.content).toEqual({ kind: "project", projectId: "prj_1" });
+  });
+
+  it("takes a hidden tab of the session too", () => {
+    set(layout("tabs", 0, [file("p0"), terminal("p1", "lead")]));
+    openProject("prj_1");
+    expect(shape()).toEqual([["file", "project:prj_1"]]);
+    expect(activeKind()).toBe("project");
+  });
+});
+
+describe("a push tap before the projects were read", () => {
+  it("reads them, then opens the project's pane", async () => {
+    useProjectsStore.setState({ owner: null, projects: null });
+    openSessionByName("lead");
+    await act(async () => new Promise((r) => setTimeout(r, 5)));
+    expect(shape()).toEqual([["project:prj_1"]]);
+  });
+});
+
+describe("the coordinator's menu", () => {
+  let root: Root;
+  let host: HTMLDivElement;
+  beforeEach(() => {
+    host = document.body.appendChild(document.createElement("div"));
+    root = createRoot(host);
+  });
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+  const render = (s: Session) =>
+    act(async () => root.render(
+      <ToastProvider><ConfirmProvider><SessionMenu s={s} actions={{} as never} running open place={() => {}} onClose={() => {}} /></ConfirmProvider></ToastProvider>,
+    ));
+  const item = () => [...document.querySelectorAll<HTMLElement>(".sess-menu .ui-menu-item")].find((e) => e.textContent?.includes(t("srow.open_as_session")));
+
+  it("opens its own pane on purpose", async () => {
+    await render(lead);
+    await act(async () => item()!.click());
+    expect(shape()).toEqual([["lead"]]);
+  });
+
+  it("has no such item on another session", async () => {
+    await render(former);
+    expect(item()).toBeUndefined();
+  });
+});
