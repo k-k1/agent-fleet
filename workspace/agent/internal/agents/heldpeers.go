@@ -42,6 +42,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -72,6 +73,7 @@ func ChangeHold() (done func()) {
 	return func() {
 		holdEpoch.Add(1) // first, so that nobody sees neither
 		holdChanges.Add(-1)
+		sendgen.Notify()
 	}
 }
 

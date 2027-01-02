@@ -660,6 +660,14 @@ func (q *TurnQueue) CommitDurableStart(t *Taken, start *UnconfirmedStart) bool {
 	return true
 }
 
+// RevertDurableStart makes a receipt candidate of which nothing was written a queued input
+// again. t stays the head.
+func (q *TurnQueue) RevertDurableStart(t *Taken) {
+	if t != nil && t == q.head && t.phase == phaseCommitted && replaceHeldStart(q.name, t.In, nil) {
+		t.phase = phaseTaken
+	}
+}
+
 func (q *TurnQueue) RefuseDurableStart(t *Taken, start *UnconfirmedStart) {
 	if t == q.head {
 		replaceHeldStart(q.name, t.In, start)
