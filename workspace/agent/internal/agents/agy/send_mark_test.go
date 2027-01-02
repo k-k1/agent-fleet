@@ -45,6 +45,11 @@ func TestSendMark(t *testing.T) {
 			},
 			Detach: func() { h.Detach() },
 			Abort:  h.Abort,
+			Discard: func() {
+				if _, err := h.Interrupt(agents.InterruptOpts{DiscardQueue: true}); err != nil {
+					t.Error(err)
+				}
+			},
 			State: func() agents.TurnState {
 				h.mu.Lock()
 				defer h.mu.Unlock()

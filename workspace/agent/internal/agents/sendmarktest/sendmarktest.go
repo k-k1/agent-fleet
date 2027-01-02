@@ -39,6 +39,8 @@ type Runtime struct {
 	Detach, Abort func()
 	// Down is the other half of the shutdown, on the drivers that have one.
 	Down func()
+	// Discard is the stop that discards the queue.
+	Discard func()
 	// State is what the handle shows.
 	State func() agents.TurnState
 }
@@ -102,6 +104,14 @@ func Run(t *testing.T, newRuntime func(t *testing.T) Runtime) {
 			}
 			done()
 			settle(t, r, nil, 0, 0)
+		}},
+		{"queue discarded while waiting", func(t *testing.T, r Runtime, s *stubs) {
+			done := agents.ChangeHold()
+			send(t, r, peer())
+			settle(t, r, nil, 1, 0)
+			r.Discard()
+			done()
+			settle(t, r, nil, 0, 1)
 		}},
 		{"detached while waiting", func(t *testing.T, r Runtime, s *stubs) {
 			done := underWay(t, sendgen.Basis)

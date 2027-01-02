@@ -130,15 +130,28 @@ func serveRejectsAuth(addr string) bool {
 	return res.StatusCode == http.StatusUnauthorized
 }
 
+// authDecided marks a request whose password was looked up already, found or not, so that the
+// transport does not look again: the lookup can wait on a lock.
+type authDecided struct{}
+
+func decideAuth(req *http.Request) *http.Request {
+	if p := passwordFor(req.URL); p != "" {
+		req.SetBasicAuth(serveUser, p)
+	}
+	return req.WithContext(context.WithValue(req.Context(), authDecided{}, true))
+}
+
 // authTransport adds Basic auth to every request that goes to the serve daemon. Wrapping
 // the transport (rather than each call site) is what keeps the SSE stream, the turn calls
 // and the OAuth calls from each needing to remember it.
 type authTransport struct{ base http.RoundTripper }
 
 func (t authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if p := passwordFor(req.URL); p != "" && req.Header.Get("Authorization") == "" {
-		req = req.Clone(req.Context())
-		req.SetBasicAuth(serveUser, p)
+	if req.Context().Value(authDecided{}) == nil {
+		if p := passwordFor(req.URL); p != "" && req.Header.Get("Authorization") == "" {
+			req = req.Clone(req.Context())
+			req.SetBasicAuth(serveUser, p)
+		}
 	}
 	base := t.base
 	if base == nil {

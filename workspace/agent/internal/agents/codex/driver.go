@@ -1262,6 +1262,7 @@ func (h *threadHandle) interrupt(opts agents.InterruptOpts, teardown bool) (agen
 	h.withdrawAsks("")
 	h.withdrawDiscarded(out.Result.Discard)
 	if h.wait.Gone(h.tq()) {
+		h.idleIfEmptyLocked()
 		h.resumePumpLocked()
 	}
 	if queued && !h.insteadQueued() {

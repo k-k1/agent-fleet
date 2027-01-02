@@ -1962,6 +1962,7 @@ func (h *threadHandle) interrupt(opts agents.InterruptOpts, teardown bool) (agen
 	}
 	out := h.tq().Interrupt(opts, running)
 	if h.wait.Gone(h.tq()) {
+		h.idleIfEmptyLocked()
 		go h.pump()
 	}
 	pending := out.Head == agents.HeadStopPending

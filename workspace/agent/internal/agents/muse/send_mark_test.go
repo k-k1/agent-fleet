@@ -42,6 +42,9 @@ func TestSendMark(t *testing.T) {
 			}()
 			return msp.CommandAcceptedResult{}, nil
 		})
+		host.Handle(msp.MethodTurnInterrupt, func(msptest.Message) (any, *msp.Error) {
+			return msp.CommandAcceptedResult{}, nil
+		})
 		var atWrite func()
 		h.beforeWrite = func() {
 			mu.Lock()
@@ -73,6 +76,11 @@ func TestSendMark(t *testing.T) {
 			},
 			Detach: func() { DropHandle(h.name) },
 			Abort:  h.Abort,
+			Discard: func() {
+				if _, err := h.Interrupt(agents.InterruptOpts{DiscardQueue: true}); err != nil {
+					t.Error(err)
+				}
+			},
 			State: func() agents.TurnState {
 				h.mu.Lock()
 				defer h.mu.Unlock()

@@ -820,10 +820,11 @@ func (h *threadHandle) pump() {
 		h.mu.Lock()
 		h.tq().Hold(t, true)
 		h.mu.Unlock()
+		quiet := true
 		if serveSessionBusy(addr, ses) {
-			waitIdle(addr, ses, 60*time.Second)
+			quiet = waitIdle(addr, ses, 60*time.Second)
 		}
-		mark, early := h.prepare(t)
+		mark, early := h.prepare(t, quiet)
 		if h.commit(t) {
 			if h.runTurn(t, lease, mark, early) {
 				lease.Release()
@@ -895,22 +896,23 @@ type earlySettings struct{ err error }
 // live on serve's session and cost two requests, so for an input that can be held they go first:
 // what changes meanwhile is judged by commit. They are the handle's current ones, so an input put
 // back leaves nothing the next turn would not push itself. The member's own input is sent as ever.
-func (h *threadHandle) prepare(t *agents.Taken) (agents.SendMark, *earlySettings) {
+//
+// quiet reports that no other client's turn runs on serve. Then nothing of this input is there
+// while the settings go out, and taking it back asks serve to stop nothing; otherwise it stays
+// held behind that turn, and a stop treats it as before.
+func (h *threadHandle) prepare(t *agents.Taken, quiet bool) (agents.SendMark, *earlySettings) {
 	if mark := agents.MarkSend(t.In); mark.Free() {
 		return mark, nil
 	}
 	h.mu.Lock()
-	h.tq().Hold(t, false) // a stop from here on takes the input back, as before commit
+	if quiet {
+		h.tq().Hold(t, false) // a stop from here on takes the input back, as before commit
+	}
 	addr, ses, st, head := h.addr, h.ses, h.settings, h.tq().Head() == t
+	h.settingUp = quiet && head
 	h.mu.Unlock()
 	early := &earlySettings{}
 	if head {
-		// While the settings go out nothing of this input is on serve, so taking it back asks
-		// serve to stop nothing. Not when another client's turn still runs there.
-		quiet := !serveSessionBusy(addr, ses)
-		h.mu.Lock()
-		h.settingUp = quiet
-		h.mu.Unlock()
 		early.err = applyV2Settings(addr, ses, st)
 		h.mu.Lock()
 		h.settingUp = false
@@ -989,9 +991,7 @@ func (h *threadHandle) runTurn(t *agents.Taken, lease *lifegate.Lease, mark agen
 		var unwatch func()
 		events, unwatch = watchExec(ses)
 		defer unwatch()
-		if p := passwordFor(req.URL); p != "" {
-			req.SetBasicAuth(serveUser, p)
-		}
+		req = decideAuth(req)
 	}
 	if h.beforeSend != nil {
 		h.beforeSend()
@@ -1184,6 +1184,7 @@ func (h *threadHandle) interrupt(opts agents.InterruptOpts, teardown bool) (agen
 	running := h.running
 	out := h.tq().Interrupt(opts, running || foreign)
 	if h.wait.Gone(h.tq()) {
+		h.idleIfEmptyLocked()
 		h.resumePumpLocked()
 	}
 	abort := running && out.Head != agents.HeadStopPending && !(h.settingUp && out.Head == agents.HeadCancelled)
@@ -1340,14 +1341,15 @@ func serveSessionBusy(addr, ses string) bool {
 	return ok && st != "idle"
 }
 
-func waitIdle(addr, ses string, timeout time.Duration) {
+func waitIdle(addr, ses string, timeout time.Duration) (idle bool) {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if !serveSessionBusy(addr, ses) {
-			return
+			return true
 		}
 		time.Sleep(2 * time.Second)
 	}
+	return false
 }
 
 func serveCreateSession(addr, dir, title string) (string, error) {

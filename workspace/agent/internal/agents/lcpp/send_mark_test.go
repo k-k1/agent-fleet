@@ -71,6 +71,11 @@ func TestSendMark(t *testing.T) {
 			},
 			Detach: func() { dropAndWait(t, m.Name) },
 			Abort:  h.Abort,
+			Discard: func() {
+				if _, err := h.Interrupt(agents.InterruptOpts{DiscardQueue: true}); err != nil {
+					t.Error(err)
+				}
+			},
 			State: func() agents.TurnState {
 				h.mu.Lock()
 				defer h.mu.Unlock()
@@ -119,4 +124,56 @@ func TestADraftThatLapsesAtTheStoreWriterIsNotWritten(t *testing.T) {
 	if err != nil || len(recs) != 0 {
 		t.Fatalf("records = %+v, %v", recs, err)
 	}
+}
+
+// The turn that gave its input back writes nothing of the next one's state on its way out.
+func TestTheOldTurnLeavesTheNextOnesStateAlone(t *testing.T) {
+	testHome(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	wireEngine(t, &scriptedClient{turns: []harness.Turn{{Content: "done"}}, onSend: func([]harness.Message, []harness.ToolDef) {
+		once.Do(func() { close(entered) })
+		<-release
+	}})
+	was := agents.DraftHolds
+	t.Cleanup(func() { agents.DraftHolds = was })
+	agents.DraftHolds = func(string, string) bool { return true }
+	handle, err := NewDriver().Resume(testMeta(t, "lcpp-mark-old"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := handle.(*threadHandle)
+	oldOut, oldGo := make(chan struct{}), make(chan struct{})
+	h.afterPutBack = func() { close(oldOut); <-oldGo }
+	h.store.mu.Lock()
+	if err := h.Send(agents.TurnInput{Prompt: "drafted", Origin: agents.Origin{Kind: agents.OriginMember},
+		Draft: &agents.DraftRef{Message: "m1", Key: "k1"}}); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+		h.mu.Lock()
+		committed := h.cancel != nil
+		h.mu.Unlock()
+		if committed {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("not committed")
+		}
+	}
+	time.Sleep(30 * time.Millisecond) // into the store's lock
+	sendgen.Basis()()                 // changed, still holds: back, and sent again at once
+	h.store.mu.Unlock()
+	<-oldOut
+	<-entered
+	close(oldGo)
+	time.Sleep(50 * time.Millisecond) // the old turn's defers
+	h.mu.Lock()
+	cancel := h.cancel
+	h.mu.Unlock()
+	if cancel == nil {
+		t.Error("the running turn cannot be stopped")
+	}
+	close(release)
+	waitState(t, h, agents.TurnCompleted)
 }

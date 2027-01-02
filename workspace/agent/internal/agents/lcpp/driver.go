@@ -410,6 +410,8 @@ type threadHandle struct {
 	// act and turns are the sign of life ManagedProgress reports (progress_managed.go).
 	act   agents.Activity
 	turns agents.InFlight
+	// afterPutBack is a test seam: the old turn's way out after it has given the input back.
+	afterPutBack func()
 	// wait is for the input put back because its mark did not stand.
 	wait agents.SettleWait
 }
@@ -593,10 +595,13 @@ func (h *threadHandle) resumePumpLocked() {
 // putBack takes back the turn whose record was not written because mark did not stand: the input
 // stays queued unless a stop was aimed at it, and then reports true. The turn ends in the same
 // critical section as the input returns.
-func (h *threadHandle) putBack(t *agents.Taken, mark agents.SendMark) (waits bool) {
+func (h *threadHandle) putBack(t *agents.Taken, mark agents.SendMark, leave func()) (waits bool) {
 	// Not a turn's end: nothing ran, so nothing is reported as finished.
 	status.Persist(h.sid, "idle")
 	h.mu.Lock()
+	// Before another pump can run: nothing this turn owns is written after that.
+	h.cancel = nil
+	leave()
 	back := h.q.PutBack(t, h.q.StopPending(), false)
 	st := agents.TurnCancelled
 	if back {
@@ -623,7 +628,10 @@ func (h *threadHandle) putBack(t *agents.Taken, mark agents.SendMark) (waits boo
 // the handle's running state are given up already, and the pump ends.
 func (h *threadHandle) runTurn(t *agents.Taken, lease *lifegate.Lease) (waits bool) {
 	defer lease.Release()
-	defer h.enterTurn()()
+	// Once: putBack marks the turn over itself, and must not do it again for a turn that has
+	// started since.
+	leave := sync.OnceFunc(h.enterTurn())
+	defer leave()
 	agents.MarkTurnStartRun(h.sid, t.In)
 	h.setState(agents.TurnStarting)
 	mark := agents.MarkSend(t.In) // before Commit judges
@@ -657,6 +665,9 @@ func (h *threadHandle) runTurn(t *agents.Taken, lease *lifegate.Lease) (waits bo
 		cancel()
 	}
 	defer func() {
+		if waits {
+			return // putBack cleared it: another turn may own the field by now
+		}
 		h.mu.Lock()
 		h.cancel = nil
 		h.mu.Unlock()
@@ -669,7 +680,12 @@ func (h *threadHandle) runTurn(t *agents.Taken, lease *lifegate.Lease) (waits bo
 	} else {
 		_, err = st.appendIf(Record{Kind: KindUser, Content: t.In.Prompt}, mark.Stands)
 		if errors.Is(err, errNotAdmitted) {
-			return h.putBack(t, mark)
+			cancel()
+			back := h.putBack(t, mark, leave)
+			if back && h.afterPutBack != nil {
+				h.afterPutBack()
+			}
+			return back
 		}
 		h.mu.Lock()
 		stopNow = h.q.Received(t)
@@ -812,6 +828,7 @@ func (h *threadHandle) Interrupt(opts agents.InterruptOpts) (agents.InterruptRes
 	// removed, when the runtime has no turn.
 	out := h.q.Interrupt(opts, h.q.Head() != nil)
 	if h.wait.Gone(h.q) {
+		h.idleIfEmptyLocked()
 		h.resumePumpLocked()
 	}
 	h.stopLocked(out.Head)

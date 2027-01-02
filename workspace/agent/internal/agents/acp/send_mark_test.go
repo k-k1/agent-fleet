@@ -58,6 +58,11 @@ func TestSendMark(t *testing.T) {
 			},
 			Detach: func() { h.Detach() },
 			Abort:  h.Abort,
+			Discard: func() {
+				if _, err := h.Interrupt(agents.InterruptOpts{DiscardQueue: true}); err != nil {
+					t.Error(err)
+				}
+			},
 			State: func() agents.TurnState {
 				h.mu.Lock()
 				defer h.mu.Unlock()
@@ -150,5 +155,24 @@ func TestTheTranscriptRowOfAnInputThatCanGoBack(t *testing.T) {
 				t.Fatalf("rows = %+v", rows)
 			}
 		})
+	}
+}
+
+// A retracted row's Idx is not handed out again, and a replayed transcript keeps its rows.
+func TestRetractingARow(t *testing.T) {
+	always := func() bool { return true }
+	b := &TranscriptBuf{}
+	row, _ := b.addUserTurnIf("drafted", always)
+	b.retract(row)
+	next, _ := b.addUserTurnIf("drafted", always)
+	if next.idx <= row.idx {
+		t.Fatalf("Idx %d after %d", next.idx, row.idx)
+	}
+	b.Reset()
+	b.AddUserTurn("replayed 1")
+	b.AddUserTurn("replayed 2")
+	b.retract(next)
+	if rows := b.Snapshot(); len(rows) != 2 {
+		t.Fatalf("rows = %+v", rows)
 	}
 }

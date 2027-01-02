@@ -1104,6 +1104,7 @@ func (h *streamHandle) Interrupt(opts agents.InterruptOpts) (agents.InterruptRes
 	}
 	out := h.q.Interrupt(opts, h.q.Head() != nil)
 	if h.wait.Gone(h.q) {
+		h.idleIfEmptyLocked()
 		h.resumePumpLocked()
 	}
 	h.stopLocked(out.Head)

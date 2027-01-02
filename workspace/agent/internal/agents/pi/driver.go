@@ -811,7 +811,9 @@ func (h *threadHandle) Interrupt(opts agents.InterruptOpts) (agents.InterruptRes
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	out := h.q.Interrupt(opts, h.q.Head() != nil)
-	h.wait.Gone(h.q)
+	if h.wait.Gone(h.q) {
+		h.idleIfEmptyLocked()
+	}
 	if out.PauseQueue && h.stopPump != nil {
 		h.stopPump()
 	}

@@ -815,7 +815,7 @@ func (h *Handle) runTurn(t *agents.Taken, lease *lifegate.Lease) (waits bool) {
 	if stream {
 		h.calls.Reset() // a turn boundary on a live connection: nothing from before it is open
 	}
-	row := 0 // the transcript row added at the write, for an input that can go back
+	var row userRow // the transcript row added at the write, for an input that can go back
 	res, err := cl.callAdmitted("session/prompt", map[string]any{
 		"sessionId": sid,
 		"prompt":    []map[string]any{{"type": "text", "text": t.In.Prompt}},
@@ -839,7 +839,7 @@ func (h *Handle) runTurn(t *agents.Taken, lease *lifegate.Lease) (waits bool) {
 	if errors.Is(err, errNotAdmitted) {
 		return h.putBack(t, mark)
 	}
-	if errors.Is(err, errNothingWritten) && row != 0 {
+	if errors.Is(err, errNothingWritten) && row != (userRow{}) {
 		h.buf.retract(row) // the same input can be sent again, and must not show twice
 	}
 	if stream {
@@ -943,6 +943,7 @@ func (h *Handle) Interrupt(opts agents.InterruptOpts) (agents.InterruptResult, e
 	// removed, when the runtime has no turn.
 	out := h.q.Interrupt(opts, h.q.Head() != nil)
 	if h.wait.Gone(h.q) {
+		h.idleIfEmptyLocked()
 		h.resumePumpLocked()
 	}
 	return out.Result, errors.Join(out.Err, h.stopLocked(out.Head))

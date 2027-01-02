@@ -106,6 +106,11 @@ func TestSendMark(t *testing.T) {
 			},
 			Detach: func() { DropHandle(h.name) },
 			Abort:  h.Abort,
+			Discard: func() {
+				if _, err := h.Interrupt(agents.InterruptOpts{DiscardQueue: true}); err != nil {
+					t.Error(err)
+				}
+			},
 			State: func() agents.TurnState {
 				h.mu.Lock()
 				defer h.mu.Unlock()
@@ -194,5 +199,55 @@ func TestADraftThatLapsesWhileTheEventsAreWatchedIsNotSent(t *testing.T) {
 	waitPumpIdle(t, h)
 	if got := s.sent(); len(got) != 0 {
 		t.Fatalf("sent %q", got)
+	}
+}
+
+// After the last look, the POST waits for no lock of this process: the password is decided.
+func TestThePromptDoesNotLookThePasswordUpAgain(t *testing.T) {
+	was := agents.DraftHolds
+	t.Cleanup(func() { agents.DraftHolds = was })
+	agents.DraftHolds = func(string, string) bool { return true }
+	s, h := newMarkServe(t)
+	held := make(chan struct{})
+	h.beforeSend = func() { routeServes.mu.Lock(); close(held) }
+	if err := h.Send(markedInput()); err != nil {
+		t.Fatal(err)
+	}
+	<-held
+	arrived := false
+	for end := time.Now().Add(5 * time.Second); !arrived && time.Now().Before(end); time.Sleep(time.Millisecond) {
+		arrived = len(s.sent()) == 1
+	}
+	routeServes.mu.Unlock()
+	waitPumpIdle(t, h)
+	if !arrived {
+		t.Fatal("the POST waited for the daemon table's lock")
+	}
+}
+
+// With serve quiet the input is taken back without asking serve to stop anything, and nothing is
+// asked of serve between the quiet check and the settings.
+func TestNothingIsAskedOfServeBetweenTheQuietCheckAndTheSettings(t *testing.T) {
+	was := agents.DraftHolds
+	t.Cleanup(func() { agents.DraftHolds = was })
+	agents.DraftHolds = func(string, string) bool { return true }
+	s, h := newMarkServe(t)
+	if err := h.Send(markedInput()); err != nil {
+		t.Fatal(err)
+	}
+	waitPumpIdle(t, h)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	polls := 0
+	for _, r := range s.reqs {
+		if strings.HasSuffix(r, "/model") {
+			break
+		}
+		if strings.HasSuffix(r, "/active") {
+			polls++
+		}
+	}
+	if polls != 1 {
+		t.Fatalf("%d status calls before the settings: %q", polls, s.reqs)
 	}
 }
