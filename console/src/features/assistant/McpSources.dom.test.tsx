@@ -7,7 +7,8 @@ import { createRoot, type Root } from "react-dom/client";
 const calls: { url: string; body: string }[] = [];
 let servers: () => Response;
 let saved: () => Response;
-let change: () => Response;
+let change: () => Response | Promise<Response>;
+let tools: () => Response;
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "Content-Type": "application/json" } });
 vi.stubGlobal(
   "fetch",
@@ -17,7 +18,7 @@ vi.stubGlobal(
     if (url.endsWith("api/assistant/servers")) return servers();
     if (url.endsWith("api/assistant/sources")) return saved();
     if (url.endsWith("sources/tools"))
-      return json({ tools: [{ name: "search", declared: "undeclared", listed: "t1" }, { name: "events", declared: "read" }] });
+      return tools();
     return change();
   }),
 );
@@ -26,6 +27,7 @@ const { McpSources } = await import("./McpSources.tsx");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
 const { setLocale } = await import("../../lib/i18n/index.ts");
+const { setFoldScope } = await import("../../lib/foldStore.ts");
 
 const vendor = { kind: "claude", route: "anthropic" };
 const off = { id: "cal", name: "calendar", on: false, listed: "l1" };
@@ -63,6 +65,7 @@ const mount = async (list: unknown, old: unknown[] = []) => {
 beforeEach(() => {
   calls.length = 0;
   change = () => new Response(null, { status: 204 });
+  tools = () => json({ tools: [{ name: "search", declared: "undeclared", listed: "t1" }, { name: "events", declared: "read" }] });
   setLocale("en");
   useWorkspaceStore.setState({ state: "running" });
   host = document.createElement("div");
@@ -131,6 +134,69 @@ describe("McpSources", () => {
     await press(button("Delete")!);
     await press([...document.querySelectorAll("button")].filter((b) => b.textContent === "Delete").at(-1) as HTMLButtonElement);
     expect(posted("sources/delete")).toEqual([{ id: "s1" }]);
+  });
+
+  it("keeps a consent that reads nothing shown, and lets it be taken back", async () => {
+    for (const held of [{ ...on, vendorChanged: true }, { ...off, changed: true }]) {
+      calls.length = 0;
+      await mount({ servers: [held], enabled: true, vendor });
+      expect(host.textContent).toContain("so nothing is read");
+      expect(button("On")!.getAttribute("aria-pressed")).toBe("true");
+      await press(button("Agree and turn on again")!);
+      await press(button("Off")!);
+      expect(posted("servers/switch")).toEqual([
+        { serverId: "cal", on: true, listed: "l1", vendor },
+        { serverId: "cal", on: false },
+      ]);
+      await act(async () => root.render(null));
+    }
+  });
+
+  it("offers a changed tool as not allowed", async () => {
+    tools = () => json({ tools: [{ name: "search", declared: "undeclared", listed: "t2", outdated: true }] });
+    await mount({ servers: [{ ...on, allowed: ["search"] }], enabled: true, vendor });
+    const fold = [...host.querySelectorAll("details")].find((d) => d.textContent!.startsWith("Tools that do not say"))!;
+    await act(async () => {
+      fold.open = true;
+      fold.dispatchEvent(new Event("toggle"));
+    });
+    await tick();
+    expect(fold.querySelector('[aria-pressed="true"]')!.textContent).toBe("Off");
+    await press(button("Allow again")!);
+    expect(posted("servers/allow")).toEqual([{ serverId: "cal", tool: "search", allow: true, listed: "t2" }]);
+  });
+
+  it("sends nothing once another user or tenant is signed in, though a question was open", async () => {
+    await mount({ servers: [off], enabled: true, vendor }, [{ id: "s1", server: "calendar", tool: "events" }]);
+    await press(button("Delete")!);
+    const approve = [...document.querySelectorAll("button")].filter((b) => b.textContent === "Delete").at(-1) as HTMLButtonElement;
+    await act(async () => setFoldScope({ user: "another" }));
+    await tick();
+    await press(approve);
+    expect(posted("sources/delete")).toEqual([]);
+  });
+
+  it("keeps what it showed and what is typed when a later reading fails", async () => {
+    await mount({ servers: [on], enabled: true, vendor }, [{ id: "s1", server: "calendar", tool: "events" }]);
+    servers = () => json({}, 502);
+    await press(button("Stop")!);
+    expect(host.textContent).toContain("today's meetings");
+    expect(host.textContent).toContain("Saved with the earlier form");
+    expect(button("Try again")).toBeDefined();
+  });
+
+  it("still lists what was saved on an Agent without the switches", async () => {
+    servers = () => json({}, 404);
+    saved = () => json({ sources: [{ id: "s1", server: "calendar", tool: "events" }] });
+    await act(async () => {
+      root.render(
+        <ConfirmProvider>
+          <McpSources />
+        </ConfirmProvider>,
+      );
+    });
+    await tick();
+    expect(button("Delete")).toBeDefined();
   });
 
   it("shows nothing on an Agent without the switches", async () => {

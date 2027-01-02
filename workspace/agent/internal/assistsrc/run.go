@@ -572,6 +572,10 @@ type ToolView struct {
 	Declared string `json:"declared"`
 	// Listed goes back with a run (Call.Listed). It says nothing about the definitions.
 	Listed string `json:"listed,omitempty"`
+	// Allowed: the member's allowance is of this very definition. Outdated: it is of another, and
+	// counts for nothing.
+	Allowed  bool `json:"allowed,omitempty"`
+	Outdated bool `json:"outdated,omitempty"`
 	// InputSchema is the server's own, for the form of the arguments.
 	InputSchema json.RawMessage `json:"inputSchema,omitempty"`
 }
@@ -595,6 +599,13 @@ func (s *Service) Tools(ctx context.Context, serverID, listed string) ([]ToolVie
 		return nil, Failure(reasonOf(err))
 	}
 	defer done()
+	s.mu.Lock()
+	switches, err := s.loadSwitchesLocked()
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	allowed := switches.Servers[serverID].Allowed
 	out := []ToolView{}
 	for _, name := range c.Tools() {
 		def, ok := c.Tool(name)
@@ -609,13 +620,16 @@ func (s *Service) Tools(ctx context.Context, serverID, listed string) ([]ToolVie
 			InputSchema json.RawMessage `json:"inputSchema"`
 		}
 		_ = json.Unmarshal(def, &t)
-		listed := ""
+		view := ToolView{Name: name, Declared: toolMode(def), InputSchema: t.InputSchema}
 		if b, err := canonical(def); err == nil {
 			l := bindingOf(srv)
 			l.tool = sealed("tool", digest(b))
-			listed = l.String()
+			view.Listed = l.String()
+			if was, ok := allowed[name]; ok && view.Declared == ToolUndeclared {
+				view.Allowed, view.Outdated = was == digest(b), was != digest(b)
+			}
 		}
-		out = append(out, ToolView{Name: name, Declared: toolMode(def), Listed: listed, InputSchema: t.InputSchema})
+		out = append(out, view)
 	}
 	return out, nil
 }
