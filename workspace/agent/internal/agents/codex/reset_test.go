@@ -261,8 +261,8 @@ func TestAGoneLogIsCounted(t *testing.T) {
 	}
 	rolloutPaths.forget("thr_test")
 	td, _ := readTranscript(m)
-	if got := (agentImpl{}).WithPast(m, td); got.Gone != 1 || len(got.Turns) != 1 || !got.Turns[0].ResetGone {
-		t.Errorf("%d gone, %+v", got.Gone, got.Turns)
+	if got := (agentImpl{}).WithPast(m, td); got.Numbering == 0 || len(got.Turns) != 1 || !got.Turns[0].ResetGone {
+		t.Errorf("numbering %d, %+v", got.Numbering, got.Turns)
 	}
 }
 
@@ -316,4 +316,68 @@ func TestAResetThatCouldNotBeRecordedDidNotHappen(t *testing.T) {
 	if got := left(h.slotSid, sids.Read(h.slotSid)); len(got) != 0 {
 		t.Errorf("reads as reset: %+v", got)
 	}
+}
+
+// One log gone or another is not the same numbering, though as many are missing.
+func TestTheNumberingNamesWhichLogIsGone(t *testing.T) {
+	_, h, m := newResettable(t, "reset9")
+	_, first := logOf(t, "thr_a")
+	first(saidLine("one"))
+	_, second := logOf(t, "thr_b")
+	second(saidLine("two"), saidLine("three"))
+	if err := leftThreads.Write(h.slotSid, []leftThread{{ID: "thr_a", Span: 5}, {ID: "thr_b", Span: 5}}); err != nil {
+		t.Fatal(err)
+	}
+	numbering := func() int {
+		rolloutPaths.forget("thr_a")
+		rolloutPaths.forget("thr_b")
+		td, _ := readTranscript(m)
+		return (agentImpl{}).WithPast(m, td).Numbering
+	}
+	if n := numbering(); n != 0 {
+		t.Fatalf("all read: %d", n)
+	}
+	a, b := rolloutPath("thr_a"), rolloutPath("thr_b")
+	move := func(from, to string) {
+		t.Helper()
+		if err := os.Rename(from, to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	move(a, a+".away")
+	withoutA := numbering()
+	move(a+".away", a)
+	move(b, b+".away")
+	if withoutB := numbering(); withoutA == 0 || withoutB == 0 || withoutA == withoutB {
+		t.Errorf("without a %d, without b %d", withoutA, withoutB)
+	}
+}
+
+// The observer's connection can be stuck in a write. The move is answered, and input is let in.
+func TestAStuckObserverDoesNotHoldTheReset(t *testing.T) {
+	_, h, m := newResettable(t, "reset10")
+	stuck, released := make(chan struct{}), make(chan struct{})
+	prev := ReleaseObservedThread
+	ReleaseObservedThread = func(string) { <-stuck; close(released) }
+	t.Cleanup(func() { ReleaseObservedThread = prev })
+	done := make(chan error, 1)
+	go func() { done <- (agentImpl{}).ResetConversation(m, "thr_test") }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Error(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		lease, err := lifegate.Enter(ctx, m.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lease.Release()
+	case <-time.After(10 * time.Second):
+		t.Error("the answer waits for the observer")
+	}
+	close(stuck)
+	<-released
+	h.beside.Wait()
 }

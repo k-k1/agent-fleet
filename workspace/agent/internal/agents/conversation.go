@@ -42,8 +42,8 @@ type TerminalResetter interface {
 type ManagedResetter interface {
 	// ResetState is the conversation the session is in, and why it cannot be reset now.
 	ResetState(m session.Meta) (ResetState, error)
-	// ConversationID is the conversation the session is recorded in.
-	ConversationID(m session.Meta) string
+	// HasLeft: a reset took the session out of conversation.
+	HasLeft(m session.Meta, conversation string) bool
 	// ResetConversation starts an empty conversation in place of from. On an error the session
 	// stays in from.
 	ResetConversation(m session.Meta, from string) error

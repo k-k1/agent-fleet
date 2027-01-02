@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"log"
 	"slices"
 	"strings"
@@ -79,24 +80,31 @@ func (agentImpl) WithPast(m session.Meta, td agents.TranscriptData) agents.Trans
 	slot := session.UUID(m.Dir, m.Name)
 	var past []transcript.Turn
 	base := 0
+	var placed strings.Builder
+	lost := false
 	// The thread td was read from, not the session's of now: a reset between the two readings must
 	// not put one conversation on both sides of the divider.
 	for _, t := range left(slot, td.Conversation) {
-		turns, path, _ := threadTurns(t.ID, slot, false)
+		turns, path, ok := threadTurns(t.ID, slot, false)
+		fmt.Fprintf(&placed, "%s:%d ", t.ID, len(turns))
+		lost = lost || path == "" || !ok
 		for _, turn := range turns {
 			turn.Idx += base
 			turn.AnchorID = "" // a fork is cut out of the current thread
 			past = append(past, turn)
 		}
 		base += t.Span
-		if path == "" {
-			td.Gone++
-		}
-		past = append(past, transcript.Turn{Role: "system", Idx: base, TS: t.At, Reset: true, ResetGone: path == ""})
+		gone := path == "" || !ok && len(turns) == 0
+		past = append(past, transcript.Turn{Role: "system", Idx: base, TS: t.At, Reset: true, ResetGone: gone})
 		base++
 	}
 	if base == 0 {
 		return td
+	}
+	// A page position counts turns. While a log is missing or unreadable, which threads hold how many
+	// names the numbering; with all of them read, it is the plain one.
+	if lost {
+		td.Numbering = 1 + int(crc32.ChecksumIEEE([]byte(placed.String()))%4095)
 	}
 	for _, turn := range td.Turns {
 		turn.Idx += base
@@ -129,9 +137,10 @@ func (h *threadHandle) idle() error {
 	return nil
 }
 
-// ConversationID implements agents.ManagedResetter.
-func (agentImpl) ConversationID(m session.Meta) string {
-	return sids.Read(session.UUID(m.Dir, m.Name))
+// HasLeft implements agents.ManagedResetter: the ledger names it, ahead of the recorded thread.
+func (agentImpl) HasLeft(m session.Meta, conversation string) bool {
+	slot := session.UUID(m.Dir, m.Name)
+	return slices.ContainsFunc(left(slot, sids.Read(slot)), func(t leftThread) bool { return t.ID == conversation })
 }
 
 // ResetState implements agents.ManagedResetter.
@@ -262,7 +271,12 @@ func (agentImpl) ResetConversation(m session.Meta, from string) error {
 	if err := leftThreads.Write(h.slotSid, ledger); err != nil {
 		return drop(err)
 	}
-	if err := sids.Put(h.slotSid, st.threadID); err != nil {
+	// The record of the thread is the move; a ledger write that took too long does not get one.
+	_, err = within(time.Second)
+	if err == nil {
+		err = sids.Put(h.slotSid, st.threadID)
+	}
+	if err != nil {
 		if werr := leftThreads.Write(h.slotSid, before); werr != nil {
 			log.Printf("codex managed: put the ledger of %s back: %v", m.Name, werr)
 		}
@@ -279,8 +293,12 @@ func (agentImpl) ResetConversation(m session.Meta, from string) error {
 	h.project.note(blockThere)
 	watchAFStartup(st.threadID, m.Name)
 	forgetAFStartup(from)
-	ReleaseObservedThread(from)
-	SetCompacting(from, false)
+	// The observer's connection can be stuck in a write; the answer does not wait for it.
+	release := ReleaseObservedThread
+	h.beside.Go(func() {
+		release(from)
+		SetCompacting(from, false)
+	})
 	h.unsubscribeLater(cl, from)
 	return nil
 }

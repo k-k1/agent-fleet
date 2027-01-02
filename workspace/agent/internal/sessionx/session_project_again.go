@@ -57,17 +57,24 @@ func blockAfterCompaction(name string) (string, error) {
 	if err != nil || p.Project != m.ProjectID {
 		return "", err
 	}
-	// What a reset composed counts once the session has left the conversation it was composed over.
-	if p.Reset != nil {
-		if a, ok := AgentOf(m.Kind).(agents.ManagedResetter); ok && a.ConversationID(m) != p.Reset.From {
-			p.Block = p.Reset.Block
-		}
+	if resetTook(m, p) {
+		p.Block = p.Reset.Block
 	}
 	if p.Block == "" {
 		return "", nil
 	}
 	// A coordinator started before the role existed gets it here.
 	return projectx.WithRole(p.Block), nil
+}
+
+// resetTook: what a reset composed counts once the session has left, by a reset, the conversation it
+// was composed over. A thread replaced for another reason is not that.
+func resetTook(m session.Meta, p projectPrompt) bool {
+	if p.Reset == nil {
+		return false
+	}
+	a, ok := AgentOf(m.Kind).(agents.ManagedResetter)
+	return ok && a.HasLeft(m, p.Reset.From)
 }
 
 // blockForNewThread composes the block for the thread that takes from's place, and stores it beside
@@ -82,8 +89,9 @@ func blockForNewThread(name, from string) (string, error) {
 	if !found || err != nil {
 		return block, err
 	}
+	m, ok := session.ReadMeta(name)
 	// An earlier reset that took is the block from has.
-	if p.Reset != nil && p.Reset.From != from {
+	if ok && resetTook(m, p) {
 		p.Block = p.Reset.Block
 	}
 	p.Reset = &resetPromptBlock{From: from, Block: block}

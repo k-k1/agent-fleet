@@ -12,6 +12,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -324,7 +325,7 @@ type fakeManagedReset struct {
 	from  []string
 }
 
-func (f *fakeManagedReset) ConversationID(session.Meta) string                 { return f.state.Conversation }
+func (f *fakeManagedReset) HasLeft(session.Meta, string) bool                  { return false }
 func (f *fakeManagedReset) ResetState(session.Meta) (agents.ResetState, error) { return f.state, f.err }
 func (f *fakeManagedReset) ResetConversation(_ session.Meta, from string) error {
 	f.from = append(f.from, from)
@@ -356,8 +357,9 @@ func TestTheAnswersOfAManagedReset(t *testing.T) {
 	}
 }
 
-// The block composed for a new thread counts once the session has left the old one: a reset that
-// fails changes nothing of what the old one is given after a compaction.
+// The block composed for a new thread counts once a reset took the session out of the old one: one
+// that failed changes nothing, whatever replaces the thread later, and one that took holds for what
+// replaces the new thread.
 func TestTheBlockOfAResetThatFailedIsNotPresented(t *testing.T) {
 	p := newCoordinatorProbe(t)
 	m := p.coordinator(nil)
@@ -373,19 +375,31 @@ func TestTheBlockOfAResetThatFailedIsNotPresented(t *testing.T) {
 	if err := projectPrompts.Write(m.Name, stored); err != nil {
 		t.Fatal(err)
 	}
-	given := func() string {
+	given := func() bool {
 		t.Helper()
 		b, err := blockAfterCompaction(m.Name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return b
+		return strings.Contains(b, "composed later")
 	}
-	if strings.Contains(given(), "composed later") {
-		t.Error("presented to the thread it was not composed for")
+	codex.RememberSid(slot, "replaced for another reason")
+	if given() {
+		t.Error("presented after a reset that did not take")
+	}
+	ledger := filepath.Join(paths.AgentStateDir(), "codex-conversations")
+	if err := os.MkdirAll(ledger, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ledger, slot+".json"), []byte(`[{"id":"old"}]`), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	codex.RememberSid(slot, "new")
-	if !strings.Contains(given(), "composed later") {
+	if !given() {
 		t.Error("not presented to the new thread")
+	}
+	codex.RememberSid(slot, "in place of the new one")
+	if !given() {
+		t.Error("lost with the new thread")
 	}
 }
