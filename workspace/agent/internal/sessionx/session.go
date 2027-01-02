@@ -130,6 +130,10 @@ func wireSession(m session.Meta, alive bool) session.Session {
 	if alive {
 		reconcileInputDelivery(m)
 		polled = beginPolledRead(m)
+		// The sweep's evidence is in claude's raw log. Before WireLive, which reads the state.
+		if normalizedTerminalTraits(m.Kind).TranscriptLines {
+			sweepListedPermission(m)
+		}
 	}
 	li := AgentOf(m.Kind).WireLive(m, alive)
 	if alive && li.State == "idle" {

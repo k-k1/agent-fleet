@@ -57,6 +57,13 @@ func jsonlMtime(p string) time.Time {
 	return fi.ModTime()
 }
 
+// TranscriptWrittenSince reports whether any of sid's logs was written at or after t. It costs a
+// stat, so a poll can rule out a new record before reading the log.
+func TranscriptWrittenSince(sid string, t time.Time) bool {
+	paths := jsonlByMtime(sid)
+	return len(paths) > 0 && !jsonlMtime(paths[0]).Before(t)
+}
+
 // TranscriptRead reads the session's live jsonl as raw lines — one JSON event per
 // line, the line count being the cursor — and returns the chosen path plus every
 // matching path (for the /messages diagnostics).
