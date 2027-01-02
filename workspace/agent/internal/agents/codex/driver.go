@@ -232,8 +232,15 @@ func (managedDriver) resumeThread(m session.Meta, cl *appClient, gen int) (agent
 			tid = ""
 		}
 	}
+	// A reset that stopped between its two writes goes first, before anything moves the recorded
+	// thread past it and makes it read as done.
+	if err := dropUnfinishedReset(slotSid); err != nil {
+		return nil, err
+	}
+	// A conversation that was reset is not forked again when its empty thread is lost.
+	wasReset := len(left(slotSid, sids.Read(slotSid))) > 0
 	if tid == "" {
-		if m.ForkFrom != "" {
+		if m.ForkFrom != "" && !wasReset {
 			st, err = threadFork(cl, m.ForkFrom, cwd, m.ForkAt, m.Name)
 		} else {
 			if err := prepareFreshLaunch(); err != nil {
@@ -248,7 +255,14 @@ func (managedDriver) resumeThread(m session.Meta, cl *appClient, gen int) (agent
 		// The same slot mapping as the TUI route's hook capture (RememberSid): the read
 		// layer's rolloutPath (sids.Read) and the exclusive switch (one conversation kept
 		// across cli⇄managed) both ride on it.
-		RememberSid(slotSid, tid)
+		// Before input is taken: a turn in a thread the disk does not name would be lost.
+		if err := sids.Put(slotSid, tid); err != nil {
+			return nil, err
+		}
+		rolloutPaths.forget(tid)
+		if wasReset {
+			h.project.note(blockGone) // the block the reset put in went with the thread it replaces
+		}
 	}
 	// A stop had the observer stay off this thread (release.go); the managed session owns it
 	// again now.
@@ -379,11 +393,15 @@ func parseThreadResult(res json.RawMessage) (threadSnapshotWire, error) {
 }
 
 func threadStart(cl *appClient, cwd, model, slot string) (threadSnapshotWire, error) {
+	return threadStartWithin(cl, cwd, model, slot, 30*time.Second)
+}
+
+func threadStartWithin(cl *appClient, cwd, model, slot string, limit time.Duration) (threadSnapshotWire, error) {
 	params := mergeMaps(map[string]any{"cwd": cwd, "config": threadConfig(slot)}, bypassPolicies())
 	if model != "" {
 		params["model"] = model
 	}
-	res, err := cl.call("thread/start", params, 30*time.Second)
+	res, err := cl.call("thread/start", params, limit)
 	if err != nil {
 		return threadSnapshotWire{}, fmt.Errorf("codex thread の作成に失敗しました: %w", err)
 	}
@@ -1296,6 +1314,39 @@ func (h *threadHandle) interrupt(opts agents.InterruptOpts, teardown bool) (agen
 	return out.Result, errors.Join(out.Err, err)
 }
 
+// settingsParams is the change s as thread/settings/update takes it, without the thread: next is the
+// settings with it applied, model the effective one.
+func settingsParams(s, next agents.ThreadSettings, model string) (map[string]any, error) {
+	params := map[string]any{}
+	if s.ClearModel {
+		params["model"] = nil
+	} else if s.Model != "" {
+		params["model"] = s.Model
+	}
+	if s.ClearEffort {
+		params["effort"] = nil
+	} else if s.Effort != "" {
+		params["effort"] = s.Effort
+	}
+	if s.Mode != "" {
+		// The mode is a collaborationMode preset (ModeKind: plan | default). settings.model
+		// is required, so the effective model is sent with it (reasoning_effort may be null).
+		kind := "default"
+		if s.Mode == "plan" {
+			kind = "plan"
+		}
+		if model == "" {
+			return nil, errors.New("モデルが未確定のためモードを切り替えられません")
+		}
+		cm := map[string]any{"mode": kind, "settings": map[string]any{"model": model}}
+		if e := next.Effort; e != "" {
+			cm["settings"].(map[string]any)["reasoning_effort"] = e
+		}
+		params["collaborationMode"] = cm
+	}
+	return params, nil
+}
+
 // UpdateSettings applies dynamic thread settings via thread/settings/update (§9.4-3:
 // changing model / effort / mode on a running session).
 func (h *threadHandle) UpdateSettings(s agents.ThreadSettings) error {
@@ -1321,33 +1372,11 @@ func (h *threadHandle) UpdateSettings(s agents.ThreadSettings) error {
 	if !alive {
 		return errors.New("runtime が停止しています（再開してください）")
 	}
-	params := map[string]any{"threadId": tid}
-	if s.ClearModel {
-		params["model"] = nil
-	} else if s.Model != "" {
-		params["model"] = s.Model
+	params, err := settingsParams(s, next, model)
+	if err != nil {
+		return err
 	}
-	if s.ClearEffort {
-		params["effort"] = nil
-	} else if s.Effort != "" {
-		params["effort"] = s.Effort
-	}
-	if s.Mode != "" {
-		// The mode is a collaborationMode preset (ModeKind: plan | default). settings.model
-		// is required, so the effective model is sent with it (reasoning_effort may be null).
-		kind := "default"
-		if s.Mode == "plan" {
-			kind = "plan"
-		}
-		if model == "" {
-			return errors.New("モデルが未確定のためモードを切り替えられません")
-		}
-		cm := map[string]any{"mode": kind, "settings": map[string]any{"model": model}}
-		if e := next.Effort; e != "" {
-			cm["settings"].(map[string]any)["reasoning_effort"] = e
-		}
-		params["collaborationMode"] = cm
-	}
+	params["threadId"] = tid
 	if _, err := cl.call("thread/settings/update", params, 15*time.Second); err != nil {
 		return err
 	}

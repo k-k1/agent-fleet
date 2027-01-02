@@ -19,7 +19,10 @@ import (
 
 // InstallProjectBlock lets the drivers present a coordinator's block after a compaction. Called once
 // at boot.
-func InstallProjectBlock() { agents.ProjectBlock = blockAfterCompaction }
+func InstallProjectBlock() {
+	agents.ProjectBlock = blockAfterCompaction
+	agents.ResetBlock = blockForNewThread
+}
 
 // blockAfterCompaction is the block name was started with, its role included: what the project says
 // now is for new sessions (ADR 0158 decision 7). Only the current coordinator and a repository
@@ -54,11 +57,45 @@ func blockAfterCompaction(name string) (string, error) {
 	if err != nil || p.Project != m.ProjectID {
 		return "", err
 	}
+	if resetTook(m, p) {
+		p.Block = p.Reset.Block
+	}
 	if p.Block == "" {
 		return "", nil
 	}
 	// A coordinator started before the role existed gets it here.
 	return projectx.WithRole(p.Block), nil
+}
+
+// resetTook: what a reset composed counts once the session has left, by a reset, the conversation it
+// was composed over. A thread replaced for another reason is not that.
+func resetTook(m session.Meta, p projectPrompt) bool {
+	if p.Reset == nil {
+		return false
+	}
+	a, ok := AgentOf(m.Kind).(agents.ManagedResetter)
+	return ok && a.HasLeft(m, p.Reset.From)
+}
+
+// blockForNewThread composes the block for the thread that takes from's place, and stores it beside
+// the one from has: a reset that fails leaves from's as it was, and one that stops right after it took
+// still presents the new one.
+func blockForNewThread(name, from string) (string, error) {
+	block, err := blockAfterReset(name, false)
+	if block == "" || err != nil {
+		return "", err
+	}
+	p, found, err := projectPrompts.Load(name)
+	if !found || err != nil {
+		return block, err
+	}
+	m, ok := session.ReadMeta(name)
+	// An earlier reset that took is the block from has.
+	if ok && resetTook(m, p) {
+		p.Block = p.Reset.Block
+	}
+	p.Reset = &resetPromptBlock{From: from, Block: block}
+	return block, projectPrompts.Write(name, p)
 }
 
 // sessionStartOutput is what claude reads from a SessionStart hook.

@@ -281,18 +281,12 @@ func (h *threadHandle) blockToSend(ctx context.Context, state blockState) (strin
 	return block, nil
 }
 
-// injection is the request that puts the block into the thread.
+// injection is the request that puts the block into the handle's thread.
 func (h *threadHandle) injection(block string) map[string]any {
 	h.mu.Lock()
 	tid := h.tid
 	h.mu.Unlock()
-	// The member's text must not end the wrapper early: the rest would read as a message.
-	block = strings.ReplaceAll(block, projectClose, "(/agent_fleet_project_context>")
-	return map[string]any{"threadId": tid, "items": []any{map[string]any{
-		// As "developer" it would rank above the member's own messages.
-		"type": "message", "role": "user",
-		"content": []any{map[string]any{"type": "input_text", "text": projectOpen + "\n" + block + "\n" + projectClose}},
-	}}}
+	return injectionOf(tid, block)
 }
 
 func blockGoneInLog(ctx context.Context, tid string) (bool, error) {

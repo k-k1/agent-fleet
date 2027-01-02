@@ -11,6 +11,8 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -143,10 +145,16 @@ func TestWhenAResetIsRefused(t *testing.T) {
 	agents.NewSidStore("claude-reset-hook").Remove(session.UUID(e.m.Dir, e.m.Name))
 	e.want(false, resetRefused, resetOutdated, 0)
 
+	opencode := e.m
+	opencode.Kind, opencode.Driver = session.KindOpencode, session.DriverManaged
+	if got := resetConversation(opencode, false, ""); got.Outcome != resetUnsupported || len(e.typed) != 0 {
+		t.Errorf("opencode: %+v", got)
+	}
+	// A Codex coordinator switched to the terminal is told the way back.
 	codex := e.m
-	codex.Kind, codex.Driver = session.KindCodex, session.DriverManaged
-	if got := resetConversation(codex, false, ""); got.Outcome != resetUnsupported || len(e.typed) != 0 {
-		t.Errorf("codex: %+v", got)
+	codex.Kind, codex.Driver = session.KindCodex, ""
+	if got := resetConversation(codex, false, ""); got.Reason != resetUseManaged || len(e.typed) != 0 {
+		t.Errorf("codex in a terminal: %+v", got)
 	}
 	other := session.Meta{Name: "plain", Kind: session.KindClaude, Dir: t.TempDir()}
 	session.WriteMeta(other)
@@ -308,5 +316,90 @@ func TestTheTypingOfAResetHoldsToOnePaneAndOneConversation(t *testing.T) {
 		if !errors.Is(err, errResetChanged) || !slices.Equal(did, tc.want) {
 			t.Errorf("changed after %d looks: %v, did %q", tc.changesAfter, err, did)
 		}
+	}
+}
+
+type fakeManagedReset struct {
+	state agents.ResetState
+	err   error
+	from  []string
+}
+
+func (f *fakeManagedReset) HasLeft(session.Meta, string) bool                  { return false }
+func (f *fakeManagedReset) ResetState(session.Meta) (agents.ResetState, error) { return f.state, f.err }
+func (f *fakeManagedReset) ResetConversation(_ session.Meta, from string) error {
+	f.from = append(f.from, from)
+	return f.err
+}
+
+// A Managed session answers in the words of the Terminal one, so the Console needs no branch.
+func TestTheAnswersOfAManagedReset(t *testing.T) {
+	m := session.Meta{Name: "managed-reset", Kind: session.KindCodex, Driver: session.DriverManaged}
+	for _, tc := range []struct {
+		name, confirmed string
+		check           bool
+		agent           fakeManagedReset
+		outcome, reason string
+		did             bool
+	}{
+		{"check", "", true, fakeManagedReset{state: agents.ResetState{Conversation: "a"}}, resetReady, "", false},
+		{"confirmed", "a", false, fakeManagedReset{state: agents.ResetState{Conversation: "a"}}, resetDone, "", true},
+		{"an old confirmation", "a", false, fakeManagedReset{state: agents.ResetState{Conversation: "b"}}, resetRefused, resetChanged, false},
+		{"already done", "a", false, fakeManagedReset{state: agents.ResetState{Conversation: "b", Empty: true}}, resetDone, "", false},
+		{"busy", "a", false, fakeManagedReset{err: agents.ErrResetBusy}, resetRefused, resetBusy, false},
+		{"asking", "", true, fakeManagedReset{err: agents.ErrResetAsking}, resetRefused, resetAsking, false},
+		{"unreadable", "a", false, fakeManagedReset{err: errors.New("x")}, resetRefused, resetNotReady, false},
+	} {
+		res := resetManaged(m, &tc.agent, tc.check, tc.confirmed)
+		if res.Outcome != tc.outcome || res.Reason != tc.reason || res.Typed != tc.did || (len(tc.agent.from) == 1) != tc.did {
+			t.Errorf("%s: %+v, asked %v", tc.name, res, tc.agent.from)
+		}
+	}
+}
+
+// The block composed for a new thread counts once a reset took the session out of the old one: one
+// that failed changes nothing, whatever replaces the thread later, and one that took holds for what
+// replaces the new thread.
+func TestTheBlockOfAResetThatFailedIsNotPresented(t *testing.T) {
+	p := newCoordinatorProbe(t)
+	m := p.coordinator(nil)
+	m.Kind, m.Driver = session.KindCodex, session.DriverManaged
+	session.WriteMeta(m)
+	slot := session.UUID(m.Dir, m.Name)
+	codex.RememberSid(slot, "old")
+	stored, ok := projectPrompts.Read(m.Name)
+	if !ok {
+		t.Fatal("no stored prompt")
+	}
+	stored.Reset = &resetPromptBlock{From: "old", Block: "composed later"}
+	if err := projectPrompts.Write(m.Name, stored); err != nil {
+		t.Fatal(err)
+	}
+	given := func() bool {
+		t.Helper()
+		b, err := blockAfterCompaction(m.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Contains(b, "composed later")
+	}
+	codex.RememberSid(slot, "replaced for another reason")
+	if given() {
+		t.Error("presented after a reset that did not take")
+	}
+	ledger := filepath.Join(paths.AgentStateDir(), "codex-conversations")
+	if err := os.MkdirAll(ledger, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ledger, slot+".json"), []byte(`[{"id":"old"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	codex.RememberSid(slot, "new")
+	if !given() {
+		t.Error("not presented to the new thread")
+	}
+	codex.RememberSid(slot, "in place of the new one")
+	if !given() {
+		t.Error("lost with the new thread")
 	}
 }

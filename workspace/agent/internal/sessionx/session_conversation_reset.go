@@ -28,12 +28,13 @@ const (
 
 	resetNotCoordinator = "not_coordinator"
 	resetStopped        = "stopped"
-	resetBusy           = "busy"      // a turn is running, or something is going in
-	resetAsking         = "asking"    // a question, a plan or a permission waits
-	resetDraft          = "draft"     // the input box is not empty
-	resetOutdated       = "outdated"  // launched before a reset gave the block again
-	resetNotReady       = "not_ready" // anything else than an idle input box
-	resetChanged        = "changed"   // not the conversation the member was asked about
+	resetBusy           = "busy"        // a turn is running, or something is going in
+	resetAsking         = "asking"      // a question, a plan or a permission waits
+	resetDraft          = "draft"       // the input box is not empty
+	resetOutdated       = "outdated"    // launched before a reset gave the block again
+	resetNotReady       = "not_ready"   // anything else than an idle input box
+	resetChanged        = "changed"     // not the conversation the member was asked about
+	resetUseManaged     = "use_managed" // only the Managed execution method can reset this kind
 )
 
 type conversationResetReq struct {
@@ -52,7 +53,7 @@ type conversationResetWire struct {
 	Queued int `json:"queued,omitempty"`
 	// Conversation names the one asked about, for the request that confirms it.
 	Conversation string `json:"conversation,omitempty"`
-	// Typed: this request typed the command. The Control Plane audits those.
+	// Typed: this request did it (typed the command, or replaced the thread). The Control Plane audits those.
 	Typed bool `json:"typed,omitempty"`
 }
 
@@ -109,10 +110,15 @@ func HandleProjectResetConversation(w http.ResponseWriter, r *http.Request) {
 func resetConversation(m session.Meta, check bool, confirmed string) conversationResetWire {
 	res := conversationResetWire{Session: m.Name, Outcome: resetRefused}
 	refuse := func(reason string) conversationResetWire { res.Reason = reason; return res }
+	managed, isManaged := AgentOf(m.Kind).(agents.ManagedResetter)
 	agent, ok := AgentOf(m.Kind).(agents.TerminalResetter)
-	if !ok || m.DriverKind() == session.DriverManaged {
+	switch {
+	case m.DriverKind() == session.DriverManaged && !isManaged,
+		m.DriverKind() != session.DriverManaged && !ok && !isManaged:
 		res.Outcome = resetUnsupported
 		return res
+	case m.DriverKind() != session.DriverManaged && !ok:
+		return refuse(resetUseManaged)
 	}
 	l, _ := resetLocks.LoadOrStore(m.Name, &sync.Mutex{})
 	if !l.(*sync.Mutex).TryLock() {
@@ -121,6 +127,9 @@ func resetConversation(m session.Meta, check bool, confirmed string) conversatio
 	defer l.(*sync.Mutex).Unlock()
 	if !resetPane.alive(m) {
 		return refuse(resetStopped)
+	}
+	if m.DriverKind() == session.DriverManaged {
+		return resetManaged(m, managed, check, confirmed)
 	}
 	if !agent.ResetReported(m) {
 		return refuse(resetOutdated)
@@ -194,6 +203,47 @@ func resetConversation(m session.Meta, check bool, confirmed string) conversatio
 			return res
 		}
 	}
+}
+
+// resetManaged replaces the conversation of a Managed session. The move is the Agent's own write,
+// so it is never unconfirmed.
+func resetManaged(m session.Meta, agent agents.ManagedResetter, check bool, confirmed string) conversationResetWire {
+	res := conversationResetWire{Session: m.Name, Outcome: resetRefused}
+	refuse := func(err error) conversationResetWire {
+		switch {
+		case errors.Is(err, agents.ErrResetStopped):
+			res.Reason = resetStopped
+		case errors.Is(err, agents.ErrResetBusy):
+			res.Reason = resetBusy
+		case errors.Is(err, agents.ErrResetAsking):
+			res.Reason = resetAsking
+		case errors.Is(err, agents.ErrResetChanged):
+			res.Reason = resetChanged
+		default:
+			log.Printf("reset the conversation of %s: %v", m.Name, err)
+			res.Reason = resetNotReady
+		}
+		return res
+	}
+	st, err := agent.ResetState(m)
+	if err != nil {
+		return refuse(err)
+	}
+	res.Queued = st.Queued + len(agents.PendingPeers(m.Name))
+	switch {
+	case check:
+		res.Outcome, res.Conversation = resetReady, st.Conversation
+	case st.Empty:
+		res.Outcome = resetDone
+	case confirmed != st.Conversation:
+		return refuse(agents.ErrResetChanged)
+	default:
+		if err := agent.ResetConversation(m, confirmed); err != nil {
+			return refuse(err)
+		}
+		res.Outcome, res.Typed = resetDone, true
+	}
+	return res
 }
 
 // resetBlocker is terminalResetBlocker of the session's active pane.
