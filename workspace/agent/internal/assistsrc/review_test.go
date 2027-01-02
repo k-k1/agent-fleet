@@ -323,3 +323,24 @@ func TestADayShownTwice(t *testing.T) {
 		t.Fatalf("%s %v", got, err)
 	}
 }
+
+// What a refresh hands to the summary holds no record with a secret in it, wherever the secret sits.
+func TestARefreshHandsOnNoRecordWithASecret(t *testing.T) {
+	long := strings.Repeat("a", maxPreview+100) + "SECRET-MARK"
+	for name, result := range map[string]string{
+		"past the cut": textResult(`[{"id":"bad","b":"` + long + `"},{"id":"good","b":"fine"}]`),
+		"structured": `{"content":[{"type":"text","text":"Result summary"}],"structuredContent":{"items":[` +
+			`{"id":"bad","b":"SECRET-MARK"},{"id":"good","b":"fine"}]}}`,
+	} {
+		e := newEnv(t)
+		e.saved(t, call("events", `{}`))
+		e.fake.set(func() { e.fake.result = result })
+		if o := e.one(t); o.Status != StatusRead {
+			t.Fatalf("%s: %+v", name, o)
+		}
+		items, err := e.Items(10_000)
+		if err != nil || len(items) != 1 || !strings.Contains(items[0].Text, "good") || strings.Contains(items[0].Text, "SECRET-MARK") {
+			t.Errorf("%s: %+v %v", name, items, err)
+		}
+	}
+}
