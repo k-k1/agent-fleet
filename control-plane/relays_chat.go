@@ -48,8 +48,6 @@ var assistantRelays = []agentRelay{
 	{route: "POST /api/assistant/servers/stop", passive: true, sign: signBody},
 	{route: "GET /api/assistant/sources", passive: true},
 	{route: "POST /api/assistant/sources/tools", passive: true, sign: signBody},
-	{route: "POST /api/assistant/sources/run", passive: true, sign: signBody},
-	{route: "POST /api/assistant/sources/save", passive: true, sign: signBody},
 	{route: "POST /api/assistant/sources/delete", passive: true, sign: signBody},
 	// The member's press on an option of a session's question. Its receipt is the answer's own.
 	{route: "POST /api/assistant/answer", audit: auditAs("session.answer", nil), auditAnswer: assistantAnswered, auditReceipt: true,

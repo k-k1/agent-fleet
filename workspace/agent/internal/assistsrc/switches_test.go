@@ -312,3 +312,22 @@ func TestTheValueToSetMustBeStated(t *testing.T) {
 		}
 	}
 }
+
+// The list of servers names a server and why it is Refresh only: nothing of its definition.
+func TestTheServerListShowsNothingOfTheDefinition(t *testing.T) {
+	e := newEnv(t)
+	e.headers = map[string]string{"Authorization": "Bearer do-not-show"}
+	e.urlPath = "/private-path"
+	w := httptest.NewRecorder()
+	e.handleSwitches(w, httptest.NewRequest(http.MethodGet, "/assistant/servers", nil))
+	body := w.Body.String()
+	want := `"id":"cal","name":"calendar","refreshOnly":"` + ReasonHeaderKey + `","listed":"`
+	if !strings.Contains(body, want) {
+		t.Fatalf("list: %s", body)
+	}
+	for _, hidden := range []string{"do-not-show", "Authorization", "private-path", e.fake.url} {
+		if strings.Contains(body, hidden) {
+			t.Errorf("%q is in the list: %s", hidden, body)
+		}
+	}
+}

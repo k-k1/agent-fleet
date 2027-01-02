@@ -353,10 +353,25 @@ func (s *Service) StopTool(serverID, tool string, stop bool) error {
 			return ErrToolFull
 		case stop && !has:
 			e.Stopped = append(e.Stopped, tool)
+			// The plan made next has nothing of this tool, so its line is kept here.
+			plans, err := s.loadPlansLocked()
+			if err != nil {
+				return err
+			}
+			for _, c := range plans.Servers[serverID].Calls {
+				if c.Tool == tool && c.Note != "" {
+					if e.StoppedNotes == nil {
+						e.StoppedNotes = map[string]string{}
+					}
+					e.StoppedNotes[tool] = c.Note
+					break
+				}
+			}
 			e.withdrawTool(tool)
 			slices.Sort(e.Stopped)
 		case !stop:
 			e.Stopped = slices.DeleteFunc(e.Stopped, func(x string) bool { return x == tool })
+			delete(e.StoppedNotes, tool)
 		}
 		return nil
 	}

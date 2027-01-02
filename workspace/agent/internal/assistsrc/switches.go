@@ -40,6 +40,8 @@ type switchEntry struct {
 	Vendor Vendor `json:"vendor,omitzero"`
 	// Stopped are the tools the member stopped reading.
 	Stopped []string `json:"stopped,omitempty"`
+	// StoppedNotes is what the plan said of a stopped tool's call, for the member to know it by.
+	StoppedNotes map[string]string `json:"stoppedNotes,omitempty"`
 	// Epoch counts the withdrawals of the server's consent, ToolEpoch those of one tool's. A
 	// planned call holds the count it was made under (mark), so that a withdrawal stored here alone
 	// ends it, whatever becomes of the file it is in.
@@ -84,9 +86,10 @@ type SwitchView struct {
 	// until it is turned on again.
 	VendorChanged bool `json:"vendorChanged,omitempty"`
 	// Stopped names the tools the member stopped.
-	Stopped []string      `json:"stopped,omitempty"`
-	Calls   []PlannedView `json:"calls,omitempty"`
-	Plan    string        `json:"plan,omitempty"`
+	Stopped      []string          `json:"stopped,omitempty"`
+	StoppedNotes map[string]string `json:"stoppedNotes,omitempty"`
+	Calls        []PlannedView     `json:"calls,omitempty"`
+	Plan         string            `json:"plan,omitempty"`
 }
 
 // Errors of the member's own request about a server.
@@ -213,7 +216,7 @@ func switchView(v ServerView, srv mcpreg.SourceServer, e switchEntry) SwitchView
 		out.Allowed = append(out.Allowed, name)
 	}
 	slices.Sort(out.Allowed)
-	out.Stopped = e.Stopped
+	out.Stopped, out.StoppedNotes = e.Stopped, e.StoppedNotes
 	return out
 }
 

@@ -99,8 +99,6 @@ POST /assistant/servers/switch
 POST /assistant/servers/words
 GET /assistant/sources
 POST /assistant/sources/delete
-POST /assistant/sources/run
-POST /assistant/sources/save
 POST /assistant/sources/tools
 POST /assistant/start
 POST /assistant/summary-run

@@ -267,8 +267,6 @@ var frozenMemberOriginRoutes = map[string]bool{
 	"POST /api/assistant/servers/switch": true,
 	"POST /api/assistant/servers/words":  true,
 	"POST /api/assistant/sources/tools":  true,
-	"POST /api/assistant/sources/run":    true,
-	"POST /api/assistant/sources/save":   true,
 	"POST /api/assistant/sources/delete": true,
 }
 

@@ -1,25 +1,47 @@
-/* Settings > Assistant: the member's MCP sources. */
-.asstsrc-list,
-.asstsrc-consent {
+/* Settings > Assistant: what the Assistant reads from the member's MCP servers. */
+.asstsrc-list {
+  list-style: none;
   margin: 8px 0;
   padding: 0;
 }
-.asstsrc-list {
-  list-style: none;
-}
-.asstsrc-consent {
-  padding-left: 18px;
-}
-.asstsrc-item,
-.asstsrc-form {
+.asstsrc-item {
   border: 1px solid var(--border);
   border-radius: 6px;
   margin-bottom: 10px;
   padding: 10px;
 }
+.asstsrc-head,
+.asstsrc-call {
+  align-items: flex-start;
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+}
+.asstsrc-head {
+  align-items: center;
+  flex-wrap: wrap;
+}
+.asstsrc-call {
+  border-top: 1px solid var(--border);
+  padding: 8px 0;
+}
 .asstsrc-name,
-.asstsrc-check span {
+.asstsrc-call-text {
+  min-width: 0;
   overflow-wrap: anywhere;
+}
+.asstsrc-call-text {
+  flex: 1;
+}
+.asstsrc-line {
+  margin: 2px 0 0;
+}
+.asstsrc-sub {
+  margin: 12px 0 0;
+}
+.asstsrc-raw summary {
+  cursor: pointer;
+  padding: 4px 0;
 }
 .asstsrc-pre {
   border: 1px solid var(--border);
@@ -40,27 +62,18 @@
   gap: 4px;
   margin-top: 10px;
 }
-.asstsrc-field select,
 .asstsrc-field textarea {
+  font: inherit;
   max-width: 100%;
-  width: 100%;
-}
-.asstsrc-field textarea {
-  font-family: var(--mono, monospace);
   resize: vertical;
-}
-.asstsrc-check {
-  align-items: baseline;
-  display: flex;
-  gap: 8px;
-  margin-top: 8px;
+  width: 100%;
 }
 .asstsrc-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 10px;
-}
-.asstsrc-schema {
   margin-top: 8px;
+}
+.asstsrc-now {
+  margin: 4px 0 12px;
 }

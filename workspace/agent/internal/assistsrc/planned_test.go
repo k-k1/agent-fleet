@@ -112,6 +112,9 @@ func TestAStoppedToolIsNotPlannedUntilAllowed(t *testing.T) {
 	if err := e.StopTool("cal", "find", true); err != nil {
 		t.Fatal(err)
 	}
+	if views, err := e.Switches(); err != nil || views[0].StoppedNotes["find"] != "events since yesterday" {
+		t.Errorf("the stopped line = %+v, %v", views, err)
+	}
 	e.settle()
 	e.later()
 	e.refresh(t)
@@ -526,6 +529,34 @@ func TestACallWithoutAPlaceIsNotSent(t *testing.T) {
 	before := len(e.fake.called())
 	if status, reason, _ := e.readOne(context.Background(), f.Sources[0], false, nil, false); status != StatusSkipped || reason != ReasonBusy || len(e.fake.called()) != before {
 		t.Errorf("without a place: %s %s", status, reason)
+	}
+}
+
+// An allowance shows as one only for the definition it was given for.
+func TestTheToolListSaysWhichDefinitionIsAllowed(t *testing.T) {
+	e := newEnv(t)
+	e.fake.set(func() { e.fake.tools = []string{plainTool} })
+	if err := e.Switch("cal", true, e.server1(t).Listed); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Allow(context.Background(), "cal", "search", true, e.listedTool(t, "search")); err != nil {
+		t.Fatal(err)
+	}
+	one := func() ToolView {
+		tools, err := e.Tools(context.Background(), "cal", "")
+		if err != nil || len(tools) != 1 {
+			t.Fatalf("%+v, %v", tools, err)
+		}
+		return tools[0]
+	}
+	if v := one(); !v.Allowed || v.Outdated {
+		t.Errorf("as allowed: %+v", v)
+	}
+	e.fake.set(func() {
+		e.fake.tools = []string{strings.Replace(plainTool, `{"name"`, `{"description":"v2","name"`, 1)}
+	})
+	if v := one(); v.Allowed || !v.Outdated {
+		t.Errorf("changed since: %+v", v)
 	}
 }
 

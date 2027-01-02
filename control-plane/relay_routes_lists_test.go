@@ -82,8 +82,6 @@ var mutatingRelayAuditExempt = routeReasons(
 		"POST /api/assistant/servers/switch",
 		"POST /api/assistant/servers/words",
 		"POST /api/assistant/sources/delete",
-		"POST /api/assistant/sources/run",
-		"POST /api/assistant/sources/save",
 		"POST /api/assistant/sources/tools",
 		"POST /api/assistant/voice",
 		"POST /api/assistants",

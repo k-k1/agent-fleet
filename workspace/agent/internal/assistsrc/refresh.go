@@ -301,7 +301,7 @@ func (s *Service) update(src Source, change func(*Source) error) (bool, error) {
 	return true, s.saveLocked(f)
 }
 
-// stop ends a source until the member runs it by hand and saves it again, and drops its result.
+// stop ends a source and drops its result.
 func (s *Service) stop(src Source, why string) (string, string) {
 	if _, err := s.update(src, func(x *Source) error {
 		x.Stopped, x.Last = why, why
@@ -358,8 +358,8 @@ func view(x Source, d mcpreg.ServerDef) View {
 	return v
 }
 
-// shown is the sources as the Console lists them. A source that was only run by hand shows that
-// run's time as its last reading.
+// shown is the sources as the Console lists them. A source never read since it was saved shows the
+// time its result was stored as its last reading.
 func (s *Service) shown(servers map[string]mcpreg.SourceServer) ([]View, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
