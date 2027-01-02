@@ -148,12 +148,20 @@ func RunPolicyEnv(env []string, dir string) ([]string, error) {
 }
 
 func runPolicyEnvFrom(v policyView, env []string, dir string) ([]string, error) {
-	p, restricted := v.p, v.restricted
-	if !restricted {
+	if !v.restricted {
 		return env, nil
 	}
 	if err := policyConfigErrFrom(append(globalConfigFiles(), projectConfigFiles(session.Meta{Dir: dir})...), v); err != nil {
 		return nil, err
+	}
+	return pinRunEnvFrom(v, env)
+}
+
+// pinRunEnvFrom is the pin itself: env with its inline configuration pinned.
+func pinRunEnvFrom(v policyView, env []string) ([]string, error) {
+	p := v.p
+	if !v.restricted {
+		return env, nil
 	}
 	cfg := map[string]any{}
 	if v := envValue(env, routeConfigKey); strings.TrimSpace(v) != "" {
@@ -168,6 +176,34 @@ func runPolicyEnvFrom(v policyView, env []string, dir string) ([]string, error) 
 	}
 	out := withoutEnv(env, append(forbiddenInheritedKeys(p), append(routeUnset, routeConfigKey)...)...)
 	return append(out, routeConfigKey+"="+string(b)), nil
+}
+
+// dropProviderAllows removes from the inline configuration the policies rules that reach a
+// provider and are not denials, while something is restricted.
+func dropProviderAllows(v policyView, env []string) []string {
+	var cfg map[string]any
+	if !v.restricted || json.Unmarshal([]byte(envValue(env, routeConfigKey)), &cfg) != nil || cfg == nil {
+		return env // an unreadable one is refused by the pin
+	}
+	deny := func(m map[string]any) {
+		list, ok := m["policies"].([]any)
+		if !ok {
+			return
+		}
+		m["policies"] = slices.DeleteFunc(list, func(e any) bool {
+			r, _ := e.(map[string]any)
+			return reachesProvider(r) && r["effect"] != "deny"
+		})
+	}
+	deny(cfg)
+	if exp, ok := cfg["experimental"].(map[string]any); ok {
+		deny(exp)
+	}
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		return env
+	}
+	return append(withoutEnv(env, routeConfigKey), routeConfigKey+"="+string(b))
 }
 
 // allowedCustom is the custom provider's connection when the policy allows its route on the host of

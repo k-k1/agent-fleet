@@ -42,6 +42,17 @@ func PinRun(model string) RunPin {
 // recorded launch: a custom endpoint binding that is not the pinned endpoint's is refused, so a
 // call is never sent anywhere but where it was recorded.
 func (r RunPin) Env(env []string, dir string) ([]string, error) {
+	return r.env(env, func(v policyView) ([]string, error) { return runPolicyEnvFrom(v, env, dir) })
+}
+
+// ChatEnv is Env for a run that reads no config file, only the inline configuration in env: no
+// file can widen the pin, so none is checked, and the inline configuration itself loses the
+// provider rules that are not denials.
+func (r RunPin) ChatEnv(env []string) ([]string, error) {
+	return r.env(env, func(v policyView) ([]string, error) { return pinRunEnvFrom(v, dropProviderAllows(v, env)) })
+}
+
+func (r RunPin) env(env []string, pin func(policyView) ([]string, error)) ([]string, error) {
 	if !r.ok {
 		return nil, fmt.Errorf("%w: the policy and connections could not be read, so the run cannot be pinned", ErrPolicyConfig)
 	}
@@ -57,7 +68,7 @@ func (r RunPin) Env(env []string, dir string) ([]string, error) {
 	if err := r.checkBinding(); err != nil {
 		return nil, err
 	}
-	return runPolicyEnvFrom(r.view, env, dir)
+	return pin(r.view)
 }
 
 func (r RunPin) checkBinding() error {
