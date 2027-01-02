@@ -1,0 +1,66 @@
+/* Settings > Assistant: the member's MCP sources. */
+.asstsrc-list,
+.asstsrc-consent {
+  margin: 8px 0;
+  padding: 0;
+}
+.asstsrc-list {
+  list-style: none;
+}
+.asstsrc-consent {
+  padding-left: 18px;
+}
+.asstsrc-item,
+.asstsrc-form {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  margin-bottom: 10px;
+  padding: 10px;
+}
+.asstsrc-name,
+.asstsrc-check span {
+  overflow-wrap: anywhere;
+}
+.asstsrc-pre {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  margin: 6px 0;
+  max-height: 12em;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 6px 8px;
+  white-space: pre-wrap;
+}
+.asstsrc-warn {
+  color: var(--warn);
+}
+.asstsrc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 10px;
+}
+.asstsrc-field select,
+.asstsrc-field textarea {
+  max-width: 100%;
+  width: 100%;
+}
+.asstsrc-field textarea {
+  font-family: var(--mono, monospace);
+  resize: vertical;
+}
+.asstsrc-check {
+  align-items: baseline;
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.asstsrc-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.asstsrc-schema {
+  margin-top: 8px;
+}
