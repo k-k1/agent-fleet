@@ -2,6 +2,7 @@ package assistsrc
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -84,5 +85,20 @@ func TestJSONInAFenceOrAStringIsNotShownAsText(t *testing.T) {
 	}
 	if got := Plainly("[example/repo] Run failed"); got.Text != "[example/repo] Run failed" {
 		t.Errorf("%+v", got)
+	}
+}
+
+func TestWhatTheModelIsToldOfANameIsAmongTheValues(t *testing.T) {
+	record := `{"from":"Design Review <meet@example.invalid>"}`
+	if told, _ := forModel(record, 1200); !strings.Contains(told, "from: Design Review") {
+		t.Fatal(told)
+	}
+	if !slices.Contains(values(record), "Design Review") {
+		t.Errorf("%q", values(record))
+	}
+	for _, empty := range []string{"[]", "[1,2]", "[true]"} {
+		if got := Plainly(empty); got.Readable() {
+			t.Errorf("%s: %+v", empty, got)
+		}
 	}
 }

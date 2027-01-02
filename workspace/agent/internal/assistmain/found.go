@@ -752,10 +752,11 @@ func copies(text string, items []assistsrc.Item) bool {
 		if slices.ContainsFunc(it.Values, func(s string) bool { return whole(s, copiedValue) }) {
 			return true
 		}
+		// Only a whole record is a copy however short it is: a value such as "a" is in any draft.
+		if whole(it.Raw, copiedRecord) || whole(it.Text, copiedRecord) {
+			return true
+		}
 		for _, given := range append([]string{it.Raw, it.Text}, it.Values...) {
-			if whole(given, copiedRecord) {
-				return true
-			}
 			src := string(letters(given))
 			for i := 0; i+copiedRun <= len(t); i++ {
 				if strings.Contains(src, string(t[i:i+copiedRun])) {

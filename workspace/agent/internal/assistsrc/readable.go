@@ -350,6 +350,10 @@ func unfenced(text string) string {
 
 // looksJSON tells JSON from prose that starts with a bracket, as "[repo] Run failed" does.
 func looksJSON(s string) bool {
+	if (strings.HasPrefix(s, "{") || strings.HasPrefix(s, "[")) && json.Valid([]byte(s)) {
+		return true
+	}
+	// A cut one is told by how it begins.
 	rest, ok := strings.CutPrefix(s, "{")
 	if !ok {
 		rest, ok = strings.CutPrefix(s, "[")
@@ -394,7 +398,8 @@ func expand(v any, depth int) any {
 	return v
 }
 
-// values are all the strings of a record, whatever their names.
+// values are all the strings of a record, whatever their names, and the names the compacted forms
+// take out of them.
 func values(text string) (out []string) {
 	v, ok := structured(unfenced(text))
 	if !ok {
@@ -416,7 +421,8 @@ func values(text string) (out []string) {
 		}
 	}
 	walk(v)
-	return out
+	who, _, _ := strings.Cut(fields(v).Who, " +")
+	return append(out, strings.Split(who, ", ")...)
 }
 
 // lenient reads the JSON object or array text begins with, keeping what is whole of one that was

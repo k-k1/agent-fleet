@@ -83,3 +83,30 @@ func TestALineGoesWithAnySourceOfItsCall(t *testing.T) {
 		t.Errorf("%+v", got.Listed[0])
 	}
 }
+
+// A short value of a record is not a copy until it is long enough to mean something.
+func TestAOneLetterValueDoesNotRefuseEveryDraft(t *testing.T) {
+	it := assistsrc.Item{Raw: `{"id":"a","title":"x"}`, Values: []string{"a", "x"}}
+	if copies("Prepare a draft of the answer.", []assistsrc.Item{it}) {
+		t.Error("refused")
+	}
+}
+
+func TestLinesGoWhenTheRecordsMayNoLongerGoToAModel(t *testing.T) {
+	f, _, _ := sourcing(t)
+	f.ask = func(_ context.Context, _ chatx.Destination, _, persona, _ string) (string, error) {
+		if persona != SourcePersona("ja") && persona != SourcePersona("en") {
+			return factReply, nil
+		}
+		return `{"proposals":[],"lines":[{"id":"r1","line":"Said.","matters":true}]}`, nil
+	}
+	f.refresh("press-1")
+	if got := f.last().Found; len(got.Listed) != 1 || got.Listed[0].Line != "Said." {
+		t.Fatalf("%+v", got)
+	}
+	// The calls go elsewhere now, which the member was not told about.
+	f.to = chatx.Destination{Kind: "claude", Route: "anthropic-api"}
+	if got := f.last().Found; got.Listed[0].Line != "" {
+		t.Errorf("%+v", got.Listed[0])
+	}
+}

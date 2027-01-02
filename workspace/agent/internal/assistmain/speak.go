@@ -88,10 +88,18 @@ func (k *Keeper) shown(messages []Message) []Message {
 	}) {
 		now, _ = k.usable() // what cannot be told has lapsed
 	}
+	to, known := k.To()
+	mayTell := known && v.sourcesTo(to)
 	for i := range out {
 		out[i].Zone, out[i].Covers = "", nil
 		if f := out[i].Found; f != nil {
 			out[i].Found = lapse(*f, now, v.hides, k.Now())
+			// A model's words about a record are shown while the records may still go to a model;
+			// when that cannot be told, they may not.
+			if !mayTell {
+				unsay(out[i].Found.Listed, func(FoundRecord) bool { return true })
+				unsay(out[i].Found.Others, func(FoundRecord) bool { return true })
+			}
 			if at, err := time.Parse(time.RFC3339, out[i].At); f.State == SaidWriting && (err != nil || k.Now().Sub(at) > findFor) {
 				out[i].Found.State = SaidFailed
 			}
