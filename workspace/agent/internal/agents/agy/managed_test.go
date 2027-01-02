@@ -175,7 +175,7 @@ func runFakeAgy(argv []string) {
 			emit(map[string]any{"event": "init", "conversation_id": conv, "init": map[string]any{"model": "fake"}})
 		}
 		switch msg.Message.Content {
-		case "hello":
+		case "hello", "drafted", "after it", "member's own": // the last three are sendmarktest's
 			answer("hi")
 			result("SUCCESS", "hi", "")
 		case "deny":

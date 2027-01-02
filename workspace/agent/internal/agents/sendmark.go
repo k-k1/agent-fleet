@@ -37,6 +37,10 @@ func (m SendMark) Stands() bool {
 	return (!m.pause || m.hold.Stands()) && (m.draft == nil || m.draft.Stayed())
 }
 
+// Free says that m judges nothing, so it stands whatever happens: a driver can keep such an input
+// on its path as it is.
+func (m SendMark) Free() bool { return !m.pause && m.draft == nil }
+
 func (m SendMark) underWay() bool {
 	return m.pause && holdChanges.Load() != 0 || m.draft != nil && sendgen.UnderWay()
 }
@@ -122,6 +126,16 @@ func (w *SettleWait) Gone(q *TurnQueue) bool {
 		return false
 	}
 	w.cancel()
+	return true
+}
+
+// Spent reports, once, that the input a wait was for has left q without one: the judgement after
+// the wait ended it, so a handle that still reads as queued has to be landed.
+func (w *SettleWait) Spent(q *TurnQueue) bool {
+	if w.stopped || w.cur == nil || !w.cur.fired || q.holds(w.cur.id) {
+		return false
+	}
+	w.cur = nil
 	return true
 }
 

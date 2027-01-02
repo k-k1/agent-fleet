@@ -228,6 +228,8 @@ type streamHandle struct {
 	resultIn bool
 	last     *TurnOutcome
 	idleGen  int
+	// wait is for the input put back because its mark did not stand.
+	wait agents.SettleWait
 
 	// Test hooks, nil in production: beforeCommit runs between the pump's Take and its Commit,
 	// afterEnsure after the turn got (or failed to get) its child, beforeWrite between the Commit
@@ -277,6 +279,7 @@ func (h *streamHandle) Start(m session.Meta) {
 			h.conv = h.sids.Read(h.slotSid)
 		}
 		h.alive = true
+		h.wait = agents.SettleWait{} // the last teardown's stop was for the generation it ended
 		if h.state == "" || h.state == agents.TurnUnknown {
 			h.state = agents.TurnCompleted
 		}
@@ -689,7 +692,13 @@ func (h *streamHandle) pump() {
 			lease.Release()
 			return
 		}
-		t := h.q.Take()
+		var t *agents.Taken
+		if !h.wait.Holds(h.q) {
+			t = h.q.Take()
+		}
+		if h.wait.Spent(h.q) {
+			h.idleIfEmptyLocked()
+		}
 		if t == nil {
 			h.pumping = false
 			h.armIdleLocked()
@@ -702,6 +711,9 @@ func (h *streamHandle) pump() {
 		h.mu.Unlock()
 
 		st, failure := h.runTurn(t, lease, gen)
+		if st == agents.TurnQueued {
+			return // putBack left the handle; the wait resumes the pump
+		}
 		agents.MarkTurnEndErr(h.slotSid, st, failure)
 	}
 }
@@ -726,12 +738,13 @@ func (h *streamHandle) parkForMove(err error) {
 
 func (h *streamHandle) resumePump() {
 	h.mu.Lock()
-	start := !h.pumping && h.alive && h.q.Len() > 0
-	if start {
+	defer h.mu.Unlock()
+	h.resumePumpLocked()
+}
+
+func (h *streamHandle) resumePumpLocked() {
+	if !h.pumping && h.alive && h.q.Len() > 0 {
 		h.pumping = true
-	}
-	h.mu.Unlock()
-	if start {
 		go h.pump()
 	}
 }
@@ -787,6 +800,7 @@ func (h *streamHandle) runTurn(t *agents.Taken, lease *lifegate.Lease, gen int) 
 	// stop retired it) is replaced; a fresh child that died before its first prompt is a runtime
 	// that does not start, and is not respawned.
 	var c *streamChild
+	var mark agents.SendMark
 	for {
 		h.mu.Lock()
 		if h.q.Head() != t {
@@ -823,6 +837,7 @@ func (h *streamHandle) runTurn(t *agents.Taken, lease *lifegate.Lease, gen int) 
 			continue
 		}
 		// The last act under the lock before the child sees the input (ADR 0105 decision 3).
+		mark = agents.MarkSend(t.In) // before Commit judges
 		if !h.q.Commit(t) {
 			return h.landLocked(t, agents.TurnCancelled), ""
 		}
@@ -841,6 +856,10 @@ func (h *streamHandle) runTurn(t *agents.Taken, lease *lifegate.Lease, gen int) 
 
 	retried := false
 	for {
+		// Asked after whatever waited: the hook above, or the new child of the retry.
+		if !mark.Stands() {
+			return h.putBack(t, gen, mark), ""
+		}
 		_, werr := c.stdin.Write(userLine(t.In.Prompt))
 		if werr == nil {
 			break
@@ -864,6 +883,9 @@ func (h *streamHandle) runTurn(t *agents.Taken, lease *lifegate.Lease, gen int) 
 		c.stopAsked = true
 		h.turnChild = nil // the turn is not on that child any more: a stop now reaches it
 		h.mu.Unlock()
+		if !mark.Stands() {
+			continue // refused above: no new child is waited for first
+		}
 		nc, err := h.ensureChild(t, gen)
 		h.mu.Lock()
 		if err != nil && !errors.Is(err, errDetached) && !errors.Is(err, errTaken) {
@@ -937,6 +959,27 @@ func (h *streamHandle) runTurn(t *agents.Taken, lease *lifegate.Lease, gen int) 
 		h.recordLost(c)
 	}
 	return st, failure
+}
+
+// putBack takes back the turn whose prompt was not written because mark did not stand: the input
+// stays queued unless the member stopped it or a teardown came, and then answers TurnQueued. The
+// turn lands in the same critical section as the input returns: a stop in between would take the
+// queued input for one behind a running turn, and let it go out later.
+func (h *streamHandle) putBack(t *agents.Taken, gen int, mark agents.SendMark) agents.TurnState {
+	// Not a turn's end: nothing ran, so nothing is reported as finished.
+	status.Persist(h.slotSid, "idle")
+	h.mu.Lock()
+	if h.gen != gen {
+		// A teardown came: the input waits for Resume, or is dropped with a detach.
+		return h.requeueLostLocked(t, gen)
+	}
+	st := agents.TurnCancelled
+	if h.q.PutBack(t, h.q.StopPending(), h.dropped) {
+		st = agents.TurnQueued
+		h.pumping = false
+		h.wait.Start(&h.mu, t.ID(), mark, h.resumePumpLocked)
+	}
+	return h.landLocked(t, st)
 }
 
 // awaitResult waits for the turn's result or the child's exit. exited closes only after the
@@ -1060,6 +1103,10 @@ func (h *streamHandle) Interrupt(opts agents.InterruptOpts) (agents.InterruptRes
 		return agents.InterruptResult{Stop: agents.StopFirst}, nil
 	}
 	out := h.q.Interrupt(opts, h.q.Head() != nil)
+	if h.wait.Gone(h.q) {
+		h.idleIfEmptyLocked()
+		h.resumePumpLocked()
+	}
 	h.stopLocked(out.Head)
 	return out.Result, out.Err
 }
@@ -1120,7 +1167,13 @@ func (h *streamHandle) stopLocked(head agents.HeadAction) {
 func (h *streamHandle) RemoveQueued(id string) (agents.QueueItem, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.q.Remove(id)
+	item, err := h.q.Remove(id)
+	// The head can have left although Remove answers an error: a pause's drop took its file first.
+	if h.wait.Gone(h.q) {
+		h.idleIfEmptyLocked()
+		h.resumePumpLocked()
+	}
+	return item, err
 }
 
 func (h *streamHandle) DismissDiscard(id string) bool {
@@ -1178,6 +1231,7 @@ func (h *streamHandle) HoldsEntry() bool {
 // queue goes too.
 func (h *streamHandle) Abort() {
 	h.mu.Lock()
+	h.wait.Stop() // shutdown waits for other sessions: a change stored meanwhile starts no turn here
 	if !h.running {
 		h.mu.Unlock()
 		return
@@ -1193,6 +1247,7 @@ func (h *streamHandle) Abort() {
 // every child started before the teardown has exited, retiring ones included.
 func (h *streamHandle) teardownLocked() (*streamChild, <-chan struct{}) {
 	h.alive = false
+	h.wait.Stop()
 	h.gen++
 	h.idleGen++
 	if h.running && !h.turnEndedLocked() {
@@ -1265,4 +1320,14 @@ func (h *streamHandle) LiveState() string {
 		return "working"
 	}
 	return "idle"
+}
+
+// idleIfEmptyLocked lands a handle that reads as queued when the input it waited for has left the
+// queue without becoming a turn and nothing else is there.
+func (h *streamHandle) idleIfEmptyLocked() {
+	if h.state != agents.TurnQueued || h.running || h.q.Len() > 0 || h.q.Head() != nil {
+		return
+	}
+	h.state = agents.TurnCancelled
+	h.emit(agents.Event{Kind: "turn_state", TurnState: agents.TurnCancelled})
 }

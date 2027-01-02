@@ -529,6 +529,9 @@ func (h *threadHandle) pump(pumpCtx context.Context, done chan struct{}) {
 			return
 		}
 		t := h.q.Take()
+		if h.wait.Spent(h.q) {
+			h.idleIfEmptyLocked()
+		}
 		if t == nil {
 			h.pumping = false
 			h.mu.Unlock()
@@ -808,7 +811,9 @@ func (h *threadHandle) Interrupt(opts agents.InterruptOpts) (agents.InterruptRes
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	out := h.q.Interrupt(opts, h.q.Head() != nil)
-	h.wait.Gone(h.q)
+	if h.wait.Gone(h.q) {
+		h.idleIfEmptyLocked()
+	}
 	if out.PauseQueue && h.stopPump != nil {
 		h.stopPump()
 	}
@@ -835,7 +840,11 @@ func (h *threadHandle) RemoveQueued(id string) (agents.QueueItem, error) {
 		item, err = agents.RemoveDurableInput(h.meta.Name, id, ledger)
 	}
 	// The head can have left although Remove answers an error: a pause's drop took its file first.
-	if h.wait.Gone(h.q) || err == nil {
+	gone := h.wait.Gone(h.q)
+	if gone {
+		h.idleIfEmptyLocked()
+	}
+	if gone || err == nil {
 		h.startPumpLocked()
 	}
 	return item, err
@@ -933,4 +942,12 @@ func (h *threadHandle) UpdateSettings(settings agents.ThreadSettings) error {
 		return nil
 	}
 	return fmt.Errorf("Pi uses its launch model %s", h.meta.Model)
+}
+
+// idleIfEmptyLocked lands a handle that reads as queued when the input it waited for has left the
+// queue without becoming a turn and nothing else is there. The pump may still be on its way out.
+func (h *threadHandle) idleIfEmptyLocked() {
+	if h.state == agents.TurnQueued && h.q.Len() == 0 && h.q.Head() == nil {
+		h.setState(agents.TurnCancelled)
+	}
 }

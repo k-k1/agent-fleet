@@ -130,13 +130,31 @@ func serveRejectsAuth(addr string) bool {
 	return res.StatusCode == http.StatusUnauthorized
 }
 
+// authDecided carries the password looked up ahead for one host:port, found or not, so that the
+// transport does not look again: the lookup can wait on a lock. It rides in the context and not in
+// the request's header, which the client would copy along a redirect to another port.
+type authDecided struct{}
+
+type decidedAuth struct{ host, password string }
+
+func decideAuth(req *http.Request) *http.Request {
+	d := decidedAuth{host: req.URL.Host, password: passwordFor(req.URL)}
+	return req.WithContext(context.WithValue(req.Context(), authDecided{}, d))
+}
+
 // authTransport adds Basic auth to every request that goes to the serve daemon. Wrapping
 // the transport (rather than each call site) is what keeps the SSE stream, the turn calls
 // and the OAuth calls from each needing to remember it.
 type authTransport struct{ base http.RoundTripper }
 
 func (t authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if p := passwordFor(req.URL); p != "" && req.Header.Get("Authorization") == "" {
+	var p string
+	if d, ok := req.Context().Value(authDecided{}).(decidedAuth); ok && d.host == req.URL.Host {
+		p = d.password
+	} else {
+		p = passwordFor(req.URL)
+	}
+	if p != "" && req.Header.Get("Authorization") == "" {
 		req = req.Clone(req.Context())
 		req.SetBasicAuth(serveUser, p)
 	}
@@ -335,6 +353,11 @@ func sendTurn(addr, ses string, req *http.Request, st agents.ThreadSettings) (*h
 	if err := applyV2Settings(addr, ses, st); err != nil {
 		return nil, err
 	}
+	return sendPrompt(addr, ses, req, events)
+}
+
+// sendPrompt is sendTurn past the settings. events is watchExec's channel, armed by the caller.
+func sendPrompt(addr, ses string, req *http.Request, events <-chan struct{}) (*http.Response, error) {
 	res, err := turnClient.Do(req)
 	if err != nil || res.StatusCode >= 300 {
 		return res, err

@@ -226,7 +226,13 @@ func (c *Client) dead() bool {
 	}
 }
 
-func (c *Client) write(v any) error {
+// ErrNotAdmitted is a request CallAdmitted's admit refused: nothing of it was written.
+var ErrNotAdmitted = errors.New("not admitted at the write")
+
+func (c *Client) write(v any) error { return c.writeIf(v, nil) }
+
+// writeIf is write that asks admit, when set, once the writer is this call's.
+func (c *Client) writeIf(v any, admit func() bool) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -236,6 +242,9 @@ func (c *Client) write(v any) error {
 	if c.dead() {
 		return ErrClosed
 	}
+	if admit != nil && !admit() {
+		return ErrNotAdmitted
+	}
 	_, err = c.stdin.Write(append(b, '\n'))
 	return err
 }
@@ -244,6 +253,12 @@ func (c *Client) write(v any) error {
 // right posture for a command that fronts a turn: a turn legitimately runs for hours, and a
 // dead child closes the connection rather than hanging.
 func (c *Client) Call(method string, params any, timeout time.Duration) (json.RawMessage, error) {
+	return c.CallAdmitted(method, params, timeout, nil)
+}
+
+// CallAdmitted is Call that writes only if admit, asked with the writer held, says so, and
+// answers ErrNotAdmitted otherwise. admit must not block.
+func (c *Client) CallAdmitted(method string, params any, timeout time.Duration, admit func() bool) (json.RawMessage, error) {
 	c.mu.Lock()
 	c.nextID++
 	id := c.nextID
@@ -255,7 +270,7 @@ func (c *Client) Call(method string, params any, timeout time.Duration) (json.Ra
 	if params != nil {
 		req["params"] = params
 	}
-	if err := c.write(req); err != nil {
+	if err := c.writeIf(req, admit); err != nil {
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
