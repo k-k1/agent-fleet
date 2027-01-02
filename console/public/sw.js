@@ -56,19 +56,20 @@ function isCrossSite(req) {
 async function handleShare(req) {
   // scope root, with trailing slash — where the app lives; redirect back here.
   const home = self.registration.scope;
-  // Taken before the first wait: a logout can pass while the form is being read.
-  const at = Date.now();
   try {
+    // Taken before the form is read: a logout can pass meanwhile, and the share is then of the
+    // generation that ended (console/src/lib/memberStore.ts).
+    const cache = await caches.open(SHARE_CACHE);
+    const mark = await cache.match(`${self.location.origin}/__afshare__/generation`);
+    const stamp = { "x-af-generation": mark ? await mark.text() : "" };
     const form = await req.formData();
     const meta = {
-      at,
       title: form.get("title") || "",
       text: form.get("text") || "",
       url: form.get("url") || "",
       names: [],
     };
     const files = form.getAll("images").filter((f) => f && typeof f === "object" && f.size);
-    const cache = await caches.open(SHARE_CACHE);
     // A monotonic-ish id without Date.now dependence pitfalls: time is fine here (SW,
     // not a resumable workflow). Kept simple; collisions only matter within a session.
     const id = String(Date.now());
@@ -77,12 +78,12 @@ async function handleShare(req) {
       meta.names.push(f.name || `shared-${i}.png`);
       await cache.put(
         fileKey(id, i),
-        new Response(f, { headers: { "Content-Type": f.type || "application/octet-stream" } }),
+        new Response(f, { headers: { ...stamp, "Content-Type": f.type || "application/octet-stream" } }),
       );
     }
     await cache.put(
       dataKey(id),
-      new Response(JSON.stringify(meta), { headers: { "Content-Type": "application/json" } }),
+      new Response(JSON.stringify(meta), { headers: { ...stamp, "Content-Type": "application/json" } }),
     );
     return Response.redirect(home + "?share=" + id, 303);
   } catch {

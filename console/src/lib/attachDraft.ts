@@ -20,6 +20,7 @@
 // the draft just doesn't persist, exactly as before this file existed.
 
 import { useEffect, useRef, useState } from "react";
+import { generationAge, generationName, splitGeneration } from "./generation.ts";
 
 const DB_NAME = "af-drafts";
 const DB_VERSION = 1;
@@ -63,8 +64,6 @@ interface StoredDraft {
   items: AttachDraftRec[];
   data?: unknown;
   deliveryPending?: boolean;
-  /** The logout the writing page started after. */
-  gen?: string;
 }
 
 const snapshotFilesKey = (key: string) => key + "\u0000files";
@@ -114,9 +113,13 @@ function prune(db: IDBDatabase): void {
       const cur = req.result;
       if (!cur) return;
       const rec = cur.value as StoredDraft;
-      if (!rec || typeof rec.at !== "number" || !ofThisSignIn(rec) || (rec.at < cutoff && !isSnapshotFiles(rec.key))) {
+      const { key, mark } = splitGeneration(String(cur.key));
+      // Only what is older than this page's own: a page opened before a logout must leave the
+      // next sign-in's drafts alone.
+      const ended = generationAge(mark) < generationAge(generation);
+      if (!rec || typeof rec.at !== "number" || ended || (rec.at < cutoff && !isSnapshotFiles(key))) {
         cur.delete();
-        if (rec?.data !== undefined) store.delete(snapshotFilesKey(rec.key));
+        if (rec?.data !== undefined) store.delete(generationName(snapshotFilesKey(key), mark));
       }
       cur.continue();
     };
@@ -162,28 +165,36 @@ export function sealAttachDrafts(on: boolean): void {
   sealed = on;
 }
 
-// The last logout when this page started (lib/memberStore.ts). A record from before another one,
-// also one a tab wrote without having heard of it, is never handed out.
+// The generation of this page (lib/generation.ts). Every record is read, written and removed under
+// it, so a page that has not heard of a logout reaches only its own.
 let generation = "";
 export function setDraftGeneration(mark: string): void {
   generation = mark;
 }
-const ofThisSignIn = (rec: StoredDraft | null | undefined): boolean => !!rec && (rec.gen ?? "") === generation;
+const stored = (key: string): string => generationName(key, generation);
+const storedFiles = (key: string): string => stored(snapshotFilesKey(key));
 
 /** Removes what is from before the last logout (prune does it as the database opens). */
 export function pruneAttachDrafts(): Promise<void> {
   return openDB().then(() => {});
 }
 
-/** Everything, for a logout: not through run(), which a logged-out page is refused by. */
-export function clearAllAttachDrafts(): Promise<void> {
+/** Everything of the generations older than `before`, for a logout: not through run(), which a
+ *  logged-out page is refused by. */
+export function clearAllAttachDrafts(before = Infinity): Promise<void> {
   return openDB().then(
     (db) =>
       new Promise<void>((resolve) => {
         if (!db) return resolve();
         try {
           const tx = db.transaction(STORE, "readwrite");
-          tx.objectStore(STORE).clear();
+          const req = tx.objectStore(STORE).openKeyCursor();
+          req.onsuccess = () => {
+            const cur = req.result;
+            if (!cur) return;
+            if (generationAge(splitGeneration(String(cur.key)).mark) < before) tx.objectStore(STORE).delete(cur.primaryKey);
+            cur.continue();
+          };
           tx.oncomplete = tx.onabort = () => resolve();
         } catch {
           resolve();
@@ -195,9 +206,9 @@ export function clearAllAttachDrafts(): Promise<void> {
 /** readAttachDraft loads a key's staged attachments ([] when none / unavailable). */
 export async function readAttachDraft(key: string | null): Promise<AttachDraftRec[]> {
   if (!key) return [];
-  const rec = await run<StoredDraft | undefined>("readonly", (s) => s.get(key));
+  const rec = await run<StoredDraft | undefined>("readonly", (s) => s.get(stored(key)));
   const items = rec?.items;
-  if (!ofThisSignIn(rec) || !Array.isArray(items)) return [];
+  if (!Array.isArray(items)) return [];
   // Records come back from another page session — treat every field as untrusted so one
   // malformed entry can't take the whole composer down at mount.
   return items
@@ -224,7 +235,7 @@ const takeTicket = (key: string): number => {
 export function clearAttachDraft(key: string | null): Promise<void> {
   if (!key) return Promise.resolve();
   takeTicket(key); // a write still in flight must not resurrect what was just cleared
-  return track(key, run("readwrite", (s) => s.delete(key)).then(() => {}));
+  return track(key, run("readwrite", (s) => s.delete(stored(key))).then(() => {}));
 }
 
 // Read-back cache: a composer rewrites the whole list on every edit, and without this the
@@ -247,27 +258,30 @@ export async function readAttachDraftSnapshots(prefix: string): Promise<StoredDr
     store.getAll(IDBKeyRange.bound(prefix, prefix + "\uffff", false, true)),
   );
   const cutoff = Date.now() - ATTACH_DRAFT_MAX_AGE_MS;
-  const byKey = new Map(records?.map((rec) => [rec.key, rec]));
-  return (records ?? [])
-    .filter((rec) => ofThisSignIn(rec) && rec.data !== undefined && rec.at >= cutoff)
+  const mine = (records ?? []).flatMap((rec) => {
+    const { key, mark } = splitGeneration(rec.key);
+    return mark === generation ? [{ ...rec, key }] : [];
+  });
+  const byKey = new Map(mine.map((rec) => [rec.key, rec]));
+  return mine
+    .filter((rec) => rec.data !== undefined && rec.at >= cutoff)
     .map((rec) => ({ ...rec, items: byKey.get(snapshotFilesKey(rec.key))?.items ?? rec.items }));
 }
 
 export async function readAttachDraftDelivery(key: string): Promise<StoredDraft | undefined | null> {
   let items: AttachDraftRec[] | undefined;
   const record = await run<StoredDraft | undefined>("readonly", (store) => {
-    const req = store.get(key) as IDBRequest<StoredDraft | undefined>;
+    const req = store.get(stored(key)) as IDBRequest<StoredDraft | undefined>;
     req.addEventListener("success", () => {
       // A ready draft already has its files in memory. Only an attempt made in
       // another tab needs its uploaded paths read back here.
       if (!req.result?.deliveryPending) return;
-      const files = store.get(snapshotFilesKey(key)) as IDBRequest<StoredDraft | undefined>;
+      const files = store.get(storedFiles(key)) as IDBRequest<StoredDraft | undefined>;
       files.addEventListener("success", () => { items = files.result?.items; });
     });
     return req;
   });
-  if (record && !ofThisSignIn(record)) return undefined;
-  return record && items ? { ...record, items } : record;
+  return record && { ...record, key, ...(items ? { items } : {}) };
 }
 
 /** Commit the initial snapshot atomically. Later edits touch only the part they changed. */
@@ -293,17 +307,17 @@ export function writeAttachDraftSnapshot(
     if (!current()) return true;
     if (items.some((it) => !it.path && !it.bytes)) return false;
     const at = Date.now();
-    const record = { key, at, items: [], data, gen: generation } satisfies StoredDraft;
-    const fileRecord = { key: snapshotFilesKey(key), at, items, gen: generation } satisfies StoredDraft;
+    const record = { key: stored(key), at, items: [], data } satisfies StoredDraft;
+    const fileRecord = { key: storedFiles(key), at, items } satisfies StoredDraft;
     const result = await run<IDBValidKey | StoredDraft | undefined>("readwrite", (store) => {
       if (!existingOnly) {
         store.put(fileRecord);
         return store.put(record);
       }
       // A tab that was still editing when another cleared the draft must not bring it back.
-      const previous = store.get(key) as IDBRequest<StoredDraft | undefined>;
+      const previous = store.get(stored(key)) as IDBRequest<StoredDraft | undefined>;
       previous.addEventListener("success", () => {
-        if (!ofThisSignIn(previous.result) || !previous.result || previous.result.deliveryPending) return;
+        if (!previous.result || previous.result.deliveryPending) return;
         if (files) {
           store.put(fileRecord);
           store.put({ ...previous.result, at });
@@ -328,16 +342,16 @@ export async function setAttachDraftDelivery(
 ): Promise<boolean> {
   let updated = false;
   const result = await run<StoredDraft | undefined>("readwrite", (store) => {
-    const req = store.get(key) as IDBRequest<StoredDraft | undefined>;
+    const req = store.get(stored(key)) as IDBRequest<StoredDraft | undefined>;
     req.addEventListener("success", () => {
       const previous = req.result;
-      if (!previous || !ofThisSignIn(previous) || !!previous.deliveryPending === !!attempt) return;
+      if (!previous || !!previous.deliveryPending === !!attempt) return;
       const at = Date.now();
       if (attempt) {
         const items = attempt.files.map(({ file, path }) => ({
           name: file.name, type: file.type, image: file.type.startsWith("image/"), path,
         }));
-        store.put({ key: snapshotFilesKey(key), at, items, gen: generation } satisfies StoredDraft);
+        store.put({ key: storedFiles(key), at, items } satisfies StoredDraft);
       }
       store.put({ ...previous, data: attempt ? attempt.data : previous.data, at, deliveryPending: !!attempt });
       updated = true;
@@ -351,8 +365,8 @@ export function clearAttachDraftSnapshot(key: string): Promise<boolean> {
   takeTicket(key);
   takeTicket(snapshotFilesKey(key));
   const clearing = run("readwrite", (store) => {
-    store.delete(snapshotFilesKey(key));
-    return store.delete(key);
+    store.delete(storedFiles(key));
+    return store.delete(stored(key));
   }).then((result) => result !== null);
   void track(key, clearing.then(() => {}));
   return clearing;
@@ -434,7 +448,7 @@ async function doWriteAttachDraft(key: string | null, items: AttachDraftInput[])
     )
   ).filter((r): r is AttachDraftRec => !!r);
   if (!recs.length) return clearAttachDraft(key);
-  const ok = await run("readwrite", (s) => s.put({ key, at: Date.now(), items: recs, gen: generation } satisfies StoredDraft), current);
+  const ok = await run("readwrite", (s) => s.put({ key: stored(key), at: Date.now(), items: recs } satisfies StoredDraft), current);
   if (ok === null && current()) await clearAttachDraft(key);
 }
 

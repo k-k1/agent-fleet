@@ -4,15 +4,12 @@
 //
 // A key stays only when keeping it cannot show the next account anything of the previous one.
 export const RELEASE_NOTICE_SEEN_KEY = "af.releaseNotice.seen";
-/** A random id of the last logout, and of the one the last start cleared up after
- *  (lib/memberStore.ts). They name nobody. */
+/** The mark of the last logout: its time and a random part (lib/memberStore.ts). It names nobody. */
 export const SIGNED_OUT_KEY = "af.signed-out";
-export const SIGNED_OUT_SWEPT_KEY = "af.signed-out-swept";
 
 const KEPT: ReadonlySet<string> = new Set([
   RELEASE_NOTICE_SEEN_KEY,
   SIGNED_OUT_KEY,
-  SIGNED_OUT_SWEPT_KEY,
   // How this screen is laid out, on this device.
   "af-left-view",
   "af-left-open",
@@ -56,6 +53,11 @@ export const MEMBER_KEYS: readonly string[] = [
   "af-proj-", "af-shared-wc-", "af-shared-proj-", "af-section-", "af-start-section",
   "af-active-expanded", "af-active-groups-folded", "af-active-groups-opened",
 ];
+
+// In the share cache: where the page writes the generation for the service worker, which cannot
+// read localStorage, and the header the worker stamps each entry with (public/sw.js).
+export const SHARE_GENERATION_PATH = "/__afshare__/generation";
+export const SHARE_GENERATION_HEADER = "x-af-generation";
 
 /** IndexedDB databases (lib/attachDraft.ts): emptied at a logout. */
 export const MEMBER_DATABASES: readonly string[] = ["af-drafts"];

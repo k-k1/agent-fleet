@@ -54,7 +54,9 @@ async function signOut(page: Page) {
   await page.waitForURL("**/oauth2/logout");
 }
 
-const drafts = (page: Page) => page.evaluate(() => Object.keys(localStorage).filter((k) => k.includes("draft")));
+// The stored names, the generation after a logout (console/src/lib/generation.ts) cut off.
+const drafts = (page: Page) =>
+  page.evaluate(() => Object.keys(localStorage).filter((k) => k.includes("draft")).map((k) => k.split("\u0001")[0]));
 
 for (const full of [false, true]) {
   test(`a busy tab's late write does not outlive a logout${full ? ", with the store full" : ""}`, async ({ context }) => {

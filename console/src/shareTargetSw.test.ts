@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 
 type Listener = (e: { request: unknown; respondWith: (p: Promise<unknown>) => void }) => void;
 
-function loadSw() {
+function loadSw(told?: string) {
   const src = readFileSync(resolve(__dirname, "../public/sw.js"), "utf8");
   const listeners: Record<string, Listener> = {};
   const stash: string[] = [];
@@ -26,13 +26,23 @@ function loadSw() {
       return { redirect: url, status };
     }
   }
-  const caches = { open: async () => ({ put: async (k: string) => void stash.push(k) }) };
+  const stamps: unknown[] = [];
+  const caches = {
+    open: async () => ({
+      // The page's note of the generation (src/lib/memberStore.ts).
+      match: async () => (told ? { text: async () => told } : undefined),
+      put: async (k: string, v: FakeResponse) => {
+        stash.push(k);
+        stamps.push((v.init as { headers: Record<string, string> }).headers["x-af-generation"]);
+      },
+    }),
+  };
   new Function("self", "Response", "caches", "URL", src)(self, FakeResponse, caches, URL);
-  return { listeners, stash };
+  return { listeners, stash, stamps };
 }
 
-async function share(headers: Record<string, string>, referrer = "") {
-  const { listeners, stash } = loadSw();
+async function share(headers: Record<string, string>, referrer = "", told?: string) {
+  const { listeners, stash, stamps } = loadSw(told);
   let answered: Promise<unknown> | undefined;
   const request = {
     method: "POST",
@@ -42,7 +52,7 @@ async function share(headers: Record<string, string>, referrer = "") {
     formData: async () => ({ get: () => "", getAll: () => [] }),
   };
   listeners.fetch({ request, respondWith: (p) => (answered = p) });
-  return { res: (await answered) as { redirect: string }, stash };
+  return { res: (await answered) as { redirect: string }, stash, stamps };
 }
 
 describe("share-target service worker", () => {
@@ -50,6 +60,10 @@ describe("share-target service worker", () => {
     const { res, stash } = await share({ "Sec-Fetch-Site": "none" });
     expect(res.redirect).toMatch(/\?share=/);
     expect(stash.length).toBeGreaterThan(0);
+  });
+  it("stamps what it keeps with the generation the page told it", async () => {
+    expect((await share({ "Sec-Fetch-Site": "none" })).stamps).toEqual([""]);
+    expect((await share({ "Sec-Fetch-Site": "none" }, "", "2000.x")).stamps).toEqual(["2000.x"]);
   });
   it("accepts a same-origin share", async () => {
     const { res } = await share({ Origin: "https://console.test" }, "https://console.test/");

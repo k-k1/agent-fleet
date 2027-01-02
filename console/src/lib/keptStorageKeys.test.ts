@@ -45,11 +45,13 @@ describe("what the browser keeps", () => {
   it("has no store outside the ones a logout clears", () => {
     const using = (re: RegExp) => files.filter((f) => re.test(code(f))).sort();
     expect(using(/indexedDB\.open\(/)).toEqual(["lib/attachDraft.ts"]);
-    expect(using(/caches\.open\(/)).toEqual(["../public/sw.js", "features/memo/share.ts", "features/push/pushOwner.ts"]);
+    expect(using(/caches\.open\(/)).toEqual(["../public/sw.js", "features/memo/share.ts", "features/push/pushOwner.ts", "lib/memberStore.ts"]);
     // A key without the `af` prefix would outlive a logout.
     expect(using(/(?:setItem|saveDraft|useDraft)\(\s*["'`](?!af)/)).toEqual([]);
     // Writes that would not go through the methods lib/memberStore.ts holds.
     expect(using(/(?:local|session)Storage(?:\[[^\]]*\]|\.(?!setItem|getItem|removeItem|key\b|length\b)\w+)\s*=[^=]/)).toEqual([]);
     expect(using(/delete\s+(?:local|session)Storage|(?:local|session)Storage\.clear\(/)).toEqual([]);
+    // Names as stored carry the generation (lib/generation.ts): enumerate with key(i), which hides it.
+    expect(using(/Object\.(?:keys|entries|values)\((?:local|session)Storage|in (?:local|session)Storage\b\)/)).toEqual([]);
   });
 });

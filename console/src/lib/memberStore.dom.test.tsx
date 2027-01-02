@@ -3,8 +3,8 @@
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readAttachDraft, resetAttachDraftDB, sealAttachDrafts, setDraftGeneration, writeAttachDraft } from "./attachDraft.ts";
-import { SIGNED_OUT_KEY, SIGNED_OUT_SWEPT_KEY } from "./keptStorageKeys.ts";
+import { readAttachDraft, resetAttachDraftDB, clearAttachDraft, writeAttachDraft } from "./attachDraft.ts";
+import { SIGNED_OUT_KEY } from "./keptStorageKeys.ts";
 import { endMemberStore, isSignedOutElsewhere, resetMemberStore, startMemberStore } from "./memberStore.ts";
 
 const DRAFT = "af.memo-draft";
@@ -14,6 +14,17 @@ const reload = () => {
   resetMemberStore();
   startMemberStore();
 };
+/** A page that started when `mark` was the last logout it could see: also a tab from before a
+ *  logout, whose view of the store is still that old one. The real mark is put back after. */
+const pageOf = (mark: string) => {
+  const now = localStorage.getItem(SIGNED_OUT_KEY);
+  localStorage.setItem(SIGNED_OUT_KEY, mark);
+  reload();
+  if (now) localStorage.setItem(SIGNED_OUT_KEY, now);
+};
+const OUT = "2000.out";
+/** The names as stored, generations included. */
+const stored = () => Object.keys(localStorage).join("\n");
 /** What another tab's logout looks like from here: its mark, then the event. */
 const logoutElsewhere = (mark: string) => {
   localStorage.setItem(SIGNED_OUT_KEY, mark);
@@ -46,7 +57,6 @@ describe("a logout in this tab", () => {
     expect(localStorage.getItem(DRAFT)).toBeNull();
     expect(sessionStorage.getItem("af.mirror-unconfirmed")).toBeNull();
     expect(localStorage.getItem("af-left-view")).toBe("repos");
-    expect(JSON.parse(localStorage.getItem("af-display-settings")!)).toEqual({ theme: "light" });
     expect(await readAttachDraft("af.launch-attach.repo")).toEqual([]);
 
     localStorage.setItem(DRAFT, "written back");
@@ -55,6 +65,9 @@ describe("a logout in this tab", () => {
     expect(localStorage.getItem(DRAFT)).toBeNull();
     expect(sessionStorage.getItem("af.mirror-unconfirmed")).toBeNull();
     expect(await readAttachDraft("af.launch-attach.repo")).toEqual([]);
+    // The device's look is there for the next page, the member's history is not.
+    reload();
+    expect(JSON.parse(localStorage.getItem("af-display-settings")!)).toEqual({ theme: "light" });
   });
 
   it("leaves a mark that names nobody", async () => {
@@ -74,76 +87,37 @@ describe("a logout in this tab", () => {
 });
 
 describe("a logout in another tab", () => {
-  it("takes back what this tab wrote after it, and stops the tab", async () => {
-    // The issue's order: the logout has cleared the shared store, and this tab, which had not
-    // seen that yet, writes the text back before the event reaches it.
-    vi.useFakeTimers();
+  it("removes what this tab wrote before hearing, and stops the tab", () => {
     localStorage.setItem(DRAFT, "written back");
     sessionStorage.setItem("af.mirror-unconfirmed", "mine");
-    logoutElsewhere("out1");
-    await vi.advanceTimersByTimeAsync(200);
-    vi.useRealTimers();
-    expect(localStorage.getItem(DRAFT)).toBeNull();
+    logoutElsewhere(OUT);
+    expect(stored()).not.toContain(DRAFT);
     expect(sessionStorage.getItem("af.mirror-unconfirmed")).toBeNull();
     localStorage.setItem(DRAFT, "typed on");
-    expect(localStorage.getItem(DRAFT)).toBeNull();
+    expect(stored()).not.toContain(DRAFT);
     expect(isSignedOutElsewhere()).toBe(true);
   });
 
-  // The event can be handled long after the logout, when somebody has signed in again. This tab's
-  // view of the shared store may be older than theirs, so it clears nothing it did not write.
-  it("heard late, removes neither by itself nor when asked what the next sign-in wrote", async () => {
-    vi.useFakeTimers();
-    localStorage.setItem(DRAFT, "the old one's");
-    // The other writer is not this page, so not through its setItem: as a remote tab's write.
-    resetMemberStore();
-    localStorage.setItem("af.chat-draft.c1", "the next sign-in's");
-    startMemberStore();
-    localStorage.setItem(DRAFT, "the old one's");
-    logoutElsewhere("out1");
-    await vi.advanceTimersByTimeAsync(200);
-    vi.useRealTimers();
-    expect(localStorage.getItem("af.chat-draft.c1")).toBe("the next sign-in's");
-    localStorage.removeItem("af.chat-draft.c1"); // a send of this tab's that succeeds late
-    expect(localStorage.getItem("af.chat-draft.c1")).toBe("the next sign-in's");
-  });
-
-  it("keeps a key the next sign-in has since written over this tab's own", async () => {
-    vi.useFakeTimers();
-    localStorage.setItem(DRAFT, "the old one's");
-    logoutElsewhere("out1");
-    // Their write reaches the store without this page's setItem.
-    const data = new Map([[DRAFT, "the next sign-in's"]]);
-    const read = vi.spyOn(Storage.prototype, "getItem").mockImplementation((k) => data.get(k) ?? null);
-    await vi.advanceTimersByTimeAsync(200);
-    read.mockRestore();
-    vi.useRealTimers();
-    expect(localStorage.getItem(DRAFT)).toBe("the old one's"); // not removed
-  });
-
   it("stores again once it is reloaded, which keeps what the next sign-in writes", () => {
-    logoutElsewhere("out1");
+    logoutElsewhere(OUT);
     reload();
     localStorage.setItem(DRAFT, "after signing in");
-    expect(localStorage.getItem(DRAFT)).toBe("after signing in");
     reload();
     expect(localStorage.getItem(DRAFT)).toBe("after signing in");
   });
 
   it("is heard by channel where no mark could be stored", async () => {
     const other = new BroadcastChannel("af.signed-out");
-    other.postMessage("out2");
+    other.postMessage(OUT);
     await vi.waitFor(() => expect(isSignedOutElsewhere()).toBe(true));
     other.close();
   });
 
   it("is seen by a page back from the back/forward cache", () => {
     sessionStorage.setItem("af.mirror-unconfirmed", "mine");
-    localStorage.setItem(SIGNED_OUT_KEY, "out1"); // no event
+    localStorage.setItem(SIGNED_OUT_KEY, OUT); // no event
     window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
     expect(sessionStorage.getItem("af.mirror-unconfirmed")).toBeNull();
-    localStorage.setItem(DRAFT, "x");
-    expect(localStorage.getItem(DRAFT)).toBeNull();
     expect(isSignedOutElsewhere()).toBe(true);
   });
 
@@ -151,6 +125,117 @@ describe("a logout in another tab", () => {
     window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
     localStorage.setItem(DRAFT, "x");
     expect(localStorage.getItem(DRAFT)).toBe("x");
+  });
+
+  it("keeps the screen behind the cover from its shortcuts", () => {
+    const shortcut = vi.fn();
+    window.addEventListener("keydown", shortcut, true);
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "k", bubbles: true }));
+    logoutElsewhere(OUT);
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "k", bubbles: true }));
+    window.removeEventListener("keydown", shortcut, true);
+    expect(shortcut).toHaveBeenCalledTimes(1);
+  });
+});
+
+// A tab from before the logout that has not heard of it can run at any time after.
+describe("a tab of the ended sign-in, beside the next one's", () => {
+  it("cannot be read back, however late it writes, also when it then closes", () => {
+    pageOf(OUT);
+    localStorage.setItem(DRAFT, "the next sign-in's");
+    pageOf("");
+    localStorage.setItem(DRAFT, "the old one's");
+    pageOf(OUT);
+    expect(localStorage.getItem(DRAFT)).toBe("the next sign-in's");
+    expect(stored()).not.toContain("the old one's");
+    expect(Object.values({ ...localStorage })).not.toContain("the old one's");
+  });
+
+  it("removes neither by a late send nor by hearing late, also the same text", () => {
+    pageOf("");
+    localStorage.setItem(DRAFT, "same");
+    pageOf(OUT);
+    localStorage.setItem(DRAFT, "same");
+    pageOf("");
+    localStorage.removeItem(DRAFT);
+    logoutElsewhere(OUT);
+    pageOf(OUT);
+    expect(localStorage.getItem(DRAFT)).toBe("same");
+  });
+
+  it("is told of the others' changes only under their own generation", () => {
+    pageOf(OUT);
+    const keys: (string | null)[] = [];
+    const on = (e: StorageEvent) => keys.push(e.key);
+    window.addEventListener("storage", on);
+    for (const key of [`${DRAFT}\u0001${OUT}`, DRAFT]) window.dispatchEvent(new StorageEvent("storage", { key }));
+    window.removeEventListener("storage", on);
+    expect(keys).toEqual([DRAFT, ""]);
+  });
+
+  it("keeps its attachments out of theirs: writing, clearing and opening the database", async () => {
+    const key = "af.launch-attach.repo";
+    const theirs = [{ name: "new.txt", type: "text/plain", image: false, path: "/p/new.txt" }];
+    pageOf(OUT);
+    await writeAttachDraft(key, theirs);
+    pageOf("");
+    resetAttachDraftDB(); // a late first open, which prunes
+    await writeAttachDraft(key, staged);
+    await clearAttachDraft(key);
+    pageOf(OUT);
+    expect((await readAttachDraft(key)).map((a) => a.name)).toEqual(["new.txt"]);
+  });
+
+  it("is not handed its own attachments by a page after the logout", async () => {
+    const key = "af.launch-attach.repo";
+    await writeAttachDraft(key, staged);
+    pageOf(OUT);
+    expect(await readAttachDraft(key)).toEqual([]);
+  });
+});
+
+describe("the next start", () => {
+  it("removes what a tab closed before it heard had left, and keeps how the device looks", async () => {
+    localStorage.setItem(DRAFT, "left behind");
+    localStorage.setItem("af-display-settings", JSON.stringify({ theme: "light", launchHistory: 1 }));
+    sessionStorage.setItem("af.mirror-unconfirmed", "left behind");
+    pageOf(OUT);
+    expect(stored()).not.toContain(DRAFT);
+    expect(sessionStorage.getItem("af.mirror-unconfirmed")).toBeNull();
+    expect(JSON.parse(localStorage.getItem("af-display-settings")!)).toEqual({ theme: "light" });
+  });
+
+  it("touches nothing where nobody logged out", () => {
+    localStorage.setItem(DRAFT, "mine");
+    sessionStorage.setItem("af.mirror-unconfirmed", "mine");
+    reload();
+    expect(localStorage.getItem(DRAFT)).toBe("mine");
+    expect(sessionStorage.getItem("af.mirror-unconfirmed")).toBe("mine");
+  });
+
+  it("starts a later generation also when the clock has gone back", async () => {
+    localStorage.setItem(SIGNED_OUT_KEY, "99999999999999.x");
+    await endMemberStore();
+    expect(parseInt(localStorage.getItem(SIGNED_OUT_KEY)!, 10)).toBe(100000000000000);
+  });
+});
+
+describe("the shares handed to the service worker", () => {
+  it("of an ended generation are removed, and the worker is told the new one", async () => {
+    const entries = new Map<string, Response>();
+    const cache = {
+      put: async (k: string, v: Response) => void entries.set(k, v),
+      match: async (k: string | { url: string }) => entries.get(typeof k === "string" ? k : k.url),
+      delete: async (k: string | { url: string }) => entries.delete(typeof k === "string" ? k : k.url),
+      keys: async () => [...entries.keys()].map((url) => ({ url })),
+    };
+    vi.stubGlobal("caches", { open: async () => cache });
+    const share = (id: string, of: string) =>
+      entries.set(`${location.origin}/__afshare__/${id}/data`, new Response("{}", { headers: { "x-af-generation": of } }));
+    share("old", "");
+    share("new", OUT);
+    pageOf(OUT);
+    await vi.waitFor(() => expect([...entries.keys()].map((k) => k.split("__afshare__/")[1]).sort()).toEqual(["generation", "new/data"]));
   });
 });
 
@@ -175,40 +260,3 @@ describe("a full store", () => {
   });
 });
 
-describe("a draft in the database from before the logout", () => {
-  const key = "af.launch-attach.repo";
-  it("is never handed out, also when it was written afterwards by a tab that had not heard", async () => {
-    await writeAttachDraft(key, staged); // generation ""
-    localStorage.setItem(SIGNED_OUT_KEY, "out1");
-    localStorage.setItem(SIGNED_OUT_SWEPT_KEY, "out1"); // a start has already been
-    setDraftGeneration("out1");
-    sealAttachDrafts(false);
-    expect(await readAttachDraft(key)).toEqual([]);
-    await writeAttachDraft(key, staged);
-    expect(await readAttachDraft(key)).toHaveLength(1);
-  });
-});
-
-describe("the next start", () => {
-  it("clears what a tab closed before it heard had left, once", async () => {
-    await writeAttachDraft("af.launch-attach.repo", staged);
-    localStorage.setItem(SIGNED_OUT_KEY, "out1");
-    localStorage.setItem(DRAFT, "left behind");
-    sessionStorage.setItem("af.mirror-unconfirmed", "left behind");
-    reload();
-    expect(localStorage.getItem(DRAFT)).toBeNull();
-    expect(sessionStorage.getItem("af.mirror-unconfirmed")).toBeNull();
-    expect(await readAttachDraft("af.launch-attach.repo")).toEqual([]);
-    localStorage.setItem(DRAFT, "new");
-    reload();
-    expect(localStorage.getItem(DRAFT)).toBe("new");
-  });
-
-  it("touches nothing where nobody logged out", () => {
-    localStorage.setItem(DRAFT, "mine");
-    sessionStorage.setItem("af.mirror-unconfirmed", "mine");
-    reload();
-    expect(localStorage.getItem(DRAFT)).toBe("mine");
-    expect(sessionStorage.getItem("af.mirror-unconfirmed")).toBe("mine");
-  });
-});
