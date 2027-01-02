@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +15,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 )
 
 func reason(err error) string {
@@ -134,9 +136,13 @@ func TestWritingAndUndeclaredTools(t *testing.T) {
 	if n := len(e.fake.called()); n != 0 {
 		t.Fatalf("%d calls were made", n)
 	}
-	tools, err := e.Tools(context.Background(), "cal")
-	if err != nil || len(tools) != 2 || tools[0].Declared != ToolReads || tools[1].Declared != ToolUndeclared {
+	tools, err := e.Tools(context.Background(), "cal", "")
+	if err != nil || len(tools) != 3 || tools[0].Declared != ToolReads || tools[1].Declared != ToolUndeclared {
 		t.Fatalf("offered: %+v %v", tools, err)
+	}
+	// Listed so that the member sees why, with nothing to fill in.
+	if tools[2].Declared != ToolWrites || tools[2].InputSchema != nil {
+		t.Fatalf("writing tool as listed: %+v", tools[2])
 	}
 	for raw, want := range map[string]string{
 		`{"annotations":{"readOnlyHint":true,"destructiveHint":true}}`: ToolWrites,
@@ -734,5 +740,111 @@ func TestAReadWaitsForAWriteNoLongerThanItsCall(t *testing.T) {
 	}
 	if len(e.fake.called()) != calls {
 		t.Errorf("called: %v", e.fake.called())
+	}
+}
+
+// The list of servers names a server and why it is Refresh only: nothing of its definition.
+func TestListNamesTheServersASourceMayUse(t *testing.T) {
+	e := newEnv(t)
+	e.headers = map[string]string{"Authorization": "Bearer do-not-show"}
+	w := httptest.NewRecorder()
+	e.handleList(w, httptest.NewRequest(http.MethodGet, "/assistant/sources", nil))
+	want := `"servers":[{"id":"cal","name":"calendar","refreshOnly":"` + ReasonHeaderKey + `","listed":"`
+	if body := w.Body.String(); !strings.Contains(body, want) || strings.Contains(body, "do-not-show") {
+		t.Fatalf("list: %s", body)
+	}
+}
+
+// Saved sources stay listed, and so deletable, when the server definitions cannot be read; the
+// arguments come exact, a run by hand counts as a reading, and no cache may keep the answer.
+func TestListSurvivesUnreadDefinitions(t *testing.T) {
+	e := newEnv(t)
+	c := call("events", `{"id":12345678901234567890,"day":"{{today}}"}`)
+	r, err := e.Run(context.Background(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.ArgsText, "12345678901234567890") {
+		t.Fatalf("run: %+v", r)
+	}
+	if _, err := e.Save(r.RunID, c); err != nil {
+		t.Fatal(err)
+	}
+	e.Servers = func() (map[string]mcpreg.SourceServer, error) { return nil, errors.New("disk") }
+	w := httptest.NewRecorder()
+	e.handleList(w, httptest.NewRequest(http.MethodGet, "/assistant/sources", nil))
+	var got listWire
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != http.StatusOK || !got.ServersUnread || got.Servers != nil || len(got.Sources) != 1 {
+		t.Fatalf("list: %d %s", w.Code, w.Body.String())
+	}
+	if x := got.Sources[0]; x.ArgsText != `{"day":"{{today}}","id":12345678901234567890}` || x.LastRun == 0 {
+		t.Fatalf("source: %+v", x)
+	}
+	if w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("the list may be cached")
+	}
+}
+
+// A run made from a tool list sends nothing once the server, the sign-in or the tool is not what
+// the list showed.
+func TestRunRefusesAnOutdatedList(t *testing.T) {
+	e := newEnv(t)
+	list := func() Call {
+		tools, err := e.Tools(context.Background(), "cal", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := call("events", `{}`)
+		c.Listed = tools[0].Listed
+		return c
+	}
+	for want, change := range map[string]func(){
+		ReasonServer: func() { e.urlPath = "/moved" },
+		ReasonSignIn: func() { e.signIn = "another account" },
+	} {
+		c := list()
+		e.change(change)
+		if _, err := e.Run(context.Background(), c); reason(err) != want {
+			t.Errorf("after %s: %v", want, err)
+		}
+	}
+	c := list()
+	c.Listed = c.Listed[:strings.LastIndex(c.Listed, ".")+1] + "another-tool"
+	if _, err := e.Run(context.Background(), c); reason(err) != ReasonTool {
+		t.Errorf("another definition: %v", err)
+	}
+	if n := len(e.fake.called()); n != 0 {
+		t.Fatalf("%d calls were made", n)
+	}
+	if _, err := e.Run(context.Background(), list()); err != nil {
+		t.Fatalf("an unchanged list: %v", err)
+	}
+}
+
+// The tools come only from the server as the list of servers named it.
+func TestToolsRefuseAnOutdatedServerList(t *testing.T) {
+	e := newEnv(t)
+	listed := func() string {
+		all, err := e.Servers()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return offered(all)[0].Listed
+	}
+	for want, change := range map[string]func(){
+		ReasonServer: func() { e.urlPath = "/moved" },
+		ReasonSignIn: func() { e.signIn = "another account" },
+	} {
+		was := listed()
+		e.change(change)
+		if _, err := e.Tools(context.Background(), "cal", was); reason(err) != want {
+			t.Errorf("after %s: %v", want, err)
+		}
+	}
+	if _, err := e.Tools(context.Background(), "cal", listed()); err != nil {
+		t.Fatalf("an unchanged list: %v", err)
 	}
 }
