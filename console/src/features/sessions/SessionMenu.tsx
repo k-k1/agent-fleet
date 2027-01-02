@@ -28,7 +28,8 @@ import { useT } from "../../lib/i18n/index.ts";
 import { displayName, remainingShort, KEEP_AWAKE_HOURS } from "../../lib/sessionview.ts";
 import { agentOf } from "../../agents/registry.ts";
 import { useKindCatalogVersion } from "../../agents/kindCatalog.ts";
-import { openSessionTerminal, openSessionChat, openSessionByName } from "./open.ts";
+import { openSessionTerminal, openSessionChat, openSessionByName, openSessionOwnPane } from "./open.ts";
+import { coordinatedProject } from "../projects/open.ts";
 import { openGallery } from "../gallery/open.ts";
 import { openRepoMenuInRail } from "../repos/reveal.ts";
 import { openSessionFolder, sessionWorkDirRel } from "./openFolders.ts";
@@ -384,6 +385,12 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
       id: "view",
       label: tr("srow.section_view"),
       items: [
+        // A click on a coordinator opens its project's pane; this is the way to its own.
+        !!coordinatedProject(s.name) &&
+          item("open-session", () => {
+            onClose();
+            openSessionOwnPane(s.name);
+          }, <Icon name="comment-discussion" />, tr("srow.open_as_session")),
         generated && (
           <button
             key="generated"

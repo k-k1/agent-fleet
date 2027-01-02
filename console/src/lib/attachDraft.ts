@@ -547,7 +547,9 @@ export function useAttachDraft(key: string | null): AttachDraft {
     setReady(false);
     setItems([]); // the previous key's chips are not this key's
     let alive = true;
-    void readAttachDraft(key).then((recs) => {
+    // The conversation can move to another view while the old one's write is still reading
+    // bytes; reading before it lands would restore the older list and then store it over the new.
+    void settleAttachDraft(key).then(() => readAttachDraft(key)).then((recs) => {
       if (!alive || keyRef.current !== key) return;
       if (recs.length) setItems((prev) => [...recs.map(fromRec), ...prev]);
       setReady(true);

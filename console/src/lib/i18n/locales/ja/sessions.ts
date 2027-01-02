@@ -381,6 +381,7 @@ export const sessions = {
   "srow.handoff_member": "メンバーへ引き継ぐ…",
   "srow.share": "共有する…",
   "srow.section_run": "実行",
+  "srow.open_as_session": "セッションとして開く",
   "srow.section_view": "表示と名前",
   "srow.section_keep": "引き継ぎ・保存",
   "srow.section_behaviour": "動作",

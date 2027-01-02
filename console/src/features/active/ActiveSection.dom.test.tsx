@@ -238,6 +238,20 @@ describe("ActiveSection", () => {
     expect(JSON.parse(readFoldValue(ACTIVE_GROUPS_FOLDED_KEY) || "[]")).toEqual(["p:prj_1"]);
   });
 
+  it("opens the project's pane from the coordinator's card and marks the card while it is active", async () => {
+    useProjectsStore.setState({ owner: foldScopeKey(), projects: [{ id: "prj_1", name: "Shop", instructions: "", repos: [], revision: 1, createdAt: "", updatedAt: "" }] });
+    const rows = [sess("lead", { projectId: "prj_1", coordinator: true }), sess("plain", { repo: "app" })];
+    await render(rows);
+    const card = () => [...host.querySelectorAll<HTMLElement>(".ovw-open")].find((e) => e.getAttribute("title")!.includes("ID: lead"))!;
+    // The pane keeps the binding of what it showed before; that card must not stay marked.
+    await act(async () => useLayoutStore.getState().openTarget({ content: { kind: "terminal", chat: true }, session: "plain" }));
+    await act(async () => card().click());
+    const views = useLayoutStore.getState().layout.cols.flatMap((c) => c.cells.flatMap((x) => x.views.map((v) => v.content)));
+    expect(views).toContainEqual({ kind: "project", projectId: "prj_1" });
+    expect(card().getAttribute("aria-current")).toBe("true");
+    expect(host.querySelectorAll(".ovw-open[aria-current]")).toHaveLength(1);
+  });
+
   it("draws a stopped workspace without project groups", async () => {
     useProjectsStore.setState({ owner: foldScopeKey(), projects: [{ id: "prj_1", name: "Shop", instructions: "", repos: [], revision: 1, createdAt: "", updatedAt: "" }] });
     useWorkspaceStore.setState({ state: "stopped" });
