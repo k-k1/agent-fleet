@@ -102,3 +102,16 @@ func TestWhatTheModelIsToldOfANameIsAmongTheValues(t *testing.T) {
 		}
 	}
 }
+
+func TestANameWithACommaIsAValueAsItIsShown(t *testing.T) {
+	for _, record := range []string{
+		`{"from":"\"Parker, Alex\" <sender@example.invalid>"}`,
+		`{"from":"Parker, Alex <sender@example.invalid>"}`,
+		`{"messages":[{"from":["Parker, Alex <a@example.invalid>","Lee, Sam <b@example.invalid>"]}]}`,
+	} {
+		told, _ := forModel(record, 1200)
+		if !strings.Contains(told, "Parker, Alex") || !slices.Contains(values(record), "Parker, Alex") {
+			t.Errorf("%q told %q values %q", record, told, values(record))
+		}
+	}
+}

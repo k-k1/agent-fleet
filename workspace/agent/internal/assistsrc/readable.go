@@ -421,8 +421,34 @@ func values(text string) (out []string) {
 		}
 	}
 	walk(v)
-	who, _, _ := strings.Cut(fields(v).Who, " +")
-	return append(out, strings.Split(who, ", ")...)
+	// Names as they are rendered: the line of the compacted forms, which may hold several, and each
+	// name of each such member. A comma can be part of one name, so the line is not split.
+	shown, _, _ := strings.Cut(fields(v).Who, " +")
+	out = append(out, shown)
+	var names func(any)
+	names = func(x any) {
+		switch x := x.(type) {
+		case map[string]any:
+			for _, k := range sortedKeys(x) {
+				if slices.Contains(whoNames, plainName(k)) {
+					list, ok := x[k].([]any)
+					if !ok {
+						list = []any{x[k]}
+					}
+					for _, e := range list {
+						out = append(out, who(v, e))
+					}
+				}
+				names(x[k])
+			}
+		case []any:
+			for _, e := range x {
+				names(e)
+			}
+		}
+	}
+	names(v)
+	return out
 }
 
 // lenient reads the JSON object or array text begins with, keeping what is whole of one that was
