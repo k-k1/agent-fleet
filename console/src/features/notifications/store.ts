@@ -68,8 +68,6 @@ interface NotificationState {
   applyPayload(d: { error?: unknown; items?: FleetNotification[]; maxSeq?: number; unseenCount?: number; unseenProject?: number; unseenAssistant?: number; sourceState?: NotificationSourceState }): void;
   refresh(): Promise<void>;
   markSeen(throughSeq?: number, eventIds?: string[]): Promise<void>;
-  /** Marks one group's rows as seen, and no other's. */
-  markGroupSeen(group: NotificationGroup): Promise<void>;
 }
 
 let generation = 0;
@@ -356,11 +354,11 @@ async function openNotificationSession(n: FleetNotification, split: boolean): Pr
 // as new. A list under a different scope is a first list again: shown, never delivered.
 let baselineScope = "";
 
-// seenState marks the rows `matches` names and lowers the counts by them; a group `cleared` names has
-// no unseen row left, loaded or not.
-function seenState(s: NotificationState, matches: (n: FleetNotification) => boolean, cleared?: (g: NotificationGroup) => boolean) {
+// seenState marks the rows `matches` names and lowers the counts by them; with `all` no unseen row is
+// left, loaded or not.
+function seenState(s: NotificationState, matches: (n: FleetNotification) => boolean, all: boolean) {
   const count = (g: NotificationGroup, total: number) => {
-    if (cleared?.(g)) return 0;
+    if (all) return 0;
     return Math.max(0, total - s.items.filter((n) => !n.seen && matches(n) && notificationGroup(n) === g).length);
   };
   const { project, assistant, sessions } = unseenByGroup(s);
@@ -413,38 +411,24 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
     } catch {}
   },
   async markSeen(throughSeq, eventIds) {
+    // An answer that lands after a switch of tenant is about rows no longer listed: applying its seq
+    // there would mark the new scope's questions as read on screen.
+    const own = generation;
+    const scope = foldScopeKey();
     let result;
     try {
       result = await apiJSON("api/notifications/seen", "POST", { throughSeq, eventIds });
     } catch {
       return;
     }
-    if (result.error) return;
+    if (result.error || own !== generation || scope !== foldScopeKey()) return;
     const ids = new Set(eventIds || []);
     set((s) => {
       const matches = (n: FleetNotification) => !!(throughSeq && n.seq <= throughSeq) || ids.has(n.id);
       // A throughSeq at the newest loaded row clears every older server row too.
       // Event-id marks only decrement the rows actually acknowledged.
-      return seenState(s, matches, !!throughSeq && throughSeq >= s.maxSeq ? () => true : undefined);
+      return seenState(s, matches, !!throughSeq && throughSeq >= s.maxSeq);
     });
-  },
-  async markGroupSeen(group) {
-    const s = get();
-    const inGroup = (n: FleetNotification) => notificationGroup(n) === group;
-    // An older CP would ignore `group` and mark everything, so it is sent the loaded rows' ids.
-    if (s.unseenProject === undefined) {
-      await s.markSeen(undefined, s.items.filter((n) => !n.seen && inGroup(n)).map((n) => n.id));
-      return;
-    }
-    const throughSeq = s.maxSeq;
-    let result;
-    try {
-      result = await apiJSON("api/notifications/seen", "POST", { throughSeq, group });
-    } catch {
-      return;
-    }
-    if (result.error) return;
-    set((now) => seenState(now, (n) => n.seq <= throughSeq && inGroup(n), throughSeq >= now.maxSeq ? (g) => g === group : undefined));
   },
 }));
 

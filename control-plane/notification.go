@@ -626,7 +626,7 @@ func (a notificationAPI) listPayload(ctx context.Context, res *resolved) (map[st
 	sourceState := a.drainAgent(ctx, res)
 	cutoff := notificationCutoff()
 	_ = a.store.SweepNotifications(ctx, cutoff)
-	rows, err := a.store.ListNotifications(ctx, res.mv.MembershipID, cutoff, 50)
+	rows, err := a.store.ListNotificationsByGroup(ctx, res.mv.MembershipID, cutoff, 50)
 	if err != nil {
 		return nil, internalErr(err)
 	}
@@ -647,7 +647,7 @@ func (a notificationAPI) listPayload(ctx context.Context, res *resolved) (map[st
 		}
 	}
 	return map[string]any{"items": items, "maxSeq": maxSeq, "unseenCount": unseen,
-		// The list is cut at its newest rows, so a group's count cannot be taken from it.
+		// Each group's rows are cut, so its count cannot be taken from them.
 		"unseenProject": byRoot["project"], "unseenAssistant": byRoot["assistant"], "sourceState": sourceState}, nil
 }
 
@@ -664,28 +664,14 @@ func (a notificationAPI) seen(w http.ResponseWriter, r *http.Request, _ store.Id
 	var in struct {
 		ThroughSeq int64    `json:"throughSeq"`
 		EventIDs   []string `json:"eventIds"`
-		// Group narrows throughSeq to one of the Console's groups.
-		Group string `json:"group"`
 	}
 	if json.NewDecoder(r.Body).Decode(&in) != nil {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
 		return
 	}
-	switch in.Group {
-	case "", "sessions", "project", "assistant":
-	default:
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "unknown group: " + in.Group})
-		return
-	}
 	now := store.NowTS()
 	if in.ThroughSeq > 0 {
-		var err error
-		if in.Group == "" {
-			err = a.store.MarkNotificationsSeenThrough(r.Context(), mv.MembershipID, in.ThroughSeq, now)
-		} else {
-			err = a.store.MarkNotificationGroupSeenThrough(r.Context(), mv.MembershipID, in.Group, in.ThroughSeq, now)
-		}
-		if err != nil {
+		if err := a.store.MarkNotificationsSeenThrough(r.Context(), mv.MembershipID, in.ThroughSeq, now); err != nil {
 			writeAPIErr(w, internalErr(err))
 			return
 		}

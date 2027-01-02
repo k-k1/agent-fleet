@@ -1,8 +1,10 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
+	"slices"
 	"strings"
 )
 
@@ -30,10 +32,10 @@ type UsageNotificationState struct {
 
 type NotificationStore interface {
 	InsertNotification(ctx context.Context, n Notification) error
+	ListNotificationsByGroup(ctx context.Context, membershipID, retainAfter string, perGroup int) ([]Notification, error)
 	ListNotifications(ctx context.Context, membershipID, retainAfter string, limit int) ([]Notification, error)
 	CountUnseenNotifications(ctx context.Context, membershipID, retainAfter string) (int, error)
 	CountUnseenNotificationsByOrigin(ctx context.Context, membershipID, retainAfter string) (map[string]int, error)
-	MarkNotificationGroupSeenThrough(ctx context.Context, membershipID, group string, seq int64, seenAt string) error
 	MarkNotificationsSeenThrough(ctx context.Context, membershipID string, seq int64, seenAt string) error
 	MarkNotificationsSeen(ctx context.Context, membershipID string, eventIDs []string, seenAt string) error
 	SweepNotifications(ctx context.Context, retainBefore string) error
@@ -119,6 +121,34 @@ func (s *SQL) CountUnseenNotificationsByOrigin(ctx context.Context, membershipID
 	return out, rows.Err()
 }
 
+// ListNotificationsByGroup is up to perGroup rows of each of the Console's groups, the unseen ones
+// first, newest first overall. One cut over all rows would let a busy group push another's waiting
+// question out of the list.
+func (s *SQL) ListNotificationsByGroup(ctx context.Context, membershipID, retainAfter string, perGroup int) ([]Notification, error) {
+	var out []Notification
+	for _, where := range []string{notificationGroup + `='project'`, notificationGroup + `='assistant'`, notificationGroup + ` NOT IN ('project','assistant')`} {
+		rows, err := s.db.QueryContext(ctx, notificationCols+` WHERE membership_id=? AND created_at>=? AND `+where+
+			` ORDER BY CASE WHEN seen_at='' THEN 0 ELSE 1 END, seq DESC LIMIT ?`, membershipID, retainAfter, perGroup)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			n, err := scanNotification(rows)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, n)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		rows.Close()
+	}
+	slices.SortFunc(out, func(a, b Notification) int { return cmp.Compare(b.Seq, a.Seq) })
+	return out, nil
+}
+
 func (s *SQL) CountUnseenNotifications(ctx context.Context, membershipID, retainAfter string) (int, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM notification WHERE membership_id=? AND created_at>=? AND seen_at=''`, membershipID, retainAfter).Scan(&n)
@@ -127,19 +157,6 @@ func (s *SQL) CountUnseenNotifications(ctx context.Context, membershipID, retain
 
 func (s *SQL) MarkNotificationsSeenThrough(ctx context.Context, membershipID string, seq int64, seenAt string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE notification SET seen_at=? WHERE membership_id=? AND seq<=? AND seen_at=''`, seenAt, membershipID, seq)
-	return err
-}
-
-// MarkNotificationGroupSeenThrough is MarkNotificationsSeenThrough for one of the Console's groups:
-// project, assistant, or sessions (every other row).
-func (s *SQL) MarkNotificationGroupSeenThrough(ctx context.Context, membershipID, group string, seq int64, seenAt string) error {
-	where := notificationGroup + `=?`
-	args := []any{seenAt, membershipID, seq, group}
-	if group == "sessions" {
-		where = notificationGroup + ` NOT IN ('project','assistant')`
-		args = args[:3]
-	}
-	_, err := s.db.ExecContext(ctx, `UPDATE notification SET seen_at=? WHERE membership_id=? AND seq<=? AND seen_at='' AND `+where, args...)
 	return err
 }
 

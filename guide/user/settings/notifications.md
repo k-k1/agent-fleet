@@ -17,8 +17,8 @@ The bell on the top bar keeps the last 7 days of notifications. The row under it
 
 - A project's notification, from its coordinator or a session below it, starts with the project's name.
 - "**Sessions**" holds everything that is neither a project's nor the Assistant's, workspace notices included.
-- "**Mark all as read**" marks what the chosen button shows, and nothing else.
-- The list holds the 50 newest notifications; a count can include older ones.
+- With "**Sessions**", "**Projects**" or "**Assistant**" chosen, "**Mark all as read**" marks the rows on screen and nothing else. With "**All**" it marks every notification.
+- The list holds up to 50 notifications of each of the three, the unread ones first. If more than 50 are unread, the rest appear as you mark these read.
 
 ## Set up notifications
 

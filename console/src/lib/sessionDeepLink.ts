@@ -11,9 +11,10 @@
 // `tenant` of the hand-off message). A session name is only unique within a tenant, so a link that
 // names one opens the session only while that tenant is the active one; it never falls back to a
 // same-named session of another tenant.
-import { api, getTenant, isTransientErr } from "../core/api/client.ts";
+import { api, getTenant, getUser, isTransientErr } from "../core/api/client.ts";
 import { pushStamp } from "../core/push/events.ts";
 import { foldScopeKey } from "./foldStore.ts";
+import { isSignedOutElsewhere } from "./memberStore.ts";
 import { setLandingTenantHint, useTenantStore } from "../core/store/tenant.ts";
 import { useSessionsStore } from "../features/sessions/store.ts";
 import { useLayoutStore } from "../layout/store.ts";
@@ -50,15 +51,16 @@ export function consumeSessionDeepLink(): void {
   else openSessionByName(name, tenant);
 }
 
-/** Opens the Assistant's view once the layout is loaded (before that, loading would replace the pane)
- *  and, for a link that names one, once that tenant is the active one. Gives up after ~90 s, or when a
- *  later link arrived. */
+/** Opens the Assistant's view once the layout on screen is the current user's and tenant's: a layout
+ *  loaded later (at boot, or right after a switch of tenant) would replace the pane. A link that
+ *  names a tenant also waits for that one. Gives up after ~90 s, or when a later link arrived. */
 export function openAssistantWhenReady(tenant = "", link = ++latestLink): void {
   const deadline = Date.now() + 90_000;
   const tick = () => {
     if (link !== latestLink) return;
     const here = !tenant || (useTenantStore.getState().tenant === tenant && getTenant() === tenant);
-    if (here && useLayoutStore.getState().hydrated) openAssistantMain();
+    const { hydrated, owner } = useLayoutStore.getState();
+    if (here && hydrated && owner?.tenant === getTenant() && owner.user === getUser()) openAssistantMain();
     else if (Date.now() < deadline) setTimeout(tick, 500);
   };
   tick();
@@ -181,6 +183,8 @@ export function listenPushOpen(): void {
     // that old tab opening a same-named session of its own tenant.
     const view = e.data?.type === "af-open-view" && e.data.view === "assistant";
     if (!view && e.data?.type !== "af-open-session" && e.data?.type !== "af-open-tenant-session") return;
+    // A tab under the signed-out cover cannot act on it; unanswered, the worker opens a new window.
+    if (isSignedOutElsewhere()) return;
     // Acknowledge first: the worker opens a new window when no page answers.
     e.ports?.[0]?.postMessage("ok");
     const tenant = typeof e.data.tenant === "string" ? e.data.tenant : "";

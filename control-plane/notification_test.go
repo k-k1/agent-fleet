@@ -134,11 +134,11 @@ func TestListNotificationsByGroup(t *testing.T) {
 	}
 	add("a", "assistant", false, "")
 	add("p", "project", true, "Fleet")
-	for i := range 50 {
+	for i := range 60 {
 		add("o"+strconv.Itoa(i), "", false, "")
 	}
 	counts, err := st.CountUnseenNotificationsByOrigin(ctx, m.ID, "")
-	if err != nil || counts["project"] != 1 || counts["assistant"] != 1 || counts["own"] != 50 {
+	if err != nil || counts["project"] != 1 || counts["assistant"] != 1 || counts["own"] != 60 {
 		t.Fatalf("%v %v", counts, err)
 	}
 	rows, err := st.ListNotifications(ctx, m.ID, "", 100)
@@ -155,21 +155,32 @@ func TestListNotificationsByGroup(t *testing.T) {
 	if o := got["o0"]; o.OriginRoot != "" || o.OriginChild {
 		t.Errorf("%+v", o)
 	}
-	// One group's rows are marked and no other's; an older Agent's Assistant message is the Assistant's.
+	// A busy group does not push another's rows out of the list, an older Agent's Assistant message is
+	// the Assistant's, and an unseen row comes before newer seen ones of its group.
 	n := store.Notification{EventID: "old", MembershipID: m.ID, Kind: "assistant-message", Payload: "{}", CreatedAt: store.NowTS()}
 	if err := st.InsertNotification(ctx, n); err != nil {
 		t.Fatal(err)
 	}
-	for _, step := range []struct {
-		group                    string
-		sessions, project, asked int
-	}{{"assistant", 50, 1, 0}, {"sessions", 0, 1, 0}, {"project", 0, 0, 0}} {
-		if err := st.MarkNotificationGroupSeenThrough(ctx, m.ID, step.group, 1<<40, store.NowTS()); err != nil {
-			t.Fatal(err)
+	var newest []string
+	for i := 10; i < 60; i++ {
+		newest = append(newest, "o"+strconv.Itoa(i))
+	}
+	if err := st.MarkNotificationsSeen(ctx, m.ID, newest, store.NowTS()); err != nil {
+		t.Fatal(err)
+	}
+	byGroup, err := st.ListNotificationsByGroup(ctx, m.ID, "", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	has := map[string]bool{}
+	for i, n := range byGroup {
+		has[n.EventID] = true
+		if i > 0 && byGroup[i-1].Seq < n.Seq {
+			t.Fatal("not newest first")
 		}
-		c, _ := st.CountUnseenNotificationsByOrigin(ctx, m.ID, "")
-		if c["own"] != step.sessions || c["project"] != step.project || c["assistant"] != step.asked {
-			t.Fatalf("%s: %v", step.group, c)
-		}
+	}
+	// a, p, old, and 50 of the ordinary rows: the 10 unseen old ones and the 40 newest seen.
+	if len(byGroup) != 53 || !has["a"] || !has["p"] || !has["old"] || !has["o0"] || !has["o59"] || has["o10"] {
+		t.Fatalf("%d %v", len(byGroup), has)
 	}
 }

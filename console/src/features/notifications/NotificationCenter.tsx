@@ -33,20 +33,27 @@ export function NotificationCenter() {
   const [filter, setFilter] = useState<Filter>("all");
   const logItems = useToastLog((st) => st.items);
   useDismiss(ref, open, () => setOpen(false));
+  const focused = useRef(false);
   // Keyboard selection: once the center opens, focus the first row and let ↑/↓ (Home/End)
   // rove between rows; Enter activates the focused notification natively (each row is a
   // button — Ctrl/⌘+Enter opens it in a new pane, handled in FleetRow). Escape closes via
   // useDismiss. Log rows are made focusable so they're reachable in the sweep too.
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      focused.current = false;
+      return;
+    }
     const list = ref.current?.querySelector<HTMLElement>(".notification-list");
     if (!list) return;
     const rowsOf = () => Array.from(list.querySelectorAll<HTMLElement>(".notification-item"));
     for (const el of rowsOf()) if (el.tagName !== "BUTTON") el.tabIndex = 0;
-    // Focus the first row on open, but don't yank focus back to the top if the user is
-    // already roving (a new notification arriving mid-navigation would otherwise reset it).
+    // Focus the first row on open. After that only a lost focus (its row went away) is put back:
+    // a filter button keeps it, and a reader keeps their row when a new one arrives.
     const raf = requestAnimationFrame(() => {
-      if (!list.contains(document.activeElement)) rowsOf()[0]?.focus();
+      const first = rowsOf()[0];
+      if (!first) return;
+      if (!focused.current ? !list.contains(document.activeElement) : document.activeElement === document.body) first.focus();
+      focused.current = true;
     });
     const onKey = (e: KeyboardEvent) => {
       const l = rowsOf();
@@ -85,7 +92,8 @@ export function NotificationCenter() {
   const markAllSeen = () => {
     // Under a filter, only what the filter shows: marking what is hidden would be a surprise.
     if (filter !== "all") {
-      void useNotificationStore.getState().markGroupSeen(filter);
+      // By id: exactly the rows on screen, whatever the Control Plane's version.
+      void useNotificationStore.getState().markSeen(undefined, items.filter((n) => !n.seen && notificationGroup(n) === filter).map((n) => n.id));
       return;
     }
     if (maxSeq) void useNotificationStore.getState().markSeen(maxSeq);
@@ -138,9 +146,10 @@ export function NotificationCenter() {
         {FILTERS.map(([f, label]) => {
           const n = f === "all" ? unseen : byGroup[f];
           return <Button key={f} className="notification-filter-btn"
-            aria-pressed={filter === f} onClick={() => setFilter(f)}>
+            aria-pressed={filter === f} onClick={() => setFilter(f)}
+            aria-label={n > 0 ? `${tr(label)}, ${tr("noti.filter_unread", { n })}` : undefined}>
             <span>{tr(label)}</span>
-            {n > 0 && <span className="notification-filter-count" aria-label={tr("noti.filter_unread", { n })}>{n > 99 ? "99+" : n}</span>}
+            {n > 0 && <span className="notification-filter-count">{n > 99 ? "99+" : n}</span>}
           </Button>;
         })}
       </div>

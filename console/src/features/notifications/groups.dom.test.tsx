@@ -62,21 +62,42 @@ describe("the notification center by group", () => {
     expect(rows()).toBe(1);
   });
 
-  it("marks only the shown group as read", async () => {
+  it("marks only the shown group's rows as read, by id", async () => {
     await click(filters()[2]);
     await click(host.querySelector(".notification-readall")!);
-    expect(apiJSON.mock.calls).toEqual([["api/notifications/seen", "POST", { throughSeq: 3, group: "project" }]]);
+    // No seq and no group name: a Control Plane of any version marks these rows and no other.
+    expect(apiJSON.mock.calls).toEqual([["api/notifications/seen", "POST", { throughSeq: undefined, eventIds: ["e3"] }]]);
     const s = useNotificationStore.getState();
     expect(s.items.map((n) => n.seen)).toEqual([true, false, false]);
-    expect(unseenByGroup(s)).toEqual({ sessions: 7, project: 0, assistant: 1 });
-    expect(s.unseenCount).toBe(8);
+    expect(unseenByGroup(s)).toEqual({ sessions: 7, project: 3, assistant: 1 });
+    expect(s.unseenCount).toBe(11);
   });
 
-  it("sends an older Control Plane the ids, since it would mark everything by seq", async () => {
-    await act(async () => useNotificationStore.setState({ unseenCount: 3, unseenProject: undefined, unseenAssistant: undefined }));
-    await click(filters()[1]);
-    await click(host.querySelector(".notification-readall")!);
-    expect(apiJSON.mock.calls).toEqual([["api/notifications/seen", "POST", { throughSeq: undefined, eventIds: ["e1"] }]]);
-    expect(unseenByGroup(useNotificationStore.getState())).toEqual({ sessions: 0, project: 1, assistant: 1 });
+  it("drops an answer that lands after the store was reset for another tenant", async () => {
+    let answer!: (v: object) => void;
+    apiJSON.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    const pending = useNotificationStore.getState().markSeen(3);
+    await act(async () => {
+      useNotificationStore.getState().reset();
+      useNotificationStore.setState({ items: [row(1)], maxSeq: 1, unseenCount: 1 });
+      answer({});
+      await pending;
+    });
+    expect(useNotificationStore.getState().items[0].seen).toBe(false);
+    expect(useNotificationStore.getState().unseenCount).toBe(1);
+  });
+
+  it("leaves the focus on the filter that was pressed, and reads its count out", async () => {
+    const frame = () => act(async () => void (await new Promise((r) => requestAnimationFrame(() => r(0)))));
+    await frame();
+    expect(document.activeElement?.classList.contains("notification-item")).toBe(true);
+    const project = filters()[2] as HTMLButtonElement;
+    expect(project.getAttribute("aria-label")).toBe("Projects, 4 unread");
+    await act(async () => {
+      project.focus();
+      project.click();
+    });
+    await frame();
+    expect(document.activeElement).toBe(project);
   });
 });
