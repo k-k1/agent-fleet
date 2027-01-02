@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -88,19 +89,26 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sid := session.UUID(meta.Dir, name)
-	lines, jpath, jmatched := claude.TranscriptPoll(sid)
+	// What the session said before a reset (/clear) stands above what it says now, in one numbering.
+	// Whole-transcript figures below are of the current conversation.
+	claude.SaveUnsaved(sid)
+	lines, jpath, jmatched, hist := claude.ReadHistory(sid, true)
 	// A just-forked session's OWN jsonl isn't materialized until claude finishes copying
 	// the source conversation (buildProgram runs --fork-session on first launch).
 	// Until then, show the source's history (identical up to the fork point) instead of an
 	// empty chat. Served as a reset with an out-of-range cursor, so the first poll that
 	// sees the fork's own jsonl trips the `since > len(lines)` reset below and swaps to it.
 	forkPreview := false
-	if meta.ForkFrom != "" && !claude.HasConversation(lines) {
+	// A fork that was reset has its own conversations, empty as the current one may be.
+	if meta.ForkFrom != "" && !claude.HasConversation(lines) && !claude.HasReset(sid) {
 		if srcLines, srcPath, srcMatched := claude.TranscriptPoll(meta.ForkFrom); claude.HasConversation(srcLines) {
 			lines, jpath, jmatched = srcLines, srcPath, srcMatched
 			forkPreview = true
+			hist = claude.History{Lines: srcLines}
 		}
 	}
+	current := lines
+	lines = hist.Lines
 	// Resolve which window [lo,hi) of lines to return and how the client treats it. cursor
 	// is normally the new line count; firstLine (>=0) marks a windowed read whose oldest
 	// line the client needs, to page further back. See docs/decisions/0009.
@@ -108,8 +116,8 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 	cursor := len(lines)
 	lo, hi := since, len(lines)
 	firstLine := -1
-	agg := claude.ReadAggregates(jpath, lines)
-	rewound := agg.Rewound
+	agg := claude.ReadAggregates(jpath, current)
+	rewound := hist.Rewound(agg.Rewound, nil)
 	// resume: the client appends these turns to the ones it holds and comes back from the cursor.
 	// Every other window is one the client pages back from, or takes whole.
 	resume := false
@@ -128,7 +136,7 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 		lo, hi = 0, len(lines)
 		reset = true
 		cursor = forkPreviewCursor
-	case len(lines) == 0 && alive && since > 0:
+	case len(current) == 0 && alive && since > hist.Base:
 		// A live session read as empty — almost always transient: a stub was briefly
 		// the newest file, or the log was mid-write during a workflow's heavy
 		// concurrent writes. Do NOT blank the chat: hold the client's cursor and turns
@@ -170,6 +178,12 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 			resume = since > 0
 		}
 	}
+	if firstLine >= 0 {
+		lo = hist.Widen(lo)
+		firstLine = lo
+	}
+	loaded := hist.Load(lo, hi)
+	rewound = hist.Rewound(agg.Rewound, loaded)
 	// A load with no window parameters and a fork preview keep the newest turns and page nothing back,
 	// so the collector may stop at the text budget instead of parsing the whole file into turns. Every
 	// other read needs the turns it leaves out, to say where to read on.
@@ -178,6 +192,7 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 		collect = claude.CollectTurnsHidingNewest
 	}
 	turns := collect(lines, lo, hi, rewound)
+	hist.StripForkAnchors(turns)
 	// A page of older history, or a fork's preview of its source: the client never asks for these
 	// lines again, so nothing can be held back from them for a later poll.
 	neverReread := forkPreview || r.URL.Query().Get("before") != ""
@@ -185,24 +200,33 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 	tagInjectedTurns(name, turns) // Source=operator/discord/… on injected user turns (docs/log/30 ②, docs/log/37 P2a)
 	mt := jsonlMtime(jpath)       // hoisted: also feeds the title-suggestion idle check below
 	if uiprefs.AutoTitleSuggest() && meta.Title == "" && meta.SuggestedTitle == "" &&
-		!meta.SuggestedTitleDismissed && time.Since(mt) >= titleIdleThreshold && titleGenReady(name, len(lines)) {
+		!meta.SuggestedTitleDismissed && time.Since(mt) >= titleIdleThreshold && titleGenReady(name, len(current)) {
 		// Full-transcript parse — expensive, so only reached once the cheap field/idle/backoff
 		// checks above pass; without the idle one, every poll of a working session without a title
 		// parsed all of it for nothing. Once Title/SuggestedTitle/Dismissed settle, this line never
 		// runs again for this session (see docs/decisions/0009 on why the windowed
 		// `turns` above can't be reused here: it's an incremental slice after the first poll).
-		maybeSuggestTitle(name, claude.CollectTurns(lines, 0, len(lines)), time.Since(mt), len(lines))
+		maybeSuggestTitle(name, claude.CollectTurns(current, 0, len(current)), time.Since(mt), len(current))
 	}
 	// Whole-transcript answers for AskUserQuestion/ExitPlanMode/Agent, keyed by tool_use
 	// id. claude writes an interaction tool_use at ASK time; its answer can land in a later
 	// poll whose window no longer re-emits that turn, so the windowed `turns` above may
 	// carry it unanswered. The Console patches the answer onto the already-held turn by qid.
 	answers := agg.Answers
+	if len(loaded) > 0 {
+		answers = maps.Clone(answers)
+		if answers == nil {
+			answers = map[string]claude.InteractionAnswer{}
+		}
+		for _, seg := range loaded {
+			maps.Copy(answers, claude.ReadAggregates(seg.Path, seg.Lines).Answers)
+		}
+	}
 	// Pending question/plan/permission — built aside (not straight into resp) because the
 	// de-duplication below needs to know what was surfaced, and may withdraw it.
 	pending := map[string]any{}
 	if alive {
-		sweepAnsweredPermission(sid, name, lines)
+		sweepAnsweredPermission(sid, name, current)
 	}
 	permTok := permissionToken(sid) // taken before the payload is read (surfacePermissionPrompt)
 	hookPlan := surfacePendingPayloads(pending, sid, state, agg.Settled)
@@ -277,7 +301,7 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 		// and how many <sid>.jsonl matched (>1 means siblings exist — the newest wins).
 		// Lets us confirm from real data whether the file is found and growing, vs a
 		// message merely queued in the TUI (uncommitted).
-		"jsonlPath": jpath, "jsonlLines": len(lines),
+		"jsonlPath": jpath, "jsonlLines": len(current),
 		"jsonlMtime": mt.Format(time.RFC3339), "jsonlMatches": len(jmatched),
 	}
 	if meta.SuggestedTitle != "" && !meta.SuggestedTitleDismissed {
@@ -311,11 +335,11 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 	// the turns sent alongside are a window, so anything derived from them would
 	// undercount. jsonl lines are immutable once written, so all of them are foldable.
 	var head []byte
-	if len(lines) > 0 {
-		head = lines[0]
+	if len(current) > 0 {
+		head = current[0]
 	}
-	files := sessionFileTouches(name, meta.Dir, jpath, fileAggHead(head), len(lines), len(lines),
-		func(from, to int) []transcript.FileEdit { return claude.CollectFileEdits(lines[:to], from) },
+	files := sessionFileTouches(name, meta.Dir, jpath, fileAggHead(head), len(current), len(current),
+		func(from, to int) []transcript.FileEdit { return claude.CollectFileEdits(current[:to], from) },
 	)
 	// answers / tasks / files are the three WHOLE-TRANSCRIPT aggregates: recomputed on every poll,
 	// identical on nearly all of them, and the bulk of what a poll carries (measured on real
@@ -350,7 +374,7 @@ func HandleSessionMessages(w http.ResponseWriter, r *http.Request) {
 	// The reply claude is still writing (#1250): what the MessageDisplay hook has flushed and
 	// the transcript does not show yet. See session_livetext.go.
 	if wantsLiveReply(r, alive, state) {
-		if txt := liveReplyText(sid, lines, time.Now(), state == "working"); txt != "" {
+		if txt := liveReplyText(sid, current, time.Now(), state == "working"); txt != "" {
 			resp["liveText"] = txt
 		}
 	}

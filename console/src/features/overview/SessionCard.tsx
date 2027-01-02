@@ -154,7 +154,7 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
   const budgetStopped = !s.alive && !!s.spendCapHitAt;
   const ords = rail ? opens : [];
   const hasIcons = !!(s.locked || awake || (s.alive && s.stopAfterTurnAt) || budgetStopped || isShared);
-  const where = !rail || showPlace || !!wt || !!level || !!repo?.integration || !!s.branchDrift || hasIcons || ords.length > 0;
+  const where = !rail || showPlace || !!wt || !!level || !!s.conversationUnsaved || !!repo?.integration || !!s.branchDrift || hasIcons || ords.length > 0;
 
   // newPane = the modifier was held (or the wheel was clicked): open in another pane whatever
   // the screen. Without it, `beside` decides.
@@ -310,6 +310,14 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
         )}
         <span className="ovw-where-main">
         {(!rail || showPlace) && <span className="ovw-project">{project || folder || tr("pj.other_sessions")}</span>}
+        {s.conversationUnsaved && (
+          <span
+            className="ui-badge ovw-level"
+            title={tr(s.conversationUnsaved === "lost" ? "mirror.conversation_lost" : "mirror.conversation_pending")}
+          >
+            {tr("mirror.conversation_unsaved")}
+          </span>
+        )}
         {level && (
           <span className="ui-badge ovw-level" title={level}>
             {level}

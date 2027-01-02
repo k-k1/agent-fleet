@@ -9,7 +9,7 @@
 // SharedSessionView (recipient) differ only in the TranscriptCaps they hand in.
 
 import type { ReactNode } from "react";
-import { CompactBlock, ContextLine } from "./blocks.tsx";
+import { CompactBlock, ContextLine, ResetDivider } from "./blocks.tsx";
 import { MarkLayer } from "./MarkLayer.tsx";
 import { TranscriptTurn } from "./TranscriptTurn.tsx";
 import { ctxSizeAfter, ctxSizeBefore } from "./model.ts";
@@ -114,7 +114,9 @@ export function TranscriptView({
     }
     if (ctx) prevCtx = ctx;
     els.push(
-      g.compact ? (
+      g.reset ? (
+        <ResetDivider key={g.idx} turn={g} />
+      ) : g.compact ? (
         <CompactBlock
           key={g.idx}
           turn={g}

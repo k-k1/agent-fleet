@@ -1,12 +1,14 @@
 package sessionx
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"os"
 	"strconv"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
@@ -69,16 +71,51 @@ type sessionStartContext struct {
 	AdditionalContext string `json:"additionalContext"`
 }
 
+// blockAfterReset is the block for a conversation that starts empty in the same session (/clear):
+// whoever has one after a compaction gets one here, a coordinator's composed from what the project
+// says now. keep stores it, so that a later compaction presents the same one.
+func blockAfterReset(name string, keep bool) (string, error) {
+	stored, err := blockAfterCompaction(name)
+	if stored == "" || err != nil {
+		return "", err
+	}
+	m, ok := session.ReadMeta(name)
+	if !ok {
+		return "", nil
+	}
+	if is, err := isCoordinator(m); !is || err != nil {
+		return stored, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, block, err := projectx.ForCoordinator(ctx, m.ProjectID)
+	if err != nil {
+		log.Printf("compose the project again for %s, presenting the one it started with: %v", name, err)
+		return stored, nil
+	}
+	if keep {
+		if p, found := projectPrompts.Read(name); found && p.Block != block {
+			p.Block = block
+			if err := projectPrompts.Write(name, p); err != nil {
+				log.Printf("keep the project block of %s: %v", name, err)
+			}
+		}
+	}
+	return block, nil
+}
+
 // RunProjectBlockHook is `workspace-agent session-project-block <n>`, claude's SessionStart hook of a
-// coordinator: after a compaction it prints part n of the block. It prints nothing it is not sure
+// coordinator: after a compaction or a reset it prints part n of the block. It prints nothing it is not sure
 // about, and never fails: a hook's error is shown to the member.
 func RunProjectBlockHook(args []string) {
 	in := decodeHookStdin()
-	if len(args) != 1 || in.source != "compact" {
+	// "startup" and "resume" are hooked only to the launch of a conversation that a reset started and
+	// that does not hold the block yet.
+	if len(args) != 1 || (in.source != "compact" && in.source != "clear" && in.source != "startup" && in.source != "resume") {
 		return
 	}
 	n, err := strconv.Atoi(args[0])
-	sid := claude.NormalizeHookSID(in.sessionID)
+	sid := claude.NormalizeHookStartSID(in.sessionID, in.source)
 	if err != nil || n < 0 || sid == "" {
 		return
 	}
@@ -86,7 +123,13 @@ func RunProjectBlockHook(args []string) {
 		if session.UUID(m.Dir, m.Name) != sid {
 			continue
 		}
-		block, err := blockAfterCompaction(m.Name)
+		var block string
+		switch {
+		case in.source == "compact":
+			block, err = blockAfterCompaction(m.Name)
+		case in.source == "clear" || claude.NeedsBlock(sid, in.sessionID):
+			block, err = blockAfterReset(m.Name, n == 0)
+		}
 		if err != nil {
 			log.Printf("present the project again to %s: %v", m.Name, err)
 			return
