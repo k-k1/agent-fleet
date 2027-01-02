@@ -124,11 +124,30 @@ describe("opening a coordinator by name", () => {
     expect(shape()).toEqual([["lead"]]);
   });
 
+  it("leaves a lone raw terminal where it is and opens the project beside it", () => {
+    set(layout("split", 0, [terminal("p0", "lead", false)]));
+    open.openSessionFromList(lead, false, true);
+    expect(shape()).toEqual([["lead"], ["project:prj_1"]]);
+  });
+
   it("takes a hidden tab of the session too", () => {
     set(layout("tabs", 0, [file("p0"), terminal("p1", "lead")]));
     openProject("prj_1");
     expect(shape()).toEqual([["file", "project:prj_1"]]);
     expect(activeKind()).toBe("project");
+  });
+});
+
+describe("the menu's own pane on a phone", () => {
+  it("brings the pane it has in a hidden column forward", () => {
+    // A layout made on a desktop: the project on the left, the raw terminal on the right.
+    set(layout("split", 0, [{ ...file("p0"), content: { kind: "project", projectId: "prj_1" } }], [terminal("p1", "lead", false)]));
+    const phone = vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList);
+    open.openSessionOwnPane("lead");
+    const l = useLayoutStore.getState().layout;
+    expect(l.cols[0].cells[0].views[0]).toMatchObject({ session: "lead", content: { kind: "terminal", chat: true } });
+    expect(l.activeCellId).toBe(l.cols[0].cells[0].id);
+    phone.mockRestore();
   });
 });
 
@@ -166,6 +185,16 @@ describe("a push tap that has to wait for the projects", () => {
     useSessionsStore.setState({ sessions: [sess("lead")], owner: foldScopeKey() });
     await tick(PROJECTS_WAIT_MS);
     expect(shape()).toEqual([[]]);
+  });
+
+  it("is dropped for a later link whose session is not listed yet", async () => {
+    openSessionByName("lead");
+    openSessionByName("late");
+    await answered();
+    expect(shape()).toEqual([[]]);
+    useSessionsStore.setState({ sessions: [lead, sess("late")] });
+    await tick(1000);
+    expect(shape()).toEqual([["late"]]);
   });
 
   it("is dropped for a later link", async () => {

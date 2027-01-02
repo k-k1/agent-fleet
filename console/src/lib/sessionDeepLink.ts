@@ -46,6 +46,8 @@ export function consumeSessionDeepLink(): void {
 
 /** How long a link waits for the projects before the session opens as any other. */
 export const PROJECTS_WAIT_MS = 5_000;
+/** Links are ordered by when they arrived: a later one supersedes an earlier one that still waits
+ *  for its tenant, its session list or its projects, whichever answers first. */
 let latestLink = 0;
 
 const place = (l: Layout): string => {
@@ -56,8 +58,7 @@ const place = (l: Layout): string => {
 /** Opens after `read`, or after PROJECTS_WAIT_MS, whichever is first, and once. The request is
  *  dropped when by then the member went somewhere else, changed tenant, or followed a later link:
  *  a slow answer must not take over the pane. */
-function openWhenRead(read: Promise<void>, go: () => void): void {
-  const mine = ++latestLink;
+function openWhenRead(read: Promise<void>, link: number, go: () => void): void {
   const scope = foldScopeKey();
   let moved = false;
   // The first load of a layout, at boot or for another owner, is not a navigation.
@@ -70,7 +71,7 @@ function openWhenRead(read: Promise<void>, go: () => void): void {
     done = true;
     clearTimeout(timer);
     unsubscribe();
-    if (!moved && mine === latestLink && foldScopeKey() === scope) go();
+    if (!moved && link === latestLink && foldScopeKey() === scope) go();
   };
   const timer = setTimeout(finish, PROJECTS_WAIT_MS);
   void read.then(finish, finish);
@@ -86,22 +87,21 @@ function openWhenRead(read: Promise<void>, go: () => void): void {
  *  out and the tenant did not move: then it is the freshest list there is, it is published, and the
  *  pane is opened from the store it just filled (the pane looks the session's studio up there). A
  *  request that hangs is given up on after 10 s and asked again. */
-export function openSessionByName(name: string, tenant = ""): void {
+export function openSessionByName(name: string, tenant = "", link?: number): void {
   if (!/^[A-Za-z0-9_-]{1,40}$/.test(name)) return;
+  const order = link ?? ++latestLink;
   const open = (kind: string) => {
     const go = () => (agentOf(kind).caps.chat ? openSessionChat : openSessionTerminal)(name);
     const read = readCoordinatedProject(name);
-    if (read) openWhenRead(read, go);
-    else {
-      latestLink++;
-      go();
-    }
+    if (read) openWhenRead(read, order, go);
+    else go();
   };
   const deadline = Date.now() + 90_000;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let done = false;
   if (!tenant) {
     const plain = () => {
+      if (order !== latestLink) return;
       const s = useSessionsStore.getState().sessions.find((x) => x.name === name);
       if (s) return open(s.kind);
       if (Date.now() < deadline) setTimeout(plain, 1000);
@@ -113,7 +113,7 @@ export function openSessionByName(name: string, tenant = ""): void {
   let seq = 0;
   const tick = () => {
     if (done) return;
-    if (Date.now() >= deadline) {
+    if (Date.now() >= deadline || order !== latestLink) {
       done = true;
       return;
     }
@@ -136,7 +136,7 @@ export function openSessionByName(name: string, tenant = ""): void {
       }
       // A page that was suspended wakes with an answer ahead of the tick that would have expired the
       // link: past the limit the answer is not used.
-      if (done || mine !== seq || Date.now() >= deadline) return;
+      if (done || mine !== seq || order !== latestLink || Date.now() >= deadline) return;
       busyUntil = 0;
       // Any list published meanwhile (a frame, the poll, or this tab archiving the session and
       // re-reading) is newer than this answer: it is not used, and the next tick asks again.
@@ -181,11 +181,13 @@ async function membershipsKnown(): Promise<boolean> {
 /** A push belongs to the tenant of the membership it was sent to, which may not be the one this
  *  tab shows: switch to it first when the person is a member there and the switch is not declined. */
 async function openPushTarget(name: string, tenant: string): Promise<void> {
+  const link = ++latestLink;
   if (tenant && useTenantStore.getState().tenant !== tenant) {
-    if (!(await membershipsKnown())) return;
+    // A later tap also means no switch of tenant for this one.
+    if (!(await membershipsKnown()) || link !== latestLink) return;
     if (!useTenantStore.getState().tenants.some((t) => t.slug === tenant)) return;
     await useTenantStore.getState().select(tenant);
     if (useTenantStore.getState().tenant !== tenant) return;
   }
-  openSessionByName(name, tenant);
+  openSessionByName(name, tenant, link);
 }

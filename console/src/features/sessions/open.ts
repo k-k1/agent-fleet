@@ -7,7 +7,9 @@
 // read-only history.
 import { sessionOpenable } from "./sessionOpenable.ts";
 import { useLayoutStore } from "../../layout/store.ts";
-import { activeCell, activePane, allCells } from "../../layout/ops.ts";
+import { activeCell, activePane, allCells, bringForward, openActive } from "../../layout/ops.ts";
+import { mobileMatches } from "../../lib/device.ts";
+import { closeNavDrawer } from "../../app/useNavDrawer.ts";
 import { reconnectSession } from "../../terminal/service.ts";
 import { agentOf } from "../../agents/registry.ts";
 import { getSettings } from "../../lib/settings.ts";
@@ -38,9 +40,16 @@ function openHostOf(name: string, { split = false, studio, byKeyboard = false }:
   return true;
 }
 
-/** The session's own pane on purpose, for a coordinator that would otherwise open its project. */
+const ownPane = (name: string) => ({ content: { kind: "terminal" as const, chat: true }, session: name });
+
+/** The session's own pane on purpose, for a coordinator that would otherwise open its project. The
+ *  pane it has already can sit in a column that a phone hides, and is brought forward. */
 export function openSessionOwnPane(name: string): void {
-  useLayoutStore.getState().openTarget({ content: { kind: "terminal", chat: true }, session: name });
+  const { layout, commit } = useLayoutStore.getState();
+  let next = openActive(layout, ownPane(name));
+  if (mobileMatches()) next = bringForward(next, layout.activeCellId);
+  if (JSON.stringify(next) === JSON.stringify(layout)) closeNavDrawer();
+  commit(next);
 }
 
 export function openSessionTerminal(name: string): void {
@@ -61,7 +70,7 @@ export function openSessionTerminalSplit(name: string): void {
 // history shows read-only without resuming ("resume and continue" resumes explicitly).
 export function openSessionChat(name: string): void {
   if (openHostOf(name)) return;
-  openSessionOwnPane(name);
+  useLayoutStore.getState().openTarget(ownPane(name));
 }
 
 export function openSessionChatSplit(name: string): void {
@@ -76,7 +85,8 @@ export function openSessionChatSplit(name: string): void {
 // session of the active pane, and the project's pane has none to rotate from.
 export function openSessionDefault(s: Session): void {
   if (s.studio && openHostOf(s.name, { studio: s.studio })) return;
-  (agentOf(s.kind).caps.chat ? openSessionOwnPane : openSessionTerminal)(s.name);
+  if (agentOf(s.kind).caps.chat) useLayoutStore.getState().openTarget(ownPane(s.name));
+  else openSessionTerminal(s.name);
 }
 
 // openSessionFromList — where a row from a list opens. The destination depends on whether

@@ -381,10 +381,20 @@ export function dropSplitTab(l: Layout, viewId: string, refCellId: string, dir: 
   return { ...next, cols: next.cols.map((c) => c.id === refCol.id ? { ...c, rowRatio: 0.5, cells: [...c.cells, cell] } : c), activeCellId: cell.id };
 }
 
+/** A phone shows the first column only: brings the active cell into it, changing places with the
+ *  cell that was active there (`wasActive`), or its first. */
+export function bringForward(l: Layout, wasActive: string): Layout {
+  const cell = activeCell(l);
+  const first = l.cols[0].cells;
+  if (!cell || first.some((c) => c.id === cell.id)) return l;
+  const front = first.find((c) => c.id === wasActive) || first[0];
+  return { ...swapPanes(l, cell.id, front.id), activeCellId: cell.id };
+}
+
 /** Shows a project's pane with the conversation of its coordinator. The session's own views leave
  *  mirrors leave the layout, since the pane gives way to them: one is turned into the project's pane
  *  where there is none yet, so the conversation stays where it was read. Its raw terminals stay.
- *  `managed` sessions have no terminal. `phone` brings the pane into the only column a phone shows. */
+ *  A raw terminal is not replaced either. `managed` sessions have no terminal. `phone` brings the pane into the only column a phone shows. */
 export function openProjectPane(
   l: Layout,
   projectId: string,
@@ -412,13 +422,11 @@ export function openProjectPane(
     next = selectView(next, id);
   } else {
     const at = { content: target.content };
-    next = split ? openInNew(next, at, { mobile: phone }) : openActive(next, at);
+    const front = activeView(next);
+    const raw = !!coordinator && front?.content.kind === "terminal" && front.session === coordinator;
+    next = split || raw ? openInNew(next, at, { mobile: phone }) : openActive(next, at);
   }
-  const cell = activeCell(next);
-  const first = next.cols[0].cells;
-  if (!phone || !cell || first.some((c) => c.id === cell.id)) return next;
-  const front = first.find((c) => c.id === l.activeCellId) || first[0];
-  return { ...swapPanes(next, cell.id, front.id), activeCellId: cell.id };
+  return phone ? bringForward(next, l.activeCellId) : next;
 }
 
 export function closeSessionPanes(l: Layout, name: string): Layout {
