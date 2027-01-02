@@ -666,8 +666,15 @@ func (codexChat) Send(ctx context.Context, c *ChatConversation, prompt string) (
 	return reply, nil
 }
 
+// codexChatOffFeatures are the codex features a chat runs without.
+var codexChatOffFeatures = []string{"apps", "plugins", "multi_agent", "image_generation"}
+
 func codexChatBaseArgs() []string {
-	return []string{"-a", "never", "-s", "read-only", "exec", "--json", "--skip-git-repo-check", "--color", "never", "-C", chatWorkdir()}
+	args := []string{"-a", "never", "-s", "read-only"}
+	for _, f := range codexChatOffFeatures {
+		args = append(args, "--disable", f)
+	}
+	return append(args, "exec", "--json", "--skip-git-repo-check", "--color", "never", "-C", chatWorkdir())
 }
 
 // chatCodexHome prepares the chat-only CODEX_HOME — the codex analog of claude's

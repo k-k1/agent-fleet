@@ -18,6 +18,11 @@ Use the "**Assistants**" view in the left pane to chat with an AI without attach
 
 An assistant chat has no working directory and does not create or edit files. For tasks that produce files, such as saving a translation to a new file, start a session instead ([Start a session](../sessions/start.md)).
 
+An opencode or codex chat has a limited set of tools:
+
+- **opencode**: a chat can read the files you hand it and its knowledge directories, search and read the web, and call the MCP servers attached to the assistant. Your own global MCP servers, plugins and global `AGENTS.md` are not loaded into a chat. To use a server there, attach it to the assistant ([Make your own assistant](purpose-assistants.md#make-your-own-assistant)).
+- **codex**: apps, plugins, subagents and image generation are off in a chat.
+
 ## See what waits for you
 
 Click "**Assistant**" at the top of the "**Assistants**" view. The pane has two tabs.
