@@ -19,7 +19,10 @@ import (
 
 // InstallProjectBlock lets the drivers present a coordinator's block after a compaction. Called once
 // at boot.
-func InstallProjectBlock() { agents.ProjectBlock = blockAfterCompaction }
+func InstallProjectBlock() {
+	agents.ProjectBlock = blockAfterCompaction
+	agents.ResetBlock = func(name string) (string, error) { return blockAfterReset(name, true) }
+}
 
 // blockAfterCompaction is the block name was started with, its role included: what the project says
 // now is for new sessions (ADR 0158 decision 7). Only the current coordinator and a repository

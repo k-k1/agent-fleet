@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"errors"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -35,4 +36,39 @@ type TerminalResetter interface {
 	// all that keeps the command from being typed twice.
 	ResetTyped(m session.Meta) (string, error)
 	NoteResetTyped(m session.Meta, conversation string) error
+}
+
+// ManagedResetter is an agent whose Managed conversation is started over by its runtime (ADR 0158).
+type ManagedResetter interface {
+	// ResetState is the conversation the session is in, and why it cannot be reset now.
+	ResetState(m session.Meta) (ResetState, error)
+	// ResetConversation starts an empty conversation in place of from. On an error the session
+	// stays in from.
+	ResetConversation(m session.Meta, from string) error
+}
+
+// ResetState is what a Managed session says about a reset.
+type ResetState struct {
+	Conversation string
+	Empty        bool // nothing was said in it
+	Queued       int  // inputs that wait and go to the next one
+}
+
+// Why a Managed conversation is not reset; anything else reads as not ready.
+var (
+	ErrResetStopped = errors.New("the session is stopped")
+	ErrResetBusy    = errors.New("a turn is running, or input is going in")
+	ErrResetAsking  = errors.New("a question waits for the member")
+	ErrResetChanged = errors.New("the conversation changed")
+)
+
+// ResetBlock composes the project's block for a conversation that starts empty in the same session,
+// "" for a session that has none. Installed by the session layer; nil in a test binary without it.
+var ResetBlock func(name string) (string, error)
+
+// PastConversations is an agent that keeps the conversations a reset left apart from its
+// Transcript, which is the current one alone.
+type PastConversations interface {
+	// WithPast is td with them ahead of it, each closed by a divider, in one numbering.
+	WithPast(m session.Meta, td TranscriptData) TranscriptData
 }

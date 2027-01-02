@@ -522,12 +522,19 @@ func openQuestionTurnRuns(m session.Meta) bool {
 // handleGenericMessages windows the normalized transcript of a non-Claude agent.
 func handleGenericMessages(w http.ResponseWriter, r *http.Request, meta session.Meta, alive bool, state string) {
 	td, _ := AgentOf(meta.Kind).Transcript(meta)
-	all, path := td.Turns, td.Path
-	total := len(all)
+	path := td.Path
 	if uiprefs.AutoTitleSuggest() && meta.Title == "" && meta.SuggestedTitle == "" &&
-		!meta.SuggestedTitleDismissed && titleGenReady(meta.Name, total) {
-		maybeSuggestTitle(meta.Name, all, time.Since(jsonlMtime(path)), total)
+		!meta.SuggestedTitleDismissed && titleGenReady(meta.Name, len(td.Turns)) {
+		maybeSuggestTitle(meta.Name, td.Turns, time.Since(jsonlMtime(path)), len(td.Turns))
 	}
+	// What was said before a reset stands above what is said now. The figures of the whole
+	// transcript below are of the current conversation, the last `current` turns.
+	current := len(td.Turns)
+	if p, ok := AgentOf(meta.Kind).(agents.PastConversations); ok {
+		td = p.WithPast(meta, td)
+	}
+	all := td.Turns
+	total := len(all)
 
 	query := r.URL.Query()
 	window := genericMessageWindow
@@ -583,7 +590,8 @@ func handleGenericMessages(w http.ResponseWriter, r *http.Request, meta session.
 	// held back from the fold: these agents keep appending parts to an already-counted
 	// message (genericMutableTail above), so folding it into the cache would double-count
 	// its edits — it is re-folded into a copy on every poll instead.
-	if total > 0 {
+	if current > 0 {
+		all, total := all[total-current:], current
 		head := all[0].TS + "|" + all[0].AnchorID + "|" + strconv.Itoa(all[0].Idx)
 		stable := total - 1
 		if td.StepIndexed {

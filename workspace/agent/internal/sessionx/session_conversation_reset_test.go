@@ -143,10 +143,16 @@ func TestWhenAResetIsRefused(t *testing.T) {
 	agents.NewSidStore("claude-reset-hook").Remove(session.UUID(e.m.Dir, e.m.Name))
 	e.want(false, resetRefused, resetOutdated, 0)
 
+	opencode := e.m
+	opencode.Kind, opencode.Driver = session.KindOpencode, session.DriverManaged
+	if got := resetConversation(opencode, false, ""); got.Outcome != resetUnsupported || len(e.typed) != 0 {
+		t.Errorf("opencode: %+v", got)
+	}
+	// A Codex coordinator switched to the terminal is told the way back.
 	codex := e.m
-	codex.Kind, codex.Driver = session.KindCodex, session.DriverManaged
-	if got := resetConversation(codex, false, ""); got.Outcome != resetUnsupported || len(e.typed) != 0 {
-		t.Errorf("codex: %+v", got)
+	codex.Kind, codex.Driver = session.KindCodex, ""
+	if got := resetConversation(codex, false, ""); got.Reason != resetUseManaged || len(e.typed) != 0 {
+		t.Errorf("codex in a terminal: %+v", got)
 	}
 	other := session.Meta{Name: "plain", Kind: session.KindClaude, Dir: t.TempDir()}
 	session.WriteMeta(other)
@@ -307,6 +313,43 @@ func TestTheTypingOfAResetHoldsToOnePaneAndOneConversation(t *testing.T) {
 		_, err := typeReset(m, "/clear", func() bool { asked++; return asked <= tc.changesAfter })
 		if !errors.Is(err, errResetChanged) || !slices.Equal(did, tc.want) {
 			t.Errorf("changed after %d looks: %v, did %q", tc.changesAfter, err, did)
+		}
+	}
+}
+
+type fakeManagedReset struct {
+	state agents.ResetState
+	err   error
+	from  []string
+}
+
+func (f *fakeManagedReset) ResetState(session.Meta) (agents.ResetState, error) { return f.state, f.err }
+func (f *fakeManagedReset) ResetConversation(_ session.Meta, from string) error {
+	f.from = append(f.from, from)
+	return f.err
+}
+
+// A Managed session answers in the words of the Terminal one, so the Console needs no branch.
+func TestTheAnswersOfAManagedReset(t *testing.T) {
+	m := session.Meta{Name: "managed-reset", Kind: session.KindCodex, Driver: session.DriverManaged}
+	for _, tc := range []struct {
+		name, confirmed string
+		check           bool
+		agent           fakeManagedReset
+		outcome, reason string
+		did             bool
+	}{
+		{"check", "", true, fakeManagedReset{state: agents.ResetState{Conversation: "a"}}, resetReady, "", false},
+		{"confirmed", "a", false, fakeManagedReset{state: agents.ResetState{Conversation: "a"}}, resetDone, "", true},
+		{"an old confirmation", "a", false, fakeManagedReset{state: agents.ResetState{Conversation: "b"}}, resetRefused, resetChanged, false},
+		{"already done", "a", false, fakeManagedReset{state: agents.ResetState{Conversation: "b", Empty: true}}, resetDone, "", false},
+		{"busy", "a", false, fakeManagedReset{err: agents.ErrResetBusy}, resetRefused, resetBusy, false},
+		{"asking", "", true, fakeManagedReset{err: agents.ErrResetAsking}, resetRefused, resetAsking, false},
+		{"unreadable", "a", false, fakeManagedReset{err: errors.New("x")}, resetRefused, resetNotReady, false},
+	} {
+		res := resetManaged(m, &tc.agent, tc.check, tc.confirmed)
+		if res.Outcome != tc.outcome || res.Reason != tc.reason || res.Typed != tc.did || (len(tc.agent.from) == 1) != tc.did {
+			t.Errorf("%s: %+v, asked %v", tc.name, res, tc.agent.from)
 		}
 	}
 }

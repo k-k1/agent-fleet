@@ -178,6 +178,7 @@ var Entries = []string{
 	// Per-agent id ledgers and message rings (agents.NewSidStore / NewMsgLedger).
 	"claude-sid",
 	"claude-conversations",
+	"codex-conversations",
 	"claude-unsaved",
 	"claude-backup-owed",
 	"claude-reset-hook",

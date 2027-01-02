@@ -232,8 +232,10 @@ func (managedDriver) resumeThread(m session.Meta, cl *appClient, gen int) (agent
 			tid = ""
 		}
 	}
+	// A conversation that was reset is not forked again when its empty thread is lost.
+	wasReset := len(left(slotSid, "")) > 0
 	if tid == "" {
-		if m.ForkFrom != "" {
+		if m.ForkFrom != "" && !wasReset {
 			st, err = threadFork(cl, m.ForkFrom, cwd, m.ForkAt, m.Name)
 		} else {
 			if err := prepareFreshLaunch(); err != nil {
@@ -249,6 +251,9 @@ func (managedDriver) resumeThread(m session.Meta, cl *appClient, gen int) (agent
 		// layer's rolloutPath (sids.Read) and the exclusive switch (one conversation kept
 		// across cli⇄managed) both ride on it.
 		RememberSid(slotSid, tid)
+		if wasReset {
+			h.project.note(blockGone) // the block the reset put in went with the thread it replaces
+		}
 	}
 	// A stop had the observer stay off this thread (release.go); the managed session owns it
 	// again now.
