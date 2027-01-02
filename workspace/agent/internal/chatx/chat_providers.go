@@ -371,7 +371,7 @@ func (ClaudeChat) Send(ctx context.Context, c *ChatConversation, prompt string) 
 	args := []string{"-p", "--output-format", "json", "--dangerously-skip-permissions",
 		"--append-system-prompt", c.personaOf()}
 	args = append(args, "--model", chatModelFor(c, session.KindClaude))
-	args = append(args, chatToolLimits()...) // no subagents (OOM) / no file+shell tools
+	args = append(args, chatToolLimits()...) // allow-list of built-in tools
 	if c.ClaudeSessionID != "" {
 		args = append(args, "--resume", c.ClaudeSessionID)
 	} else {
@@ -481,7 +481,7 @@ func (ClaudeChat) SendStream(ctx context.Context, c *ChatConversation, prompt st
 	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
 		"--dangerously-skip-permissions", "--append-system-prompt", c.personaOf()}
 	args = append(args, "--model", chatModelFor(c, session.KindClaude))
-	args = append(args, chatToolLimits()...) // no subagents (OOM) / no file+shell tools
+	args = append(args, chatToolLimits()...) // allow-list of built-in tools
 	if c.ClaudeSessionID != "" {
 		args = append(args, "--resume", c.ClaudeSessionID)
 	} else {
@@ -622,7 +622,7 @@ func (codexChat) Send(ctx context.Context, c *ChatConversation, prompt string) (
 	ctx, done := trackCall(ctx, &call, time.Now())
 	defer done(&err)
 	// The default read-only sandbox is exactly the chat contract (no file writes, no
-	// state mutation) — the claude side enforces the same via --disallowedTools. Global
+	// state mutation) — the claude side has no such tools (chatToolLimits). Global
 	// exec flags must precede the resume subcommand (verified live: resume rejects
 	// --color/-C placed after it).
 	// Headless chat has no approval UI. Explicitly decline escalation while keeping
@@ -1611,7 +1611,7 @@ func agyChatServers(c *ChatConversation) map[string]any {
 // does NOT fail closed on the missing approval UI, so relying on "no approver" would
 // silently mutate the shared host; --mode ask is what structurally prevents it (a
 // file-creation prompt returns "I'm in Ask mode, so I can't create files …" and
-// writes nothing). It is the cursor analog of claude --disallowedTools /
+// writes nothing). It is the cursor analog of claude's chatToolLimits /
 // opencode edit,bash:deny. --trust only skips the workspace-trust prompt. The af MCP
 // tools are not wired for cursor v1: cursor's MCP config is global (~/.cursor), so
 // per-conversation grants would need the isolated-HOME dance agy uses (docs/log/40 Track D).
@@ -2780,23 +2780,30 @@ func envWith(over ...string) []string {
 	return out
 }
 
-// chatToolLimits blocks tools the assistant chat must never use. The critical one is the
-// subagent/orchestration set (Agent — the current name, Task — the legacy alias, Workflow):
-// a large translation once fanned OUT into many parallel subagents and OOM-killed the
-// shared, memory-constrained host (see host-oom-fleet-risk). Bash/Edit/Write/NotebookEdit
-// are also blocked — the chat persona forbids file/command work anyway. --disallowedTools
-// is enforced by Claude Code even under --dangerously-skip-permissions (that flag only skips
-// approval prompts, not deny rules). Read/Glob/Grep/WebFetch and the MCP af tools remain.
+// chatBuiltinTools are the built-in tools a claude chat uses. It is an allow-list so that tools a
+// new CLI version adds are off until they are chosen.
+var chatBuiltinTools = []string{
+	"Read",                   // knowledge directories and attached files
+	"Glob",                   // finding files in those directories
+	"Grep",                   // searching them
+	"WebFetch",               // reading a page the member names
+	"WebSearch",              // looking something up
+	"ToolSearch",             // MCP tools are deferred: without it none can be called
+	"ListMcpResourcesTool",   // an attached server's resources
+	"ReadMcpResourceTool",    // reading one
+	"ReadMcpResourceDirTool", // listing a resource directory
+	"McpTaskCheck",           // the state of an MCP call a server runs as a task
+}
+
+// chatToolLimits is what bounds the tools of a claude chat turn. --tools covers built-in tools
+// only: the attached MCP servers are mcpConfigArgs'. It holds under --dangerously-skip-permissions,
+// at a resume too, and a tool left out cannot be loaded through ToolSearch (measured on 2.1.358).
+// The list is one comma-separated value because --tools is variadic.
 //
-// ListAgents / SendMessage are claude's own cross-session channel (docs/log/58 §58.17). A
-// headless `-p` binds no socket, so it cannot receive but it CAN send: leave them open and the
-// assistant can type into sessions in this workspace from outside Agent Fleet. Injection on
-// the operator side belongs to the af MCP's send_to_session, which goes through the ledger.
+// --no-chrome: with CLAUDE_CODE_ENABLE_CFC=1 inherited, claude adds its browser tools as an MCP
+// server that neither --tools nor --strict-mcp-config removes.
 func chatToolLimits() []string {
-	return []string{"--disallowedTools",
-		"Agent", "Task", "Workflow",
-		"Bash", "Edit", "Write", "MultiEdit", "NotebookEdit",
-		"ListAgents", "SendMessage"}
+	return []string{"--tools", strings.Join(chatBuiltinTools, ","), "--no-chrome"}
 }
 
 // chatClaudeCmd runs chat turns against Claude's single shared config directory. This
