@@ -127,6 +127,7 @@ export interface Draft {
   link?: string;
   /** What is drawn of the record; `quote` is not. */
   plain?: FoundRecord["plain"];
+  tool?: string;
   version: string;
 }
 

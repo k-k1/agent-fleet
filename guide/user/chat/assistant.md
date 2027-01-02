@@ -94,11 +94,11 @@ When nothing is chosen, the server says why: the model found nothing (write what
 With MCP sources, the daily summary and "**New summary**" also show what they returned, in the conversation and under "**From your sources**" in "**To do**".
 
 - A source that was not read or stopped is named with the reason.
-- A suggestion is the model's own. Its one action is "**Open the launch dialog**": you choose where to start (a repository, a project, your home directory or a new space) and can open an excerpt of what the server returned under "**Details**" beside the drafted first prompt. Read and edit the prompt, then start. The first prompt is a fixed line by Agent Fleet and a link to the source: nothing a model wrote and none of the source's text.
+- A suggestion is the model's own. Its one action is "**Open the launch dialog**": you choose where to start (a repository, a project, your home directory or a new space) and can open what Agent Fleet can read of the record under "**Details**" beside the drafted first prompt. Read and edit the prompt, then start. The first prompt is a fixed line by Agent Fleet and a link to the source: nothing a model wrote and none of the source's text.
 - A draft stops working when its record changed, when that cannot be checked, or when its source is off, deleted or stopped. The dialog says so and keeps what you typed, so that you can copy it.
 - A drafted prompt takes no attached files, is not kept in the prompt history and cannot be saved as a memo. If the session starts but the prompt is not sent, your text is shown on the Assistant pane for you to copy.
 - The model writes one line about each record worth showing. Records that match what you wrote for the server are shown as cards, marked "**Needs you**" when only you can do them (a reply, an appointment). The rest are folded into one "**N others**" row.
-- When no model can write about them, or for a record it left out, Agent Fleet shows what it can read: subject or title, who, when and the first words. What the server sent is shown only under "**Details**".
+- When no model can write about them, or for a record it left out, Agent Fleet shows what it can read: subject or title, who, when and the first words. "**Details**" shows the same and the tool that was read, never the record as the server sent it. A record with nothing to read is not listed and has no "**Details**".
 - "**Later**" and "**Not needed**" work here too. "**Not needed**" holds until the record changes. For a result without ids, it holds only while the whole result stays the same.
 - A link is offered only for an http or https address, and shows its host.
 

@@ -117,7 +117,7 @@ export function DraftLaunch({ target, rev, onClose, onStarted }: { target: Draft
         </div>
       )}
       {(draft.plain?.title || draft.plain?.text) && <p className="ui-field-hint">{tr("asst.main.found.given")}</p>}
-      <Details plain={draft.plain} />
+      <Details plain={draft.plain} tool={draft.tool} />
       <SourceLink link={draft.link} />
     </div>
   );

@@ -110,12 +110,8 @@ func (s *Service) Items(max int) ([]Item, error) {
 			}
 			// From the whole record, which the secret check above has seen; the structured form of
 			// an answer that has both.
-			full := r.body
-			if len(r.parts) > 1 && len(r.parts[1]) > 0 {
-				full = r.parts[1]
-			}
-			it.Plain = Plainly(string(full))
-			it.Text, it.TextCut = forModel(string(full), max)
+			it.Plain = Plainly(string(r.full()))
+			it.Text, it.TextCut = forModel(string(r.full()), max)
 			if it.Text == "" {
 				it.Text, it.TextCut = it.Raw, it.Cut
 			}
@@ -126,7 +122,8 @@ func (s *Service) Items(max int) ([]Item, error) {
 }
 
 func (s *Service) linkOf(r Record) string {
-	v, err := decode(r.body)
+	// The structured form of an answer that has both: the two joined do not parse.
+	v, err := decode(r.full())
 	if err != nil {
 		return ""
 	}
@@ -146,6 +143,14 @@ func (s *Service) linkOf(r Record) string {
 		return text
 	}
 	return ""
+}
+
+// full is what the readable form and the link are taken from.
+func (r Record) full() []byte {
+	if len(r.parts) > 1 && len(r.parts[1]) > 0 {
+		return r.parts[1]
+	}
+	return r.body
 }
 
 // answerOf is the answer a stored result was made from.

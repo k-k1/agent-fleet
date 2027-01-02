@@ -94,3 +94,22 @@ func TestAPlainArrayIsNotShownAsText(t *testing.T) {
 		}
 	}
 }
+
+// A text that is a JSON string holding JSON is read as that JSON, and shown as nothing when cut.
+func TestAStringOfJSONIsNeverShownAsText(t *testing.T) {
+	whole := `"{\"id\":\"r1\",\"summary\":\"Design review\"}"`
+	if p := Plainly(whole); p.Title != "Design review" || p.Text != "" {
+		t.Errorf("%+v", p)
+	}
+	if got, _ := forModel(whole, 100); got != "title: Design review" {
+		t.Errorf("%q", got)
+	}
+	for _, cut := range []string{`"{\"id\":\"r1\",\"summa`, `"[{\"id\":\"r1\"`} {
+		if p := Plainly(cut); p != (Plain{}) {
+			t.Errorf("%q: %+v", cut, p)
+		}
+	}
+	if p := Plainly(`"Quoted" words of a mail`); p.Text != `"Quoted" words of a mail` {
+		t.Errorf("%+v", p)
+	}
+}

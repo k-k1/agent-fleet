@@ -1,6 +1,10 @@
 package assistsrc
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpc"
+)
 
 // The members the Google servers, and the APIs behind them, name a record's page by. Google Chat
 // answers in Markdown, which has no member to name one.
@@ -19,5 +23,17 @@ func TestALinkIsFoundUnderTheNamesTheServersUse(t *testing.T) {
 		if got := s.linkOf(Record{body: []byte(c.body)}); got != c.want {
 			t.Errorf("%s: %q, want %q", name, got, c.want)
 		}
+	}
+}
+
+// An answer with a text and a structured form and no id is one record of both joined.
+func TestALinkIsTakenFromTheStructuredFormOfAnAnswerWithBoth(t *testing.T) {
+	s := &Service{}
+	_, recs, _ := records("src", mcpc.Answer{Text: "Results", Structured: []byte(`{"title":"Design review","webViewLink":"https://drive.example.com/r"}`)})
+	if len(recs) != 1 {
+		t.Fatalf("%d records", len(recs))
+	}
+	if got := s.linkOf(recs[0]); got != "https://drive.example.com/r" {
+		t.Errorf("link %q", got)
 	}
 }

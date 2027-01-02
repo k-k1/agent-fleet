@@ -817,10 +817,11 @@ func (k *Keeper) standing() (map[string]bool, map[string]assistsrc.Item, bool) {
 // formKey names a record by what it says: the key holds the source's server, tool and arguments.
 func formKey(key, version string) string { return key + "\n" + version }
 
-// reformed is r with the readable form and the link it lacks, from the stored result.
+// reformed is r with the readable form, and the link it lacks, from the stored result.
 func reformed(r FoundRecord, forms map[string]assistsrc.Item) FoundRecord {
 	it, ok := forms[formKey(r.Key, r.Version)]
-	if ok && (r.Plain == nil || !r.Plain.Readable()) {
+	// What the result holds now is read by this Agent's rules, which a stored form may predate.
+	if ok {
 		r.Plain = &it.Plain
 	}
 	if ok && r.Link == "" {
@@ -898,6 +899,7 @@ type Draft struct {
 	Link  string `json:"link,omitempty"`
 	// Plain is what the member is shown of the record; Quote is not drawn.
 	Plain   *assistsrc.Plain `json:"plain,omitempty"`
+	Tool    string           `json:"tool,omitempty"`
 	Version string           `json:"version"`
 }
 
@@ -933,7 +935,7 @@ func (k *Keeper) Draft(message, key string) (Draft, error) {
 	if err != nil {
 		return Draft{}, err
 	}
-	return Draft{Title: s.Title, Prompt: firstPrompt(k.Lang(), s), Quote: s.Quote, Cut: s.Cut, Link: s.Link, Plain: s.Plain, Version: s.Version}, nil
+	return Draft{Title: s.Title, Prompt: firstPrompt(k.Lang(), s), Quote: s.Quote, Cut: s.Cut, Link: s.Link, Plain: s.Plain, Tool: s.Tool, Version: s.Version}, nil
 }
 
 // recordTask is the whole task of a first prompt about a record. It is fixed wording: a model that

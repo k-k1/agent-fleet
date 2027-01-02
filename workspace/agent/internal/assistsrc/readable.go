@@ -337,9 +337,19 @@ func notes(v any, name string, depth int, give func(name, value string)) {
 	}
 }
 
-// unfenced is what a Markdown code fence holds, and any other text as it is.
+// unfenced is what a Markdown code fence or a JSON string of JSON holds, and any other text as it is.
 func unfenced(text string) string {
 	t := strings.TrimSpace(text)
+	for range maxWalked {
+		var s string
+		if !strings.HasPrefix(t, `"`) || json.Unmarshal([]byte(t), &s) != nil {
+			break
+		}
+		if s = strings.TrimSpace(s); !strings.HasPrefix(s, "```") && !looksJSON(s) {
+			break
+		}
+		t = s
+	}
 	_, body, ok := strings.Cut(t, "\n")
 	if !strings.HasPrefix(t, "```") || !ok {
 		return t
@@ -353,7 +363,10 @@ func looksJSON(s string) bool {
 	if (strings.HasPrefix(s, "{") || strings.HasPrefix(s, "[")) && json.Valid([]byte(s)) {
 		return true
 	}
-	// A cut one is told by how it begins.
+	// A cut one is told by how it begins, also one that was a string.
+	if strings.HasPrefix(s, `"{\"`) || strings.HasPrefix(s, `"[{\"`) {
+		return true
+	}
 	rest, ok := strings.CutPrefix(s, "{")
 	if !ok {
 		rest, ok = strings.CutPrefix(s, "[")
