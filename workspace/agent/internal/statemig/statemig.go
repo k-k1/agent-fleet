@@ -180,6 +180,8 @@ var Entries = []string{
 	"claude-conversations",
 	"claude-unsaved",
 	"claude-backup-owed",
+	"claude-reset-hook",
+	"claude-reset-typed",
 	// Slots whose claude conversation has had a finished turn (claude.NoteTalked). Introduced
 	// directly under AgentStateDir.
 	"claude-talked",

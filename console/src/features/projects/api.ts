@@ -100,4 +100,14 @@ export const pauseProject = (id: string): Promise<Written> => write("api/project
 export const liftProject = (id: string): Promise<Written> => write("api/projects/lift", { id });
 
 /** Lets go what a pause that has ended still holds back for one session, and starts it for that. */
+/** Starts a coordinator's conversation over, or with `check` asks whether it could be now. The Agent
+ *  decides, per kind: `outcome` is "ready", "done", "refused" (with `reason`), "unconfirmed" or
+ *  "unsupported". `queued` messages wait, and go to the new conversation. */
+export const resetConversation = (session: string, check: boolean, conversation?: string) =>
+  post<{ session: string; outcome: string; reason?: string; queued?: number; conversation?: string }>(
+    "api/projects/reset-conversation",
+    { session, check, conversation },
+    (r) => r.session === session && typeof r.outcome === "string",
+  );
+
 export const takeUpHeld = (session: string) => post<{ session: string }>("api/projects/take-up", { session }, (r) => r.session === session);

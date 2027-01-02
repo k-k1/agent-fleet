@@ -1,0 +1,308 @@
+package sessionx
+
+// "Reset conversation" of a project's coordinator (ADR 0158): the session stays, its conversation
+// starts over. The member's own act only. It changes no live id itself: it types the CLI's command,
+// and the CLI's hook records the change as for one typed by hand.
+
+import (
+	"errors"
+	"log"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
+)
+
+// The outcomes of a reset, and why one is refused. The Console words them; a kind or execution
+// method gets another answer here without the Console changing.
+const (
+	resetReady       = "ready" // of a check: pressing would type it
+	resetDone        = "done"
+	resetRefused     = "refused"
+	resetUnconfirmed = "unconfirmed" // typed, and no report of it yet
+	resetUnsupported = "unsupported"
+
+	resetNotCoordinator = "not_coordinator"
+	resetStopped        = "stopped"
+	resetBusy           = "busy"      // a turn is running, or something is going in
+	resetAsking         = "asking"    // a question, a plan or a permission waits
+	resetDraft          = "draft"     // the input box is not empty
+	resetOutdated       = "outdated"  // launched before a reset gave the block again
+	resetNotReady       = "not_ready" // anything else than an idle input box
+	resetChanged        = "changed"   // not the conversation the member was asked about
+)
+
+type conversationResetReq struct {
+	Session string `json:"session"`
+	// Check asks whether it could be reset now, and changes nothing.
+	Check bool `json:"check,omitempty"`
+	// Conversation is what the check answered: a confirmation is of that conversation alone.
+	Conversation string `json:"conversation,omitempty"`
+}
+
+type conversationResetWire struct {
+	Session string `json:"session"`
+	Outcome string `json:"outcome"`
+	Reason  string `json:"reason,omitempty"`
+	// Queued is how many messages from other sessions wait; they go to the new conversation.
+	Queued int `json:"queued,omitempty"`
+	// Conversation names the one asked about, for the request that confirms it.
+	Conversation string `json:"conversation,omitempty"`
+	// Typed: this request typed the command. The Control Plane audits those.
+	Typed bool `json:"typed,omitempty"`
+}
+
+var (
+	// resetConfirmWait is how long the answer waits for the CLI to report the new conversation.
+	resetConfirmWait = 15 * time.Second
+	resetConfirmPoll = 200 * time.Millisecond
+	// resetLocks holds one lock per session name: one reset at a time.
+	resetLocks sync.Map
+)
+
+// resetPane is the terminal a reset looks at and types into; a test seam.
+var resetPane = struct {
+	alive func(m session.Meta) bool
+	// blocker is why nothing may be typed now, "" when the session waits at an empty input box.
+	blocker func(m session.Meta) string
+	typeIn  func(m session.Meta, command string, same func() bool) (typed bool, err error)
+}{alive: SessionAlive, blocker: resetBlocker, typeIn: typeReset}
+
+// HandleProjectResetConversation is POST /projects/reset-conversation, signed as the member's.
+func HandleProjectResetConversation(w http.ResponseWriter, r *http.Request) {
+	var q conversationResetReq
+	if !httpx.DecodeJSON(w, r, &q) {
+		return
+	}
+	if !session.ValidName(q.Session) {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_name", "invalid session name")
+		return
+	}
+	m, st := readMetaDecide(q.Session)
+	switch {
+	case st == session.MetaUnreadable:
+		writeStartMetaUnreadable(w, false)
+		return
+	case st == session.MetaAbsent:
+		httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session: "+q.Session)
+		return
+	case m.Archived:
+		httpx.WriteErr(w, http.StatusConflict, errCodeSessionArchived, errSessionArchived.Error())
+		return
+	}
+	is, err := isCoordinator(m)
+	if err != nil {
+		httpx.WriteErr(w, http.StatusServiceUnavailable, "projects_unavailable", err.Error())
+		return
+	}
+	res := conversationResetWire{Session: m.Name, Outcome: resetRefused, Reason: resetNotCoordinator}
+	if is {
+		res = resetConversation(m, q.Check, q.Conversation)
+	}
+	httpx.WriteJSON(w, http.StatusOK, res)
+}
+
+func resetConversation(m session.Meta, check bool, confirmed string) conversationResetWire {
+	res := conversationResetWire{Session: m.Name, Outcome: resetRefused}
+	refuse := func(reason string) conversationResetWire { res.Reason = reason; return res }
+	agent, ok := AgentOf(m.Kind).(agents.TerminalResetter)
+	if !ok || m.DriverKind() == session.DriverManaged {
+		res.Outcome = resetUnsupported
+		return res
+	}
+	l, _ := resetLocks.LoadOrStore(m.Name, &sync.Mutex{})
+	if !l.(*sync.Mutex).TryLock() {
+		return refuse(resetBusy)
+	}
+	defer l.(*sync.Mutex).Unlock()
+	if !resetPane.alive(m) {
+		return refuse(resetStopped)
+	}
+	if !agent.ResetReported(m) {
+		return refuse(resetOutdated)
+	}
+	// The terminal lock is held until the CLI has reported the change: every other send waits, so
+	// that none goes to the conversation being left.
+	unlock, err := lockSend(m.Name)
+	if err != nil {
+		return refuse(resetBusy)
+	}
+	defer unlock()
+	before := agent.ConversationID(m)
+	// Typed before and not reported: it may still take, and a second one would reset twice.
+	noted, err := agent.ResetTyped(m)
+	if err != nil {
+		log.Printf("reset the conversation of %s: %v", m.Name, err)
+		return refuse(resetNotReady)
+	}
+	if noted == before {
+		res.Outcome = resetUnconfirmed
+		return res
+	}
+	if reason := resetPane.blocker(m); reason != "" {
+		return refuse(reason)
+	}
+	res.Queued = len(agents.PendingPeers(m.Name))
+	if check {
+		res.Outcome, res.Conversation = resetReady, before
+		return res
+	}
+	empty, known := agent.ConversationEmpty(m)
+	// A command typed by hand can be reported at any moment: what was just read may be the next one.
+	same := func() bool { return agent.ConversationID(m) == before }
+	switch {
+	case !known:
+		return refuse(resetNotReady)
+	case !same():
+		return refuse(resetChanged)
+	case empty:
+		// A second press, or another tab's: the first one did it.
+		res.Outcome = resetDone
+		return res
+	case confirmed != before:
+		return refuse(resetChanged)
+	}
+	// Noted before the keys, and on disk: an Agent that restarts between them must not type it again.
+	if err := agent.NoteResetTyped(m, before); err != nil {
+		log.Printf("reset the conversation of %s: %v", m.Name, err)
+		return refuse(resetNotReady)
+	}
+	typed, err := resetPane.typeIn(m, agent.ResetCommand(), same)
+	if err != nil {
+		log.Printf("reset the conversation of %s: %v", m.Name, err)
+		if !typed {
+			_ = agent.NoteResetTyped(m, "")
+			if errors.Is(err, errResetChanged) {
+				return refuse(resetChanged)
+			}
+			return refuse(resetNotReady)
+		}
+	}
+	res.Typed = true
+	for deadline := time.Now().Add(resetConfirmWait); ; time.Sleep(resetConfirmPoll) {
+		if agent.ConversationID(m) != before {
+			_ = agent.NoteResetTyped(m, "")
+			res.Outcome = resetDone
+			return res
+		}
+		if !time.Now().Before(deadline) {
+			res.Outcome = resetUnconfirmed
+			return res
+		}
+	}
+}
+
+// resetBlocker is terminalResetBlocker of the session's active pane.
+func resetBlocker(m session.Meta) string {
+	return terminalResetBlocker(m, tmuxx.SessionPaneID(session.TmuxName(m.Name)))
+}
+
+func terminalResetBlocker(m session.Meta, pane string) string {
+	switch state := DriveState(m, true, false); {
+	case state == "question" || state == "plan" || state == "permission":
+		return resetAsking
+	case state == "working" || submitInFlight(m.Name):
+		return resetBusy
+	case state != "idle":
+		return resetNotReady
+	}
+	if pane == "" || !tmuxx.ClaudeMainComposer(tmuxx.CapturePaneID(pane)) {
+		return resetNotReady
+	}
+	// Text a stop left, or somebody typed and did not send, would be joined to the command.
+	if composerBlocks(m.Name, pane, false) {
+		return resetDraft
+	}
+	if empty, reads := boxEmpty(m.Name, pane); !reads || !empty {
+		return resetDraft
+	}
+	return ""
+}
+
+// typingGates hold the member's raw keys (the terminal's, and the mirror's named keys) out while a
+// reset's command sits in the box: one RWMutex a session name, shared by the keys.
+var typingGates sync.Map
+
+func typingGate(name string) *sync.RWMutex {
+	g, _ := typingGates.LoadOrStore(name, &sync.RWMutex{})
+	return g.(*sync.RWMutex)
+}
+
+// HoldTyping is held around one write of raw keys into name's terminal.
+func HoldTyping(name string) (release func()) {
+	g := typingGate(name)
+	g.RLock()
+	return g.RUnlock
+}
+
+var (
+	errResetBlocked = errors.New("the session no longer waits at an empty input box")
+	errResetChanged = errors.New("the conversation changed while the reset was typed")
+)
+
+// resetKeys is what a reset does to a pane; a test seam.
+var resetKeys = struct {
+	pane         func(name string) string
+	screen       func(pane string) (string, bool)
+	text         func(pane, s string) error
+	enter, erase func(pane string) error
+	blocker      func(m session.Meta, pane string) string
+	state        func(m session.Meta) string
+	pause        func(name string)
+}{
+	pane:   func(name string) string { return tmuxx.SessionPaneID(session.TmuxName(name)) },
+	screen: gatePane,
+	text: func(pane, s string) error {
+		_, err := tmuxx.CombinedOutput("send-keys", "-t", pane, "-l", "--", s)
+		return err
+	},
+	enter: func(pane string) error { _, err := tmuxx.CombinedOutput("send-keys", "-t", pane, "Enter"); return err },
+	erase: func(pane string) error { _, err := tmuxx.CombinedOutput("send-keys", "-t", pane, "C-u"); return err },
+
+	blocker: terminalResetBlocker,
+	state:   func(m session.Meta) string { return DriveState(m, true, false) },
+	pause:   func(name string) { submitPause(inputSubmitDelay(name)) },
+}
+
+// typeReset types command and Enter. typed is false when certainly no Enter went in. Unlike an
+// ordinary send it presses no key it is not sure about: a screen it cannot read, a dialog that
+// opened or anything else in the box leaves the Enter unpressed and the box as it is. same says the
+// session is still in the conversation the member confirmed.
+func typeReset(m session.Meta, command string, same func() bool) (typed bool, err error) {
+	g := typingGate(m.Name)
+	g.Lock()
+	defer g.Unlock()
+	defer holdBox(m.Name)()
+	// Chosen under the gate, and the one pane that is looked at and typed into.
+	pane := resetKeys.pane(m.Name)
+	if pane == "" || resetKeys.blocker(m, pane) != "" {
+		return false, errResetBlocked
+	}
+	if !same() {
+		return false, errResetChanged
+	}
+	if err := resetKeys.text(pane, command); err != nil {
+		return false, err
+	}
+	resetKeys.pause(m.Name)
+	screen, read := resetKeys.screen(pane)
+	draft, _, box := claudeBox(screen)
+	state := resetKeys.state(m)
+	if !read || !box || squashSpace(draft) != squashSpace(command) || !tmuxx.ClaudeMainComposer(screen) ||
+		state == "question" || state == "plan" || state == "permission" {
+		// No key at all: nothing shows that the input box is what would get it.
+		return false, errResetBlocked
+	}
+	if !same() {
+		// The box takes keys and holds the command alone: it is taken out.
+		if err := resetKeys.erase(pane); err != nil {
+			log.Printf("reset the conversation of %s: take the command out: %v", m.Name, err)
+		}
+		return false, errResetChanged
+	}
+	return true, resetKeys.enter(pane)
+}

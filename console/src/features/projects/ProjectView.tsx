@@ -29,6 +29,7 @@ import { CoordinatorStart } from "./CoordinatorStart.tsx";
 import { projectMembers } from "./members.ts";
 import { isPaused } from "./api.ts";
 import { PauseButton, PausePanel } from "./ProjectPause.tsx";
+import { ResetConversationButton } from "./ResetConversation.tsx";
 import type { ProjectGroup } from "./members.ts";
 import { useProjects, useProjectsStore } from "./store.ts";
 import "../overview/overview.css";
@@ -93,6 +94,10 @@ export function ProjectView({ paneId, projectId, showList = false, active, heade
   // Taken away and not only hidden: a conversation off the screen would still be read aloud.
   const showTalk = !!coordinator && !offScreen && !(narrow && showList);
   const panes = sessionPanes(layout);
+  // In a narrow pane the header has no room for it beside the name: it heads the sessions instead.
+  const reset = running && loaded && project && coordinator
+    ? <ResetConversationButton key={`${scope} reset ${coordinator.name}`} session={coordinator.name} />
+    : null;
   const show = (list: boolean) => setPaneTarget(paneId, { content: { kind: "project", projectId, ...(list ? { showList: true } : {}) } });
 
   return (
@@ -100,6 +105,7 @@ export function ProjectView({ paneId, projectId, showList = false, active, heade
       <ViewHead actions={headerActions}>
         <strong className="pjv-name">{project?.name ?? tr("pane.kind.project")}</strong>
         {running && loaded && project && !isPaused(project) && <CoordinatorStart key={scope} project={project} current={coordinator ?? undefined} />}
+        {!narrow && reset}
         {running && project && <PauseButton key={`${scope} pause`} project={project} />}
         {coordinator && narrow && (
           <span className="pjv-switch" role="group" aria-label={tr("pjx.view_switch")}>
@@ -121,6 +127,7 @@ export function ProjectView({ paneId, projectId, showList = false, active, heade
           </section>
         )}
         {(!showTalk || !narrow) && <section className="pjv-sessions" aria-label={tr("pjx.view_sessions")}>
+          {narrow && reset && <div className="pjv-reset">{reset}</div>}
           {running && loaded && project && <PausePanel key={scope} project={project} sessions={sessions} />}
           {groups.map(({ group, sessions: rows }) => (
             <div key={group}>

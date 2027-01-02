@@ -283,6 +283,15 @@ func projectSessionResumed(body []byte) (target, detail string) {
 	return target, ""
 }
 
+// conversationResetTyped: a reset is a change only when the request typed the command, not when it
+// asked or was refused.
+func conversationResetTyped(body []byte) bool {
+	var out struct {
+		Typed bool `json:"typed"`
+	}
+	return json.Unmarshal(body, &out) == nil && out.Typed
+}
+
 // auditMCPServer records a change to an MCP server registered under the id in the URL (the
 // body carries env and header values, which are never read).
 func auditMCPServer(verb string) relayAudit {
