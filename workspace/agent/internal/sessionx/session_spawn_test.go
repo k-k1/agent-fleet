@@ -508,6 +508,17 @@ func TestRecreateHandsTheChildSlotToTheSuccessor(t *testing.T) {
 	}
 }
 
+// A recreated repository session loses its lineage but not where its workers' notifications belong.
+func TestRecreateKeepsTheNotificationProjectOfARepositorySession(t *testing.T) {
+	repo := child("repo", "coord")
+	repo.ProjectID, repo.RepositorySessionOf, repo.Archived = "p1", "p1", true
+	spawnFixture(t, session.Meta{Name: "coord", Kind: session.KindClaude, Origin: session.OriginUser}, repo)
+	handOverSpawnLineage("repo")
+	if m, _ := session.ReadMeta("repo"); m.OriginSession != "" || m.RepositorySessionOf != "" || m.NoticeProject != "p1" {
+		t.Fatalf("predecessor = %+v", m)
+	}
+}
+
 // Only whole days read as days: flooring would quote an env-set 36h as "1 日", a day shorter
 // than the period in force.
 func TestStoppedTTLPhraseKeepsPartialDays(t *testing.T) {

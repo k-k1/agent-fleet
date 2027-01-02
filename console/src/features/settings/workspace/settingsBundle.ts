@@ -126,7 +126,7 @@ export interface BundleSections {
   /** Workspace settings, by the id of the settings list. Shown by an import, never written. */
   workspace?: Record<string, unknown>;
   /** What is not pushed to the member's browsers. Never an address of one. Shown, never written. */
-  notifications?: { off: string[]; offOrigins: string[] };
+  notifications?: { off: string[]; offOrigins: string[]; offGroups?: string[]; onOrigins?: string[] };
 }
 
 export interface SettingsBundle {
@@ -373,7 +373,7 @@ export function parseBundle(text: string): { bundle: SettingsBundle } | { error:
     const noti = record(src.notifications);
     if (learned) sections.learned = learned;
     if (workspace) sections.workspace = workspace;
-    if (noti) sections.notifications = { off: strings(noti.off), offOrigins: strings(noti.offOrigins) };
+    if (noti) sections.notifications = { off: strings(noti.off), offOrigins: strings(noti.offOrigins), ...(Array.isArray(noti.offGroups) && { offGroups: strings(noti.offGroups) }), ...(Array.isArray(noti.onOrigins) && { onOrigins: strings(noti.onOrigins) }) };
   }
   if (Object.keys(sections).length === 0) return { error: "empty" };
   const unread = strings(raw.unread).filter((k): k is SectionKey => (SECTION_KEYS as string[]).includes(k));

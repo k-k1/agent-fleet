@@ -504,6 +504,10 @@ func TestWhatFailedOnceIsTriedAgainWithoutASecondCall(t *testing.T) {
 	if len(ms) != 1 || ms[0].Said == nil || len(*calls) != 1 || len(f.noticed) != 1 || f.noticed[0] != ms[0].ID {
 		t.Errorf("messages = %+v, %d calls, notified = %v", ms, len(*calls), f.noticed)
 	}
+	// A phone gets it only before the quiet hours begin.
+	if h := f.until.In(f.now.Location()).Hour(); f.until.IsZero() || h != defaultQuiet.From || !f.until.After(f.now) {
+		t.Errorf("push deadline = %s at %s", f.until, f.now)
+	}
 	if f.day(); len(f.noticed) != 1 {
 		t.Errorf("notified = %v", f.noticed)
 	}

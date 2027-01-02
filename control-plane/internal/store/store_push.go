@@ -56,13 +56,11 @@ type PushSubscriptionStore interface {
 	// registration (another member's, on a browser that has since switched) deletes nothing.
 	ReleasePushEndpointIfToken(ctx context.Context, endpoint, p256dh, auth, token string) error
 	TouchPushSubscription(ctx context.Context, membershipID, endpoint, at string) error
-	// GetPushPrefs reads the kinds and the origins (pushsrv.PrefOrigins) the member turned off for
-	// push (none by default) in one statement, so a send sees one saved state. A list that cannot
-	// be read counts as none, without touching the other.
-	GetPushPrefs(ctx context.Context, membershipID string) (kinds, origins []string, err error)
-	// PutPushPrefs replaces the kinds, and the origins unless origins is nil (they are then left
-	// as saved), in one statement, and answers what is stored afterwards.
-	PutPushPrefs(ctx context.Context, membershipID string, kinds []string, origins *[]string) (savedKinds, savedOrigins []string, err error)
+	// GetPushPrefs reads the member's push switches in one statement, so a send sees one saved
+	// state. A list that cannot be read counts as empty, without touching the others.
+	GetPushPrefs(ctx context.Context, membershipID string) (PushPrefs, error)
+	// PutPushPrefs replaces each list that is not nil (a nil one is left as saved), in one statement, and answers what is stored afterwards.
+	PutPushPrefs(ctx context.Context, membershipID string, up PushPrefsUpdate) (PushPrefs, error)
 	// PushDeliveryContext answers, for one send: whether the membership is still active, whether
 	// its tenant allows a question's text in the push (default false), the tenant's slug (the
 	// name the Console selects a tenant by) and the account it belongs to. An inactive or unknown membership is the zero value.
@@ -305,39 +303,78 @@ func decodeOffList(raw string) []string {
 	return out
 }
 
-func (s *SQL) GetPushPrefs(ctx context.Context, membershipID string) ([]string, []string, error) {
-	var k, o string
-	err := s.db.QueryRowContext(ctx, `SELECT off_kinds, off_origins FROM push_pref WHERE membership_id=?`, membershipID).Scan(&k, &o)
-	if err == sql.ErrNoRows {
-		return nil, nil, nil
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	return decodeOffList(k), decodeOffList(o), nil
+// PushPrefs is a member's push switches: the kinds and the origins turned off, the groups turned off
+// (kept apart from the origins, see migration 0224) and the opt-ins turned on. All empty is the default.
+type PushPrefs struct {
+	OffKinds, OffOrigins, OffGroups, OnOrigins []string
 }
 
-func (s *SQL) PutPushPrefs(ctx context.Context, membershipID string, kinds []string, origins *[]string) ([]string, []string, error) {
-	if kinds == nil {
-		kinds = []string{}
+// PushPrefsUpdate replaces the lists that are not nil. The groups are edited, not replaced: EditGroups
+// gets the saved list under the row's write lock, so a switch flipped on one screen cannot be undone
+// by another screen's older copy.
+type PushPrefsUpdate struct {
+	OffKinds, OffOrigins, OnOrigins *[]string
+	EditGroups                      func([]string) []string
+}
+
+const pushPrefCols = `off_kinds, off_origins, off_groups, on_origins`
+
+func scanPushPrefs(row interface{ Scan(...any) error }) (PushPrefs, error) {
+	var k, off, groups, on string
+	if err := row.Scan(&k, &off, &groups, &on); err != nil {
+		return PushPrefs{}, err
 	}
-	kb, _ := json.Marshal(kinds)
-	ob := []byte("[]")
-	set := `off_kinds=excluded.off_kinds, updated_at=excluded.updated_at`
-	if origins != nil {
-		if *origins != nil {
-			ob, _ = json.Marshal(*origins)
+	return PushPrefs{OffKinds: decodeOffList(k), OffOrigins: decodeOffList(off), OffGroups: decodeOffList(groups), OnOrigins: decodeOffList(on)}, nil
+}
+
+func (s *SQL) GetPushPrefs(ctx context.Context, membershipID string) (PushPrefs, error) {
+	p, err := scanPushPrefs(s.db.QueryRowContext(ctx, `SELECT `+pushPrefCols+` FROM push_pref WHERE membership_id=?`, membershipID))
+	if err == sql.ErrNoRows {
+		return PushPrefs{}, nil
+	}
+	return p, err
+}
+
+func (s *SQL) PutPushPrefs(ctx context.Context, membershipID string, up PushPrefsUpdate) (PushPrefs, error) {
+	set := `updated_at=excluded.updated_at`
+	vals := []any{membershipID}
+	for _, c := range []struct {
+		col  string
+		list *[]string
+	}{{"off_kinds", up.OffKinds}, {"off_origins", up.OffOrigins}, {"off_groups", nil}, {"on_origins", up.OnOrigins}} {
+		v := "[]"
+		if c.list != nil {
+			set += ", " + c.col + "=excluded." + c.col
+			v = encodeList(*c.list)
 		}
-		set = `off_kinds=excluded.off_kinds, off_origins=excluded.off_origins, updated_at=excluded.updated_at`
+		vals = append(vals, v)
 	}
-	var k, o string
-	err := s.db.QueryRowContext(ctx, `INSERT INTO push_pref(membership_id, off_kinds, off_origins, updated_at) VALUES(?,?,?,?)
-		ON CONFLICT(membership_id) DO UPDATE SET `+set+` RETURNING off_kinds, off_origins`,
-		membershipID, string(kb), string(ob), NowTS()).Scan(&k, &o)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, nil, err
+		return PushPrefs{}, err
 	}
-	return decodeOffList(k), decodeOffList(o), nil
+	defer tx.Rollback()
+	// The write comes first: it takes the row's lock, which the group edit below reads under.
+	out, err := scanPushPrefs(tx.QueryRowContext(ctx, `INSERT INTO push_pref(membership_id, `+pushPrefCols+`, updated_at) VALUES(?,?,?,?,?,?)
+		ON CONFLICT(membership_id) DO UPDATE SET `+set+` RETURNING `+pushPrefCols, append(vals, NowTS())...))
+	if err != nil {
+		return PushPrefs{}, err
+	}
+	if up.EditGroups != nil {
+		out.OffGroups = up.EditGroups(out.OffGroups)
+		if _, err := tx.ExecContext(ctx, `UPDATE push_pref SET off_groups=? WHERE membership_id=?`, encodeList(out.OffGroups), membershipID); err != nil {
+			return PushPrefs{}, err
+		}
+	}
+	return out, tx.Commit()
+}
+
+func encodeList(l []string) string {
+	if l == nil {
+		return "[]"
+	}
+	b, _ := json.Marshal(l)
+	return string(b)
 }
 
 func (s *SQL) PushDeliveryContext(ctx context.Context, membershipID string) (PushDelivery, error) {

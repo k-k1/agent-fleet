@@ -431,7 +431,7 @@ func (k *Keeper) finish(ctx context.Context) error {
 	}
 	k.draft = nil
 	if k.unheard(m) {
-		if err := k.Notify(m.ID); err != nil {
+		if err := k.Notify(m.ID, v.quietNext(now.In(d.in.zone))); err != nil {
 			k.unsent = append(k.unsent, unsent{m.ID, d.in.from})
 			return fmt.Errorf("message %s has no notification yet: %w", m.ID, err)
 		}

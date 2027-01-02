@@ -1090,6 +1090,10 @@ type Meta struct {
 	// started it (ADR 0073 decision 5, #7626). Written only at a create by that project's
 	// coordinator; recreate carries it, fork and move do not.
 	RepositorySessionOf string `json:"repositorySessionOf,omitempty"`
+	// NoticeProject is kept on a repository session replaced by a recreate, which takes its lineage
+	// away: the workers it started still name it, and their notifications stay the project's. It
+	// gives no right to anything.
+	NoticeProject string `json:"noticeProject,omitempty"`
 	// Studio is the image studio this session is bound to (ADR 0100 decision 2), "" for none.
 	// It is a COPY kept for advertising the studio tools: the truth of the binding is the
 	// studio's own `session`, and the two cannot be written atomically, so every studio tool

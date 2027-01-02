@@ -143,6 +143,10 @@ A setting is changed by the reader, on its page. Never offer to change one, and 
 - `notifications.push.origin.autorun-child` 自動実行 / Auto-run: そのセッションが起動したセッション / Sessions it starts
 - `notifications.push.origin.schedule` スケジュール / Schedule: そのセッション / The session
 - `notifications.push.origin.schedule-child` スケジュール / Schedule: そのセッションが起動したセッション / Sessions it starts
+- `notifications.push.origin.project` プロジェクト / Projects: コーディネーター / Coordinator
+- `notifications.push.origin.project-child` プロジェクト / Projects: 配下のセッション / Sessions below it
+- `notifications.push.origin.project-child-turns` プロジェクト / Projects: 配下のターン終了も / Their finished turns too
+- `notifications.push.origin.assistant` アシスタント / Assistant: メッセージ / Its messages
 - `notifications.push.devices` この端末へのプッシュ通知 / Push to this device: 端末 / Devices
 - `notifications.service.discord` サービス通知 / Service notifications: Discord
 - `notifications.service.slack` サービス通知 / Service notifications: Slack
