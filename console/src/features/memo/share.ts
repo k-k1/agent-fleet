@@ -4,9 +4,20 @@
 // ?share=<id> launch, evicts it, and returns the shared text + image File objects for
 // the composer to prefill and upload. Keys are origin-absolute and match the SW's.
 
+import { SIGNED_OUT_KEY } from "../../lib/keptStorageKeys.ts";
+
 const SHARE_CACHE = "af-share-v1";
 const dataKey = (id: string) => `${location.origin}/__afshare__/${id}/data`;
 const fileKey = (id: string, n: number) => `${location.origin}/__afshare__/${id}/f${n}`;
+
+/** The time of the last logout, which its mark begins with (lib/memberStore.ts). 0 = none. */
+function lastSignOutAt(): number {
+  try {
+    return parseInt(localStorage.getItem(SIGNED_OUT_KEY) ?? "", 10) || 0;
+  } catch {
+    return 0;
+  }
+}
 
 // registerShareSW installs the service worker so the PWA becomes a share target. The
 // script URL is relative to <base> (works behind a path-stripping proxy) and its scope
@@ -42,8 +53,16 @@ export async function consumeShare(): Promise<SharePayload | null> {
     const cache = await caches.open(SHARE_CACHE);
     const dRes = await cache.match(dataKey(id));
     if (!dRes) return null;
-    const meta = (await dRes.json()) as { title?: string; text?: string; url?: string; names?: string[] };
+    const meta = (await dRes.json()) as { title?: string; text?: string; url?: string; names?: string[]; at?: number };
     const names = meta.names || [];
+    // Handed over before the last logout: the worker can finish writing it after the cache was
+    // cleared, so it is judged here. One with no time is of a worker from before this check.
+    const loggedOutAt = lastSignOutAt();
+    if (loggedOutAt && !((meta.at ?? 0) > loggedOutAt)) {
+      void cache.delete(dataKey(id));
+      for (let i = 0; i < names.length; i++) void cache.delete(fileKey(id, i));
+      return null;
+    }
     const files: File[] = [];
     for (let i = 0; i < names.length; i++) {
       const fRes = await cache.match(fileKey(id, i));

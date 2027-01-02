@@ -63,6 +63,8 @@ interface StoredDraft {
   items: AttachDraftRec[];
   data?: unknown;
   deliveryPending?: boolean;
+  /** The logout the writing page started after. */
+  gen?: string;
 }
 
 const snapshotFilesKey = (key: string) => key + "\u0000files";
@@ -112,7 +114,7 @@ function prune(db: IDBDatabase): void {
       const cur = req.result;
       if (!cur) return;
       const rec = cur.value as StoredDraft;
-      if (!rec || typeof rec.at !== "number" || (rec.at < cutoff && !isSnapshotFiles(rec.key))) {
+      if (!rec || typeof rec.at !== "number" || !ofThisSignIn(rec) || (rec.at < cutoff && !isSnapshotFiles(rec.key))) {
         cur.delete();
         if (rec?.data !== undefined) store.delete(snapshotFilesKey(rec.key));
       }
@@ -160,6 +162,19 @@ export function sealAttachDrafts(on: boolean): void {
   sealed = on;
 }
 
+// The last logout when this page started (lib/memberStore.ts). A record from before another one,
+// also one a tab wrote without having heard of it, is never handed out.
+let generation = "";
+export function setDraftGeneration(mark: string): void {
+  generation = mark;
+}
+const ofThisSignIn = (rec: StoredDraft | null | undefined): boolean => !!rec && (rec.gen ?? "") === generation;
+
+/** Removes what is from before the last logout (prune does it as the database opens). */
+export function pruneAttachDrafts(): Promise<void> {
+  return openDB().then(() => {});
+}
+
 /** Everything, for a logout: not through run(), which a logged-out page is refused by. */
 export function clearAllAttachDrafts(): Promise<void> {
   return openDB().then(
@@ -182,7 +197,7 @@ export async function readAttachDraft(key: string | null): Promise<AttachDraftRe
   if (!key) return [];
   const rec = await run<StoredDraft | undefined>("readonly", (s) => s.get(key));
   const items = rec?.items;
-  if (!Array.isArray(items)) return [];
+  if (!ofThisSignIn(rec) || !Array.isArray(items)) return [];
   // Records come back from another page session — treat every field as untrusted so one
   // malformed entry can't take the whole composer down at mount.
   return items
@@ -234,7 +249,7 @@ export async function readAttachDraftSnapshots(prefix: string): Promise<StoredDr
   const cutoff = Date.now() - ATTACH_DRAFT_MAX_AGE_MS;
   const byKey = new Map(records?.map((rec) => [rec.key, rec]));
   return (records ?? [])
-    .filter((rec) => rec.data !== undefined && rec.at >= cutoff)
+    .filter((rec) => ofThisSignIn(rec) && rec.data !== undefined && rec.at >= cutoff)
     .map((rec) => ({ ...rec, items: byKey.get(snapshotFilesKey(rec.key))?.items ?? rec.items }));
 }
 
@@ -251,6 +266,7 @@ export async function readAttachDraftDelivery(key: string): Promise<StoredDraft 
     });
     return req;
   });
+  if (record && !ofThisSignIn(record)) return undefined;
   return record && items ? { ...record, items } : record;
 }
 
@@ -277,8 +293,8 @@ export function writeAttachDraftSnapshot(
     if (!current()) return true;
     if (items.some((it) => !it.path && !it.bytes)) return false;
     const at = Date.now();
-    const record = { key, at, items: [], data } satisfies StoredDraft;
-    const fileRecord = { key: snapshotFilesKey(key), at, items } satisfies StoredDraft;
+    const record = { key, at, items: [], data, gen: generation } satisfies StoredDraft;
+    const fileRecord = { key: snapshotFilesKey(key), at, items, gen: generation } satisfies StoredDraft;
     const result = await run<IDBValidKey | StoredDraft | undefined>("readwrite", (store) => {
       if (!existingOnly) {
         store.put(fileRecord);
@@ -287,7 +303,7 @@ export function writeAttachDraftSnapshot(
       // A tab that was still editing when another cleared the draft must not bring it back.
       const previous = store.get(key) as IDBRequest<StoredDraft | undefined>;
       previous.addEventListener("success", () => {
-        if (!previous.result || previous.result.deliveryPending) return;
+        if (!ofThisSignIn(previous.result) || !previous.result || previous.result.deliveryPending) return;
         if (files) {
           store.put(fileRecord);
           store.put({ ...previous.result, at });
@@ -315,13 +331,13 @@ export async function setAttachDraftDelivery(
     const req = store.get(key) as IDBRequest<StoredDraft | undefined>;
     req.addEventListener("success", () => {
       const previous = req.result;
-      if (!previous || !!previous.deliveryPending === !!attempt) return;
+      if (!previous || !ofThisSignIn(previous) || !!previous.deliveryPending === !!attempt) return;
       const at = Date.now();
       if (attempt) {
         const items = attempt.files.map(({ file, path }) => ({
           name: file.name, type: file.type, image: file.type.startsWith("image/"), path,
         }));
-        store.put({ key: snapshotFilesKey(key), at, items } satisfies StoredDraft);
+        store.put({ key: snapshotFilesKey(key), at, items, gen: generation } satisfies StoredDraft);
       }
       store.put({ ...previous, data: attempt ? attempt.data : previous.data, at, deliveryPending: !!attempt });
       updated = true;
@@ -418,7 +434,7 @@ async function doWriteAttachDraft(key: string | null, items: AttachDraftInput[])
     )
   ).filter((r): r is AttachDraftRec => !!r);
   if (!recs.length) return clearAttachDraft(key);
-  const ok = await run("readwrite", (s) => s.put({ key, at: Date.now(), items: recs } satisfies StoredDraft), current);
+  const ok = await run("readwrite", (s) => s.put({ key, at: Date.now(), items: recs, gen: generation } satisfies StoredDraft), current);
   if (ok === null && current()) await clearAttachDraft(key);
 }
 

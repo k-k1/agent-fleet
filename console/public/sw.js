@@ -56,9 +56,12 @@ function isCrossSite(req) {
 async function handleShare(req) {
   // scope root, with trailing slash — where the app lives; redirect back here.
   const home = self.registration.scope;
+  // Taken before the first wait: a logout can pass while the form is being read.
+  const at = Date.now();
   try {
     const form = await req.formData();
     const meta = {
+      at,
       title: form.get("title") || "",
       text: form.get("text") || "",
       url: form.get("url") || "",

@@ -12,13 +12,17 @@ const NOT_STORAGE = new Set(
    af-no-autofill af-note af-open-session af-settings- af-open-tenant-session af-own-find af-south-1 af-ssh-helper
    af-suffix af-teams-oauth af-unit af-val af-ws- af:jump af.mcp-elicit.cards af.prefsTimerHooks
    af.prefsTimerResumeHooks af_read af_session_name af_shared af_stop_after_turn af_unreachable
-   af_write`.split(/\s+/),
+   af_write af-other-account`.split(/\s+/),
 );
 
 const src = join(__dirname, "..");
-const files = (readdirSync(src, { recursive: true }) as string[]).filter(
-  (f) => /\.tsx?$/.test(f) && !/\.test\.|(^|\/)test\/|i18n\/locales\//.test(f),
-);
+// The service worker writes caches too.
+const files = [
+  ...(readdirSync(src, { recursive: true }) as string[]).filter(
+    (f) => /\.tsx?$/.test(f) && !/\.test\.|(^|\/)test\/|i18n\/locales\//.test(f),
+  ),
+  "../public/sw.js",
+];
 const code = (f: string) =>
   readFileSync(join(src, f), "utf8").replace(/^\s*\/\*[\s\S]*?\*\//gm, "").replace(/(^|\s)\/\/\s.*$/gm, "");
 const named = (k: string) =>
@@ -41,8 +45,11 @@ describe("what the browser keeps", () => {
   it("has no store outside the ones a logout clears", () => {
     const using = (re: RegExp) => files.filter((f) => re.test(code(f))).sort();
     expect(using(/indexedDB\.open\(/)).toEqual(["lib/attachDraft.ts"]);
-    expect(using(/caches\.open\(/)).toEqual(["features/memo/share.ts", "features/push/pushOwner.ts"]);
+    expect(using(/caches\.open\(/)).toEqual(["../public/sw.js", "features/memo/share.ts", "features/push/pushOwner.ts"]);
     // A key without the `af` prefix would outlive a logout.
     expect(using(/(?:setItem|saveDraft|useDraft)\(\s*["'`](?!af)/)).toEqual([]);
+    // Writes that would not go through the methods lib/memberStore.ts holds.
+    expect(using(/(?:local|session)Storage(?:\[[^\]]*\]|\.(?!setItem|getItem|removeItem|key\b|length\b)\w+)\s*=[^=]/)).toEqual([]);
+    expect(using(/delete\s+(?:local|session)Storage|(?:local|session)Storage\.clear\(/)).toEqual([]);
   });
 });

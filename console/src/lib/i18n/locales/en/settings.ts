@@ -973,6 +973,9 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "auth.expired_body": "Your login session has expired. Sessions you are working on keep running on the workspace (a lapsed browser login does not stop them).",
   "auth.expired_relogin_hint": "Log in again and you'll return to this screen and can continue working.",
   "auth.relogin": "Log in again",
+  "auth.signed_out_title": "You signed out in another tab",
+  "auth.signed_out_body": "This tab saves nothing any more. Reload it to go on.",
+  "auth.signed_out_reload": "Reload",
 
   // === tenant requires another sign-in method (ProviderRequiredModal · docs/log/61 §61.9.4) ===
   "auth.provider_required_title": "This tenant needs a different sign-in",
