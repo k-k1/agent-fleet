@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 )
 
 const (
@@ -186,6 +187,9 @@ func (s *Service) give(serverID string) (stands func() bool, done func()) {
 // The planned calls gone matches are then removed with what they answered; if that fails, the next
 // read tries again.
 func (s *Service) takeBack(serverID string, fn func(*switchEntry) error, gone func(Source) bool) error {
+	// A decision, not only a write: a read holds its call back on the count of decisions, and asks
+	// the Control Plane about the pause after its last look at the consent.
+	defer sendgen.Decide()()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if g := s.giving[serverID]; g != nil {

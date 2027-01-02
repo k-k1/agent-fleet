@@ -27,8 +27,10 @@ func TestEveryWriteOfTheStoresIsListed(t *testing.T) {
 			"save": "", "saveClaims": "", "saveDayBook": "", "saveThreads": "", "changeAnswers": "",
 		},
 	}
-	// Saving and deleting a source are the member's decisions on top of being writes.
-	decides := map[string][]string{"assistsrc": {"Delete", "Save"}, "mcpreg": {"writeTenantCacheWith"}}
+	// Saving and deleting a source and taking a consent back are the member's decisions on top of being
+	// writes. A consent given and the words raise nothing: they take no send back, and a planner call
+	// made with the earlier words is refused by its own last look at the entry.
+	decides := map[string][]string{"assistsrc": {"Delete", "Save", "takeBack"}, "mcpreg": {"writeTenantCacheWith"}}
 	for _, pkg := range []string{"assistsrc", "assistmain", "mcpreg"} {
 		files, err := filepath.Glob("../" + pkg + "/*.go")
 		if err != nil || len(files) == 0 {
