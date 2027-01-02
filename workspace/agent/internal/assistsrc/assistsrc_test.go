@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpc"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 )
@@ -56,67 +57,9 @@ func TestRefreshMakesTheSavedCall(t *testing.T) {
 }
 
 func TestPlaceholderSpelledWrongIsRefused(t *testing.T) {
-	e := newEnv(t)
 	for _, args := range []string{`{"d":"{{today+x}}"}`, `{"d":"{{today:noon}}"}`, `[1]`, `"x"`, `{} {}`} {
-		if _, err := e.Run(context.Background(), call("events", args)); err == nil {
-			t.Errorf("%s was run", args)
-		}
-	}
-	if n := len(e.fake.called()); n != 0 {
-		t.Fatalf("%d calls were made", n)
-	}
-}
-
-// Save stores only the call that the run id ran, once.
-func TestSaveTakesOnlyTheCallThatWasRun(t *testing.T) {
-	e := newEnv(t)
-	c := call("search", `{"q":"mine"}`)
-	c.ReadOnly = true
-	r, err := e.Run(context.Background(), c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	other := []Call{
-		{ServerID: "cal", Tool: "search", Args: json.RawMessage(`{"q":"theirs"}`), ReadOnly: true},
-		{ServerID: "cal", Tool: "events", Args: c.Args, ReadOnly: true},
-		{ServerID: "mail", Tool: "search", Args: c.Args, ReadOnly: true},
-		{ServerID: "cal", Tool: "search", Args: c.Args},
-	}
-	for _, o := range other {
-		if _, err := e.Save(r.RunID, o); !errors.Is(err, ErrRun) {
-			t.Errorf("save %+v: %v", o, err)
-		}
-	}
-	if _, err := e.Save("nope", c); !errors.Is(err, ErrRun) {
-		t.Errorf("unknown run: %v", err)
-	}
-	if _, err := e.Save(r.RunID, c); err != nil {
-		t.Fatalf("save: %v", err)
-	}
-	if _, err := e.Save(r.RunID, c); !errors.Is(err, ErrRun) {
-		t.Errorf("a run saved twice: %v", err)
-	}
-	r, _ = e.Run(context.Background(), c)
-	e.change(func() { e.at = e.at.Add(runTTL + time.Second) })
-	if _, err := e.Save(r.RunID, c); !errors.Is(err, ErrRun) {
-		t.Errorf("an old run: %v", err)
-	}
-}
-
-func TestSaveRefusesAServerOrSignInThatChangedSinceTheRun(t *testing.T) {
-	e := newEnv(t)
-	c := call("events", `{}`)
-	for name, change := range map[string]func(){
-		ReasonServer: func() { e.urlPath = "/moved" },
-		ReasonSignIn: func() { e.signIn = "another account" },
-	} {
-		r, err := e.Run(context.Background(), c)
-		if err != nil {
-			t.Fatal(err)
-		}
-		e.change(change)
-		if _, err := e.Save(r.RunID, c); reason(err) != name {
-			t.Errorf("save after %s: %v", name, err)
+		if _, err := fixedArgs(json.RawMessage(args)); err == nil {
+			t.Errorf("%s was taken", args)
 		}
 	}
 }
@@ -124,35 +67,17 @@ func TestSaveRefusesAServerOrSignInThatChangedSinceTheRun(t *testing.T) {
 // A tool that declares it writes is never called; one that declares nothing only with the
 // member's statement.
 func TestWritingAndUndeclaredTools(t *testing.T) {
-	e := newEnv(t)
-	c := call("send", `{}`)
-	c.ReadOnly = true
-	if _, err := e.Run(context.Background(), c); reason(err) != ReasonWrites {
-		t.Fatalf("writing tool: %v", err)
-	}
-	if _, err := e.Run(context.Background(), call("search", `{}`)); reason(err) != ReasonUndeclared {
-		t.Fatalf("undeclared tool: %v", err)
-	}
-	if n := len(e.fake.called()); n != 0 {
-		t.Fatalf("%d calls were made", n)
-	}
-	tools, err := e.Tools(context.Background(), "cal", "")
-	if err != nil || len(tools) != 3 || tools[0].Declared != ToolReads || tools[1].Declared != ToolUndeclared {
-		t.Fatalf("offered: %+v %v", tools, err)
-	}
-	// Listed so that the member sees why, with nothing to fill in.
-	if tools[2].Declared != ToolWrites || tools[2].InputSchema != nil {
-		t.Fatalf("writing tool as listed: %+v", tools[2])
-	}
-	for raw, want := range map[string]string{
-		`{"annotations":{"readOnlyHint":true,"destructiveHint":true}}`: ToolWrites,
-		`{"annotations":{"readOnlyHint":"true"}}`:                      ToolWrites,
-		`{"annotations":"readOnly"}`:                                   ToolWrites,
-		`{"annotations":{"destructiveHint":false}}`:                    ToolUndeclared,
-		`{"annotations":null}`:                                         ToolUndeclared,
+	for want, c := range map[string]Call{
+		ReasonWrites:     {ServerID: "cal", Tool: "send", Args: json.RawMessage(`{}`), ReadOnly: true},
+		ReasonUndeclared: call("search", `{}`),
 	} {
-		if got := toolMode(json.RawMessage(raw)); got != want {
-			t.Errorf("%s: %s, want %s", raw, got, want)
+		e := newEnv(t)
+		e.store(t, e.keep(t, c), nil)
+		if o := e.one(t); o.Status != StatusStopped || o.Reason != want {
+			t.Errorf("%s: %+v", c.Tool, o)
+		}
+		if n := len(e.fake.called()); n != 0 {
+			t.Errorf("%s: %d calls were made", c.Tool, n)
 		}
 	}
 }
@@ -178,7 +103,7 @@ func TestAChangeStopsTheSource(t *testing.T) {
 		t.Run(want, func(t *testing.T) {
 			e := newEnv(t)
 			c := call("events", `{}`)
-			v := e.saved(t, c)
+			e.saved(t, c)
 			tc.change(e)
 			calls, hits := len(e.fake.called()), e.fake.requests()
 			o := e.one(t)
@@ -197,13 +122,6 @@ func TestAChangeStopsTheSource(t *testing.T) {
 			e.later()
 			if o := e.one(t); o.Status != StatusStopped || o.Reason != want {
 				t.Fatalf("next read: %+v", o)
-			}
-			if want == ReasonNoTool {
-				return
-			}
-			again := e.saved(t, c)
-			if again.ID != v.ID || e.one(t).Status != StatusRead {
-				t.Fatalf("saved again: %+v", again)
 			}
 		})
 	}
@@ -228,16 +146,9 @@ func TestServerOrSignInChangedWhileTheCallRan(t *testing.T) {
 func TestDailyRunSkipsRefreshOnlySources(t *testing.T) {
 	e := newEnv(t)
 	e.change(func() { e.headers = map[string]string{"X-Api-Key": "k"} })
-	c := call("events", `{}`)
-	r, err := e.Run(context.Background(), c)
-	if err != nil || r.RefreshOnly != ReasonHeaderKey {
-		t.Fatalf("run: %+v %v", r, err)
+	if v := e.saved(t, call("events", `{}`)); v.RefreshOnly != ReasonHeaderKey {
+		t.Fatalf("saved: %+v", v)
 	}
-	v, err := e.Save(r.RunID, c)
-	if err != nil || v.RefreshOnly != ReasonHeaderKey {
-		t.Fatalf("save: %+v %v", v, err)
-	}
-	e.later()
 	calls := len(e.fake.called())
 	out, err := e.Daily(context.Background(), nil)
 	if err != nil || out[0].Status != StatusSkipped || out[0].Reason != ReasonHeaderKey || len(e.fake.called()) != calls {
@@ -331,11 +242,8 @@ func TestTenantSwitch(t *testing.T) {
 	if o := e.one(t); o.Status != StatusSkipped || o.Reason != ReasonTenantOff {
 		t.Fatalf("outcome: %+v", o)
 	}
-	if _, err := e.Run(context.Background(), c); reason(err) != ReasonTenantOff {
-		t.Fatalf("run: %v", err)
-	}
-	if _, err := e.Save("x", c); reason(err) != ReasonTenantOff {
-		t.Fatalf("save: %v", err)
+	if _, err := e.Tools(context.Background(), "cal", ""); reason(err) != ReasonTenantOff {
+		t.Fatalf("tools: %v", err)
 	}
 	if e.fake.requests() != hits || len(e.results(t)) != 0 {
 		t.Fatal("something was sent or handed on with the switch off")
@@ -381,76 +289,48 @@ func TestServerTextStaysOnTheAgent(t *testing.T) {
 	e.saved(t, call("events", `{}`))
 	e.fake.set(func() { e.fake.result = `{"isError":true,"content":[{"type":"text","text":"PRIVATE-MAIL"}]}` })
 	out := e.refresh(t)
-	_, runErr := e.Run(context.Background(), call("events", `{}`))
 	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "PRIVATE-MAIL", http.StatusInternalServerError)
 	}))
 	defer refusing.Close()
 	e.fake.url = refusing.URL
-	_, connErr := e.Run(context.Background(), call("events", `{}`))
+	_, connErr := e.Tools(context.Background(), "cal", "")
 	list, _ := e.List()
 	raw, _ := os.ReadFile(e.path())
-	all := fmt.Sprint(out, runErr, connErr, list, string(raw), logged.String())
-	if runErr == nil || connErr == nil || strings.Contains(all, "PRIVATE-MAIL") {
+	all := fmt.Sprint(out, connErr, list, string(raw), logged.String())
+	if connErr == nil || strings.Contains(all, "PRIVATE-MAIL") {
 		t.Fatalf("server text leaked or no error: %s", all)
-	}
-}
-
-func TestSecretsInArgumentsAndResults(t *testing.T) {
-	e := newEnv(t)
-	if _, err := e.Run(context.Background(), call("events", `{"token":"SECRET-MARK"}`)); !errors.Is(err, ErrSecret) {
-		t.Fatalf("secret argument: %v", err)
-	}
-	if len(e.fake.called()) != 0 {
-		t.Fatal("it was sent")
-	}
-	// The secret sits past the cut: the record is scanned whole.
-	long := strings.Repeat("a", maxPreview+100) + "SECRET-MARK"
-	e.fake.set(func() {
-		e.fake.result = textResult(`[{"id":1,"b":"` + long + `"},{"id":2,"b":"fine"}]`)
-	})
-	r, err := e.Run(context.Background(), call("events", `{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !r.Records[0].Withheld || r.Records[0].Text != "" || r.Records[1].Withheld || r.Records[1].Text == "" {
-		t.Fatalf("records: %+v", r.Records)
 	}
 }
 
 // A record is keyed by its id when every record has one, else the result is one record.
 func TestRecordKeys(t *testing.T) {
-	e := newEnv(t)
-	run := func(res string) RunResult {
-		e.fake.set(func() { e.fake.result = res })
-		r, err := e.Run(context.Background(), call("events", `{}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return r
+	source := identity("cal", "events", []byte(`{}`))
+	read := func(a mcpc.Answer) (string, []Record) {
+		keyedBy, recs, _ := records(source, a)
+		return keyedBy, recs
 	}
-	a := run(textResult(`{"items":[{"id":"1","s":"a"}]}`))
-	b := run(textResult(`{"items":[{"id":"1","s":"changed"}]}`))
-	if a.KeyedBy != KeyedByID || a.Records[0].Key != b.Records[0].Key {
+	text := func(s string) (string, []Record) { return read(mcpc.Answer{Text: s}) }
+	ka, a := text(`{"items":[{"id":"1","s":"a"}]}`)
+	_, b := text(`{"items":[{"id":"1","s":"changed"}]}`)
+	if ka != KeyedByID || a[0].Key != b[0].Key {
 		t.Fatalf("by id: %+v %+v", a, b)
 	}
-	s := run(`{"content":[{"type":"text","text":"ignored"}],"structuredContent":{"messages":[{"id":7}]}}`)
-	if s.KeyedBy != KeyedByID || len(s.Records) != 1 {
-		t.Fatalf("structured: %+v", s)
+	if k, s := read(mcpc.Answer{Text: "ignored", Structured: []byte(`{"messages":[{"id":7}]}`)}); k != KeyedByID || len(s) != 1 {
+		t.Fatalf("structured: %s %+v", k, s)
 	}
-	c := run(textResult("two meetings today"))
-	d := run(textResult("three meetings today"))
-	if c.KeyedBy != KeyedByResult || d.KeyedBy != KeyedByResult || c.Records[0].Key == d.Records[0].Key {
+	kc, c := text("two meetings today")
+	kd, d := text("three meetings today")
+	if kc != KeyedByResult || kd != KeyedByResult || c[0].Key == d[0].Key {
 		t.Fatalf("by result: %+v %+v", c, d)
 	}
 	// One object with an id of its own is one record, whatever lists it holds.
-	one := run(textResult(`{"id":"m1","attendees":[{"id":"a"},{"id":"b"}]}`))
-	if one.KeyedBy != KeyedByID || len(one.Records) != 1 {
-		t.Fatalf("one object: %+v", one)
+	if k, one := text(`{"id":"m1","attendees":[{"id":"a"},{"id":"b"}]}`); k != KeyedByID || len(one) != 1 {
+		t.Fatalf("one object: %s %+v", k, one)
 	}
 	for _, res := range []string{`[{"id":"1"},{"id":"1"}]`, `[{"id":"1"},{"title":"x"}]`} {
-		if r := run(textResult(res)); r.KeyedBy != KeyedByResult || len(r.Records) != 1 {
-			t.Errorf("%s: %+v", res, r)
+		if k, r := text(res); k != KeyedByResult || len(r) != 1 {
+			t.Errorf("%s: %s %+v", res, k, r)
 		}
 	}
 }
@@ -469,7 +349,7 @@ func TestDeleteDropsTheResult(t *testing.T) {
 func TestSignedRoutesRefuseAnUnmarkedRequest(t *testing.T) {
 	e := newEnv(t)
 	for name, h := range map[string]func(http.ResponseWriter, *http.Request){
-		"tools": e.handleTools, "run": e.handleRun, "save": e.handleSave, "delete": e.handleDelete,
+		"tools": e.handleTools, "delete": e.handleDelete,
 	} {
 		w := httptest.NewRecorder()
 		h(w, httptest.NewRequest(http.MethodPost, "/assistant/sources/"+name, strings.NewReader(`{"serverId":"cal","tool":"events"}`)))
@@ -580,15 +460,10 @@ func TestADecisionWhileTheDailyRunIsAskedStopsTheCall(t *testing.T) {
 	}
 }
 
-// A save, a delete and a read's result are counted.
+// A delete is counted as a decision, a read's result as a write only.
 func TestTheStoreCountsItsWrites(t *testing.T) {
 	e := newEnv(t)
-	mark := marked(t, sendgen.Decisions)
 	v := e.saved(t, call("events", `{}`))
-	if mark.Stayed() {
-		t.Error("a save is not counted")
-	}
-	e.later()
 	all, decisions := marked(t, sendgen.All), marked(t, sendgen.Decisions)
 	e.one(t)
 	if all.Stayed() || !decisions.Stayed() {
@@ -743,33 +618,11 @@ func TestAReadWaitsForAWriteNoLongerThanItsCall(t *testing.T) {
 	}
 }
 
-// The list of servers names a server and why it is Refresh only: nothing of its definition.
-func TestListNamesTheServersASourceMayUse(t *testing.T) {
-	e := newEnv(t)
-	e.headers = map[string]string{"Authorization": "Bearer do-not-show"}
-	w := httptest.NewRecorder()
-	e.handleList(w, httptest.NewRequest(http.MethodGet, "/assistant/sources", nil))
-	want := `"servers":[{"id":"cal","name":"calendar","refreshOnly":"` + ReasonHeaderKey + `","listed":"`
-	if body := w.Body.String(); !strings.Contains(body, want) || strings.Contains(body, "do-not-show") {
-		t.Fatalf("list: %s", body)
-	}
-}
-
 // Saved sources stay listed, and so deletable, when the server definitions cannot be read; the
-// arguments come exact, a run by hand counts as a reading, and no cache may keep the answer.
+// arguments come exact, a saved call counts as a reading, and no cache may keep the answer.
 func TestListSurvivesUnreadDefinitions(t *testing.T) {
 	e := newEnv(t)
-	c := call("events", `{"id":12345678901234567890,"day":"{{today}}"}`)
-	r, err := e.Run(context.Background(), c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(r.ArgsText, "12345678901234567890") {
-		t.Fatalf("run: %+v", r)
-	}
-	if _, err := e.Save(r.RunID, c); err != nil {
-		t.Fatal(err)
-	}
+	e.saved(t, call("events", `{"id":12345678901234567890,"day":"{{today}}"}`))
 	e.Servers = func() (map[string]mcpreg.SourceServer, error) { return nil, errors.New("disk") }
 	w := httptest.NewRecorder()
 	e.handleList(w, httptest.NewRequest(http.MethodGet, "/assistant/sources", nil))
@@ -777,7 +630,7 @@ func TestListSurvivesUnreadDefinitions(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if w.Code != http.StatusOK || !got.ServersUnread || got.Servers != nil || len(got.Sources) != 1 {
+	if w.Code != http.StatusOK || len(got.Sources) != 1 {
 		t.Fatalf("list: %d %s", w.Code, w.Body.String())
 	}
 	if x := got.Sources[0]; x.ArgsText != `{"day":"{{today}}","id":12345678901234567890}` || x.LastRun == 0 {
@@ -785,42 +638,6 @@ func TestListSurvivesUnreadDefinitions(t *testing.T) {
 	}
 	if w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("the list may be cached")
-	}
-}
-
-// A run made from a tool list sends nothing once the server, the sign-in or the tool is not what
-// the list showed.
-func TestRunRefusesAnOutdatedList(t *testing.T) {
-	e := newEnv(t)
-	list := func() Call {
-		tools, err := e.Tools(context.Background(), "cal", "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		c := call("events", `{}`)
-		c.Listed = tools[0].Listed
-		return c
-	}
-	for want, change := range map[string]func(){
-		ReasonServer: func() { e.urlPath = "/moved" },
-		ReasonSignIn: func() { e.signIn = "another account" },
-	} {
-		c := list()
-		e.change(change)
-		if _, err := e.Run(context.Background(), c); reason(err) != want {
-			t.Errorf("after %s: %v", want, err)
-		}
-	}
-	c := list()
-	c.Listed = c.Listed[:strings.LastIndex(c.Listed, ".")+1] + "another-tool"
-	if _, err := e.Run(context.Background(), c); reason(err) != ReasonTool {
-		t.Errorf("another definition: %v", err)
-	}
-	if n := len(e.fake.called()); n != 0 {
-		t.Fatalf("%d calls were made", n)
-	}
-	if _, err := e.Run(context.Background(), list()); err != nil {
-		t.Fatalf("an unchanged list: %v", err)
 	}
 }
 

@@ -31,7 +31,7 @@ type Source struct {
 	SignIn     string `json:"signIn,omitempty"`
 	ToolHash   string `json:"toolHash"`
 
-	// Stopped is why the source is not read any more, until it is run by hand and saved again.
+	// Stopped is why the source is not read any more.
 	Stopped string `json:"stopped,omitempty"`
 	// LastMark is the mark of the result the attempt at LastRun left, empty when it left none: an
 	// older result must not pass for one of that attempt.

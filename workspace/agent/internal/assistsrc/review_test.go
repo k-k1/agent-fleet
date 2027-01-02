@@ -1,7 +1,6 @@
 package assistsrc
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -41,10 +40,6 @@ func TestNothingIsSentOnceTheSignInMovedAfterTheList(t *testing.T) {
 	if o := e.one(t); o.Status != StatusStopped || o.Reason != ReasonSignIn {
 		t.Fatalf("outcome: %+v", o)
 	}
-	e.fake.set(func() { e.fake.onList = func() { e.change(func() { e.signIn = "a third" }) } })
-	if _, err := e.Run(context.Background(), call("events", `{}`)); !errors.Is(err, Failure(ReasonSignIn)) {
-		t.Fatalf("run: %v", err)
-	}
 	if got := len(e.fake.called()); got != sent {
 		t.Fatalf("%d calls were sent after the sign-in moved", got-sent)
 	}
@@ -60,49 +55,18 @@ func TestARedirectIsNotFollowed(t *testing.T) {
 	if o := e.one(t); o.Status != StatusFailed {
 		t.Fatalf("outcome: %+v", o)
 	}
-	if _, err := e.Run(context.Background(), call("events", `{}`)); err == nil || reached.Load() != 0 {
-		t.Fatalf("err %v, the other address was reached %d times", err, reached.Load())
+	if reached.Load() != 0 {
+		t.Fatalf("the other address was reached %d times", reached.Load())
 	}
 }
 
-func TestNothingIsShownSavedOrGivenOutOnceSomethingMoved(t *testing.T) {
+func TestNothingIsGivenOutOrStoredOnceSomethingMoved(t *testing.T) {
 	signIn := func(e *env) func() { return func() { e.signIn = "another" } }
 	off := func(e *env) func() { return func() { e.on = false } }
 	for name, move := range map[string]func(*env) func(){"sign-in": signIn, "switch": off} {
 		t.Run(name, func(t *testing.T) {
-			// A run: moved while the records are being scanned.
-			e := newEnv(t)
-			problem := e.Problem
-			e.Problem = func(s string) string {
-				if strings.Contains(s, "standup") {
-					e.change(move(e))
-				}
-				return problem(s)
-			}
-			if r, err := e.Run(context.Background(), call("events", `{}`)); err == nil {
-				t.Fatalf("a preview was shown: %+v", r)
-			}
-			// A save: moved after its first look.
-			e = newEnv(t)
-			r, err := e.Run(context.Background(), call("events", `{}`))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if name == "sign-in" {
-				e.changeAfter(move(e))
-			} else {
-				allowed := e.Allowed
-				var asked atomic.Int32
-				e.Allowed = func() bool { return asked.Add(1) == 1 && allowed() }
-			}
-			if _, err := e.Save(r.RunID, call("events", `{}`)); err == nil {
-				t.Fatal("saved")
-			}
-			if list, _ := e.List(); len(list) != 0 {
-				t.Fatalf("sources: %+v", list)
-			}
 			// The results: moved after the first look.
-			e = newEnv(t)
+			e := newEnv(t)
 			e.saved(t, call("events", `{}`))
 			if name == "sign-in" {
 				e.changeAfter(move(e))
@@ -150,37 +114,50 @@ func TestSecretsInJSONAreFound(t *testing.T) {
 		`{"body":"{\"password\":\"` + value + `\"}"}`,
 		`{"token":"` + value + `"}`,
 	} {
-		if _, err := e.Run(context.Background(), call("events", args)); !errors.Is(err, ErrSecret) {
-			t.Errorf("%s: %v", args, err)
+		if !e.secret([]byte(args)) {
+			t.Errorf("not found: %s", args)
 		}
 	}
-	if n := len(e.fake.called()); n != 0 {
-		t.Fatalf("%d calls carried a secret", n)
+	shown := func(a mcpc.Answer) []Preview {
+		_, recs, _ := records(identity("cal", "events", []byte(`{}`)), a)
+		var out []Preview
+		for _, r := range recs {
+			out = append(out, e.preview(r))
+		}
+		return out
 	}
-	e.fake.set(func() {
-		e.fake.result = textResult(`{"items":[{"id":"a","password":"` + value + `"},{"id":"b","pageToken":"` + value + `"}]}`)
-	})
-	r, err := e.Run(context.Background(), call("events", `{"pageToken":"`+value+`"}`))
-	if err != nil {
-		t.Fatal(err)
+	got := shown(mcpc.Answer{Text: `{"items":[{"id":"a","password":"` + value + `"},{"id":"b","pageToken":"` + value + `"}]}`})
+	if len(got) != 2 || !got[0].Withheld || got[1].Withheld {
+		t.Fatalf("records: %+v", got)
 	}
-	if len(r.Records) != 2 || !r.Records[0].Withheld || r.Records[1].Withheld {
-		t.Fatalf("records: %+v", r.Records)
+	if got := shown(mcpc.Answer{Text: `note: {"password":"` + value + `"} trailing`}); !got[0].Withheld {
+		t.Fatalf("text that does not parse: %+v", got)
 	}
-	e.fake.set(func() { e.fake.result = textResult(`note: {"password":"` + value + `"} trailing`) })
-	if r, err = e.Run(context.Background(), call("events", `{}`)); err != nil || !r.Records[0].Withheld {
-		t.Fatalf("text that does not parse: %+v %v", r, err)
+	if got := shown(mcpc.Answer{Text: "Result summary", Structured: []byte(`{"cookie":"` + value + `"}`)}); len(got) != 1 || !got[0].Withheld || got[0].Text != "" {
+		t.Fatalf("structured beside a text: %+v", got)
+	}
+	// The secret sits past the cut: the record is scanned whole.
+	e.Problem = func(s string) string {
+		if strings.Contains(s, "SECRET-MARK") {
+			return "secret"
+		}
+		return ""
+	}
+	long := strings.Repeat("a", maxPreview+100) + "SECRET-MARK"
+	if got := shown(mcpc.Answer{Text: `[{"id":1,"b":"` + long + `"},{"id":2,"b":"fine"}]`}); !got[0].Withheld || got[1].Withheld || got[1].Text == "" {
+		t.Fatalf("a long record: %+v", got)
 	}
 }
 
 func TestTheResultLimitCoversTextAndStructuredTogether(t *testing.T) {
 	e := newEnv(t)
+	e.saved(t, call("events", `{}`))
 	part := strings.Repeat("x", 200<<10)
 	e.fake.set(func() {
 		e.fake.result = `{"content":[{"type":"text","text":"` + part + `"}],"structuredContent":{"v":"` + part + `"}}`
 	})
-	if _, err := e.Run(context.Background(), call("events", `{}`)); !errors.Is(err, Failure(ReasonTooLarge)) {
-		t.Fatalf("run: %v", err)
+	if o := e.one(t); o.Reason != ReasonTooLarge {
+		t.Fatalf("outcome: %+v", o)
 	}
 }
 
@@ -229,70 +206,29 @@ func TestADayThatStartsLateOrNotAtAll(t *testing.T) {
 	}
 }
 
-func TestASaveThatCannotWriteKeepsTheEarlierResult(t *testing.T) {
+func TestAToolThatChangedDuringAReadGivesNothing(t *testing.T) {
 	e := newEnv(t)
 	e.saved(t, call("events", `{}`))
-	e.fake.set(func() { e.fake.result = textResult("newer") })
-	r, err := e.Run(context.Background(), call("events", `{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The results folder stays writable, the folder of sources.json does not.
-	if err := os.Chmod(e.Dir, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(e.Dir, 0o700) })
-	if _, err := e.Save(r.RunID, call("events", `{}`)); err == nil {
-		t.Skip("the folder is writable all the same (root)")
-	}
-	files, _ := filepath.Glob(filepath.Join(e.Dir, "results", "*"))
-	if got := e.results(t); len(got) != 1 || got[0].Text != eventsText || len(files) != 1 {
-		t.Fatalf("results %+v, files %v", got, files)
-	}
-	if err := os.Chmod(e.Dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.Save(r.RunID, call("events", `{}`)); err != nil {
-		t.Fatalf("again: %v", err)
-	}
-	files, _ = filepath.Glob(filepath.Join(e.Dir, "results", "*"))
-	if got := e.results(t); len(got) != 1 || got[0].Text != "newer" || len(files) != 1 {
-		t.Fatalf("results %+v, files %v", got, files)
-	}
-}
-
-func TestAToolThatChangedDuringARunByHandGivesNoRun(t *testing.T) {
-	e := newEnv(t)
 	changed := strings.Replace(readTool, `"type":"object"`, `"type":"object","title":"v2"`, 1)
-	e.fake.set(func() {
-		e.fake.announce = true
-		e.fake.onCall = func() { e.fake.set(func() { e.fake.tools = []string{changed} }) }
-	})
-	if r, err := e.Run(context.Background(), call("events", `{}`)); !errors.Is(err, Failure(ReasonTool)) {
-		t.Fatalf("run: %+v %v", r, err)
-	}
 	// Announced and unchanged: the answer counts.
-	e.fake.set(func() { e.fake.tools, e.fake.onCall = []string{readTool}, nil })
-	e.saved(t, call("events", `{}`))
+	e.fake.set(func() { e.fake.announce = true })
 	if o := e.one(t); o.Status != StatusRead {
 		t.Fatalf("outcome: %+v", o)
 	}
-}
-
-func TestTheStructuredFormIsScannedWithoutTheText(t *testing.T) {
-	e := newEnv(t)
-	e.Problem = memoryx.ReviewTextProblem
+	e.later()
 	e.fake.set(func() {
-		e.fake.result = `{"content":[{"type":"text","text":"Result summary"}],"structuredContent":{"cookie":"` +
-			strings.Repeat("h7Qz", 6) + `"}}`
+		e.fake.result = textResult("after the change")
+		e.fake.onCall = func() { e.fake.set(func() { e.fake.tools = []string{changed} }) }
 	})
-	r, err := e.Run(context.Background(), call("events", `{}`))
-	if err != nil || len(r.Records) != 1 || !r.Records[0].Withheld || r.Records[0].Text != "" {
-		t.Fatalf("%+v %v", r, err)
+	if o := e.one(t); o.Status != StatusStopped || o.Reason != ReasonTool {
+		t.Fatalf("outcome: %+v", o)
+	}
+	if strings.Contains(storedText(t, e.Dir), "after the change") {
+		t.Fatal("the answer was stored")
 	}
 }
 
-// The switch going off at any of the registry looks of a save or a read stops what follows it.
+// The switch going off at any of the registry looks of a read stops what follows it.
 func TestNothingIsPublishedAfterTheLastLookAtTheSwitch(t *testing.T) {
 	offAt := func(e *env, n int32) {
 		next := e.Servers
@@ -303,21 +239,6 @@ func TestNothingIsPublishedAfterTheLastLookAtTheSwitch(t *testing.T) {
 				e.change(func() { e.on = false })
 			}
 			return out, err
-		}
-	}
-	for n := int32(1); n <= 2; n++ {
-		e := newEnv(t)
-		r, err := e.Run(context.Background(), call("events", `{}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		offAt(e, n)
-		if _, err := e.Save(r.RunID, call("events", `{}`)); err == nil {
-			t.Fatalf("saved, off at look %d", n)
-		}
-		files, _ := filepath.Glob(filepath.Join(e.Dir, "results", "*"))
-		if list, _ := e.List(); len(list) != 0 || len(files) != 0 {
-			t.Fatalf("look %d left %+v %v", n, list, files)
 		}
 	}
 	for n := int32(1); n <= 4; n++ {
@@ -381,13 +302,11 @@ func TestAnEmptyAnswerIsNotASuccessAndEscapesAreNotTooLarge(t *testing.T) {
 	if res := e.results(t); len(res) != 1 || res[0].Text != eventsText {
 		t.Fatalf("results: %+v", res)
 	}
-	if _, err := e.Run(context.Background(), call("events", `{}`)); err == nil {
-		t.Fatal("a run with no result")
-	}
 	// json.Marshal spells each of these as six bytes.
+	e.later()
 	e.fake.set(func() { e.fake.result = textResult(strings.Repeat("<", maxResult)) })
-	if _, err := e.Run(context.Background(), call("events", `{}`)); err != nil {
-		t.Fatalf("a result at the limit: %v", err)
+	if o := e.one(t); o.Status != StatusRead {
+		t.Fatalf("a result at the limit: %+v", o)
 	}
 }
 

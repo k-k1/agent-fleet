@@ -50,8 +50,6 @@ POST /assistant/servers/stop relay
 POST /assistant/servers/switch relay
 POST /assistant/servers/words relay
 POST /assistant/sources/delete relay
-POST /assistant/sources/run relay
-POST /assistant/sources/save relay
 POST /assistant/sources/tools relay
 POST /assistant/main direct manager.signAssistantMain conditional
 POST /assistant/voice relay

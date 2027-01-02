@@ -39,13 +39,11 @@ func memberZone() *time.Location {
 	return time.Local
 }
 
-// listWire is the answer of GET /assistant/sources. Enabled is the tenant switch, Servers what a
-// new source may name: null, with ServersUnread, when the server definitions could not be read.
+// listWire is the answer of GET /assistant/sources: what was saved with the earlier form, and the
+// tenant switch.
 type listWire struct {
-	Sources       []View       `json:"sources"`
-	Servers       []ServerView `json:"servers"`
-	ServersUnread bool         `json:"serversUnread,omitempty"`
-	Enabled       bool         `json:"enabled"`
+	Sources []View `json:"sources"`
+	Enabled bool   `json:"enabled"`
 }
 
 // toolsWire is the answer of POST /assistant/sources/tools.
@@ -59,17 +57,11 @@ func HandleList(w http.ResponseWriter, r *http.Request) { agent.handleList(w, r)
 // HandleTools is POST /assistant/sources/tools {"serverId"}: it starts the server, so it is signed.
 func HandleTools(w http.ResponseWriter, r *http.Request) { agent.handleTools(w, r) }
 
-// HandleRun is POST /assistant/sources/run: the member's run by hand.
-func HandleRun(w http.ResponseWriter, r *http.Request) { agent.handleRun(w, r) }
-
-// HandleSave is POST /assistant/sources/save: the member's press on Save.
-func HandleSave(w http.ResponseWriter, r *http.Request) { agent.handleSave(w, r) }
-
 // HandleDelete is POST /assistant/sources/delete {"id"}.
 func HandleDelete(w http.ResponseWriter, r *http.Request) { agent.handleDelete(w, r) }
 
 // handleList shows what is saved even when the server definitions cannot be read: the member can
-// still see and delete it. Both halves of the answer come from one reading of the definitions.
+// still see and delete it.
 func (s *Service) handleList(w http.ResponseWriter, _ *http.Request) {
 	// The arguments can hold what the member would not want kept by a cache.
 	w.Header().Set("Cache-Control", "no-store")
@@ -79,13 +71,10 @@ func (s *Service) handleList(w http.ResponseWriter, _ *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	out := listWire{Sources: list, Enabled: s.allowed()}
 	if serr != nil {
 		s.logf("the servers could not be read: %v", serr)
-		out.ServersUnread = true
-	} else {
-		out.Servers = offered(servers)
 	}
+	out := listWire{Sources: list, Enabled: s.allowed()}
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
@@ -115,35 +104,6 @@ func (s *Service) handleTools(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, toolsWire{Tools: tools})
-}
-
-func (s *Service) handleRun(w http.ResponseWriter, r *http.Request) {
-	var in Call
-	if !signed(w, r, &in) {
-		return
-	}
-	res, err := s.Run(r.Context(), in)
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, res)
-}
-
-func (s *Service) handleSave(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		RunID string `json:"runId"`
-		Call
-	}
-	if !signed(w, r, &in) {
-		return
-	}
-	v, err := s.Save(in.RunID, in.Call)
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, v)
 }
 
 func (s *Service) handleDelete(w http.ResponseWriter, r *http.Request) {
@@ -279,12 +239,8 @@ func (s *Service) fail(w http.ResponseWriter, err error) {
 		httpx.WriteErr(w, status, "assistant_source_"+string(f), "the call was not made or its answer not taken: "+string(f))
 	case errors.Is(err, ErrNotFound):
 		httpx.WriteErr(w, http.StatusNotFound, "assistant_source_not_found", err.Error())
-	case errors.Is(err, ErrRun):
-		httpx.WriteErr(w, http.StatusConflict, "assistant_source_run_stale", err.Error())
 	case errors.Is(err, ErrSecret):
 		httpx.WriteErr(w, http.StatusBadRequest, "assistant_source_secret_args", err.Error())
-	case errors.Is(err, ErrFull):
-		httpx.WriteErr(w, http.StatusConflict, "assistant_source_full", err.Error())
 	case errors.Is(err, ErrNotOn):
 		httpx.WriteErr(w, http.StatusConflict, "assistant_server_off", err.Error())
 	case errors.Is(err, ErrVendor):

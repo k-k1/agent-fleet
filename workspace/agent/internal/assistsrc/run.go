@@ -1,9 +1,8 @@
 package assistsrc
 
-// The run by hand, and saving exactly what it ran.
+// The service, the bounded call every reading goes through, and what the member is shown of a server.
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/hmac"
@@ -25,8 +24,6 @@ import (
 )
 
 const (
-	runTTL     = 30 * time.Minute
-	maxPending = 8
 	maxPreview = 2000 // runes of one record shown to the member
 )
 
@@ -51,8 +48,7 @@ type Service struct {
 	// Language the model is asked to describe its calls in.
 	Language func() string
 
-	mu      sync.Mutex // the store and the fields below; never held across a call
-	pending map[string]pendingRun
+	mu      sync.Mutex      // the store and the fields below; never held across a call
 	reading map[string]bool // sources being read
 	// giving are the servers a consent is being given for right now, so that one taken back
 	// meanwhile is not undone.
@@ -65,43 +61,6 @@ type Service struct {
 	swept     bool // unnamed results were removed
 }
 
-// Call is what a member names: a server, a tool and fixed arguments.
-type Call struct {
-	ServerID string          `json:"serverId"`
-	Tool     string          `json:"tool"`
-	Args     json.RawMessage `json:"args"`
-	// ReadOnly is the member's statement that a tool which declares nothing only reads.
-	ReadOnly bool `json:"readOnly"`
-	// Listed is ToolView.Listed of the list the member chose from, if the screen has one: the run
-	// then sends nothing unless the server, its sign-in and the tool are still those.
-	Listed string `json:"listed,omitempty"`
-}
-
-type pendingRun struct {
-	call       Call // canonical
-	server     string
-	serverHash string
-	signIn     string
-	toolHash   string
-	result     Result
-	at         time.Time
-}
-
-// RunResult is what a run by hand shows the member. The result itself stays here: a record is cut
-// to a fixed length, and one with a secret in it is not shown.
-type RunResult struct {
-	RunID string `json:"runId"`
-	// Args are the arguments that were sent, placeholders filled in. ArgsText is the same as a
-	// string: a browser rounds a long number of Args when it parses the answer.
-	Args        json.RawMessage `json:"args"`
-	ArgsText    string          `json:"argsText"`
-	KeyedBy     string          `json:"keyedBy"`
-	Records     []Preview       `json:"records"`
-	Truncated   bool            `json:"truncated,omitempty"`
-	Declared    string          `json:"declared"`
-	RefreshOnly string          `json:"refreshOnly,omitempty"`
-}
-
 // Preview is one record as shown.
 type Preview struct {
 	Key      string `json:"key"`
@@ -112,9 +71,7 @@ type Preview struct {
 // Errors of the member's own request.
 var (
 	ErrNotFound = errors.New("no such source")
-	ErrRun      = errors.New("this is not the call that was run; run it by hand again")
 	ErrSecret   = errors.New("the arguments hold what looks like a secret")
-	ErrFull     = errors.New("no more sources can be saved")
 	ErrRequest  = errors.New("serverId and tool are required")
 )
 
@@ -134,23 +91,6 @@ func (s *Service) server(id string) (mcpreg.SourceServer, error) {
 		return mcpreg.SourceServer{}, Failure(ReasonUnavailable)
 	}
 	return srv, nil
-}
-
-// prepare is the canonical form of a call the member sent.
-func (s *Service) prepare(c Call) (Call, error) {
-	if c.ServerID == "" || c.Tool == "" || len(c.Tool) > 200 {
-		return c, ErrRequest
-	}
-	args, err := fixedArgs(c.Args)
-	if err != nil {
-		return c, err
-	}
-	// Arguments are stored and sent on every read: a secret belongs in the server's definition.
-	if s.secret(args) {
-		return c, ErrSecret
-	}
-	c.Args = args
-	return c, nil
 }
 
 // session opens a bounded connection for one call. The connection is dropped when the tenant
@@ -263,7 +203,7 @@ func (s *Service) read(ctx context.Context, srv mcpreg.SourceServer, tool string
 	return a, nil
 }
 
-// bound is the last look of a run by hand or a Refresh: the server as it was bound, and the switch.
+// bound is the last look of a Refresh: the server as it was bound, and the switch.
 func (s *Service) bound(serverID, hash, signIn string) error {
 	if err := s.same(serverID, hash, signIn); err != nil {
 		return err
@@ -305,69 +245,6 @@ func (s *Service) current(serverID, hash, signIn string) (mcpreg.SourceServer, e
 	return srv, nil
 }
 
-// Run makes a call by hand and keeps it, for Save to store exactly it.
-func (s *Service) Run(ctx context.Context, in Call) (RunResult, error) {
-	var none RunResult
-	c, err := s.prepare(in)
-	if err != nil {
-		return none, err
-	}
-	srv, err := s.server(c.ServerID)
-	if err != nil {
-		return none, err
-	}
-	args, err := dated(c.Args, s.now(), s.Zone())
-	if err != nil {
-		return none, err
-	}
-	p := pendingRun{call: c, server: srv.Def.Name, serverHash: serverHash(srv.Def), signIn: srv.SignIn}
-	mode := ""
-	var was listing
-	if c.Listed != "" {
-		was = parseListing(c.Listed)
-		// Before a connection is opened: a changed server must not even be started for it.
-		if err := was.changed(srv); err != nil {
-			return none, err
-		}
-	}
-	a, err := s.read(ctx, srv, c.Tool, args, func(def json.RawMessage) error {
-		b, err := canonical(def)
-		if err != nil {
-			return Failure(ReasonFailed)
-		}
-		// read asks again when the list changes: what the call was made with stays the run's.
-		if h := digest(b); p.toolHash != "" && h != p.toolHash {
-			return Failure(ReasonTool)
-		}
-		p.toolHash, mode = digest(b), toolMode(def)
-		if c.Listed != "" && was.tool != sealed("tool", p.toolHash) {
-			return Failure(ReasonTool)
-		}
-		return allowedMode(mode, c.ReadOnly)
-	}, func(context.Context) error { return s.bound(c.ServerID, p.serverHash, p.signIn) })
-	if err != nil {
-		return none, Failure(reasonOf(err))
-	}
-	keyedBy, recs, truncated := records(identity(c.ServerID, c.Tool, c.Args), a)
-	p.result = Result{Text: a.Text, Structured: a.Structured, KeyedBy: keyedBy, Records: recs,
-		Truncated: truncated, ReadAt: s.now().Unix(), Gen: rand.Text()}
-	p.at = s.now()
-	out := RunResult{Args: args, ArgsText: string(args), KeyedBy: keyedBy, Records: []Preview{}, Truncated: truncated,
-		Declared: mode, RefreshOnly: refreshOnly(srv.Def)}
-	for _, r := range recs {
-		out.Records = append(out.Records, s.preview(r))
-	}
-	// Last, so that a switch or a sign-in changed since the answer came shows nothing of it.
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, err := s.current(c.ServerID, p.serverHash, p.signIn); err != nil {
-		return none, err
-	}
-	out.RunID = newID()
-	s.keepLocked(out.RunID, p)
-	return out, nil
-}
-
 // preview scans a record whole before it is cut, because a cut can hide a secret from the scan.
 func (s *Service) preview(r Record) Preview {
 	text := string(r.body)
@@ -385,98 +262,10 @@ func (s *Service) preview(r Record) Preview {
 	return Preview{Key: r.Key, Text: text}
 }
 
-func (s *Service) keepLocked(id string, p pendingRun) {
-	if s.pending == nil {
-		s.pending = map[string]pendingRun{}
-	}
-	for k, v := range s.pending {
-		if s.now().Sub(v.at) > runTTL {
-			delete(s.pending, k)
-		}
-	}
-	for len(s.pending) >= maxPending {
-		oldest := ""
-		for k, v := range s.pending {
-			if oldest == "" || v.at.Before(s.pending[oldest].at) {
-				oldest = k
-			}
-		}
-		delete(s.pending, oldest)
-	}
-	s.pending[id] = p
-}
-
 func newID() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
-}
-
-// Save stores the call of the run runID. call is what the member saw when they pressed Save, and
-// has to be that run's: a run is saved once.
-func (s *Service) Save(runID string, in Call) (View, error) {
-	defer sendgen.Decide()()
-	var none View
-	if !s.allowed() {
-		return none, Failure(ReasonTenantOff)
-	}
-	c, err := s.prepare(in)
-	if err != nil {
-		return none, err
-	}
-	s.mu.Lock()
-	p, ok := s.pending[runID]
-	s.mu.Unlock()
-	if !ok || s.now().Sub(p.at) > runTTL || c.ServerID != p.call.ServerID || c.Tool != p.call.Tool ||
-		c.ReadOnly != p.call.ReadOnly || !bytes.Equal(c.Args, p.call.Args) {
-		return none, ErrRun
-	}
-	if err := s.same(c.ServerID, p.serverHash, p.signIn); err != nil {
-		return none, err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.pending[runID]; !ok {
-		return none, ErrRun
-	}
-	f, err := s.loadLocked()
-	if err != nil {
-		return none, err
-	}
-	src := Source{ID: newID(), ServerID: c.ServerID, Server: p.server, Tool: c.Tool, Args: c.Args,
-		ReadOnly: c.ReadOnly, SavedAt: s.now().UnixNano(), ServerHash: p.serverHash, SignIn: p.signIn, ToolHash: p.toolHash}
-	// The same call saved again replaces itself, which is how a stopped source is taken up.
-	i := slices.IndexFunc(f.Sources, func(x Source) bool {
-		return !x.Planned && x.ServerID == c.ServerID && x.Tool == c.Tool && bytes.Equal(x.Args, c.Args)
-	})
-	if i >= 0 {
-		src.ID = f.Sources[i].ID
-		// SavedAt names the result's file, so a second save never reuses the first one's.
-		src.SavedAt = max(src.SavedAt, f.Sources[i].SavedAt+1)
-		f.Sources[i] = src
-	} else if len(f.byHand()) >= maxSources {
-		return none, ErrFull
-	} else {
-		f.Sources = append(f.Sources, src)
-	}
-	res := p.result
-	res.SourceID, res.SavedAt = src.ID, src.SavedAt
-	// Beside the earlier save's result, which stays until the metadata names the new one.
-	path := s.resultPath(src.ID, src.SavedAt)
-	if err := writeJSONFile(path, res); err != nil {
-		return none, err
-	}
-	var srv mcpreg.SourceServer
-	if err := writeJSONChecked(s.path(), file{Sources: f.byHand()}, func() (err error) {
-		srv, err = s.current(c.ServerID, p.serverHash, p.signIn)
-		return err
-	}); err != nil {
-		_ = removeFile(path)
-		return none, err
-	}
-	s.dropResultsExcept(src.ID, path)
-	delete(s.pending, runID)
-	return view(src, srv.Def), nil
 }
 
 // Delete forgets a source and its result.
@@ -526,7 +315,7 @@ func parseListing(s string) listing {
 	return listing{p[0], p[1], p[2]}
 }
 
-// ServerView is a server the member may make a source of. It names nothing of the definition that
+// ServerView is a server the member may turn on. It names nothing of the definition that
 // can hold a secret.
 type ServerView struct {
 	ID   string `json:"id"`
@@ -554,7 +343,7 @@ func (l listing) changed(srv mcpreg.SourceServer) error {
 	return nil
 }
 
-// offered lists the servers a source may name, by name.
+// offered lists the servers the member may turn on, by name.
 func offered(all map[string]mcpreg.SourceServer) []ServerView {
 	out := []ServerView{}
 	for id, srv := range all {
@@ -570,17 +359,15 @@ func offered(all map[string]mcpreg.SourceServer) []ServerView {
 type ToolView struct {
 	Name     string `json:"name"`
 	Declared string `json:"declared"`
-	// Listed goes back with a run (Call.Listed). It says nothing about the definitions.
+	// Listed goes back with an allowance. It says nothing about the definitions.
 	Listed string `json:"listed,omitempty"`
 	// Allowed: the member's allowance is of this very definition. Outdated: it is of another, and
 	// counts for nothing.
 	Allowed  bool `json:"allowed,omitempty"`
 	Outdated bool `json:"outdated,omitempty"`
-	// InputSchema is the server's own, for the form of the arguments.
-	InputSchema json.RawMessage `json:"inputSchema,omitempty"`
 }
 
-// Tools lists the tools of a server. One that declares it writes cannot be run or saved: it is
+// Tools lists the tools of a server. One that declares it writes cannot be allowed: it is
 // listed by name so that the member sees why it is not offered. listed is ServerView.Listed, if the
 // screen has one.
 func (s *Service) Tools(ctx context.Context, serverID, listed string) ([]ToolView, error) {
@@ -588,7 +375,7 @@ func (s *Service) Tools(ctx context.Context, serverID, listed string) ([]ToolVie
 	if err != nil {
 		return nil, err
 	}
-	// Before a connection is opened, as for a run.
+	// Before a connection is opened: a changed server must not even be started for this.
 	if listed != "" {
 		if err := parseListing(listed).changed(srv); err != nil {
 			return nil, err
@@ -616,11 +403,7 @@ func (s *Service) Tools(ctx context.Context, serverID, listed string) ([]ToolVie
 			out = append(out, ToolView{Name: name, Declared: ToolWrites})
 			continue
 		}
-		var t struct {
-			InputSchema json.RawMessage `json:"inputSchema"`
-		}
-		_ = json.Unmarshal(def, &t)
-		view := ToolView{Name: name, Declared: toolMode(def), InputSchema: t.InputSchema}
+		view := ToolView{Name: name, Declared: toolMode(def)}
 		if b, err := canonical(def); err == nil {
 			l := bindingOf(srv)
 			l.tool = sealed("tool", digest(b))

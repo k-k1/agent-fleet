@@ -641,8 +641,6 @@ func buildMux() *http.ServeMux {
 	mux.Handle("POST /assistant/servers/stop", memberorigin.Require(assistsrc.MaxRequest, http.HandlerFunc(assistsrc.HandleStop)))
 	mux.HandleFunc("GET /assistant/sources", assistsrc.HandleList)
 	mux.Handle("POST /assistant/sources/tools", memberorigin.Require(assistsrc.MaxRequest, http.HandlerFunc(assistsrc.HandleTools)))
-	mux.Handle("POST /assistant/sources/run", memberorigin.Require(assistsrc.MaxRequest, http.HandlerFunc(assistsrc.HandleRun)))
-	mux.Handle("POST /assistant/sources/save", memberorigin.Require(assistsrc.MaxRequest, http.HandlerFunc(assistsrc.HandleSave)))
 	mux.Handle("POST /assistant/sources/delete", memberorigin.Require(assistsrc.MaxRequest, http.HandlerFunc(assistsrc.HandleDelete)))
 	mux.HandleFunc("GET /codex/settings", codex.HandleSettingsGet)
 	mux.HandleFunc("GET /codex/launch-defaults", codex.HandleLaunchDefaultsGet)

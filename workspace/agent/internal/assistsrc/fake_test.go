@@ -5,6 +5,7 @@ package assistsrc
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -200,23 +201,89 @@ func newEnv(t *testing.T) *env {
 	return e
 }
 
+// Call is a saved source's call, as the earlier form stored it.
+type Call struct {
+	ServerID string
+	Tool     string
+	Args     json.RawMessage
+	ReadOnly bool
+}
+
 func call(tool, args string) Call {
 	return Call{ServerID: "cal", Tool: tool, Args: json.RawMessage(args)}
 }
 
-// saved runs c by hand and saves it.
+// keep stores c as the earlier form's Save left it: bound to the server, the sign-in and the tool
+// definition as they are, with a result when one is given. Nothing is called.
+func (e *env) keep(t *testing.T, c Call) Source {
+	t.Helper()
+	srv, err := e.server(c.ServerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, err := fixedArgs(c.Args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, conn, done, err := e.session(context.Background(), srv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	def, ok := conn.Tool(c.Tool)
+	if !ok {
+		t.Fatalf("no tool %s", c.Tool)
+	}
+	b, err := canonical(def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := Source{ID: newID(), ServerID: c.ServerID, Server: srv.Def.Name, Tool: c.Tool, Args: args,
+		ReadOnly: c.ReadOnly, SavedAt: e.now().UnixNano(), ServerHash: serverHash(srv.Def), SignIn: srv.SignIn, ToolHash: digest(b)}
+	return src
+}
+
+// saved is a source as it stands after it was saved: its call was made once and its result kept.
 func (e *env) saved(t *testing.T, c Call) View {
 	t.Helper()
-	r, err := e.Run(context.Background(), c)
+	src := e.keep(t, c)
+	srv, err := e.server(c.ServerID)
 	if err != nil {
-		t.Fatalf("run: %v", err)
+		t.Fatal(err)
 	}
-	v, err := e.Save(r.RunID, c)
+	args, err := dated(src.Args, e.now(), e.Zone())
 	if err != nil {
-		t.Fatalf("save: %v", err)
+		t.Fatal(err)
 	}
+	a, err := e.read(context.Background(), srv, c.Tool, args,
+		func(json.RawMessage) error { return nil }, func(context.Context) error { return nil })
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	keyedBy, recs, truncated := records(identity(c.ServerID, c.Tool, src.Args), a)
+	e.store(t, src, &Result{SourceID: src.ID, SavedAt: src.SavedAt, Text: a.Text, Structured: a.Structured,
+		KeyedBy: keyedBy, Records: recs, Truncated: truncated, ReadAt: e.now().Unix(), Gen: rand.Text()})
 	e.later()
-	return v
+	return view(src, srv.Def)
+}
+
+func (e *env) store(t *testing.T, src Source, res *Result) {
+	t.Helper()
+	e.Service.mu.Lock()
+	defer e.Service.mu.Unlock()
+	f, err := e.loadLocked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Sources = append(f.Sources, src)
+	if res != nil {
+		if err := writeJSONFile(e.resultPath(src.ID, src.SavedAt), res); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.saveLocked(f); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (e *env) refresh(t *testing.T) []Outcome {
