@@ -42,7 +42,14 @@ var leftThreads = fstore.JSON[[]leftThread](paths.AgentStateDir, "codex-conversa
 // ledger is written first, so the two are of one moment. Cutting at current also drops the entry a
 // reset that stopped between its writes left behind.
 func left(slot, current string) []leftThread {
-	all, _ := leftThreads.Read(slot)
+	all, _, _ := loadLeft(slot)
+	return before(all, current)
+}
+
+// loadLeft is a variable so that a test can make a read fail.
+var loadLeft = leftThreads.Load
+
+func before(all []leftThread, current string) []leftThread {
 	if i := slices.IndexFunc(all, func(t leftThread) bool { return t.ID == current }); i >= 0 {
 		return all[:i]
 	}
@@ -52,11 +59,12 @@ func left(slot, current string) []leftThread {
 // dropUnfinishedReset takes out of the ledger an entry for the thread the session is still recorded
 // in: a reset wrote it and stopped before it recorded the next one.
 func dropUnfinishedReset(slot string) error {
-	all, found, err := leftThreads.Load(slot)
+	all, found, err := loadLeft(slot)
 	if !found || err != nil {
 		return err
 	}
-	if kept := left(slot, sids.Read(slot)); len(kept) != len(all) {
+	// Cut from this reading: a second one that failed would empty the ledger.
+	if kept := before(all, sids.Read(slot)); len(kept) != len(all) {
 		return leftThreads.Write(slot, kept)
 	}
 	return nil

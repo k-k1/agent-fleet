@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -405,5 +406,31 @@ func TestAnUnfinishedFirstResetStaysUndone(t *testing.T) {
 	}
 	if sids.Read(h.slotSid) != "thr_again" || (agentImpl{}).HasLeft(m, "thr_test") {
 		t.Errorf("in %s, reads as reset", sids.Read(h.slotSid))
+	}
+}
+
+// The ledger is read once: a read that fails after the first must not have it written away.
+func TestUndoingAResetReadsTheLedgerOnce(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const slot = "sid-once"
+	want := []leftThread{{ID: "thr_a"}, {ID: "thr_b"}}
+	if err := leftThreads.Write(slot, want); err != nil {
+		t.Fatal(err)
+	}
+	sids.Write(slot, "thr_b") // thr_b's reset did not finish
+	prev, reads := loadLeft, 0
+	t.Cleanup(func() { loadLeft = prev })
+	loadLeft = func(s string) ([]leftThread, bool, error) {
+		if reads++; reads > 1 {
+			return nil, false, errors.New("cannot be read")
+		}
+		return prev(s)
+	}
+	if err := dropUnfinishedReset(slot); err != nil {
+		t.Fatal(err)
+	}
+	loadLeft = prev
+	if got, _ := leftThreads.Read(slot); !slices.Equal(got, want[:1]) {
+		t.Errorf("the ledger is %+v", got)
 	}
 }
