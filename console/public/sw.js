@@ -201,7 +201,8 @@ self.addEventListener("push", (event) => {
   const session = data && typeof data.session === "string" && SESSION_NAME.test(data.session) ? data.session : "";
   // Which tenant the session is in: a Console switched to another tenant must not open a
   // same-named session of its own. Absent from an older server: the session opens where it is.
-  const tenant = session && data && typeof data.tenant === "string" && TENANT_SLUG.test(data.tenant) ? data.tenant : "";
+  // The Assistant's view is a tenant's too.
+  const tenant = (session || kind === "assistant-message") && data && typeof data.tenant === "string" && TENANT_SLUG.test(data.tenant) ? data.tenant : "";
   // Resolved against the scope so a path-prefixed mount still finds them. iOS Safari ignores both.
   const images = {
     icon: self.registration.scope + "brand/icon-192.png",
@@ -225,7 +226,8 @@ self.addEventListener("push", (event) => {
         // One notification per tenant, session and kind: a repeat replaces the earlier one instead of stacking.
         // The Assistant's message is about no session; its repeats replace each other the same way.
         tag: session ? `af-${tenant ? `${tenant}/` : ""}${session}-${kind}` : kind === "assistant-message" ? "af-assistant" : undefined,
-        data: { session, tenant },
+        // `view` names a destination that is no session.
+        data: { session, tenant, ...(kind === "assistant-message" && { view: "assistant" }) },
       });
     })(),
   );
@@ -235,6 +237,7 @@ self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const session = (event.notification.data && event.notification.data.session) || "";
   const tenant = (event.notification.data && event.notification.data.tenant) || "";
+  const view = (event.notification.data && event.notification.data.view) || "";
   const scope = self.registration.scope;
   event.waitUntil(
     (async () => {
@@ -253,7 +256,7 @@ self.addEventListener("notificationclick", (event) => {
       const search = async () => {
         for (const win of mine.slice(0, 5)) {
           if (over) return false;
-          if (await handOff(win, session, tenant, () => over)) {
+          if (await handOff(win, handOffMessage(session, tenant, view), () => over)) {
             if (over) return false;
             // A page that answered but cannot be focused (closing, navigating away) is not a hit.
             if (await win.focus().then(() => true, () => false)) return true;
@@ -270,7 +273,8 @@ self.addEventListener("notificationclick", (event) => {
       if (found) return;
       // ?tenant= is the Console's own landing hint for choosing among memberships (it is honoured
       // only when the person is a member there).
-      const q = session ? `?session=${encodeURIComponent(session)}${tenant ? `&tenant=${encodeURIComponent(tenant)}` : ""}` : "";
+      const target = view ? `view=${encodeURIComponent(view)}` : session ? `session=${encodeURIComponent(session)}` : "";
+      const q = target ? `?${target}${tenant ? `&tenant=${encodeURIComponent(tenant)}` : ""}` : "";
       await self.clients.openWindow(scope + q);
     })(),
   );
@@ -284,7 +288,14 @@ function isRoot(url, scope) {
   return u.origin + u.pathname === scope || u.pathname === new URL(scope).pathname + "index.html";
 }
 
-function handOff(win, session, tenant, cancelled) {
+// A hand-off that names a view or a tenant has its own type: an open Console that predates it ignores
+// the type, and the tap then opens a window that carries it instead.
+function handOffMessage(session, tenant, view) {
+  if (view) return { type: "af-open-view", view, tenant };
+  return tenant ? { type: "af-open-tenant-session", session, tenant } : { type: "af-open-session", session };
+}
+
+function handOff(win, message, cancelled) {
   return new Promise((resolve) => {
     if (cancelled && cancelled()) return resolve(false);
     const ch = new MessageChannel();
@@ -294,9 +305,7 @@ function handOff(win, session, tenant, cancelled) {
       resolve(true);
     };
     try {
-      // A hand-off that names a tenant has its own type: an open Console that predates it
-      // ignores the type, and the tap then opens a window that carries the tenant instead.
-      win.postMessage(tenant ? { type: "af-open-tenant-session", session, tenant } : { type: "af-open-session", session }, [ch.port2]);
+      win.postMessage(message, [ch.port2]);
     } catch {
       clearTimeout(timer);
       resolve(false);

@@ -436,3 +436,32 @@ describe("fetch", () => {
     expect(answered).toBe(false);
   });
 });
+
+describe("a tapped push about the Assistant", () => {
+  const tap = async (sw: ReturnType<typeof loadSw>) => {
+    await push(sw, { v: 1, kind: "assistant-message", tenant: "acme" });
+    let p: Promise<unknown> = Promise.resolve();
+    sw.listeners.notificationclick({ notification: { close() {}, data: sw.shown[0].opts.data }, waitUntil: (x: Promise<unknown>) => (p = x) });
+    await p;
+  };
+  it("opens a window on the Assistant's view", async () => {
+    const sw = loadSw("en");
+    await tap(sw);
+    expect(sw.opened).toEqual(["https://console.test/?view=assistant&tenant=acme"]);
+  });
+  it("asks an open Console for the view", async () => {
+    const got: unknown[] = [];
+    const win = {
+      url: "https://console.test/",
+      focus: async () => {},
+      postMessage: (m: unknown, ports: MessagePort[]) => {
+        got.push(m);
+        ports[0].postMessage("ok");
+      },
+    };
+    const sw = loadSw("en", [win]);
+    await tap(sw);
+    expect(got).toEqual([{ type: "af-open-view", view: "assistant", tenant: "acme" }]);
+    expect(sw.opened).toEqual([]);
+  });
+});

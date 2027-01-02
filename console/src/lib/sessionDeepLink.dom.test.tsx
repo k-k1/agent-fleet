@@ -48,6 +48,10 @@ vi.mock("../features/sessions/open.ts", () => ({
   openSessionTerminal: (n: string) => void opened.push(`term:${n}`),
 }));
 
+const layoutState = { hydrated: true };
+vi.mock("../layout/store.ts", () => ({ useLayoutStore: { getState: () => layoutState, subscribe: () => () => {} } }));
+vi.mock("../features/assistant/open.ts", () => ({ openAssistantMain: () => void opened.push("assistant") }));
+
 import { foldScopeKey, setFoldScope } from "./foldStore.ts";
 import { consumeSessionDeepLink, listenPushOpen, openSessionByName } from "./sessionDeepLink.ts";
 
@@ -59,6 +63,7 @@ const flush = async () => {
 beforeEach(() => {
   vi.useFakeTimers();
   opened.length = 0;
+  layoutState.hydrated = true;
   landing.length = 0;
   apiCalls.length = 0;
   declineSwitch = false;
@@ -283,5 +288,26 @@ describe("consumeSessionDeepLink", () => {
     consumeSessionDeepLink();
     expect(landing).toEqual([]);
     expect(opened).toEqual(["chat:work"]);
+  });
+});
+
+describe("a link to the Assistant's view", () => {
+  it("waits for the layout and the named tenant, and strips its params", async () => {
+    history.replaceState(null, "", "/?view=assistant&tenant=b");
+    layoutState.hydrated = false;
+    consumeSessionDeepLink();
+    expect(location.search).toBe("");
+    tenantState.tenant = "b";
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(opened).toEqual([]);
+    layoutState.hydrated = true;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(opened).toEqual(["assistant"]);
+  });
+  it("switches to the push's tenant for an open Console", async () => {
+    const acks = await tap({ view: "assistant", tenant: "b" }, "af-open-view");
+    expect(acks).toEqual(["ok"]);
+    expect(tenantState.select).toHaveBeenCalledWith("b");
+    expect(opened).toEqual(["assistant"]);
   });
 });
