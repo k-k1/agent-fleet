@@ -341,4 +341,17 @@ describe("McpSources with nothing to read", () => {
       vi.useRealTimers();
     }
   });
+
+  it("says nothing was read for a summary made from no read, with the latest reason", async () => {
+    change = () => {
+      const last = calls[calls.length - 1];
+      return json({ workspace: "read", messages: [{ id: "m1", press: JSON.parse(last.body).refresh, found: { state: "done", reads: 0 } }] });
+    };
+    await mount({ servers: [{ ...empty, plan: "unfit" }], enabled: true, vendor });
+    await press(button("Read now")!);
+    expect(host.textContent).toContain("Nothing was read.");
+    expect(host.textContent).not.toContain("Done.");
+    expect(host.textContent).toContain("did not fit");
+    expect(host.textContent).not.toContain("The model found nothing to read here.");
+  });
 });

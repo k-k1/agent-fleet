@@ -243,10 +243,16 @@ func (s *Service) dropPlannedLocked(serverID string, gone func(Source) bool) err
 }
 
 // planJob is the plan of one server that the member's changes asked for.
-type planJob struct{ timer *time.Timer }
+type planJob struct {
+	timer *time.Timer
+	asked int64
+}
 
 // replan plans serverID shortly, joining the changes made until then.
-func (s *Service) replan(serverID string) {
+func (s *Service) replan(serverID string) { s.replanAsked(serverID, s.now().UnixNano()) }
+
+// replanAsked is replan for what the member asked at asked.
+func (s *Service) replanAsked(serverID string, asked int64) {
 	if s.Write == nil {
 		return
 	}
@@ -256,14 +262,15 @@ func (s *Service) replan(serverID string) {
 		s.jobs = map[string]*planJob{}
 	}
 	if j := s.jobs[serverID]; j != nil && j.timer.Stop() {
+		j.asked = max(j.asked, asked)
 		j.timer.Reset(joinEdits)
 		return
 	}
-	j := &planJob{}
+	j := &planJob{asked: asked}
 	s.jobs[serverID] = j
 	j.timer = time.AfterFunc(joinEdits, func() {
 		s.mu.Lock()
-		latest := s.jobs[serverID] == j
+		latest, asked := s.jobs[serverID] == j, j.asked
 		if latest {
 			delete(s.jobs, serverID)
 		}
@@ -273,15 +280,15 @@ func (s *Service) replan(serverID string) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), planTimeout)
 		defer cancel()
-		if s.planNow(ctx, serverID, true, true, nil) {
-			s.replan(serverID) // the one being made does not have this change
+		if s.planNow(ctx, serverID, true, asked, nil) {
+			s.replanAsked(serverID, asked) // the one being made may not have this change
 		}
 	})
 }
 
 // planNow makes the plan of one server if it has to, and keeps what the screen says of it.
 // busy is true when another plan of the server was being made, so this one was not.
-func (s *Service) planNow(ctx context.Context, serverID string, byMember, again bool, paused func() bool) (busy bool) {
+func (s *Service) planNow(ctx context.Context, serverID string, byMember bool, asked int64, paused func() bool) (busy bool) {
 	s.mu.Lock()
 	_, pending := s.jobs[serverID]
 	s.mu.Unlock()
@@ -293,7 +300,7 @@ func (s *Service) planNow(ctx context.Context, serverID string, byMember, again 
 	if s.Language != nil {
 		language = s.Language()
 	}
-	outcome, err := s.Plan(ctx, PlanRequest{ServerID: serverID, ByMember: byMember, Again: again, Language: language, Paused: paused, Write: s.Write(byMember)})
+	outcome, err := s.Plan(ctx, PlanRequest{ServerID: serverID, ByMember: byMember, Asked: asked, Language: language, Paused: paused, Write: s.Write(byMember)})
 	state := ""
 	var why Failure
 	switch {
@@ -362,7 +369,7 @@ func (s *Service) syncPlans(ctx context.Context, daily bool, paused func() bool)
 			defer func() { <-sem }()
 			plan, has := plans.Servers[id]
 			byMember := !daily && (!has || len(plan.Calls) == 0 && plan.Rule < planRule)
-			for s.planNow(ctx, id, byMember, false, paused) && !daily {
+			for s.planNow(ctx, id, byMember, 0, paused) && !daily {
 				select {
 				case <-ctx.Done():
 					return

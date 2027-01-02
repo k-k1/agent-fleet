@@ -41,7 +41,7 @@ Answer with JSON only, no other text: {"calls":[{"tool":"<a tool name from the i
 When the member's words are empty, choose what a person would want checked for work: of mail, messages, calendars, tasks or documents that is a list or search of the recent or upcoming ones. Where a tool offers views, take one that includes the titles or subjects.
 Answer no calls only when no tool here lists or searches anything worth that.
 At most %CALLS% calls. Only calls that list or search recent or relevant items: never a call that opens one item, also when the member's words name one.
-Arguments must fit the tool's input schema. For a date write {{today}}, {{today-7}}, {{today+1}}, or {{today-7:start}} and {{today:end}} for a time; never a fixed date.
+Arguments must fit the tool's input schema. For a date write {{today}}, {{today-7}}, {{today+1}}, or {{today-7:start}} and {{today:end}} for a time; never a fixed date. {{today}} is filled in as YYYY-MM-DD; where a syntax wants YYYY/MM/DD write {{today-7:slash}}, and where it has a relative term such as newer_than:7d use that.
 Write each note in %LANGUAGE%.`
 )
 
@@ -54,8 +54,9 @@ type PlanRequest struct {
 	// ByMember: the member's own change caused it. Otherwise the Assistant does it by itself, which
 	// the pause stops and which happens once a day per server.
 	ByMember bool
-	// Again: a stored plan without calls is not kept.
-	Again    bool
+	// Asked is when the member last asked for a choice (unix nanoseconds), 0 when not: a stored plan
+	// without calls made before that is not kept.
+	Asked    int64
 	Language string // the language of the notes, "English" when empty
 	Paused   func() bool
 	Write    ModelCall
@@ -262,11 +263,15 @@ func (s *Service) usable(c *mcpc.Server, entry switchEntry) ([]planTool, int) {
 			drop("name too long")
 		default:
 			t.Description, t.full, t.InputSchema = cutBytes(d.Description, maxDescription), d.InputSchema, d.InputSchema
-			if !t.compile() {
+			switch {
+			case !t.compile():
 				drop("schema cannot be checked")
-				continue
+			// Before the number of tools is cut, so that one that cannot be given takes no place.
+			case !cutSchema(&t, 0):
+				drop("too long even when shortened")
+			default:
+				out = append(out, t)
 			}
-			out = append(out, t)
 		}
 	}
 	slices.SortFunc(out, func(a, b planTool) int { return strings.Compare(a.Name, b.Name) })
@@ -278,7 +283,7 @@ func (s *Service) usable(c *mcpc.Server, entry switchEntry) ([]planTool, int) {
 	}
 	out, n := fitTools(out)
 	for range n {
-		drop("too long even when shortened")
+		drop("too long together")
 	}
 	if unusable > 0 {
 		s.logf("tools of a server that the plan cannot use: %v", why)
@@ -436,7 +441,7 @@ func (s *Service) spend(req PlanRequest, key string, calls bool) (PlanOutcome, e
 	}
 	// With nothing usable there is no call to save, and the reason may have changed. An empty plan
 	// is made again when the member asks.
-	if old, ok := f.Servers[req.ServerID]; ok && old.Key == key && calls && !(req.Again && len(old.Calls) == 0) {
+	if old, ok := f.Servers[req.ServerID]; ok && old.Key == key && calls && !(len(old.Calls) == 0 && old.MadeAt < req.Asked) {
 		return PlanKept, nil
 	}
 	if !calls {

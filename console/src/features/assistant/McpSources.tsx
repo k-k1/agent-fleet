@@ -412,7 +412,7 @@ function Card({
           )}
           <h5 className="asstsrc-sub">{tr("asst.src.reads")}</h5>
           {calls.some((c) => c.note) && <p className="muted ds-note">{tr("asst.src.by_model")}</p>}
-          {calls.length === 0 && s.plan !== "planning" && (
+          {calls.length === 0 && s.plan !== "planning" && !(s.plan && s.planEmpty) && (
             <p className={s.planEmpty ? "ds-note asstsrc-warn" : "muted ds-note"}>
               {s.planEmpty ? tr(`asst.src.empty.${s.planEmpty}`, { n: s.planUnusable ?? 0 }) : tr("asst.src.reads_none")}
             </p>
@@ -618,8 +618,9 @@ const READ_POLLS = 100;
 /** Why a server that is on reads nothing, "" when it reads something or is still being looked at. */
 function emptyReason(s: Server, tr: ReturnType<typeof useT>): string {
   if (!s.on || s.vendorChanged || s.plan === "planning" || (s.calls?.length ?? 0) > 0) return "";
-  if (s.planEmpty) return tr(`asst.src.empty.${s.planEmpty}`, { n: s.planUnusable ?? 0 });
-  return s.plan ? (tMaybe(`asst.src.plan.${s.plan}`) ?? tr("asst.src.plan.failed")) : "";
+  // What became of the latest choice goes before the stored one, which is then an older one.
+  if (s.plan) return tMaybe(`asst.src.plan.${s.plan}`) ?? tr("asst.src.plan.failed");
+  return s.planEmpty ? tr(`asst.src.empty.${s.planEmpty}`, { n: s.planUnusable ?? 0 }) : "";
 }
 
 type Reading = "" | "reading" | "done" | "nothing" | "slow" | "failed";
@@ -638,7 +639,7 @@ function ReadNow({ servers, planning, reload, live }: { servers: Server[]; plann
       if (!live()) return;
       setFollowing(null);
       setProblems(found?.problems ?? []);
-      setState(!found ? "nothing" : found.state === "failed" ? "failed" : "done");
+      setState(!found ? "nothing" : found.state === "failed" ? "failed" : found.reads === 0 ? "nothing" : "done");
     },
     [reload, live],
   );

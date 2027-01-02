@@ -6,6 +6,7 @@ package assistsrc
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 )
 
@@ -68,7 +69,16 @@ func shrinkNode(node any, n int) {
 						shrinkNode(e, n)
 					}
 				}
-			case "enum", "const", "default", "required", "examples":
+			case "enum", "const", "default", "required", "examples", "dependentRequired":
+			case "dependencies":
+				// Keyed by property names, each a list of names or a schema.
+				if m, ok := v.(map[string]any); ok {
+					for _, e := range m {
+						if _, list := e.([]any); !list {
+							shrinkNode(e, n)
+						}
+					}
+				}
 			default:
 				shrinkNode(v, n)
 			}
@@ -76,48 +86,49 @@ func shrinkNode(node any, n int) {
 	}
 }
 
-// fitTools shortens the copies until each fits its bound and all fit theirs together, taking from
-// the largest first. It returns the tools that can be given and how many cannot at any length.
+// cutSchema makes the copy of t's schema at the first level from at on that is within the bound of
+// one tool; false when no level is.
+func cutSchema(t *planTool, at int) bool {
+	for ; at < len(shownCuts); at++ {
+		if b := shrink(t.full, shownCuts[at]); len(b) <= maxShownSchema {
+			t.InputSchema, t.level = b, at
+			return true
+		}
+	}
+	return false
+}
+
+// minDescription is what a tool's description is not cut below for the bound of all.
+const minDescription = 200
+
+// fitTools shortens the copies, each already within its own bound, until all fit theirs together,
+// taking from the largest first. It returns the tools that can be given and how many had to go.
 func fitTools(tools []planTool) ([]planTool, int) {
 	size := func(t planTool) int { return len(t.Description) + len(t.InputSchema) }
-	// cut makes the copy at the first level from at on that is within the tool's own bound.
-	cut := func(t *planTool, at int) bool {
-		for ; at < len(shownCuts); at++ {
-			if b := shrink(t.full, shownCuts[at]); len(b) <= maxShownSchema {
-				t.InputSchema, t.level = b, at
-				return true
-			}
-		}
-		return false
-	}
-	out, total, dropped := []planTool{}, 0, 0
-	for _, t := range tools {
-		if !cut(&t, 0) {
-			dropped++
-			continue
-		}
+	out, total, dropped := slices.Clone(tools), 0, 0
+	for _, t := range out {
 		total += size(t)
-		out = append(out, t)
 	}
+	// Every turn shortens a description, moves a schema a level on or leaves a tool out.
 	for total > maxShownTools {
 		big := -1
 		for i, t := range out {
-			if (t.level+1 < len(shownCuts) || len(t.Description) > 200) && (big < 0 || size(t) > size(out[big])) {
+			if (t.level+1 < len(shownCuts) || len(t.Description) > minDescription) && (big < 0 || size(t) > size(out[big])) {
 				big = i
 			}
 		}
 		if big < 0 {
-			// Names alone are over the bound: leave out the last.
 			total -= size(out[len(out)-1])
 			out, dropped = out[:len(out)-1], dropped+1
 			continue
 		}
 		t := &out[big]
 		total -= size(*t)
-		if len(t.Description) > len(t.InputSchema) || t.level+1 >= len(shownCuts) {
-			t.Description = cutBytes(t.Description, max(200, len(t.Description)/2))
-		} else {
-			cut(t, t.level+1)
+		schemaDone := t.level+1 >= len(shownCuts)
+		if len(t.Description) > minDescription && (len(t.Description) > len(t.InputSchema) || schemaDone) {
+			t.Description = cutBytes(t.Description, max(minDescription, len(t.Description)/2))
+		} else if !cutSchema(t, t.level+1) {
+			t.level = len(shownCuts) // no shorter copy there is
 		}
 		total += size(*t)
 	}

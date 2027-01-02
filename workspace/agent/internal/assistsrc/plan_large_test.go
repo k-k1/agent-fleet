@@ -1,8 +1,11 @@
 package assistsrc
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -129,7 +132,11 @@ func TestAnEmptyPlanIsMadeAgainForTheMember(t *testing.T) {
 	if len(p.inputs) != 1 {
 		t.Fatalf("%d calls", len(p.inputs))
 	}
-	again := PlanRequest{ServerID: "cal", ByMember: true, Again: true, Write: p.write}
+	e.mu.Lock()
+	e.at = e.at.Add(time.Minute)
+	asked := e.at.UnixNano()
+	e.mu.Unlock()
+	again := PlanRequest{ServerID: "cal", ByMember: true, Asked: asked, Write: p.write}
 	p.reply = goodPlan
 	if got, err := e.Plan(context.Background(), again); err != nil || got != PlanMade || len(e.stored(t).Calls) != 1 {
 		t.Fatalf("choose again: %v, %v", got, err)
@@ -161,5 +168,97 @@ func TestReadNowRemakesAnOlderEmptyPlan(t *testing.T) {
 	}
 	if out := e.refresh(t); len(out) != 1 || out[0].Status != StatusRead || len(p.inputs) != 2 {
 		t.Errorf("%+v, %d calls", out, len(p.inputs))
+	}
+}
+
+// A turn that can shorten nothing must not be taken again: descriptions at their floor beside
+// schemas with nothing to cut.
+func TestFitToolsEndsWhenNothingCanBeCut(t *testing.T) {
+	var tools []planTool
+	for range 7 {
+		schema := json.RawMessage(`{"type":"object","properties":{"a":{"enum":["` + strings.Repeat("a", 7500) + `"]}}}`)
+		tools = append(tools, planTool{full: schema, InputSchema: schema})
+	}
+	small := json.RawMessage(`{"type":"object"}`)
+	tools = append(tools, planTool{Description: strings.Repeat("d", minDescription), full: small, InputSchema: small})
+	done := make(chan int, 1)
+	go func() { _, dropped := fitTools(tools); done <- dropped }()
+	select {
+	case dropped := <-done:
+		if dropped == 0 {
+			t.Error("nothing was left out")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("fitTools does not end")
+	}
+}
+
+// A tool that cannot be given takes none of the places.
+func TestAToolThatCannotFitTakesNoPlace(t *testing.T) {
+	e, p := planEnv(t)
+	var tools []string
+	for i := range maxPlanTools {
+		tools = append(tools, `{"name":"a`+strconv.Itoa(i)+`","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","properties":{"a":{"enum":["`+strings.Repeat("a", maxShownSchema)+`"]}}}}`)
+	}
+	e.fake.set(func() { e.fake.tools = append(tools, searchTool) })
+	p.reply = goodPlan
+	if _, err := e.plan(p, true); err != nil {
+		t.Fatal(err)
+	}
+	if plan := e.stored(t); len(plan.Calls) != 1 || plan.Unusable != maxPlanTools {
+		t.Errorf("%+v", plan)
+	}
+}
+
+// The keys under dependentRequired and dependencies are property names.
+func TestShrinkKeepsDependentNames(t *testing.T) {
+	got := string(shrink(json.RawMessage(`{"dependentRequired":{"x-mode":["query"]},"dependencies":{"x-a":["b"],"title":{"description":"long text"}}}`), 4))
+	for _, want := range []string{`"x-mode":["query"]`, `"x-a":["b"]`, `"title":{"description":"long"}`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%s is not in %s", want, got)
+		}
+	}
+}
+
+// A press while the member's change is still waiting makes the one choice: the waiting one keeps it.
+func TestAPressAndTheWaitingChangeChooseOnce(t *testing.T) {
+	e, p := readEnv(t) // the timer is an hour
+	p.reply = `{"calls":[]}`
+	e.mu.Lock()
+	asked := e.at.UnixNano()
+	e.at = e.at.Add(time.Second)
+	e.mu.Unlock()
+	e.refresh(t)
+	e.planNow(context.Background(), "cal", true, asked, nil) // what the timer does
+	if len(p.inputs) != 1 {
+		t.Errorf("%d calls", len(p.inputs))
+	}
+}
+
+// The definition of Gmail's search as its server gave it, 7.4 KB of schema: given whole but for
+// its x- keys, with the syntax a query needs.
+func TestPlanKeepsTheRealMailSearch(t *testing.T) {
+	def, err := os.ReadFile("testdata/gmail_search_threads.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compacted bytes.Buffer
+	if err := json.Compact(&compacted, def); err != nil {
+		t.Fatal(err)
+	}
+	e, p := planEnv(t)
+	e.fake.set(func() { e.fake.tools = []string{compacted.String()} })
+	p.reply = `{"calls":[{"tool":"search_threads","args":{"query":"newer_than:7d is:unread","pageSize":20,"view":"THREAD_VIEW_MINIMAL"}}]}`
+	if _, err := e.plan(p, true); err != nil {
+		t.Fatal(err)
+	}
+	_, schema := shownSchema(t, p.inputs[0])
+	for _, want := range []string{"newer_than:DURATION", "after:YYYY/MM/DD", "is:STATUS", "list_labels", "THREAD_VIEW_METADATA_ONLY"} {
+		if !strings.Contains(schema, want) {
+			t.Errorf("%s is gone", want)
+		}
+	}
+	if plan := e.stored(t); len(plan.Calls) != 1 || plan.Unusable != 0 {
+		t.Errorf("%+v", plan)
 	}
 }
