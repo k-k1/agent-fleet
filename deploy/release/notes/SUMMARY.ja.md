@@ -12,7 +12,7 @@
 <https://github.com/k-k1/agent-fleet/issues>（不具合と要望の管理先）へリンクしています。
 
 ---
-## [0.65.0](0.65.0.ja.md) — 2027-01-02
+## [0.65.0](0.65.0.ja.md) — 2027-01-03
 
 **New / Improved**
 
@@ -26,6 +26,7 @@
 - **[設定]** 自動コピー、比較、復元 ([#7645](https://github.com/k-k1/agent-fleet/issues/7645), [#7646](https://github.com/k-k1/agent-fleet/issues/7646))
 - **[ウォッチ]** GitHub の Issue の新しいコメントをウォッチ ([#7464](https://github.com/k-k1/agent-fleet/issues/7464))
 - **[設定]** ほかで保存した変更を上書きしない ([#7498](https://github.com/k-k1/agent-fleet/issues/7498), [#7620](https://github.com/k-k1/agent-fleet/issues/7620))
+- **[アシスタント]** 「やること」は待っているものだけを数え、未着手の項目と作業コピーを折りたたむ ([#7679](https://github.com/k-k1/agent-fleet/issues/7679))
 - **[通知]** まとまりごとの未読数とスイッチ ([#7683](https://github.com/k-k1/agent-fleet/issues/7683))
 - **[セッション]** 親が終わった子をアーカイブ。最後の書き込みから起動できるのは 30 まで ([#7101](https://github.com/k-k1/agent-fleet/issues/7101))
 - **[セッション]** セッションやアシスタントが起動する分もセッション数の上限の対象 ([#7628](https://github.com/k-k1/agent-fleet/issues/7628))

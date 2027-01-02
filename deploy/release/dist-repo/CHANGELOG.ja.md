@@ -3,7 +3,7 @@
 [Agent Fleet](https://github.com/k-k1/agent-fleet-dist) のリリースノート索引です。各項目はリリース
 ページへのリンクで、完全なノートはそちらにあります。English: [CHANGELOG.md](CHANGELOG.md).
 
-## [0.65.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.65.0) — 2027-01-02
+## [0.65.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.65.0) — 2027-01-03
 
 プロジェクトに、仕事をセッションに割り振る「まとめ役」を置けるようになりました。アシスタントは、オンにした MCP サーバーを読んで作業を提案できます。設定は検索できる全画面の 1 つの画面にまとまり、ほかの画面で変えた設定が上書きされなくなりました。
 

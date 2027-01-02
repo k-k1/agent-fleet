@@ -13,7 +13,7 @@ From 0.24.0, a line that came from a GitHub issue ends with its number, linked t
 <https://github.com/k-k1/agent-fleet/issues>, where bugs and requests are tracked.
 
 ---
-## [0.65.0](0.65.0.md) — 2027-01-02
+## [0.65.0](0.65.0.md) — 2027-01-03
 
 **New / Improved**
 
@@ -27,6 +27,7 @@ From 0.24.0, a line that came from a GitHub issue ends with its number, linked t
 - **[Settings]** Automatic copies, compare and restore ([#7645](https://github.com/k-k1/agent-fleet/issues/7645), [#7646](https://github.com/k-k1/agent-fleet/issues/7646))
 - **[Watch]** Watch a GitHub issue for new comments ([#7464](https://github.com/k-k1/agent-fleet/issues/7464))
 - **[Settings]** Changes saved elsewhere are no longer overwritten ([#7498](https://github.com/k-k1/agent-fleet/issues/7498), [#7620](https://github.com/k-k1/agent-fleet/issues/7620))
+- **[Assistant]** To do counts only what waits, folding items nobody has started and working copies ([#7679](https://github.com/k-k1/agent-fleet/issues/7679))
 - **[Notifications]** Groups with their own unread counts and switches ([#7683](https://github.com/k-k1/agent-fleet/issues/7683))
 - **[Sessions]** A parent can archive a finished child; at most 30 starts since you last wrote ([#7101](https://github.com/k-k1/agent-fleet/issues/7101))
 - **[Sessions]** The session limit covers sessions started by sessions and the Assistant ([#7628](https://github.com/k-k1/agent-fleet/issues/7628))

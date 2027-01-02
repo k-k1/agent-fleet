@@ -3,7 +3,7 @@
 Release notes index for [Agent Fleet](https://github.com/k-k1/agent-fleet-dist). Each entry links
 to the release, where the full notes are. 日本語は [CHANGELOG.ja.md](CHANGELOG.ja.md)。
 
-## [0.65.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.65.0) — 2027-01-02
+## [0.65.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.65.0) — 2027-01-03
 
 A project can now have a coordinator session that divides the work among sessions in its repositories, and the Assistant can read MCP servers you turn on and suggest work from them. All settings are on one full-screen screen with search, and settings changed on another screen are no longer overwritten.
 
