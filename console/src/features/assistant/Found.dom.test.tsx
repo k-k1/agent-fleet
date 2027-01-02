@@ -142,7 +142,7 @@ describe("what the sources gave", () => {
     expect(text()).toContain("1 more from your sources in “To do”");
     expect(text()).toContain("1 other");
     expect(text()).toContain("Here is what your sources gave.");
-    await press("To do 3");
+    await press("To do 2");
     expect(titles()).toEqual(["Prepare the meeting", "Answer the invoice"]);
     expect(text()).toContain("A newsletter");
     expect(host.querySelectorAll("a.asstmain-link")).toHaveLength(1);
@@ -173,7 +173,7 @@ describe("what the sources gave", () => {
     await show();
     await press("Later: Prepare the meeting");
     expect(titles()).toEqual([]);
-    expect(button("To do 2")).toBeTruthy();
+    expect(button("To do 1")).toBeTruthy();
     // As another tab or a reload is answered.
     main = () => view({ hidden: [{ key: "k1", version: "1" }, { key: "k4", version: "1" }] });
     await press("Collect the present state again");
@@ -182,7 +182,7 @@ describe("what the sources gave", () => {
     expect(titles()).toEqual(["Answer the invoice"]);
     await press("2 hidden");
     expect(text()).toContain("A newsletter");
-    await press("Show again: mail · list");
+    await press("Show again: mail");
     expect(calls.filter((c) => c.url.includes("assistant/hide")).at(-1)!.body).toMatchObject({ until: "" });
   });
 });
@@ -392,7 +392,7 @@ describe("records from one day to the next", () => {
     expect(cards[0]!.textContent).toContain("Needs you");
     const others = host.querySelector(".asstmain-others")!;
     expect(others.querySelector("summary")!.textContent).toBe("1 other");
-    expect(others.querySelector("li summary")!.textContent).toBe("mail · list · 2026-10-01 14:05");
+    expect(others.querySelector("li summary")!.textContent).toBe("mail · 2026-10-01 14:05");
     // The raw text is there only behind "Details".
     for (const q of host.querySelectorAll(".asstmain-quote")) expect(q.closest("details")).not.toBeNull();
   });

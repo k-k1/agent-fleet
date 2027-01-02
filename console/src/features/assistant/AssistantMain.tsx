@@ -406,7 +406,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
   };
 
   const items = view ? sourceItems(view) : undefined;
-  const count = view ? inSight(view).length + items!.proposals.length + items!.records.length + items!.others.length : 0;
+  const count = view ? inSight(view).length + items!.proposals.length + items!.records.length : 0;
   const startWs = useWorkspaceStore((s) => s.start);
   return (
     <div className="asstmain">
