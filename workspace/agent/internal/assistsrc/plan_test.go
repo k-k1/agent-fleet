@@ -407,3 +407,38 @@ func TestPlanFetchesAChangedListAgain(t *testing.T) {
 		t.Errorf("input = %s", in)
 	}
 }
+
+// A server that says its list changed and then answers no more does not hold the planning: the
+// fetch again ends on time, or when the tenant switch goes off.
+func TestAHungReloadEnds(t *testing.T) {
+	was, poll := callTimeout, switchPoll
+	t.Cleanup(func() { callTimeout, switchPoll = was, poll })
+	for want, setup := range map[string]func(e *env){
+		ReasonTimeout:   func(*env) { callTimeout = 200 * time.Millisecond },
+		ReasonTenantOff: func(e *env) { callTimeout, switchPoll = time.Minute, 10*time.Millisecond },
+	} {
+		e, p := planEnv(t)
+		setup(e)
+		hung := make(chan struct{})
+		lists := 0
+		e.fake.set(func() {
+			e.fake.announceList = func() bool { lists++; return lists == 1 }
+			e.fake.onList = func() {
+				if lists == 0 {
+					return
+				}
+				if want == ReasonTenantOff {
+					e.change(func() { e.on = false })
+				}
+				<-hung
+			}
+		})
+		start := time.Now()
+		_, err := e.plan(p, true)
+		close(hung)
+		if reason(err) != want || time.Since(start) > 30*time.Second || len(p.inputs) != 0 {
+			t.Errorf("%s: %v after %v, %d calls", want, err, time.Since(start), len(p.inputs))
+		}
+		callTimeout, switchPoll = was, poll
+	}
+}

@@ -177,18 +177,21 @@ func (s *Service) consented(serverID string) (mcpreg.SourceServer, switchEntry, 
 // usableTools lists the server and keeps the tools a plan may name: those that declare they only
 // read, and those declaring nothing that the member allowed as they now are.
 func (s *Service) usableTools(ctx context.Context, srv mcpreg.SourceServer, allowed map[string]string) ([]planTool, error) {
-	_, c, done, err := s.session(ctx, srv)
+	// The session's context ends when the tenant switch goes off: a fetch waits on that one.
+	sctx, c, done, err := s.session(ctx, srv)
 	if err != nil {
 		return nil, Failure(reasonOf(err))
 	}
 	defer done()
+	rctx, cancel := context.WithTimeout(sctx, callTimeout)
+	defer cancel()
 	// A list the server has since called changed is fetched again, as before a read.
 	for i := 0; c.ListChanged(); i++ {
 		if i == 2 {
 			return nil, Failure(ReasonFailed) // it does not hold still
 		}
-		if err := c.Reload(ctx); err != nil {
-			return nil, Failure(reasonOf(err))
+		if err := c.Reload(rctx); err != nil {
+			return nil, Failure(reasonOf(cause(sctx, err)))
 		}
 	}
 	return s.usable(c, allowed), nil
