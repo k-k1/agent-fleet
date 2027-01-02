@@ -56,7 +56,10 @@ func newResetEnv(t *testing.T) *resetEnv {
 	}
 	resetPane.alive = func(session.Meta) bool { return !e.stopped }
 	resetPane.blocker = func(session.Meta) string { return e.blocked }
-	resetPane.typeIn = func(_ session.Meta, command string, _ func() bool) (bool, error) {
+	resetPane.typeIn = func(_ session.Meta, command string, _ func() bool, arm func() error) (bool, error) {
+		if err := arm(); err != nil {
+			return false, err
+		}
 		e.typed = append(e.typed, command)
 		return e.onType()
 	}
@@ -248,7 +251,7 @@ func TestTheEnterOfAResetNeedsTheCommandAlone(t *testing.T) {
 		{"a permission asked", box("/clear"), "permission", true, []string{"text"}},
 	} {
 		screen, state, read, did = tc.screen, tc.state, tc.read, nil
-		typed, _ := typeReset(m, "/clear", func() bool { return true })
+		typed, _ := typeReset(m, "/clear", func() bool { return true }, func() error { return nil })
 		if !slices.Equal(did, tc.want) || typed != slices.Contains(tc.want, "enter") {
 			t.Errorf("%s: did %q, typed %v", tc.name, did, typed)
 		}
@@ -294,7 +297,10 @@ func TestTheTypingOfAResetHoldsToOnePaneAndOneConversation(t *testing.T) {
 	// The member's keys are being written; the active pane changes before the reset gets its turn.
 	release := HoldTyping(m.Name)
 	done := make(chan struct{})
-	go func() { _, _ = typeReset(m, "/clear", func() bool { return true }); close(done) }()
+	go func() {
+		_, _ = typeReset(m, "/clear", func() bool { return true }, func() error { return nil })
+		close(done)
+	}()
 	time.Sleep(20 * time.Millisecond)
 	active = "%2"
 	release()
@@ -312,7 +318,7 @@ func TestTheTypingOfAResetHoldsToOnePaneAndOneConversation(t *testing.T) {
 	} {
 		did = nil
 		asked := 0
-		_, err := typeReset(m, "/clear", func() bool { asked++; return asked <= tc.changesAfter })
+		_, err := typeReset(m, "/clear", func() bool { asked++; return asked <= tc.changesAfter }, func() error { return nil })
 		if !errors.Is(err, errResetChanged) || !slices.Equal(did, tc.want) {
 			t.Errorf("changed after %d looks: %v, did %q", tc.changesAfter, err, did)
 		}
@@ -327,6 +333,7 @@ type fakeManagedReset struct {
 
 func (f *fakeManagedReset) HasLeft(session.Meta, string) bool                  { return false }
 func (f *fakeManagedReset) Unstarted(session.Meta) bool                        { return false }
+func (f *fakeManagedReset) SendIfIdle(session.Meta, string, string) error      { return nil }
 func (f *fakeManagedReset) ResetState(session.Meta) (agents.ResetState, error) { return f.state, f.err }
 func (f *fakeManagedReset) ResetConversation(_ session.Meta, from string) error {
 	f.from = append(f.from, from)

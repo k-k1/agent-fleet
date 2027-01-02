@@ -63,7 +63,7 @@ func blockAfterCompaction(name string) (string, error) {
 	// A Managed thread that replaced a lost one before anything was said in it still owes the note.
 	note := ""
 	if a, ok := AgentOf(m.Kind).(agents.ManagedResetter); ok && m.DriverKind() == session.DriverManaged && a.Unstarted(m) {
-		note = noteSection(name, lastLeftOf(m))
+		note = noteForReplaced(m, lastLeftOf(m))
 	}
 	if p.Block == "" {
 		return "", nil
@@ -173,7 +173,7 @@ func RunProjectBlockHook(args []string) {
 		case in.source == "clear" || claude.NeedsBlock(sid, in.sessionID):
 			block, err = blockAfterReset(m.Name, n == 0)
 			if block != "" {
-				block += noteSection(m.Name, claude.ComingFrom(sid, in.sessionID))
+				block += noteForConversation(m.Name, claude.ComingFrom(sid, in.sessionID), in.sessionID)
 			}
 		}
 		if err != nil {

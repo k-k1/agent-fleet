@@ -5,11 +5,13 @@ package codex
 // the search and the usage figures still have them.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"hash/crc32"
 	"log"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -181,7 +183,37 @@ func (agentImpl) Unstarted(m session.Meta) bool {
 		return true
 	}
 	turns, path, ok := threadTurns(id, slot, true)
-	return path != "" && ok && !slices.ContainsFunc(turns, func(t transcript.Turn) bool { return t.Role == "user" })
+	if path == "" || !ok || slices.ContainsFunc(turns, func(t transcript.Turn) bool { return t.Role == "user" }) {
+		return false
+	}
+	raw, err := os.ReadFile(path)
+	return err == nil && !bytes.Contains(raw, []byte("handover-note-text"))
+}
+
+// SendIfIdle implements agents.ManagedResetter. Every input and every queued turn enters the
+// lifecycle gate, so holding it exclusively keeps the look true until the input is accepted.
+func (agentImpl) SendIfIdle(m session.Meta, conversation, prompt string) error {
+	h := handleFor(m.Name)
+	if h == nil {
+		return agents.ErrResetStopped
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), resetLockWait)
+	defer cancel()
+	x, err := lifegate.Lock(ctx, m.Name)
+	if err != nil {
+		return agents.ErrResetBusy
+	}
+	defer x.Unlock()
+	h.mu.Lock()
+	err = h.idle()
+	if err == nil && h.tid != conversation {
+		err = agents.ErrResetChanged
+	}
+	h.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return h.Send(agents.TurnInput{Prompt: prompt})
 }
 
 // ResetState implements agents.ManagedResetter.

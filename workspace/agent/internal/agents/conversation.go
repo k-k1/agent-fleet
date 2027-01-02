@@ -31,6 +31,8 @@ type TerminalResetter interface {
 	// ResetReported: the running process was launched so that a reset is followed by the project
 	// block again.
 	ResetReported(m session.Meta) bool
+	// NoteReported: it was also launched with room for a handover note after the block.
+	NoteReported(m session.Meta) bool
 	// ResetTyped is the conversation a reset was typed into whose outcome is not known yet, "" for
 	// none. NoteResetTyped records it, or drops the note with "". An error is not "none": the note is
 	// all that keeps the command from being typed twice.
@@ -44,8 +46,12 @@ type ManagedResetter interface {
 	ResetState(m session.Meta) (ResetState, error)
 	// HasLeft: a reset took the session out of conversation.
 	HasLeft(m session.Meta, conversation string) bool
-	// Unstarted: nothing was said yet in the conversation the session is recorded in.
+	// Unstarted: nothing was said yet in the conversation the session is recorded in, and it holds no
+	// handover note.
 	Unstarted(m session.Meta) bool
+	// SendIfIdle starts a turn with prompt only if the session is idle in conversation; no other
+	// input can come between the look and the send.
+	SendIfIdle(m session.Meta, conversation, prompt string) error
 	// ResetConversation starts an empty conversation in place of from. On an error the session
 	// stays in from.
 	ResetConversation(m session.Meta, from string) error
