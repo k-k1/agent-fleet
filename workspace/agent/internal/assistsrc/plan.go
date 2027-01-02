@@ -91,11 +91,13 @@ type PlannedCall struct {
 // ServerPlan is the plan of one server, with what it was made from.
 type ServerPlan struct {
 	// Key is the digest of everything the call was given: an equal one needs no new call.
-	Key        string        `json:"key"`
-	ServerHash string        `json:"serverHash"`
-	SignIn     string        `json:"signIn,omitempty"`
-	Calls      []PlannedCall `json:"calls"`
-	MadeAt     int64         `json:"madeAt"`
+	Key        string `json:"key"`
+	ServerHash string `json:"serverHash"`
+	SignIn     string `json:"signIn,omitempty"`
+	// Vendor is whose model chose the calls.
+	Vendor Vendor        `json:"vendor,omitzero"`
+	Calls  []PlannedCall `json:"calls"`
+	MadeAt int64         `json:"madeAt"`
 }
 
 // planSpent counts the calls of one local day.
@@ -257,8 +259,8 @@ func cutBytes(s string, max int) string {
 }
 
 // planKey stands for everything a planning call is given.
-func planKey(serverHash, signIn, system string, in planInput) string {
-	parts := [][]byte{[]byte(serverHash), []byte(signIn), []byte(system), []byte(in.Server), []byte(in.Words)}
+func planKey(serverHash, signIn string, to Vendor, system string, in planInput) string {
+	parts := [][]byte{[]byte(serverHash), []byte(signIn), []byte(to.Kind), []byte(to.Route), []byte(system), []byte(in.Server), []byte(in.Words)}
 	for _, t := range in.Tools {
 		parts = append(parts, []byte(t.Name), []byte(t.hash), []byte(strconv.FormatBool(t.undeclared)))
 	}
@@ -294,8 +296,8 @@ func (s *Service) Plan(ctx context.Context, req PlanRequest) (PlanOutcome, error
 		language = "English"
 	}
 	system := strings.NewReplacer("%CALLS%", strconv.Itoa(maxPlanCalls), "%LANGUAGE%", language).Replace(planSystemTemplate)
-	plan := ServerPlan{ServerHash: serverHash(srv.Def), SignIn: srv.SignIn, Calls: []PlannedCall{}}
-	plan.Key = planKey(plan.ServerHash, plan.SignIn, system, in)
+	plan := ServerPlan{ServerHash: serverHash(srv.Def), SignIn: srv.SignIn, Vendor: entry.Vendor, Calls: []PlannedCall{}}
+	plan.Key = planKey(plan.ServerHash, plan.SignIn, plan.Vendor, system, in)
 
 	// sendable is the look before the server's text and the words leave. The tenant switch is read
 	// last, after everything that can take a while.
@@ -316,6 +318,10 @@ func (s *Service) Plan(ctx context.Context, req PlanRequest) (PlanOutcome, error
 		return "", err
 	}
 	outcome, err := s.spend(req, plan.Key, len(tools) > 0)
+	if err == nil && outcome == PlanKept {
+		// A consent given again, or a write that did not finish, left the reads behind the plan.
+		err = s.resync(req.ServerID, srv.Def.Name, entry, plan.Key)
+	}
 	if err != nil || outcome != PlanMade {
 		return outcome, err
 	}
@@ -439,7 +445,7 @@ func (s *Service) keepPlan(serverID, name string, from switchEntry, plan ServerP
 	if err := writeJSONChecked(s.planPath(), f, last); err != nil {
 		return err
 	}
-	if err := s.syncPlannedLocked(serverID, name, plan); err != nil {
+	if err := s.syncPlannedLocked(serverID, name, from, plan); err != nil {
 		// Without its key the plan is made again.
 		plan.Key = ""
 		f.Servers[serverID] = plan
@@ -559,4 +565,23 @@ func (s *Service) argsFit(t planTool, args json.RawMessage) bool {
 		}
 	}
 	return t.schema == nil || t.schema.Validate(inst) == nil
+}
+
+// resync makes the planned calls those of the stored plan with key, under the consent from.
+func (s *Service) resync(serverID, name string, from switchEntry, key string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switches, err := s.loadSwitchesLocked()
+	if err != nil {
+		return err
+	}
+	plans, err := s.loadPlansLocked()
+	if err != nil {
+		return err
+	}
+	plan := plans.Servers[serverID]
+	if !sameConsent(switches.Servers[serverID], from) || plan.Key != key {
+		return nil
+	}
+	return s.syncPlannedLocked(serverID, name, from, plan)
 }

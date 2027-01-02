@@ -3,11 +3,25 @@ package assistsrc
 import (
 	"context"
 	"errors"
+	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
+
+// settle drops the plans that wait for the member's changes to end, as if they had been made.
+func (e *env) settle() {
+	e.mu2(func() {
+		for _, j := range e.jobs {
+			j.timer.Stop()
+		}
+		clear(e.jobs)
+	})
+}
+
+func (e *env) mu2(fn func()) { e.Service.mu.Lock(); defer e.Service.mu.Unlock(); fn() }
 
 // readEnv is planEnv with the planner wired in, as the Agent has it.
 func readEnv(t *testing.T) (*env, *planner) {
@@ -50,6 +64,7 @@ func TestAReadFollowsThePlan(t *testing.T) {
 	}
 	// The same plan again keeps the source: no call to the model, the same save.
 	id := out[0].SourceID
+	e.settle()
 	e.later()
 	if out = e.refresh(t); len(out) != 1 || out[0].SourceID != id || len(p.inputs) != 1 {
 		t.Errorf("again: %+v, %d calls", out, len(p.inputs))
@@ -76,6 +91,7 @@ func TestAPlanStandsOnlyOnItsConsent(t *testing.T) {
 		if ids, err := e.Readable(); err != nil || len(ids) != 0 {
 			t.Errorf("%s: readable = %v, %v", name, ids, err)
 		}
+		e.settle()
 		e.later()
 		before := len(e.fake.called())
 		e.refresh(t)
@@ -91,6 +107,7 @@ func TestAStoppedToolIsNotPlannedUntilAllowed(t *testing.T) {
 	if err := e.StopTool("cal", "find", true); err != nil {
 		t.Fatal(err)
 	}
+	e.settle()
 	e.later()
 	e.refresh(t)
 	if len(p.inputs) != 1 { // no usable tool is left: no call
@@ -99,6 +116,7 @@ func TestAStoppedToolIsNotPlannedUntilAllowed(t *testing.T) {
 	if err := e.StopTool("cal", "find", false); err != nil {
 		t.Fatal(err)
 	}
+	e.settle()
 	e.change(func() { e.at = e.at.Add(48 * time.Hour) })
 	if out := e.refresh(t); len(out) != 1 || out[0].Status != StatusRead {
 		t.Errorf("after allowing it again: %+v", out)
@@ -110,12 +128,20 @@ func TestTenCallsInAll(t *testing.T) {
 	e, _ := readEnv(t)
 	var switches switchFile
 	switches.Servers = map[string]switchEntry{}
+	plans := planFile{Servers: map[string]ServerPlan{}}
 	for i := range 5 {
 		id := "s" + strconv.Itoa(i)
 		switches.Servers[id] = switchEntry{On: true, ServerHash: "h", Vendor: testVendor}
+		plan := ServerPlan{ServerHash: "h", Vendor: testVendor}
 		for o := range maxPlanCalls {
-			f.Sources = append(f.Sources, Source{ID: id + "." + strconv.Itoa(o), ServerID: id, ServerHash: "h", Planned: true, Order: o})
+			tool := "t" + strconv.Itoa(o)
+			plan.Calls = append(plan.Calls, PlannedCall{Tool: tool, Args: []byte(`{}`)})
+			f.Sources = append(f.Sources, Source{ID: id + "." + strconv.Itoa(o), ServerID: id, Tool: tool, Args: []byte(`{}`), ServerHash: "h", Planned: true, Order: o, Vendor: testVendor})
 		}
+		plans.Servers[id] = plan
+	}
+	if err := writeJSONFile(e.planPath(), plans); err != nil {
+		t.Fatal(err)
 	}
 	if err := writeJSONFile(e.switchPath(), switches); err != nil {
 		t.Fatal(err)
@@ -229,5 +255,133 @@ func TestAPlannedCallIsCheckedWithTheDaysDates(t *testing.T) {
 	before := len(e.fake.called())
 	if out := e.refresh(t); len(out) != 1 || out[0].Status != StatusFailed || len(e.fake.called()) != before {
 		t.Errorf("three days on: %+v", out)
+	}
+}
+
+// An answer that arrives after the consent was taken back is not kept, also when it is given again
+// before the answer comes.
+func TestAnAnswerAfterOffIsDropped(t *testing.T) {
+	for name, during := range map[string]func(e *env) error{
+		"off and on": func(e *env) error {
+			if err := e.Switch("cal", false, ""); err != nil {
+				return err
+			}
+			return e.Switch("cal", true, e.server1(t).Listed)
+		},
+		"stopped": func(e *env) error { return e.StopTool("cal", "find", true) },
+	} {
+		e, _ := readEnv(t)
+		var once sync.Once
+		e.fake.set(func() {
+			e.fake.onCall = func() {
+				once.Do(func() {
+					if err := during(e); err != nil {
+						t.Errorf("%s: %v", name, err)
+					}
+				})
+			}
+		})
+		if out := e.refresh(t); len(out) != 1 || out[0].Status == StatusRead {
+			t.Errorf("%s: %+v", name, out)
+		}
+		if items := e.items(t); len(items) != 0 {
+			t.Errorf("%s: %d records", name, len(items))
+		}
+	}
+}
+
+// A plan made for one vendor is not another's, and an unknown vendor reads nothing.
+func TestAPlanIsItsVendors(t *testing.T) {
+	e, p := readEnv(t)
+	e.refresh(t)
+	e.Vendor = func() (Vendor, bool) { return Vendor{}, false }
+	e.settle()
+	e.later()
+	before := len(e.fake.called())
+	if out := e.refresh(t); len(out) != 0 || len(e.items(t)) != 0 || len(e.fake.called()) != before {
+		t.Errorf("unknown vendor: %+v", out)
+	}
+	other := Vendor{Kind: "claude", Route: "elsewhere"}
+	e.Vendor = func() (Vendor, bool) { return other, true }
+	if err := e.Service.Switch("cal", true, e.server1(t).Listed, other); err != nil {
+		t.Fatal(err)
+	}
+	if items := e.items(t); len(items) != 0 {
+		t.Errorf("%d records of the other vendor's plan", len(items))
+	}
+	e.settle()
+	// Past the day: this plan is the read's own, one a day.
+	e.change(func() { e.at = e.at.Add(48 * time.Hour) })
+	if out := e.refresh(t); len(out) != 1 || len(p.inputs) != 2 {
+		t.Errorf("after agreeing again: %+v, %d calls", out, len(p.inputs))
+	}
+}
+
+// A hand source stays replaced when its server is turned off again.
+func TestAReplacedHandSourceStaysReplaced(t *testing.T) {
+	e, _ := readEnv(t)
+	e.saved(t, Call{ServerID: "cal", Tool: "find", Args: []byte(`{"since":"x"}`)})
+	e.refresh(t)
+	if err := e.Switch("cal", false, ""); err != nil {
+		t.Fatal(err)
+	}
+	e.settle()
+	e.later()
+	if out := e.refresh(t); len(out) != 0 {
+		t.Errorf("off: %+v", out)
+	}
+}
+
+// A planned file left behind the plan is not read, and the next look at the plan repairs it.
+func TestAPlannedFileBehindThePlan(t *testing.T) {
+	e, p := readEnv(t)
+	e.refresh(t)
+	old, err := os.ReadFile(e.plannedPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.reply = `{"calls":[{"tool":"find","args":{"since":"new"}}]}`
+	if err := e.SetWords("cal", "else"); err != nil {
+		t.Fatal(err)
+	}
+	e.settle()
+	e.later()
+	e.settle()
+	e.change(func() { e.at = e.at.Add(48 * time.Hour) })
+	e.refresh(t)
+	if err := os.WriteFile(e.plannedPath(), old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if items := e.items(t); len(items) != 0 {
+		t.Errorf("%d records of a call that is not in the plan", len(items))
+	}
+	e.settle()
+	e.later()
+	calls := len(p.inputs)
+	if out := e.refresh(t); len(out) != 1 || len(p.inputs) != calls || !strings.Contains(e.fake.called()[len(e.fake.called())-1], "new") {
+		t.Errorf("repaired: %+v, %v", out, e.fake.called())
+	}
+}
+
+func TestStopKeepsNothingAboutAnUnknownServer(t *testing.T) {
+	e := newEnv(t)
+	if err := e.StopTool("nobody", "find", true); err == nil {
+		t.Error("stopped a server that is none")
+	}
+	if _, err := os.Stat(e.switchPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("written: %v", err)
+	}
+}
+
+// A read does not plan from settings that are still being changed, and a timer that was replaced
+// does nothing.
+func TestAReadWaitsForTheMembersChanges(t *testing.T) {
+	e, p := readEnv(t) // the timer is an hour
+	if err := e.SetWords("cal", "first"); err != nil {
+		t.Fatal(err)
+	}
+	e.refresh(t)
+	if len(p.inputs) != 0 {
+		t.Errorf("%d calls while a change waits", len(p.inputs))
 	}
 }
