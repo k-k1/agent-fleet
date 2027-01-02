@@ -101,6 +101,8 @@ export interface Found {
   /** "writing", "done" or "failed". The view adds "dropped", as for `Said`. */
   state: string;
   problems?: SourceProblem[];
+  /** How many sources gave a result, absent from an older Agent. */
+  reads?: number;
   /** New records in fixed wording, when no model wrote about them. */
   listed?: FoundRecord[];
   proposals?: Suggestion[];

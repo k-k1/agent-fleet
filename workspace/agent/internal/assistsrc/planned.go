@@ -30,6 +30,8 @@ var (
 	joinEdits = 3 * time.Second
 	// planTimeout bounds one plan made by itself after a change.
 	planTimeout = 5 * time.Minute
+	// planWait is how often a press looks whether the plan being made is there.
+	planWait = 500 * time.Millisecond
 )
 
 // Vendor is whose model the server's tools, the member's words and what is read go to.
@@ -49,7 +51,35 @@ const (
 	PlanStateGuard    = string(PlanLate)
 	PlanStateToday    = string(PlanDone)
 	PlanStateFailed   = "failed"
+	PlanStateUnfit    = "unfit"
 )
+
+// Why a plan has no calls.
+const (
+	EmptyChoseNone  = "chose_none"
+	EmptyNoReadTool = "no_read_tool"
+	EmptyUnusable   = "unusable"
+)
+
+// planCounts is what a stored plan says of itself beside its calls.
+type planCounts struct {
+	empty              string
+	unusable, rejected int
+}
+
+func countsOf(p ServerPlan) planCounts {
+	c := planCounts{unusable: p.Unusable, rejected: p.Rejected}
+	switch {
+	case len(p.Calls) > 0 || p.Rule < planRule:
+	case p.Usable > 0:
+		c.empty = EmptyChoseNone
+	case p.Unusable > 0:
+		c.empty = EmptyUnusable
+	default:
+		c.empty = EmptyNoReadTool
+	}
+	return c
+}
 
 // vendor is where a call would go now; ok is false while that cannot be told.
 func (s *Service) vendor() (Vendor, bool) {
@@ -213,10 +243,16 @@ func (s *Service) dropPlannedLocked(serverID string, gone func(Source) bool) err
 }
 
 // planJob is the plan of one server that the member's changes asked for.
-type planJob struct{ timer *time.Timer }
+type planJob struct {
+	timer *time.Timer
+	asked int64
+}
 
 // replan plans serverID shortly, joining the changes made until then.
-func (s *Service) replan(serverID string) {
+func (s *Service) replan(serverID string) { s.replanAsked(serverID, s.now().UnixNano()) }
+
+// replanAsked is replan for what the member asked at asked.
+func (s *Service) replanAsked(serverID string, asked int64) {
 	if s.Write == nil {
 		return
 	}
@@ -226,14 +262,15 @@ func (s *Service) replan(serverID string) {
 		s.jobs = map[string]*planJob{}
 	}
 	if j := s.jobs[serverID]; j != nil && j.timer.Stop() {
+		j.asked = max(j.asked, asked)
 		j.timer.Reset(joinEdits)
 		return
 	}
-	j := &planJob{}
+	j := &planJob{asked: asked}
 	s.jobs[serverID] = j
 	j.timer = time.AfterFunc(joinEdits, func() {
 		s.mu.Lock()
-		latest := s.jobs[serverID] == j
+		latest, asked := s.jobs[serverID] == j, j.asked
 		if latest {
 			delete(s.jobs, serverID)
 		}
@@ -243,15 +280,15 @@ func (s *Service) replan(serverID string) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), planTimeout)
 		defer cancel()
-		if s.planNow(ctx, serverID, true, nil) {
-			s.replan(serverID) // the one being made does not have this change
+		if s.planNow(ctx, serverID, true, asked, nil) {
+			s.replanAsked(serverID, asked) // the one being made may not have this change
 		}
 	})
 }
 
 // planNow makes the plan of one server if it has to, and keeps what the screen says of it.
 // busy is true when another plan of the server was being made, so this one was not.
-func (s *Service) planNow(ctx context.Context, serverID string, byMember bool, paused func() bool) (busy bool) {
+func (s *Service) planNow(ctx context.Context, serverID string, byMember bool, asked int64, paused func() bool) (busy bool) {
 	s.mu.Lock()
 	_, pending := s.jobs[serverID]
 	s.mu.Unlock()
@@ -263,7 +300,7 @@ func (s *Service) planNow(ctx context.Context, serverID string, byMember bool, p
 	if s.Language != nil {
 		language = s.Language()
 	}
-	outcome, err := s.Plan(ctx, PlanRequest{ServerID: serverID, ByMember: byMember, Language: language, Paused: paused, Write: s.Write(byMember)})
+	outcome, err := s.Plan(ctx, PlanRequest{ServerID: serverID, ByMember: byMember, Asked: asked, Language: language, Paused: paused, Write: s.Write(byMember)})
 	state := ""
 	var why Failure
 	switch {
@@ -274,6 +311,9 @@ func (s *Service) planNow(ctx context.Context, serverID string, byMember bool, p
 	case err != nil:
 		s.logf("the plan of a server was not made: %v", err)
 		state = PlanStateFailed
+		if errors.Is(err, errPlanUnfit) {
+			state = PlanStateUnfit
+		}
 	case outcome == PlanLate:
 		state = PlanStateGuard
 	case outcome == PlanDone:
@@ -290,7 +330,9 @@ func (s *Service) planNow(ctx context.Context, serverID string, byMember bool, p
 
 // syncPlans brings the plans of the servers that are on up to date before a read: a changed tool or
 // sign-in makes a new one, at most once a day by itself. daily leaves out the servers that are read
-// only on Refresh, which are not to be started.
+// only on Refresh, which are not to be started. For a press (not daily), a server without a plan, or
+// with an empty one of an earlier rule, is planned as the member's own doing, and a plan being made
+// is waited for, so that the read that follows has it.
 func (s *Service) syncPlans(ctx context.Context, daily bool, paused func() bool) {
 	if s.Write == nil || !s.allowed() {
 		return
@@ -306,6 +348,13 @@ func (s *Service) syncPlans(ctx context.Context, daily bool, paused func() bool)
 		s.logf("the switches could not be read: %v", err)
 		return
 	}
+	s.mu.Lock()
+	plans, err := s.loadPlansLocked()
+	s.mu.Unlock()
+	if err != nil {
+		s.logf("the plans could not be read: %v", err)
+		return
+	}
 	sem := make(chan struct{}, parallel)
 	var wg sync.WaitGroup
 	for _, id := range slices.Sorted(maps.Keys(f.Servers)) {
@@ -318,7 +367,15 @@ func (s *Service) syncPlans(ctx context.Context, daily bool, paused func() bool)
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			s.planNow(ctx, id, false, paused)
+			plan, has := plans.Servers[id]
+			byMember := !daily && (!has || len(plan.Calls) == 0 && plan.Rule < planRule)
+			for s.planNow(ctx, id, byMember, 0, paused) && !daily {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(planWait):
+				}
+			}
 		}()
 	}
 	wg.Wait()
@@ -406,20 +463,20 @@ type PlannedView struct {
 }
 
 // plannedViews are the planned calls of every server.
-func (s *Service) plannedViews(servers map[string]mcpreg.SourceServer) (map[string][]PlannedView, map[string]string, error) {
+func (s *Service) plannedViews(servers map[string]mcpreg.SourceServer) (map[string][]PlannedView, map[string]string, map[string]planCounts, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f, err := s.loadLocked()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	plans, err := s.loadPlansLocked()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	standing, err := s.standingLocked(f, servers)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	slices.SortStableFunc(f.Sources, func(a, b Source) int { return cmp.Compare(a.Order, b.Order) })
 	out := map[string][]PlannedView{}
@@ -448,7 +505,14 @@ func (s *Service) plannedViews(servers map[string]mcpreg.SourceServer) (map[stri
 	for id := range s.planning {
 		state[id] = PlanStatePlanning
 	}
-	return out, state, nil
+	counts := map[string]planCounts{}
+	for id, p := range plans.Servers {
+		// Only of a plan made for the server as it is now.
+		if srv, ok := servers[id]; ok && p.ServerHash == serverHash(srv.Def) && p.SignIn == srv.SignIn {
+			counts[id] = countsOf(p)
+		}
+	}
+	return out, state, counts, nil
 }
 
 // fitsToday reports whether args, as they are about to be sent, fit the input schema of the tool's definition.

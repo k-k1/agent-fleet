@@ -291,3 +291,67 @@ describe("McpSources", () => {
     expect(host.textContent).toBe("");
   });
 });
+
+describe("McpSources with nothing to read", () => {
+  const empty = { ...on, calls: [], stopped: [], planEmpty: "chose_none" };
+
+  it("says why and offers to choose again", async () => {
+    await mount({ servers: [empty], enabled: true, vendor });
+    expect(host.textContent).toContain("The model found nothing to read here.");
+    await press(button("Choose again")!);
+    expect(posted("servers/words")).toEqual([{ serverId: "cal", words: "meetings" }]);
+  });
+
+  it("counts the tools it could not use", async () => {
+    await mount({ servers: [{ ...on, planUnusable: 2, planRejected: 1 }], enabled: true, vendor });
+    expect(host.textContent).toContain("could not use: 2.");
+    expect(host.textContent).toContain("could not be used: 1.");
+  });
+
+  it("keeps the progress on the button until the summary is written, then says the reason", async () => {
+    vi.useFakeTimers();
+    try {
+      let state = "writing";
+      change = () => {
+        const last = calls[calls.length - 1];
+        if (last.url.endsWith("assistant/main")) return json({ workspace: "read", messages: [{ id: "m1", press: JSON.parse(last.body).refresh, found: { state: "writing" } }] });
+        return json({ id: "m1", found: { state, problems: [{ server: "mail", tool: "t", status: "failed", reason: "call_failed" }] } });
+      };
+      servers = () => json({ servers: [empty], enabled: true, vendor });
+      saved = () => json({ sources: [] });
+      await act(async () => {
+        root.render(
+          <ConfirmProvider>
+            <McpSources />
+          </ConfirmProvider>,
+        );
+      });
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      await act(async () => button("Read now")!.click());
+      await act(() => vi.advanceTimersByTimeAsync(3000));
+      expect(button("Reading…")!.disabled).toBe(true);
+      expect(host.textContent).not.toContain("Done.");
+      state = "done";
+      await act(() => vi.advanceTimersByTimeAsync(3000));
+      expect(button("Read now")!.disabled).toBe(false);
+      expect(host.textContent).toContain("Done.");
+      expect(host.textContent).toContain("\u2068mail\u2069:");
+      expect(host.textContent).toContain("\u2068calendar\u2069: The model found nothing to read here.");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says nothing was read for a summary made from no read, with the latest reason", async () => {
+    change = () => {
+      const last = calls[calls.length - 1];
+      return json({ workspace: "read", messages: [{ id: "m1", press: JSON.parse(last.body).refresh, found: { state: "done", reads: 0 } }] });
+    };
+    await mount({ servers: [{ ...empty, plan: "unfit" }], enabled: true, vendor });
+    await press(button("Read now")!);
+    expect(host.textContent).toContain("Nothing was read.");
+    expect(host.textContent).not.toContain("Done.");
+    expect(host.textContent).toContain("did not fit");
+    expect(host.textContent).not.toContain("The model found nothing to read here.");
+  });
+});

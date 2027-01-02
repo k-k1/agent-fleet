@@ -33,7 +33,7 @@ func reason(err error) string {
 // day of the read in the member's zone.
 func TestRefreshMakesTheSavedCall(t *testing.T) {
 	e := newEnv(t)
-	c := call("events", `{"to":"{{today+1:end}}","day":"{{today}}","from":"{{today:start}}","q":"a<b"}`)
+	c := call("events", `{"to":"{{today+1:end}}","day":"{{today}}","from":"{{today:start}}","q":"a<b","since":"{{today-7:slash}}"}`)
 	e.saved(t, c)
 	if o := e.one(t); o.Status != StatusRead {
 		t.Fatalf("outcome: %+v", o)
@@ -43,7 +43,7 @@ func TestRefreshMakesTheSavedCall(t *testing.T) {
 		t.Fatalf("calls: %v", calls)
 	}
 	// 23:30 UTC on the 10th is the 11th in the member's zone.
-	want := `{"day":"2027-03-11","from":"2027-03-11T00:00:00+09:00","q":"a<b","to":"2027-03-12T23:59:59+09:00"}`
+	want := `{"day":"2027-03-11","from":"2027-03-11T00:00:00+09:00","q":"a<b","since":"2027/03/04","to":"2027-03-12T23:59:59+09:00"}`
 	var got, exp map[string]string
 	_ = json.Unmarshal([]byte(calls[1]), &got)
 	_ = json.Unmarshal([]byte(want), &exp)

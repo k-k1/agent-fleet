@@ -406,16 +406,22 @@ func TestStopKeepsNothingAboutAnUnknownServer(t *testing.T) {
 	}
 }
 
-// A read does not plan from settings that are still being changed, and a timer that was replaced
-// does nothing.
+// The daily run does not plan from settings that are still being changed. A press does not wait
+// for them: a server without a plan is planned at once.
 func TestAReadWaitsForTheMembersChanges(t *testing.T) {
 	e, p := readEnv(t) // the timer is an hour
 	if err := e.SetWords("cal", "first"); err != nil {
 		t.Fatal(err)
 	}
-	e.refresh(t)
+	if _, err := e.Daily(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
 	if len(p.inputs) != 0 {
 		t.Errorf("%d calls while a change waits", len(p.inputs))
+	}
+	e.refresh(t)
+	if len(p.inputs) != 1 || !strings.Contains(p.inputs[0], "first") {
+		t.Errorf("a press: %q", p.inputs)
 	}
 }
 

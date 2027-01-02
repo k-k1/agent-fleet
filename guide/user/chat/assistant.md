@@ -67,7 +67,9 @@ The Assistant can read MCP servers, such as a calendar, a mailbox or a ticket sy
 2. Read who the server's tool descriptions, your text and what is read are sent to, then set the server's switch to "**On**". It is then read without asking each time.
 3. Under "**What do you want from it?**", write what you are after in your own words, and press "**Save**". You can leave it empty.
 4. Wait while it chooses, usually about a minute. What it chose appears under "**What is read**".
-5. It is read when the next daily summary is made. Press "**Read now**" to have a new summary made at once.
+5. It is read when the next daily summary is made. Press "**Read now**" to have a new summary made at once. A server with nothing chosen yet is chosen first, and the button shows that it is working until the summary is written or the reason is shown.
+
+When nothing is chosen, the server says why: the model found nothing (write what you want and press "**Choose again**"), no tool says that it only reads, or the Assistant could not use its tools. It also says how many reading tools or choices it could not use. A tool with a very long definition is given to the model in a shortened form; its arguments are checked against the whole definition.
 
 | What you see | What it means and does |
 |---|---|
