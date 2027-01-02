@@ -1,6 +1,8 @@
 package agents
 
 import (
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,7 +46,7 @@ func TestSendMarkCoversWhatTheInputIsJudgedFrom(t *testing.T) {
 func TestWhenSettledEndsWithTheChange(t *testing.T) {
 	called := func(m SendMark) chan struct{} {
 		c := make(chan struct{})
-		m.WhenSettled(func() { close(c) })
+		m.whenSettled(nil, func() { close(c) })
 		return c
 	}
 	wait := func(c chan struct{}) {
@@ -130,5 +132,72 @@ func TestPutBack(t *testing.T) {
 				t.Fatalf("head %v, len %d, discards %d, reported %v", q.Head(), q.Len(), len(q.Discards()), lost)
 			}
 		})
+	}
+}
+
+func TestSettleWaitResumesOnce(t *testing.T) {
+	var mu sync.Mutex
+	var resumed atomic.Int32
+	resume := func() { resumed.Add(1) }
+	q := NewTurnQueue("s-wait", nil, LedgerAtAccept)
+	q.Accept(TurnInput{Prompt: "p", ClientMessageID: "a"})
+	locked := func(f func()) { mu.Lock(); defer mu.Unlock(); f() }
+	settled := func(want int32) {
+		t.Helper()
+		time.Sleep(50 * time.Millisecond)
+		if n := resumed.Load(); n != want {
+			t.Fatalf("resumed %d times, want %d", n, want)
+		}
+	}
+	for _, c := range []struct {
+		name string
+		then func(w *SettleWait)
+		want int32
+	}{
+		{"asked again and again", func(w *SettleWait) {
+			for range 20 {
+				w.Start(&mu, "a", MarkSend(draftInput("a")), resume)
+			}
+		}, 1},
+		{"another head", func(w *SettleWait) { w.Start(&mu, "b", MarkSend(draftInput("b")), resume) }, 1},
+		{"stopped", func(w *SettleWait) { w.Stop() }, 0},
+		{"stopped, then asked", func(w *SettleWait) {
+			w.Stop()
+			w.Start(&mu, "a", MarkSend(draftInput("a")), resume)
+		}, 0},
+		{"gone", func(w *SettleWait) {
+			_, _ = q.Remove("a")
+			if !w.Gone(q) {
+				t.Error("not gone")
+			}
+		}, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			resumed.Store(0)
+			var w SettleWait
+			done := sendgen.Basis()
+			locked(func() {
+				w.Start(&mu, "a", MarkSend(draftInput("a")), resume)
+				c.then(&w)
+			})
+			done()
+			settled(c.want)
+		})
+	}
+}
+
+// A resume that is already waiting for the lock is refused by a stop that gets it first.
+func TestSettleWaitStopBeatsAResumeOnItsWay(t *testing.T) {
+	var mu sync.Mutex
+	var resumed atomic.Bool
+	var w SettleWait
+	mu.Lock()
+	w.Start(&mu, "a", MarkSend(draftInput("a")), func() { resumed.Store(true) })
+	time.Sleep(20 * time.Millisecond) // nothing is under way: its goroutine now waits for mu
+	w.Stop()
+	mu.Unlock()
+	time.Sleep(20 * time.Millisecond)
+	if resumed.Load() {
+		t.Fatal("resumed after the stop")
 	}
 }

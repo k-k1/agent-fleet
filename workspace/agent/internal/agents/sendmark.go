@@ -1,6 +1,10 @@
 package agents
 
-import "github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
+import (
+	"sync"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
+)
 
 // SendMark is what a driver holds between judging a queued input and writing it: nothing that a
 // pause or a draft is judged from has been written since.
@@ -8,7 +12,7 @@ import "github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 // A driver takes it before the queue judges (Commit, HeldBackNow), and asks Stands after the last
 // thing that can wait, right before the bytes go. While it stands the input goes out as ever, a
 // stop in that moment included. When it does not, nothing is written: the driver hands the input
-// to PutBack and does not take it again before WhenSettled, and the queue's next judgement keeps
+// to PutBack and does not take it again before a SettleWait fires, and the queue's next judgement keeps
 // it for a pause or ends it as refused for a lapsed draft. A change after the write is a change
 // after the send.
 //
@@ -37,20 +41,93 @@ func (m SendMark) underWay() bool {
 	return m.pause && holdChanges.Load() != 0 || m.draft != nil && sendgen.UnderWay()
 }
 
-// WhenSettled calls f, on a goroutine of its own, once no change m covers is under way: at once
-// when none is. f takes the driver's locks itself. A writer ends its change with a deferred call,
-// so one that fails or panics ends the wait too.
-func (m SendMark) WhenSettled(f func()) {
+// whenSettled calls f, on a goroutine of its own, once no change m covers is under way: at once
+// when none is. A writer ends its change with a deferred call, so one that fails or panics ends the
+// wait too. A closed quit ends it without f.
+func (m SendMark) whenSettled(quit <-chan struct{}, f func()) {
 	go func() {
 		for {
 			next := sendgen.Changed() // before the look, so that an end after it wakes
 			if !m.underWay() {
 				break
 			}
-			<-next
+			select {
+			case <-next:
+			case <-quit:
+				return
+			}
 		}
 		f()
 	}()
+}
+
+// SettleWait is a handle's one wait for the input PutBack returned to the head of its queue: one
+// goroutine however often the pump finds the input still held. Every method is called with the
+// handle's lock held.
+type SettleWait struct {
+	cur     *settling
+	stopped bool
+}
+
+type settling struct {
+	id    string
+	quit  chan struct{}
+	fired bool
+}
+
+// Start calls resume, with mu (the handle's lock) taken, once what m covers has settled, unless
+// the wait was stopped or replaced by then.
+func (w *SettleWait) Start(mu sync.Locker, id string, m SendMark, resume func()) {
+	if !w.stopped && w.cur != nil && w.cur.id == id && !w.cur.fired {
+		return
+	}
+	w.cancel()
+	n := &settling{id: id, quit: make(chan struct{})}
+	w.cur = n
+	if w.stopped {
+		return
+	}
+	m.whenSettled(n.quit, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if w.cur != n || w.stopped {
+			return
+		}
+		n.fired = true
+		resume()
+	})
+}
+
+// Stop is for a handle that goes: nothing resumes, and the input that waited is not taken again
+// (Holds), so that it is left for the next start.
+func (w *SettleWait) Stop() {
+	w.stopped = true
+	if w.cur != nil && !w.cur.fired {
+		close(w.cur.quit)
+		w.cur.fired = true
+	}
+}
+
+// Holds says that the input next in q waited when the handle was stopped.
+func (w *SettleWait) Holds(q *TurnQueue) bool {
+	return w.stopped && w.cur != nil && len(q.queue) > 0 && q.queue[0].ClientMessageID == w.cur.id
+}
+
+// Gone ends the wait when the input it is for has left q, and reports that it did: what is behind
+// it can go on at once.
+func (w *SettleWait) Gone(q *TurnQueue) bool {
+	if w.cur == nil || q.holds(w.cur.id) {
+		return false
+	}
+	w.cancel()
+	return true
+}
+
+func (w *SettleWait) cancel() {
+	if w.cur != nil && !w.cur.fired {
+		close(w.cur.quit)
+	}
+	w.cur = nil
 }
 
 // PutBack takes back t, committed and not written because its mark did not stand. A stop of the

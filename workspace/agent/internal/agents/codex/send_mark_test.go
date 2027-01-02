@@ -1,11 +1,15 @@
 package codex
 
 import (
+	"os"
+	"path/filepath"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 )
 
@@ -219,5 +223,101 @@ func TestALaterInputKeepsItsPlaceBehindOneThatWaits(t *testing.T) {
 	waitPumpDone(t, h)
 	if n := mock.callCount("turn/start"); n != 2 {
 		t.Fatalf("turn/start was sent %d times", n)
+	}
+}
+
+// A stop that lands as the unwritten input is put back finds either the turn still committed or the
+// input already queued with nothing running: never a running turn with the input behind it.
+func TestAStopWhileTheInputIsPutBackStopsIt(t *testing.T) {
+	d := stubDraft(t)
+	mock, cl := newMockCodexServer(t)
+	h := newCodexTestHandle(t, cl, "codex-mark-stop")
+	registerCodexTestHandle(t, h)
+	cl.wmu.Lock()
+	if err := h.Send(draftedInput()); err != nil {
+		t.Fatal(err)
+	}
+	waitAtTheWriter(t, cl)
+	// Persist waits for this lock, which keeps putBack inside for a moment.
+	path := filepath.Join(paths.AgentStateDir(), "session-status", ".locks", h.slotSid+".lock")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	done := sendgen.Basis()
+	defer done()
+	cl.wmu.Unlock()
+	time.Sleep(100 * time.Millisecond)
+	if _, err := h.Interrupt(agents.InterruptOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	waitPumpExit(t, h)
+	h.mu.Lock()
+	queued, discards := h.tq().Len(), len(h.tq().Discards())
+	h.mu.Unlock()
+	if queued != 0 || discards != 1 || mock.callCount("turn/start") != 0 || d.reported.Load() != 1 {
+		t.Fatalf("%d queued, %d discards, %d sends, reported %d", queued, discards, mock.callCount("turn/start"), d.reported.Load())
+	}
+}
+
+// A shutdown's Abort ends the wait: a change stored while it waits for other sessions starts no turn.
+func TestAbortEndsTheWaitForAChange(t *testing.T) {
+	stubDraft(t)
+	mock, cl := newMockCodexServer(t)
+	h := newCodexTestHandle(t, cl, "codex-mark-abort")
+	registerCodexTestHandle(t, h)
+	done := sendgen.Basis()
+	if err := h.Send(draftedInput()); err != nil {
+		t.Fatal(err)
+	}
+	waitPumpExit(t, h)
+	h.Abort()
+	done()
+	time.Sleep(100 * time.Millisecond)
+	waitPumpExit(t, h)
+	if n := mock.callCount("turn/start"); n != 0 {
+		t.Fatalf("turn/start was sent %d times", n)
+	}
+}
+
+// With the waiting head removed or stopped, what is behind it goes on while the change is still
+// under way.
+func TestWhatIsBehindAWaitingInputGoesOnWhenItLeaves(t *testing.T) {
+	for _, what := range []string{"removed", "stopped"} {
+		t.Run(what, func(t *testing.T) {
+			stubDraft(t)
+			mock, cl := newMockCodexServer(t)
+			h := newCodexTestHandle(t, cl, "codex-mark-leaves")
+			registerCodexTestHandle(t, h)
+			defer sendgen.Basis()()
+			if err := h.Send(draftedInput()); err != nil {
+				t.Fatal(err)
+			}
+			waitPumpExit(t, h)
+			if err := h.Send(memberInput("after it", "af_after")); err != nil {
+				t.Fatal(err)
+			}
+			waitPumpExit(t, h)
+			var err error
+			if what == "removed" {
+				_, err = h.RemoveQueued("af_draft")
+			} else {
+				_, err = h.Interrupt(agents.InterruptOpts{})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitCodexCalls(t, mock, "turn/start", 1)
+			waitCodexState(t, h, agents.TurnRunning)
+			completeTurn(t, mock, h, 1)
+			waitPumpDone(t, h)
+		})
 	}
 }

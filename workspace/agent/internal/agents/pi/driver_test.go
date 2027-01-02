@@ -1627,3 +1627,94 @@ func TestPiJudgesADraftAgainAtTheWrite(t *testing.T) {
 		})
 	}
 }
+
+// A mark that fails leaves the saved input queued at once, not as one that might have been received:
+// a crash there would hold the queue behind it.
+func TestPiLeavesAnUnwrittenInputQueuedInItsFile(t *testing.T) {
+	for _, at := range []string{"before the file is changed", "at the write"} {
+		t.Run(at, func(t *testing.T) {
+			d, m := managedPiFixture(t)
+			var held atomic.Int32
+			wasHeld, wasHolds := agents.HeldBack, agents.DraftHolds
+			t.Cleanup(func() { agents.HeldBack, agents.DraftHolds = wasHeld, wasHolds })
+			handle, err := d.Resume(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := handle.(*threadHandle)
+			t.Cleanup(func() { dropHandle(m.Name) })
+			h.mu.Lock()
+			h.q.Accept(agents.TurnInput{Prompt: "held", ClientMessageID: "u1", Origin: agents.Origin{Kind: agents.OriginOperator},
+				Draft: &agents.DraftRef{Message: "m1", Key: "k1"}})
+			agents.DraftHolds = func(string, string) bool { return true }
+			agents.HeldBack = func(string, time.Time) bool { return false }
+			head, child := h.q.Take(), h.child
+			h.mu.Unlock()
+			if head == nil {
+				t.Fatal("fixture did not take the queued input")
+			}
+			if at == "before the file is changed" {
+				agents.DraftHolds = func(string, string) bool { sendgen.Basis()(); return true }
+			}
+			// Asked as the file is changed and again right before the write.
+			agents.HeldBack = func(string, time.Time) bool {
+				if held.Add(1) == 2 {
+					agents.ChangeHold()()
+				}
+				return false
+			}
+			attempt := promptAttempt{start: agents.UnconfirmedStart{SessionID: child.conversation.ID, CommandID: head.ID()}}
+			err = h.dispatch(t.Context(), child, head, &attempt, func() (bool, error) {
+				t.Error("written")
+				return true, nil
+			})
+			if !errors.Is(err, errUnsettled) || attempt.unsettled == nil {
+				t.Fatalf("dispatch = %v", err)
+			}
+			items := agents.DurableQueueItems(m.Name)
+			if len(items) != 1 || items[0].State != agents.EntryQueued {
+				t.Fatalf("saved = %+v", items)
+			}
+			if at == "before the file is changed" && held.Load() != 0 {
+				t.Errorf("the file was changed: %d asks", held.Load())
+			}
+		})
+	}
+}
+
+// A shutdown's Abort ends the wait, and the saved input is left for the next start.
+func TestPiAbortEndsTheWaitForAChange(t *testing.T) {
+	d, m := managedPiFixture(t)
+	was := agents.DraftHolds
+	t.Cleanup(func() { agents.DraftHolds = was })
+	agents.DraftHolds = func(string, string) bool { return true }
+	handle, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := handle.(*threadHandle)
+	t.Cleanup(func() { dropHandle(m.Name) })
+	done := sendgen.Basis()
+	if err := h.Send(agents.TurnInput{Prompt: "drafted", ClientMessageID: "d1", Origin: agents.Origin{Kind: agents.OriginMember},
+		Draft: &agents.DraftRef{Message: "m1", Key: "k1"}}); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		h.mu.Lock()
+		back := !h.pumping && h.q.Len() == 1
+		h.mu.Unlock()
+		if back {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("the input did not go back")
+		}
+	}
+	h.Abort()
+	done()
+	time.Sleep(200 * time.Millisecond)
+	history, _ := (agentImpl{}).Transcript(m)
+	if len(history.Turns) != 0 || len(agents.DurableQueueItems(m.Name)) != 1 {
+		t.Fatalf("turns %+v, saved %+v", history.Turns, agents.DurableQueueItems(m.Name))
+	}
+}
