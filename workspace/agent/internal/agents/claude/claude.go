@@ -200,6 +200,7 @@ func (agentImpl) BuildLaunch(m session.Meta, _ agents.LaunchOpts) (agents.Launch
 	if m.CoordinatorKey != "" {
 		coordinator = m.Name
 	}
+	noteResetLaunch(sid, coordinator != "")
 	program := buildProgramPinned(pin, sid, m.Model, m.Effort, m.Mode, m.Label, m.ForkFrom, agents.BypassPermissions(m), pointFork, coordinator, m.RepositorySessionOf != "", limitMode...)
 	if m.Route != nil {
 		program = routeLaunchProgram(program, unset)

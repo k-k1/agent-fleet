@@ -215,6 +215,8 @@ var agentProbeAnswers = map[string]string{
 	"POST /assistant/answer": `{"session":"s1","state":"sent","audit_receipt":"aacfc145-61f0-4cc7-8d5b-8b45fac3f683"}`,
 	"POST /assistant/start":  `{"session":"s1","audit_receipt":"aacfc145-61f0-4cc7-8d5b-8b45fac3f682"}`,
 	// A sign-in step is audited only when the Agent says it stored the credential.
+	// A reset is audited only when the Agent says it typed the command.
+	"POST /projects/reset-conversation":     `{"session":"s","outcome":"done","typed":true}`,
 	"POST /connections/agy/complete":        `{"connected":true,"stored":true}`,
 	"POST /connections/claude/complete":     `{"connected":true,"stored":true}`,
 	"POST /connections/codex/device/poll":   `{"connected":true,"stored":true}`,

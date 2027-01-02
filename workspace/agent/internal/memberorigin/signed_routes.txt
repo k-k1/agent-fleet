@@ -74,6 +74,7 @@ POST /projects/deliver relay
 POST /projects/launch relay
 POST /projects/lift relay
 POST /projects/pause relay
+POST /projects/reset-conversation relay
 POST /projects/resume relay
 POST /projects/take-up relay
 POST /projects/update relay
