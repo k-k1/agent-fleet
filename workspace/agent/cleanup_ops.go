@@ -228,10 +228,10 @@ func discardPreparedTrash(id string) {
 func finishTrashedSession(m session.Meta) {
 	gitx.ReleaseFromDelete(m.Name) // settled; a restore cannot bring the name back before this returns
 	if keepsLocalTranscript(m) {
-		if _, _, matched := claude.TranscriptRead(session.UUID(m.Dir, m.Name)); len(matched) > 0 {
-			for _, p := range matched {
-				_ = os.Remove(p)
-			}
+		slot := session.UUID(m.Dir, m.Name)
+		_, _, matched := claude.TranscriptRead(slot)
+		for _, p := range append(claude.ConversationLogs(slot), claude.RemovableLogs(slot, matched)...) {
+			_ = os.Remove(p)
 		}
 		// The Agent's backup of the log goes with the session; the archive above carries the
 		// conversation from here on (archiveSessionForDelete).
@@ -624,6 +624,20 @@ func archiveSessionForDelete(m session.Meta, injected []byte) (string, error) {
 				dest = bkDest + ".backup.archived"
 			}
 			add(0, bkDest, dest, bk)
+		}
+		// The conversations a reset left go with the session too (finishTrashedSession).
+		for i, p := range claude.ConversationLogs(session.UUID(m.Dir, m.Name)) {
+			if slices.Contains(as.JSONLPaths, p) {
+				continue
+			}
+			b, _, _, err := readLiveLog(p)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return "", err
+			}
+			add(off+len(matched)+i, p, p, b)
 		}
 	}
 	// A move target's handover files are part of its conversation (ADR 0115 decision 9), and

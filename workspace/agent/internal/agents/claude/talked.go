@@ -1,13 +1,16 @@
 package claude
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
@@ -51,17 +54,12 @@ func NoteTalked(slot string) {
 // as talked under its slot id; a slot with neither is indistinguishable from one that never
 // talked and starts new.
 func talkedID(slot string) (string, bool) {
-	if id := talked.Read(slot); id != "" {
+	if id := talked.Read(slot); id != "" && ownsConversation(slot, id) {
 		return id, true
 	}
 	// The ledger's id is taken at face value, not through LiveSID: that falls back to the slot
 	// when the live log is missing, which is exactly the deletion being looked for.
-	recorded := func() string {
-		if live := sids.Read(slot); live != "" {
-			return live
-		}
-		return slot
-	}
+	recorded := func() string { return recordedID(slot) }
 	if st, _ := status.Read(slot); st.TurnEnd {
 		return recorded(), true
 	}
@@ -74,21 +72,16 @@ func talkedID(slot string) (string, bool) {
 // HadConversation reports whether slot is known to have held a conversation.
 func HadConversation(slot string) bool { _, ok := talkedID(slot); return ok }
 
-// StartFresh is the user's explicit choice to begin a new conversation in this slot. Every log
-// still on disk under the slot id (the older half of a drifted conversation, in any project
-// directory) would be resumed by the very next launch, so each is set aside as
-// <name>.jsonl.superseded.<unixnano> — kept, never overwritten, outside claude's *.jsonl
-// lookup. Only when all of them are out of the way are the marker and the pre-marker evidence
-// dropped; on any error nothing is dropped, the conversation stays "lost", and the user can
-// press the button again.
+// StartFresh is the user's explicit choice to begin a new conversation in this slot. The
+// conversation ledger moves the slot to a new id, and that alone decides what the next launch
+// resumes: no log is moved or removed, and what a reset left stays above.
 //
-// The logs are enumerated with an exact-id sweep of every project directory, not
-// rawJSONLPathsIn: that returns a single cwd-guessed hit or a memoized answer, and a second
-// copy under another project would survive and be resumed.
+// The Agent's backup of the log is the one thing set aside, after the ledger is written: the next
+// backup would replace it, and it may be the only copy. A failure there does not stop the start;
+// BackupTranscript tries again before it writes.
 //
 // The whole fresh start holds the slot's backup lock, the one RestoreTranscript takes: a restore
-// slipping in between the set-aside of the logs and of the backup would resume the old
-// conversation on the next launch.
+// slipping in between would resume the old conversation on the next launch.
 func StartFresh(slot string) error {
 	defer lockBackup(slot)()
 	return startFreshLocked(slot)
@@ -106,39 +99,55 @@ func StartFreshIfLost(slot string) (bool, error) {
 }
 
 func startFreshLocked(slot string) error {
-	ids := map[string]bool{slot: true}
-	if live := sids.Read(slot); live != "" {
-		ids[live] = true
-	}
-	for id := range ids {
-		paths, err := exactLogs(id)
-		if err != nil {
-			return err
-		}
-		for _, p := range paths {
-			if err := setAside(p); err != nil {
-				return err
-			}
-		}
-		rest, err := exactLogs(id)
-		if err != nil {
-			return err
-		}
-		if len(rest) > 0 {
-			return fmt.Errorf("conversation log still present: %s", rest[0])
-		}
-	}
-	// The Agent's backup of the log (backup.go) would be restored by the next launch otherwise.
-	if err := supersedeBackup(slot); err != nil {
+	unlock, err := fstore.Lock(chains.Path(slot) + ".lock")
+	if err != nil {
 		return err
 	}
+	defer unlock()
+	next := newConversationID()
+	if err := freshConversation(slot, recordedID(slot), next); err != nil {
+		return err
+	}
+	saveSID(slot, next)
+	// The member left the conversation behind, an unsaved change included.
+	unsaved.Remove(slot)
+	held.Lock()
+	delete(held.chains, slot)
+	held.Unlock()
+	forgetClaims()
 	talked.Remove(slot)
 	status.Remove(slot)
 	status.RemoveCompletionKey(slot)
-	sids.Remove(slot)
-	// The notes describe the conversation just set aside; they must not label the new one.
+	// The notes describe the conversation left behind; they must not label the new one.
 	status.RemoveRestoreNotes(slot)
+	backupOwed.Write(slot, next)
+	if err := settleBackup(slot); err != nil {
+		log.Printf("claude: set aside the backup of %s, tried again before the next one: %v", slot, err)
+	}
 	return nil
+}
+
+// backupOwed marks a slot whose backup a fresh start has still to set aside.
+var backupOwed = agents.NewSidStore("claude-backup-owed")
+
+// settleBackup does it. The caller holds the slot's backup lock.
+func settleBackup(slot string) error {
+	if backupOwed.Read(slot) == "" {
+		return nil
+	}
+	if err := supersedeBackup(slot); err != nil {
+		return err
+	}
+	backupOwed.Remove(slot)
+	return nil
+}
+
+// newConversationID is a random version 4 UUID, the only shape --session-id takes.
+func newConversationID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
 // setAside renames p to a name that does not exist yet.
@@ -156,6 +165,11 @@ func setAside(p string) error {
 // lostTranscript reports whether slot's conversation is known to have existed but its log
 // (under the id it was last written under) is gone or holds nothing resumable.
 func lostTranscript(slot string) bool {
+	// A conversation the slot was just moved to that never finished a turn has nothing to lose.
+	if chain, found := readChain(slot); found && chain.Current != "" && talked.Read(slot) != chain.Current &&
+		!resumableAt(chain.Current, session.CWDForUUID(slot)) {
+		return false
+	}
 	id, ok := talkedID(slot)
 	return ok && !resumableAt(id, session.CWDForUUID(slot))
 }

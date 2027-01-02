@@ -33,15 +33,11 @@ var sids = agents.NewSidStore("claude-sid")
 // LiveSID returns the session id claude is actually writing under for our slot —
 // slot itself in the normal case.
 //
-// The ledger is consulted before the deterministic sid's log so that the live conversation
-// wins even when a jsonl for the deterministic sid appeared by some other route after a
-// drift. When the ledger's value points at no log it falls back to slot silently, so a
-// stale entry does no harm.
+// The conversation ledger's current id is taken as it is, log or no log (chain.go). The sid ledger
+// alone, from before it, counts only while its id has a log, so a stale entry does no harm.
 func LiveSID(slot string) string {
-	if live := sids.Read(slot); live != "" && live != slot && len(rawJSONLPathsIn(live, session.CWDForUUID(slot))) > 0 {
-		return live
-	}
-	return slot
+	live, _, _ := snapshot(slot)
+	return live
 }
 
 // NormalizeHookSID maps the session_id a claude hook announced back onto our slot sid,
@@ -54,7 +50,12 @@ func LiveSID(slot string) string {
 // hooks pass straight through. A claude started from inside the session does inherit it, so
 // before recording a drift the hook's process chain is checked against the session's pane
 // (hookOriginOf), and a nested claude's hooks pass through the same way.
-func NormalizeHookSID(live string) string {
+func NormalizeHookSID(live string) string { return NormalizeHookStartSID(live, "") }
+
+// NormalizeHookStartSID is NormalizeHookSID for a SessionStart hook, whose source says how the
+// conversation it announces began (moveConversation). "" means the hook is late, or its conversation
+// could be neither recorded nor handed to the Agent, and the caller does nothing.
+func NormalizeHookStartSID(live, source string) string {
 	slot, name := hookSlotSID()
 	if live == "" || slot == "" {
 		return live
@@ -62,8 +63,15 @@ func NormalizeHookSID(live string) string {
 	if slot == live {
 		// No drift. Clear any earlier entry: once a relaunch has put --session-id back in
 		// effect, still pointing at the old id would resume that one instead.
-		if sids.Read(slot) != "" {
-			sids.Remove(slot)
+		if recordedID(slot) != slot {
+			switch moveConversation(slot, live, source) {
+			case moveStale:
+				return ""
+			case moveFailed:
+				if !HandOffSwitch(name, live, source, hookStartedAt) {
+					return ""
+				}
+			}
 		}
 		return live
 	}
@@ -73,7 +81,16 @@ func NormalizeHookSID(live string) string {
 	if hookOriginOf(name) == hookOriginNested {
 		return live
 	}
-	sids.Write(slot, live)
+	switch moveConversation(slot, live, source) {
+	case moveStale:
+		return ""
+	case moveFailed:
+		if !HandOffSwitch(name, live, source, hookStartedAt) {
+			return ""
+		}
+	case moveForeign:
+		return slot
+	}
 	// This IS the drift ADR 0096 decision 13 names: claude relaunched itself, --session-id
 	// dropped out of argv, and it is now writing under a fresh random id. `live` is exactly
 	// what LiveSID() will resolve from here on, so it is also exactly what a birth row's
