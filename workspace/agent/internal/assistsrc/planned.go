@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
 )
 
 // maxPlannedCalls is how many planned calls of all servers are read, each server's first ones
@@ -63,9 +65,10 @@ func (s *Service) plannedPath() string { return filepath.Join(s.Dir, "planned.js
 // standingLocked are the ids of the sources of f that may be read and used now. A planned one needs
 // to be a call of its server's present plan, the server on as it was planned, the vendor of the
 // plan and of the consent to be the one in use (unknown is not), its tool neither stopped nor, for
-// one that declares nothing, taken back, and a place among the first maxPlannedCalls. One saved by
-// hand is replaced for good once its server has had a plan.
-func (s *Service) standingLocked(f file) (map[string]bool, error) {
+// one that declares nothing, taken back, and a place among the first maxPlannedCalls. A call that
+// is stopped, or whose server is not in servers as it was planned, takes no place: it is not read,
+// and readOne says why. One saved by hand is replaced for good once its server has had a plan.
+func (s *Service) standingLocked(f file, servers map[string]mcpreg.SourceServer) (map[string]bool, error) {
 	switches, err := s.loadSwitchesLocked()
 	if err != nil {
 		return nil, err
@@ -98,20 +101,32 @@ func (s *Service) standingLocked(f file) (map[string]bool, error) {
 	slices.SortStableFunc(planned, func(a, b Source) int {
 		return cmp.Or(cmp.Compare(a.Order, b.Order), strings.Compare(a.ServerID, b.ServerID))
 	})
-	for _, x := range planned[:min(len(planned), maxPlannedCalls)] {
-		out[x.ID] = true
+	places := maxPlannedCalls
+	for _, x := range planned {
+		srv, ok := servers[x.ServerID]
+		switch {
+		case x.Stopped != "" || !ok || serverHash(srv.Def) != x.ServerHash || srv.SignIn != x.SignIn:
+			out[x.ID] = true
+		case places > 0:
+			out[x.ID] = true
+			places--
+		}
 	}
 	return out, nil
 }
 
 func (s *Service) stands(id string) bool {
+	servers, err := s.Servers()
+	if err != nil {
+		return false
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f, err := s.loadLocked()
 	if err != nil {
 		return false
 	}
-	ok, err := s.standingLocked(f)
+	ok, err := s.standingLocked(f, servers)
 	return err == nil && ok[id]
 }
 
@@ -333,6 +348,11 @@ func (s *Service) StopTool(serverID, tool string, stop bool) error {
 			e.Stopped = append(e.Stopped, tool)
 			slices.Sort(e.Stopped)
 		case !stop:
+			if has {
+				if err := s.dropPlannedLocked(serverID, func(x Source) bool { return x.Tool == tool }); err != nil {
+					return err
+				}
+			}
 			e.Stopped = slices.DeleteFunc(e.Stopped, func(x string) bool { return x == tool })
 		}
 		return nil
@@ -368,7 +388,7 @@ type PlannedView struct {
 }
 
 // plannedViews are the planned calls of every server.
-func (s *Service) plannedViews() (map[string][]PlannedView, map[string]string, error) {
+func (s *Service) plannedViews(servers map[string]mcpreg.SourceServer) (map[string][]PlannedView, map[string]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f, err := s.loadLocked()
@@ -379,7 +399,7 @@ func (s *Service) plannedViews() (map[string][]PlannedView, map[string]string, e
 	if err != nil {
 		return nil, nil, err
 	}
-	standing, err := s.standingLocked(f)
+	standing, err := s.standingLocked(f, servers)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -413,7 +433,7 @@ func (s *Service) plannedViews() (map[string][]PlannedView, map[string]string, e
 	return out, state, nil
 }
 
-// fitsToday reports whether args, dated now, still fit the input schema of the tool's definition.
+// fitsToday reports whether args, as they are about to be sent, fit the input schema of the tool's definition.
 func (s *Service) fitsToday(def json.RawMessage, args json.RawMessage) bool {
 	var d struct {
 		InputSchema json.RawMessage `json:"inputSchema"`
@@ -422,5 +442,5 @@ func (s *Service) fitsToday(def json.RawMessage, args json.RawMessage) bool {
 		return false
 	}
 	t := planTool{InputSchema: d.InputSchema}
-	return t.compile() && s.argsFit(t, args)
+	return t.compile() && fits(t, args)
 }

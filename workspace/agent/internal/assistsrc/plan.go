@@ -548,9 +548,11 @@ func (t *planTool) compile() bool {
 // filled in. A name the schema does not declare is refused even where the schema would take it.
 func (s *Service) argsFit(t planTool, args json.RawMessage) bool {
 	sent, err := dated(args, s.now(), s.Zone())
-	if err != nil {
-		return false
-	}
+	return err == nil && fits(t, sent)
+}
+
+// fits is argsFit of arguments with their dates filled in.
+func fits(t planTool, sent json.RawMessage) bool {
 	inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(sent))
 	if err != nil {
 		return false

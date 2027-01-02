@@ -155,18 +155,19 @@ func (s *Service) give(serverID string) (stands func() bool, done func()) {
 	}
 }
 
-// takeBack is change for a consent taken back. The planned calls gone matches go with it, under
-// the same lock.
+// takeBack is change for a consent taken back. The planned calls gone matches go first, under the
+// same lock: were the switch stored first, a process that ended in between would leave calls that
+// the consent, given again, would take up with their old answers.
 func (s *Service) takeBack(serverID string, fn func(*switchEntry) error, gone func(Source) bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if g := s.giving[serverID]; g != nil {
 		g.takenBack++
 	}
-	if err := s.changeLocked(serverID, nil, fn); err != nil {
+	if err := s.dropPlannedLocked(serverID, gone); err != nil {
 		return err
 	}
-	return s.dropPlannedLocked(serverID, gone)
+	return s.changeLocked(serverID, nil, fn)
 }
 
 func validServerID(id string) bool { return id != "" && len(id) <= maxServerID }
@@ -194,7 +195,7 @@ func (s *Service) Switches() ([]SwitchView, error) {
 	if err != nil {
 		return nil, err
 	}
-	calls, state, err := s.plannedViews()
+	calls, state, err := s.plannedViews(all)
 	if err != nil {
 		return nil, err
 	}
@@ -243,6 +244,12 @@ func (s *Service) Switch(serverID string, on bool, listed string, to Vendor) err
 	err = s.change(serverID, last, func(e *switchEntry) error {
 		if !stands() {
 			return ErrNotOn
+		}
+		// Whatever is left from before it was off is not read under the new consent.
+		if !e.On {
+			if err := s.dropPlannedLocked(serverID, func(Source) bool { return true }); err != nil {
+				return err
+			}
 		}
 		// What was allowed of another definition says nothing about this one.
 		if e.ServerHash != hash {
@@ -328,6 +335,11 @@ func (s *Service) Allow(ctx context.Context, serverID, tool string, allow bool, 
 		}
 		if _, ok := e.Allowed[tool]; !ok && len(e.Allowed) >= maxAllowed {
 			return ErrToolFull
+		}
+		if e.Allowed[tool] != toolHash {
+			if err := s.dropPlannedLocked(serverID, func(x Source) bool { return x.Tool == tool && x.ReadOnly }); err != nil {
+				return err
+			}
 		}
 		if e.Allowed == nil {
 			e.Allowed = map[string]string{}
