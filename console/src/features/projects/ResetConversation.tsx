@@ -39,8 +39,9 @@ function tell(res: Answer) {
   else toast(t("pjx.reset_unconfirmed"), { kind: "error" });
 }
 
-/** How often the dialog asks how the note is coming. */
+/** How often the dialog asks how the note is coming, and whether the one shown is still current. */
 const NOTE_POLL_MS = 2000;
+const NOTE_FRESH_MS = 5000;
 const NOTE_MAX = 6000;
 
 const NOTE_FAILED: Record<string, MsgKey> = {
@@ -49,6 +50,12 @@ const NOTE_FAILED: Record<string, MsgKey> = {
   timeout: "pjx.note_timeout",
   not_sent: "pjx.note_not_sent",
 };
+
+/** What a note was shown as: an edit of it belongs to this and nothing else. */
+function shown(res: Answer): string {
+  if (res.error !== undefined) return "";
+  return JSON.stringify([res.conversation ?? "", res.handoverNote?.text ?? ""]);
+}
 
 /** The look before the dialog: null when there is nothing to open it for, which is then said. */
 export async function lookBeforeReset(session: string): Promise<Answer | null> {
@@ -69,13 +76,13 @@ export function ResetDialog({ session, first, onClose }: { session: string; firs
   const [scope] = useState(foldScopeKey);
   const [answer, setAnswer] = useState(first);
   const [busy, setBusy] = useState(false);
-  // The member's own edit, until another note replaces the one it was made of.
-  const [edit, setEdit] = useState<string | null>(null);
+  // The member's own edit, dropped once the note or the conversation it was made of is another.
+  const [edit, setEdit] = useState<{ of: string; text: string } | null>(null);
   const note = answer.error === undefined ? answer.handoverNote : undefined;
   const ready = answer.error === undefined && answer.outcome === "ready";
   const conversation = answer.error === undefined ? answer.conversation : undefined;
   const state = note?.state ?? "none";
-  const text = edit ?? note?.text ?? "";
+  const text = edit?.of === shown(answer) ? edit.text : (note?.text ?? "");
 
   const take = (res: Answer): boolean => {
     if (scope !== foldScopeKey()) {
@@ -87,14 +94,14 @@ export function ResetDialog({ session, first, onClose }: { session: string; firs
   };
 
   useEffect(() => {
-    if (state !== "writing" && (ready || state !== "ready")) return;
+    if (state !== "writing" && state !== "ready") return;
     const timer = setTimeout(() => {
       void resetConversation(session, true).then((res) => {
         // A look that did not get through changes nothing here: the next one asks again.
         if (res.error === undefined) take(res);
         else setAnswer((a) => ({ ...a }));
       });
-    }, NOTE_POLL_MS);
+    }, state === "writing" || !ready ? NOTE_POLL_MS : NOTE_FRESH_MS);
     return () => clearTimeout(timer);
   }, [answer]);
 
@@ -109,6 +116,22 @@ export function ResetDialog({ session, first, onClose }: { session: string; firs
 
   const reset = async (withNote: string) => {
     setBusy(true);
+    if (withNote) {
+      // Looked at again first: another device may have said something since the note was shown.
+      const now = await resetConversation(session, true);
+      if (scope !== foldScopeKey()) return onClose();
+      const changed =
+        now.error !== undefined ||
+        now.outcome !== "ready" ||
+        shown(now) !== shown(answer) ||
+        (!!now.handoverNote?.stale && !note?.stale);
+      if (changed) {
+        setBusy(false);
+        if (now.error !== undefined || now.outcome !== "ready") tell(now);
+        else setAnswer(now);
+        return;
+      }
+    }
     const res = await resetConversation(session, false, { conversation, note: withNote || undefined });
     if (scope !== foldScopeKey()) return onClose();
     tell(res);
@@ -136,7 +159,7 @@ export function ResetDialog({ session, first, onClose }: { session: string; firs
           <label className="ui-field">
             <span className="ui-field-label">{tr("pjx.note_label")}</span>
             {note?.stale && <span className="ui-field-hint">{tr("pjx.note_stale")}</span>}
-            <textarea className="pjv-note" rows={10} maxLength={NOTE_MAX} value={text} onChange={(e) => setEdit(e.target.value)} />
+            <textarea className="pjv-note" rows={10} maxLength={NOTE_MAX} value={text} onChange={(e) => setEdit({ of: shown(answer), text: e.target.value })} />
           </label>
         )}
       </div>

@@ -68,6 +68,7 @@ describe("reset conversation", () => {
       .mockResolvedValueOnce(answer({ handoverNote: { state: "writing" } }))
       .mockResolvedValueOnce(answer({ outcome: "refused", reason: "busy", handoverNote: { state: "writing" } }))
       .mockResolvedValueOnce(answer({ handoverNote: { state: "ready", text: "the note", stale: true } }))
+      .mockResolvedValueOnce(answer({ handoverNote: { state: "ready", text: "the note", stale: true } }))
       .mockResolvedValueOnce(answer({ outcome: "done" }));
     await open();
     await press(t("pjx.note_write"));
@@ -79,16 +80,36 @@ describe("reset conversation", () => {
     type("the note, edited");
     await press(t("pjx.reset_with_note"));
     expect(reset.mock.calls[1]).toEqual(["s", false, { write: true }]);
-    expect(reset.mock.calls[4]).toEqual(["s", false, { conversation: "c1", note: "the note, edited" }]);
+    expect(reset.mock.calls[5]).toEqual(["s", false, { conversation: "c1", note: "the note, edited" }]);
   });
 
   it("offers the note written before, and asks for no second one by itself", async () => {
     reset.mockResolvedValue(answer({ handoverNote: { state: "ready", text: "kept" } }));
     await open();
     expect(textbox().value).toBe("kept");
-    await act(() => vi.advanceTimersByTimeAsync(10000));
+    await act(() => vi.advanceTimersByTimeAsync(5000));
     await press(t("common.cancel"));
-    expect(reset.mock.calls).toEqual([["s", true]]);
+    expect(reset.mock.calls).toEqual([["s", true], ["s", true]]);
+  });
+
+  it("says when the note shown goes out of date", async () => {
+    reset
+      .mockResolvedValueOnce(answer({ handoverNote: { state: "ready", text: "kept" } }))
+      .mockResolvedValue(answer({ handoverNote: { state: "ready", text: "kept", stale: true } }));
+    await open();
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    expect(dialog()!.textContent).toContain(t("pjx.note_stale"));
+  });
+
+  it("does not carry an edit to another conversation, and sends nothing when what was shown changed", async () => {
+    reset
+      .mockResolvedValueOnce(answer({ handoverNote: { state: "ready", text: "old" } }))
+      .mockResolvedValue(answer({ conversation: "c2", handoverNote: { state: "ready", text: "new" } }));
+    await open();
+    type("old, edited");
+    await press(t("pjx.reset_with_note"));
+    expect(textbox().value).toBe("new");
+    expect(reset.mock.calls).toEqual([["s", true], ["s", true]]);
   });
 
   it("says that no note came and offers the reset without one", async () => {
