@@ -35,8 +35,6 @@ export const DEVICE_SETTINGS = [
   "textContrast", "paneLayout", "swipeSwitch",
 ] as const;
 export const SETTINGS_RECORD_KEY = "af-display-settings";
-/** Whose the settings record is, as "tenant|name" (lib/settings/store.ts). */
-export const SETTINGS_OWNER_KEY = "af-display-settings-owner";
 
 /** The member's keys. One ending in `.`, `:` or `-` is a prefix. (The fold flags scoped to a
  *  member and tenant stay all the same: lib/foldStore.ts isScopedFold.) */

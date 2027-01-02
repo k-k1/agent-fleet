@@ -50,6 +50,7 @@ export function holdScope(): () => boolean {
 }
 
 /** The answer IdentityGate already has, which init() takes instead of asking again. */
+// Kept: StrictMode replays the start, and the second init() takes it too.
 let handedOver: Awaited<ReturnType<typeof api>> | null = null;
 export function handOverWhoami(who: Awaited<ReturnType<typeof api>>): void {
   handedOver = who;
@@ -219,8 +220,7 @@ export const useTenantStore = create<TenantStore>((set) => ({
     const attempt = async (): Promise<boolean> => {
       let who = null;
       try {
-        who = handedOver ?? (await api("api/whoami"));
-        handedOver = null;
+        who = (tries === 0 && handedOver) || (await api("api/whoami"));
       } catch {
         return false; // network drop — retry
       }

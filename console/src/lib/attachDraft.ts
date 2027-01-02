@@ -179,6 +179,13 @@ export function pruneAttachDrafts(): Promise<void> {
   return openDB().then(() => {});
 }
 
+/** Whether any record of this page's generation is kept. */
+export function hasAttachDrafts(): Promise<boolean> {
+  return run<IDBValidKey[]>("readonly", (s) => s.getAllKeys()).then(
+    (keys) => !!keys?.some((k) => splitGeneration(String(k)).mark === generation),
+  );
+}
+
 /** Everything of the generations older than `before`, for a logout: not through run(), which a
  *  logged-out page is refused by. */
 export function clearAllAttachDrafts(before: string): Promise<void> {

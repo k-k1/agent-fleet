@@ -45,7 +45,7 @@ describe("what the browser keeps", () => {
   it("has no store outside the ones a logout clears", () => {
     const using = (re: RegExp) => files.filter((f) => re.test(code(f))).sort();
     expect(using(/indexedDB\.open\(/)).toEqual(["lib/attachDraft.ts"]);
-    expect(using(/caches\.open\(/)).toEqual(["../public/sw.js", "features/memo/share.ts", "features/push/pushOwner.ts", "lib/memberStore.ts"]);
+    expect(using(/caches\.open\(/)).toEqual(["../public/sw.js", "features/memo/share.ts", "features/push/pushOwner.ts", "lib/memberStore.ts", "lib/storeOwner.ts"]);
     // A key without the `af` prefix would outlive a logout.
     expect(using(/(?:setItem|saveDraft|useDraft)\(\s*["'`](?!af)/)).toEqual([]);
     // Writes that would not go through the methods lib/memberStore.ts holds.

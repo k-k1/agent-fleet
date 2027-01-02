@@ -107,8 +107,9 @@ function deviceSettings(raw: string | null): string {
 
 /** Removes the member's keys of the generations older than `before`, by their stored names; never
  *  a newer one's, which a tab may have written while this one was busy. The device's settings move
- *  on to `before`. sessionStorage has no generations: it is one tab's, and goes whole. */
-function sweep(name: Name, before: string): void {
+ *  on to `before`, and so does what `carry` names (never at a logout). sessionStorage has no
+ *  generations: it is one tab's. */
+function sweep(name: Name, before: string, carry: (key: string) => boolean = () => false): void {
   try {
     const store = globalThis[name];
     const key = native?.key ?? store.key;
@@ -124,12 +125,15 @@ function sweep(name: Name, before: string): void {
       if (isMemberKey(of.key) && (!shared || compareGeneration(of.mark, before) < 0)) old.push(k);
     }
     for (const k of old) {
-      const record = splitGeneration(k).key === SETTINGS_RECORD_KEY;
-      const device = record ? deviceSettings(read.call(store, k)) : "";
+      const { key: logical } = splitGeneration(k);
+      const value =
+        logical === SETTINGS_RECORD_KEY
+          ? deviceSettings(read.call(store, k))
+          : carry(logical) ? (read.call(store, k) ?? "") : "";
       remove.call(store, k);
-      const next = generationName(SETTINGS_RECORD_KEY, shared ? before : "");
+      const next = generationName(logical, shared ? before : "");
       try {
-        if (device && read.call(store, next) === null) write.call(store, next, device);
+        if (value && read.call(store, next) === null) write.call(store, next, value);
       } catch {
         /* no room: this device's look is lost, nothing else */
       }
@@ -166,9 +170,9 @@ function sweepDrafts(before: string): Promise<void> {
 }
 
 /** What is of the member and older than the logout `mark`: the Storages before it returns. */
-function clearBefore(mark: string): Promise<void> {
-  sweep("localStorage", mark);
-  sweep("sessionStorage", mark);
+function clearBefore(mark: string, carry?: (key: string) => boolean): Promise<void> {
+  sweep("localStorage", mark, carry);
+  sweep("sessionStorage", mark, carry);
   return sweepDrafts(mark);
 }
 
@@ -237,13 +241,15 @@ function holdKeys(e: Event): void {
 
 /** The logout of this tab, and any other end of a member's stay: reload afterwards, it stores no
  *  more. The Storages are cleared before it returns. */
-export function endMemberStore(): Promise<void> {
+export function endMemberStore(carry?: (key: string) => boolean): Promise<void> {
   // Larger than the last one also when the device's clock has gone back.
   const last = parseInt(latestMark(), 10) || 0;
   known = `${Math.max(Date.now(), last + 1)}.${Math.random().toString(36).slice(2)}`;
   seal();
   const marked = publish(known);
-  const cleared = clearBefore(known);
+  const cleared = clearBefore(known, carry);
+  // Or the next start of this tab takes what was carried for an ended sign-in's.
+  if (carry) put("sessionStorage", SIGNED_OUT_KEY, known);
   // A full store refuses the mark; clearing has just made room.
   if (!marked) publish(known);
   // Reaches the other tabs also when no mark can be stored at all.
@@ -251,9 +257,13 @@ export function endMemberStore(): Promise<void> {
   return cleared;
 }
 
+/** True for a page whose sign-in has ended: a logout since it started, heard or not. It must not
+ *  judge or clear what is stored now. */
+export const isStoreStale = (): boolean => sealed || latestMark() !== generation;
+
 /** Another member is signed in than the one this page was opened for: as a logout, here too. */
-export function leaveStore(): Promise<void> {
-  const cleared = endMemberStore();
+export function leaveStore(carry?: (key: string) => boolean): Promise<void> {
+  const cleared = endMemberStore(carry);
   showSignedOut();
   return cleared;
 }

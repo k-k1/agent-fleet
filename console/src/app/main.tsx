@@ -43,11 +43,6 @@ import "../features/keys/keys.css";
 // Pin the frame's bars above the mobile soft keyboard (iOS visual-viewport fit).
 wireViewport();
 
-// Pop-out tab boot (?pane=<nonce>): redeem the handoff descriptor, pin the
-// tenant and set the tab mode BEFORE anything renders or fetches — synchronous
-// and once-only here, so StrictMode's double effects can't re-consume it.
-consumePopoutBoot();
-
 // Install the Web Share Target service worker so the installed PWA can receive shares
 // from Android's share sheet into the memo queue (docs/log/21 image attachments). Best-effort.
 registerShareSW();
@@ -58,7 +53,10 @@ createRoot(document.getElementById("root")!).render(
     <ToastProvider>
       <ConfirmProvider>
         <PaneHoverProvider>
-          <IdentityGate>
+          {/* Pop-out tab boot (?pane=<nonce>): redeems the handoff descriptor, pins the tenant and
+              sets the tab mode before the Console mounts. It consumes stored data, so only once it
+              is known whose that is. */}
+          <IdentityGate onOpen={consumePopoutBoot}>
             <LaunchDeliveryRecovery />
             <App />
           </IdentityGate>
