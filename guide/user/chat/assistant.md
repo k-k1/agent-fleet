@@ -30,7 +30,7 @@ Click "**Assistant**" at the top of the "**Assistants**" view. The pane has two 
 | Tab | What it shows |
 |---|---|
 | **Conversation** | What the Assistant wrote: a summary each day and messages during the day. The newest 200 messages stay, and each entry says when its state has changed since. |
-| **To do** | Everything that waits, by kind: sessions that need an answer or whose last turn failed, pull requests, working copies with uncommitted or unpushed work, sign-ins that ended, work items, schedules, and message queues. |
+| **To do** | Everything that waits, by kind: sessions that need an answer or whose last turn failed, pull requests, working copies with uncommitted or unpushed work, sign-ins that ended, work items, schedules, and message queues. The tab's number is what waits. Two or more working copies are one line, "**N working copies not cleaned up**", counted as one. A work item that is only open, with no session of yours ever started for it, is not counted and is folded into "**N items not started**" at the end. Open either line to see the rows, with "**Later**" and "**Not needed**". |
 
 What could not be checked is listed under "**Not fully known**". The reload button collects the present state again.
 
@@ -38,7 +38,7 @@ What could not be checked is listed under "**Not fully known**". The reload butt
 
 | Message | When |
 |---|---|
-| Daily summary | At about 08:00 in your time zone, or the hour you choose, while the workspace runs, or else when you first open the pane after that. Before that hour you see the previous summary, if there is one. It names up to three things and how many more there are. |
+| Daily summary | At about 08:00 in your time zone, or the hour you choose, while the workspace runs, or else when you first open the pane after that. Before that hour you see the previous summary, if there is one. It names up to three things and how many more there are, counted as "**To do**" counts them, with at most one working copy. It names items nobody has started only when nothing else waits, or one it first saw in that state after the previous summary. |
 | Message during the day | When something happens: failed checks or a conflict, a pull request that is ready to merge, a sign-in that ended, a failed turn, or a session that has waited for you for 15 minutes. At most five a day, and none from 22:00 to 08:00, unless you change that. |
 | "**New summary**" | When you press it. |
 
@@ -94,11 +94,11 @@ When nothing is chosen, the server says why: the model found nothing (write what
 With MCP sources, the daily summary and "**New summary**" also show what they returned, in the conversation and under "**From your sources**" in "**To do**".
 
 - A source that was not read or stopped is named with the reason.
-- A suggestion is the model's own. Its one action is "**Open the launch dialog**": you choose where to start (a repository, a project, your home directory or a new space) and can open an excerpt of what the server returned under "**Details**" beside the drafted first prompt. Read and edit the prompt, then start. The first prompt is a fixed line by Agent Fleet and a link to the source: nothing a model wrote and none of the source's text.
+- A suggestion is the model's own. Its one action is "**Open the launch dialog**": you choose where to start (a repository, a project, your home directory or a new space) and can open what Agent Fleet can read of the record under "**Details**" beside the drafted first prompt. Read and edit the prompt, then start. The first prompt is a fixed line by Agent Fleet and a link to the source: nothing a model wrote and none of the source's text.
 - A draft stops working when its record changed, when that cannot be checked, or when its source is off, deleted or stopped. The dialog says so and keeps what you typed, so that you can copy it.
 - A drafted prompt takes no attached files, is not kept in the prompt history and cannot be saved as a memo. If the session starts but the prompt is not sent, your text is shown on the Assistant pane for you to copy.
 - The model writes one line about each record worth showing. Records that match what you wrote for the server are shown as cards, marked "**Needs you**" when only you can do them (a reply, an appointment). The rest are folded into one "**N others**" row.
-- When no model can write about them, or for a record it left out, Agent Fleet shows what it can read: subject or title, who, when and the first words. What the server sent is shown only under "**Details**".
+- When no model can write about them, or for a record it left out, Agent Fleet shows what it can read: subject or title, who, when and the first words. "**Details**" shows the same and the tool that was read, never the record as the server sent it. A record with nothing to read is not listed and has no "**Details**".
 - "**Later**" and "**Not needed**" work here too. "**Not needed**" holds until the record changes. For a result without ids, it holds only while the whole result stays the same.
 - A link is offered only for an http or https address, and shows its host.
 

@@ -179,6 +179,9 @@ type Turn struct {
 	// the already-deduplicated numbers, and adding a wire field would only invite a second,
 	// divergent dedup there. Empty = this kind has one usage record per row.
 	ReqID string `json:"-"`
+	// Injected: input that arrived while a turn was running and joined it, so it does not end
+	// that turn (claude's queued_command).
+	Injected bool `json:"-"`
 	// UsageKey names a committed provider call independently of its position in
 	// the transcript. The usage fold records it once even if earlier rows disappear.
 	UsageKey string `json:"-"`

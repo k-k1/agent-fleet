@@ -319,11 +319,12 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 	}
 	var writing *Message
 	claimed, finding := false, ""
+	since := rec.lastSummary() // before this one is said
 	if day, due := rec.due(at, k.Now().In(at.Location()), press, hour); due && !look {
-		n := min(len(waits), maxProposals)
+		shown := named(waits, since)
 		m := Message{ID: newID(), Kind: KindSummary, At: asked.UTC().Format(time.RFC3339), Day: day, Press: press,
-			Facts: waits[:n:n], More: len(waits) - n, Unsure: unsure(v.Sources, now.hides, n == 0)}
-		if n == 0 {
+			Facts: shown, More: beyond(waits, shown), Unsure: unsure(v.Sources, now.hides, counted(waits) == 0)}
+		if counted(waits) == 0 {
 			m.Hidden = len(v.Hidden)
 		}
 		if err == nil && len(waits) > 0 && may() && !(press == "" && claims.day(day)) {
@@ -369,7 +370,7 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 		asked := !handed.morning && handed.signed
 		var in material
 		if writing != nil {
-			in = material{facts: waits, offers: v.Offers, unsure: writing.Unsure, told: rec.told(writing.ID), asked: asked, morning: handed.morning, date: at.Format(time.DateOnly), hides: now.hides}
+			in = material{facts: waits, since: since, offers: v.Offers, unsure: writing.Unsure, told: rec.told(writing.ID), asked: asked, morning: handed.morning, date: at.Format(time.DateOnly), hides: now.hides}
 			if !unthreaded { // what the sessions were started with is not known then
 				in.extracts, in.bred = voice.extracts(own.Extracts, facts, rec.Threads, k.Now())
 			}

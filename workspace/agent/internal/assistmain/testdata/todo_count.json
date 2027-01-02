@@ -1,0 +1,16 @@
+[
+  { "name": "nothing", "count": 0, "facts": [] },
+  { "name": "the backlog is not counted", "count": 0, "facts": [{ "kind": "work_item", "reasons": ["open"], "times": 95 }] },
+  { "name": "an item in progress, one with a session and one of an unknown state are", "count": 3, "facts": [
+    { "kind": "work_item", "reasons": ["in_progress"] },
+    { "kind": "work_item", "reasons": ["open"], "started": true },
+    { "kind": "work_item", "reasons": ["other"] }
+  ] },
+  { "name": "working copies count as one", "count": 1, "facts": [{ "kind": "working_copy", "reasons": ["uncommitted"], "times": 5 }] },
+  { "name": "the measured mix", "count": 15, "facts": [
+    { "kind": "working_copy", "reasons": ["unpushed"], "times": 5 },
+    { "kind": "work_item", "reasons": ["open"], "times": 95 },
+    { "kind": "work_item", "reasons": ["in_progress"], "times": 13 },
+    { "kind": "work_item", "reasons": ["open"], "started": true }
+  ] }
+]

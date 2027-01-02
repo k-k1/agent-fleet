@@ -821,7 +821,8 @@ func parseTurn(line []byte, idx int) (transcript.Turn, bool) {
 		return transcript.Turn{
 			Role: "user", Parts: []transcript.Part{{Kind: "text", Text: txt}}, Text: txt,
 			Source: transcript.SourcePeer, PeerFrom: o.sender(),
-			Idx: idx, TS: ev.Timestamp, Sidechain: ev.IsSidechain, Branch: ev.GitBranch, Cwd: ev.Cwd,
+			Injected: ev.Type == "attachment",
+			Idx:      idx, TS: ev.Timestamp, Sidechain: ev.IsSidechain, Branch: ev.GitBranch, Cwd: ev.Cwd,
 		}, true
 	}
 	if ev.Type == "user" && ev.Origin.peer() {
@@ -857,7 +858,7 @@ func parseTurn(line []byte, idx int) (transcript.Turn, bool) {
 		// tool_result, so a fork cutting just before it cannot exist in the first place — not
 		// offering the affordance is the right answer.
 		return transcript.Turn{
-			Role: "user", Parts: []transcript.Part{{Kind: "text", Text: txt}}, Text: txt,
+			Role: "user", Parts: []transcript.Part{{Kind: "text", Text: txt}}, Text: txt, Injected: true,
 			Idx: idx, TS: ev.Timestamp, Sidechain: ev.IsSidechain, Branch: ev.GitBranch, Cwd: ev.Cwd,
 		}, true
 	}

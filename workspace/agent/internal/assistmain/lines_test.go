@@ -55,7 +55,7 @@ func TestTheModelsLinesSortTheRecords(t *testing.T) {
 func TestAnOlderSummarysRecordsAreShownReadably(t *testing.T) {
 	cut := `{"id":"18c2a9f0d1e4","messageCount":1,"messages":[{"addressDisplayNames":[{"displayName":`
 	whole := `{"id":"e1","summary":"Design review"}`
-	got := lapse(Found{State: SaidDone, Others: []FoundRecord{{Key: "a", Version: "1", Quote: cut}, {Key: "b", Version: "1", Quote: whole}}}, nil, hides{}, time.Now())
+	got := lapse(Found{State: SaidDone, Others: []FoundRecord{{Key: "a", Version: "1", Quote: cut}, {Key: "b", Version: "1", Quote: whole}}}, nil, nil, hides{}, time.Now())
 	if got.Others[0].Plain.Readable() || got.Others[1].Plain.Title != "Design review" {
 		t.Errorf("%+v %+v", got.Others[0].Plain, got.Others[1].Plain)
 	}
@@ -66,12 +66,12 @@ func TestALineGoesWithAnySourceOfItsCall(t *testing.T) {
 	of := map[string]int64{"a": 1, "b": 1}
 	stored := Found{State: SaidDone, Listed: []FoundRecord{{Key: "k", Version: "1", Quote: "x", Line: "said", Matters: true, LineOf: of}}}
 	both := map[string]bool{sourceIdent("a", 1): true, sourceIdent("b", 1): true}
-	if got := lapse(stored, both, hides{}, time.Now()); got.Listed[0].Line != "said" {
+	if got := lapse(stored, both, nil, hides{}, time.Now()); got.Listed[0].Line != "said" {
 		t.Errorf("%+v", got.Listed[0])
 	}
 	delete(both, sourceIdent("b", 1))
 	stored.Listed[0].Line, stored.Listed[0].LineOf = "said", of
-	if got := lapse(stored, both, hides{}, time.Now()); got.Listed[0].Line != "" || got.Listed[0].Matters {
+	if got := lapse(stored, both, nil, hides{}, time.Now()); got.Listed[0].Line != "" || got.Listed[0].Matters {
 		t.Errorf("%+v", got.Listed[0])
 	}
 }

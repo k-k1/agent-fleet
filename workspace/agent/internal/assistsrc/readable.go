@@ -337,9 +337,19 @@ func notes(v any, name string, depth int, give func(name, value string)) {
 	}
 }
 
-// unfenced is what a Markdown code fence holds, and any other text as it is.
+// unfenced is what a Markdown code fence or a JSON string of JSON holds, and any other text as it is.
 func unfenced(text string) string {
 	t := strings.TrimSpace(text)
+	for range maxWalked {
+		var s string
+		if !strings.HasPrefix(t, `"`) || json.Unmarshal([]byte(t), &s) != nil {
+			break
+		}
+		if s = strings.TrimSpace(s); !strings.HasPrefix(s, "```") && !looksJSON(s) {
+			break
+		}
+		t = s
+	}
 	_, body, ok := strings.Cut(t, "\n")
 	if !strings.HasPrefix(t, "```") || !ok {
 		return t
@@ -353,13 +363,46 @@ func looksJSON(s string) bool {
 	if (strings.HasPrefix(s, "{") || strings.HasPrefix(s, "[")) && json.Valid([]byte(s)) {
 		return true
 	}
-	// A cut one is told by how it begins.
+	// A cut one is told by how it begins, also one that was a string.
+	if cutString(s) {
+		return true
+	}
 	rest, ok := strings.CutPrefix(s, "{")
 	if !ok {
 		rest, ok = strings.CutPrefix(s, "[")
 	}
 	rest = strings.TrimSpace(rest)
 	return ok && (strings.HasPrefix(rest, `"`) || strings.HasPrefix(rest, "{") || strings.HasPrefix(rest, "["))
+}
+
+// cutString tells a JSON string of an object or array from how it begins: brackets, then the quote
+// of a first key or value, with the white space between them written as it is or escaped.
+func cutString(s string) bool {
+	rest, ok := strings.CutPrefix(s, `"`)
+	for opened := false; ok; {
+		switch {
+		case strings.HasPrefix(rest, `\n`), strings.HasPrefix(rest, `\r`), strings.HasPrefix(rest, `\t`):
+			rest = rest[2:]
+		case strings.HasPrefix(rest, " "):
+			rest = rest[1:]
+		case strings.HasPrefix(rest, "{"), strings.HasPrefix(rest, "["):
+			rest, opened = rest[1:], true
+		default:
+			return opened && strings.HasPrefix(rest, `\"`)
+		}
+	}
+	return false
+}
+
+// Cleaned is p without a title or text that is JSON: a form stored by an earlier Agent can hold one.
+func (p Plain) Cleaned() Plain {
+	if looksJSON(unfenced(p.Title)) {
+		p.Title = ""
+	}
+	if looksJSON(unfenced(p.Text)) {
+		p.Text = ""
+	}
+	return p
 }
 
 // structured is the tree of a JSON text, with the JSON that its strings carry read as well.

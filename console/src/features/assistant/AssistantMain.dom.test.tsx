@@ -709,3 +709,54 @@ describe("the main conversation", () => {
     expect(host.querySelector("textarea")!.value).toBe("First and more");
   });
 });
+
+describe("what \"To do\" numbers", () => {
+  const many = (n: number, over: (i: number) => Partial<Fact>) => Array.from({ length: n }, (_, i) => fact({ sessions: [], ...over(i) }));
+  const item = (reason: string, n: number, more: Partial<Fact> = {}) =>
+    many(n, (i) => ({ kind: "work_item", reasons: [reason], key: `${reason}${more.started ? "s" : ""}${i}`, title: `Item ${i}`, ...more }));
+  const copies = many(5, (i) => ({ kind: "working_copy", reasons: ["uncommitted"], key: `c${i}`, folder: `repo-${i}`, title: "" }));
+  const mix = [...copies, ...item("open", 95), ...item("in_progress", 13), ...item("open", 1, { started: [{ session: "x" }] })];
+  const folds = () => [...host.querySelectorAll<HTMLDetailsElement>("details.asstmain-fold")];
+  const rowsOf = (d: Element) => d.querySelectorAll("li").length;
+
+  it("folds the items not started and the working copies, and counts the latter once", async () => {
+    await mount(view({ facts: mix, messages: [{ id: "m1", kind: "summary", at, facts: [], more: 0 }] }));
+    expect(button("To do").textContent).toContain("15");
+    await press("To do");
+    expect(folds().map((d) => [d.querySelector("summary")!.textContent, rowsOf(d), d.open])).toEqual([
+      ["5 working copies not cleaned up", 5, false],
+      ["95 items not started", 95, false],
+    ]);
+    // The one with a session and those in progress stay rows.
+    expect(host.querySelectorAll("section > .asstmain-list > li")).toHaveLength(14);
+  });
+
+  it("shows a single working copy as a row, and an item of an unknown state too", async () => {
+    await mount(view({ facts: [copies[0]!, ...item("other", 1)] }));
+    await press("To do");
+    expect(folds()).toHaveLength(0);
+    expect(host.querySelectorAll("section > .asstmain-list > li")).toHaveLength(2);
+  });
+
+  it("says that nothing waits when only items nobody started are named", async () => {
+    const backlog = item("open", 2);
+    await mount(view({ facts: backlog, messages: [{ id: "m1", kind: "summary", at, facts: backlog, more: 0 }] }));
+    expect(host.textContent).toContain("Nothing is waiting for you now. There are work items nobody has started.");
+    expect(button("To do").textContent).toBe("To do");
+  });
+});
+
+it("says what could not be read before it says that only items nobody started wait", async () => {
+  const backlog = [fact({ kind: "work_item", reasons: ["open"], key: "w", sessions: [] })];
+  await mount(view({ facts: backlog, messages: [{ id: "m1", kind: "summary", at, facts: backlog, more: 0, unsure: [{ source: "sessions", reasons: ["unreadable"] }] }] }));
+  expect(host.textContent).not.toContain("Nothing is waiting for you now.");
+});
+
+it("does not show a model's opening over items nobody started", async () => {
+  const backlog = [fact({ kind: "work_item", reasons: ["open"], key: "w", sessions: [] })];
+  const said = { state: "done", opening: "1 item is waiting.", proposals: [{ key: "w", opinion: "Start it." }] };
+  await mount(view({ facts: backlog, messages: [{ id: "m1", kind: "summary", at, facts: backlog, more: 0, said }] }));
+  expect(host.textContent).not.toContain("1 item is waiting.");
+  expect(host.textContent).toContain("Nothing is waiting for you now.");
+  expect(host.textContent).toContain("Start it.");
+});

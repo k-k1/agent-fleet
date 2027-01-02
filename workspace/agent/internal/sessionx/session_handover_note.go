@@ -20,6 +20,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -323,12 +324,24 @@ type sendGuardKey struct{}
 
 // noteTurns reads the current conversation and what the session does; a variable for tests.
 var noteTurns = func(m session.Meta) (turns []transcript.Turn, state string, ok bool) {
-	td, ok := AgentOf(m.Kind).Transcript(m)
+	turns, ok = currentTurns(m)
 	state = "stopped"
 	if SessionAlive(m) {
 		state = DriveState(m, true, false)
 	}
-	return td.Turns, state, ok
+	return turns, state, ok
+}
+
+// currentTurns reads the conversation m is in, through the reader /messages uses: a kind with its
+// own messages path has no generic Transcript. Only the newest 1 MiB of text of such a log comes back.
+func currentTurns(m session.Meta) ([]transcript.Turn, bool) {
+	if transcriptTraitsOf(NormalizeKind(m.Kind)).ownMessagesPath {
+		// The live conversation only, so nothing from before a /clear.
+		lines, _, _ := claude.TranscriptPoll(session.UUID(m.Dir, m.Name))
+		return claude.CollectTurns(lines, 0, len(lines)), true
+	}
+	td, ok := AgentOf(m.Kind).Transcript(m)
+	return td.Turns, ok
 }
 
 // noteStatus is the note of the conversation the session is in.
@@ -356,7 +369,9 @@ func noteStatus(m session.Meta, conversation string) handoverNoteWire {
 		}
 	}
 	if d.Text != "" {
-		return handoverNoteWire{State: noteReady, Text: d.Text, Stale: after}
+		// A kept note whose request is no longer in what is read (the 1 MiB cap) cannot be shown
+		// to be the last thing said.
+		return handoverNoteWire{State: noteReady, Text: d.Text, Stale: after || !asked}
 	}
 	failed := func(reason string) handoverNoteWire { return handoverNoteWire{State: noteFailed, Reason: reason} }
 	age := time.Since(d.At)
@@ -376,14 +391,15 @@ func noteStatus(m session.Meta, conversation string) handoverNoteWire {
 }
 
 // findNote looks for the note in the turn of the request id: what the last answer of that turn says,
-// once the turn is over (another input follows, or idle). asked: the request is in the conversation.
+// once the turn is over (an input starts another, or idle). asked: the request is in the conversation.
 // after: something was said to the session after that turn.
 func findNote(turns []transcript.Turn, id string, idle bool) (note string, asked, after bool) {
 	open := `<handover-note id="` + id + `">`
 	tag := regexp.MustCompile(`(?s)` + regexp.QuoteMeta(open) + `\s*(.*?)\s*</handover-note>`)
-	last, over := "", false
+	last, lastReq, over := "", "", false
 	for _, t := range turns {
-		if t.Sidechain || t.Compact {
+		// A CLI warning reads as an assistant turn and is not what the session said.
+		if t.Sidechain || t.Compact || claude.IsCLIWarning(t) {
 			continue
 		}
 		text := answerText(t)
@@ -391,9 +407,15 @@ func findNote(turns []transcript.Turn, id string, idle bool) (note string, asked
 		case !asked:
 			asked = t.Role == "user" && strings.Contains(text, noteRequestOpening) && strings.Contains(text, open)
 		case t.Role == "user" && strings.TrimSpace(text) != "":
-			over, after = true, true
+			// Input injected into the running turn leaves the answer still being written.
+			over, after = over || !t.Injected, true
 		case t.Role == "assistant" && !over && strings.TrimSpace(text) != "":
-			last = text
+			// claude logs one response as a turn per content block.
+			if t.ReqID != "" && t.ReqID == lastReq {
+				last += "\n" + text
+			} else {
+				last, lastReq = text, t.ReqID
+			}
 		}
 	}
 	if !over && !idle {

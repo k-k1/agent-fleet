@@ -52,7 +52,8 @@ export function inMessage(f: Found, view: Pick<MainView, "hidden">): { proposals
   return {
     proposals: live.filter((p) => p.top),
     listed: (f.listed ?? []).filter((r) => seen(r) && readable(r)),
-    others: [...(f.others ?? []), ...(f.listed ?? []).filter((r) => !readable(r))].filter(seen),
+    // A record with only where it came from is no row, and is not counted.
+    others: (f.others ?? []).filter((r) => seen(r) && readable(r)),
     more: live.filter((p) => !p.top).length,
     lapsed: (f.proposals ?? []).filter((p) => p.lapsed && seen(p)).length,
   };
@@ -94,10 +95,10 @@ export function sourceItems(view: MainView): SourceItems {
       else out.proposals.push({ message: id, s });
     }
     for (const r of f.listed ?? []) {
-      if (first(r)) (hiddenAs(r, view) ? out.hidden : readable(r) ? out.records : out.others).push(r);
+      if (first(r) && readable(r)) (hiddenAs(r, view) ? out.hidden : out.records).push(r);
     }
     for (const r of f.others ?? []) {
-      if (first(r)) (hiddenAs(r, view) ? out.hidden : out.others).push(r);
+      if (first(r) && readable(r)) (hiddenAs(r, view) ? out.hidden : out.others).push(r);
     }
   }
   return out;

@@ -528,7 +528,7 @@ func TestTheInputSaysWhatWasToldAndWhatIsMissing(t *testing.T) {
 	changed.Version = "v2"
 	f.own.Facts = []assistfacts.Fact{fact("session", "question"), changed}
 	for range maxTold {
-		f.own.Facts = append(f.own.Facts, fact("working_copy", "unpushed"))
+		f.own.Facts = append(f.own.Facts, fact("work_item", "in_progress"))
 	}
 	f.own.Sources = []assistfacts.Source{{Name: "sessions"}}
 	f.refresh("p1")
