@@ -31,7 +31,7 @@ import { assistantMessageOf, destinationShown, opensConversation, unseenConversa
 import { isMemoQueueKind, notificationWording } from "./wording.ts";
 import { notificationGroup, notificationProject, type NotificationGroup } from "./group.ts";
 import { useMemoStore } from "../memo/store.ts";
-import { notificationEffectOn, notificationRow } from "./effects.ts";
+import { cellGroup, notificationEffectOn, notificationRow } from "./effects.ts";
 import { notifyCell } from "./prefs.ts";
 import { useAwsLoginStore } from "../awslogin/store.ts";
 import { useGcpLoginStore } from "../gcplogin/store.ts";
@@ -104,7 +104,7 @@ async function deliver(n: FleetNotification): Promise<void> {
   const text = notificationWording(n);
   const s = getSettings();
   const row = notificationRow(n);
-  if (notifyCell(s, row, "os") && "Notification" in window && Notification.permission === "granted") {
+  if (notifyCell(s, row, "os", cellGroup(n)) && "Notification" in window && Notification.permission === "granted") {
     try {
       const project = notificationProject(n);
       const osn = new Notification(project ? `${project} · ${text.title}` : text.title, { body: text.body, tag: n.id });
@@ -116,7 +116,7 @@ async function deliver(n: FleetNotification): Promise<void> {
       };
     } catch {}
   }
-  if (!notifyCell(s, row, "voice")) return;
+  if (!notifyCell(s, row, "voice", cellGroup(n))) return;
   // The two read-aloud masters differ on purpose: a usage reset has always spoken whenever
   // read-aloud is on, every other row only under the session voice notification switch.
   if (row === "usage-reset") {

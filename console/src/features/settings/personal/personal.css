@@ -629,6 +629,10 @@
 
 /* The notification settings table (NotificationTable). Three narrow switch columns beside a
    wrapping label column, so it stays a table at phone width instead of scrolling sideways. */
+.noti-groups {
+  align-self: flex-start;
+  margin-bottom: 8px;
+}
 .noti-table {
   width: 100%;
   border-collapse: collapse;
