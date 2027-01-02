@@ -64,6 +64,26 @@ describe("push handler", () => {
       }
     }
   });
+  it("prefixes a project's notification with its name, and the Assistant's with its own word", async () => {
+    const title = async (lang: string, json: Record<string, unknown>) => {
+      const sw = loadSw(lang);
+      await push(sw, { v: 1, kind: "question", session: "s1", name: "S", ...json });
+      return sw.shown[0].title;
+    };
+    expect(await title("en", { origin: "project", project: "Fleet" })).toBe("Fleet · S");
+    expect(await title("ja", { origin: "project-child", project: "Fleet" })).toBe("Fleet · 子 · S");
+    // An older Control Plane sends no name.
+    expect(await title("en", { origin: "project-child" })).toBe("Project · Child · S");
+    // A name does not prefix what is not a project's.
+    expect(await title("en", { origin: "own", project: "Fleet" })).toBe("S");
+  });
+  it("words the Assistant's message, which names no session", async () => {
+    const sw = loadSw("ja");
+    await push(sw, { v: 1, kind: "assistant-message", session: "", origin: "assistant" });
+    expect(sw.shown[0].title).toBe("アシスタント · Agent Fleet");
+    expect(sw.shown[0].opts.body).toBe("アシスタントからのメッセージがあります");
+    expect(sw.shown[0].opts.tag).toBe("af-assistant");
+  });
   it("treats a missing or unknown origin as own", async () => {
     for (const origin of [undefined, "constructor", "bogus", 7]) {
       const sw = loadSw();

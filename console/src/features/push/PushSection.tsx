@@ -8,8 +8,12 @@ import {
   putPushPrefs,
   removePushDevice,
   type PushDevice,
+  type PushGroup,
   type PushKind,
+  type PushOptIn,
   type PushOrigin,
+  type PushPrefs,
+  type PushPrefsSave,
 } from "./pushApi.ts";
 import { usePushKey } from "./usePushKey.ts";
 import { currentSubscription, deviceIdFor, disablePush, dropLocalSubscription, enablePush, pushSupport, subscriptionMatchesKey, thisDeviceId } from "./webPush.ts";
@@ -28,6 +32,19 @@ const ORIGIN_ROWS = [
   { label: "push.origin_autorun", self: "autorun", child: "autorun-child" },
   { label: "push.origin_schedule", self: "schedule", child: "schedule-child" },
 ] as const satisfies readonly { label: string; self: PushOrigin; child: PushOrigin }[];
+
+// The groups of #7683, shown only where the CP knows them. turns is an opt-in: off until turned on.
+const GROUP_ROWS = [
+  {
+    label: "push.origin_project",
+    switches: [
+      { origin: "project", label: "push.origin_coordinator" },
+      { origin: "project-child", label: "push.origin_below" },
+    ],
+    turns: { optIn: "project-child-turns", of: "project-child", label: "push.origin_below_turns" },
+  },
+  { label: "push.origin_assistant", switches: [{ origin: "assistant", label: "push.origin_messages" }] },
+] as const satisfies readonly { label: string; switches: readonly { origin: PushGroup; label: string }[]; turns?: { optIn: PushOptIn; of: PushGroup; label: string } }[];
 
 // PushSection — Settings › Notifications: push to a phone with the Console closed (#4750). Absent
 // when the deployment has no Web Push (the config probe answers no key). The kind choices and the
@@ -55,7 +72,7 @@ export function PushSection() {
   const [myId, setMyId] = useState("");
   const [loaded, setLoaded] = useState(false);
   // null until the saved choices arrive: a write built from an empty guess would erase them.
-  const [prefs, setPrefs] = useState<{ off: string[]; offOrigins: string[] } | null>(null);
+  const [prefs, setPrefs] = useState<PushPrefs | null>(null);
   const [prefsFailed, setPrefsFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [perm, setPerm] = useState(() => ("Notification" in window ? Notification.permission : "unsupported"));
@@ -142,23 +159,41 @@ export function PushSection() {
     }
   };
 
-  const savePrefs = async (next: { off: string[]; offOrigins: string[] }, kindsOnly = false) => {
+  // Only what changed is sent, and next is what the screen shows if the answer cannot be read.
+  const savePrefs = async (next: PushPrefs, save: PushPrefsSave) => {
     setBusy(true);
     try {
-      await putPushPrefs(kindsOnly ? { off: next.off } : next);
-      setPrefs(next);
+      // A CP without the groups requires the kinds on every save.
+      const saved = await putPushPrefs(next.offGroups ? save : { off: next.off, ...save });
+      // The CP's answer: a switch that follows another one moved with it.
+      setPrefs(saved ?? next);
     } catch (e) {
       fail(e);
+      // The CP may have been rolled back since the read, which changes the shape of a save.
+      void loadPrefs();
     } finally {
       setBusy(false);
     }
   };
   const flip = (list: string[], k: string, on: boolean) => (on ? list.filter((x) => x !== k) : [...list.filter((x) => x !== k), k]);
   const toggleKind = (k: PushKind, on: boolean) => {
-    if (prefs) void savePrefs({ ...prefs, off: flip(prefs.off, k, on) }, true);
+    if (!prefs) return;
+    const off = flip(prefs.off, k, on);
+    void savePrefs({ ...prefs, off }, { off });
   };
   const toggleOrigin = (o: PushOrigin, on: boolean) => {
-    if (prefs) void savePrefs({ ...prefs, offOrigins: flip(prefs.offOrigins, o, on) });
+    if (!prefs) return;
+    const offOrigins = flip(prefs.offOrigins, o, on);
+    void savePrefs({ ...prefs, offOrigins }, { offOrigins });
+  };
+  const toggleGroup = (o: PushGroup, on: boolean) => {
+    if (prefs?.offGroups) void savePrefs({ ...prefs, offGroups: flip(prefs.offGroups, o, on) }, { setGroups: { [o]: on } });
+  };
+  const toggleOptIn = (o: PushOptIn, on: boolean) => {
+    // The list holds what is on, so flip takes the opposite.
+    if (!prefs?.onOrigins) return;
+    const onOrigins = flip(prefs.onOrigins, o, !on);
+    void savePrefs({ ...prefs, onOrigins }, { onOrigins });
   };
 
   const remove = async (d: PushDevice) => {
@@ -230,6 +265,24 @@ export function PushSection() {
             ))}
           </div>
         ))}
+        {prefs?.offGroups &&
+          GROUP_ROWS.map((row) => (
+            <div key={row.label} className="push-origin-row">
+              <span className="push-origin-name">{tr(row.label)}</span>{" "}
+              {row.switches.map((w) => (
+                <label key={w.origin} className="push-origin" data-settings-item={`notifications.push.origin.${w.origin}`}>
+                  <input type="checkbox" role="switch" className="noti-switch" aria-label={`${tr(row.label)}: ${tr(w.label)}`} checked={!prefs.offGroups!.includes(w.origin)} onChange={(e) => toggleGroup(w.origin, e.target.checked)} />{" "}
+                  {tr(w.label)}
+                </label>
+              ))}
+              {"turns" in row && (
+                <label className="push-origin" data-settings-item={`notifications.push.origin.${row.turns.optIn}`}>
+                  <input type="checkbox" role="switch" className="noti-switch" aria-label={`${tr(row.label)}: ${tr(row.turns.label)}`} disabled={prefs.offGroups!.includes(row.turns.of)} checked={(prefs.onOrigins ?? []).includes(row.turns.optIn)} onChange={(e) => toggleOptIn(row.turns.optIn, e.target.checked)} />{" "}
+                  {tr(row.turns.label)}
+                </label>
+              )}
+            </div>
+          ))}
       </fieldset>
       <h5 className="ds-title">{tr("push.devices")}</h5>
       {devices.length === 0 ? (

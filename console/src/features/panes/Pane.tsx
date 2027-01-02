@@ -266,7 +266,11 @@ function PopulatedPane({
   const canMirror = isTerm && !!pane.session && !!sessionMeta && agentOf(sessionMeta.kind).caps.chat;
   const showMirror = canMirror && (mirror || managed);
   // The terminal (「ターミナル」) toggle also resumes a stopped session (attach is explicit).
+  const setPaneTarget = useLayoutStore((s) => s.setPaneTarget);
   const onToggleMirror = (toChat: boolean) => {
+    // A project's pane gives way to its coordinator's mirror and not to a raw terminal, which it
+    // tells by the layout: for a coordinator the toggle is written there.
+    if (sessionMeta?.coordinator) setPaneTarget(pane.id, { content: { kind: "terminal", chat: toChat } });
     if (toChat) setMirror(true);
     else {
       setMirror(false);

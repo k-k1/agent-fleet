@@ -149,7 +149,7 @@ func (k *Keeper) notifyUnsent() error {
 		if m.Facts = v.hides.inSight(m.Facts, k.Now()); len(m.Facts) == 0 || m.Kind == KindDay && !k.unheard(m) {
 			return true
 		}
-		e := k.Notify(u.id)
+		e := k.Notify(u.id, v.quietNext(k.localOf(k.Now())))
 		if e != nil {
 			err = fmt.Errorf("message %s has no notification yet: %w", u.id, e)
 		}

@@ -46,11 +46,11 @@ When you launch from a [handoff proposal](handoff.md), the dialog offers a **Pro
 
 Open the project's pane from the left pane (below), or in **Projects** press **"Open"** on a project's row. A pane opens with the sessions of that project, whichever repository they work in, under the states the Console shows everywhere: **Needs you**, **Working**, **Waiting for limit reset**, **Idle** and **Stopped**. None of them means that the work is finished: Agent Fleet does not know that. Archived sessions are not listed.
 
-Click a session to open it. The pane stays in your layout like any other, so you can keep it beside a conversation. It also stays when you delete the project, as long as you want to look at its sessions.
+Click a session to open it (the coordinator is the conversation of this pane itself). The pane stays in your layout like any other, so you can keep it beside a conversation. It also stays when you delete the project, as long as you want to look at its sessions.
 
 ## Open a project from the left pane
 
-The **Sessions** view starts with a **Projects** section. It lists every project, with or without a coordinator, and its coordinator's state. Click a row to open the project's pane. The coordinator is no longer listed under **Other sessions**. The project's other sessions stay under their working copies, and their rows name the project.
+The **Sessions** view starts with a **Projects** section. It lists every project, with or without a coordinator, and its coordinator's state. Click a row to open the project's pane, with the coordinator's conversation in it. The coordinator is no longer listed under **Other sessions**. The project's other sessions stay under their working copies, and their rows name the project.
 
 The **Active** view has a heading for each project, ahead of the repositories, with its running count and the number waiting for your answer. A project's sessions are listed only there, not again under their repository. The coordinator comes first, and stays listed after it stopped, however long ago; it is not counted as running. The button on the heading opens the project's pane, and the heading itself folds. See [Active view in the left pane](../fleet/overview.md#active-view-in-the-left-pane).
 
@@ -58,6 +58,12 @@ The **Active** view has a heading for each project, ahead of the repositories, w
 - Two projects with one name are told apart by their repositories, and by the end of their IDs when those are the same too.
 - A paused project says **Paused**.
 - While the workspace is stopped, neither view shows projects: sessions appear under their repository or in the session history.
+
+### Where a click on the coordinator leads
+
+Opening the coordinator opens its project's pane: from its card in **Active** or on the home screen, from a notification, from a link in a message, from the session search, and from the memo and work item dialogs. Its card in **Active** is marked while that pane is the active one. If the coordinator was open in a pane of its own, that pane gives way: the conversation moves into the project's pane, with the text and files you had not sent. A file still being uploaded at that moment is not kept.
+
+To have the coordinator in a pane of its own, choose **"Open as a session"** in its menu. Its terminal is behind the **Terminal** switch of the conversation. A former coordinator, and one whose project was deleted or cannot be read just now, opens as an ordinary session.
 
 ## Let a coordinator divide the work
 

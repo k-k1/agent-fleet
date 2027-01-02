@@ -24,7 +24,7 @@ import { useInboxStore } from "../inbox/store.ts";
 import { useSessionsStore } from "../sessions/store.ts";
 import { openSessionChat, openSessionTerminal } from "../sessions/open.ts";
 import type { LaunchOpts, LaunchResult } from "./LaunchModal.tsx";
-import { openProjectTalk } from "../projects/open.ts";
+import { openProject } from "../projects/open.ts";
 import { sendFirstPrompt } from "../projects/firstPrompt.ts";
 import { stashLaunchDraft } from "../memo/launchStash.ts";
 import { useSpacesStore } from "../spaces/store.ts";
@@ -361,7 +361,7 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
       // The request card shows the session the CP just recorded on it.
       if (inboxItemId) void useInboxStore.getState().refresh();
       // The project's pane holds its coordinator's conversation.
-      if (project?.coordinator) openProjectTalk(project.id);
+      if (project?.coordinator) openProject(project.id, { coordinator: res.name });
       else (chat ? openSessionChat : openSessionTerminal)(res.name);
     }
     // The created session's name is returned so that accepting a handoff (docs/log/77) can

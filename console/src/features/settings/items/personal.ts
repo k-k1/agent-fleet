@@ -152,6 +152,16 @@ export const NOTIFICATIONS: SettingsItem[] = [
       }),
     ),
   ),
+  ...(
+    [
+      ["project", "push.origin_coordinator", "push.origin_project"],
+      ["project-child", "push.origin_below", "push.origin_project"],
+      ["project-child-turns", "push.origin_below_turns", "push.origin_project"],
+      ["assistant", "push.origin_messages", "push.origin_assistant"],
+    ] as const
+  ).map(([origin, label, row]) =>
+    held("control-plane", `notifications.push.origin.${origin}`, label, "careful", SWITCH, ["setw.push", "setw.push_origin"], { under: row, file: "yes" }),
+  ),
   held("control-plane", "notifications.push.devices", "push.devices", "member", NONE, ["setw.push"], { under: "push.title" }),
   ...["Discord", "Slack"].map((name) =>
     held("agent", `notifications.service.${name.toLowerCase()}`, { name }, "member", SWITCH, ["setw.chat_notify"], { under: "noti.svc_title" }),

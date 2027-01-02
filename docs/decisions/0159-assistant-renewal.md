@@ -225,3 +225,7 @@ A plan is kept until the switch, the words, an allowed tool, the server's defini
 The member sees each planned call (tool and arguments as the Agent holds them, the model's one-line description marked as the model's), when it last ran, and can stop it. A stopped tool is not planned again until the member allows it.
 
 Unchanged: the tenant switch, the pause, the secret scan, the limits on size, time and failures, the check of server, sign-in and tool at each call, servers with a local program or a header read only on Refresh, raw results staying in the Agent, the second call that gets records and no facts, and a launch dialog before any work starts.
+
+## Note 2027-01-02: the Assistant's messages reach the phone (#7683)
+
+A message of the Assistant is pushed by Web Push under its own origin switch, on unless the member turns it off. The push holds the kind only, never the text. The daily limit of decision 5 holds because the Agent raises no notification beyond it. For the quiet hours the Agent also names, on each notification, when they next begin: after that the Control Plane sends nothing, and the push service is told to hold the message no longer. An event from an older Agent names no such instant and is not pushed. Its threads stay ordinary sessions.

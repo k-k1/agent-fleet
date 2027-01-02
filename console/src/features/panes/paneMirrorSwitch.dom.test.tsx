@@ -15,6 +15,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Pane } from "./Pane.tsx";
 import { useSessionsStore } from "../sessions/store.ts";
+import { useLayoutStore } from "../../layout/store.ts";
 import type { Cell, PaneView } from "../../layout/types.ts";
 import type { Session } from "../../types/session.ts";
 
@@ -24,7 +25,11 @@ vi.mock("../terminal/TerminalView.tsx", () => ({
   TerminalView: () => <div className="term-stub" />,
 }));
 vi.mock("../mirror/MirrorView.tsx", () => ({
-  MirrorView: () => <div className="mirror-stub" />,
+  MirrorView: ({ onToggleMirror }: { onToggleMirror: (toChat: boolean) => void }) => (
+    <div className="mirror-stub">
+      <button className="to-term" onClick={() => onToggleMirror(false)} />
+    </div>
+  ),
 }));
 vi.mock("../viewer/FileView.tsx", () => ({
   FileView: () => <div className="file-stub" />,
@@ -115,5 +120,24 @@ describe("tabbed pane: file tab → mirrored session tab", () => {
         (r.target as HTMLElement).classList?.contains("view"),
     );
     expect(lateHide).toEqual([]);
+  });
+});
+
+describe("a coordinator's terminal toggle", () => {
+  it("is written to the layout, which a project's pane reads", async () => {
+    const lead: Session = { ...SESSION, coordinator: true, projectId: "prj_1" };
+    useSessionsStore.setState({ sessions: [lead] });
+    useLayoutStore.setState({
+      layout: { version: 3, mode: "split", activeCellId: "c1", colRatios: [1], cols: [{ id: "c0", rowRatio: 0.5, cells: [{ id: "c1", selectedViewId: "v-term", views: [termView] }] }] },
+    });
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    await act(async () =>
+      root.render(<Pane cell={cellWith("v-term")} pane={termView} sessionMeta={lead} tabbed={false} onActivate={noop} onClose={noop} onSwap={noop} onDropSplit={noop} />),
+    );
+    await act(async () => host.querySelector<HTMLButtonElement>(".to-term")!.click());
+    expect(useLayoutStore.getState().layout.cols[0].cells[0].views[0].content).toEqual({ kind: "terminal", chat: false });
+    await act(async () => root.unmount());
+    host.remove();
   });
 });

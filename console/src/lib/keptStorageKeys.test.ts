@@ -12,7 +12,7 @@ const NOT_STORAGE = new Set(
    af-no-autofill af-note af-open-session af-settings- af-open-tenant-session af-own-find af-south-1 af-ssh-helper
    af-suffix af-teams-oauth af-unit af-val af-ws- af:jump af.mcp-elicit.cards af.prefsTimerHooks
    af.prefsTimerResumeHooks af_read af_session_name af_shared af_stop_after_turn af_unreachable
-   af_write af-other-account`.split(/\s+/),
+   af_write af-other-account af-assistant`.split(/\s+/),
 );
 
 const src = join(__dirname, "..");

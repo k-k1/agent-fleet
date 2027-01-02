@@ -44,9 +44,37 @@ var pushKinds = map[string]bool{
 	"turn-failed": true,
 }
 
+// kindAssistant is the Assistant's own message. It is about no session and has no kind switch: the
+// assistant origin switch is its one switch. The Agent raises it only within the Assistant's quiet
+// hours and daily limit (ADR 0159 decision 5), so the push needs no clock of its own.
+const kindAssistant = "assistant-message"
+
+// pushDeadline is the instant after which n must not reach a phone, zero for none; ok is false when
+// n names a limit that cannot be told, which sends nothing. An Assistant's message has to name one:
+// without it the quiet hours cannot be kept, so one from an older Agent stays in the center.
+func pushDeadline(n store.Notification) (until time.Time, ok bool) {
+	if n.PushUntil != "" {
+		t, err := time.Parse(time.RFC3339, n.PushUntil)
+		return t, err == nil
+	}
+	return time.Time{}, n.Kind != kindAssistant
+}
+
+// ttlUntil is how long the push service may hold a message with this deadline, 0 once it has passed.
+// Under a second counts as passed: a zero TTL reads as the default hour.
+func ttlUntil(until, now time.Time) time.Duration {
+	if until.IsZero() {
+		return pushTTL
+	}
+	if d := min(until.Sub(now), pushTTL); d >= time.Second {
+		return d
+	}
+	return 0
+}
+
 // pushOrigins are the origin switches a member may turn off, each with the (root, child) pair it
-// matches: the root session of an own / auto-run / scheduled chain, and the sessions that chain's
-// root started. Sessions are told apart by the Agent (workspace notice.OriginOf).
+// matches: the root session of a chain, and the sessions below it. Sessions are told apart by the
+// Agent (workspace notice.OriginOf).
 var pushOrigins = map[string]struct {
 	root  string
 	child bool
@@ -54,6 +82,69 @@ var pushOrigins = map[string]struct {
 	"own": {"own", false}, "own-child": {"own", true},
 	"autorun": {"autorun", false}, "autorun-child": {"autorun", true},
 	"schedule": {"schedule", false}, "schedule-child": {"schedule", true},
+	"project": {"project", false}, "project-child": {"project", true},
+	"assistant": {"assistant", false},
+}
+
+// groupOrigins are the switches saved in OffGroups: a Console or a CP from before them replaces the
+// whole of OffOrigins with the names it knows.
+var groupOrigins = map[string]bool{"project": true, "project-child": true, "assistant": true}
+
+// pushOptIns are the switches that are off until the member turns them on, each naming the origin
+// and the kind it lets through. This table is the default for what a group sends: a finished turn
+// below a project's coordinator is not pushed, because the coordinator collects the result.
+var pushOptIns = map[string]struct{ origin, kind string }{
+	"project-child-turns": {"project-child", "answer-ready"},
+}
+
+// flipped is the entry in OffGroups that records that the member has flipped the project switch name.
+// Until then it follows a saved own one, so that whoever turned that off does not start to get pushes
+// for the same sessions under a new name.
+func flipped(name string) string { return name + "-set" }
+
+// projectFollows names the saved switch each project switch follows until it is flipped.
+var projectFollows = map[string]string{"project": "own", "project-child": "own-child"}
+
+// effectiveGroups is the turned-off groups that hold, for the send and for what a Console shows.
+func effectiveGroups(p store.PushPrefs) []string {
+	out := slices.Clone(p.OffGroups)
+	for name, from := range projectFollows {
+		if slices.Contains(p.OffGroups, flipped(name)) {
+			continue
+		}
+		out = slices.DeleteFunc(out, func(o string) bool { return o == name })
+		if slices.Contains(p.OffOrigins, from) {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// setGroups applies the switches a save flipped (name to on) to the saved list.
+func setGroups(saved []string, set map[string]bool) []string {
+	out := slices.Clone(saved)
+	for name, on := range set {
+		out = slices.DeleteFunc(out, func(o string) bool { return o == name })
+		if !on {
+			out = append(out, name)
+		}
+		if projectFollows[name] != "" {
+			out = append(out, flipped(name))
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// optInMissing reports that (origin, kind) needs a switch the member has not turned on.
+func optInMissing(origin, kind string, on []string) bool {
+	for name, o := range pushOptIns {
+		if o.origin == origin && o.kind == kind && !slices.Contains(on, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // notificationOrigin is the (root, child) a notification is switched on. turn-failed is raised only
@@ -61,8 +152,12 @@ var pushOrigins = map[string]struct {
 // Agent fills the origin from a metadata read that can fail (an unreadable meta reads as own), and
 // a failure that arrived first through the outbox would otherwise follow the wrong switch.
 func notificationOrigin(n store.Notification) (string, bool) {
-	if n.Kind == "turn-failed" {
+	switch n.Kind {
+	case "turn-failed":
 		return "autorun", false
+	case kindAssistant:
+		// Fixed for the same reason, and because an older Agent sends no origin with it.
+		return "assistant", false
 	}
 	return n.OriginRoot, n.OriginChild
 }
@@ -70,7 +165,9 @@ func notificationOrigin(n store.Notification) (string, bool) {
 // originKey is the switch name a notification falls under; an unknown or empty root is own.
 func originKey(root string, child bool) string {
 	switch root {
-	case "autorun", "schedule":
+	case "assistant":
+		return root
+	case "autorun", "schedule", "project":
 	default:
 		root = "own"
 	}
@@ -154,6 +251,8 @@ type sendJob struct {
 	// it instead when the tenant setting has gone off by the time of the send.
 	plain  []byte
 	queued time.Time
+	// until is the notification's deadline, zero for none.
+	until time.Time
 	// done, when set, is called once the job is sent or dropped (tests wait on it).
 	done func()
 }
@@ -258,9 +357,11 @@ type pushPayload struct {
 	// browser registered under one tenant may have its Console on another; without it a tap would
 	// open a same-named session of the wrong tenant. Absent when the lookup failed.
 	Tenant string `json:"tenant,omitempty"`
-	// Origin is the originKey of the notification (one of the six switch names). The service worker
+	// Origin is the originKey of the notification (one of the pushOrigins names). The service worker
 	// turns it into a title prefix; it is always present, and own has no prefix there.
 	Origin string `json:"origin"`
+	// Project is the project's name, the prefix of a project's notification.
+	Project string `json:"project,omitempty"`
 	// To is the identity id of the account the push is for. A message already on its way cannot be
 	// called back when its browser moves to another member, so the service worker compares To with
 	// the account last seen signed in there and shows no content on a mismatch. Absent when the
@@ -309,10 +410,21 @@ func (p *Service) logDrops() {
 	}
 }
 
+// pushable reports whether a notification can reach a phone at all.
+func pushable(n store.Notification, now time.Time) bool {
+	if until, ok := pushDeadline(n); !ok || ttlUntil(until, now) == 0 {
+		return false
+	}
+	if n.Kind == kindAssistant {
+		return n.TargetType == "assistant"
+	}
+	return pushKinds[n.Kind] && n.TargetType == "session" && n.TargetID != ""
+}
+
 // onNotification runs on the inserting caller, so it only queues the delivery and never blocks,
 // not even on log output.
 func (p *Service) onNotification(n store.Notification) {
-	if !pushKinds[n.Kind] || n.TargetType != "session" || n.TargetID == "" {
+	if !pushable(n, time.Now()) {
 		return
 	}
 	select {
@@ -336,6 +448,10 @@ func (p *Service) deliver(ctx context.Context, n store.Notification, done *sync.
 	// Each read has its own deadline: one that stalls until its deadline must not leave the next
 	// read (the subscription list) with an expired context.
 	read := func() (context.Context, context.CancelFunc) { return context.WithTimeout(ctx, p.timeout) }
+	until, ok := pushDeadline(n)
+	if !ok {
+		return
+	}
 	if p.view.on(n.MembershipID, n.TargetID, time.Now()) {
 		return
 	}
@@ -353,14 +469,22 @@ func (p *Service) deliver(ctx context.Context, n store.Notification, done *sync.
 	}
 	includeText := dc.IncludeText
 	octx, ocancel := read()
-	off, offOrigins, err := p.store.GetPushPrefs(octx, n.MembershipID)
+	prefs, err := p.store.GetPushPrefs(octx, n.MembershipID)
 	ocancel()
+	if err != nil {
+		prefs = store.PushPrefs{}
+	}
 	// A notification is pushed only when its kind and its origin are both on. Both come from one
 	// read, so a save between two reads cannot let through what no saved state allows. A failed
 	// read pushes: a stall must not silence a member.
 	if err != nil {
 		log.Printf("web push: preferences: %v", err)
-	} else if slices.Contains(off, n.Kind) || slices.Contains(offOrigins, originKey(notificationOrigin(n))) {
+	}
+	// A failed read has empty lists: every switch counts as on, and no opt-in as turned on, since
+	// what an opt-in lets through is only sent to a member who asked.
+	origin := originKey(notificationOrigin(n))
+	if slices.Contains(prefs.OffKinds, n.Kind) || slices.Contains(prefs.OffOrigins, origin) ||
+		slices.Contains(effectiveGroups(prefs), origin) || optInMissing(origin, n.Kind, prefs.OnOrigins) {
 		return
 	}
 	lctx, lcancel := read()
@@ -372,7 +496,7 @@ func (p *Service) deliver(ctx context.Context, n store.Notification, done *sync.
 		}
 		return
 	}
-	pl := pushPayload{V: 1, Kind: n.Kind, Session: n.TargetID, Name: n.DisplayName, Tenant: dc.TenantSlug, Origin: originKey(notificationOrigin(n)), To: dc.IdentityID}
+	pl := pushPayload{V: 1, Kind: n.Kind, Session: n.TargetID, Name: n.DisplayName, Tenant: dc.TenantSlug, Origin: origin, Project: n.OriginProject, To: dc.IdentityID}
 	body, _ := json.Marshal(pl)
 	if len(body) > webpush.MaxPayload {
 		// The display name is stored as the Agent sent it. A name that makes even the base payload
@@ -396,7 +520,7 @@ func (p *Service) deliver(ctx context.Context, n store.Notification, done *sync.
 		if p.check(s.Endpoint) != nil {
 			continue
 		}
-		j := sendJob{membershipID: n.MembershipID, sub: s, body: body, plain: plain, queued: time.Now()}
+		j := sendJob{membershipID: n.MembershipID, sub: s, body: body, plain: plain, queued: time.Now(), until: until}
 		if done != nil {
 			done.Add(1)
 			j.done = done.Done
@@ -442,7 +566,12 @@ func (p *Service) run(j sendJob) {
 	}
 	sctx, cancel := context.WithTimeout(context.Background(), p.timeout)
 	defer cancel()
-	p.send(sctx, j.membershipID, cur, body)
+	// Read again after the waits: the deadline may have passed in the queue.
+	ttl := ttlUntil(j.until, time.Now())
+	if ttl == 0 {
+		return
+	}
+	p.send(sctx, j.membershipID, cur, body, ttl)
 }
 
 // sendTarget reads the device's row with the member's status and the tenant's text setting in one
@@ -499,9 +628,9 @@ func orDefault(d, def time.Duration) time.Duration {
 	return def
 }
 
-func (p *Service) send(ctx context.Context, membershipID string, s store.PushSubscription, body []byte) {
+func (p *Service) send(ctx context.Context, membershipID string, s store.PushSubscription, body []byte, ttl time.Duration) {
 	err := p.sender.Send(ctx, webpush.Subscription{Endpoint: s.Endpoint, P256dh: s.P256dh, Auth: s.Auth}, body,
-		webpush.Options{TTL: pushTTL, Urgency: "high"})
+		webpush.Options{TTL: ttl, Urgency: "high"})
 	switch {
 	case err == nil:
 		_ = p.store.TouchPushSubscription(ctx, membershipID, s.Endpoint, store.NowTS())
@@ -701,6 +830,16 @@ func PrefOrigins() []string {
 type prefsWire struct {
 	Off        []string `json:"off"`
 	OffOrigins []string `json:"offOrigins"`
+	// OffGroups are the turned-off project and assistant switches, with "<name>-set" for a project
+	// switch once flipped. Its presence also tells a Console that they exist here.
+	OffGroups []string `json:"offGroups"`
+	// OnOrigins are the opt-ins turned on.
+	OnOrigins []string `json:"onOrigins"`
+}
+
+func prefsOf(p store.PushPrefs) prefsWire {
+	return prefsWire{Off: append([]string{}, p.OffKinds...), OffOrigins: append([]string{}, p.OffOrigins...),
+		OffGroups: append([]string{}, effectiveGroups(p)...), OnOrigins: append([]string{}, p.OnOrigins...)}
 }
 
 // GetPrefs answers the kinds the caller turned off.
@@ -708,18 +847,12 @@ func (p *Service) GetPrefs(w http.ResponseWriter, r *http.Request, membershipID 
 	if p.off(w) {
 		return
 	}
-	off, offOrigins, err := p.store.GetPushPrefs(r.Context(), membershipID)
+	prefs, err := p.store.GetPushPrefs(r.Context(), membershipID)
 	if err != nil {
 		internalErr(w, err)
 		return
 	}
-	if off == nil {
-		off = []string{}
-	}
-	if offOrigins == nil {
-		offOrigins = []string{}
-	}
-	writeJSON(w, http.StatusOK, prefsWire{Off: off, OffOrigins: offOrigins})
+	writeJSON(w, http.StatusOK, prefsOf(prefs))
 }
 
 // PutPrefs replaces the caller's turned-off kinds. An unknown kind is refused so a typo cannot
@@ -728,54 +861,68 @@ func (p *Service) PutPrefs(w http.ResponseWriter, r *http.Request, membershipID 
 	if p.off(w) {
 		return
 	}
-	// OffOrigins absent (null) leaves the saved origins alone, so a client that only knows kinds
-	// cannot clear them by saving.
+	// A list absent (null) leaves the saved one alone, so a client that does not know it cannot
+	// clear it by saving, and a save of one list cannot undo another with a stale copy. The groups
+	// are saved switch by switch (setGroups: name to on) for the same reason.
 	var in struct {
-		Off        []string  `json:"off"`
-		OffOrigins *[]string `json:"offOrigins"`
+		Off        *[]string       `json:"off"`
+		OffOrigins *[]string       `json:"offOrigins"`
+		SetGroups  map[string]bool `json:"setGroups"`
+		OnOrigins  *[]string       `json:"onOrigins"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&in); err != nil || in.Off == nil {
-		writeErr(w, http.StatusBadRequest, "bad_request", `body must be {"off":[...],"offOrigins":[...]}`)
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&in); err != nil ||
+		in.Off == nil && in.OffOrigins == nil && len(in.SetGroups) == 0 && in.OnOrigins == nil {
+		writeErr(w, http.StatusBadRequest, "bad_request", `body must be {"off":[...],"offOrigins":[...],"setGroups":{...},"onOrigins":[...]}`)
 		return
 	}
-	var origins []string
-	if in.OffOrigins != nil {
-		seenO := map[string]bool{}
-		for _, o := range *in.OffOrigins {
-			if _, ok := pushOrigins[o]; !ok {
-				writeErr(w, http.StatusBadRequest, "bad_origin", "unknown push origin: "+o)
-				return
-			}
-			if !seenO[o] {
-				seenO[o] = true
-				origins = append(origins, o)
-			}
+	var up store.PushPrefsUpdate
+	for _, l := range []struct {
+		in        *[]string
+		out       **[]string
+		code, msg string
+		known     func(string) bool
+	}{
+		{in.Off, &up.OffKinds, "bad_kind", "unknown push kind: ", func(k string) bool { return pushKinds[k] }},
+		{in.OffOrigins, &up.OffOrigins, "bad_origin", "unknown push origin: ", func(o string) bool { _, ok := pushOrigins[o]; return ok && !groupOrigins[o] }},
+		{in.OnOrigins, &up.OnOrigins, "bad_origin", "unknown push origin: ", func(o string) bool { _, ok := pushOptIns[o]; return ok }},
+	} {
+		if l.in == nil {
+			continue
 		}
-		slices.Sort(origins)
-	}
-	seen := map[string]bool{}
-	var off []string
-	for _, k := range in.Off {
-		if !pushKinds[k] {
-			writeErr(w, http.StatusBadRequest, "bad_kind", "unknown push kind: "+k)
+		list, unknown := knownSet(*l.in, l.known)
+		if unknown != "" {
+			writeErr(w, http.StatusBadRequest, l.code, l.msg+unknown)
 			return
 		}
-		if !seen[k] {
-			seen[k] = true
-			off = append(off, k)
+		*l.out = &list
+	}
+	for name := range in.SetGroups {
+		if !groupOrigins[name] {
+			writeErr(w, http.StatusBadRequest, "bad_origin", "unknown push origin: "+name)
+			return
 		}
 	}
-	slices.Sort(off)
-	var originsArg *[]string
-	if in.OffOrigins != nil {
-		originsArg = &origins
+	if len(in.SetGroups) > 0 {
+		up.EditGroups = func(saved []string) []string { return setGroups(saved, in.SetGroups) }
 	}
-	savedKinds, savedOrigins, err := p.store.PutPushPrefs(r.Context(), membershipID, off, originsArg)
+	saved, err := p.store.PutPushPrefs(r.Context(), membershipID, up)
 	if err != nil {
 		internalErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, prefsWire{Off: append([]string{}, savedKinds...), OffOrigins: append([]string{}, savedOrigins...)})
+	writeJSON(w, http.StatusOK, prefsOf(saved))
+}
+
+// knownSet is list sorted and without repeats, or the first entry known refuses.
+func knownSet(list []string, known func(string) bool) (out []string, unknown string) {
+	for _, v := range list {
+		if !known(v) {
+			return nil, v
+		}
+		out = append(out, v)
+	}
+	slices.Sort(out)
+	return slices.Compact(out), ""
 }
 
 // Viewing records that the caller's Console shows session on screen right now. A Console sends it

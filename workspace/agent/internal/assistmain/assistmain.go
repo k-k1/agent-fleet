@@ -189,7 +189,7 @@ type Keeper struct {
 	// notification of a message during the day.
 	Zone     func() *time.Location
 	OnScreen func(session string) bool
-	Notify   func(id string) error
+	Notify   func(id string, until time.Time) error
 	// Notified reports whether the event of f by reason has a notification of its own: a second one
 	// would tell it twice.
 	Notified func(f Fact, reason string) bool

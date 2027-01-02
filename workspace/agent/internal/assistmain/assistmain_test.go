@@ -37,6 +37,8 @@ type fixture struct {
 	// screen is the session on screen, noticed the messages that were notified.
 	screen  string
 	noticed []string
+	// until is the push deadline of the last notification.
+	until time.Time
 	// handed is what the Control Plane answers the Agent, unhanded its failure.
 	handed   Handed
 	unhanded error
@@ -78,12 +80,12 @@ func (f *fixture) keeper(path string) *Keeper {
 			return f.problem(s)
 		},
 		Zone: func() *time.Location { return f.now.Location() }, OnScreen: func(n string) bool { return n == f.screen },
-		Notify: func(id string) error {
+		Notify: func(id string, until time.Time) error {
 			if err := f.unnotified; err != nil {
 				f.unnotified = nil
 				return err
 			}
-			f.noticed = append(f.noticed, id)
+			f.noticed, f.until = append(f.noticed, id), until
 			return nil
 		},
 		FromCP:   func(context.Context) (Handed, error) { return f.handed, f.unhanded },

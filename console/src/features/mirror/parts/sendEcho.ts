@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { CHAT_UNCONFIRMED_KEY, getTenant, getUser } from "../../../core/api/client.ts";
 import type { PendingEcho } from "../pendingEcho.ts";
+import type { Attachment } from "../../../lib/attachDraft.ts";
 
 export type SendEcho = PendingEcho & { id: number };
 
@@ -69,6 +70,29 @@ export function updateSendEchoes(key: string, update: (echoes: SendEcho[]) => Se
 // swept once, when first seen: sweeping on every poll would also eat the echo of the member
 // re-sending the same text after putting it back.
 export const sweptDiscards = new Map<string, Set<string>>();
+
+/** What a refused send gives back when the view that sent it is gone (the conversation moved to
+ *  another pane, or the pane was closed): the next view of the session takes it into its composer.
+ *  In memory only, like the attachments' bytes. */
+export interface Refused {
+  draft: string;
+  staged: Attachment[];
+}
+const useRefusedStore = create<ReadonlyMap<string, Refused[]>>(() => new Map());
+export const useRefused = (key: string): Refused[] | undefined => useRefusedStore((s) => s.get(key));
+export const holdRefused = (key: string, refused: Refused): void =>
+  useRefusedStore.setState((s) => new Map(s).set(key, [...(s.get(key) ?? []), refused]), true);
+export function takeRefused(key: string): Refused[] {
+  const held = useRefusedStore.getState().get(key) ?? [];
+  if (held.length) {
+    useRefusedStore.setState((s) => {
+      const next = new Map(s);
+      next.delete(key);
+      return next;
+    }, true);
+  }
+  return held;
+}
 
 /** Next echo id. The counter is module-scoped, so a remount cannot collide with stashed ids. */
 export const nextEchoId = (): number => ++echoSeqCounter;

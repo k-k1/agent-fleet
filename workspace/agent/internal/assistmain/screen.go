@@ -95,9 +95,14 @@ func notified(f Fact, reason string) bool {
 }
 
 // notify tells the notification center that there is a message. It holds none of its text, which stays
-// in the conversation.
-func notify(id string) error {
+// in the conversation. A phone gets it only before until; zero, a member without quiet hours, names a
+// day, since the Control Plane sends none that names nothing.
+func notify(id string, until time.Time) error {
 	ev := notice.New(NoticeKind, "", "", "")
 	ev.ID, ev.TargetType, ev.NoBridge = id, "assistant", true
+	if until.IsZero() {
+		until = time.Now().Add(24 * time.Hour)
+	}
+	ev.PushUntil = until.UTC().Format(time.RFC3339)
 	return notice.PutOnce(NoticeKind+":"+id, ev)
 }
