@@ -206,9 +206,12 @@ func PersistWorkingSince(sid string, before SendBaseline, input bool) (rev strin
 // which looks for a failure or an interruption first.
 //
 // The hook persists the state (under the lock, minting a new Rev) before it writes the payload that
-// names that Rev. So while the record is the one was names, no newer prompt has begun, and none can
-// until the lock is released: its payload cannot be the one removed. A working or a turn end also
-// changes the Rev. Like PersistIf it gives way on a lock it could not take or held too long.
+// names that Rev. So while the record is the one was names, no newer prompt's payload is there, and
+// a hook that waits for the lock writes after the retirement. A working or a turn end also changes
+// the Rev. Like PersistIf it gives way on a lock it could not take or held too long.
+//
+// Not covered: a hook that timed out on the lock writes without it, and one that lands between the
+// check and the writes here loses its prompt (#7703).
 func RetirePermissionIf(sid string, was PermissionPrompt) bool {
 	unlock, ok := lockSid(sid)
 	defer unlock()
