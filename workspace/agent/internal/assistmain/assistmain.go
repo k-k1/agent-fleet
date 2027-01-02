@@ -26,6 +26,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 )
 
@@ -490,6 +491,7 @@ func (m Message) whole() bool {
 }
 
 func (k *Keeper) save(rec record, check func() error) error {
+	defer sendgen.Basis()() // a draft is judged from the message that holds it
 	b, err := json.Marshal(rec)
 	if err != nil {
 		return err

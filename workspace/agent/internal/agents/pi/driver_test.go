@@ -20,6 +20,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagex"
@@ -1535,5 +1536,94 @@ func TestPiAsksAboutADraftBeforeItHoldsTheSecrets(t *testing.T) {
 	err = h.dispatch(t.Context(), child, head, &attempt, func() (bool, error) { return true, nil })
 	if err != nil || !attempt.attempted {
 		t.Fatalf("dispatch = %v, attempted=%v", err, attempt.attempted)
+	}
+}
+
+// The draft is asked about before the secrets lock: a change after that answer is judged again
+// before the write.
+func TestPiJudgesADraftAgainAtTheWrite(t *testing.T) {
+	for _, what := range []string{"lapsed", "still holds", "under way", "under way and stopped"} {
+		t.Run(what, func(t *testing.T) {
+			d, m := managedPiFixture(t)
+			var lapsed atomic.Bool
+			var asked, reported atomic.Int32
+			var done func()
+			wasHolds, wasNot := agents.DraftHolds, agents.OnInputNotTaken
+			t.Cleanup(func() { agents.DraftHolds, agents.OnInputNotTaken = wasHolds, wasNot })
+			agents.OnInputNotTaken = func(_, _ string, never bool) {
+				if never {
+					reported.Add(1)
+				}
+			}
+			agents.DraftHolds = func(string, string) bool {
+				holds := !lapsed.Load()
+				if asked.Add(1) == 2 { // the ask of dispatch, ahead of its locks
+					switch what {
+					case "lapsed":
+						lapsed.Store(true)
+						sendgen.Basis()()
+					case "still holds":
+						sendgen.Basis()()
+					default:
+						done = sendgen.Basis()
+					}
+				}
+				return holds
+			}
+			handle, err := d.Resume(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := handle.(*threadHandle)
+			t.Cleanup(func() { dropHandle(m.Name) })
+			if err := h.Send(agents.TurnInput{Prompt: "drafted", ClientMessageID: "d1", Origin: agents.Origin{Kind: agents.OriginMember},
+				Draft: &agents.DraftRef{Message: "m1", Key: "k1"}}); err != nil {
+				t.Fatal(err)
+			}
+			idle := func() (bool, int) {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				return !h.pumping, h.q.Len()
+			}
+			until := func(what string, cond func() bool) {
+				t.Helper()
+				for end := time.Now().Add(10 * time.Second); !cond(); time.Sleep(10 * time.Millisecond) {
+					if time.Now().After(end) {
+						t.Fatal(what)
+					}
+				}
+			}
+			turns := func() int {
+				history, _ := (agentImpl{}).Transcript(m)
+				n := 0
+				for _, turn := range history.Turns {
+					if turn.Text == "drafted" {
+						n++
+					}
+				}
+				return n
+			}
+			if strings.HasPrefix(what, "under way") {
+				until("the input did not go back", func() bool { i, n := idle(); return i && n == 1 && asked.Load() >= 2 })
+				if turns() != 0 {
+					t.Fatal("sent while a change was under way")
+				}
+				if what == "under way and stopped" {
+					if _, err := h.Interrupt(agents.InterruptOpts{}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				done()
+			}
+			until("the queue did not drain", func() bool { i, n := idle(); return i && n == 0 && asked.Load() >= 2 })
+			want := 0
+			if what == "still holds" || what == "under way" {
+				want = 1
+				until("not sent", func() bool { return turns() == 1 })
+			}
+			if n := turns(); n != want || (reported.Load() > 0) != (want == 0) {
+				t.Fatalf("%d turns, reported %d times", n, reported.Load())
+			}
+		})
 	}
 }

@@ -897,9 +897,16 @@ func (h *threadHandle) pump() {
 		gen := h.gen
 		h.mu.Unlock()
 
-		h.runTurn(t, gen, lease)
+		unsettled := h.runTurn(t, gen, lease)
 
 		h.turnSettled(t, gen)
+		if unsettled != nil {
+			h.mu.Lock()
+			h.pumping = false
+			h.mu.Unlock()
+			unsettled.WhenSettled(h.resumePump)
+			return
+		}
 	}
 }
 
@@ -959,7 +966,10 @@ func (h *threadHandle) resumePump() {
 // lease is the entry's hold on the lifecycle gate (pump), released once turn/start is answered:
 // from then the input is in the thread, or the start failed and it is gone either way. A turn
 // can run for hours and must not hold a move off.
-func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) {
+//
+// unsettled, when not nil, is the mark that did not stand: the input is back in the queue and the
+// pump must not take it again until that has settled.
+func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) (unsettled *agents.SendMark) {
 	defer lease.Release()
 	in := t.In
 	agents.MarkTurnStartingRun(h.slotSid, in)
@@ -982,37 +992,49 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 
 	var res json.RawMessage
 	lost := false // a drop claimed the input
+	var mark agents.SendMark
+	stale := false // mark did not stand: nothing was written, and the input goes back
 	err := h.afterProject(cl, func(admit func() bool) (err error) {
 		if lost {
 			return errUnsent
 		}
-		// A pause can have come since Commit, and the wait for the project's block can be long.
-		mark := agents.MarkHold()
+		if stale {
+			return errUnsettled
+		}
+		// A pause can have come or a draft lapsed since Commit, and the wait for the project's
+		// block can be long.
+		mark = agents.MarkSend(in)
 		h.mu.Lock()
 		held := h.tq().HeldBackNow(in)
 		h.mu.Unlock()
 		if held {
 			return errHeldBack
 		}
-		if !mark.Stands() { // a pause is being stored: ask again once it is
-			time.Sleep(holdRetry)
-			return errNotAdmitted
+		if !mark.Stands() {
+			return errUnsettled
 		}
 		res, err = cl.callIf("turn/start", map[string]any{
 			"threadId":            tid,
 			"input":               buildInput(in),
 			"clientUserMessageId": in.ClientMessageID,
 		}, 30*time.Second, func() bool {
-			write, gone := h.tq().Claim(t, func() bool { return mark.Stands() && (admit == nil || admit()) })
+			write, gone := h.tq().Claim(t, func() bool {
+				stale = !mark.Stands()
+				return !stale && (admit == nil || admit())
+			})
 			lost = gone
 			return write
 		})
 		return err
 	})
+	if errors.Is(err, errUnsettled) {
+		h.putBack(t, gen, end)
+		return &mark
+	}
 	if errors.Is(err, errHeldBack) || errors.Is(err, errUnsent) {
 		// Before the lease goes: a move must find the input queued or waiting.
 		h.unsend(t, gen, end)
-		return
+		return nil
 	}
 	h.tq().Claim(t, nil) // also when the send ended before the writer: the start failed, and nothing resends it
 	lease.Release()
@@ -1030,7 +1052,7 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 		waiting := h.waitingAsk("")
 		h.mu.Unlock()
 		if !sameGen {
-			return // reconciliation already installed a new-generation snapshot
+			return nil // reconciliation already installed a new-generation snapshot
 		}
 		st := agents.TurnUnknown // disconnected: left to §6, and not reported
 		failure := ""
@@ -1053,7 +1075,7 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 		}
 		agents.MarkTurnEndLeaving(h.slotSid, st, failure, agents.TurnLeft{Waiting: waiting})
 		h.setState(st)
-		return
+		return nil
 	}
 	var tr struct {
 		Turn struct {
@@ -1077,7 +1099,7 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 			h.turnEnd = nil
 		}
 		h.mu.Unlock()
-		return // do not let an old generation's response overwrite a new-generation handle
+		return nil // do not let an old generation's response overwrite a new-generation handle
 	}
 	h.turnID = tr.Turn.ID
 	// The answer naming the turn is where the runtime holds this input (ADR 0105 decision 3):
@@ -1113,14 +1135,15 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 	// Here rather than in the dispatcher, so the pump cannot start the next turn before this one's
 	// end has been read.
 	h.finishTurnChanges(tid, tr.Turn.ID, final)
+	return nil
 }
 
 var (
 	errHeldBack = errors.New("the project was paused before the turn was sent")
 	errUnsent   = errors.New("the input was dropped before the turn was sent")
+	// errUnsettled means a pause or what a draft is judged from changed before the write.
+	errUnsettled = errors.New("the input has to be judged again")
 )
-
-const holdRetry = 10 * time.Millisecond
 
 // unsend takes back the turn of t, which was announced as starting and never written.
 func (h *threadHandle) unsend(t *agents.Taken, gen int, end chan agents.TurnState) {
@@ -1136,6 +1159,28 @@ func (h *threadHandle) unsend(t *agents.Taken, gen int, end chan agents.TurnStat
 	}
 	// Not a turn's end: nothing ran, so nothing is reported as finished.
 	status.Persist(h.slotSid, "idle")
+	h.setState(agents.TurnCancelled)
+}
+
+// putBack takes back the turn of t as unsend does, but leaves the input queued unless the
+// member stopped it or the handle is detached.
+func (h *threadHandle) putBack(t *agents.Taken, gen int, end chan agents.TurnState) {
+	h.mu.Lock()
+	back := h.tq().PutBack(t, h.stopAsked, h.dropped)
+	if h.turnEnd == end {
+		h.turnEnd = nil
+	}
+	sameGen := h.gen == gen
+	h.mu.Unlock()
+	if !sameGen {
+		return
+	}
+	// Not a turn's end: nothing ran, so nothing is reported as finished.
+	status.Persist(h.slotSid, "idle")
+	if back {
+		h.setState(agents.TurnQueued)
+		return
+	}
 	h.setState(agents.TurnCancelled)
 }
 

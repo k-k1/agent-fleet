@@ -20,6 +20,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
@@ -548,6 +549,9 @@ type promptAttempt struct {
 	attempted bool // The pipe write began, so delivery may have happened.
 	refused   bool
 	waitGate  bool
+	// unsettled is the mark that did not stand: nothing was written, and the input waits until
+	// what changed is stored.
+	unsettled *agents.SendMark
 }
 
 func (h *threadHandle) run(ctx context.Context, child *piRuntime, settled <-chan agents.TurnState, lease *lifegate.Lease, t *agents.Taken) bool {
@@ -575,6 +579,7 @@ func (h *threadHandle) run(ctx context.Context, child *piRuntime, settled <-chan
 	h.mu.Lock()
 	advance := false
 	failure := ""
+	var waits *agents.SendMark
 	switch {
 	case !attempt.attempted:
 		requeued, cancelled, err := h.q.RequeueDurableStart(t)
@@ -582,6 +587,9 @@ func (h *threadHandle) run(ctx context.Context, child *piRuntime, settled <-chan
 			state, failure = agents.TurnFailed, err.Error()
 		}
 		advance = cancelled || requeued && attempt.waitGate
+		if requeued && attempt.unsettled != nil {
+			waits, state = attempt.unsettled, agents.TurnQueued
+		}
 	case attempt.refused:
 		attempt.start.Refusal = "prompt_declined"
 		h.q.RefuseDurableStart(t, &attempt.start)
@@ -596,13 +604,27 @@ func (h *threadHandle) run(ctx context.Context, child *piRuntime, settled <-chan
 	h.running = nil
 	h.cancel = nil
 	h.approvals, h.approvalCtx = nil, nil
-	agents.MarkTurnEndErr(sid, state, failure)
+	if waits != nil {
+		status.Persist(sid, "idle") // not a turn's end: nothing ran
+	} else {
+		agents.MarkTurnEndErr(sid, state, failure)
+	}
 	if !advance {
 		h.pumping = false
 	}
 	h.setState(state)
 	h.mu.Unlock()
+	if waits != nil {
+		waits.WhenSettled(h.resumePump)
+	}
 	return advance
+}
+
+// resumePump starts the pump for what is queued, unless one runs.
+func (h *threadHandle) resumePump() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.startPumpLocked()
 }
 
 func (h *threadHandle) prompt(ctx context.Context, child *piRuntime, settled <-chan agents.TurnState, lease *lifegate.Lease, t *agents.Taken, sid, message string, attempt *promptAttempt) agents.TurnState {
@@ -686,6 +708,8 @@ func (h *threadHandle) prompt(ctx context.Context, child *piRuntime, settled <-c
 // errHeldBack sends an input back to the queue, whose next Take lets it wait and goes on.
 var errHeldBack = errors.New("the project was paused before the input was sent")
 
+var errUnsettled = errors.New("the input has to be judged again")
+
 func (h *threadHandle) dispatch(ctx context.Context, child *piRuntime, t *agents.Taken, attempt *promptAttempt, write func() (bool, error)) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -695,6 +719,8 @@ func (h *threadHandle) dispatch(ctx context.Context, child *piRuntime, t *agents
 	if !h.availableLocked() || h.child != child || h.q.Head() != t {
 		return errors.New("Pi input was removed before dispatch")
 	}
+	// Taken before the draft is asked about: a change after that answer is seen at the write.
+	mark := agents.MarkSend(t.In)
 	// Before the secrets lock below: asking about a draft reads the same store.
 	defer h.q.JudgeDraftAhead(t)()
 	lock, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -720,6 +746,10 @@ func (h *threadHandle) dispatch(ctx context.Context, child *piRuntime, t *agents
 			}
 			if h.q.HeldBackNow(t.In) { // the wait for the policy can be long
 				return errHeldBack
+			}
+			if !mark.Stands() { // the waits for the locks above can be long
+				attempt.unsettled = &mark
+				return errUnsettled
 			}
 			var err error
 			attempt.attempted, err = write()
