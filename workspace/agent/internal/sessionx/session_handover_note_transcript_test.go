@@ -83,6 +83,60 @@ func TestAClaudeNoteIsReadFromItsTranscript(t *testing.T) {
 	}
 }
 
+// Input typed into the running turn does not end it: nothing is kept until the turn does. A kept
+// note whose request fell out of the read is stale.
+func TestAClaudeNoteWaitsForItsTurnAndGoesStaleOutOfSight(t *testing.T) {
+	e := newResetEnv(t)
+	sid := conversationOf(e.m)
+	request, id := askForNote(t, e)
+	path := filepath.Join(e.cfg, "projects", "-tmp-repo", sid+".jsonl")
+	user := map[string]any{"type": "user", "uuid": "u1", "message": map[string]any{"role": "user", "content": request}}
+	say := func(req, s string) map[string]any {
+		return map[string]any{"type": "assistant", "requestId": req, "message": map[string]any{"role": "assistant",
+			"content": []any{map[string]any{"type": "text", "text": s}}}}
+	}
+	queued := map[string]any{"type": "attachment", "attachment": map[string]any{"type": "queued_command", "prompt": "and this"}}
+	records := []map[string]any{user, say("r1", "<handover-note id=\""+id+"\">first</handover-note>"), queued}
+	read := func() (string, bool, bool) {
+		t.Helper()
+		if err := os.WriteFile(path, jsonl(t, records...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		turns, ok := currentTurns(e.m)
+		if !ok {
+			t.Fatal("not read")
+		}
+		return findNote(turns, id, false)
+	}
+	if note, asked, _ := read(); note != "" || !asked {
+		t.Fatalf("taken while the turn runs: %q, asked %v", note, asked)
+	}
+	records = append(records, say("r2", "<handover-note id=\""+id+"\">final</handover-note>"))
+	if err := os.WriteFile(path, jsonl(t, records...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	turns, _ := currentTurns(e.m)
+	if note, _, after := findNote(turns, id, true); note != "final" || !after {
+		t.Fatalf("once idle: %q, after %v", note, after)
+	}
+	// Not running here, so the turn is over once a prompt of its own follows.
+	records = append(records, map[string]any{"type": "user", "uuid": "u2", "message": map[string]any{"role": "user", "content": "next"}})
+	if err := os.WriteFile(path, jsonl(t, records...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := noteStatus(e.m, sid); got.State != noteReady || got.Text != "final" {
+		t.Fatalf("kept: %+v", got)
+	}
+	big := strings.Repeat("x", 400<<10)
+	records = []map[string]any{user, say("r1", "kept"), say("r3", big), say("r4", big), say("r5", big)}
+	if err := os.WriteFile(path, jsonl(t, records...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := noteStatus(e.m, sid); got.State != noteReady || got.Text != "final" || !got.Stale {
+		t.Fatalf("out of sight: %+v", got)
+	}
+}
+
 // After /clear the log left behind is not where a note is looked for.
 func TestAClaudeNoteIsNotReadFromTheConversationLeft(t *testing.T) {
 	e := newResetEnv(t)

@@ -369,7 +369,9 @@ func noteStatus(m session.Meta, conversation string) handoverNoteWire {
 		}
 	}
 	if d.Text != "" {
-		return handoverNoteWire{State: noteReady, Text: d.Text, Stale: after}
+		// A kept note whose request is no longer in what is read (the 1 MiB cap) cannot be shown
+		// to be the last thing said.
+		return handoverNoteWire{State: noteReady, Text: d.Text, Stale: after || !asked}
 	}
 	failed := func(reason string) handoverNoteWire { return handoverNoteWire{State: noteFailed, Reason: reason} }
 	age := time.Since(d.At)
@@ -389,7 +391,7 @@ func noteStatus(m session.Meta, conversation string) handoverNoteWire {
 }
 
 // findNote looks for the note in the turn of the request id: what the last answer of that turn says,
-// once the turn is over (another input follows, or idle). asked: the request is in the conversation.
+// once the turn is over (an input starts another, or idle). asked: the request is in the conversation.
 // after: something was said to the session after that turn.
 func findNote(turns []transcript.Turn, id string, idle bool) (note string, asked, after bool) {
 	open := `<handover-note id="` + id + `">`
@@ -405,7 +407,8 @@ func findNote(turns []transcript.Turn, id string, idle bool) (note string, asked
 		case !asked:
 			asked = t.Role == "user" && strings.Contains(text, noteRequestOpening) && strings.Contains(text, open)
 		case t.Role == "user" && strings.TrimSpace(text) != "":
-			over, after = true, true
+			// Input injected into the running turn leaves the answer still being written.
+			over, after = over || !t.Injected, true
 		case t.Role == "assistant" && !over && strings.TrimSpace(text) != "":
 			// claude logs one response as a turn per content block.
 			if t.ReqID != "" && t.ReqID == lastReq {
