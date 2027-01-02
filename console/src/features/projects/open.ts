@@ -59,6 +59,7 @@ export function openProject(projectId: string, { split = false, byKeyboard = fal
   const next = openProjectPane(layout, projectId, coordinator, {
     // A minimal pop-out tab has one pane by design.
     split: split && popoutMode() !== "popout",
+    single: popoutMode() === "popout",
     phone: mobileMatches(),
     managed: isManagedSession(currentSessions().find((s) => s.name === coordinator)),
   });

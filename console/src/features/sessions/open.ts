@@ -7,8 +7,9 @@
 // read-only history.
 import { sessionOpenable } from "./sessionOpenable.ts";
 import { useLayoutStore } from "../../layout/store.ts";
-import { activeCell, activePane, allCells, bringForward, openActive } from "../../layout/ops.ts";
+import { activeCell, activePane, allCells, bringForward, openActive, openInNew } from "../../layout/ops.ts";
 import { mobileMatches } from "../../lib/device.ts";
+import { popoutMode } from "../../lib/popoutMode.ts";
 import { closeNavDrawer } from "../../app/useNavDrawer.ts";
 import { reconnectSession } from "../../terminal/service.ts";
 import { agentOf } from "../../agents/registry.ts";
@@ -61,7 +62,14 @@ export function openSessionTerminal(name: string): void {
 }
 
 export function openSessionTerminalSplit(name: string): void {
-  useLayoutStore.getState().openTargetInNew({ content: { kind: "terminal", chat: false }, session: name });
+  const { layout, commit } = useLayoutStore.getState();
+  const target = { content: { kind: "terminal" as const, chat: false }, session: name };
+  const phone = mobileMatches();
+  // A minimal pop-out tab has one pane by design (openTargetInNew).
+  let next = popoutMode() === "popout" ? openActive(layout, target) : openInNew(layout, target, { mobile: phone });
+  // The terminal it has already can sit in a column that a phone hides.
+  if (phone) next = bringForward(next, layout.activeCellId);
+  commit(next);
   reconnectSession(name);
 }
 

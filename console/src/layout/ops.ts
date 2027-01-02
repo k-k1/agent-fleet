@@ -391,15 +391,24 @@ export function bringForward(l: Layout, wasActive: string): Layout {
   return { ...swapPanes(l, cell.id, front.id), activeCellId: cell.id };
 }
 
+/** Whether openInNew can take a cell without replacing what another one shows. */
+const hasRoom = (l: Layout, phone: boolean): boolean => {
+  if (allCells(l).some((c) => !c.views.length)) return true;
+  if (!phone) return l.cols.length < MAX_COLS || l.cols.some((c) => c.cells.length < 2);
+  const col = l.cols.find((c) => c.cells.some((g) => g.id === l.activeCellId)) || l.cols[0];
+  return col.cells.length < 2;
+};
+
 /** Shows a project's pane with the conversation of its coordinator. The session's own views leave
  *  mirrors leave the layout, since the pane gives way to them: one is turned into the project's pane
  *  where there is none yet, so the conversation stays where it was read. Its raw terminals stay.
- *  A raw terminal is not replaced either. `managed` sessions have no terminal. `phone` brings the pane into the only column a phone shows. */
+ *  A raw terminal is kept too while there is room beside it; otherwise, or in a window of `single`
+ *  pane, opening the project is the ordinary replacement of the active pane. `managed` sessions have no terminal. `phone` brings the pane into the only column a phone shows. */
 export function openProjectPane(
   l: Layout,
   projectId: string,
   coordinator: string,
-  { split = false, phone = false, managed = false }: { split?: boolean; phone?: boolean; managed?: boolean } = {},
+  { split = false, phone = false, managed = false, single = false }: { split?: boolean; phone?: boolean; managed?: boolean; single?: boolean } = {},
 ): Layout {
   const target: OpenTarget = { content: { kind: "project", projectId }, session: null };
   const own = coordinator
@@ -424,7 +433,7 @@ export function openProjectPane(
     const at = { content: target.content };
     const front = activeView(next);
     const raw = !!coordinator && front?.content.kind === "terminal" && front.session === coordinator;
-    next = split || raw ? openInNew(next, at, { mobile: phone }) : openActive(next, at);
+    next = split || (raw && !single && hasRoom(next, phone)) ? openInNew(next, at, { mobile: phone }) : openActive(next, at);
   }
   return phone ? bringForward(next, l.activeCellId) : next;
 }

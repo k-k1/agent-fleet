@@ -19,6 +19,7 @@ const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { foldScopeKey, setFoldScope } = await import("../../lib/foldStore.ts");
 const { openSessionByName, PROJECTS_WAIT_MS } = await import("../../lib/sessionDeepLink.ts");
 const { ownCell } = await import("../sessions/shown.ts");
+const { setPopoutMode } = await import("../../lib/popoutMode.ts");
 const { SessionMenu } = await import("../sessions/SessionMenu.tsx");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
@@ -130,11 +131,60 @@ describe("opening a coordinator by name", () => {
     expect(shape()).toEqual([["lead"], ["project:prj_1"]]);
   });
 
+  it("keeps a pop-out's one pane", () => {
+    setPopoutMode("popout");
+    set(layout("split", 0, [terminal("p0", "lead", false)]));
+    open.openSessionFromList(lead, false, true);
+    expect(shape()).toEqual([["project:prj_1"]]);
+    setPopoutMode(null);
+  });
+
+  it("replaces only the raw terminal itself when no pane is free", () => {
+    const cells = [terminal("p0", "lead", false), terminal("p1", "former"), terminal("p2", "a"), terminal("p3", "b")];
+    set({
+      version: 3, mode: "split", activeCellId: "g0", colRatios: [0.25, 0.25, 0.25, 0.25],
+      cols: cells.map((v, i) => ({ id: "c" + i, rowRatio: 0.5, cells: [0, 1].map((j) => ({
+        id: j ? "h" + i : "g" + i, selectedViewId: j ? "q" + i : v.id, views: [j ? terminal("q" + i, "x" + i) : v],
+      })) })),
+    });
+    open.openSessionFromList(lead, false, true);
+    expect(shape()).toEqual([["project:prj_1"], ["x0"], ["former"], ["x1"], ["a"], ["x2"], ["b"], ["x3"]]);
+  });
+
   it("takes a hidden tab of the session too", () => {
     set(layout("tabs", 0, [file("p0"), terminal("p1", "lead")]));
     openProject("prj_1");
     expect(shape()).toEqual([["file", "project:prj_1"]]);
     expect(activeKind()).toBe("project");
+  });
+});
+
+const onPhone = () =>
+  vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList);
+
+describe("on a phone", () => {
+  it("does not take another session's pane to keep the raw terminal", () => {
+    const phone = onPhone();
+    set({
+      version: 3, mode: "split", activeCellId: "g0", colRatios: [1],
+      cols: [{ id: "c0", rowRatio: 0.5, cells: [
+        { id: "g0", selectedViewId: "p0", views: [terminal("p0", "lead", false)] },
+        { id: "g1", selectedViewId: "p1", views: [terminal("p1", "former")] },
+      ] }],
+    });
+    open.openSessionFromList(lead, false, true);
+    expect(shape()).toEqual([["project:prj_1"], ["former"]]);
+    phone.mockRestore();
+  });
+
+  it("brings the conversation's terminal forward from a hidden column", () => {
+    set(layout("split", 0, [{ ...file("p0"), content: { kind: "project", projectId: "prj_1" } }], [terminal("p1", "lead", false)]));
+    const phone = onPhone();
+    open.openSessionTerminalSplit("lead");
+    const l = useLayoutStore.getState().layout;
+    expect(l.cols[0].cells[0].views[0]).toMatchObject({ session: "lead", content: { kind: "terminal", chat: false } });
+    expect(l.activeCellId).toBe(l.cols[0].cells[0].id);
+    phone.mockRestore();
   });
 });
 
