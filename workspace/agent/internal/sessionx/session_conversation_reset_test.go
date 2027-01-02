@@ -54,7 +54,7 @@ func newResetEnv(t *testing.T) *resetEnv {
 	}
 	resetPane.alive = func(session.Meta) bool { return !e.stopped }
 	resetPane.blocker = func(session.Meta) string { return e.blocked }
-	resetPane.typeIn = func(_ session.Meta, command string) (bool, error) {
+	resetPane.typeIn = func(_ session.Meta, command string, _ func() bool) (bool, error) {
 		e.typed = append(e.typed, command)
 		return e.onType()
 	}
@@ -216,7 +216,7 @@ func TestTheEnterOfAResetNeedsTheCommandAlone(t *testing.T) {
 	var read bool
 	var did []string
 	resetKeys.pane = func(string) string { return "%1" }
-	resetKeys.blocker = func(session.Meta) string { return "" }
+	resetKeys.blocker = func(session.Meta, string) string { return "" }
 	resetKeys.state = func(session.Meta) string { return state }
 	resetKeys.pause = func(string) {}
 	resetKeys.screen = func(string) (string, bool) {
@@ -237,14 +237,76 @@ func TestTheEnterOfAResetNeedsTheCommandAlone(t *testing.T) {
 		{"unreadable", "", "idle", false, []string{"text"}},
 		{"more in the box", box("/clear and this"), "idle", true, []string{"text"}},
 		{"a dialog instead of the box", "Do you want to proceed?\n\u276f 1. Yes\n", "idle", true, []string{"text"}},
-		{"a permission asked", box("/clear"), "permission", true, []string{"text", "erase"}},
+		{"a permission asked", box("/clear"), "permission", true, []string{"text"}},
 	} {
 		screen, state, read, did = tc.screen, tc.state, tc.read, nil
-		typed, _ := typeReset(m, "/clear")
+		typed, _ := typeReset(m, "/clear", func() bool { return true })
 		if !slices.Equal(did, tc.want) || typed != slices.Contains(tc.want, "enter") {
 			t.Errorf("%s: did %q, typed %v", tc.name, did, typed)
 		}
 		release := HoldTyping(m.Name) // free again
 		release()
+	}
+}
+
+// A command typed by hand is reported while the member's confirmation is being carried out: the
+// conversation confirmed is gone, and nothing is typed into the next one.
+func TestAReportThatArrivesMeanwhileStopsTheReset(t *testing.T) {
+	e := newResetEnv(t)
+	e.want(true, resetReady, "", 0)
+	take := e.onType
+	resetPane.blocker = func(session.Meta) string {
+		take()
+		writeLog(t, e.cfg, clearedSID, "said since")
+		return ""
+	}
+	e.want(false, resetRefused, resetChanged, 0)
+}
+
+// The pane is chosen once the keys are held out, and the conversation is read again before the text
+// and before the Enter.
+func TestTheTypingOfAResetHoldsToOnePaneAndOneConversation(t *testing.T) {
+	rule := strings.Repeat("\u2500", 40)
+	composer := rule + "\n\u276f /clear\n" + rule + "\n  \u23f5\u23f5 bypass permissions on (shift+tab to cycle)\n"
+	m := session.Meta{Name: "typing2", Kind: session.KindClaude, Dir: t.TempDir()}
+	old := resetKeys
+	t.Cleanup(func() { resetKeys = old })
+	active := "%1"
+	var did []string
+	note := func(s string) { did = append(did, s) }
+	resetKeys.pane = func(string) string { return active }
+	resetKeys.blocker = func(_ session.Meta, pane string) string { note("look " + pane); return "" }
+	resetKeys.state = func(session.Meta) string { return "idle" }
+	resetKeys.pause = func(string) {}
+	resetKeys.screen = func(pane string) (string, bool) { note("read " + pane); return composer, true }
+	resetKeys.text = func(pane, _ string) error { note("text " + pane); return nil }
+	resetKeys.enter = func(pane string) error { note("enter " + pane); return nil }
+	resetKeys.erase = func(pane string) error { note("erase " + pane); return nil }
+
+	// The member's keys are being written; the active pane changes before the reset gets its turn.
+	release := HoldTyping(m.Name)
+	done := make(chan struct{})
+	go func() { _, _ = typeReset(m, "/clear", func() bool { return true }); close(done) }()
+	time.Sleep(20 * time.Millisecond)
+	active = "%2"
+	release()
+	<-done
+	if want := []string{"look %2", "text %2", "read %2", "enter %2"}; !slices.Equal(did, want) {
+		t.Errorf("did %q", did)
+	}
+
+	for _, tc := range []struct {
+		changesAfter int
+		want         []string
+	}{
+		{0, []string{"look %2"}},
+		{1, []string{"look %2", "text %2", "read %2", "erase %2"}},
+	} {
+		did = nil
+		asked := 0
+		_, err := typeReset(m, "/clear", func() bool { asked++; return asked <= tc.changesAfter })
+		if !errors.Is(err, errResetChanged) || !slices.Equal(did, tc.want) {
+			t.Errorf("changed after %d looks: %v, did %q", tc.changesAfter, err, did)
+		}
 	}
 }

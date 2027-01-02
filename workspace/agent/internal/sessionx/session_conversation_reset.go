@@ -69,8 +69,8 @@ var resetPane = struct {
 	alive func(m session.Meta) bool
 	// blocker is why nothing may be typed now, "" when the session waits at an empty input box.
 	blocker func(m session.Meta) string
-	typeIn  func(m session.Meta, command string) (typed bool, err error)
-}{alive: SessionAlive, blocker: terminalResetBlocker, typeIn: typeReset}
+	typeIn  func(m session.Meta, command string, same func() bool) (typed bool, err error)
+}{alive: SessionAlive, blocker: resetBlocker, typeIn: typeReset}
 
 // HandleProjectResetConversation is POST /projects/reset-conversation, signed as the member's.
 func HandleProjectResetConversation(w http.ResponseWriter, r *http.Request) {
@@ -152,9 +152,13 @@ func resetConversation(m session.Meta, check bool, confirmed string) conversatio
 		return res
 	}
 	empty, known := agent.ConversationEmpty(m)
+	// A command typed by hand can be reported at any moment: what was just read may be the next one.
+	same := func() bool { return agent.ConversationID(m) == before }
 	switch {
 	case !known:
 		return refuse(resetNotReady)
+	case !same():
+		return refuse(resetChanged)
 	case empty:
 		// A second press, or another tab's: the first one did it.
 		res.Outcome = resetDone
@@ -167,11 +171,14 @@ func resetConversation(m session.Meta, check bool, confirmed string) conversatio
 		log.Printf("reset the conversation of %s: %v", m.Name, err)
 		return refuse(resetNotReady)
 	}
-	typed, err := resetPane.typeIn(m, agent.ResetCommand())
+	typed, err := resetPane.typeIn(m, agent.ResetCommand(), same)
 	if err != nil {
 		log.Printf("reset the conversation of %s: %v", m.Name, err)
 		if !typed {
 			_ = agent.NoteResetTyped(m, "")
+			if errors.Is(err, errResetChanged) {
+				return refuse(resetChanged)
+			}
 			return refuse(resetNotReady)
 		}
 	}
@@ -189,7 +196,12 @@ func resetConversation(m session.Meta, check bool, confirmed string) conversatio
 	}
 }
 
-func terminalResetBlocker(m session.Meta) string {
+// resetBlocker is terminalResetBlocker of the session's active pane.
+func resetBlocker(m session.Meta) string {
+	return terminalResetBlocker(m, tmuxx.SessionPaneID(session.TmuxName(m.Name)))
+}
+
+func terminalResetBlocker(m session.Meta, pane string) string {
 	switch state := DriveState(m, true, false); {
 	case state == "question" || state == "plan" || state == "permission":
 		return resetAsking
@@ -198,8 +210,6 @@ func terminalResetBlocker(m session.Meta) string {
 	case state != "idle":
 		return resetNotReady
 	}
-	tn := session.TmuxName(m.Name)
-	pane := tmuxx.SessionPaneID(tn)
 	if pane == "" || !tmuxx.ClaudeMainComposer(tmuxx.CapturePaneID(pane)) {
 		return resetNotReady
 	}
@@ -229,7 +239,10 @@ func HoldTyping(name string) (release func()) {
 	return g.RUnlock
 }
 
-var errResetBlocked = errors.New("the session no longer waits at an empty input box")
+var (
+	errResetBlocked = errors.New("the session no longer waits at an empty input box")
+	errResetChanged = errors.New("the conversation changed while the reset was typed")
+)
 
 // resetKeys is what a reset does to a pane; a test seam.
 var resetKeys = struct {
@@ -237,7 +250,7 @@ var resetKeys = struct {
 	screen       func(pane string) (string, bool)
 	text         func(pane, s string) error
 	enter, erase func(pane string) error
-	blocker      func(m session.Meta) string
+	blocker      func(m session.Meta, pane string) string
 	state        func(m session.Meta) string
 	pause        func(name string)
 }{
@@ -256,19 +269,21 @@ var resetKeys = struct {
 }
 
 // typeReset types command and Enter. typed is false when certainly no Enter went in. Unlike an
-// ordinary send it presses no Enter it is not sure about: a screen it cannot read, a dialog that
-// opened, or anything else in the box leaves it unpressed.
-func typeReset(m session.Meta, command string) (typed bool, err error) {
-	pane := resetKeys.pane(m.Name)
-	if pane == "" {
-		return false, errResetBlocked
-	}
+// ordinary send it presses no key it is not sure about: a screen it cannot read, a dialog that
+// opened or anything else in the box leaves the Enter unpressed and the box as it is. same says the
+// session is still in the conversation the member confirmed.
+func typeReset(m session.Meta, command string, same func() bool) (typed bool, err error) {
 	g := typingGate(m.Name)
 	g.Lock()
 	defer g.Unlock()
 	defer holdBox(m.Name)()
-	if resetKeys.blocker(m) != "" {
+	// Chosen under the gate, and the one pane that is looked at and typed into.
+	pane := resetKeys.pane(m.Name)
+	if pane == "" || resetKeys.blocker(m, pane) != "" {
 		return false, errResetBlocked
+	}
+	if !same() {
+		return false, errResetChanged
 	}
 	if err := resetKeys.text(pane, command); err != nil {
 		return false, err
@@ -276,16 +291,18 @@ func typeReset(m session.Meta, command string) (typed bool, err error) {
 	resetKeys.pause(m.Name)
 	screen, read := resetKeys.screen(pane)
 	draft, _, box := claudeBox(screen)
-	alone := read && box && squashSpace(draft) == squashSpace(command)
 	state := resetKeys.state(m)
-	if !alone || !tmuxx.ClaudeMainComposer(screen) || state == "question" || state == "plan" || state == "permission" {
-		// Taken out only when it is certainly all the box holds; otherwise the next press finds a draft.
-		if alone {
-			if err := resetKeys.erase(pane); err != nil {
-				log.Printf("reset the conversation of %s: take the command out: %v", m.Name, err)
-			}
-		}
+	if !read || !box || squashSpace(draft) != squashSpace(command) || !tmuxx.ClaudeMainComposer(screen) ||
+		state == "question" || state == "plan" || state == "permission" {
+		// No key at all: nothing shows that the input box is what would get it.
 		return false, errResetBlocked
+	}
+	if !same() {
+		// The box takes keys and holds the command alone: it is taken out.
+		if err := resetKeys.erase(pane); err != nil {
+			log.Printf("reset the conversation of %s: take the command out: %v", m.Name, err)
+		}
+		return false, errResetChanged
 	}
 	return true, resetKeys.enter(pane)
 }
