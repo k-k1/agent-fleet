@@ -193,37 +193,45 @@ func (s *Service) handleSwitches(w http.ResponseWriter, _ *http.Request) {
 func (s *Service) handleSwitch(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		ServerID string `json:"serverId"`
-		On       bool   `json:"on"`
+		On       *bool  `json:"on"`
 		Listed   string `json:"listed"`
 	}
-	if !signed(w, r, &in) {
+	if !signed(w, r, &in) || !stated(w, in.On != nil) {
 		return
 	}
-	s.done(w, s.Switch(in.ServerID, in.On, in.Listed))
+	s.done(w, s.Switch(in.ServerID, *in.On, in.Listed))
 }
 
 func (s *Service) handleWords(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		ServerID string `json:"serverId"`
-		Words    string `json:"words"`
+		ServerID string  `json:"serverId"`
+		Words    *string `json:"words"`
 	}
-	if !signed(w, r, &in) {
+	if !signed(w, r, &in) || !stated(w, in.Words != nil) {
 		return
 	}
-	s.done(w, s.SetWords(in.ServerID, in.Words))
+	s.done(w, s.SetWords(in.ServerID, *in.Words))
 }
 
 func (s *Service) handleAllow(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		ServerID string `json:"serverId"`
 		Tool     string `json:"tool"`
-		Allow    bool   `json:"allow"`
+		Allow    *bool  `json:"allow"`
 		Listed   string `json:"listed"`
 	}
-	if !signed(w, r, &in) {
+	if !signed(w, r, &in) || !stated(w, in.Allow != nil) {
 		return
 	}
-	s.done(w, s.Allow(r.Context(), in.ServerID, in.Tool, in.Allow, in.Listed))
+	s.done(w, s.Allow(r.Context(), in.ServerID, in.Tool, *in.Allow, in.Listed))
+}
+
+// stated refuses a body that leaves out the value to set: absent must not read as "take back".
+func stated(w http.ResponseWriter, ok bool) bool {
+	if !ok {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "the value to set is missing")
+	}
+	return ok
 }
 
 // done answers a change that returns nothing.

@@ -3,9 +3,16 @@ package assistsrc
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin/memberorigintest"
 )
 
 func (e *env) server1(t *testing.T) SwitchView {
@@ -145,5 +152,115 @@ func TestUnreadableSwitchesAreNotReplaced(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(e.switchPath()); string(b) != "{" {
 		t.Errorf("the file was written: %q", b)
+	}
+}
+
+// A permission still being listed for does not undo one taken back, or a switch off and on again.
+func TestALateAllowDoesNotOverrideALaterChange(t *testing.T) {
+	for name, meanwhile := range map[string]func(e *env) error{
+		"taken back": func(e *env) error { return e.Allow(context.Background(), "cal", "search", false, "") },
+		"off and on": func(e *env) error {
+			if err := e.Switch("cal", false, ""); err != nil {
+				return err
+			}
+			return e.Switch("cal", true, e.server1(t).Listed)
+		},
+	} {
+		e := newEnv(t)
+		if err := e.Switch("cal", true, e.server1(t).Listed); err != nil {
+			t.Fatal(err)
+		}
+		listed := e.listedTool(t, "search")
+		var once sync.Once
+		e.fake.set(func() {
+			e.fake.onList = func() {
+				once.Do(func() {
+					if err := meanwhile(e); err != nil {
+						t.Errorf("%s: %v", name, err)
+					}
+				})
+			}
+		})
+		if err := e.Allow(context.Background(), "cal", "search", true, listed); !errors.Is(err, ErrNotOn) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if got := e.server1(t).Allowed; len(got) != 0 {
+			t.Errorf("%s: allowed = %v", name, got)
+		}
+	}
+}
+
+// Taking back what was never given writes nothing, and an entry that holds nothing goes.
+func TestNothingIsKeptForNothing(t *testing.T) {
+	e := newEnv(t)
+	for _, err := range []error{
+		e.Switch("gone", false, ""),
+		e.SetWords("gone", ""),
+		e.Allow(context.Background(), "gone", "search", false, ""),
+	} {
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := os.Stat(e.switchPath()); !os.IsNotExist(err) {
+		t.Errorf("a file was written: %v", err)
+	}
+	if err := e.SetWords("cal", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.SetWords("cal", ""); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(e.switchPath()); strings.Contains(string(b), "cal") {
+		t.Errorf("an empty entry stays: %s", b)
+	}
+	if err := e.Switch(strings.Repeat("a", maxServerID+1), false, ""); !errors.Is(err, ErrRequest) {
+		t.Errorf("a long id: %v", err)
+	}
+}
+
+// The sign-in and the tenant switch are looked at again as the consent is stored.
+func TestOnIsRefusedWhenItChangesBeforeItIsStored(t *testing.T) {
+	for want, change := range map[string]func(e *env){
+		ReasonSignIn:    func(e *env) { e.signIn = "another account" },
+		ReasonTenantOff: func(e *env) { e.on = false },
+	} {
+		e := newEnv(t)
+		listed := e.server1(t).Listed
+		servers, looks := e.Servers, 0
+		e.Servers = func() (map[string]mcpreg.SourceServer, error) {
+			all, err := servers()
+			// After the first look, which Switch takes before the lock.
+			if looks++; looks == 1 {
+				e.change(func() { change(e) })
+			}
+			return all, err
+		}
+		if err := e.Switch("cal", true, listed); reason(err) != want {
+			t.Errorf("%s: %v", want, err)
+		}
+		e.Servers = servers
+		e.change(func() { e.on, e.signIn = true, "" })
+		if v := e.server1(t); v.On {
+			t.Errorf("%s: stored on", want)
+		}
+	}
+}
+
+// A body that leaves a value out changes nothing.
+func TestTheValueToSetMustBeStated(t *testing.T) {
+	e := newEnv(t)
+	for path, h := range map[string]http.HandlerFunc{"switch": e.handleSwitch, "words": e.handleWords, "allow": e.handleAllow} {
+		for _, body := range []string{`{"serverId":"cal","tool":"search"}`, `{"serverId":"cal","tool":"search","on":null,"words":null,"allow":null}`} {
+			s := memberorigintest.Install(t)
+			req := httptest.NewRequest(http.MethodPost, "/assistant/servers/"+path, strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			s.Sign(req, []byte(body))
+			w := httptest.NewRecorder()
+			memberorigin.Require(MaxRequest, h).ServeHTTP(w, req)
+			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "bad_request") {
+				t.Errorf("%s %s = %d %s", path, body, w.Code, w.Body)
+			}
+		}
 	}
 }

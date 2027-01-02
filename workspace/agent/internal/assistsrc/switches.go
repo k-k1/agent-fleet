@@ -21,6 +21,8 @@ import (
 const (
 	maxWords   = 500 // runes
 	maxAllowed = 50  // tools of one server
+	// maxServerID is well past the ids the registry gives.
+	maxServerID = 128
 )
 
 // switchEntry is what the member decided about one server. It is kept while the server is off, so
@@ -79,26 +81,49 @@ func (s *Service) loadSwitchesLocked() (switchFile, error) {
 	return f, nil
 }
 
-// change applies fn to one server's entry. check, when given, runs under the lock first.
-func (s *Service) change(serverID string, check func() error, fn func(*switchEntry) error) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (e switchEntry) empty() bool { return !e.On && e.Words == "" && len(e.Allowed) == 0 }
+
+// change applies fn to one server's entry and drops an entry that holds nothing, so that taking
+// back what was never given writes nothing. check, when given, is the last look before the file is
+// published. Called with s.mu held.
+func (s *Service) changeLocked(serverID string, check func() error, fn func(*switchEntry) error) error {
 	f, err := s.loadSwitchesLocked()
 	if err != nil {
 		return err
 	}
-	if check != nil {
-		if err := check(); err != nil {
-			return err
-		}
-	}
-	e := f.Servers[serverID]
+	e, had := f.Servers[serverID]
 	if err := fn(&e); err != nil {
 		return err
 	}
-	f.Servers[serverID] = e
-	return writeJSONFile(s.switchPath(), f)
+	switch {
+	case !e.empty():
+		f.Servers[serverID] = e
+	case had:
+		delete(f.Servers, serverID)
+	default:
+		return nil
+	}
+	return writeJSONChecked(s.switchPath(), f, check)
 }
+
+func (s *Service) change(serverID string, check func() error, fn func(*switchEntry) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.changeLocked(serverID, check, fn)
+}
+
+// consent is change for the switch and for a permission taken back.
+func (s *Service) consent(serverID string, check func() error, fn func(*switchEntry) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.consents == nil {
+		s.consents = map[string]uint64{}
+	}
+	s.consents[serverID]++
+	return s.changeLocked(serverID, check, fn)
+}
+
+func validServerID(id string) bool { return id != "" && len(id) <= maxServerID }
 
 func switchView(v ServerView, srv mcpreg.SourceServer, e switchEntry) SwitchView {
 	bound := e.ServerHash == serverHash(srv.Def)
@@ -132,11 +157,11 @@ func (s *Service) Switches() ([]SwitchView, error) {
 // Switch turns a server on or off. On needs listed, the server as the screen named it (what its
 // vendor notice was about); off needs nothing, so that it works for a server that is gone.
 func (s *Service) Switch(serverID string, on bool, listed string) error {
-	if serverID == "" {
+	if !validServerID(serverID) {
 		return ErrRequest
 	}
 	if !on {
-		return s.change(serverID, nil, func(e *switchEntry) error { e.On = false; return nil })
+		return s.consent(serverID, nil, func(e *switchEntry) error { e.On = false; return nil })
 	}
 	if !s.allowed() {
 		return Failure(ReasonTenantOff)
@@ -149,7 +174,9 @@ func (s *Service) Switch(serverID string, on bool, listed string) error {
 		return err
 	}
 	hash := serverHash(srv.Def)
-	return s.change(serverID, nil, func(e *switchEntry) error {
+	// The tenant switch and the sign-in the screen showed are looked at again as it is stored.
+	last := func() error { return s.bound(serverID, hash, srv.SignIn) }
+	return s.consent(serverID, last, func(e *switchEntry) error {
 		// What was allowed of another definition says nothing about this one.
 		if e.ServerHash != hash {
 			e.Allowed = nil
@@ -163,7 +190,7 @@ func (s *Service) Switch(serverID string, on bool, listed string) error {
 // server's tools, so a secret is refused.
 func (s *Service) SetWords(serverID, words string) error {
 	words = strings.TrimSpace(words)
-	if serverID == "" {
+	if !validServerID(serverID) {
 		return ErrRequest
 	}
 	if utf8.RuneCountInString(words) > maxWords {
@@ -183,11 +210,11 @@ func (s *Service) SetWords(serverID, words string) error {
 // Allow lets a tool that declares nothing be read, or takes that back. listed is ToolView.Listed:
 // what is allowed is the definition the member saw, which the server must still list.
 func (s *Service) Allow(ctx context.Context, serverID, tool string, allow bool, listed string) error {
-	if serverID == "" || tool == "" || len(tool) > 200 {
+	if !validServerID(serverID) || tool == "" || len(tool) > 200 {
 		return ErrRequest
 	}
 	if !allow {
-		return s.change(serverID, nil, func(e *switchEntry) error { delete(e.Allowed, tool); return nil })
+		return s.consent(serverID, nil, func(e *switchEntry) error { delete(e.Allowed, tool); return nil })
 	}
 	srv, err := s.server(serverID)
 	if err != nil {
@@ -201,6 +228,7 @@ func (s *Service) Allow(ctx context.Context, serverID, tool string, allow bool, 
 	hash := serverHash(srv.Def)
 	s.mu.Lock()
 	f, err := s.loadSwitchesLocked()
+	since := s.consents[serverID]
 	s.mu.Unlock()
 	if err != nil {
 		return err
@@ -212,9 +240,9 @@ func (s *Service) Allow(ctx context.Context, serverID, tool string, allow bool, 
 	if err != nil {
 		return err
 	}
-	// The server, its sign-in and the switch may have changed while it was listed.
+	// The server, its sign-in and the consent may have changed while it was listed.
 	return s.change(serverID, func() error { return s.bound(serverID, hash, srv.SignIn) }, func(e *switchEntry) error {
-		if !e.On || e.ServerHash != hash {
+		if !e.On || e.ServerHash != hash || s.consents[serverID] != since {
 			return ErrNotOn
 		}
 		if _, ok := e.Allowed[tool]; !ok && len(e.Allowed) >= maxAllowed {
