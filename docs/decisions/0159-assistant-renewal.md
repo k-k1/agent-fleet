@@ -198,6 +198,10 @@ A suggestion opens a dialog of its own, not the Start hub seeded with the draft:
 
 A limit of the draft check: a draft is judged when its turn leaves the queue. One that lapses while a Managed driver waits for its writer or credential lock is still sent; the member has seen and started that text (#7665).
 
+## Note (2027-01-02): a draft is judged again at the write, Codex and Pi first (#7665)
+
+The limit of the draft check above is closed for the Codex and Pi managed drivers. They take a mark before the queue judges and ask it, from memory, right before the prompt is written. When a pause or anything the draft is judged from was stored or is being stored meanwhile, nothing is written: the input goes back to the head of the queue and is judged again once the change is through. The member's own input without a draft is not marked. An input whose mark stands goes out as before, a stop in that moment included. A change made by another process is not seen. Muse, the ACP runtimes, agy, opencode and lcpp keep the limit until the second part of #7665.
+
 ## Note (2027-01-02): choosing a source in the Console (#7644)
 
 The screen is in Settings > Assistant, over the routes of step 2. Two things were added to them: the list names the servers a source may use (id, name and why it is read on "New summary" only, nothing else of the definition), and the tool list keeps a tool that declares it writes, by name, so that the member sees why it is not offered. The saved source holds the statement that a tool only reads; the destination of the results is shown before the run and is not stored, since the first message and the main conversation name it when it changes.

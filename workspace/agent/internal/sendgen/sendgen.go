@@ -19,6 +19,7 @@ type count struct {
 var (
 	decisions count
 	writes    count
+	basis     count
 
 	mu sync.Mutex // guards ended alone, and no mark is judged under it
 	// ended is closed and replaced as a write ends.
@@ -32,23 +33,40 @@ func Decide() func() { return begin(&decisions) }
 // Write is for any write of the sources' store or results, a read's own bookkeeping included.
 func Write() func() { return begin(&writes) }
 
+// Basis is for a write of another store a draft's lapse is judged from. Only Now's marks count it:
+// what is held against All does not depend on those stores.
+func Basis() func() { return begin(&basis) }
+
 func begin(c *count) func() {
 	c.active.Add(1)
 	return func() {
 		// Counted before it stops being under way: whoever sees none under way sees it counted.
 		c.done.Add(1)
 		c.active.Add(-1)
-		mu.Lock()
-		defer mu.Unlock()
-		close(ended)
-		ended = make(chan struct{})
+		Notify()
 	}
+}
+
+// Notify wakes whoever waits on Changed.
+func Notify() {
+	mu.Lock()
+	defer mu.Unlock()
+	close(ended)
+	ended = make(chan struct{})
+}
+
+// Changed is closed as the next write ends, or at the next Notify. Take it before looking at what
+// is under way, so that an end in between is not missed.
+func Changed() <-chan struct{} {
+	mu.Lock()
+	defer mu.Unlock()
+	return ended
 }
 
 // Mark is what had been written when it was taken.
 type Mark struct {
-	decisions, writes uint64
-	all               bool
+	decisions, writes, basis uint64
+	all, draft               bool
 }
 
 // Decisions is what a read of one source is held against: the reads beside it write their results.
@@ -67,13 +85,24 @@ func take(ctx context.Context, all bool) (Mark, error) {
 			return Mark{}, err
 		}
 		if decisions.active.Load() == 0 && (!all || writes.active.Load() == 0) {
-			return Mark{decisions.done.Load(), writes.done.Load(), all}, nil
+			return Mark{decisions: decisions.done.Load(), writes: writes.done.Load(), all: all}, nil
 		}
 		select {
 		case <-next:
 		case <-ctx.Done():
 		}
 	}
+}
+
+// Now is a mark of everything a draft is judged from, for a caller that must not wait: a write under
+// way fails Stayed until it is through, and after that too.
+func Now() Mark {
+	return Mark{decisions: decisions.done.Load(), writes: writes.done.Load(), basis: basis.done.Load(), all: true, draft: true}
+}
+
+// UnderWay reports whether a write a mark of Now covers is being made.
+func UnderWay() bool {
+	return decisions.active.Load() != 0 || writes.active.Load() != 0 || basis.active.Load() != 0
 }
 
 // Stayed reports whether nothing the mark covers was written or is being written. It waits for
@@ -83,5 +112,8 @@ func (m Mark) Stayed() bool {
 	if decisions.active.Load() != 0 || decisions.done.Load() != m.decisions {
 		return false
 	}
-	return !m.all || writes.active.Load() == 0 && writes.done.Load() == m.writes
+	if m.all && (writes.active.Load() != 0 || writes.done.Load() != m.writes) {
+		return false
+	}
+	return !m.draft || basis.active.Load() == 0 && basis.done.Load() == m.basis
 }

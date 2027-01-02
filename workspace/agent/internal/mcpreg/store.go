@@ -25,6 +25,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cpurl"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 )
 
 // ErrNotFound is returned for an unknown id.
@@ -132,6 +133,7 @@ func readOptOut() (map[string]bool, error) {
 }
 
 func saveOptOut(ids map[string]bool) error {
+	defer sendgen.Basis()() // a draft is judged from which servers are on
 	list := make([]string, 0, len(ids))
 	for id, on := range ids {
 		if on {
