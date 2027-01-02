@@ -39,10 +39,13 @@ func memberZone() *time.Location {
 	return time.Local
 }
 
-// listWire is the answer of GET /assistant/sources. Enabled is the tenant switch.
+// listWire is the answer of GET /assistant/sources. Enabled is the tenant switch, Servers what a
+// new source may name: null, with ServersUnread, when the server definitions could not be read.
 type listWire struct {
-	Sources []View `json:"sources"`
-	Enabled bool   `json:"enabled"`
+	Sources       []View       `json:"sources"`
+	Servers       []ServerView `json:"servers"`
+	ServersUnread bool         `json:"serversUnread,omitempty"`
+	Enabled       bool         `json:"enabled"`
 }
 
 // toolsWire is the answer of POST /assistant/sources/tools.
@@ -65,13 +68,25 @@ func HandleSave(w http.ResponseWriter, r *http.Request) { agent.handleSave(w, r)
 // HandleDelete is POST /assistant/sources/delete {"id"}.
 func HandleDelete(w http.ResponseWriter, r *http.Request) { agent.handleDelete(w, r) }
 
+// handleList shows what is saved even when the server definitions cannot be read: the member can
+// still see and delete it. Both halves of the answer come from one reading of the definitions.
 func (s *Service) handleList(w http.ResponseWriter, _ *http.Request) {
-	list, err := s.List()
+	// The arguments can hold what the member would not want kept by a cache.
+	w.Header().Set("Cache-Control", "no-store")
+	servers, serr := s.Servers()
+	list, err := s.shown(servers)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, listWire{Sources: list, Enabled: s.allowed()})
+	out := listWire{Sources: list, Enabled: s.allowed()}
+	if serr != nil {
+		s.logf("the servers could not be read: %v", serr)
+		out.ServersUnread = true
+	} else {
+		out.Servers = offered(servers)
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
 // signed decodes the body of a request that carries the member's mark.
@@ -89,11 +104,12 @@ func signed(w http.ResponseWriter, r *http.Request, into any) bool {
 func (s *Service) handleTools(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		ServerID string `json:"serverId"`
+		Listed   string `json:"listed"`
 	}
 	if !signed(w, r, &in) {
 		return
 	}
-	tools, err := s.Tools(r.Context(), in.ServerID)
+	tools, err := s.Tools(r.Context(), in.ServerID, in.Listed)
 	if err != nil {
 		s.fail(w, err)
 		return
