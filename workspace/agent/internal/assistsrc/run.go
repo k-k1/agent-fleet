@@ -71,13 +71,17 @@ type pendingRun struct {
 // to a fixed length, and one with a secret in it is not shown.
 type RunResult struct {
 	RunID string `json:"runId"`
-	// Args are the arguments that were sent, placeholders filled in.
-	Args        json.RawMessage `json:"args"`
-	KeyedBy     string          `json:"keyedBy"`
-	Records     []Preview       `json:"records"`
-	Truncated   bool            `json:"truncated,omitempty"`
-	Declared    string          `json:"declared"`
-	RefreshOnly string          `json:"refreshOnly,omitempty"`
+	// Args are the arguments that were sent, placeholders filled in. ArgsText is the same as a
+	// string: a browser rounds a long number of Args when it parses the answer.
+	Args     json.RawMessage `json:"args"`
+	ArgsText string          `json:"argsText"`
+	// Version names the tool's definition the call was made with (ToolView.Version).
+	Version     string    `json:"version"`
+	KeyedBy     string    `json:"keyedBy"`
+	Records     []Preview `json:"records"`
+	Truncated   bool      `json:"truncated,omitempty"`
+	Declared    string    `json:"declared"`
+	RefreshOnly string    `json:"refreshOnly,omitempty"`
 }
 
 // Preview is one record as shown.
@@ -319,7 +323,7 @@ func (s *Service) Run(ctx context.Context, in Call) (RunResult, error) {
 	p.result = Result{Text: a.Text, Structured: a.Structured, KeyedBy: keyedBy, Records: recs,
 		Truncated: truncated, ReadAt: s.now().Unix(), Gen: rand.Text()}
 	p.at = s.now()
-	out := RunResult{Args: args, KeyedBy: keyedBy, Records: []Preview{}, Truncated: truncated,
+	out := RunResult{Args: args, ArgsText: string(args), Version: p.toolHash, KeyedBy: keyedBy, Records: []Preview{}, Truncated: truncated,
 		Declared: mode, RefreshOnly: refreshOnly(srv.Def)}
 	for _, r := range recs {
 		out.Records = append(out.Records, s.preview(r))
@@ -476,12 +480,8 @@ type ServerView struct {
 	RefreshOnly string `json:"refreshOnly,omitempty"`
 }
 
-// Offered lists the servers a source may name, by name.
-func (s *Service) Offered() ([]ServerView, error) {
-	all, err := s.Servers()
-	if err != nil {
-		return nil, err
-	}
+// offered lists the servers a source may name, by name.
+func offered(all map[string]mcpreg.SourceServer) []ServerView {
 	out := []ServerView{}
 	for id, srv := range all {
 		out = append(out, ServerView{ID: id, Name: srv.Def.Name, RefreshOnly: refreshOnly(srv.Def)})
@@ -489,13 +489,16 @@ func (s *Service) Offered() ([]ServerView, error) {
 	slices.SortFunc(out, func(a, b ServerView) int {
 		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.ID, b.ID))
 	})
-	return out, nil
+	return out
 }
 
 // ToolView is one tool of a server as the member picks from it.
 type ToolView struct {
 	Name     string `json:"name"`
 	Declared string `json:"declared"`
+	// Version names the definition as listed, so that a screen can tell that a run was made with
+	// another one than it shows.
+	Version string `json:"version,omitempty"`
 	// InputSchema is the server's own, for the form of the arguments.
 	InputSchema json.RawMessage `json:"inputSchema,omitempty"`
 }
@@ -526,7 +529,11 @@ func (s *Service) Tools(ctx context.Context, serverID string) ([]ToolView, error
 			InputSchema json.RawMessage `json:"inputSchema"`
 		}
 		_ = json.Unmarshal(def, &t)
-		out = append(out, ToolView{Name: name, Declared: toolMode(def), InputSchema: t.InputSchema})
+		version := ""
+		if b, err := canonical(def); err == nil {
+			version = digest(b)
+		}
+		out = append(out, ToolView{Name: name, Declared: toolMode(def), Version: version, InputSchema: t.InputSchema})
 	}
 	return out, nil
 }

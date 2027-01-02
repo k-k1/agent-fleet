@@ -8,6 +8,8 @@ const calls: { url: string; body: string }[] = [];
 let list: () => Response;
 let tools: () => Response | Promise<Response>;
 let run: () => Response | Promise<Response>;
+let voice: () => Response;
+let remove: () => Response | Promise<Response>;
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "Content-Type": "application/json" } });
 vi.stubGlobal(
   "fetch",
@@ -18,8 +20,8 @@ vi.stubGlobal(
     if (url.endsWith("sources/tools")) return tools();
     if (url.endsWith("sources/run")) return run();
     if (url.endsWith("sources/save")) return json({});
-    if (url.endsWith("sources/delete")) return new Response(null, { status: 204 });
-    if (url.includes("api/assistant/voice")) return json({ seen: true, to: { kind: "claude", route: "anthropic-subscription" } });
+    if (url.endsWith("sources/delete")) return remove();
+    if (url.includes("api/assistant/voice")) return voice();
     return json({});
   }),
 );
@@ -39,6 +41,7 @@ const offered = [
   { name: "search", declared: "undeclared" },
   { name: "send", declared: "writes" },
 ];
+const big = `{"day":"{{today}}","id":12345678901234567890}`;
 const ran = { runId: "r1", args: {}, keyedBy: "result", declared: "read", records: [{ key: "a", text: "<a href=x>Standup</a>" }, { key: "b", withheld: true }] };
 
 let root: Root;
@@ -83,6 +86,8 @@ beforeEach(() => {
   list = () => json({ enabled: true, servers, sources: [] });
   tools = () => json({ tools: offered });
   run = () => json(ran);
+  voice = () => json({ seen: true, to: { kind: "claude", route: "anthropic-subscription" } });
+  remove = () => new Response(null, { status: 204 });
   useWorkspaceStore.setState({ state: "running" });
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
@@ -183,7 +188,8 @@ describe("MCP sources", () => {
   });
 
   it("shows nothing for an Agent without the routes, and no form for one that names no servers", async () => {
-    list = () => json({ error: { code: "not_found" } }, 404);
+    // What Go's mux answers for a route it does not have.
+    list = () => new Response("404 page not found\n", { status: 404, headers: { "Content-Type": "text/plain" } });
     await mount();
     expect(host.textContent).toBe("");
     act(() => root.unmount());
@@ -192,5 +198,97 @@ describe("MCP sources", () => {
     await mount();
     expect(host.textContent).toContain("Update the workspace");
     expect(button("Add a source")).toBeUndefined();
+  });
+
+  const openForm = async (tool = "events") => {
+    await press("Add a source");
+    await choose(0, "cal");
+    await choose(1, tool);
+  };
+
+  it("saves the latest run of a stopped source, with its long number and placeholder as saved", async () => {
+    list = () => json({ enabled: true, servers, sources: [{ ...saved, args: { day: "{{today}}" }, argsText: big }] });
+    let n = 0;
+    run = () => json({ ...ran, runId: `r${++n}` });
+    await mount();
+    expect(host.textContent).toContain("12345678901234567890");
+    await press("Run again");
+    await press("Run once");
+    await press("Run once");
+    await press("Save as a source");
+    expect(posted("run")[1]).toContain(`"args":${big}`);
+    expect(posted("save")).toEqual([`{"runId":"r2","serverId":"cal","tool":"events","readOnly":false,"args":${big}}`]);
+  });
+
+  it("does not run while the destination is unknown, and drops a preview when it changes", async () => {
+    voice = () => json({ error: { code: "x" } }, 500);
+    await mount();
+    await openForm();
+    expect(button("Run once")!.disabled).toBe(true);
+    voice = () => json({ seen: true, to: { kind: "claude", route: "anthropic-subscription" } });
+    await press("Try again");
+    await press("Run once");
+    expect(host.textContent).toContain("Standup");
+    voice = () => json({ seen: true, to: { kind: "codex", route: "openai-api" } });
+    await press("Save as a source");
+    expect(posted("save")).toEqual([]);
+    expect(host.textContent).not.toContain("Standup");
+    expect(host.textContent).toContain("has changed");
+  });
+
+  it("takes the statement back when the arguments change", async () => {
+    await mount();
+    await openForm("search");
+    await act(async () => host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+    await write('{"q":1}');
+    expect(host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(false);
+    expect(button("Run once")!.disabled).toBe(true);
+  });
+
+  it("lists the tools again when the definition is not the one shown", async () => {
+    tools = () => json({ tools: [{ name: "events", declared: "read", version: "v1" }] });
+    run = () => json({ ...ran, version: "v2" });
+    await mount();
+    await openForm();
+    await press("Run once");
+    expect(posted("tools")).toHaveLength(2);
+    expect(button("Save as a source")).toBeUndefined();
+    expect(host.textContent).toContain("definition changed");
+  });
+
+  it("writes out control characters and does not offer a name the Agent refuses", async () => {
+    const long = "t".repeat(201);
+    tools = () => json({ tools: [{ name: "a\u202Eb", declared: "read" }, { name: long, declared: "read" }] });
+    await mount();
+    await press("Add a source");
+    await choose(0, "cal");
+    const options = [...host.querySelectorAll("select")[1]!.querySelectorAll("option")];
+    expect(options[1]!.textContent).toContain("\\u{202e}");
+    expect(options[1]!.textContent).not.toContain("\u202E");
+    expect(options[1]!.value).toBe("a\u202Eb");
+    expect(options[2]!.disabled).toBe(true);
+  });
+
+  it("does not let a late delete close another row's form", async () => {
+    const other = { ...saved, id: "s2", server: "mail" };
+    list = () => json({ enabled: true, servers, sources: [saved, other] });
+    let done!: (r: Response) => void;
+    remove = () => new Promise((r) => (done = r));
+    await mount();
+    await press("Run again");
+    await press("Delete");
+    await act(async () => [...document.querySelectorAll("button")].filter((b) => b.textContent === "Delete").at(-1)!.click());
+    await act(async () => [...host.querySelectorAll("button")].filter((b) => b.textContent === "Run again")[1]!.click());
+    await act(async () => done(new Response(null, { status: 204 })));
+    await tick();
+    expect(host.querySelector(".asstsrc-form")).not.toBeNull();
+  });
+
+  it("keeps the rows deletable when the servers could not be read", async () => {
+    list = () => json({ enabled: true, servers: null, serversUnread: true, sources: [saved] });
+    await mount();
+    expect(host.textContent).toContain("could not be read");
+    expect(button("Delete")!.disabled).toBe(false);
+    expect(button("Run again")).toBeUndefined();
   });
 });

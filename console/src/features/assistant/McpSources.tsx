@@ -3,7 +3,7 @@
 // text, cut, never as a link. Arguments and results can hold secrets: they live in this component's
 // state only, and go to the Agent in a request body.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { api, apiJSON, errText } from "../../core/api/client.ts";
+import { api, apiJSON, errText, raw } from "../../core/api/client.ts";
 import type { ApiError } from "../../core/api/client.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { getFoldScopeRev, subscribeFoldScope } from "../../lib/foldStore.ts";
@@ -21,6 +21,8 @@ export interface McpSource {
   server: string;
   tool: string;
   args?: unknown;
+  /** args as the Agent wrote it: parsing rounds a long number. */
+  argsText?: string;
   readOnly?: boolean;
   stopped?: string;
   last?: string;
@@ -36,20 +38,25 @@ interface Offered {
 
 interface Listed {
   sources: McpSource[];
-  /** Absent from an Agent that cannot say which servers a source may name. */
-  servers?: Offered[];
+  /** Absent from an Agent that cannot say which servers a source may name, and null from one that
+   *  could not read them (serversUnread). */
+  servers?: Offered[] | null;
+  serversUnread?: boolean;
   enabled: boolean;
 }
 
 interface Tool {
   name: string;
   declared: string;
+  version?: string;
   inputSchema?: unknown;
 }
 
 interface Ran {
   runId: string;
   args: unknown;
+  argsText?: string;
+  version?: string;
   keyedBy: string;
   records: { key: string; text?: string; withheld?: boolean }[];
   truncated?: boolean;
@@ -57,11 +64,40 @@ interface Ran {
   refreshOnly?: string;
 }
 
+/** Who receives the results: not known (yet, or it could not be asked), nobody now, or a name. */
+interface Dest {
+  state: "unknown" | "none" | "to";
+  name: string;
+}
+const UNKNOWN: Dest = { state: "unknown", name: "" };
+const destKey = (d: Dest): string => `${d.state}:${d.name}`;
+
+async function readDest(): Promise<Dest> {
+  const v = await assistantVoice().catch(() => null);
+  if (!v || !("seen" in v) || v.checking) return UNKNOWN;
+  return v.to ? { state: "to", name: destinationName(v.to) } : { state: "none", name: "" };
+}
+
 const NAME = 200;
 const TEXT = 2001;
 const SCHEMA = 4000;
 
-const cut = (s: string, n: number): string => (s.length > n ? s.slice(0, n) + "…" : s);
+/** Another party's text as it is drawn: a control or an invisible character would reorder or hide the
+ *  words around it, so it is written out. A request is made with the original. */
+const visible = (s: string, lines = false): string =>
+  s.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (c) => (lines && (c === "\n" || c === "\t") ? c : `\\u{${c.codePointAt(0)!.toString(16)}}`));
+
+/** The first n code points. */
+const cut = (s: string, n: number): string => {
+  const head = Array.from(s.slice(0, 2 * n + 2));
+  return head.length > n ? head.slice(0, n).join("") + "…" : s;
+};
+
+const shown = (s: string): string => cut(visible(s), NAME);
+const block = (s: string, n: number): string => cut(visible(s, true), n);
+/** For a name inside a sentence or an option, where no element can set it apart. */
+const isolate = (s: string): string => `\u2068${shown(s)}\u2069`;
+
 const json = (v: unknown, space?: number): string => JSON.stringify(v ?? {}, null, space);
 
 /** The words for why a call, a save or a source stopped. The Agent sends a code, never a server's text. */
@@ -74,6 +110,11 @@ const failure = (e: ApiError): string =>
 const takeLost = (el: HTMLElement | null) => {
   if (el && (document.activeElement === null || document.activeElement === document.body)) el.focus();
 };
+
+const argsOf = (x: { args?: unknown; argsText?: string }): string => x.argsText ?? json(x.args);
+
+/** The Agent refuses a longer tool name. */
+const tooLong = (name: string): boolean => new TextEncoder().encode(name).length > 200;
 
 /** The request's body with the arguments as typed, so that a long number is not rounded on the way. */
 const body = (head: object, args: string): string => `${JSON.stringify(head).slice(0, -1)},"args":${args.trim() || "{}"}}`;
@@ -101,63 +142,84 @@ function Of({ running }: { running: boolean }) {
   const confirm = useConfirm();
   // undefined: loading, null: not readable, false: an Agent without the routes.
   const [listed, setListed] = useState<Listed | null | undefined | false>(undefined);
-  const [to, setTo] = useState("");
+  const [dest, setDest] = useState<Dest | null>(null); // null: being asked
+  const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState<{ source?: McpSource; n: number } | null>(null);
   const [error, setError] = useState("");
   const [deleting, setDeleting] = useState("");
   const add = useRef<HTMLButtonElement>(null);
+  const section = useRef<HTMLElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  const loads = useRef(0);
   const gone = useRef(false);
 
+  // Not through api(): it keeps a tagged answer for the whole tab, and the list holds arguments.
   const load = useCallback(async () => {
-    const r = await api("api/assistant/sources").catch(() => null);
-    if (gone.current) return;
-    if (r && Array.isArray(r.sources)) setListed(r as Listed);
-    else setListed(r?.error?.status === 404 ? false : null);
+    const seq = ++loads.current;
+    const res = await raw("api/assistant/sources", { cache: "no-store" }).catch(() => null);
+    const r: unknown = res?.ok ? await res.json().catch(() => null) : null;
+    // An older answer must not put back what a newer one no longer has.
+    if (gone.current || seq !== loads.current) return;
+    if (r && Array.isArray((r as Listed).sources)) setListed(r as Listed);
+    else setListed(res?.status === 404 ? false : null);
+  }, []);
+  const askDest = useCallback(async () => {
+    const d = await readDest();
+    if (!gone.current) setDest(d);
+    return d;
   }, []);
   useEffect(() => {
     gone.current = false;
     if (running) {
       void load();
-      void assistantVoice()
-        .catch(() => null)
-        .then((v) => !gone.current && v && "to" in v && v.to && setTo(destinationName(v.to)));
+      void askDest();
     }
     return () => {
       gone.current = true;
     };
-  }, [running, load]);
+  }, [running, load, askDest]);
 
   const remove = async (s: McpSource) => {
     const yes = await confirm({
       title: tr("asst.src.delete_title"),
-      body: tr("asst.src.delete_body", { server: cut(s.server, NAME), tool: cut(s.tool, NAME) }),
+      body: tr("asst.src.delete_body", { server: isolate(s.server), tool: isolate(s.tool) }),
       confirmLabel: tr("asst.src.delete"),
       danger: true,
     });
     if (!yes || gone.current) return;
+    const at = (listed || null)?.sources.findIndex((x) => x.id === s.id) ?? 0;
     setDeleting(s.id);
     setError("");
     const r = await apiJSON("api/assistant/sources/delete", "POST", { id: s.id }).catch(() => ({ error: {} as ApiError }));
     if (gone.current) return;
     // One that another tab has deleted is gone, which is what was asked.
     if (r?.error && r.error.code !== "assistant_source_not_found") setError(failure(r.error));
-    if (editing?.source?.id === s.id) setEditing(null);
+    setEditing((cur) => (cur?.source?.id === s.id ? null : cur));
     await load();
     setDeleting("");
-    // The row went with its button.
-    setTimeout(() => takeLost(add.current), 0);
+    // The row went with its button: the next one's, else the one before it.
+    setTimeout(() => {
+      const rows = section.current?.querySelectorAll<HTMLElement>("[data-delete]");
+      takeLost(rows?.[Math.min(at, rows.length - 1)] ?? add.current ?? heading.current);
+    }, 0);
   };
 
+  const open = (source: McpSource | undefined, from: HTMLElement) => {
+    opener.current = from;
+    setEditing({ source, n: (editing?.n ?? 0) + 1 });
+  };
   const close = () => {
     setEditing(null);
-    // The form is gone: the keyboard goes on from the button that opens it.
-    setTimeout(() => add.current?.focus(), 0);
+    setSaving(false);
+    // The form is gone: the keyboard goes on from the button that opened it.
+    setTimeout(() => takeLost(opener.current?.isConnected ? opener.current : (add.current ?? heading.current)), 0);
   };
 
   if (listed === false) return null;
   return (
-    <section className="ds-group asstsrc" data-settings-item="assistant.mcp-sources">
-      <h4 className="ds-title">{tr("asst.src.title")}</h4>
+    <section ref={section} className="ds-group asstsrc" data-settings-item="assistant.mcp-sources">
+      <h4 ref={heading} tabIndex={-1} className="ds-title">{tr("asst.src.title")}</h4>
       <p className="muted ds-note">{tr("asst.src.note")}</p>
       {!running ? (
         <p className="muted ds-note">{tr("asst.src.stopped_workspace")}</p>
@@ -179,9 +241,14 @@ function Of({ running }: { running: boolean }) {
               {listed.sources.map((s) => (
                 <li key={s.id} className="asstsrc-item">
                   <div className="asstsrc-name">
-                    <strong>{cut(s.server, NAME)}</strong> <code>{cut(s.tool, NAME)}</code>
+                    <strong>
+                      <bdi>{shown(s.server)}</bdi>
+                    </strong>{" "}
+                    <code>
+                      <bdi>{shown(s.tool)}</bdi>
+                    </code>
                   </div>
-                  <pre className="asstsrc-pre">{cut(json(s.args), TEXT)}</pre>
+                  <pre className="asstsrc-pre">{block(argsOf(s), TEXT)}</pre>
                   <p className="muted ds-note">
                     {s.lastRun ? tr("asst.src.last_read", { time: new Date(s.lastRun * 1000).toLocaleString() }) : tr("asst.src.never_read")}
                   </p>
@@ -195,11 +262,24 @@ function Of({ running }: { running: boolean }) {
                   {s.refreshOnly && <p className="muted ds-note">{tr(`asst.src.refresh_only.${s.refreshOnly === "key_in_header" ? "header" : "local"}`)}</p>}
                   <div className="asstsrc-actions">
                     {listed.enabled && listed.servers && (
-                      <Button small icon="play" onClick={() => setEditing({ source: s, n: (editing?.n ?? 0) + 1 })}>
+                      <Button
+                        small
+                        icon="play"
+                        disabled={saving}
+                        aria-label={`${tr("asst.src.again")}: ${isolate(s.server)} ${isolate(s.tool)}`}
+                        onClick={(e) => open(s, e.currentTarget)}
+                      >
                         {tr("asst.src.again")}
                       </Button>
                     )}
-                    <Button small icon="trash" disabled={deleting === s.id} onClick={() => void remove(s)}>
+                    <Button
+                      small
+                      icon="trash"
+                      data-delete=""
+                      disabled={saving || deleting === s.id}
+                      aria-label={`${tr("asst.src.delete")}: ${isolate(s.server)} ${isolate(s.tool)}`}
+                      onClick={() => void remove(s)}
+                    >
                       {tr("asst.src.delete")}
                     </Button>
                   </div>
@@ -214,13 +294,24 @@ function Of({ running }: { running: boolean }) {
           )}
           {listed.enabled &&
             (!listed.servers ? (
-              <p className="muted ds-note">{tr("asst.src.old_agent")}</p>
+              listed.serversUnread ? (
+                <>
+                  <p className="ds-note asstsrc-warn">{tr("asst.src.servers_unread")}</p>
+                  <Button small icon="refresh" onClick={() => void load()}>
+                    {tr("asst.src.retry")}
+                  </Button>
+                </>
+              ) : (
+                <p className="muted ds-note">{tr("asst.src.old_agent")}</p>
+              )
             ) : editing ? (
               <Form
                 key={editing.n}
                 servers={listed.servers}
                 source={editing.source}
-                to={to}
+                dest={dest}
+                askDest={askDest}
+                onSaving={setSaving}
                 onClose={close}
                 onSaved={() => {
                   close();
@@ -228,7 +319,7 @@ function Of({ running }: { running: boolean }) {
                 }}
               />
             ) : (
-              <button type="button" ref={add} className="ui-btn ui-btn-default ui-btn-sm" onClick={() => setEditing({ n: 0 })}>
+              <button type="button" ref={add} className="ui-btn ui-btn-default ui-btn-sm" onClick={(e) => open(undefined, e.currentTarget)}>
                 <span className="codicon codicon-add" aria-hidden="true" />
                 {tr("asst.src.add")}
               </button>
@@ -242,14 +333,17 @@ function Of({ running }: { running: boolean }) {
 function Form({
   servers,
   source,
-  to,
+  dest,
+  askDest,
+  onSaving,
   onClose,
   onSaved,
 }: {
   servers: Offered[];
   source?: McpSource;
-  /** Who receives the results, "" when no model can be used now. */
-  to: string;
+  dest: Dest | null;
+  askDest(): Promise<Dest>;
+  onSaving(on: boolean): void;
   onClose(): void;
   onSaved(): void;
 }) {
@@ -257,9 +351,10 @@ function Form({
   const [serverId, setServerId] = useState(() => (source && servers.some((s) => s.id === source.serverId) ? source.serverId : ""));
   const [tools, setTools] = useState<Tool[] | null>(null);
   const [tool, setTool] = useState(source?.tool ?? "");
-  const [args, setArgs] = useState(() => json(source?.args, 2));
+  const [args, setArgs] = useState(() => (source ? argsOf(source) : "{}"));
   const [readOnly, setReadOnly] = useState(false);
-  const [ran, setRan] = useState<Ran | null>(null);
+  // to: the destination that was on screen when the run was made.
+  const [ran, setRan] = useState<(Ran & { to: string }) | null>(null);
   const [busy, setBusy] = useState<"" | "tools" | "run" | "save">("");
   const [error, setError] = useState("");
   const call = useRef<AbortController | null>(null);
@@ -275,34 +370,39 @@ function Form({
     call.current = null;
     setBusy("");
   }, []);
-  const request = async (kind: "tools" | "run" | "save", path: string, text: string): Promise<any> => {
+  const start = (kind: "tools" | "run" | "save"): AbortController => {
     stop();
     const ctl = new AbortController();
     call.current = ctl;
     setBusy(kind);
     setError("");
+    return ctl;
+  };
+  /** The answer, or the failure it was, or null when it is no longer wanted. */
+  const send = async (ctl: AbortController, path: string, text: string): Promise<{ ok: any } | { failed: ApiError } | null> => {
     const r = await post(path, text, ctl.signal).catch(() => ({ error: {} as ApiError }));
     if (call.current !== ctl) return null;
     call.current = null;
     setBusy("");
-    if (!r || r.error) {
-      setError(r?.error ? failure(r.error) : tr("asst.src.why.failed"));
-      return null;
-    }
-    return r;
+    return r && !r.error ? { ok: r } : { failed: (r?.error ?? {}) as ApiError };
   };
+  const fail = (e: ApiError) => setError(e.code || e.message ? failure(e) : tr("asst.src.why.failed"));
 
   const loadTools = async (id: string) => {
     setTools(null);
     if (!id) return stop();
-    const r = await request("tools", "api/assistant/sources/tools", JSON.stringify({ serverId: id }));
-    if (r && Array.isArray(r.tools)) setTools(r.tools as Tool[]);
+    const r = await send(start("tools"), "api/assistant/sources/tools", JSON.stringify({ serverId: id }));
+    if (r && "failed" in r) fail(r.failed);
+    else if (r && Array.isArray(r.ok.tools)) setTools(r.ok.tools as Tool[]);
   };
   useEffect(() => {
     first.current?.focus();
     first.current?.scrollIntoView?.({ block: "nearest" });
     if (serverId) void loadTools(serverId);
-    return () => call.current?.abort();
+    return () => {
+      call.current?.abort();
+      call.current = null;
+    };
     // Once, for the server a saved source names.
   }, []);
 
@@ -318,19 +418,65 @@ function Form({
   const writes = picked?.declared === "writes";
   const undeclared = picked?.declared === "undeclared";
   const valid = argsObject(args);
-  const ready = !!server && !!picked && !writes && valid && (!undeclared || readOnly);
+  const usable = !!picked && !writes && !tooLong(picked.name);
+  const known = !!dest && dest.state !== "unknown";
+  const ready = !!server && usable && valid && known && (!undeclared || readOnly);
   const head = { serverId, tool, readOnly: undeclared && readOnly };
-  const vendor = to || tr("asst.src.vendor_unknown");
+  // A preview made for one destination is not one for another.
+  useEffect(() => {
+    if (ran && dest && destKey(dest) !== ran.to) {
+      setRan(null);
+      setError(tr("asst.src.to_changed"));
+    }
+  }, [dest, ran, tr]);
 
-  const run = async () => {
+  /** Asks for the tools again: what is shown is not what the Agent calls now. */
+  const relist = async (message: string) => {
     setRan(null);
-    const r = await request("run", "api/assistant/sources/run", body(head, args));
-    if (r && typeof r.runId === "string") setRan(r as Ran);
+    setReadOnly(false);
+    await loadTools(serverId);
+    setError(message);
+  };
+  const run = async () => {
+    if (!dest) return;
+    setRan(null);
+    const ctl = start("run");
+    const now = await askDest();
+    if (call.current !== ctl) return;
+    if (destKey(now) !== destKey(dest)) {
+      stop();
+      setError(tr("asst.src.to_changed"));
+      return;
+    }
+    const r = await send(ctl, "api/assistant/sources/run", body(head, args));
+    if (!r) return;
+    if ("failed" in r) {
+      const code = r.failed.code?.replace("assistant_source_", "");
+      if (code === "tool_changed" || code === "tool_missing" || code === "tool_writes" || code === "read_only_not_stated") return relist(failure(r.failed));
+      return fail(r.failed);
+    }
+    const got = r.ok as Ran;
+    if (got.version && picked?.version && got.version !== picked.version) return relist(tr("asst.src.def_changed"));
+    if (typeof got.runId === "string") setRan({ ...got, to: destKey(now) });
   };
   const save = async () => {
     if (!ran) return;
-    const r = await request("save", "api/assistant/sources/save", body({ runId: ran.runId, ...head }, args));
-    if (r) onSaved();
+    const ctl = start("save");
+    onSaving(true);
+    const now = await askDest();
+    if (call.current !== ctl) return;
+    if (destKey(now) !== ran.to) {
+      stop();
+      onSaving(false);
+      setRan(null);
+      setError(tr("asst.src.to_changed"));
+      return;
+    }
+    const r = await send(ctl, "api/assistant/sources/save", body({ runId: ran.runId, ...head }, args));
+    if (!r) return;
+    onSaving(false);
+    if ("failed" in r) fail(r.failed);
+    else onSaved();
   };
 
   return (
@@ -353,7 +499,7 @@ function Form({
           <option value="">{tr("asst.src.pick_server")}</option>
           {servers.map((s) => (
             <option key={s.id} value={s.id}>
-              {cut(s.name, NAME)}
+              {isolate(s.name)}
             </option>
           ))}
         </select>
@@ -379,8 +525,8 @@ function Form({
           >
             <option value="">{tr("asst.src.pick_tool")}</option>
             {tools.map((t) => (
-              <option key={t.name} value={t.name} disabled={t.declared === "writes"}>
-                {cut(t.name, NAME) + (t.declared === "writes" ? ` — ${tr("asst.src.writes")}` : "")}
+              <option key={t.name} value={t.name} disabled={t.declared === "writes" || tooLong(t.name)}>
+                {isolate(t.name) + (t.declared === "writes" ? ` — ${tr("asst.src.writes")}` : tooLong(t.name) ? ` — ${tr("asst.src.name_long")}` : "")}
               </option>
             ))}
           </select>
@@ -388,7 +534,7 @@ function Form({
       )}
       {tools?.some((t) => t.declared === "writes") && <p className="muted ds-note">{tr("asst.src.writes_note")}</p>}
       {source && tools && !tools.some((t) => t.name === source.tool) && <p className="ds-note asstsrc-warn">{tr("asst.src.why.tool_missing")}</p>}
-      {picked && !writes && (
+      {picked && usable && (
         <>
           <label className="asstsrc-field">
             <span>{tr("asst.src.args")}</span>
@@ -403,6 +549,8 @@ function Form({
               onChange={(e) => {
                 edited();
                 setArgs(e.target.value);
+                // The statement was about the call as it stood.
+                setReadOnly(false);
               }}
             />
           </label>
@@ -411,13 +559,18 @@ function Form({
           {picked.inputSchema !== undefined && (
             <details className="asstsrc-schema">
               <summary>{tr("asst.src.schema")}</summary>
-              <pre className="asstsrc-pre">{cut(json(picked.inputSchema, 2), SCHEMA)}</pre>
+              <pre className="asstsrc-pre">{block(json(picked.inputSchema, 2), SCHEMA)}</pre>
             </details>
           )}
           <ul className="asstsrc-consent">
-            <li>{tr("asst.src.to", { to: vendor })}</li>
+            <li>{dest?.state === "to" ? tr("asst.src.to", { to: dest.name }) : tr(dest?.state === "none" ? "asst.src.to_none" : dest ? "asst.src.to_unknown" : "common.loading")}</li>
             <li>{tr("asst.src.credentials")}</li>
           </ul>
+          {dest?.state === "unknown" && (
+            <Button small icon="refresh" onClick={() => void askDest()}>
+              {tr("asst.src.retry")}
+            </Button>
+          )}
           {undeclared && (
             <label className="asstsrc-check">
               <input
@@ -446,7 +599,7 @@ function Form({
       )}
       {ran && (
         <div ref={result} tabIndex={-1}>
-          <Result ran={ran} to={vendor} />
+          <Result ran={ran} />
         </div>
       )}
       <div className="asstsrc-actions">
@@ -460,6 +613,8 @@ function Form({
         )}
         <Button
           small
+          // The Agent may have saved it already: dropping the answer would look like taking it back.
+          disabled={busy === "save"}
           onClick={() => {
             stop();
             onClose();
@@ -472,14 +627,14 @@ function Form({
   );
 }
 
-function Result({ ran, to }: { ran: Ran; to: string }) {
+function Result({ ran }: { ran: Ran }) {
   const tr = useT();
   return (
     <div className="asstsrc-result" role="region" aria-label={tr("asst.src.result")}>
       <h5>{tr("asst.src.result")}</h5>
-      <p className="muted ds-note">{tr("asst.src.result_note", { to })}</p>
+      <p className="muted ds-note">{tr("asst.src.result_note")}</p>
       <p className="muted ds-note">{tr("asst.src.sent_args")}</p>
-      <pre className="asstsrc-pre">{cut(json(ran.args), TEXT)}</pre>
+      <pre className="asstsrc-pre">{block(argsOf(ran), TEXT)}</pre>
       {ran.records.length === 0 && <p className="muted ds-note">{tr("asst.src.no_records")}</p>}
       {ran.records.map((r) =>
         r.withheld ? (
@@ -488,7 +643,7 @@ function Result({ ran, to }: { ran: Ran; to: string }) {
           </p>
         ) : (
           <pre key={r.key} className="asstsrc-pre" tabIndex={0}>
-            {cut(r.text ?? "", TEXT)}
+            {block(r.text ?? "", TEXT)}
           </pre>
         ),
       )}

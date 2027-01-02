@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +15,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 )
 
 func reason(err error) string {
@@ -750,5 +752,42 @@ func TestListNamesTheServersASourceMayUse(t *testing.T) {
 	want := `"servers":[{"id":"cal","name":"calendar","refreshOnly":"` + ReasonHeaderKey + `"}]`
 	if body := w.Body.String(); !strings.Contains(body, want) || strings.Contains(body, "do-not-show") {
 		t.Fatalf("list: %s", body)
+	}
+}
+
+// Saved sources stay listed, and so deletable, when the server definitions cannot be read; the
+// arguments come exact, a run by hand counts as a reading, and no cache may keep the answer.
+func TestListSurvivesUnreadDefinitions(t *testing.T) {
+	e := newEnv(t)
+	c := call("events", `{"id":12345678901234567890,"day":"{{today}}"}`)
+	r, err := e.Run(context.Background(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.ArgsText, "12345678901234567890") || r.Version == "" {
+		t.Fatalf("run: %+v", r)
+	}
+	tools, err := e.Tools(context.Background(), "cal")
+	if err != nil || tools[0].Version != r.Version {
+		t.Fatalf("versions: %+v %v", tools, err)
+	}
+	if _, err := e.Save(r.RunID, c); err != nil {
+		t.Fatal(err)
+	}
+	e.Servers = func() (map[string]mcpreg.SourceServer, error) { return nil, errors.New("disk") }
+	w := httptest.NewRecorder()
+	e.handleList(w, httptest.NewRequest(http.MethodGet, "/assistant/sources", nil))
+	var got listWire
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != http.StatusOK || !got.ServersUnread || got.Servers != nil || len(got.Sources) != 1 {
+		t.Fatalf("list: %d %s", w.Code, w.Body.String())
+	}
+	if x := got.Sources[0]; x.ArgsText != `{"day":"{{today}}","id":12345678901234567890}` || x.LastRun == 0 {
+		t.Fatalf("source: %+v", x)
+	}
+	if w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("the list may be cached")
 	}
 }
