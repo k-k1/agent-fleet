@@ -41,6 +41,10 @@ var assistantRelays = []agentRelay{
 	{route: "POST /api/assistant/hide", passive: true, sign: signBody},
 	// The MCP sources of the Assistant (ADR 0159 decision 7). The writes are signed: running a call by
 	// hand and saving it are the member's alone.
+	{route: "GET /api/assistant/servers", passive: true},
+	{route: "POST /api/assistant/servers/switch", passive: true, sign: signBody},
+	{route: "POST /api/assistant/servers/words", passive: true, sign: signBody},
+	{route: "POST /api/assistant/servers/allow", passive: true, sign: signBody},
 	{route: "GET /api/assistant/sources", passive: true},
 	{route: "POST /api/assistant/sources/tools", passive: true, sign: signBody},
 	{route: "POST /api/assistant/sources/run", passive: true, sign: signBody},

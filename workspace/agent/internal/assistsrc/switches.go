@@ -1,0 +1,258 @@
+package assistsrc
+
+// Which servers the member turned on for the Assistant, what they want from each, and which tools
+// that declare nothing they allowed (ADR 0159 decision 7). Kept in a file of its own, so that an
+// Agent without it leaves it alone.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
+)
+
+const (
+	maxWords   = 500 // runes
+	maxAllowed = 50  // tools of one server
+)
+
+// switchEntry is what the member decided about one server. It is kept while the server is off, so
+// that turning it on again brings the words back.
+type switchEntry struct {
+	// On is the consent to read, given for the definition ServerHash names and no other.
+	On         bool   `json:"on,omitempty"`
+	ServerHash string `json:"serverHash,omitempty"`
+	Words      string `json:"words,omitempty"`
+	// Allowed maps a tool that declares nothing to the hash of the definition that was allowed.
+	Allowed map[string]string `json:"allowed,omitempty"`
+}
+
+type switchFile struct {
+	Servers map[string]switchEntry `json:"servers"`
+}
+
+// SwitchView is a server as the member turns it on or off.
+type SwitchView struct {
+	ServerView
+	On bool `json:"on"`
+	// Changed: the member had turned it on, and the server's definition is no longer that one.
+	Changed bool   `json:"changed,omitempty"`
+	Words   string `json:"words,omitempty"`
+	// Allowed names the tools the member allowed. Whether a definition is still the allowed one is
+	// seen when the server is next listed.
+	Allowed []string `json:"allowed,omitempty"`
+}
+
+// Errors of the member's own request about a server.
+var (
+	ErrWords    = errors.New("the text is too long")
+	ErrNotOn    = errors.New("the server is not turned on")
+	ErrToolFull = errors.New("no more tools can be allowed")
+)
+
+func (s *Service) switchPath() string { return filepath.Join(s.Dir, "servers.json") }
+
+// loadSwitchesLocked reads the switches. As for the sources, a file that cannot be read is an
+// error: writing over it would drop what the member decided.
+func (s *Service) loadSwitchesLocked() (switchFile, error) {
+	f := switchFile{}
+	b, err := os.ReadFile(s.switchPath())
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return f, err
+	default:
+		if err := json.Unmarshal(b, &f); err != nil {
+			return f, err
+		}
+	}
+	if f.Servers == nil {
+		f.Servers = map[string]switchEntry{}
+	}
+	return f, nil
+}
+
+// change applies fn to one server's entry. check, when given, runs under the lock first.
+func (s *Service) change(serverID string, check func() error, fn func(*switchEntry) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, err := s.loadSwitchesLocked()
+	if err != nil {
+		return err
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			return err
+		}
+	}
+	e := f.Servers[serverID]
+	if err := fn(&e); err != nil {
+		return err
+	}
+	f.Servers[serverID] = e
+	return writeJSONFile(s.switchPath(), f)
+}
+
+func switchView(v ServerView, srv mcpreg.SourceServer, e switchEntry) SwitchView {
+	bound := e.ServerHash == serverHash(srv.Def)
+	out := SwitchView{ServerView: v, On: e.On && bound, Changed: e.On && !bound, Words: e.Words}
+	for name := range e.Allowed {
+		out.Allowed = append(out.Allowed, name)
+	}
+	slices.Sort(out.Allowed)
+	return out
+}
+
+// Switches lists the servers that can be turned on, with what the member decided about each.
+func (s *Service) Switches() ([]SwitchView, error) {
+	all, err := s.Servers()
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	f, err := s.loadSwitchesLocked()
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	out := []SwitchView{}
+	for _, v := range offered(all) {
+		out = append(out, switchView(v, all[v.ID], f.Servers[v.ID]))
+	}
+	return out, nil
+}
+
+// Switch turns a server on or off. On needs listed, the server as the screen named it (what its
+// vendor notice was about); off needs nothing, so that it works for a server that is gone.
+func (s *Service) Switch(serverID string, on bool, listed string) error {
+	if serverID == "" {
+		return ErrRequest
+	}
+	if !on {
+		return s.change(serverID, nil, func(e *switchEntry) error { e.On = false; return nil })
+	}
+	if !s.allowed() {
+		return Failure(ReasonTenantOff)
+	}
+	srv, err := s.server(serverID)
+	if err != nil {
+		return err
+	}
+	if err := parseListing(listed).changed(srv); err != nil {
+		return err
+	}
+	hash := serverHash(srv.Def)
+	return s.change(serverID, nil, func(e *switchEntry) error {
+		// What was allowed of another definition says nothing about this one.
+		if e.ServerHash != hash {
+			e.Allowed = nil
+		}
+		e.On, e.ServerHash = true, hash
+		return nil
+	})
+}
+
+// SetWords keeps what the member wants from a server. It goes to a model's vendor with the
+// server's tools, so a secret is refused.
+func (s *Service) SetWords(serverID, words string) error {
+	words = strings.TrimSpace(words)
+	if serverID == "" {
+		return ErrRequest
+	}
+	if utf8.RuneCountInString(words) > maxWords {
+		return ErrWords
+	}
+	if words != "" {
+		if s.Problem == nil || s.Problem(words) != "" {
+			return ErrSecret
+		}
+		if _, err := s.server(serverID); err != nil {
+			return err
+		}
+	}
+	return s.change(serverID, nil, func(e *switchEntry) error { e.Words = words; return nil })
+}
+
+// Allow lets a tool that declares nothing be read, or takes that back. listed is ToolView.Listed:
+// what is allowed is the definition the member saw, which the server must still list.
+func (s *Service) Allow(ctx context.Context, serverID, tool string, allow bool, listed string) error {
+	if serverID == "" || tool == "" || len(tool) > 200 {
+		return ErrRequest
+	}
+	if !allow {
+		return s.change(serverID, nil, func(e *switchEntry) error { delete(e.Allowed, tool); return nil })
+	}
+	srv, err := s.server(serverID)
+	if err != nil {
+		return err
+	}
+	seen := parseListing(listed)
+	if err := seen.changed(srv); err != nil {
+		return err
+	}
+	// Before a server is started: it must be on, as it is now.
+	hash := serverHash(srv.Def)
+	s.mu.Lock()
+	f, err := s.loadSwitchesLocked()
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if e := f.Servers[serverID]; !e.On || e.ServerHash != hash {
+		return ErrNotOn
+	}
+	toolHash, err := s.undeclaredTool(ctx, srv, tool, seen)
+	if err != nil {
+		return err
+	}
+	// The server, its sign-in and the switch may have changed while it was listed.
+	return s.change(serverID, func() error { return s.bound(serverID, hash, srv.SignIn) }, func(e *switchEntry) error {
+		if !e.On || e.ServerHash != hash {
+			return ErrNotOn
+		}
+		if _, ok := e.Allowed[tool]; !ok && len(e.Allowed) >= maxAllowed {
+			return ErrToolFull
+		}
+		if e.Allowed == nil {
+			e.Allowed = map[string]string{}
+		}
+		e.Allowed[tool] = toolHash
+		return nil
+	})
+}
+
+// undeclaredTool lists the server and gives the hash of the tool's definition, if it is the one
+// listed and declares nothing.
+func (s *Service) undeclaredTool(ctx context.Context, srv mcpreg.SourceServer, tool string, seen listing) (string, error) {
+	_, c, done, err := s.session(ctx, srv)
+	if err != nil {
+		return "", Failure(reasonOf(err))
+	}
+	defer done()
+	def, ok := c.Tool(tool)
+	if !ok {
+		return "", Failure(ReasonNoTool)
+	}
+	switch toolMode(def) {
+	case ToolWrites:
+		return "", Failure(ReasonWrites)
+	case ToolReads:
+		return "", ErrRequest // nothing to allow
+	}
+	b, err := canonical(def)
+	if err != nil {
+		return "", Failure(ReasonFailed)
+	}
+	hash := digest(b)
+	if seen.tool != sealed("tool", hash) {
+		return "", Failure(ReasonTool)
+	}
+	return hash, nil
+}

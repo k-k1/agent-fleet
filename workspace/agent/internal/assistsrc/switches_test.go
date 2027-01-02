@@ -1,0 +1,149 @@
+package assistsrc
+
+import (
+	"context"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+)
+
+func (e *env) server1(t *testing.T) SwitchView {
+	t.Helper()
+	all, err := e.Switches()
+	if err != nil || len(all) != 1 {
+		t.Fatalf("switches: %+v, %v", all, err)
+	}
+	return all[0]
+}
+
+// listedTool is ToolView.Listed as the screen gets it.
+func (e *env) listedTool(t *testing.T, name string) string {
+	t.Helper()
+	tools, err := e.Tools(context.Background(), "cal", "")
+	if err != nil {
+		t.Fatalf("tools: %v", err)
+	}
+	for _, x := range tools {
+		if x.Name == name {
+			return x.Listed
+		}
+	}
+	t.Fatalf("no tool %q", name)
+	return ""
+}
+
+func TestSwitchIsOffUntilTurnedOnAndBoundToTheServer(t *testing.T) {
+	e := newEnv(t)
+	v := e.server1(t)
+	if v.On || v.Changed {
+		t.Fatalf("at first: %+v", v)
+	}
+	if err := e.Switch("cal", true, ""); reason(err) != ReasonServer {
+		t.Errorf("on without what the screen listed: %v", err)
+	}
+	e.change(func() { e.on = false })
+	if err := e.Switch("cal", true, v.Listed); reason(err) != ReasonTenantOff {
+		t.Errorf("on with the tenant switch off: %v", err)
+	}
+	e.change(func() { e.on = true })
+	if err := e.Switch("cal", true, v.Listed); err != nil {
+		t.Fatal(err)
+	}
+	if now := e.server1(t); !now.On {
+		t.Fatalf("after on: %+v", now)
+	}
+	// The consent was for that definition: another one reads as off, and the old listing is refused.
+	e.change(func() { e.urlPath = "/moved" })
+	if now := e.server1(t); now.On || !now.Changed {
+		t.Errorf("after the server changed: %+v", now)
+	}
+	if err := e.Switch("cal", true, v.Listed); reason(err) != ReasonServer {
+		t.Errorf("on again from the old screen: %v", err)
+	}
+	// Off needs no server.
+	e.change(func() { e.gone = true })
+	if err := e.Switch("cal", false, ""); err != nil {
+		t.Errorf("off for a server that is gone: %v", err)
+	}
+}
+
+func TestWordsAreKeptAndBounded(t *testing.T) {
+	e := newEnv(t)
+	if err := e.SetWords("cal", "  mail about the release  "); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.SetWords("cal", "token SECRET-MARK"); !errors.Is(err, ErrSecret) {
+		t.Errorf("a secret: %v", err)
+	}
+	if err := e.SetWords("cal", strings.Repeat("あ", maxWords+1)); !errors.Is(err, ErrWords) {
+		t.Errorf("too long: %v", err)
+	}
+	if got := e.server1(t).Words; got != "mail about the release" {
+		t.Errorf("words = %q", got)
+	}
+	if err := e.SetWords("nope", "x"); err == nil {
+		t.Error("words for a server that is not offered")
+	}
+}
+
+func TestOnlyAnUndeclaredToolAsListedIsAllowed(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	search := e.listedTool(t, "search")
+	if err := e.Allow(ctx, "cal", "search", true, search); !errors.Is(err, ErrNotOn) {
+		t.Errorf("while off: %v", err)
+	}
+	if err := e.Switch("cal", true, e.server1(t).Listed); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Allow(ctx, "cal", "send", true, search); reason(err) != ReasonWrites {
+		t.Errorf("a writing tool: %v", err)
+	}
+	if err := e.Allow(ctx, "cal", "events", true, e.listedTool(t, "events")); !errors.Is(err, ErrRequest) {
+		t.Errorf("a tool that declares it reads: %v", err)
+	}
+	e.fake.set(func() {
+		e.fake.tools = []string{readTool, strings.Replace(plainTool, `"object"`, `"object","title":"new"`, 1), writeTool}
+	})
+	if err := e.Allow(ctx, "cal", "search", true, search); reason(err) != ReasonTool {
+		t.Errorf("a definition that changed since the list: %v", err)
+	}
+	if got := e.server1(t).Allowed; len(got) != 0 {
+		t.Fatalf("allowed after refusals: %v", got)
+	}
+	if err := e.Allow(ctx, "cal", "search", true, e.listedTool(t, "search")); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.server1(t).Allowed; len(got) != 1 || got[0] != "search" {
+		t.Errorf("allowed = %v", got)
+	}
+	if len(e.fake.called()) != 0 {
+		t.Errorf("a tool was called: %v", e.fake.called())
+	}
+	// Turned on again for another definition of the server, what was allowed is forgotten.
+	e.change(func() { e.urlPath = "/moved" })
+	if err := e.Switch("cal", true, e.server1(t).Listed); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.server1(t).Allowed; len(got) != 0 {
+		t.Errorf("allowed after the server changed: %v", got)
+	}
+}
+
+// A file that cannot be read is an error, and is not written over.
+func TestUnreadableSwitchesAreNotReplaced(t *testing.T) {
+	e := newEnv(t)
+	if err := os.WriteFile(e.switchPath(), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Switches(); err == nil {
+		t.Error("Switches: no error")
+	}
+	if err := e.Switch("cal", false, ""); err == nil {
+		t.Error("Switch: no error")
+	}
+	if b, _ := os.ReadFile(e.switchPath()); string(b) != "{" {
+		t.Errorf("the file was written: %q", b)
+	}
+}
