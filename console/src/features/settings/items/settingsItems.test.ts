@@ -50,13 +50,14 @@ const S = "features/settings/";
 const NOT_ITEMS: NotItem[] = [
   ...[
     "agents/AccessNotice.tsx#AccessNotice",
-    "personal/InstructionsTab.tsx#InstructionsTab",
+    "personal/InstructionsTab.tsx#Instructions",
     "personal/SkillsTab.tsx#SkillsTab",
     "memory/MemoryTab.tsx#MemoryTab",
     "memory/MemorySnapshotsTab.tsx#MemorySnapshotsTab",
   ].map((at) => ({ at: S + at, source: "void startWs()", why: "starts the Workspace the page needs" })),
   { at: S + "agents/AccessNotice.tsx#AccessNotice", source: "access.refresh()", why: "reads the page again" },
   { at: S + "memory/MemorySnapshotsTab.tsx#MemorySnapshotsTab", source: "setReload(", why: "reads the page again" },
+  { at: S + "personal/NotificationTable.tsx#NotificationTable", source: "setGroup(g)", why: "picks which table is shown; nothing is saved" },
   { at: "features/push/PushSection.tsx#PushSection", source: "loadPrefs()", why: "reads the page again" },
   { at: "features/limits/LimitBoardView.tsx#LimitBoardView", source: "onClick={more}", why: "reads more of the list" },
   { at: "features/limits/LimitBoardView.tsx#LimitBoardView", source: "onClick={save}", why: "saves limits.audience, limits.members and limits.level" },
@@ -81,7 +82,7 @@ const NOT_ITEMS: NotItem[] = [
   { at: DIALOG + "#SettingsScreen", source: "onClick={toRail}", why: "goes back to the list of pages" },
   { at: DIALOG + "#SettingsScreen", source: "<SectionBoundary", why: "draws a retry when a page fails" },
   { at: S + "PrefsSyncBanner.tsx#PrefsSyncBanner", source: "retryPrefsSync", why: "sends the changes again" },
-  { at: S + "personal/InstructionsTab.tsx#InstructionsTab", source: "setPeek(null)", why: "closes the text shown" },
+  { at: S + "personal/InstructionsTab.tsx#Instructions", source: "setPeek(null)", why: "closes the text shown" },
   { at: S + "personal/TtsTab.tsx#EngineState", source: "onClick={wake}", why: "wakes the sleeping speech engine, as reading aloud does" },
   { at: "lib/authExpiredToast.tsx#AuthExpiredToast", source: "openAgentsSettings(kind)", why: "a toast, reached through its trigger" },
   ...["setFwId", "setVariantByFw((m)", "onChange={(e) => setVariantByFw", "setPortPick", "setPreview(", "setValues("].map((source) => ({

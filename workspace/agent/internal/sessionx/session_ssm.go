@@ -161,7 +161,7 @@ func startSession(w http.ResponseWriter, r *http.Request, name string, purpose r
 			return false
 		}
 	}
-	if err := ensureSessionTmuxUnder(lease, name, force, &cur, purpose, func() *SpawnRefusal { return arrivalRefusal(name, run) }); err != nil {
+	if err := ensureSessionTmuxUnder(lease, name, force, &cur, purpose, func() *SpawnRefusal { return arrivalRefusal(name, run) }, auto || startIsByTool(r)); err != nil {
 		if writeStartRefusal(w, err) {
 			return false
 		}

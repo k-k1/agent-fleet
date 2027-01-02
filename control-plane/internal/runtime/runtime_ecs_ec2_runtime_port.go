@@ -211,7 +211,7 @@ func (e *ecsEC2Runtime) clearBlockedPhase() {
 	if !ok {
 		return
 	}
-	if s, _ := v.(string); strings.HasPrefix(s, blockedPhasePrefix) {
+	if strings.HasPrefix(phaseText(v), blockedPhasePrefix) {
 		startPhase.CompareAndDelete(e.base.name, v)
 	}
 }
@@ -356,13 +356,16 @@ func (e *ecsEC2Runtime) Start(ctx context.Context) error {
 
 // startFrom is a Start that has been counted (gen): prepare, place, and launch.
 func (e *ecsEC2Runtime) startFrom(ctx context.Context, gen int64) error {
-	e.setPhase("preparing")
+	e.setPhaseOfStart(ctx, gen, "preparing")
 	prep, err := e.prepare(ctx)
 	if err != nil {
 		e.setPhase("")
 		return err
 	}
-	place, err := e.placeHome(ctx)
+	place, err := e.placeHome(ctx, gen)
+	if errors.Is(err, errStartSuperseded) {
+		return err // the phase is the Stop's or the newer Start's by now
+	}
 	if err != nil {
 		e.setPhase("")
 		return err
@@ -373,53 +376,19 @@ func (e *ecsEC2Runtime) startFrom(ctx context.Context, gen int64) error {
 	if place.wipe != "" {
 		place.deferred = true
 	}
-	if place.deferred && place.claimErr != nil {
-		// Nothing has been launched; the attachment stays, so a retry takes the cheap path.
-		e.setPhase("")
-		return fmt.Errorf("mark the start of %s as converging: %w", e.base.name, place.claimErr)
-	}
 	if place.deferred {
 		// The slot is not attachable yet (pending instance) or not registered with ECS
-		// yet (just started, waking, or gone dark). Finish in the background; the claim
-		// tag / the attachment is what keeps State() at `starting` until it lands.
-		e.bg(ctx, func(c context.Context) { e.finishStart(c, place, prep) })
-		return nil
+		// yet (just started, waking, or gone dark).
+		return e.finishInBackground(ctx, place, prep)
 	}
-	if err := e.launch(ctx, place, prep); err != nil {
-		if errors.Is(err, errHomeKept) {
-			e.giveUpStart(ctx, place, homeKeptWhy, err)
-			return err
-		}
-		if errors.Is(err, errSlotLost) {
+	if place.rev, err = e.prepareRevision(ctx, place, prep); err != nil {
+		e.setPhase("")
+		return err
+	}
+	if err := e.launch(ctx, place, prep, true); err != nil {
+		if errors.Is(err, errSlotNotRegistered) {
 			// The slot answered placeHome and was gone by the time launch looked again.
-			// abandonLostSlot has freed the home; finding it another box is minutes of
-			// work, which is exactly what may not happen on this thread — so hand off and
-			// let State() keep saying `starting` off the claim.
-			// A Stop can have come since: the phase would then outlive this Start, because
-			// the background half leaves a phase it does not own alone.
-			e.ifCurrentStart(ctx, place.gen, func() { e.setPhase("slot: replacing") })
-			e.bg(ctx, func(c context.Context) {
-				// Keeps a blocked phase (the second slot can end the Start with a reason) and a
-				// newer Start's phase.
-				defer e.clearProgressPhase(c, place.gen)
-				// Not startSuperseded: a count that cannot be read may hide a Stop, and
-				// placing the home would write back the claim that Stop has dropped.
-				if e.supersededForSure(c, place) {
-					return
-				}
-				next, perr := e.placeHome(c)
-				next.gen = place.gen
-				if perr == nil {
-					perr = next.claimErr
-				}
-				if perr != nil {
-					log.Printf("ecs-ec2 start: re-placing %s after losing slot %s: %v", e.base.name, place.instanceID, perr)
-					e.unclaimUnlessSuperseded(c, place)
-					return
-				}
-				e.converge(c, next, prep, 0)
-			})
-			return nil
+			return e.finishInBackground(ctx, place, prep)
 		}
 		if errors.Is(err, errStartSuperseded) {
 			return err // the phase is the Stop's or the newer Start's by now
@@ -440,6 +409,19 @@ func (e *ecsEC2Runtime) startFrom(ctx context.Context, gen int64) error {
 		return err
 	}
 	e.setPhase("")
+	return nil
+}
+
+// finishInBackground hands the rest of a Start to the background, where it outlives the
+// request. The claim is what keeps State() at `starting` until it lands, so a placement
+// without one is refused instead (ec2Placement.claimErr): no task has been asked for, and the
+// attachment stays, so a retry takes the cheap path.
+func (e *ecsEC2Runtime) finishInBackground(ctx context.Context, place ec2Placement, prep ec2Prep) error {
+	if place.claimErr != nil {
+		e.setPhase("")
+		return fmt.Errorf("mark the start of %s as converging: %w", e.base.name, place.claimErr)
+	}
+	e.bg(ctx, func(c context.Context) { e.finishStart(c, place, prep) })
 	return nil
 }
 

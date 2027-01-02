@@ -317,6 +317,15 @@ type Session struct {
 	// Coordinator: the current coordinator of its project. Absent here the Console would offer a
 	// second one, and the acts the Agent refuses for it.
 	Coordinator bool `json:"coordinator,omitempty"`
+	// RepositorySession: absent here the Console could not name the levels of a project.
+	RepositorySession bool `json:"repositorySession,omitempty"`
+	// MayMerge: a repository session that may merge now.
+	MayMerge bool `json:"mayMerge,omitempty"`
+	// WorkerOf: the repository session a worker runs under, for the same labels.
+	WorkerOf string `json:"workerOf,omitempty"`
+	// ConversationUnsaved: claude's last change of conversation is not written yet, or was lost.
+	// Absent here the Console would show the session as if nothing were wrong.
+	ConversationUnsaved string `json:"conversationUnsaved,omitempty"`
 	// HeldByPause: the projects whose ended pause holds something back for the session. Absent here
 	// the Console could not offer to take it up, and it would wait for good.
 	HeldByPause []string `json:"heldByPause,omitempty"`

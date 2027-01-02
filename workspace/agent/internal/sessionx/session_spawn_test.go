@@ -194,7 +194,7 @@ func TestSpawnBudgetCountsStoppedButNotArchivedChildren(t *testing.T) {
 		t.Fatalf("children = %d, want 2 (live + stopped; the archived one holds no slot)", n)
 	}
 	// Two of three used, so the archived child's slot is genuinely available again.
-	if err := reserveSpawnSlot("root"); err != nil {
+	if _, err := reserveSpawnSlot("root"); err != nil {
 		t.Fatalf("the slot an archived child used to pin was still refused: %v", err)
 	}
 	(&spawnSlot{parent: "root"}).release()
@@ -205,10 +205,10 @@ func TestSpawnBudgetCountsStoppedButNotArchivedChildren(t *testing.T) {
 	if n := countChildren("root"); n != 3 {
 		t.Fatalf("children after restore = %d, want 3", n)
 	}
-	if err := reserveSpawnSlot("root"); err == nil {
+	if _, err := reserveSpawnSlot("root"); err == nil {
 		t.Fatal("a fourth child was allowed")
 	}
-	if err := reserveSpawnSlot("elsewhere"); err != nil {
+	if _, err := reserveSpawnSlot("elsewhere"); err != nil {
 		t.Fatalf("another parent's budget was consumed: %v", err)
 	}
 	(&spawnSlot{parent: "elsewhere"}).release()
@@ -237,12 +237,12 @@ func TestSpawnBudgetFollowsTheUsersSetting(t *testing.T) {
 			spawnLimitPref(t, tc.pref)
 
 			for i := 0; i < tc.want; i++ {
-				if err := reserveSpawnSlot("root"); err != nil {
+				if _, err := reserveSpawnSlot("root"); err != nil {
 					t.Fatalf("child %d of %d refused: %v", i+1, tc.want, err)
 				}
 				(&spawnSlot{parent: "root"}).publish(child(fmt.Sprintf("kid%d", i), "root"))
 			}
-			err := reserveSpawnSlot("root")
+			_, err := reserveSpawnSlot("root")
 			if err == nil {
 				t.Fatalf("child %d was allowed although the limit is %d", tc.want+1, tc.want)
 			}
@@ -279,7 +279,7 @@ func TestSpawnRefusalNamesTheArchivePeriodInForce(t *testing.T) {
 			}
 			(&spawnSlot{parent: "root"}).publish(child("kid", "root"))
 
-			err := reserveSpawnSlot("root")
+			_, err := reserveSpawnSlot("root")
 			if err == nil {
 				t.Fatal("second child was allowed past a limit of 1")
 			}
@@ -302,16 +302,16 @@ func TestSpawnBudgetReservesBeforeTheMetaExists(t *testing.T) {
 		child("kid1", "root"),
 		child("kid2", "root"),
 	)
-	if err := reserveSpawnSlot("root"); err != nil {
+	if _, err := reserveSpawnSlot("root"); err != nil {
 		t.Fatalf("third child refused: %v", err)
 	}
 	// The third child's meta does not exist yet — exactly the window a concurrent create runs in.
-	if err := reserveSpawnSlot("root"); err == nil {
+	if _, err := reserveSpawnSlot("root"); err == nil {
 		t.Fatal("a concurrent create took a fourth slot while the third was still launching")
 	}
 	// A failed launch gives its slot back.
 	(&spawnSlot{parent: "root"}).release()
-	if err := reserveSpawnSlot("root"); err != nil {
+	if _, err := reserveSpawnSlot("root"); err != nil {
 		t.Fatalf("the slot was not released after a failed create: %v", err)
 	}
 	(&spawnSlot{parent: "root"}).release()
@@ -327,7 +327,7 @@ func TestSpawnSlotIsHandedOverToTheMeta(t *testing.T) {
 	)
 	// A create in flight: reserved, meta not yet written. One real child, one launching.
 	slot := &spawnSlot{parent: "root"}
-	if err := reserveSpawnSlot("root"); err != nil {
+	if _, err := reserveSpawnSlot("root"); err != nil {
 		t.Fatalf("second child refused: %v", err)
 	}
 	// The meta lands and the slot goes with it, as ONE step: a concurrent create holding the
@@ -342,7 +342,7 @@ func TestSpawnSlotIsHandedOverToTheMeta(t *testing.T) {
 	}
 	// A third create is legitimate now — two children, limit three.
 	third := &spawnSlot{parent: "root"}
-	if err := reserveSpawnSlot("root"); err != nil {
+	if _, err := reserveSpawnSlot("root"); err != nil {
 		t.Fatalf("third child refused although only two exist: %v (slot counted twice?)", err)
 	}
 	// The deferred release on the create that already published must not give a second slot
@@ -373,7 +373,7 @@ func TestSpawnBudgetHoldsUnderConcurrentCreates(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			if err := reserveSpawnSlot("root"); err != nil {
+			if _, err := reserveSpawnSlot("root"); err != nil {
 				return
 			}
 			mu.Lock()
@@ -391,7 +391,7 @@ func TestSpawnBudgetHoldsUnderConcurrentCreates(t *testing.T) {
 	if n := countChildren("root"); n != limit {
 		t.Fatalf("children = %d, want %d", n, limit)
 	}
-	if err := reserveSpawnSlot("root"); err == nil {
+	if _, err := reserveSpawnSlot("root"); err == nil {
 		t.Fatal("the limit is not in force after the race")
 	}
 }
@@ -505,6 +505,17 @@ func TestRecreateHandsTheChildSlotToTheSuccessor(t *testing.T) {
 	handOverSpawnLineage(plain.Name)
 	if m3, ok := session.ReadMeta("solo"); !ok || m3.Origin != session.OriginUser {
 		t.Fatalf("an unrelated session was rewritten: %+v", m3)
+	}
+}
+
+// A recreated repository session loses its lineage but not where its workers' notifications belong.
+func TestRecreateKeepsTheNotificationProjectOfARepositorySession(t *testing.T) {
+	repo := child("repo", "coord")
+	repo.ProjectID, repo.RepositorySessionOf, repo.Archived = "p1", "p1", true
+	spawnFixture(t, session.Meta{Name: "coord", Kind: session.KindClaude, Origin: session.OriginUser}, repo)
+	handOverSpawnLineage("repo")
+	if m, _ := session.ReadMeta("repo"); m.OriginSession != "" || m.RepositorySessionOf != "" || m.NoticeProject != "p1" {
+		t.Fatalf("predecessor = %+v", m)
 	}
 }
 

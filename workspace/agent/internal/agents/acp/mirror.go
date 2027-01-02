@@ -37,6 +37,7 @@ type TranscriptBuf struct {
 	mu      sync.Mutex
 	turns   []transcript.Turn // committed turns
 	idx     int               // monotonic Idx source
+	gen     int               // bumped by Reset: an Idx names a row only within one
 	curAsst *transcript.Turn  // open assistant turn (not yet committed)
 	toolIdx map[string]int    // toolCallId → index into curAsst.Parts
 	userBuf string            // pending user_message_chunk text (replay only)
@@ -49,6 +50,7 @@ func (b *TranscriptBuf) Reset() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.turns = nil
+	b.gen++
 	b.idx = 0
 	b.curAsst = nil
 	b.toolIdx = nil
@@ -78,6 +80,10 @@ func (b *TranscriptBuf) Empty() bool {
 func (b *TranscriptBuf) AddUserTurn(text string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.addUserLocked(text)
+}
+
+func (b *TranscriptBuf) addUserLocked(text string) {
 	b.flushAsstLocked()
 	b.flushUserLocked()
 	b.idx++
@@ -85,6 +91,38 @@ func (b *TranscriptBuf) AddUserTurn(text string) {
 		Role: "user", Text: text, Idx: b.idx,
 		Parts: []transcript.Part{{Kind: "text", Text: text}},
 	})
+}
+
+// addUserTurnIf is AddUserTurn that asks admit once the buffer is this call's, so that nothing
+// waits between the answer and the write that follows. row is what retract takes.
+func (b *TranscriptBuf) addUserTurnIf(text string, admit func() bool) (row userRow, ok bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !admit() {
+		return userRow{}, false
+	}
+	b.addUserLocked(text)
+	return userRow{gen: b.gen, idx: b.idx}, true
+}
+
+// userRow names a row addUserTurnIf added; the zero value names none.
+type userRow struct{ gen, idx int }
+
+// retract takes back the user turn row, of a prompt of which nothing was written.
+// The Idx is not handed out again: the Console tells a new row from the ones it has seen by it.
+func (b *TranscriptBuf) retract(row userRow) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if row.gen != b.gen {
+		return // a replay rebuilt the buffer, without this prompt
+	}
+	for i := len(b.turns) - 1; i >= 0; i-- {
+		if b.turns[i].Idx != row.idx || b.turns[i].Role != "user" {
+			continue
+		}
+		b.turns = append(b.turns[:i:i], b.turns[i+1:]...)
+		return
+	}
 }
 
 // UserChunk appends replayed user text (replay only; live user turns come from

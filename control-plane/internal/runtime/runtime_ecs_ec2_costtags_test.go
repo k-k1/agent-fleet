@@ -146,7 +146,7 @@ func TestECSEC2NewHomeVolumeCarriesTheTenantTag(t *testing.T) {
 	h := newEC2Harness(t)
 	h.rt.base.tenantSlug = "acme"
 
-	created, err := h.rt.createHomeVolume(ctx, "ap-northeast-1a")
+	created, err := h.rt.createHomeVolume(ctx, 0, "ap-northeast-1a")
 	if err != nil {
 		t.Fatalf("createHomeVolume: %v", err)
 	}

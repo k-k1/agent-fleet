@@ -77,6 +77,25 @@ const MIME = {
 // Each entry is (query) => JSON body. Keys are exact paths; `re` entries match by
 // regexp and receive the captured groups.
 const L = (ja, en) => (LOCALE === "ja" ? ja : en);
+// The notification center (SHOT_NOTIFICATIONS): a few rows of each group.
+const notificationsShot = () => {
+  const now = Date.now();
+  const row = (seq, minutes, kind, name, extra = {}) => ({
+    seq, id: `shot-${seq}`, kind, target: { type: "session", id: `shot-s${seq}` }, displayName: name, payload: {},
+    createdAt: new Date(now - minutes * 60_000).toISOString(), seen: false, ...extra,
+  });
+  const project = { originRoot: "project", originProject: "Storefront" };
+  const items = [
+    row(6, 2, "question", "Checkout redesign", { ...project }),
+    row(5, 9, "assistant-message", "", { target: { type: "assistant", id: "" }, originRoot: "assistant", payload: { text: "Two sessions wait for your answer." } }),
+    row(4, 18, "answer-ready", "Fix the login redirect"),
+    row(3, 41, "pr-ready", "Cart totals", { ...project, originChild: true, payload: { repo: "demo/storefront", number: 42 }, seen: true }),
+    row(2, 75, "permission-request", "Nightly dependency check"),
+    row(1, 190, "answer-ready", "Search filters", { seen: true }),
+  ];
+  return { items, maxSeq: 6, unseenCount: 4, unseenProject: 1, unseenAssistant: 1, sourceState: "ready" };
+};
+
 const exact = {
   "/api/version": () => ({ version: "0.3.0", commit: "demo" }),
   // home_wipe puts the Danger zone tab on the settings rail, so only the workspace guide scenes
@@ -233,7 +252,7 @@ const exact = {
       : {}),
   }),
   "/api/notifications-shaped": () => ({ items: [], maxSeq: 0, unseenCount: 0, sourceState: "ready" }),
-  "/api/notifications": () => ({ items: [], maxSeq: 0, unseenCount: 0, sourceState: "ready" }),
+  "/api/notifications": () => (process.env.SHOT_NOTIFICATIONS ? notificationsShot() : { items: [], maxSeq: 0, unseenCount: 0, sourceState: "ready" }),
   // The chat pages (SHOT_CHATPAGES_GUIDE): the real builtins plus a translation assistant, and a long
   // conversation on top of the list. A first-run member (SHOT_START_GUIDE=firstrun) has none.
   "/api/chat/conversations": () => ({
@@ -628,7 +647,7 @@ const exact = {
     ? {
         "/api/push/config": () => ({ publicKey: "BDemoKeyForScreenshotsOnlyNotARealVapidKey" }),
         "/api/push/subscriptions": () => ({ subscriptions: [] }),
-        "/api/push/prefs": () => ({ off: [], offOrigins: [] }),
+        "/api/push/prefs": () => ({ off: [], offOrigins: [], offGroups: [], onOrigins: [] }),
       }
     : {}),
   "/api/internal-git/repos": () => ({ repos: process.env.SHOT_CODE_GUIDE ? fx.codeGuideInternalRepos() : [] }),

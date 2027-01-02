@@ -105,12 +105,14 @@ func (c *ChatConversation) mcpConfigArgs() []string {
 	if sargs, ok := c.afServerArgs(); ok {
 		servers["af"] = map[string]any{"type": "stdio", "command": exe, "args": anyArgs(sargs)}
 	}
+	// Strict with nothing attached too: without it claude adds whatever it finds configured.
+	none := []string{"--mcp-config", claudeEmptyMCPConfig, "--strict-mcp-config"}
 	if len(servers) == 0 {
-		return nil
+		return none
 	}
 	cfg, err := json.Marshal(map[string]any{"mcpServers": servers})
 	if err != nil {
-		return nil
+		return none
 	}
 	if path, err := writeChatMCPConfig(c.ID, cfg); err == nil {
 		return []string{"--mcp-config", path, "--strict-mcp-config"}
@@ -120,11 +122,11 @@ func (c *ChatConversation) mcpConfigArgs() []string {
 		safe["af"] = map[string]any{"type": "stdio", "command": exe, "args": anyArgs(sargs)}
 	}
 	if len(safe) == 0 {
-		return nil
+		return none
 	}
 	cfg, err = json.Marshal(map[string]any{"mcpServers": safe})
 	if err != nil {
-		return nil
+		return none
 	}
 	return []string{"--mcp-config", string(cfg), "--strict-mcp-config"}
 }

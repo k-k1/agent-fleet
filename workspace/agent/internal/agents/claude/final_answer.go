@@ -31,11 +31,7 @@ func (agentImpl) FinalAnswer(m session.Meta) (agents.FinalAnswer, bool) {
 // Conversation is the id claude writes under. Unlike LiveSID there is no way back to the slot's own
 // id: once claude moved on, that log is of an earlier conversation.
 func (agentImpl) Conversation(m session.Meta) string {
-	slot := session.UUID(m.Dir, m.Name)
-	if live := sids.Read(slot); live != "" {
-		return live
-	}
-	return slot
+	return recordedID(session.UUID(m.Dir, m.Name))
 }
 
 // finalAnswerIn answers from one log; found=false when it was read whole and is a stub.

@@ -103,7 +103,7 @@ func RunSessionStatusHook(args []string) {
 			// status by that id makes the session vanish from the Console mid-run — the
 			// state, the pending question/plan and the report matching below are all read
 			// by slot sid. Pull it back onto the slot (and remember the drift).
-			sid = claude.NormalizeHookSID(in.sessionID)
+			sid = claude.NormalizeHookStartSID(in.sessionID, in.source)
 		}
 	}
 	if sid == "" {

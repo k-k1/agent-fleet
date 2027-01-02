@@ -11,33 +11,92 @@
 // `tenant` of the hand-off message). A session name is only unique within a tenant, so a link that
 // names one opens the session only while that tenant is the active one; it never falls back to a
 // same-named session of another tenant.
-import { api, getTenant, isTransientErr } from "../core/api/client.ts";
+import { api, getTenant, getUser, isTransientErr } from "../core/api/client.ts";
 import { pushStamp } from "../core/push/events.ts";
 import { foldScopeKey } from "./foldStore.ts";
+import { isSignedOutElsewhere } from "./memberStore.ts";
 import { setLandingTenantHint, useTenantStore } from "../core/store/tenant.ts";
 import { useSessionsStore } from "../features/sessions/store.ts";
+import { useLayoutStore } from "../layout/store.ts";
+import { activePane } from "../layout/ops.ts";
+import type { Layout } from "../layout/types.ts";
 import { agentOf } from "../agents/registry.ts";
 import { openSessionChat, openSessionTerminal } from "../features/sessions/open.ts";
+import { readCoordinatedProject } from "../features/projects/open.ts";
+import { openAssistantMain } from "../features/assistant/open.ts";
 
 export function consumeSessionDeepLink(): void {
   let name = "";
+  let view = "";
   let tenant = "";
   try {
     const u = new URL(location.href);
     name = u.searchParams.get("session") || "";
-    if (!name) return;
+    // ?view=assistant: a tapped push about the Assistant, which is no session.
+    view = u.searchParams.get("view") === "assistant" ? "assistant" : "";
+    if (!name && !view) return;
     // The tenant store takes the tenant as its landing hint (kept in memory, so the retries of one
     // boot share it); the URL loses it now, or a reload after the person switched away would pull
     // the tab back to it.
     tenant = u.searchParams.get("tenant") || "";
     u.searchParams.delete("session");
+    u.searchParams.delete("view");
     u.searchParams.delete("tenant");
     history.replaceState(history.state, "", u.toString());
   } catch {
     return;
   }
   if (tenant) setLandingTenantHint(tenant);
-  openSessionByName(name, tenant);
+  if (view) openAssistantWhenReady(tenant);
+  else openSessionByName(name, tenant);
+}
+
+/** Opens the Assistant's view once the layout on screen is the current user's and tenant's: a layout
+ *  loaded later (at boot, or right after a switch of tenant) would replace the pane. A link that
+ *  names a tenant also waits for that one. Gives up after ~90 s, or when a later link arrived. */
+export function openAssistantWhenReady(tenant = "", link = ++latestLink): void {
+  const deadline = Date.now() + 90_000;
+  const tick = () => {
+    if (link !== latestLink) return;
+    const here = !tenant || (useTenantStore.getState().tenant === tenant && getTenant() === tenant);
+    const { hydrated, owner } = useLayoutStore.getState();
+    if (here && hydrated && owner?.tenant === getTenant() && owner.user === getUser()) openAssistantMain();
+    else if (Date.now() < deadline) setTimeout(tick, 500);
+  };
+  tick();
+}
+
+/** How long a link waits for the projects before the session opens as any other. */
+export const PROJECTS_WAIT_MS = 5_000;
+/** Links are ordered by when they arrived: a later one supersedes an earlier one that still waits
+ *  for its tenant, its session list or its projects, whichever answers first. */
+let latestLink = 0;
+
+const place = (l: Layout): string => {
+  const v = activePane(l);
+  return JSON.stringify([l.activeCellId, v?.id, v?.session, v?.content]);
+};
+
+/** Opens after `read`, or after PROJECTS_WAIT_MS, whichever is first, and once. The request is
+ *  dropped when by then the member went somewhere else, changed tenant, or followed a later link:
+ *  a slow answer must not take over the pane. */
+function openWhenRead(read: Promise<void>, link: number, go: () => void): void {
+  const scope = foldScopeKey();
+  let moved = false;
+  // The first load of a layout, at boot or for another owner, is not a navigation.
+  const unsubscribe = useLayoutStore.subscribe((st, prev) => {
+    if (prev.hydrated && st.owner === prev.owner && place(st.layout) !== place(prev.layout)) moved = true;
+  });
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    unsubscribe();
+    if (!moved && link === latestLink && foldScopeKey() === scope) go();
+  };
+  const timer = setTimeout(finish, PROJECTS_WAIT_MS);
+  void read.then(finish, finish);
 }
 
 /** Opens a session's pane once it is in the list (a workspace still coming up is waited for, up to
@@ -50,14 +109,21 @@ export function consumeSessionDeepLink(): void {
  *  out and the tenant did not move: then it is the freshest list there is, it is published, and the
  *  pane is opened from the store it just filled (the pane looks the session's studio up there). A
  *  request that hangs is given up on after 10 s and asked again. */
-export function openSessionByName(name: string, tenant = ""): void {
+export function openSessionByName(name: string, tenant = "", link?: number): void {
   if (!/^[A-Za-z0-9_-]{1,40}$/.test(name)) return;
-  const open = (kind: string) => (agentOf(kind).caps.chat ? openSessionChat : openSessionTerminal)(name);
+  const order = link ?? ++latestLink;
+  const open = (kind: string) => {
+    const go = () => (agentOf(kind).caps.chat ? openSessionChat : openSessionTerminal)(name);
+    const read = readCoordinatedProject(name);
+    if (read) openWhenRead(read, order, go);
+    else go();
+  };
   const deadline = Date.now() + 90_000;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let done = false;
   if (!tenant) {
     const plain = () => {
+      if (order !== latestLink) return;
       const s = useSessionsStore.getState().sessions.find((x) => x.name === name);
       if (s) return open(s.kind);
       if (Date.now() < deadline) setTimeout(plain, 1000);
@@ -69,7 +135,7 @@ export function openSessionByName(name: string, tenant = ""): void {
   let seq = 0;
   const tick = () => {
     if (done) return;
-    if (Date.now() >= deadline) {
+    if (Date.now() >= deadline || order !== latestLink) {
       done = true;
       return;
     }
@@ -92,7 +158,7 @@ export function openSessionByName(name: string, tenant = ""): void {
       }
       // A page that was suspended wakes with an answer ahead of the tick that would have expired the
       // link: past the limit the answer is not used.
-      if (done || mine !== seq || Date.now() >= deadline) return;
+      if (done || mine !== seq || order !== latestLink || Date.now() >= deadline) return;
       busyUntil = 0;
       // Any list published meanwhile (a frame, the poll, or this tab archiving the session and
       // re-reading) is newer than this answer: it is not used, and the next tick asks again.
@@ -115,12 +181,15 @@ export function listenPushOpen(): void {
     // "af-open-tenant-session" is the hand-off that names a tenant; a Console from before this
     // existed ignores it, so the worker's new window (which carries ?tenant=) opens instead of
     // that old tab opening a same-named session of its own tenant.
-    if (e.data?.type !== "af-open-session" && e.data?.type !== "af-open-tenant-session") return;
+    const view = e.data?.type === "af-open-view" && e.data.view === "assistant";
+    if (!view && e.data?.type !== "af-open-session" && e.data?.type !== "af-open-tenant-session") return;
+    // A tab under the signed-out cover cannot act on it; unanswered, the worker opens a new window.
+    if (isSignedOutElsewhere()) return;
     // Acknowledge first: the worker opens a new window when no page answers.
     e.ports?.[0]?.postMessage("ok");
-    if (typeof e.data.session === "string" && e.data.session) {
-      void openPushTarget(e.data.session, typeof e.data.tenant === "string" ? e.data.tenant : "");
-    }
+    const tenant = typeof e.data.tenant === "string" ? e.data.tenant : "";
+    if (view) void openPushTarget("", tenant);
+    else if (typeof e.data.session === "string" && e.data.session) void openPushTarget(e.data.session, tenant);
   });
 }
 
@@ -134,14 +203,17 @@ async function membershipsKnown(): Promise<boolean> {
   return false;
 }
 
-/** A push belongs to the tenant of the membership it was sent to, which may not be the one this
+/** An empty name is the Assistant's view. A push belongs to the tenant of the membership it was sent to, which may not be the one this
  *  tab shows: switch to it first when the person is a member there and the switch is not declined. */
 async function openPushTarget(name: string, tenant: string): Promise<void> {
+  const link = ++latestLink;
   if (tenant && useTenantStore.getState().tenant !== tenant) {
-    if (!(await membershipsKnown())) return;
+    // A later tap also means no switch of tenant for this one.
+    if (!(await membershipsKnown()) || link !== latestLink) return;
     if (!useTenantStore.getState().tenants.some((t) => t.slug === tenant)) return;
     await useTenantStore.getState().select(tenant);
     if (useTenantStore.getState().tenant !== tenant) return;
   }
-  openSessionByName(name, tenant);
+  if (name) openSessionByName(name, tenant, link);
+  else openAssistantWhenReady(tenant, link);
 }

@@ -39,6 +39,7 @@ type Server struct {
 
 	closeOnce sync.Once
 	watchDone chan struct{}
+	strict    bool
 }
 
 // Connect dials def and runs the handshake (era detection, tools/list). ctx bounds
@@ -56,13 +57,26 @@ func ConnectNarrow(ctx context.Context, def mcpreg.ServerDef) (*Server, error) {
 }
 
 func connect(ctx context.Context, def mcpreg.ServerDef, narrow bool) (*Server, error) {
+	return connectWith(ctx, def, narrow, 0)
+}
+
+// connectWith is connect; maxMessage above 0 makes the connection strict (once.go).
+func connectWith(ctx context.Context, def mcpreg.ServerDef, narrow bool, maxMessage int) (*Server, error) {
 	var c conn
 	var err error
 	switch def.Transport {
 	case mcpreg.TransportStdio:
-		c, err = dialStdio(def, narrow)
+		c, err = dialStdio(def, narrow, maxMessage)
 	case mcpreg.TransportHTTP:
-		c, err = dialHTTP(def)
+		var h *httpConn
+		if h, err = dialHTTP(def); err == nil {
+			h.max = maxMessage
+			h.limit.Store(int64(maxMessage))
+			if maxMessage > 0 {
+				h.client = strictClient()
+			}
+			c = h
+		}
 	default:
 		return nil, fmt.Errorf("mcpc: unsupported transport %q", def.Transport)
 	}
@@ -70,10 +84,15 @@ func connect(ctx context.Context, def mcpreg.ServerDef, narrow bool) (*Server, e
 		return nil, err
 	}
 
-	s := &Server{def: def, c: c, watchDone: make(chan struct{})}
+	s := &Server{def: def, c: c, watchDone: make(chan struct{}), strict: maxMessage > 0}
 	if err := s.handshake(ctx); err != nil {
 		_ = c.close()
 		return nil, fmt.Errorf("mcpc: %s: %w", def.Name, err)
+	}
+	if maxMessage > 0 {
+		// A strict connection lives for one call: nothing is refreshed behind it.
+		close(s.watchDone)
+		return s, nil
 	}
 	if hc, ok := c.(*httpConn); ok {
 		hc.startStream(s.stateless)
@@ -132,16 +151,30 @@ func (s *Server) handshake(ctx context.Context) error {
 }
 
 func (s *Server) fetchTools(ctx context.Context) error {
+	if c, ok := s.c.(strictConn); ok && s.strict {
+		c.toolsListed()
+	}
 	m, err := s.c.call(ctx, "tools/list", map[string]any{}, s.stateless)
 	if err != nil {
 		return err
 	}
 	if m.Error != nil {
-		return fmt.Errorf("tools/list refused: %s", m.Error.Message)
+		return fmt.Errorf("tools/list refused: JSON-RPC code %d", m.Error.Code)
 	}
 	var tr toolsListResult
 	if err := json.Unmarshal(m.Result, &tr); err != nil {
 		return fmt.Errorf("cannot decode tools/list: %w", err)
+	}
+	if s.strict {
+		// Which of two namesakes a call by name would run is the server's choice, not what was
+		// checked.
+		seen := map[string]bool{}
+		for _, t := range tr.Tools {
+			if seen[t.Name] {
+				return ErrToolList
+			}
+			seen[t.Name] = true
+		}
 	}
 	s.mu.Lock()
 	s.tools = tr.Tools

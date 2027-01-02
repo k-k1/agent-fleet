@@ -20,6 +20,7 @@ var fleetSpawnToolNames = []string{
 	"create_session", "list_child_sessions", "list_repos", "list_models", "get_agent_usage",
 	"get_session_output", "stop_session", "stop_session_after_turn", "resume_session",
 	"rename_child_session",
+	"archive_child_session",
 }
 
 func withFleetSpawn(t *testing.T, on bool) {
@@ -432,6 +433,7 @@ func TestFleetSpawnToolsAreCallableNotJustAdvertised(t *testing.T) {
 		"stop_session_after_turn": {"name": "mine"},
 		"resume_session":          {"name": "mine"},
 		"rename_child_session":    {"name": "mine", "title": "the renamed task"},
+		"archive_child_session":   {"name": "mine"},
 	}
 	for _, name := range fleetSpawnToolNames {
 		a, _ := json.Marshal(args[name])
@@ -1250,5 +1252,37 @@ func TestCreateSessionFromASpace(t *testing.T) {
 	got = ok("inrepo", map[string]any{"initial_prompt": "x", "dir": "/repos/app"})
 	if _, has := got["space"]; has || got["worktree"] != true {
 		t.Fatalf("repository session: space=%v worktree=%v, want no space and worktree=true", got["space"], got["worktree"])
+	}
+}
+
+// A repository session is told whether it may merge, false included; nobody else is told anything.
+func TestListChildSessionsAnswersTheMergePermission(t *testing.T) {
+	withFleetSpawn(t, true) // caller is parent1
+	var row string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"sessions":[{"name":"parent1","kind":"claude"` + row + `}]}`))
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	t.Setenv("AGENT_ADDR", u.Host)
+	params, _ := json.Marshal(map[string]any{"name": "list_child_sessions", "arguments": json.RawMessage(`{}`)})
+	for fields, want := range map[string]any{
+		``:                          nil,
+		`,"mayMerge":true`:          nil,
+		`,"repositorySession":true`: false,
+		`,"repositorySession":true,"mayMerge":true`: true,
+	} {
+		row = fields
+		var resp struct {
+			Result struct {
+				StructuredContent map[string]any `json:"structuredContent"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(mcpStdioCall(mcpReq{ID: json.RawMessage(`1`), Params: params}), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if got := resp.Result.StructuredContent["mayMerge"]; got != want {
+			t.Errorf("%s: mayMerge %v, want %v", fields, got, want)
+		}
 	}
 }

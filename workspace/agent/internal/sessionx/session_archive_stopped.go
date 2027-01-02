@@ -217,6 +217,12 @@ func archiveSkipReason(m session.Meta) string {
 // the gate exclusively, never has them applied to it (shelf_gate.go). Only the usage-limit
 // bookings are cancelled outside it (cancelShelvedBookings), as ArchiveSession does.
 func archiveIfStopped(ctx context.Context, name string) archiveStoppedResult {
+	return archiveUnderGate(ctx, name, "")
+}
+
+// archiveUnderGate is archiveIfStopped, also for the parent that asks for its own child
+// (session_archive_child.go); parent is "" for the member's request.
+func archiveUnderGate(ctx context.Context, name, parent string) archiveStoppedResult {
 	skip := func(reason string) archiveStoppedResult {
 		return archiveStoppedResult{Name: name, Outcome: archiveOutcomeSkipped, Reason: reason}
 	}
@@ -236,7 +242,7 @@ func archiveIfStopped(ctx context.Context, name string) archiveStoppedResult {
 		}
 		return skip(archiveSkipBusy)
 	}
-	reason, err := shelveIfStopped(ctx, name)
+	reason, err := shelveIfStopped(ctx, name, parent)
 	if err == nil && reason == "" {
 		dropShelvedInputs(name)
 	}
@@ -323,7 +329,7 @@ func awaitsMember(m session.Meta) bool {
 // across a tmux call by another operation, so the wait is bounded too: whichever of the write and
 // the deadline claims the decision first wins, and a write that gets the lock after the deadline
 // writes nothing.
-func markWithin(ctx context.Context, name string) (skipped string, err error) {
+func markWithin(ctx context.Context, name, parent string) (skipped string, err error) {
 	const (
 		pending int32 = iota
 		writing
@@ -342,6 +348,17 @@ func markWithin(ctx context.Context, name string) (skipped string, err error) {
 	write := writeArchiveMark // read once, as in inspectWithin
 	go func() {
 		var a answer
+		// A parent's archive is decided with the reservations held still: a child being created
+		// would otherwise appear under an archived session.
+		if parent != "" {
+			spawnInflight.mu.Lock()
+			defer spawnInflight.mu.Unlock()
+			if spawnInflight.n[name] > 0 || countChildren(name) > 0 {
+				a.skipped = archiveSkipChildren
+				ch <- a
+				return
+			}
+		}
 		_, a.wrote, a.err = write(name, func(cur *session.Meta) bool {
 			// The deadline is judged here, with the lock held, not when the waiter notices it:
 			// a lock freed just after the deadline must not let the mark through.
@@ -354,6 +371,7 @@ func markWithin(ctx context.Context, name string) (skipped string, err error) {
 				return false
 			}
 			markArchived(cur)
+			cur.ArchivedBy = parent
 			cur.StopAfterTurnAt = "" // the arm is consumed by folding away, as in ArchiveSession
 			return true
 		})
@@ -384,7 +402,7 @@ func markWithin(ctx context.Context, name string) (skipped string, err error) {
 // shelveIfStopped is the work done under the gate: the meta read again, the inspection, the
 // shelf mark, and the clean-up ArchiveSession does around its kill. It answers "" when the
 // session was shelved, a skip reason, or an error with nothing written.
-func shelveIfStopped(ctx context.Context, name string) (string, error) {
+func shelveIfStopped(ctx context.Context, name, parent string) (string, error) {
 	m, ok := session.ReadMeta(name)
 	if !ok {
 		return archiveSkipNotFound, nil
@@ -392,12 +410,23 @@ func shelveIfStopped(ctx context.Context, name string) (string, error) {
 	if reason := archiveSkipReason(m); reason != "" {
 		return reason, nil
 	}
+	if parent != "" {
+		if reason := childSkipReason(m, parent); reason != "" {
+			return reason, nil
+		}
+	}
 	// An unfinished route switch keeps the session's input closed, and a handoff proposal is
 	// let through it unserialised: the session is left to the switch.
 	if lifegate.HeldReason(name) != "" {
 		return archiveSkipMoving, nil
 	}
-	if stopUnprovable(m) {
+	if stopUnprovable(m) && (parent == "" || !provenStop(m)) {
+		if parent != "" && m.DriverKind() == session.DriverManaged && !ManagedAlive(m) {
+			return archiveSkipUnfinished, nil
+		}
+		if parent != "" && ManagedAlive(m) {
+			return archiveSkipLive, nil
+		}
 		return archiveSkipUnverified, nil
 	}
 	in, err := inspectWithin(ctx, m)
@@ -411,7 +440,19 @@ func shelveIfStopped(ctx context.Context, name string) (string, error) {
 	case in.owed:
 		return archiveSkipNeedsMember, nil
 	}
-	if reason, err := markWithin(ctx, name); reason != "" || err != nil {
+	if parent != "" {
+		queued, err := queuedInputFor(name)
+		if err != nil {
+			return "", fmt.Errorf("could not tell whether input is queued: %w", err)
+		}
+		if queued {
+			return archiveSkipQueued, nil
+		}
+	}
+	if parent != "" && !turnFinished(m) {
+		return archiveSkipUnfinished, nil
+	}
+	if reason, err := markWithin(ctx, name, parent); reason != "" || err != nil {
 		return reason, err
 	}
 	// The clean-up ArchiveSession does before its mark, after the mark here: nothing can start the

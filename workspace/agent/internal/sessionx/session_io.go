@@ -137,8 +137,20 @@ var initialDeliveries sync.WaitGroup
 func WaitInitialDeliveries() { initialDeliveries.Wait() }
 
 func deliverInitialPromptAsync(name, prompt string, raised initialRaise) {
+	deliverGatedPromptAsync(name, prompt, raised, nil)
+}
+
+// deliverGatedPromptAsync is deliverInitialPromptAsync with something that still has to hold as the
+// prompt is typed. The gate stands for this delivery alone: a later input to the session is not its.
+func deliverGatedPromptAsync(name, prompt string, raised initialRaise, gate func() error) {
 	run := initialInputOrder.enqueue(name,
-		func() { deliverInitialPrompt(name, prompt, raised) },
+		func() {
+			if gate != nil {
+				initialGates.Store(name, gate)
+				defer initialGates.Delete(name)
+			}
+			deliverInitialPrompt(name, prompt, raised)
+		},
 		func() {
 			log.Printf("initial prompt NOT typed for %s: an earlier input to it never finished", name)
 			settleInitialPrompt(name, raised, session.InitialPromptFailed)
@@ -188,7 +200,7 @@ func writePeerErr(w http.ResponseWriter, err error) {
 // start op (session_turn.go) — same ThreadHandle.Send delivery, but keeps /input's
 // report_to contract (addInstruction / recordOperatorInjection) that /turn doesn't
 // carry, so send_to_session's docs/log/30 auto-report keeps working for managed sessions.
-func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta session.Meta, prompt string, attachments []string, clientMessageID, reportTo, source, peerFrom string, sched agents.ScheduleRef, delivery *chatx.ScheduleDelivery, deliberate bool, arrived arrival) {
+func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta session.Meta, prompt string, attachments []string, clientMessageID, reportTo, source, peerFrom string, sched agents.ScheduleRef, delivery *chatx.ScheduleDelivery, deliberate, judged bool, arrived arrival) {
 	if err := lease.Check(meta.Name); err != nil {
 		writeGateErr(w, err)
 		return
@@ -209,7 +221,7 @@ func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta
 		return
 	}
 	// A deliberate origin starts a retired session (resumeManagedAs); an automatic one is refused.
-	h, err := resumeManagedAs(d, meta, true, deliberate)
+	h, err := resumeManagedJudged(d, meta, true, deliberate, judged)
 	if err != nil {
 		writeRuntimeErr(w, err)
 		return
@@ -406,6 +418,11 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 	}
 	bootGuard := guard
 	guard = func() error { // the question can open during any wait above
+		if own, ok := ctx.Value(sendGuardKey{}).(func() error); ok {
+			if err := own(); err != nil {
+				return err
+			}
+		}
 		if bootGuard != nil {
 			if err := bootGuard(); err != nil {
 				return err
@@ -1043,6 +1060,11 @@ func typeInitialPromptKeys(name, prompt string, raised initialRaise, observe *fu
 		}
 		if paneInstalling(kind, pane) {
 			return errStillBooting
+		}
+		if gate, ok := initialGates.Load(name); ok {
+			if err := gate.(func() error)(); err != nil {
+				return err
+			}
 		}
 		look, cancel := context.WithTimeout(context.Background(), finalLookTimeout)
 		defer cancel()

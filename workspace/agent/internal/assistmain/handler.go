@@ -8,10 +8,12 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"slices"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistsrc"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin"
@@ -26,10 +28,12 @@ const (
 	maxPress  = 64      // the id of a press on "New summary"
 )
 
+func init() { sessionx.AssistantDraftStarting = agentKeeper.StartingDraft }
+
 var agentKeeper = &Keeper{Path: recordPath, Seed: seedPath, Now: time.Now, Collect: assistfacts.Collect,
 	Launch: sessionx.LaunchLikeOf, Create: sessionx.CreateLike, Sight: sessionx.ThreadOf, Over: assistfacts.NewLedger().Over,
-	FromCP: fromCP, Zone: memberZone, OnScreen: screens.shows, Notify: notify, Notified: notified, wake: make(chan struct{}, 1),
-	Reply: sessionx.AnswerAsk, Problem: memoryx.ReviewTextProblem,
+	FromCP: fromCP, SwitchesFromCP: switchesFromCP, Zone: memberZone, OnScreen: screens.shows, Notify: notify, Notified: notified, wake: make(chan struct{}, 1),
+	MCP: assistsrc.Default(), Reply: sessionx.AnswerAsk, Problem: memoryx.ReviewTextProblem,
 	Lang: func() string { return cmp.Or(uiprefs.ChatOutputLanguage(), uiprefs.Locale()) },
 	To: func() (chatx.Destination, bool) {
 		to, ok := chatx.DenyAllDestinationCached(usagex.FeatureAssistantSummary, chatx.OneShotProse)
@@ -42,6 +46,33 @@ var agentKeeper = &Keeper{Path: recordPath, Seed: seedPath, Now: time.Now, Colle
 		ctx = usagex.WithTag(ctx, usagex.Tag{Feature: usagex.FeatureAssistantSummary, Trigger: trigger})
 		return chatx.OneShotDenyAllTo(ctx, to, allowed, usagex.FeatureAssistantSummary, chatx.OneShotProse, persona, prompt)
 	}}
+
+// The reading plans of the sources are made by the Assistant's own no-tools call.
+func init() { wirePlanner(assistsrc.Default(), agentKeeper) }
+
+// wirePlanner gives s the vendor and the model call of k.
+func wirePlanner(s *assistsrc.Service, k *Keeper) {
+	s.Vendor = func() (assistsrc.Vendor, bool) {
+		to, ok := k.To()
+		return assistsrc.Vendor{Kind: to.Kind, Route: to.Route}, ok
+	}
+	s.Language = k.Lang
+	s.Write = func(byMember bool) assistsrc.ModelCall {
+		trigger := usagex.TriggerAuto
+		if byMember {
+			trigger = usagex.TriggerManual
+		}
+		return func(ctx context.Context, to assistsrc.Vendor, system, input string, allowed func() error) (string, error) {
+			ctx, cancel := context.WithTimeout(ctx, writeTimeout)
+			defer cancel()
+			// Sent to the vendor the member agreed to, or not at all.
+			return k.Ask(ctx, chatx.Destination{Kind: to.Kind, Route: to.Route}, allowed, trigger, system, input)
+		}
+	}
+}
+
+// What this start of the workspace was for, which only its environment says.
+func init() { agentKeeper.booked.Store(bookedFrom(os.Getenv(startEnv))) }
 
 // HandleOpen is POST /assistant/main. Only the Control Plane calls it, with its own facts; a POST
 // because the first call of a day writes that day's summary. Only one with the member's mark can have
@@ -63,6 +94,10 @@ func handleOpen(w http.ResponseWriter, r *http.Request, k *Keeper) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), assistfacts.CollectTimeout)
 	defer cancel()
+	// Until the switches were heard, opening the view writes by a model for a press alone.
+	if !k.mayStart(ctx) && in.Refresh == "" {
+		in.signed = false
+	}
 	v, err := k.Open(ctx, in)
 	if err != nil {
 		log.Printf("assistant: open: %v", err)
@@ -113,7 +148,8 @@ func handleMessage(w http.ResponseWriter, r *http.Request, k *Keeper) {
 // HandleVoiceNow is GET /assistant/voice.
 func HandleVoiceNow(w http.ResponseWriter, r *http.Request) { handleVoiceNow(w, r, agentKeeper) }
 
-func handleVoiceNow(w http.ResponseWriter, _ *http.Request, k *Keeper) {
+func handleVoiceNow(w http.ResponseWriter, r *http.Request, k *Keeper) {
+	k.mayStart(r.Context())
 	_, v := k.voiceNow()
 	if v == nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "assistant_main_failed", "the Assistant's settings could not be read")
@@ -141,6 +177,7 @@ func handleVoice(w http.ResponseWriter, r *http.Request, k *Keeper) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
 		return
 	}
+	k.mayStart(r.Context()) // a switch held for the stopped workspace comes before this change
 	v, err := k.SetVoice(in)
 	if err != nil {
 		log.Printf("assistant: voice: %v", err)
@@ -261,5 +298,23 @@ func handleAnswer(w http.ResponseWriter, r *http.Request, k *Keeper) {
 	default:
 		log.Printf("assistant: answer: %v", err)
 		httpx.WriteErr(w, http.StatusInternalServerError, "assistant_main_failed", "the answer could not be sent")
+	}
+}
+
+// HandleDraft is GET /assistant/drafts/{message}/{key}: what the launch dialog opens with, refused
+// once what it was made from has changed.
+func HandleDraft(w http.ResponseWriter, r *http.Request) { handleDraft(w, r, agentKeeper) }
+
+func handleDraft(w http.ResponseWriter, r *http.Request, k *Keeper) {
+	switch d, err := k.Draft(r.PathValue("message"), r.PathValue("key")); {
+	case errors.Is(err, ErrUnknownMessage):
+		httpx.WriteErr(w, http.StatusNotFound, "assistant_message_not_found", "no such proposal")
+	case errors.Is(err, ErrLapsed):
+		httpx.WriteErr(w, http.StatusConflict, "assistant_draft_lapsed", "what this draft was made from has changed")
+	case err != nil:
+		log.Printf("assistant: draft: %v", err)
+		httpx.WriteErr(w, http.StatusInternalServerError, "assistant_main_failed", "the draft could not be read")
+	default:
+		httpx.WriteJSON(w, http.StatusOK, d)
 	}
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cpurl"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 )
 
 // ErrNotFound is returned for an unknown id.
@@ -64,6 +65,9 @@ type tenantCache struct {
 	// WatchSources is the tenant switch for member-added watch sources (ADR 0133 §8). Absent
 	// means off: a deployment whose CP predates the switch, or has no bridge, never enables it.
 	WatchSources bool `json:"watchSources,omitempty"`
+	// AssistantSources is the tenant switch for the MCP sources of the Assistant (ADR 0159
+	// decision 7), separate from WatchSources. Absent means off.
+	AssistantSources bool `json:"assistantSources,omitempty"`
 	// Pins are the catalog references the tenant gave its definitions, by id, kept while a
 	// definition is absent from the answer or refused: one that comes back at the same URL without
 	// its reference is pinned as before (keepCatalogPins), across restarts too. Only a reference the
@@ -129,6 +133,7 @@ func readOptOut() (map[string]bool, error) {
 }
 
 func saveOptOut(ids map[string]bool) error {
+	defer sendgen.Basis()() // a draft is judged from which servers are on
 	list := make([]string, 0, len(ids))
 	for id, on := range ids {
 		if on {

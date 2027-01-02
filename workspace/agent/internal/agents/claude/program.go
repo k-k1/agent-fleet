@@ -146,15 +146,17 @@ func ChatAutoMemorySettings() string {
 // bypass=false means the permission prompt is NOT skipped (the user's choice per docs/log/76,
 // or a plan launch).
 func buildProgram(sid, model, effort, mode, label, forkFrom string, bypass bool) string {
-	return buildProgramPinned(nil, sid, model, effort, mode, label, forkFrom, bypass, false, false)
+	return buildProgramPinned(nil, sid, model, effort, mode, label, forkFrom, bypass, false, "", false)
 }
 
 // buildProgramPinned is buildProgram with a route's pin (routeSettingsPin) merged into the one
 // `--settings` object; nil adds nothing, so a launch without a route is byte-for-byte unchanged.
 // pointFork marks the first launch of a fork at a message: its transcript already exists by now
 // (MaterializeForkAt), so it takes the resume branch but is still a fresh start for the mode.
-// coordinator adds the hooks that present the project's block after a compaction.
-func buildProgramPinned(pin []string, sid, model, effort, mode, label, forkFrom string, bypass bool, pointFork, coordinator bool, limitMode ...string) string {
+// coordinator is the session's name when it was started as a project's coordinator, "" otherwise: it
+// adds that role's hooks. repository is a project's repository session, which gets the block back
+// after a compaction too.
+func buildProgramPinned(pin []string, sid, model, effort, mode, label, forkFrom string, bypass bool, pointFork bool, coordinator string, repository bool, limitMode ...string) string {
 	if override := os.Getenv("AGENT_SESSION_CMD"); override != "" {
 		return override
 	}
@@ -175,8 +177,9 @@ func buildProgramPinned(pin []string, sid, model, effort, mode, label, forkFrom 
 	// Appended after AGENT_CLAUDE_FLAGS so it cannot be overridden: closing the channel is
 	// the point, so no environment variable is left that would disable it.
 	settings := pinnedSettings(launchSettings(), pin)
-	if coordinator {
-		settings = withProjectHooks(settings)
+	if coordinator != "" || repository {
+		live := LiveSID(sid)
+		settings = withProjectHooks(settings, coordinator, NeedsBlock(sid, live))
 	}
 	if len(limitMode) > 0 {
 		var doc map[string]json.RawMessage
@@ -217,7 +220,8 @@ func buildProgramPinned(pin []string, sid, model, effort, mode, label, forkFrom 
 	// claude restarted itself it dropped --session-id and moved to an id of its own
 	// (sid.go). Resuming our slot sid there dies with "No conversation found" and the
 	// user silently loses the conversation on every restart.
-	if resume := LiveSID(sid); len(rawJSONLPathsIn(resume, session.CWDForUUID(sid))) > 0 {
+	resume := LiveSID(sid)
+	if len(rawJSONLPathsIn(resume, session.CWDForUUID(sid))) > 0 {
 		// Already materialized (normal session, or a fork after its first launch):
 		// resume our own jsonl. ForkFrom is intentionally ignored here so a restart
 		// never re-copies the source.
@@ -226,6 +230,11 @@ func buildProgramPinned(pin []string, sid, model, effort, mode, label, forkFrom 
 			resumeFlags = freshFlags
 		}
 		return launchCommand(fmt.Sprintf("claude --resume %s %s", session.ShellQuote(resume), resumeFlags))
+	}
+	if resume != sid {
+		// The ledger's current conversation has no log yet: start it under its id. Falling back to
+		// the slot's own would bring back the conversation that was left, and --resume would fail.
+		return launchCommand(fmt.Sprintf("claude --session-id %s %s", session.ShellQuote(resume), freshFlags))
 	}
 	if forkFrom != "" {
 		// First launch of a fork: copy the source conversation into OUR sid via the

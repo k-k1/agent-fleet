@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 )
 
 type GitEntry struct {
@@ -1201,6 +1202,7 @@ func keepRotated[T any](mine, base, cur *T, get func(*T) oauthTokens, set func(*
 // Slack/Discord and MCP secret lives in this ONE file, so a crash mid-write must
 // never leave a torn store behind.
 func (s *Data) save() error {
+	defer sendgen.Basis()() // a draft is judged from the MCP registrations and sign-ins kept here
 	p := Path()
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return err

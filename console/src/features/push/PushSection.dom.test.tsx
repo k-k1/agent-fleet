@@ -5,6 +5,8 @@ import { createRoot, type Root } from "react-dom/client";
 let key: string | null = "k";
 let off: string[] = ["answer-ready"];
 let offOrigins: string[] = [];
+let offGroups: string[] | undefined;
+let onOrigins: string[] | undefined;
 let prefsGate: Promise<void> | null = null;
 let sub: unknown = null;
 let matches = true;
@@ -19,13 +21,15 @@ let listCalls = 0;
 const row = (id: string) => ({ id, userAgent: "Mozilla/5.0 (iPhone) Safari/605", createdAt: "2026-11-22T00:00:00Z", lastOkAt: "" });
 let rows = [row("d1")];
 let listGate: Promise<void> | null = null;
-const puts: { off: string[]; offOrigins?: string[] }[] = [];
+const puts: { off?: string[]; offOrigins?: string[]; setGroups?: Record<string, boolean>; onOrigins?: string[] }[] = [];
+let putFails = false;
 vi.mock("./pushApi.ts", async (orig) => ({
   ...(await orig<typeof import("./pushApi.ts")>()),
   probePushKey: () => Promise.resolve(key),
-  getPushPrefs: () => (prefsGate ? prefsGate.then(() => ({ off, offOrigins })) : Promise.resolve({ off, offOrigins })),
-  putPushPrefs: (o: { off: string[]; offOrigins?: string[] }) => {
+  getPushPrefs: () => (prefsGate ? prefsGate.then(() => ({ off, offOrigins, offGroups, onOrigins })) : Promise.resolve({ off, offOrigins, offGroups, onOrigins })),
+  putPushPrefs: (o: (typeof puts)[number]) => {
     puts.push(o);
+    if (putFails) return Promise.reject(new Error("400"));
     return Promise.resolve();
   },
   listPushDevices: async () => {
@@ -74,6 +78,8 @@ beforeEach(() => {
   key = "k";
   off = ["answer-ready"];
   offOrigins = [];
+  offGroups = undefined;
+  onOrigins = undefined;
   prefsGate = null;
   sub = null;
   matches = true;
@@ -88,6 +94,7 @@ beforeEach(() => {
   rows = [row("d1")];
   listGate = null;
   puts.length = 0;
+  putFails = false;
 });
 afterEach(() => {
   act(() => root?.unmount());
@@ -129,6 +136,40 @@ describe("PushSection", () => {
     expect(rows).toHaveLength(3);
     const states = rows.map((r) => [...r.querySelectorAll<HTMLInputElement>("input")].map((b) => b.checked));
     expect(states).toEqual([[true, true], [true, false], [true, true]]);
+  });
+  it("shows the project and Assistant switches only where the CP has them, finished turns below a coordinator off", async () => {
+    [offGroups, onOrigins] = [[], []];
+    const host = await mount();
+    const rows = [...host.querySelectorAll(".push-origin-row")].slice(3);
+    expect(rows.map((r) => [...r.querySelectorAll<HTMLInputElement>("input")].map((b) => b.checked))).toEqual([[true, true, false], [true]]);
+    const turns = rows[0].querySelectorAll<HTMLInputElement>("input")[2];
+    await act(async () => void turns.click());
+    await flush();
+    expect(puts).toEqual([{ onOrigins: ["project-child-turns"] }]);
+    await act(async () => void turns.click());
+    await flush();
+    expect(puts[1]).toEqual({ onOrigins: [] });
+    await act(async () => void rows[0].querySelectorAll<HTMLInputElement>("input")[1].click());
+    await flush();
+    expect(puts[2]).toEqual({ setGroups: { "project-child": false } });
+    expect(turns.disabled).toBe(true);
+    // A legacy origin saved to such a CP sends that list alone.
+    await act(async () => void host.querySelectorAll<HTMLInputElement>(".push-origin-row input")[0].click());
+    await flush();
+    expect(puts[3]).toEqual({ offOrigins: ["own"] });
+  });
+  it("reads the choices again after a refused save, so a rolled-back CP gets its own shape", async () => {
+    [offGroups, onOrigins] = [[], []];
+    const host = await mount();
+    const own = () => host.querySelectorAll<HTMLInputElement>(".push-origin-row input")[0];
+    [offGroups, onOrigins, putFails] = [undefined, undefined, true];
+    await act(async () => void own().click());
+    await flush();
+    putFails = false;
+    await act(async () => void own().click());
+    await flush();
+    expect(puts[1]).toEqual({ off: ["answer-ready"], offOrigins: ["own"] });
+    expect(host.querySelectorAll(".push-origin-row")).toHaveLength(3);
   });
   it("gives each of the six origin switches a distinct accessible name", async () => {
     const host = await mount();

@@ -1964,11 +1964,15 @@ func readTranscript(m session.Meta) (agents.TranscriptData, bool) {
 // readTranscriptFresh reports whether every requested segment could be read.
 // Accounting must see only local turns, even after a mirror read cached the prefix.
 func readTranscriptFresh(m session.Meta, includeHistory bool) (agents.TranscriptData, bool) {
+	return readThreadFresh(m, sids.Read(session.UUID(m.Dir, m.Name)), includeHistory)
+}
+
+// readThreadFresh is readTranscriptFresh of the thread cxid, wherever the session is by now.
+func readThreadFresh(m session.Meta, cxid string, includeHistory bool) (agents.TranscriptData, bool) {
 	slot := session.UUID(m.Dir, m.Name)
-	cxid := sids.Read(slot)
 	compacting := isCompacting(m)
 	path := rolloutPath(cxid)
-	td := agents.TranscriptData{Path: path, Compacting: compacting}
+	td := agents.TranscriptData{Path: path, Compacting: compacting, Conversation: cxid}
 	_, fresh := withRolloutFresh(path, slot, func(p *rolloutParser) {
 		var since time.Time
 		if _, open := p.openAsk(); open {

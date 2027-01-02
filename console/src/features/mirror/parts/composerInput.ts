@@ -212,7 +212,7 @@ export function composerInput({
     // Restore the attachments too when the send is refused. Restoring only the text is the
     // worst outcome: the message is back, so the user re-sends believing it is the same turn,
     // and sends one with no images.
-    const result = await sendPrompt(out.echo, out.attachments, { draft: text, wire: out.wire });
+    const result = await sendPrompt(out.echo, out.attachments, { draft: text, wire: out.wire, staged });
     if (result === "refused") attach.revive(staged);
     else if (result === "sent" && line) signal?.sent();
     if (!coarsePointer()) inputRef.current?.focus();

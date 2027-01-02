@@ -366,6 +366,29 @@
   line-height: 16px;
   color: var(--muted);
 }
+/* The project the session belongs to, on a line of its own like the move line. */
+.sess-project-line {
+  flex: 1 0 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 6px 3px 31px;
+  margin-top: -2px;
+  font-size: var(--fs-11);
+  line-height: 16px;
+  color: var(--muted);
+}
+.sess-project-line > .codicon {
+  flex: none;
+  font-size: var(--fs-12);
+}
+.sess-project-line > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .sess-move-line.sess-move-pending {
   color: var(--warn, #e0a030);
 }

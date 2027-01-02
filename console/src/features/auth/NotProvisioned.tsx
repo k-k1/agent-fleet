@@ -59,10 +59,8 @@ export function NotProvisioned() {
                 // so the next account on this browser never sees the previous person's state.
                 void releasePushForSignOut()
                   .catch(() => {})
-                  .then(() => {
-                    clearLocalState();
-                    location.assign(rel("oauth2/logout"));
-                  });
+                  .then(() => clearLocalState())
+                  .then(() => location.assign(rel("oauth2/logout")));
               }}
             >
               {tr("notprov.switch_account")}

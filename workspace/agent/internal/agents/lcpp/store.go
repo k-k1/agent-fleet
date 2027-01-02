@@ -10,6 +10,7 @@ package lcpp
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -199,7 +200,14 @@ func newRecordID() string {
 // the kernel — before this Write began; that is unrelated to whether the fd got closed in
 // between. A process death still can only ever tear the Write that was in flight at the moment
 // it died, same as before.
-func (s *Store) append(rec Record) (Record, error) {
+// errNotAdmitted is a record admit refused: nothing of it was written.
+var errNotAdmitted = errors.New("not admitted at the write")
+
+func (s *Store) append(rec Record) (Record, error) { return s.appendIf(rec, nil) }
+
+// appendIf is append that asks admit, when set, once the file is this call's and right before the
+// write. admit must not block.
+func (s *Store) appendIf(rec Record, admit func() bool) (Record, error) {
 	rec.ID = newRecordID()
 	rec.TS = time.Now().UTC().Format(time.RFC3339Nano)
 	line, err := json.Marshal(rec)
@@ -219,6 +227,9 @@ func (s *Store) append(rec Record) (Record, error) {
 			return Record{}, err
 		}
 		s.f = f
+	}
+	if admit != nil && !admit() {
+		return Record{}, errNotAdmitted
 	}
 	if _, err := s.f.Write(line); err != nil {
 		return Record{}, err

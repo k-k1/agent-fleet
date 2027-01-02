@@ -418,7 +418,7 @@ func agentContractFamilies() []contractFamily {
 			tsName:  "Turn",
 			tsKeys: keySet("role", "text", "ts", "endTs", "idx", "anchorId", "pending", "resend",
 				"queued", "queueId", "queueActionable", "queueRestorable", "queueSteerTurnId", "queueSteerState", "queueReason", "source", "peerFrom", "notice", "project",
-				"parts", "sidechain", "compact", "bash", "cmd", "model", "effort", "ctxWindow",
+				"parts", "sidechain", "compact", "reset", "resetGone", "note", "bash", "cmd", "model", "effort", "ctxWindow",
 				"branch", "cwd", "inTok", "outTok", "cacheRead", "cacheCreate"),
 			tsOnly: map[string]string{
 				// None of the four is likely to be a gap: they look like values the Console
@@ -487,7 +487,7 @@ var transcriptTurnBinding = map[string]string{
 	"PeerFrom": "peerFrom", "Notice": "notice", "Project": "project", "Model": "model", "Effort": "effort", "CtxWindow": "ctxWindow",
 	"Sidechain": "sidechain", "Branch": "branch", "Cwd": "cwd", "InTok": "inTok",
 	"OutTok": "outTok", "CacheRead": "cacheRead", "CacheCreate": "cacheCreate",
-	"TS": "ts", "Idx": "idx", "AnchorID": "anchorId", "EndTS": "endTs", "Compact": "compact",
+	"TS": "ts", "Idx": "idx", "AnchorID": "anchorId", "EndTS": "endTs", "Compact": "compact", "Reset": "reset", "ResetGone": "resetGone", "Note": "note",
 }
 
 var transcriptNoticeBinding = map[string]string{

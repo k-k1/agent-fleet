@@ -42,6 +42,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memoryx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/settingsbackup"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/userinstr"
 )
@@ -148,7 +149,11 @@ func reconcileAgentInstructions() {
 }
 
 func applyInstructionsLocked() {
-	st := userinstr.Load()
+	// A save that stopped between its commit and the two files (the Agent was killed) is finished here.
+	if err := userinstr.Recover(); err != nil {
+		log.Printf("user instructions: an earlier save is not in its files yet: %v", err)
+	}
+	st, readErr := userinstr.Read()
 	fleet := userinstr.FleetNotes()
 	errs := map[string]string{}
 	note := func(kind string, err error) {
@@ -169,8 +174,10 @@ func applyInstructionsLocked() {
 	// muse shares ONE file between both apply paths (ADR 0095 decision 12), so its fleet and
 	// user notes are two marker blocks in the same AGENTS.md rather than two artefacts; the
 	// order they land in is the step order, which is why fleet stays above user here.
+	// Skipped with the user step when the instructions cannot be read: writing the fleet block
+	// alone would move it below the member's block, which is then not rewritten after it.
 	for _, kind := range instrSupportedKinds {
-		if ops, ok := instrOpsOf(kind); ok && ops.Fleet != nil {
+		if ops, ok := instrOpsOf(kind); ok && ops.Fleet != nil && readErr == nil {
 			note(kind, ops.Fleet(fleet))
 		}
 	}
@@ -189,8 +196,14 @@ func applyInstructionsLocked() {
 
 	// 2. The user's own instructions. lcpp has nothing to write: harness.SystemPrompt reads
 	// userinstr on every turn.
+	// With the state unknown each CLI keeps what it has: an empty body would remove it.
+	if readErr != nil {
+		log.Printf("user instructions: not delivered: %v", readErr)
+	}
 	for _, kind := range instrSupportedKinds {
-		if ops, ok := instrOpsOf(kind); ok && ops.User != nil {
+		if readErr != nil {
+			errs[kind] = "read_failed"
+		} else if ops, ok := instrOpsOf(kind); ok && ops.User != nil {
 			note(kind, ops.User(st.Body(kind)))
 		}
 	}
@@ -257,10 +270,13 @@ func errCode(err error) string {
 // instrState builds the REST snapshot, checking each artifact on disk so "applied"
 // is measured rather than assumed.
 func instrState() instrStateWire {
-	st := userinstr.Load()
+	st, readErr := userinstr.Read()
 	targets := make([]instrTarget, 0, len(instrSupportedKinds)+len(instrUnsupportedKinds()))
 	for _, kind := range instrSupportedKinds {
 		t := instrTarget{Kind: kind, Supported: true, On: st.TargetOn(kind), Error: instrErrs[kind]}
+		if readErr != nil {
+			t.Error = "read_failed"
+		}
 		want := st.Body(kind) != ""
 		if ops, ok := instrOpsOf(kind); ok {
 			shape := ops.Shape()
@@ -282,6 +298,10 @@ func instrState() instrStateWire {
 		// A read-only way into the fleet policy, so the screen can show why it cannot be
 		// overwritten.
 		FleetBytes: len(userinstr.FleetNotes()),
+		Edit:       true,
+		Backup:     true,
+		Unreadable: readErr != nil,
+		KeptSave:   userinstr.KeptSave(),
 	}
 }
 
@@ -332,51 +352,66 @@ func opencodeRefers(instrPath string) bool {
 }
 
 func handleUserNotesGet(w http.ResponseWriter, r *http.Request) {
-	httpx.WriteJSON(w, http.StatusOK, instrState())
-}
-
-type userNotesReq struct {
-	Text    *string          `json:"text"`
-	Enabled *bool            `json:"enabled"`
-	Targets map[string]*bool `json:"targets"`
-}
-
-func handleUserNotesPut(w http.ResponseWriter, r *http.Request) {
-	var req userNotesReq
-	if !httpx.DecodeJSON(w, r, &req) {
-		return
-	}
+	// Under the lock, so the answer never holds one file from before a save and one from after.
 	instrMu.Lock()
 	defer instrMu.Unlock()
+	httpx.WriteJSON(w, http.StatusOK, instrState())
+}
 
-	if req.Text != nil {
-		if err := userinstr.SaveText(*req.Text); err != nil {
-			if errors.Is(err, userinstr.ErrTooLarge) {
-				httpx.WriteErr(w, http.StatusBadRequest, "too_large", "user instructions exceed the size limit")
-				return
-			}
-			httpx.WriteErr(w, http.StatusInternalServerError, "write_failed", err.Error())
-			return
-		}
+// handleUserNotesPut refuses the save of whichever fields a request carries: it compares nothing, so
+// a page opened before the Console saved by edit would undo what was changed elsewhere since (ADR
+// 0160 decision 3). Such a page shows the reload message. The route stays registered and relayed: a
+// Console reads a missing edit route as an older Agent, which it saves to this way.
+func handleUserNotesPut(w http.ResponseWriter, r *http.Request) {
+	httpx.WriteErr(w, http.StatusGone, "reload_required", "this page is older than the workspace: reload it to save instructions")
+}
+
+// maxUserNotesEditBytes bounds an edit: the text travels twice, before and after, each byte of it
+// up to six as JSON, and the text seen may be one a session left over the limit.
+const maxUserNotesEditBytes = 1 << 20
+
+// handleUserNotesEdit is the member's own editing of the text, the switch and the targets. The route
+// is registered behind memberorigin.Require: agent instructions are the member's to decide, and
+// AGENT_TOKEN is in every session's shell.
+func handleUserNotesEdit(w http.ResponseWriter, r *http.Request) {
+	var c userinstr.Changes
+	if !httpx.DecodeJSON(w, r, &c) {
+		return
 	}
-	if req.Enabled != nil || req.Targets != nil {
-		p := userinstr.Load().Prefs
-		if req.Enabled != nil {
-			p.Enabled = req.Enabled
-		}
-		for kind, on := range req.Targets {
-			if p.Targets == nil {
-				p.Targets = map[string]*bool{}
-			}
-			p.Targets[kind] = on
-		}
-		if err := userinstr.SavePrefs(p); err != nil {
-			httpx.WriteErr(w, http.StatusInternalServerError, "write_failed", err.Error())
-			return
-		}
+	defer settingsbackup.Serialize()()
+	instrMu.Lock()
+	defer instrMu.Unlock()
+	if !writeInstructionsLocked(w, c, settingsbackup.BeforeInstructions) {
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, instrState())
+}
+
+// writeInstructionsLocked is the one conditional write of the instructions: the check, the commit
+// and the delivery to each CLI. A route with other rules (restoring from a file) applies them first
+// and then writes through here. The caller holds settingsbackup.Serialize and instrMu; false means the refusal is answered.
+func writeInstructionsLocked(w http.ResponseWriter, c userinstr.Changes, before ...func(old, next userinstr.State) (done func())) bool {
+	if err := userinstr.Edit(c, before...); err != nil {
+		writeInstructionsErr(w, err)
+		return false
 	}
 	applyInstructionsLocked()
-	httpx.WriteJSON(w, http.StatusOK, instrState())
+	return true
+}
+
+func writeInstructionsErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, userinstr.ErrConflict):
+		httpx.WriteErr(w, http.StatusConflict, "instructions_conflict", "the instructions were changed since they were read")
+	case errors.Is(err, userinstr.ErrTooLarge):
+		httpx.WriteErr(w, http.StatusBadRequest, "too_large", "user instructions exceed the size limit")
+	case errors.Is(err, userinstr.ErrUnreadable):
+		httpx.WriteErr(w, http.StatusInternalServerError, "instructions_unreadable", err.Error())
+	case errors.Is(err, userinstr.ErrBadEdit):
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "the changes are not valid")
+	default:
+		httpx.WriteErr(w, http.StatusInternalServerError, "write_failed", err.Error())
+	}
 }
 
 // handleUserNotesPreview shows what a kind will actually read — the composed file for
@@ -421,7 +456,7 @@ func handleUserNotesPreview(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// instrStateWire is the GET/PUT /instructions response (the Console's `Payload`,
+// instrStateWire is the GET /user-notes and POST /user-notes/edit response (the Console's `Payload`,
 // console/src/features/settings/personal/InstructionsTab.tsx).
 //
 // was: map[string]any{"text":…, "bytes":…, "max_bytes":…, "enabled":…, "path":…,
@@ -431,7 +466,7 @@ func handleUserNotesPreview(w http.ResponseWriter, r *http.Request) {
 // All seven keys are unconditional, so do NOT add omitempty: text can legitimately be the
 // empty string (nothing written yet), and omitempty would drop the key altogether and
 // change what the Console shows on first render.
-// One shape type, so both sites (GET and PUT) get their type from it.
+// One shape type, so both sites (GET and edit) get their type from it.
 type instrStateWire struct {
 	Text       string        `json:"text"`
 	Bytes      int           `json:"bytes"`
@@ -440,6 +475,17 @@ type instrStateWire struct {
 	Path       string        `json:"path"`
 	Targets    []instrTarget `json:"targets"`
 	FleetBytes int           `json:"fleet_bytes"`
+	// Edit says this Agent has POST /user-notes/edit: a Console that got a 404 from it sends the
+	// old whole save only to an Agent whose answer lacks this.
+	Edit bool `json:"edit"`
+	// Backup says this Agent copies the settings by itself (ADR 0160 decision 7): a Console that got a
+	// 404 asking for a copy goes on without one only with an Agent that does not say so.
+	Backup bool `json:"backup"`
+	// KeptSave is an unfinished save that was not applied (userinstr.KeptSave), absent for none.
+	KeptSave string `json:"kept_save,omitempty"`
+	// Unreadable says the saved state could not be read, so Text and the switches are not it.
+	// A target's read_failed alone cannot say so: delivery reports errors there too.
+	Unreadable bool `json:"unreadable,omitempty"`
 }
 
 // skillRoots is the user skills root of every agent kind that has one, de-duplicated, with the

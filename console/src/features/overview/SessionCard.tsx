@@ -79,6 +79,8 @@ interface SessionCardProps {
   selected?: boolean;
   /** How many of the rows this card's fold hides wait for the member's answer (0 = none). */
   hiddenWaiting?: number;
+  /** Rail only: name the working copy's repository, for a heading that does not. */
+  showPlace?: boolean;
   /** No ⋯ menu, context menu or Menu key. The Active view passes it while the workspace is stopped,
    *  where the card is only a way into the history. A card that is not told keeps its menu
    *  whatever `running` says: the Overview's stopped rows still offer what works offline. */
@@ -88,7 +90,7 @@ interface SessionCardProps {
 // Where the menu was asked for: at the pointer (right-click / Menu key) or under the ⋯.
 type MenuAt = { x: number; y: number } | "button" | null;
 
-export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions, fold, onFold, rail = false, selected = false, hiddenWaiting = 0, readOnly = false }: SessionCardProps) {
+export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions, fold, onFold, rail = false, selected = false, hiddenWaiting = 0, readOnly = false, showPlace = false }: SessionCardProps) {
   const tr = useT();
   const { hover, setHover } = usePaneHover();
   const setActive = useLayoutStore((l) => l.setActive);
@@ -107,6 +109,9 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
   const myShares = useMySharesStore((st) => st.shares);
   const isShared = myShares.some((sh) => sh.scope.type === "session" && sh.scope.key === s.name);
   const lineage = useSessionsStore((st) => lineageColorOf(st.sessions, s.name));
+
+  // A project's levels: the indent alone does not say which is which, and the project pane has none.
+  const level = s.repositorySession ? tr("pjx.level_repository") : s.workerOf ? tr("pjx.level_worker", { name: s.workerOf }) : "";
 
   const dead = !s.alive && s.resumable === false;
   const inert = dead && !agentOf(s.kind).caps.transcript;
@@ -149,7 +154,7 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
   const budgetStopped = !s.alive && !!s.spendCapHitAt;
   const ords = rail ? opens : [];
   const hasIcons = !!(s.locked || awake || (s.alive && s.stopAfterTurnAt) || budgetStopped || isShared);
-  const where = !rail || !!wt || !!repo?.integration || !!s.branchDrift || hasIcons || ords.length > 0;
+  const where = !rail || showPlace || !!wt || !!level || !!s.conversationUnsaved || !!repo?.integration || !!s.branchDrift || hasIcons || ords.length > 0;
 
   // newPane = the modifier was held (or the wheel was clicked): open in another pane whatever
   // the screen. Without it, `beside` decides.
@@ -158,9 +163,9 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
   useEffect(() => {
     if (readOnly) setMenuAt(null);
   }, [readOnly]);
-  const openIt = (newPane: boolean) => {
+  const openIt = (newPane: boolean, byKeyboard = false) => {
     if (inert) return;
-    openSessionFromList(s, newPane || beside, running);
+    openSessionFromList(s, newPane || beside, running, byKeyboard);
   };
   // Menu key on the focused open button. Enter / Space need no code: they are its click.
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
@@ -213,7 +218,7 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
         if (!onCard(e)) return;
         // A click on plain content is not focusable, so the Menu key would find nothing.
         cardRef.current?.querySelector<HTMLElement>(".ovw-open")?.focus({ preventScroll: true });
-        openIt(e.ctrlKey || e.metaKey);
+        openIt(e.ctrlKey || e.metaKey, e.detail === 0);
       }}
       onAuxClick={(e) => {
         if (e.button !== 1 || !onCard(e)) return;
@@ -304,7 +309,20 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
           </span>
         )}
         <span className="ovw-where-main">
-        {!rail && <span className="ovw-project">{project || folder || tr("pj.other_sessions")}</span>}
+        {(!rail || showPlace) && <span className="ovw-project">{project || folder || tr("pj.other_sessions")}</span>}
+        {s.conversationUnsaved && (
+          <span
+            className="ui-badge ovw-level"
+            title={tr(s.conversationUnsaved === "lost" ? "mirror.conversation_lost" : "mirror.conversation_pending")}
+          >
+            {tr("mirror.conversation_unsaved")}
+          </span>
+        )}
+        {level && (
+          <span className="ui-badge ovw-level" title={level}>
+            {level}
+          </span>
+        )}
         {wt && (
           <span className="ovw-wt" title={branch || wt}>
             <Icon name="git-branch" />

@@ -43,6 +43,11 @@ type Event struct {
 	// carries neither, and the Control Plane reads that as the member's own, not a child.
 	OriginRoot  string `json:"originRoot,omitempty"`
 	OriginChild bool   `json:"originChild,omitempty"`
+	// OriginProject is the project's name when OriginRoot is project. Put fills it with the two above.
+	OriginProject string `json:"originProject,omitempty"`
+	// PushUntil (RFC3339) is the instant after which the event must not reach a phone; it still
+	// belongs in the notification center. Empty sets no such limit.
+	PushUntil string `json:"pushUntil,omitempty"`
 	// NoBridge keeps the event out of the chat bridge: it goes to the notification center only.
 	// For an event whose chat delivery is decided elsewhere (a scheduled run that named its own
 	// targets, #1560). Not persisted: it only steers Put.
@@ -82,8 +87,13 @@ func Put(e Event) error {
 	if err != nil {
 		return err
 	}
-	if e.OriginRoot == "" && (e.TargetType == "" || e.TargetType == "session") && e.SessionName != "" {
-		e.OriginRoot, e.OriginChild = OriginOf(e.SessionName)
+	switch {
+	case e.OriginRoot != "":
+	case e.TargetType == OriginRootAssistant:
+		e.OriginRoot = OriginRootAssistant
+	case (e.TargetType == "" || e.TargetType == "session") && e.SessionName != "":
+		o := OriginOf(e.SessionName)
+		e.OriginRoot, e.OriginChild, e.OriginProject = o.Root, o.Child, o.Project
 	}
 	f := outboxFile{Event: e, Payload: payload}
 	bridged := !e.NoBridge && bridge.Bridged(e.Kind)

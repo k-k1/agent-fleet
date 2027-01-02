@@ -109,11 +109,17 @@ var (
 func (agentImpl) SubagentLogs(m session.Meta) [][]string {
 	slot := session.UUID(m.Dir, m.Name)
 	id := sids.Read(slot)
-	parentPath := rolloutPath(id)
-	if parentPath == "" || !spawnedAgent(parentPath, slot) {
-		return nil
+	ids := []string{id}
+	for _, t := range left(slot, id) {
+		ids = append(ids, t.ID)
 	}
-	return cloneGroups(childRollouts(id, parentPath))
+	var out [][]string
+	for _, id := range ids {
+		if parentPath := rolloutPath(id); parentPath != "" && spawnedAgent(parentPath, slot) {
+			out = append(out, cloneGroups(childRollouts(id, parentPath))...)
+		}
+	}
+	return out
 }
 
 // cloneGroups copies what the memo holds, so a caller that sorts or edits its answer cannot

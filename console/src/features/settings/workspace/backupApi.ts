@@ -3,7 +3,7 @@
 // reads them as text to prove each one has a route.
 //
 // Replies follow api.ts: `T | { error }`, told apart by `isOk`.
-import { api, rawJSON } from "../../../core/api/client.ts";
+import { api, apiJSONStatus, rawJSON } from "../../../core/api/client.ts";
 import type { Reply } from "../api.ts";
 import type { GcpProfileEntry } from "./settingsBundle.ts";
 
@@ -46,6 +46,8 @@ export type UserNotesTarget = {
 
 /** GET /api/user-notes (workspace/agent/agent_instructions.go instrStateWire). */
 export type UserNotes = {
+  /** The saved state could not be read: text and switches are not it. */
+  unreadable?: boolean;
   text: string;
   bytes: number;
   max_bytes: number;
@@ -55,17 +57,36 @@ export type UserNotes = {
   fleet_bytes: number;
 };
 
-/** PUT /api/user-notes: the Agent applies only the members that are present. Import sends all
- *  three, exactly as the bundle carries them. */
-export type UserNotesPut = { text: string; enabled: boolean; targets: Record<string, boolean> };
-
 export const listSsmProfileRows = (): Promise<Reply<BackupRow[]>> => api("api/ssm/profiles");
 export const listSsmHostRows = (): Promise<Reply<BackupRow[]>> => api("api/ssm/hosts");
 export const listGcpProfiles = (): Promise<Reply<GcpProfileRow[]>> => api("api/gcp/profiles");
 export const getUserNotes = (): Promise<Reply<UserNotes>> => api("api/user-notes");
 
-/** Returns the raw Response: the import reads `ok` / `status` and the error body itself. */
-export const putUserNotes = (body: UserNotesPut): Promise<Response> => rawJSON("api/user-notes", "PUT", body);
-/** Same: one POST per profile, each answered (and counted) on its own. */
+/** GET /api/settings-backup: the copies the Agent made by itself (ADR 0160 decision 7). */
+export type SettingsBackups = {
+  dir: string;
+  copies: { name: string; at: string; reason: string }[];
+  /** The last copy that could not be made, until one is. */
+  failed?: { at: string; reason: string };
+};
+
+export const getSettingsBackups = (): Promise<Reply<SettingsBackups>> => api("api/settings-backup");
+
+/** One copy's file, as text. */
+export const getSettingsCopy = (name: string): Promise<Reply<{ text: string }>> =>
+  api(`api/settings-backup/copy?name=${encodeURIComponent(name)}`);
+
+/** The preferences as the Agent stores them: what a restore compares with. */
+export const getStoredPrefs = (): Promise<Reply<Record<string, unknown>>> => api("api/env/ui-prefs?strict=1");
+
+/** The Agent's conditional write of the ticked differences, with the status that answered. */
+export const postRestore = (body: object): Promise<{ status: number; res: unknown }> =>
+  apiJSONStatus("api/settings-restore", "POST", body);
+
+/** The Agent's secret scan over named values. */
+export const postScan = (values: Record<string, unknown>): Promise<{ status: number; res: unknown }> =>
+  apiJSONStatus("api/settings-scan", "POST", { values });
+
+/** Returns the raw Response: one POST per profile, each answered (and counted) on its own. */
 export const createGcpProfile = (profile: GcpProfileEntry): Promise<Response> =>
   rawJSON("api/gcp/profiles", "POST", profile);

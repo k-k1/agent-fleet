@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
@@ -38,6 +40,8 @@ type createRun struct {
 	r   *http.Request
 	req *CreateReq
 
+	// draftStarted records the session under the Assistant's draft the create names.
+	draftStarted func(session, created string)
 	// spawnParent names the session that raised this create (ADR 0073), "" for every other route.
 	spawnParent string
 	// spawnTask: that session gave a first task.
@@ -63,6 +67,8 @@ type createRun struct {
 	// slot is this create's claim on one of the parent's child slots. Empty for every route
 	// that is not a spawn, and then every method is a plain meta write.
 	slot *spawnSlot
+	// place is the new session's claim under the member's session limit (claimSessionPlace).
+	place *quotaClaim
 	// title is the cleaned request title, and driver the validated driver ("" = tui).
 	title  string
 	driver string
@@ -95,8 +101,15 @@ type createRun struct {
 	// releaseSpace ends this create's reservation of the space it starts in (reserveSpaceLaunch),
 	// nil when it holds none. createSession defers it, so it outlasts the meta's publication.
 	releaseSpace func()
+	// childCopy says this spawn was let into the working copy of a child the parent started.
+	childCopy bool
 	// childBlock is the project's text for a child that joins its coordinator's project (joinProject).
 	childBlock string
+	// repositorySession marks a child the coordinator started into its project (Meta.RepositorySessionOf).
+	repositorySession bool
+	// fromRepository: the caller was a repository session when this create was judged. It has to be
+	// one still just before the launch.
+	fromRepository bool
 	// sharedSiblings are the parent's other children in the working copy this spawn was let into
 	// (spawnChildWorkingCopy); each is told once the child exists (queueSharedCopyNotice).
 	sharedSiblings []sharedSibling
@@ -217,6 +230,9 @@ func (c *createRun) settleClaim() {
 // writeCreated finalizes a successful launch: cache the session for idempotent replay, mark the
 // key committed (so settleClaim won't clear it), then write the response.
 func (c *createRun) writeCreated(m session.Meta) {
+	if c.draftStarted != nil {
+		c.draftStarted(m.Name, m.CreatedAt)
+	}
 	body := wireSession(m, true)
 	if c.idemKey != "" {
 		if b, err := json.Marshal(body); err == nil {
@@ -242,6 +258,24 @@ func (c *createRun) under() []string {
 // refuseStart is stage 3: the refusals that answer from state that changes, so they run after
 // the claim and before any side effect.
 func (c *createRun) refuseStart() bool {
+	return c.refuseSpawnStart() && c.claimPlace()
+}
+
+// claimPlace takes the new session's place under the member's limit. A schedule's own new
+// session is not judged, as the Control Plane does not judge it either.
+func (c *createRun) claimPlace() bool {
+	origin, _, _ := CreateOrigin(c.req)
+	claim, ref := claimSessionPlace(NormalizeKind(c.req.Kind), "", origin != session.OriginSchedule)
+	if ref != nil {
+		c.slot.release() // the caller defers it only once refuseStart has passed
+		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
+		return false
+	}
+	c.place = claim
+	return true
+}
+
+func (c *createRun) refuseSpawnStart() bool {
 	c.slot = &spawnSlot{}
 	// Before a working copy is made. The launch asks again (reserveLaunch).
 	joins := session.Meta{ProjectID: c.req.ProjectID, UnderProjects: c.under()}
@@ -272,17 +306,24 @@ func (c *createRun) refuseStart() bool {
 	if c.spawnParent == "" {
 		return true
 	}
+	if m, ok := session.ReadMeta(c.spawnParent); ok {
+		c.fromRepository = m.RepositorySessionOf != ""
+	}
 	if ref := SpawnCreateRefusal(c.spawnParent, c.req.Kind); ref != nil {
 		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
 		return false
 	}
-	if err := reserveSpawnSlot(c.spawnParent); err != nil {
+	if !c.checkCoordinatorChild() {
+		return false
+	}
+	slot, err := reserveSpawnSlot(c.spawnParent)
+	if err != nil {
 		httpx.WriteErr(c.w, http.StatusConflict, "spawn_budget", err.Error())
 		return false
 	}
 	// The slot is handed over to the child's meta as that meta is written (spawnSlot.publish
 	// — the two are one atomic step). The caller's deferred release is the failure net.
-	c.slot = &spawnSlot{parent: c.spawnParent}
+	c.slot = slot
 	return true
 }
 
@@ -558,6 +599,10 @@ var errWorktreeTaken = errors.New("another request made this worktree first")
 // another request can use. Tests plant that rival here; nothing else sets it.
 var beforeWorktreeAdd = func() {}
 
+// beforeLaunchLook runs between a create's last slow step and the looks made right before its
+// process starts. Tests move the coordinator's role here; nothing else sets it.
+var beforeLaunchLook = func() {}
+
 // ensureWorktree is gitx.EnsureWorktreeHeld that remembers a worktree this create made, and
 // refuses with errWorktreeTaken one it did not make. The parent itself, launched from its own
 // branch, is the one copy a create may reuse.
@@ -799,6 +844,7 @@ func (c *createRun) identify() bool {
 		httpx.WriteErr(c.w, http.StatusConflict, "name_taken", "a session named "+c.name+" already exists")
 		return false
 	}
+	c.place.named(c.name)
 	c.kind = NormalizeKind(req.Kind)
 	// An SSM session with no client title defaults to "{host alias} @MMDD-HHMM" — a
 	// human-meaningful "target + timestamp" name (vs the generic {home-basename} @… fallback).
@@ -840,6 +886,9 @@ func (c *createRun) identify() bool {
 		}
 	}
 	c.origin, c.originConv, c.originSession = CreateOrigin(req)
+	if req.lineage != "" {
+		c.origin, c.originSession = session.OriginHandoff, req.lineage
+	}
 	return true
 }
 
@@ -862,6 +911,10 @@ func (c *createRun) armMeta() (session.Meta, bool) {
 		// From the member's setting only, never the request: a session can call create_session,
 		// and turning contributor mode on is the member's decision (ui_prefs.go's mark gate).
 		MuseContributorMode: contributorModeOn(c.kind),
+	}
+	meta.FromMCP = req.AssistantDraft != nil || req.fromMCP
+	if c.repositorySession {
+		meta.RepositorySessionOf = req.projectID
 	}
 	if req.coordinator {
 		meta.CoordinatorKey = newCoordinatorKey()
@@ -903,7 +956,7 @@ func (c *createRun) armMeta() (session.Meta, bool) {
 	// arm's instant is also the lower bound its completion evidence is cut by, and the launch
 	// task is precisely the work it is waiting for the end of.
 	if req.StopAfterTurn {
-		meta.StopAfterTurnAt = meta.CreatedAt
+		meta.StopAfterTurnAt, meta.StopArmID = meta.CreatedAt, rand.Text()
 	}
 	meta.SpendCapUSD = session.DefaultSpendCap()
 	if req.SpendCapUSD != nil {
@@ -960,12 +1013,17 @@ func (c *createRun) publish(m session.Meta) bool {
 	if !c.storeProjectPrompt(m) {
 		return false
 	}
+	if c.repositorySession {
+		if err := repositoryBlocks.Write(m.Name, repositoryBlock{Project: m.ProjectID, Block: projectx.WithMergePermission(c.childBlock, false)}); err != nil {
+			log.Printf("keep the role text of %s: %v", m.Name, err) // it only misses it after a compaction
+		}
+	}
 	write := c.slot.publish
 	if c.req.name != "" {
 		write = writeMoveTargetMeta
 	}
 	if err := persistLaunchedMeta(m, write); err != nil {
-		projectPrompts.Remove(m.Name)
+		RemoveProjectPrompt(m.Name)
 		httpx.WriteErr(c.w, http.StatusInternalServerError, errCodeMetaWriteFailed, err.Error())
 		return false
 	}
@@ -1049,10 +1107,23 @@ func (c *createRun) launch(meta session.Meta) {
 	defer releaseLaunch()
 	// The last look before the process starts, so a CLI is not started (and its project hooks not
 	// run) in a directory nobody checked. A replacement after this is caught once it is up.
+	beforeLaunchLook()
+	if ref := c.coordinatorMoved(); ref != nil {
+		unbindStudioAfterFailedLaunch(c.studio, name)
+		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
+		return
+	}
 	if ref := c.placeReplaced(); ref != nil {
 		unbindStudioAfterFailedLaunch(c.studio, name)
 		httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
 		return
+	}
+	if c.fromRepository {
+		if ref := spawnDepthRefusal(c.spawnParent); ref != nil || repositorySessionOf(parentMeta(c.spawnParent)) == "" {
+			unbindStudioAfterFailedLaunch(c.studio, name)
+			httpx.WriteErr(c.w, http.StatusConflict, "spawn_depth", c.spawnParent+" はリポジトリ担当ではなくなったため、子セッションを起こせません")
+			return
+		}
 	}
 	// dropLedger forgets the ledger armed below when the start itself failed, so no session
 	// came of the create. Publication failures also discard it; no first prompt was sent.
@@ -1126,19 +1197,26 @@ func (c *createRun) launch(meta session.Meta) {
 				deliveryID = "t_" + req.followed
 			} else if req.projectPrompt != nil {
 				deliveryID = req.projectPrompt.messageID()
+			} else if req.AssistantDraft != nil {
+				deliveryID = draftPromptIDPrefix + name
 			}
 			status.MarkFirstTurnDelivering(session.UUID(meta.Dir, name), deliveryID)
 			if req.projectPrompt != nil {
 				awaitOutcome(meta, *req.projectPrompt)
 			}
-			if err := h.Send(agents.TurnInput{Prompt: p, ClientMessageID: deliveryID, OwnTurn: req.projectPrompt != nil, Origin: createTurnOrigin(req, c.spawnParent),
+			// Again, the last thing before the input: starting the runtime takes long enough for the
+			// record to change.
+			if err := c.draftStillHolds(); err != nil {
+				log.Printf("managed initial prompt %s not sent: %v", name, err)
+				meta.InitialPromptState = session.InitialPromptFailed
+			} else if err := h.Send(agents.TurnInput{Prompt: p, ClientMessageID: deliveryID, OwnTurn: req.projectPrompt != nil || req.AssistantDraft != nil, Draft: req.AssistantDraft, Origin: createTurnOrigin(req, c.spawnParent),
 				Instr: req.instr, Schedule: scheduleRefOf(req.Source, req.ScheduleID, req.ScheduleSlot)}); err != nil {
 				log.Printf("managed initial prompt %s: %v", name, err)
 				meta.InitialPromptState = session.InitialPromptFailed
 			} else {
 				markSessionWorking(name)
 				meta.InitialPromptState = session.InitialPromptDelivered
-				if req.projectPrompt != nil {
+				if req.projectPrompt != nil || req.AssistantDraft != nil {
 					meta.InitialPromptState = session.InitialPromptUnknown // until the runtime has it (noteProjectPromptTaken)
 				}
 			}
@@ -1178,7 +1256,15 @@ func (c *createRun) launch(meta session.Meta) {
 	// Optional launch task: deliver it once the CLI has booted (async — the create
 	// response returns the session immediately so the caller can start polling).
 	if strings.TrimSpace(req.InitialPrompt) != "" {
-		go deliverInitialPromptFn(name, req.InitialPrompt, c.initialRaised)
+		if req.AssistantDraft != nil {
+			initialGates.Store(name, c.draftStillHolds)
+		}
+		// Read here, not in the goroutine: what it was when the launch was made is what delivers.
+		deliver, prompt, raised := deliverInitialPromptFn, req.InitialPrompt, c.initialRaised
+		go func() {
+			defer initialGates.Delete(name)
+			deliver(name, prompt, raised)
+		}()
 	}
 
 	c.writeCreated(meta)

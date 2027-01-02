@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"time"
@@ -185,7 +186,16 @@ func (c *Client) Dead() bool {
 	}
 }
 
-func (c *Client) write(v any) error {
+// errNothingWritten marks a failed write of an admitted request that put no byte on the pipe.
+var errNothingWritten = errors.New("nothing was written")
+
+// errNotAdmitted is a request admit refused: nothing of it was written.
+var errNotAdmitted = errors.New("not admitted at the write")
+
+func (c *Client) write(v any) error { return c.writeIf(v, nil) }
+
+// writeIf is write that asks admit, when set, once the writer is this call's.
+func (c *Client) writeIf(v any, admit func() bool) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -195,7 +205,13 @@ func (c *Client) write(v any) error {
 	if c.Dead() {
 		return c.errClosed
 	}
-	_, err = c.stdin.Write(append(b, '\n'))
+	if admit != nil && !admit() {
+		return errNotAdmitted
+	}
+	n, err := c.stdin.Write(append(b, '\n'))
+	if err != nil && n == 0 && admit != nil {
+		return fmt.Errorf("%w: %w", errNothingWritten, err)
+	}
 	return err
 }
 
@@ -210,6 +226,12 @@ func (c *Client) Call(method string, params any, timeout time.Duration) (json.Ra
 // driver can say the runtime has the input (ADR 0105 decision 3). written is not run when the
 // write fails. It runs on the caller's goroutine, ahead of the wait, so it must not block.
 func (c *Client) CallWritten(method string, params any, timeout time.Duration, written func()) (json.RawMessage, error) {
+	return c.callAdmitted(method, params, timeout, nil, written)
+}
+
+// callAdmitted is CallWritten that writes only if admit, asked with the writer held, says so, and
+// answers errNotAdmitted otherwise. admit must not block.
+func (c *Client) callAdmitted(method string, params any, timeout time.Duration, admit func() bool, written func()) (json.RawMessage, error) {
 	c.mu.Lock()
 	c.nextID++
 	id := c.nextID
@@ -218,7 +240,7 @@ func (c *Client) CallWritten(method string, params any, timeout time.Duration, w
 	c.mu.Unlock()
 
 	req := map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}
-	if err := c.write(req); err != nil {
+	if err := c.writeIf(req, admit); err != nil {
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()

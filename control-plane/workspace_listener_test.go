@@ -245,6 +245,7 @@ func TestWorkspaceListenerServesKnownAgentCalls(t *testing.T) {
 		{"GET", "/internal/branch-rules"},
 		{"GET", "/internal/assistant-facts"},
 		{"GET", "/internal/route-policy"},
+		{"GET", "/internal/session-limit"},
 		{"PUT", "/internal/watch-subjects"},
 		{"PUT", "/internal/watch-teams"},
 		{"PUT", "/internal/watch-teams/c1/subscription"},
@@ -301,6 +302,7 @@ func TestWorkspaceListenerServesKnownAgentCalls(t *testing.T) {
 		{"GET", "/git/t/r.git/info/lfs/objects/" + strings.Repeat("a", 64)},
 		{"POST", "/git/t/r.git/info/lfs/locks"},
 		{"GET", "/git/t/r.git/info/lfs/locks"},
+		{"POST", "/internal/assistant-switches"},
 		{"POST", "/git/t/r.git/info/lfs/locks/verify"},
 		{"POST", "/git/t/r.git/info/lfs/locks/l1/unlock"},
 	}

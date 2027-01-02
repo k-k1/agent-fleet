@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -26,7 +27,9 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memoryx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/settingsbackup"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/userinstr"
 )
 
 // skipPermissionsPref is the per-kind default for "skip the permission prompt" (Settings >
@@ -298,7 +301,18 @@ func museContributorNeedsMark(before, after map[string]any) bool {
 // retiredPrefKeys are ui-prefs keys of removed features.
 var retiredPrefKeys = []string{"memoryReview", "memoryReviewAuto"}
 
+// With ?strict=1 a file that cannot be read is an error rather than no preferences, for the reads a
+// download and a comparison are made from.
 func handleGetUIPrefs(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("strict") != "" {
+		prefs, err := settingsbackup.ReadStored()
+		if err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, "read_failed", "the preferences could not be read")
+			return
+		}
+		answerPrefs(w, prefs, nil)
+		return
+	}
 	httpx.WriteJSON(w, http.StatusOK, uiprefs.Read())
 }
 
@@ -352,6 +366,7 @@ func handleEditUIPrefs(w http.ResponseWriter, r *http.Request) {
 // preferences, or nil and nil when it has answered a refusal (a short one: it fits the response
 // buffer, so it is sent after the lock is released).
 func editPrefsLocked(w http.ResponseWriter, r *http.Request, body []byte, changes []uiprefs.Change) (map[string]any, error) {
+	defer settingsbackup.Serialize()()
 	defer uiprefs.Lock()()
 	prev, broken, err := uiprefs.ReadForWrite()
 	if err != nil {
@@ -383,6 +398,7 @@ func editPrefsLocked(w http.ResponseWriter, r *http.Request, body []byte, change
 	if prefsNeedMark(prev, next) && !memberorigin.RequireBody(w, r, body) {
 		return nil, nil
 	}
+	done := settingsbackup.BeforePrefs(prev, broken, next)
 	var kept *uiprefs.Kept
 	if broken != nil {
 		// Nothing else holds these bytes: without a copy of them there is no save.
@@ -399,6 +415,7 @@ func editPrefsLocked(w http.ResponseWriter, r *http.Request, body []byte, change
 	if kept != nil {
 		log.Printf("ui-prefs: the preferences were not JSON (copy kept at %s)", kept.Commit())
 	}
+	done()
 	return next, nil
 }
 
@@ -416,6 +433,206 @@ func editPrefsLocked(w http.ResponseWriter, r *http.Request, body []byte, change
 func prefsNeedMark(prev, next map[string]any) bool {
 	return museContributorNeedsMark(prev, next) || memoryConsolidationNeedsMark(prev, next) ||
 		memoryLintScheduleNeedsMark(prev, next) || agentSkillCurationNeedsMark(prev, next)
+}
+
+// maxRestoreBytes bounds a restore: what an edit of the preferences may send, and the instructions
+// before and after.
+const maxRestoreBytes = uiprefs.MaxEditBytes + 4*userinstr.MaxBytes
+
+// restoreWire is the POST /settings-restore response. A write that failed part way answers with it
+// too, so that the member knows what stands.
+type restoreWire struct {
+	Error *restoreError `json:"error,omitempty"`
+	// Made names the copy made before the write; empty when nothing a copy holds changed.
+	Made string `json:"made,omitempty"`
+	// Restored and NotRestored name the parts of the request, "preferences" and "instructions".
+	Restored    []string `json:"restored"`
+	NotRestored []string `json:"not_restored"`
+}
+
+type restoreError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// storeRestored is storePrefs, replaced by a test that needs it to fail after the instructions.
+var storeRestored = storePrefs
+
+// handleSettingsRestore writes what the member ticked on the restore and import screen (ADR 0160
+// decisions 3 and 9): the preferences and the instructions, each change with the value the screen
+// showed. The route is behind memberorigin.Require and holds its own rules: every place and value
+// is checked against the list, and the copy of what is replaced is made under the same lock as the
+// write. One refusal writes nothing.
+func handleSettingsRestore(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Prefs        []uiprefs.Change   `json:"prefs"`
+		Instructions *userinstr.Changes `json:"instructions"`
+		Confirmed    []string           `json:"confirmed"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRestoreBytes))
+	if dec.Decode(&req) != nil || len(req.Prefs) == 0 && req.Instructions == nil {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "the changes are not valid")
+		return
+	}
+	if c := req.Instructions; c != nil {
+		for kind := range c.Targets {
+			if _, ok := instrOpsOf(kind); !ok {
+				httpx.WriteErr(w, http.StatusBadRequest, "not_restorable", "instructions are not delivered to "+kind)
+				return
+			}
+		}
+	}
+	settingsbackup.Normalize(req.Prefs)
+	local := settingsbackup.Local{RoutesOf: sessionx.RoutesOf, Catalog: opencode.CatalogPref}
+	switch err := settingsbackup.CheckRestore(req.Prefs, req.Instructions, req.Confirmed, local); {
+	case errors.Is(err, settingsbackup.ErrUnconfirmed):
+		httpx.WriteErr(w, http.StatusBadRequest, "needs_confirmation", err.Error())
+		return
+	case err != nil:
+		httpx.WriteErr(w, http.StatusBadRequest, "not_restorable", err.Error())
+		return
+	}
+	defer settingsbackup.Serialize()()
+	defer uiprefs.Lock()()
+	prev, broken, err := uiprefs.ReadForWrite()
+	if err != nil || broken != nil {
+		log.Printf("settings restore: cannot read the preferences: %v", err)
+		httpx.WriteErr(w, http.StatusInternalServerError, "read_failed", "the preferences could not be read")
+		return
+	}
+	next, out := prev, []byte(nil)
+	if len(req.Prefs) > 0 {
+		next, err = uiprefs.Apply(prev, req.Prefs)
+		var conflict *uiprefs.ConflictError
+		if errors.As(err, &conflict) {
+			httpx.WriteErr(w, http.StatusConflict, "prefs_conflict", "the preferences were changed since they were read")
+			return
+		}
+		if err == nil {
+			out, err = uiprefs.Encode(next)
+		}
+		if err != nil {
+			httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "the changes are not valid")
+			return
+		}
+		if !effortsFit(req.Prefs, next) {
+			httpx.WriteErr(w, http.StatusBadRequest, "not_restorable", "the model does not take that effort")
+			return
+		}
+		if len(out) > uiprefs.MaxBytes {
+			httpx.WriteErr(w, http.StatusRequestEntityTooLarge, "too_large", "prefs too large")
+			return
+		}
+	}
+	made, ok := restoreLocked(w, prev, next, req.Instructions)
+	if !ok {
+		return
+	}
+	res := restoreWire{Made: made, Restored: []string{}, NotRestored: []string{}}
+	if req.Instructions != nil {
+		res.Restored = append(res.Restored, "instructions")
+	}
+	if out != nil {
+		// The preferences are still as the request saw them: asking again without the
+		// instructions, as the screen's fresh differences do, finishes the job.
+		if err := storeRestored(prev, next, out); err != nil {
+			log.Printf("settings restore: the preferences were not written: %v", err)
+			res.NotRestored = append(res.NotRestored, "preferences")
+			res.Error = &restoreError{Code: "write_failed", Message: "the preferences could not be written"}
+			if req.Instructions != nil {
+				res.Error.Code = "restore_incomplete"
+			}
+			httpx.WriteJSON(w, http.StatusInternalServerError, res)
+			return
+		}
+		res.Restored = append(res.Restored, "preferences")
+	}
+	httpx.WriteJSON(w, http.StatusOK, res)
+}
+
+// restoreLocked checks the instructions, makes the copy and writes the instructions, in that order:
+// their write can still refuse, and then the preferences are not written either. The caller holds
+// settingsbackup.Serialize and uiprefs.Lock; false means the refusal is answered.
+func restoreLocked(w http.ResponseWriter, prev, next map[string]any, c *userinstr.Changes) (made string, ok bool) {
+	instrMu.Lock()
+	defer instrMu.Unlock()
+	var old, after userinstr.State
+	var err, unread error
+	if c != nil {
+		if old, after, err = userinstr.Check(*c); err != nil {
+			writeInstructionsErr(w, err)
+			return "", false
+		}
+		// An edit takes a value that is already the wanted one; a restore writes only onto what the
+		// screen showed, so that one stale value refuses all of it.
+		if !sawAll(*c, old) {
+			writeInstructionsErr(w, userinstr.ErrConflict)
+			return "", false
+		}
+	} else {
+		old, unread = userinstr.Read()
+		after = old
+	}
+	before := settingsbackup.State{Prefs: prev, Instructions: old, Err: unread}
+	will := before
+	will.Prefs, will.Instructions = next, after
+	changes := settingsbackup.Differs(before, will)
+	if changes && !settingsbackup.Preserves(before, will) {
+		httpx.WriteErr(w, http.StatusBadRequest, "not_preserved", "a value the copy would leave out cannot be replaced")
+		return "", false
+	}
+	if changes {
+		if made, err = settingsbackup.Before(settingsbackup.ReasonRestore, before); err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, "backup_failed", "no copy of the settings could be made")
+			return "", false
+		}
+	}
+	if c != nil && !writeInstructionsLocked(w, *c) {
+		return "", false
+	}
+	if changes {
+		settingsbackup.Changed()
+	}
+	return made, true
+}
+
+// effortsFit holds a restore that touches an agent's default model or effort to a pair that agent
+// takes, where it has a list of its own to say so.
+func effortsFit(changes []uiprefs.Change, next map[string]any) bool {
+	all, _ := next["agentLaunchDefaults"].(map[string]any)
+	for _, c := range changes {
+		if len(c.Path) != 3 || c.Path[0] != "agentLaunchDefaults" || c.Path[2] != "model" && c.Path[2] != "effort" {
+			continue
+		}
+		a, _ := sessionx.RegisteredAgent(c.Path[1])
+		list, ok := a.(agents.EffortLister)
+		if !ok {
+			continue
+		}
+		row, _ := all[c.Path[1]].(map[string]any)
+		model, _ := row["model"].(string)
+		effort, _ := row["effort"].(string)
+		if effort != "" && !slices.Contains(list.EffortsFor(model), effort) {
+			return false
+		}
+	}
+	return true
+}
+
+// sawAll reports whether every value c says it saw is the one in s.
+func sawAll(c userinstr.Changes, s userinstr.State) bool {
+	if c.Text != nil && string([]rune(s.Text)) != *c.Text.Was {
+		return false
+	}
+	if c.Enabled != nil && s.Enabled() != *c.Enabled.Was {
+		return false
+	}
+	for kind, t := range c.Targets {
+		if s.TargetOn(kind) != *t.Was {
+			return false
+		}
+	}
+	return true
 }
 
 // storePrefs replaces the preferences prev with obj, whose JSON is body, and carries out what the

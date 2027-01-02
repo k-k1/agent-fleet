@@ -225,6 +225,7 @@ func (h *threadHandle) HoldsEntry() bool {
 
 func (h *threadHandle) Abort() {
 	h.mu.Lock()
+	h.wait.Stop() // shutdown waits for other sessions: a change stored meanwhile starts no turn here
 	running := h.running || h.starting != ""
 	h.mu.Unlock()
 	if running {
@@ -235,6 +236,7 @@ func (h *threadHandle) Abort() {
 func (h *threadHandle) Down() (stop func()) {
 	h.mu.Lock()
 	h.alive, h.down = false, true
+	h.wait.Stop()
 	cmd, stdin, exited := h.cmd, h.stdin, h.exited
 	h.mu.Unlock()
 	return func() { stopChild(cmd, stdin, exited) }
@@ -273,6 +275,7 @@ func DropHandle(name string) {
 	}
 	h.mu.Lock()
 	h.alive, h.down, h.dropped = false, true, true
+	h.wait.Stop()
 	h.tq().DropAll() // teardown discards the queue (ADR 0105 decision 8)
 	cmd, stdin, exited, running := h.cmd, h.stdin, h.exited, h.running || h.starting != ""
 	h.mu.Unlock()

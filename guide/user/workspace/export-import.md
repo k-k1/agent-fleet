@@ -11,47 +11,81 @@ Put your settings into one file, and import it into another Agent Fleet or anoth
 
 ## Migration workflow
 
-1. Export the selected settings to `af-settings-<date>-<time>.json`.
-2. Select the file in the destination account or deployment and review the preview. After confirmation, the imported entries are added to the existing settings.
-3. Sign in again at the destination to reconnect services excluded from the export.
+1. Download the parts you pick as `af-settings-<date>-<time>.json`.
+2. Pick the file where you moved to. Each difference from what is there is shown, and only what you tick changes.
+3. Sign in again at the destination to reconnect services the file does not hold.
 
-## Export contents
+## What the file holds
 
-| Category | Exported settings |
+| Part | Contents |
 |---|---|
 | Personal settings | Display, keyboard, notifications, agent defaults and so on |
+| Learned replies and prompt history | Text you once sent. **Not ticked** unless you choose it. |
 | AWS profiles | Profiles and SSM hosts |
 | Google Cloud profiles | Profiles |
-| Agent instructions | The instructions' text. Exported only while the workspace is running. |
+| Agent instructions | The text, its switch and where it is delivered |
+| Workspace settings | Toolchains, time zone, start and update choices, preview |
+| Notification choices | What is switched off for push. Never a browser's push address. |
 
 **Connections are not in it.** Git, agent and AWS tokens and API keys, and Google logins: log in again where you moved to.
-With no secrets in it, the file can be handed to other people, for example to give a team its set of SSM hosts.
+Projects and the Assistant's sources are not in it either.
 
-## Export
+A scan leaves out a field that looks like a secret, and the screen names what it left out. A scan does not find
+everything: **read the file before you give it to anyone**.
+
+The workspace reads and scans what goes into the file, cloud profiles included, so start it before you download: while it is stopped the file holds no cloud profile, and the screen names what was
+left out. A part
+that could not be read or checked is named, in the file and on the screen, and is not written as empty. A cloud profile
+or host the scan flags is left out whole and named by its place in the list, with the rows that depend on it.
+
+## Download
 
 1. Open **⚙ Settings → Export / import**.
-2. Under **Export**, tick what to include. Each shows how many items it holds.
+2. Under **Export**, tick the parts to include.
 3. Press **Export**, and the file downloads.
 
-## Import
+## Compare and change
 
-1. Where you moved to, open **Import** on the same tab.
-2. Pick the exported file. Its export time and contents appear.
-3. Tick what to import, press **Import**, and confirm.
+1. Open **Import** on the same tab and pick a file, or press **Compare** on one of the automatic copies.
+2. Read the differences. Ordinary settings are ticked. Settings that cost money or take effect later are not.
+   Settings only you can change, and the agent instructions, are listed apart and each needs its own tick.
+3. Press **Change the ticked ones**, and confirm.
 
-An import **only adds**. It never deletes the settings you have.
+A file is never applied as a whole, and nothing in it is trusted: the workspace checks every value again, and that each
+present value is still the one you saw. If one differs, nothing is written and the differences are shown again. Before
+it writes, it keeps a copy of the present settings and instructions; if it cannot, it writes nothing.
 
-| Category | Import behavior |
+| Part | What happens |
 |---|---|
-| Personal settings | Laid over your current settings. Things that accumulate, such as learned reply suggestions and key bindings, are not cleared even when the file has none. |
-| AWS profiles | A profile with the same name is left as it is. |
-| SSM hosts | The same host (alias and instance) is left as it is. |
-| AWS profiles that assume a role | Imported only when the source profile, with the same label and the same sign-in, already exists or is in the same file. |
-| Google Cloud profiles | A profile with the same label (case-insensitive) is left as it is. One without a label or a project is skipped. |
-| Agent instructions | **Replace the text you have now**. You are asked to confirm first. |
+| Personal settings and agent instructions | The ticked differences are written. The workspace must be running. |
+| Learned replies and prompt history | Only what you do not have is added; nothing is replaced. The workspace must be running. |
+| AWS profiles and SSM hosts | Only added; one with the same name or the same host is left. Works while the workspace is stopped. |
+| AWS profiles that assume a role | Added only when the source profile, with the same label and sign-in, exists or is in the same file |
+| Google Cloud profiles | Only added; one with the same label is left, one without a label or a project is skipped |
+| Workspace settings and notification choices | Shown beside the present ones with a link. You change them there. |
 
-The result is reported as counts per kind, with the items already there and the ones that could not be registered on
-the same line.
+**Never brought back from a file:** skipping permission prompts, and the Assistant's approvals, sources, session
+extracts, unasked messages and pause. Hidden models, launch templates and other settings the screen cannot check, and
+model routes that need a connection or an AWS profile, are listed as not brought back.
+
+## Automatic copies
+
+Your workspace keeps copies of your personal settings and agent instructions by itself, in
+`~/.config/agent-fleet/settings-backup/`, with no browser open. Recreate and Clean home keep the folder.
+**Settings → Export / import → Automatic copies** lists them while the workspace is running.
+
+| A copy is made | How many stay |
+|---|---|
+| Just before the first change after an hour without one | The last 50 |
+| Before an import or a restore that changes the personal settings or the instructions | The last 20 |
+
+- Learned replies and prompt history are not in a copy, and saving them makes none.
+- Nor are connections, tokens, keys, MCP servers, the CLIs' own settings, workspace settings, cloud profiles or the theme of one browser. Each file names these kinds.
+- A preference that has no item in Settings (launch templates, for example) is not in a copy either. Each file names the ones it left out.
+- A field that a scan for secrets flags is left out. A scan does not find everything, so treat the files as private.
+- If a copy cannot be made before an import or a restore (for example the disk is full), nothing is written. A change in Settings is still saved, and the list says that the copy failed.
+
+**Compare** on a copy opens it on the screen above.
 
 ## Move from your own computer's settings
 
@@ -71,12 +105,16 @@ one. Try again.
 
 ### "This is not a settings export file" or "This file's format version is unknown to this Console"
 
-The file was not made by Export, or it was exported by a newer Agent Fleet. Import it into an Agent Fleet of the same
+The file was not made by Export, or it was made by a newer Agent Fleet. Import it into an Agent Fleet of the same
 version as the one that exported it, or newer.
 
-### The agent instructions cannot be exported
+### Parts are missing from the downloaded file
 
-When it says **Only while the workspace is running**, start the workspace and export again.
+The screen names them under the button. Start the workspace and download again.
+
+### "This workspace is older than the screen"
+
+Restart the workspace, then try again.
 
 ## Related
 

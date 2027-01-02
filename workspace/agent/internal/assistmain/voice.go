@@ -13,6 +13,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 )
 
 // Voice is what the member was told and chose about the Assistant's own messages (ADR 0159 decisions
@@ -28,7 +29,19 @@ type Voice struct {
 	day dayVoice
 	// hides has its own file for the same reason.
 	hides hides
+	// summary has one too.
+	summary summaryVoice
 }
+
+// summaryVoice is what the member chose about the day's summary.
+type summaryVoice struct {
+	// Hour is when it is written, in the member's time zone; nil is the default.
+	Hour *int `json:"hour,omitempty"`
+	// Held is the version of the Control Plane's switches that was applied.
+	Held int64 `json:"held,omitempty"`
+}
+
+const defaultSummaryHour = 8
 
 // dayVoice is what the member was told and chose about the messages during the day.
 type dayVoice struct {
@@ -39,13 +52,21 @@ type dayVoice struct {
 	For  *chatx.Destination `json:"for,omitempty"`
 	// From is when they began. What happened before is not news, and each beginning has its own.
 	From string `json:"from,omitempty"`
+	// SourcesTold: a message of sourceTerms was shown, SourcesFor the destination it named. An older
+	// Console never sets them, so nothing of a source is sent for a member it told.
+	SourcesTold bool               `json:"sourcesTold,omitempty"`
+	SourcesFor  *chatx.Destination `json:"sourcesFor,omitempty"`
 	// Limit is how many a day at most, Quiet the hours without any; nil is the default.
 	Limit *int   `json:"limit,omitempty"`
 	Quiet *Quiet `json:"quiet,omitempty"`
 }
 
-// dayTerms is the first message that tells of the messages during the day.
-const dayTerms = 2
+// dayTerms is the first message that tells of the messages during the day, sourceTerms the one that
+// also tells that the answers of MCP sources go out, in a call of their own.
+const (
+	dayTerms    = 2
+	sourceTerms = 3
+)
 
 const (
 	defaultLimit = 5
@@ -84,6 +105,14 @@ func (v Voice) hours() Quiet {
 	return *v.day.Quiet
 }
 
+// summaryHour is the hour of the member's day from which the day has its summary.
+func (v Voice) summaryHour() int {
+	if h := v.summary.Hour; h != nil && *h >= 0 && *h < 24 {
+		return *h
+	}
+	return defaultSummaryHour
+}
+
 // quiet reports whether local is in the quiet hours.
 func (v Voice) quiet(local time.Time) bool {
 	q, h := v.hours(), local.Hour()
@@ -93,10 +122,35 @@ func (v Voice) quiet(local time.Time) bool {
 	return h >= q.From || h < q.To
 }
 
+// quietNext is the first instant from local on that quiet holds for, and the zero time when the
+// member has no quiet hours. It asks quiet itself, so a clock change cannot part the two: where the
+// hour they begin at is skipped, they begin at the jump.
+func (v Voice) quietNext(local time.Time) time.Time {
+	if v.quiet(local) {
+		return local
+	}
+	// Every zone's offset is a multiple of a quarter hour, so a local hour begins on one.
+	const step = 15 * time.Minute
+	for t := local.Truncate(step).Add(step); t.Sub(local) < 72*time.Hour; t = t.Add(step) {
+		if v.quiet(t) {
+			return t
+		}
+	}
+	return time.Time{}
+}
+
 // speaks reports whether a model may be asked at all, pressed for a press of the member.
 func (v Voice) speaks(pressed bool) bool {
 	return v.Seen != nil && v.Seen.Whole() && (pressed || !v.Off)
 }
+
+// sourcesTo reports whether the member was told that what their sources answer goes to to.
+func (v Voice) sourcesTo(to chatx.Destination) bool {
+	return v.Seen != nil && *v.Seen == to && v.day.SourcesFor != nil && *v.day.SourcesFor == to
+}
+
+// told: a first message was shown, so the member knows what is read.
+func (v Voice) told() bool { return v.Seen != nil || v.day.Told }
 
 // VoiceView is the voice as the Console shows it.
 type VoiceView struct {
@@ -115,6 +169,11 @@ type VoiceView struct {
 	Quiet Quiet `json:"quiet"`
 	// Today is the limit of the day that has begun, when that is another one.
 	Today *int `json:"today,omitempty"`
+	// Hour is when the day's summary is written. An Agent where it cannot be chosen sends none.
+	Hour int `json:"hour"`
+	// CanStart: the Control Plane can be told to start this workspace for the summary, in Zone.
+	CanStart bool   `json:"canStart,omitempty"`
+	Zone     string `json:"zone,omitempty"`
 	// Sources are those the member can turn off.
 	Sources []SourceChoice `json:"sources"`
 	// Latest is the newest message, by which an open view knows that it is behind. Of GET alone.
@@ -149,12 +208,18 @@ type VoiceChange struct {
 	Terms int    `json:"terms"`
 	Limit *int   `json:"limit"`
 	Quiet *Quiet `json:"quiet"`
+	// Hour is when the day's summary is written.
+	Hour *int `json:"hour"`
 	// Source turns one source off or on.
 	Source *SourceChange `json:"source"`
 }
 
 func (c VoiceChange) whole() bool {
-	return (c.Source == nil || c.Source.Off != nil && slices.Contains(allSources, c.Source.Name)) && (c.Seen == nil || c.Seen.Whole()) && (c.Limit == nil || *c.Limit >= 0 && *c.Limit <= maxLimit) && (c.Quiet == nil || c.Quiet.whole())
+	// The hour comes alone: beside another file's change, one could be written and the other not.
+	if c.Hour != nil && c != (VoiceChange{Hour: c.Hour}) {
+		return false
+	}
+	return (c.Source == nil || c.Source.Off != nil && slices.Contains(allSources, c.Source.Name)) && (c.Seen == nil || c.Seen.Whole()) && (c.Limit == nil || *c.Limit >= 0 && *c.Limit <= maxLimit) && (c.Quiet == nil || c.Quiet.whole()) && (c.Hour == nil || *c.Hour >= 0 && *c.Hour < 24)
 }
 
 func (k *Keeper) voicePath() string { return filepath.Join(filepath.Dir(k.Path()), "voice.json") }
@@ -179,6 +244,39 @@ func (k *Keeper) readDayVoice(out *dayVoice) error {
 	return nil
 }
 
+func (k *Keeper) summaryVoicePath() string {
+	return filepath.Join(filepath.Dir(k.Path()), "summary-voice.json")
+}
+
+// summaryVoice reads what was chosen, nothing when the file is damaged or cannot be read: the hour says
+// nothing about what may leave the workspace, so it must not take the other settings down with it.
+func (k *Keeper) summaryVoice() (out summaryVoice) {
+	b, err := os.ReadFile(k.summaryVoicePath())
+	if errors.Is(err, fs.ErrNotExist) {
+		return out
+	}
+	if err == nil {
+		err = json.Unmarshal(b, &out)
+	}
+	if err != nil {
+		log.Printf("assistant: the voice of the summary is not used: %v", err)
+		return summaryVoice{}
+	}
+	return out
+}
+
+func (k *Keeper) saveSummaryVoice(s summaryVoice) error {
+	defer sendgen.Decide()()
+	b, err := json.Marshal(s)
+	if err == nil {
+		err = fstore.WriteFileAtomic(k.summaryVoicePath(), b, 0o600)
+	}
+	if err != nil {
+		return fmt.Errorf("the voice of the summary could not be written: %w", err)
+	}
+	return nil
+}
+
 // voice is the record. A damaged one is silent until the member says otherwise: what it said about
 // sending text out is not known.
 func (k *Keeper) voice() (Voice, error) {
@@ -194,6 +292,7 @@ func (k *Keeper) voice() (Voice, error) {
 		log.Printf("assistant: the voice is damaged and is taken for off: %v", err)
 		v = Voice{Off: true, NoExtracts: true}
 	}
+	v.summary = k.summaryVoice()
 	if err := k.readDayVoice(&v.day); err != nil {
 		return v, err
 	}
@@ -215,13 +314,19 @@ func (k *Keeper) voiceNow() (Voice, *VoiceView) {
 
 func (k *Keeper) viewOf(v Voice, to chatx.Destination, known bool) *VoiceView {
 	out := &VoiceView{Checking: !known, Off: v.Off, Extracts: !v.NoExtracts,
-		Terms: dayTerms, Limit: v.limit(), Quiet: v.hours()}
+		Terms: sourceTerms, Limit: v.limit(), Quiet: v.hours(), Hour: v.summaryHour()}
+	if k.bridged.Load() {
+		out.CanStart, out.Zone = true, k.zoneName()
+	}
 	if known && to.Whole() {
 		out.To = &to
 		out.Seen = v.Seen != nil && *v.Seen == to
 	}
 	if v.day.Told && (out.To == nil || v.day.For != nil && *v.day.For == to) {
 		out.Shown = dayTerms
+		if v.day.SourcesTold && (out.To == nil || v.day.SourcesFor != nil && *v.day.SourcesFor == to) {
+			out.Shown = sourceTerms
+		}
 	}
 	out.Sources = v.hides.choices()
 	if d, err := k.dayBook(); err == nil {
@@ -239,6 +344,11 @@ func (k *Keeper) SetVoice(c VoiceChange) (*VoiceView, error) {
 		return nil, err
 	}
 	defer unlock()
+	return k.setVoice(c)
+}
+
+// setVoice is SetVoice for a caller that holds the lock.
+func (k *Keeper) setVoice(c VoiceChange) (*VoiceView, error) {
 	v, err := k.voice()
 	if err != nil {
 		return nil, err
@@ -257,9 +367,15 @@ func (k *Keeper) SetVoice(c VoiceChange) (*VoiceView, error) {
 		if c.Terms >= dayTerms {
 			v.day.Told, v.day.For = true, c.Seen
 		}
+		if c.Terms >= sourceTerms {
+			v.day.SourcesTold, v.day.SourcesFor = true, c.Seen
+		}
 	}
 	if c.Seen == nil && c.Terms >= dayTerms && known && !to.Whole() {
 		v.day.Told = true
+		if c.Terms >= sourceTerms {
+			v.day.SourcesTold, v.day.SourcesFor = true, nil
+		}
 	}
 	if c.Off != nil {
 		v.Off = *c.Off
@@ -272,6 +388,13 @@ func (k *Keeper) SetVoice(c VoiceChange) (*VoiceView, error) {
 	}
 	if c.Quiet != nil {
 		v.day.Quiet = c.Quiet
+	}
+	if c.Hour != nil {
+		v.summary.Hour = c.Hour
+		if err := k.saveSummaryVoice(v.summary); err != nil {
+			return nil, err
+		}
+		return k.viewOf(v, to, known), nil // it comes alone (whole)
 	}
 	if c.Source != nil {
 		v.hides.Off = slices.DeleteFunc(slices.Clone(v.hides.Off), func(s string) bool { return s == c.Source.Name })
@@ -298,6 +421,7 @@ func (k *Keeper) SetVoice(c VoiceChange) (*VoiceView, error) {
 			}
 		}()
 	}
+	defer sendgen.Decide()()
 	// The day's file first: with it alone the switch still has its old value.
 	for _, f := range []struct {
 		path string

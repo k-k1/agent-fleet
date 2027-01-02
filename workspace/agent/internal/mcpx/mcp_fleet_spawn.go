@@ -25,7 +25,7 @@ func stoppedChildExpiryClause() string {
 	return ""
 }
 
-// mcpStdioFleetSpawnTools — the ten session-steering tools, advertised only under
+// mcpStdioFleetSpawnTools — the eleven session-steering tools, advertised only under
 // `--self-report --fleet-spawn` (ADR 0073). Each carries a session text of its own rather than
 // the operator's, for the reasons in mcpStdioFleetObserveTools: the operator's text is Japanese
 // and points at tools a session does not get. The handlers are shared.
@@ -40,7 +40,7 @@ func mcpStdioFleetSpawnTools() []map[string]any {
 
 // fleetSpawnSessionTools names the tools mcpStdioFleetSpawnTools offers, in order.
 var fleetSpawnSessionTools = []string{"create_session", "list_child_sessions", "list_repos", "list_models", "get_agent_usage",
-	"get_session_output", "stop_session", "stop_session_after_turn", "resume_session", "rename_child_session"}
+	"get_session_output", "stop_session", "stop_session_after_turn", "resume_session", "rename_child_session", "archive_child_session"}
 
 // sessionDriveAllowed authorizes a tool that ACTS ON a named session: reading its output,
 // stopping it, resuming it. The operator may drive anything; a session may drive only what it
@@ -90,6 +90,11 @@ type listModelsArgs struct {
 	Kind       string `json:"kind"`
 	Route      string `json:"route"`
 	Connection string `json:"route_connection"`
+}
+
+// archiveChildArgs is archive_child_session's.
+type archiveChildArgs struct {
+	Name string `json:"name"`
 }
 
 // renameChildSessionArgs is rename_child_session's.
@@ -304,14 +309,16 @@ func fleetSpawnTools() []toolSpec {
 						"of yours started through an alias included) runs there or below - your other children started the same way may stay, " +
 						"and all are named; the new child is told whom it shares with and the Agent tells the owner. Any other " +
 						"session's working copy cannot be shared, and if the refusal repeats with the flag, do not retry - use a worktree. " +
-						"Limits: at most " + strconv.Itoa(session.SpawnChildLimit()) + " children at a time (a slot frees when the user deletes or " +
-						"archives that child" + stoppedChildExpiryClause() + " - list_child_sessions shows what " +
-						"you have), a session you started cannot start its own, and shell sessions cannot be started " +
-						"from here. " +
+						"Limits: at most " + strconv.Itoa(session.SpawnChildLimit()) + " children at a time (a slot frees when you archive a " +
+						"finished child with archive_child_session, when the user deletes or archives it" + stoppedChildExpiryClause() + " - list_child_sessions shows what " +
+						"you have). A session you started cannot start its own, with one exception: in a project, the sessions the " +
+						"coordinator starts into the project look after a repository and may start workers, which start none. At most " +
+						strconv.Itoa(session.SpawnStartsPerMember) + " starts between two messages of your user (in a project, " +
+						"counted over the coordinator's whole tree), and shell sessions cannot be started from here. " +
 						"You are NOT told when it finishes: poll get_session_status, or leave report_back on and it " +
 						"sends you one message when it is done. " +
 						"Children outlive you, so before your last turn list them and tell your user which ones you " +
-						"left and what state they are in - only they can delete one. " +
+						"left and what state they are in. Archive the finished ones you no longer need; only they can delete one. " +
 						"Use list_repos for dir and list_models for model and effort - do not guess either. " +
 						"The child's permission mode is not yours to choose: it follows the user's per-kind default in Settings > Agents.",
 					"inputSchema": map[string]any{
@@ -534,7 +541,11 @@ func fleetSpawnTools() []toolSpec {
 						"lastTurnEndAt separates a child that FINISHED from one that never started - idle means both. It " +
 						"is absent while a child is mid-turn and after a restart. inputNotDelivered: true means the last " +
 						"message never reached the child's CLI, so it is idle without having run a turn: send it again. " +
-						"Archived sessions are not listed and hold no slot.",
+						"A project's coordinator also gets, under each child, the workers that child started (state only: you " +
+						"cannot steer, read or archive them; the child does). " +
+						"A repository session of a project also gets mayMerge: whether your user lets it merge right now. " +
+						"Archived sessions are not listed and hold no slot. startsLeft is how many more you may start before " +
+						"your user writes to you again.",
 					"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 				}
 			},
@@ -555,6 +566,49 @@ func fleetSpawnTools() []toolSpec {
 					return mcpToolErr(req.ID, err.Error())
 				}
 				return mcpListChildSessions(req.ID, self)
+			}),
+		},
+		{
+			name: "archive_child_session",
+			session: func() map[string]any {
+				return map[string]any{
+					"name": "archive_child_session",
+					"description": "Agent Fleet: archive a finished child you started, which frees its slot. The conversation, " +
+						"the working copy and the branch are kept; you cannot restore it, your user can. Stop it first. " +
+						"It is refused while the child runs, did not finish its turn, waits for your user, has input queued, " +
+						"has sessions of its own, is locked, or was restored by your user; the refusal says which. " +
+						"You can start at most " + strconv.Itoa(session.SpawnStartsPerMember) + " sessions between two messages " +
+						"of your user, and archiving does not lower that count.",
+					"inputSchema": map[string]any{
+						"type": "object", "additionalProperties": false,
+						"properties": map[string]any{
+							"name": map[string]any{"type": "string", "minLength": 1, "description": "Child session name"},
+						},
+						"required": []string{"name"},
+					},
+				}
+			},
+			// The flag alone, like rename_child_session: not an operator tool.
+			refuse: func() string {
+				if !mcpFleetSpawnEnabled {
+					return "このセッションはセッションの起動・操縦を許可されていません（設定 > セッション）"
+				}
+				return ""
+			},
+			handle: handler(func(req mcpReq, p toolCallParams, a *archiveChildArgs) []byte {
+				if a.Name == "" {
+					return mcpToolErr(req.ID, "name（セッション名）が必要です")
+				}
+				self, err := mcpOwningSession()
+				if err != nil {
+					return mcpToolErr(req.ID, err.Error())
+				}
+				body, _ := json.Marshal(map[string]string{"parent": self})
+				out, err := AgentPOST("/sessions/"+url.PathEscape(a.Name)+"/archive-child", body)
+				if err != nil {
+					return mcpToolErr(req.ID, "アーカイブしませんでした: "+agentErrDetail(err))
+				}
+				return mcpTextResult(req.ID, out)
 			}),
 		},
 		{

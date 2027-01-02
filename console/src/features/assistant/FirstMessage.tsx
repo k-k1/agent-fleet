@@ -25,6 +25,8 @@ export function destinationName(to: Destination): string {
 
 export const clock = (hour: number): string => `${String(hour).padStart(2, "0")}:00`;
 
+export const summaryTime = (v: Voice): string => clock(v.hour ?? 8);
+
 export function FirstMessage({ to, voice, turn }: { /** Absent when no model can be used: what it writes has fixed wording then. */ to?: Destination; voice: Voice; turn(off: boolean): Promise<void> }) {
   const tr = useT();
   const alone = usePopoutMode() === "popout"; // no settings dialog there
@@ -38,19 +40,20 @@ export function FirstMessage({ to, voice, turn }: { /** Absent when no model can
         <Icon name="sparkle" />
         <div>
           <div className="asstmain-title">{head}</div>
-          {to && <p>{tr(day ? "asst.main.first.what_day" : "asst.main.first.what")}</p>}
+          {to && <p>{tr(day ? "asst.main.first.what_day" : "asst.main.first.what", { time: summaryTime(voice) })}</p>}
           {day && <p>{tr("asst.main.first.day")}</p>}
           <ul>
             {to ? (
               <>
                 <li>{tr("asst.main.first.reads")}</li>
                 <li>{tr("asst.main.first.to", { to: destinationName(to) })}</li>
+                <li>{tr("asst.main.first.sources", { to: destinationName(to) })}</li>
                 <li>{day ? tr("asst.main.first.cost_day", { n: limit, quiet: hours }) : tr("asst.main.first.cost")}</li>
               </>
             ) : (
               <>
                 <li>{tr("asst.main.first.nowhere")}</li>
-                <li>{tr("asst.main.first.most", { n: limit ?? 0, quiet: hours })}</li>
+                <li>{tr("asst.main.first.most", { n: limit ?? 0, quiet: hours, time: summaryTime(voice) })}</li>
               </>
             )}
           </ul>

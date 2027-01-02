@@ -348,6 +348,12 @@ type TranscriptData struct {
 	// MissingPrefix means a fork's local turns are available but its inherited
 	// history is not. A turn-count cursor must reset when the prefix returns.
 	MissingPrefix bool
+	// Conversation is the id Turns were read from, for a kind that lays others ahead of them
+	// (PastConversations).
+	Conversation string
+	// Numbering names the page positions of Turns while one of those cannot be read, and is 0 when all
+	// of them are. A cursor of another numbering may skip turns.
+	Numbering int
 	// StepIndexed opts into paging by stable Turn.Idx when turns can materialize
 	// between already published turns. Other readers use a turn-count cursor.
 	StepIndexed bool

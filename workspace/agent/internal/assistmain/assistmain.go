@@ -19,12 +19,14 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/chatx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fstore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
 )
 
@@ -82,6 +84,8 @@ type Message struct {
 	Said *Said `json:"said,omitempty"`
 	// Press names the press on "New summary" that asked for it: one press writes one.
 	Press string `json:"press,omitempty"`
+	// Found is what the member's MCP sources gave a summary, nil without sources.
+	Found *Found `json:"found,omitempty"`
 }
 
 // Unsure is a source that did not tell everything, and the reasons its gaps gave.
@@ -103,10 +107,12 @@ type Handed struct {
 	// signed: the member's own request, by the Control Plane's mark. Any other, from an older Control
 	// Plane or a session of the workspace, moves no model.
 	signed bool
-	// morning: the Agent's own run at summaryHour, which nobody asked for, and from the beginning
-	// (dayVoice.From) it is of.
+	// morning: the Agent's own run at the member's hour, which nobody asked for, and from the beginning
+	// (dayVoice.From) it is of. began is when that run started: it decides the date and whether the
+	// hour has come, because the collection can run past midnight.
 	morning bool
 	from    string
+	began   time.Time
 }
 
 // View is the answer: the conversation, and everything that waits now.
@@ -164,12 +170,26 @@ type Keeper struct {
 
 	// FromCP asks the Control Plane for its half, for the summary that nobody opened the view for.
 	FromCP func(ctx context.Context) (Handed, error)
+	// SwitchesFromCP reports the time zone to the Control Plane and asks for the switches it holds, nil
+	// where it cannot be asked.
+	SwitchesFromCP func(ctx context.Context, zone string) (Switches, error)
+	// booked is the summary this workspace was started for, nil for any other start.
+	booked atomic.Pointer[booking]
+	// heard is the last answer of SwitchesFromCP, nil before the first.
+	heard atomic.Pointer[Switches]
+	// bridged: the Control Plane answered that question, so it can be told to start this workspace.
+	bridged atomic.Bool
+
+	// MCP are the member's sources, nil where there are none to read.
+	MCP MCPSources
+	// finding counts the summaries whose sources are being read or written about.
+	finding atomic.Int32
 
 	// Zone is the member's time zone, OnScreen whether they look at a session now, and Notify puts the
 	// notification of a message during the day.
 	Zone     func() *time.Location
 	OnScreen func(session string) bool
-	Notify   func(id string) error
+	Notify   func(id string, until time.Time) error
 	// Notified reports whether the event of f by reason has a notification of its own: a second one
 	// would tell it twice.
 	Notified func(f Fact, reason string) bool
@@ -195,7 +215,7 @@ func seedPath() string { return filepath.Join(paths.AgentStateDir(), "assistant-
 var ErrUnknownMessage = errors.New("no such message")
 
 // Open collects the facts and answers the conversation, with today's summary written if there is
-// none yet and summaryHour has passed. The day is the member's at the time of asking: a collection
+// none yet and the member's hour has passed. The day is the member's at the time of asking: a collection
 // that runs past midnight speaks of the day before, and must not take the place of the new day's summary.
 //
 // A model writes the summary only when the member may be written to (Voice). Its claim is stored
@@ -209,7 +229,11 @@ func (k *Keeper) Open(ctx context.Context, handed Handed) (View, error) {
 func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Message, err error) {
 	asked := k.Now()
 	voice, voiceView := k.voiceNow()
-	at := k.localOf(asked)
+	of := asked // the instant whose date the summary is of
+	if handed.morning {
+		of = handed.began
+	}
+	at := k.localOf(of)
 	press, look := handed.Refresh, handed.Refresh == lookPress
 	if look {
 		press = ""
@@ -223,9 +247,13 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 		}
 		return handed.signed && voice.speaks(press != "") && voiceView.reaches(voice)
 	}
-	own, err := k.Collect(ctx, may() && voice.quotes() && !look && k.due(at, press))
+	own, err := k.Collect(ctx, may() && voice.quotes() && !look && k.due(at, press, voice.summaryHour()))
 	if err != nil {
 		return View{}, nil, err
+	}
+	// After the facts, which take a while, and before the claim. Asked again right before the model.
+	if handed.morning && !k.mayUnasked(ctx, at.Format(time.DateOnly)) {
+		return View{}, nil, nil
 	}
 	facts := append(asFacts(own.Facts), handed.Facts...)
 	slices.SortStableFunc(facts, func(a, b Fact) int { return rank(a) - rank(b) })
@@ -237,11 +265,15 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 		return View{}, nil, err
 	}
 	defer unlock()
-	at = k.localOf(asked) // a summary stored meanwhile can have settled the day
+	at = k.localOf(of) // a summary stored meanwhile can have settled the day
 	now, err := k.voice()
 	if handed.morning && (err != nil || !now.speaksByDay() || now.day.From != handed.from) {
 		return View{}, nil, err // turned off during the collection, and maybe on again
 	}
+	if handed.morning && !morningAt(at, now.summaryHour()) {
+		return View{}, nil, nil // the hour was moved during the collection
+	}
+	hour := now.summaryHour()
 	if err != nil {
 		log.Printf("assistant: %v", err)
 		voice = Voice{} // no model: what may go to it is not known
@@ -256,12 +288,13 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 	} else if len(now.hides.Off) > 0 {
 		return View{}, nil, errors.New("the view cannot tell which sources are off")
 	}
-	v.Hidden, v.Offers = now.hides.among(facts, k.Now()), k.offers(own.Facts, now.hides)
+	v.Offers = k.offers(own.Facts, now.hides)
 	waits := now.hides.inSight(facts, k.Now())
 	rec, err := k.load()
 	if err != nil {
 		return View{}, nil, err
 	}
+	v.Hidden = now.hides.among(append(slices.Clone(facts), suggested(rec.Messages)...), k.Now())
 	// Before the summary: what a thread did came first.
 	threadsChanged, unthreaded := false, false
 	if rec.Threads, err = k.loadThreads(); err != nil {
@@ -285,8 +318,8 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 		return View{}, nil, fmt.Errorf("the main conversation could not be written: %w", err)
 	}
 	var writing *Message
-	claimed := false
-	if day, due := rec.due(at, k.Now().In(at.Location()), press); due && !look {
+	claimed, finding := false, ""
+	if day, due := rec.due(at, k.Now().In(at.Location()), press, hour); due && !look {
 		n := min(len(waits), maxProposals)
 		m := Message{ID: newID(), Kind: KindSummary, At: asked.UTC().Format(time.RFC3339), Day: day, Press: press,
 			Facts: waits[:n:n], More: len(waits) - n, Unsure: unsure(v.Sources, now.hides, n == 0)}
@@ -306,6 +339,13 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 				claimed = true
 			}
 		}
+		// The day's summary and "New summary" read the sources; opening the view at another time does
+		// not. Unasked, only once the member was told what is read and while nothing is paused. Whether
+		// a model gets the answers is decided apart, before the call.
+		unasked := (handed.morning || handed.signed && press == "") && voice.told() && !voice.Off
+		if (unasked || handed.signed && press != "") && k.hasSources() {
+			m.Found, finding = &Found{State: SaidWriting}, m.ID
+		}
 		if day != "" {
 			m.Zone, m.Covers = at.Location().String(), covers(own.Facts, k.Now())
 			daily = &m
@@ -324,16 +364,30 @@ func (k *Keeper) open(ctx context.Context, handed Handed) (v View, daily *Messag
 			return View{}, nil, err
 		}
 	}
-	if writing != nil {
+	if writing != nil || finding != "" {
 		// Taken here: v is the result, which a return below replaces.
-		in := material{facts: waits, offers: v.Offers, unsure: writing.Unsure, told: rec.told(writing.ID), morning: handed.morning, hides: now.hides}
-		if !unthreaded { // what the sessions were started with is not known then
-			in.extracts, in.bred = voice.extracts(own.Extracts, facts, rec.Threads, k.Now())
+		asked := !handed.morning && handed.signed
+		var in material
+		if writing != nil {
+			in = material{facts: waits, offers: v.Offers, unsure: writing.Unsure, told: rec.told(writing.ID), asked: asked, morning: handed.morning, date: at.Format(time.DateOnly), hides: now.hides}
+			if !unthreaded { // what the sessions were started with is not known then
+				in.extracts, in.bred = voice.extracts(own.Extracts, facts, rec.Threads, k.Now())
+			}
 		}
 		k.writes.Add(1)
+		if finding != "" {
+			k.finding.Add(1)
+		}
+		// One after the other: the facts of the first do not wait for a slow source.
 		go func() {
 			defer k.writes.Done()
-			k.speak(writing.ID, *voice.Seen, press != "", in)
+			if writing != nil {
+				k.speak(writing.ID, *voice.Seen, press != "", in)
+			}
+			if finding != "" {
+				defer k.finding.Add(-1)
+				k.find(finding, press != "", at.Format(time.DateOnly))
+			}
 		}()
 	}
 	// After the lines about them: the other way round, a request given up in between loses a line.
@@ -432,10 +486,12 @@ func (m Message) whole() bool {
 		!slices.ContainsFunc(m.Facts, func(f Fact) bool {
 			return f.Key == "" || f.Version == "" || f.Kind == "" || f.Seen == "" || f.Since == "" || f.ObservedAt == "" || len(f.Reasons) == 0
 		}) &&
-		!slices.ContainsFunc(m.Unsure, func(u Unsure) bool { return u.Source == "" || len(u.Reasons) == 0 })
+		!slices.ContainsFunc(m.Unsure, func(u Unsure) bool { return u.Source == "" || len(u.Reasons) == 0 }) &&
+		m.Found.whole()
 }
 
 func (k *Keeper) save(rec record, check func() error) error {
+	defer sendgen.Basis()() // a draft is judged from the message that holds it
 	b, err := json.Marshal(rec)
 	if err != nil {
 		return err
@@ -484,6 +540,21 @@ var ranks = [][]string{
 	{"working_copy:"},
 	{"work_item:in_progress"},
 	{"work_item:"},
+}
+
+// suggested are the records the messages propose, as hides knows things.
+func suggested(messages []Message) (out []Fact) {
+	for _, m := range messages {
+		if m.Found != nil {
+			for _, s := range m.Found.Proposals {
+				out = append(out, itemFact(s.Key, s.Version))
+			}
+			for _, r := range slices.Concat(m.Found.Listed, m.Found.Others) {
+				out = append(out, itemFact(r.Key, r.Version))
+			}
+		}
+	}
+	return out
 }
 
 // rank is the place of f's most pressing reason in ranks. An entry that ends in ":" takes every

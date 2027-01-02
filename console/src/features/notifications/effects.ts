@@ -10,11 +10,14 @@
 import { getSettings } from "../../lib/settings.ts";
 import type { Session } from "../../types/session.ts";
 import { useSessionsStore } from "../sessions/store.ts";
-import { notifyCell, notifyRowOf, type NotifyEffect, type NotifyRow } from "./prefs.ts";
+import { notifyCell, notifyRowOf, type CellGroup, type NotifyEffect, type NotifyRow } from "./prefs.ts";
 
 export interface EffectTarget {
   kind: string;
   target: { type: string; id: string };
+  /** From the CP feed only: the fallback path knows no project and reads the ordinary cells. */
+  originRoot?: string;
+  originChild?: boolean;
 }
 
 function isChild(name: string, session?: Pick<Session, "origin">): boolean {
@@ -24,10 +27,14 @@ function isChild(name: string, session?: Pick<Session, "origin">): boolean {
 
 export function notificationRow(n: EffectTarget, session?: Pick<Session, "origin">): NotifyRow {
   // Only answer-ready is split, so the session lookup is skipped for every other kind.
-  const child = n.kind === "answer-ready" && n.target.type === "session" && isChild(n.target.id, session);
+  // In a project the Agent's word holds: "below the coordinator" is more than a spawned session.
+  const child = n.kind === "answer-ready" && n.target.type === "session" &&
+    (n.originRoot === "project" ? !!n.originChild : isChild(n.target.id, session));
   return notifyRowOf(n.kind, child);
 }
 
+export const cellGroup = (n: EffectTarget): CellGroup => (n.originRoot === "project" ? "project" : undefined);
+
 export function notificationEffectOn(n: EffectTarget, effect: NotifyEffect, session?: Pick<Session, "origin">): boolean {
-  return notifyCell(getSettings(), notificationRow(n, session), effect);
+  return notifyCell(getSettings(), notificationRow(n, session), effect, cellGroup(n));
 }

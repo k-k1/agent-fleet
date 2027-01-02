@@ -20,6 +20,7 @@ import { MirrorBanners } from "./parts/MirrorBanners.tsx";
 import { MoveLimitBanner } from "./parts/MoveLimitBanner.tsx";
 import { FirstPromptBand } from "../projects/FirstPromptBand.tsx";
 import { HeldBand } from "../projects/HeldBand.tsx";
+import { ConversationUnsavedBand } from "./parts/ConversationUnsavedBand.tsx";
 import { RouteSwitchBanner } from "./parts/RouteSwitchBanner.tsx";
 import { useMirrorTts } from "./parts/useMirrorTts.tsx";
 import { useMirrorScroll } from "./parts/useMirrorScroll.ts";
@@ -673,6 +674,7 @@ function MirrorViewBody({
       />
       <FirstPromptBand session={sessionRow ?? sessionMeta} />
       <HeldBand session={sessionRow ?? sessionMeta} />
+      <ConversationUnsavedBand session={sessionRow ?? sessionMeta} />
       <RouteSwitchBanner session={sessionRow ?? sessionMeta} state={status || sessionRow?.state || sessionMeta?.state} />
 
       <div

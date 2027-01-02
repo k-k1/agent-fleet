@@ -464,13 +464,21 @@ func (a workspaceAPI) ensureWorkspaceStartedUnattended(ctx context.Context, res 
 	return a.ensureWorkspaceStartedUnattendedIf(ctx, res, nil)
 }
 
-func (a workspaceAPI) ensureWorkspaceStartedUnattendedIf(ctx context.Context, res *resolved, allowed func(context.Context) *apiError) *apiError {
+func (a workspaceAPI) ensureWorkspaceStartedUnattendedIf(ctx context.Context, res *resolved, allowed func(context.Context) *apiError, env ...string) *apiError {
 	rt, err := a.mgr.runtimeForUnattended(ctx, res)
 	if err != nil {
 		log.Printf("unattended runtime for ws %s: %v (falling back to normal start)", res.ws.ID, err)
-		return a.ensureWorkspaceStartedRTIf(ctx, res, res.rt, allowed)
+		return a.ensureWorkspaceStartedRTIf(ctx, res, res.rt, allowed, env...)
 	}
-	return a.ensureWorkspaceStartedRTIf(ctx, res, rt, allowed, runtime.UnattendedStartEnv)
+	return a.ensureWorkspaceStartedRTIf(ctx, res, rt, allowed, append([]string{runtime.UnattendedStartEnv}, env...)...)
+}
+
+type startDecisionKey struct{}
+
+// withStartDecision has the start ask decide immediately before Runtime.Start, and start nothing when it
+// refuses: the preparation before that can take long enough for what allowed the start to be withdrawn.
+func withStartDecision(ctx context.Context, decide func(context.Context) *apiError) context.Context {
+	return context.WithValue(ctx, startDecisionKey{}, decide)
 }
 
 // ensureWorkspaceStartedRT is the shared body, parameterized by the runtime that drives
@@ -641,6 +649,14 @@ func (a workspaceAPI) ensureWorkspaceStartedRTLocked(ctx context.Context, res *r
 	// would otherwise read as the old deadline stop to the tenant admin.
 	if err := a.mgr.store.ClearWorkspaceAutoStop(ctx, res.ws.ID); err != nil {
 		log.Printf("clear auto-stop (ws=%s): %v", res.ws.ID, err)
+	}
+	// The caller's last word on this start (withStartDecision), as late as it can be asked.
+	if decide, ok := ctx.Value(startDecisionKey{}).(func(context.Context) *apiError); ok {
+		if aerr := decide(ctx); aerr != nil {
+			a.mgr.ssh().CloseIncarnationIf(ctx, res.ws, incarnation)
+			a.mgr.endLaunchFailed(ctx, res.ws.MembershipID, launchID)
+			return aerr
+		}
 	}
 	if err := rt.Start(ctx); err != nil {
 		a.mgr.ssh().CloseIncarnationIf(ctx, res.ws, incarnation) // no container came of this incarnation
@@ -1126,13 +1142,22 @@ func checkCreateRoute(kind string, p routeSelectionPeek) *apiError {
 // sessionLimit is the member's concurrent-session cap: the member's own, else the tenant's
 // max sessions, 0 for none. A queue fire reads it too (internal/memosrv/delivery_routes.go).
 func (m *manager) sessionLimit(ctx context.Context, res *resolved) int {
-	if ul, ok, _ := m.store.GetUserLimit(ctx, res.mv.MembershipID); ok && ul.MaxSessions > 0 {
-		return ul.MaxSessions
+	n, _ := m.memberSessionLimit(ctx, res.mv.MembershipID, res.ws.TenantID)
+	return n
+}
+
+// memberSessionLimit is sessionLimit with the store's failure: the Agent's pull must not read one
+// as "no limit". The number still holds what could be read.
+func (m *manager) memberSessionLimit(ctx context.Context, membershipID, tenantID string) (int, error) {
+	ul, ok, userErr := m.store.GetUserLimit(ctx, membershipID)
+	if ok && ul.MaxSessions > 0 {
+		return ul.MaxSessions, nil
 	}
-	if t, err := m.store.GetTenant(ctx, res.ws.TenantID); err == nil {
-		return parseLimits(t.Limits).MaxSessions
+	t, err := m.store.GetTenant(ctx, tenantID)
+	if err != nil {
+		return 0, err
 	}
-	return 0
+	return parseLimits(t.Limits).MaxSessions, userErr
 }
 
 func (a workspaceAPI) sessionQuotaExceeded(ctx context.Context, res *resolved, createKind string) *apiError {

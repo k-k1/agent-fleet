@@ -105,6 +105,9 @@ type elicitCall struct {
 	progressToken json.RawMessage
 	openCodeID    string
 	body          []byte
+	// plain is the call with no elicitation capability at all, for a caller with nobody to answer
+	// (relay.go).
+	plain []byte
 	// session is the session the call is attributed to (callerSession), "" when none or not yet
 	// looked up; sessionVerified says the Agent could match it to the caller's process.
 	session         string
@@ -193,6 +196,10 @@ func readFlagged(body []byte) (elicitCall, flaggedVerdict, string) {
 			}
 		}
 	}
+	meta[metaClientCaps] = rawObject(caps)
+	params["_meta"] = rawObject(meta)
+	top["params"] = rawObject(params)
+	c.plain = rawObject(top)
 	caps["elicitation"] = json.RawMessage(`{"form":{}}`)
 	meta[metaClientCaps] = rawObject(caps)
 	params["_meta"] = rawObject(meta)

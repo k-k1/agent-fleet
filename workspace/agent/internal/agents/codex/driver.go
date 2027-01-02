@@ -232,8 +232,15 @@ func (managedDriver) resumeThread(m session.Meta, cl *appClient, gen int) (agent
 			tid = ""
 		}
 	}
+	// A reset that stopped between its two writes goes first, before anything moves the recorded
+	// thread past it and makes it read as done.
+	if err := dropUnfinishedReset(slotSid); err != nil {
+		return nil, err
+	}
+	// A conversation that was reset is not forked again when its empty thread is lost.
+	wasReset := len(left(slotSid, sids.Read(slotSid))) > 0
 	if tid == "" {
-		if m.ForkFrom != "" {
+		if m.ForkFrom != "" && !wasReset {
 			st, err = threadFork(cl, m.ForkFrom, cwd, m.ForkAt, m.Name)
 		} else {
 			if err := prepareFreshLaunch(); err != nil {
@@ -248,7 +255,14 @@ func (managedDriver) resumeThread(m session.Meta, cl *appClient, gen int) (agent
 		// The same slot mapping as the TUI route's hook capture (RememberSid): the read
 		// layer's rolloutPath (sids.Read) and the exclusive switch (one conversation kept
 		// across cli⇄managed) both ride on it.
-		RememberSid(slotSid, tid)
+		// Before input is taken: a turn in a thread the disk does not name would be lost.
+		if err := sids.Put(slotSid, tid); err != nil {
+			return nil, err
+		}
+		rolloutPaths.forget(tid)
+		if wasReset {
+			h.project.note(blockGone) // the block the reset put in went with the thread it replaces
+		}
 	}
 	// A stop had the observer stay off this thread (release.go); the managed session owns it
 	// again now.
@@ -379,11 +393,15 @@ func parseThreadResult(res json.RawMessage) (threadSnapshotWire, error) {
 }
 
 func threadStart(cl *appClient, cwd, model, slot string) (threadSnapshotWire, error) {
+	return threadStartWithin(cl, cwd, model, slot, 30*time.Second)
+}
+
+func threadStartWithin(cl *appClient, cwd, model, slot string, limit time.Duration) (threadSnapshotWire, error) {
 	params := mergeMaps(map[string]any{"cwd": cwd, "config": threadConfig(slot)}, bypassPolicies())
 	if model != "" {
 		params["model"] = model
 	}
-	res, err := cl.call("thread/start", params, 30*time.Second)
+	res, err := cl.call("thread/start", params, limit)
 	if err != nil {
 		return threadSnapshotWire{}, fmt.Errorf("codex thread の作成に失敗しました: %w", err)
 	}
@@ -482,6 +500,7 @@ func (h *threadHandle) HoldsEntry() bool {
 func (h *threadHandle) Abort() {
 	h.mu.Lock()
 	running := h.running
+	h.wait.Stop() // shutdown waits for other sessions: a change stored meanwhile starts no turn here
 	h.mu.Unlock()
 	if running {
 		_ = h.interruptAll()
@@ -527,6 +546,7 @@ func DropHandle(name string) {
 	cl, tid, turnID, running := h.client, h.tid, h.turnID, h.running
 	h.alive = false
 	h.dropped = true
+	h.wait.Stop()
 	// A stop carried the question over before it came here (sessionx.PromoteCarriedFor).
 	h.withdrawAsks("")
 	// Teardown discards the queue (ADR 0105 decision 8). An input whose turn/start is in flight
@@ -634,6 +654,10 @@ type threadHandle struct {
 	// dropped is set by DropHandle. A pump that committed an input just before it installs
 	// turnEnd after the teardown, which could no longer end its wait; runTurn reads this instead.
 	dropped bool
+	// wait is for the input put back because its mark did not stand.
+	wait agents.SettleWait
+	// stopAsked is a stop of the member's aimed at a turn still on its way out.
+	stopAsked bool
 	// q is the input queue and the whole of ADR 0105's stop rules (agents.TurnQueue); every
 	// call holds mu. Read it through tq.
 	q             *agents.TurnQueue
@@ -871,8 +895,11 @@ func (h *threadHandle) pump() {
 		}
 		h.mu.Lock()
 		var t *agents.Taken
-		if h.alive && !h.running {
+		if h.alive && !h.running && !h.wait.Holds(h.tq()) {
 			t = h.tq().Take()
+		}
+		if h.wait.Spent(h.tq()) {
+			h.idleIfEmptyLocked()
 		}
 		if t == nil {
 			// Settle the stop inside the same lock accept takes. A gap between the empty
@@ -886,16 +913,18 @@ func (h *threadHandle) pump() {
 		// Nothing waits between taking and sending, so the entry is committed at once: from
 		// here a stop can only reach it through the turn it becomes (runTurn's Received).
 		// Refused: a drop reported it as not run (TurnQueue.Commit), so it never starts.
-		if !h.tq().Commit(t) {
+		if !h.tq().CommitKeeping(t) {
 			h.mu.Unlock()
 			lease.Release()
 			continue
 		}
-		h.running = true
+		h.running, h.stopAsked = true, false
 		gen := h.gen
 		h.mu.Unlock()
 
-		h.runTurn(t, gen, lease)
+		if h.runTurn(t, gen, lease) {
+			return // put back: putBack has ended the turn and this pump
+		}
 
 		h.turnSettled(t, gen)
 	}
@@ -939,12 +968,13 @@ func (h *threadHandle) parkForMove(err error) {
 // turn/completed wakes the queue).
 func (h *threadHandle) resumePump() {
 	h.mu.Lock()
-	start := !h.pumping && !h.running && h.alive && h.tq().Len() > 0
-	if start {
+	defer h.mu.Unlock()
+	h.resumePumpLocked()
+}
+
+func (h *threadHandle) resumePumpLocked() {
+	if !h.pumping && !h.running && h.alive && h.tq().Len() > 0 {
 		h.pumping = true
-	}
-	h.mu.Unlock()
-	if start {
 		go h.pump()
 	}
 }
@@ -957,7 +987,10 @@ func (h *threadHandle) resumePump() {
 // lease is the entry's hold on the lifecycle gate (pump), released once turn/start is answered:
 // from then the input is in the thread, or the start failed and it is gone either way. A turn
 // can run for hours and must not hold a move off.
-func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) {
+//
+// waits reports that the input is back in the queue because its mark did not stand: the turn and
+// the pump have ended, and h.wait starts the next one.
+func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) (waits bool) {
 	defer lease.Release()
 	in := t.In
 	agents.MarkTurnStartingRun(h.slotSid, in)
@@ -979,14 +1012,55 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 	h.mu.Unlock()
 
 	var res json.RawMessage
+	lost := false // a drop claimed the input
+	var mark agents.SendMark
+	stale := false // mark did not stand: nothing was written, and the input goes back
 	err := h.afterProject(cl, func(admit func() bool) (err error) {
+		// A pause can have come or a draft lapsed since Commit, and the wait for the project's
+		// block can be long.
+		mark = agents.MarkSend(in)
+		h.mu.Lock()
+		held := h.tq().HeldBackNow(in)
+		h.mu.Unlock()
+		if held {
+			return errHeldBack
+		}
+		if !mark.Stands() {
+			return errUnsettled
+		}
 		res, err = cl.callIf("turn/start", map[string]any{
 			"threadId":            tid,
 			"input":               buildInput(in),
 			"clientUserMessageId": in.ClientMessageID,
-		}, 30*time.Second, admit)
+		}, 30*time.Second, func() bool {
+			write, gone := h.tq().Claim(t, func() bool {
+				stale = !mark.Stands()
+				return !stale && (admit == nil || admit())
+			})
+			lost = gone
+			return write
+		})
+		// Said here: errNotAdmitted would have afterProject settle the block again first, with the
+		// lease held, for an input that is not going out.
+		if errors.Is(err, errNotAdmitted) {
+			switch {
+			case lost:
+				return errUnsent
+			case stale:
+				return errUnsettled
+			}
+		}
 		return err
 	})
+	if errors.Is(err, errUnsettled) {
+		return h.putBack(t, gen, end, mark)
+	}
+	if errors.Is(err, errHeldBack) || errors.Is(err, errUnsent) {
+		// Before the lease goes: a move must find the input queued or waiting.
+		h.unsend(t, gen, end)
+		return false
+	}
+	h.tq().Claim(t, nil) // also when the send ended before the writer: the start failed, and nothing resends it
 	lease.Release()
 	if err != nil {
 		_, refused := codexErrorFromRPC(err)
@@ -1002,7 +1076,7 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 		waiting := h.waitingAsk("")
 		h.mu.Unlock()
 		if !sameGen {
-			return // reconciliation already installed a new-generation snapshot
+			return false // reconciliation already installed a new-generation snapshot
 		}
 		st := agents.TurnUnknown // disconnected: left to §6, and not reported
 		failure := ""
@@ -1025,7 +1099,7 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 		}
 		agents.MarkTurnEndLeaving(h.slotSid, st, failure, agents.TurnLeft{Waiting: waiting})
 		h.setState(st)
-		return
+		return false
 	}
 	var tr struct {
 		Turn struct {
@@ -1036,6 +1110,9 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 	if tr.Turn.ID != "" {
 		// Only the answer names the input: a turn/started of the thread can be another one's.
 		agents.NoteInputTaken(h.name, in)
+		if m, ok := session.ReadMeta(h.name); ok && agents.TurnStarted != nil {
+			agents.TurnStarted(m, tid)
+		}
 	} else {
 		agents.NoteInputNotTaken(h.name, in, false)
 	}
@@ -1049,7 +1126,7 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 			h.turnEnd = nil
 		}
 		h.mu.Unlock()
-		return // do not let an old generation's response overwrite a new-generation handle
+		return false // do not let an old generation's response overwrite a new-generation handle
 	}
 	h.turnID = tr.Turn.ID
 	// The answer naming the turn is where the runtime holds this input (ADR 0105 decision 3):
@@ -1085,6 +1162,67 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 	// Here rather than in the dispatcher, so the pump cannot start the next turn before this one's
 	// end has been read.
 	h.finishTurnChanges(tid, tr.Turn.ID, final)
+	return false
+}
+
+var (
+	errHeldBack = errors.New("the project was paused before the turn was sent")
+	errUnsent   = errors.New("the input was dropped before the turn was sent")
+	// errUnsettled means a pause or what a draft is judged from changed before the write.
+	errUnsettled = errors.New("the input has to be judged again")
+)
+
+// unsend takes back the turn of t, which was announced as starting and never written.
+func (h *threadHandle) unsend(t *agents.Taken, gen int, end chan agents.TurnState) {
+	h.mu.Lock()
+	h.tq().Unsend(t, h.stopAsked)
+	if h.turnEnd == end {
+		h.turnEnd = nil
+	}
+	sameGen := h.gen == gen
+	h.mu.Unlock()
+	if !sameGen {
+		return
+	}
+	// Not a turn's end: nothing ran, so nothing is reported as finished.
+	status.Persist(h.slotSid, "idle")
+	h.setState(agents.TurnCancelled)
+}
+
+// putBack takes back the turn of t as unsend does, but leaves the input queued unless the
+// member stopped it or the handle is detached, and then reports true. The turn ends in the same
+// critical section as the input returns: a stop in between would take the queued input for one
+// behind a running turn, and let it go out later.
+func (h *threadHandle) putBack(t *agents.Taken, gen int, end chan agents.TurnState, mark agents.SendMark) (waits bool) {
+	h.mu.Lock()
+	sameGen := h.gen == gen
+	h.mu.Unlock()
+	if sameGen {
+		// Not a turn's end: nothing ran, so nothing is reported as finished.
+		status.Persist(h.slotSid, "idle")
+	}
+	h.mu.Lock()
+	back := h.tq().PutBack(t, h.stopAsked, h.dropped)
+	if h.turnEnd == end {
+		h.turnEnd = nil
+	}
+	st := agents.TurnCancelled
+	if back {
+		st = agents.TurnQueued
+		h.pumping = false
+		h.wait.Start(&h.mu, t.ID(), mark, h.resumePumpLocked)
+	}
+	if h.gen == gen {
+		h.running, h.state = false, st
+	} else {
+		sameGen = false
+	}
+	h.noteIdleAsk()
+	h.mu.Unlock()
+	if sameGen {
+		h.emit(agents.Event{Kind: "turn_state", TurnState: st})
+	}
+	return back
 }
 
 // Interrupt is the Console's stop (ADR 0105): the queue decides what the stop is and what
@@ -1099,6 +1237,11 @@ func (h *threadHandle) RemoveQueued(id string) (agents.QueueItem, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	item, err := h.tq().Remove(id)
+	// The head can have left although Remove answers an error: a pause's drop took its file first.
+	if h.wait.Gone(h.tq()) {
+		h.idleIfEmptyLocked()
+		h.resumePumpLocked()
+	}
 	if errors.Is(err, agents.ErrNotQueued) {
 		return h.tq().RemoveParkedSteer(id)
 	}
@@ -1130,12 +1273,19 @@ func (h *threadHandle) interrupt(opts agents.InterruptOpts, teardown bool) (agen
 	queued := h.insteadQueued()
 	if teardown {
 		h.tq().DropAll()
+		h.wait.Stop()
 	}
 	cl, tid, turnID := h.client, h.tid, h.turnID
 	running := h.running || turnID != "" // turnID only: a running turn taken over after an agent restart
 	out := h.tq().Interrupt(opts, running)
+	// Kept apart from the queue's pending stop, which a teardown sets too and must not be taken for it.
+	h.stopAsked = h.stopAsked || !teardown && out.Head == agents.HeadStopPending
 	h.withdrawAsks("")
 	h.withdrawDiscarded(out.Result.Discard)
+	if h.wait.Gone(h.tq()) {
+		h.idleIfEmptyLocked()
+		h.resumePumpLocked()
+	}
 	if queued && !h.insteadQueued() {
 		h.instead = "" // one that was not queued is in a steer, which says itself what came of it
 	}
@@ -1167,6 +1317,39 @@ func (h *threadHandle) interrupt(opts agents.InterruptOpts, teardown bool) (agen
 	return out.Result, errors.Join(out.Err, err)
 }
 
+// settingsParams is the change s as thread/settings/update takes it, without the thread: next is the
+// settings with it applied, model the effective one.
+func settingsParams(s, next agents.ThreadSettings, model string) (map[string]any, error) {
+	params := map[string]any{}
+	if s.ClearModel {
+		params["model"] = nil
+	} else if s.Model != "" {
+		params["model"] = s.Model
+	}
+	if s.ClearEffort {
+		params["effort"] = nil
+	} else if s.Effort != "" {
+		params["effort"] = s.Effort
+	}
+	if s.Mode != "" {
+		// The mode is a collaborationMode preset (ModeKind: plan | default). settings.model
+		// is required, so the effective model is sent with it (reasoning_effort may be null).
+		kind := "default"
+		if s.Mode == "plan" {
+			kind = "plan"
+		}
+		if model == "" {
+			return nil, errors.New("モデルが未確定のためモードを切り替えられません")
+		}
+		cm := map[string]any{"mode": kind, "settings": map[string]any{"model": model}}
+		if e := next.Effort; e != "" {
+			cm["settings"].(map[string]any)["reasoning_effort"] = e
+		}
+		params["collaborationMode"] = cm
+	}
+	return params, nil
+}
+
 // UpdateSettings applies dynamic thread settings via thread/settings/update (§9.4-3:
 // changing model / effort / mode on a running session).
 func (h *threadHandle) UpdateSettings(s agents.ThreadSettings) error {
@@ -1192,33 +1375,11 @@ func (h *threadHandle) UpdateSettings(s agents.ThreadSettings) error {
 	if !alive {
 		return errors.New("runtime が停止しています（再開してください）")
 	}
-	params := map[string]any{"threadId": tid}
-	if s.ClearModel {
-		params["model"] = nil
-	} else if s.Model != "" {
-		params["model"] = s.Model
+	params, err := settingsParams(s, next, model)
+	if err != nil {
+		return err
 	}
-	if s.ClearEffort {
-		params["effort"] = nil
-	} else if s.Effort != "" {
-		params["effort"] = s.Effort
-	}
-	if s.Mode != "" {
-		// The mode is a collaborationMode preset (ModeKind: plan | default). settings.model
-		// is required, so the effective model is sent with it (reasoning_effort may be null).
-		kind := "default"
-		if s.Mode == "plan" {
-			kind = "plan"
-		}
-		if model == "" {
-			return errors.New("モデルが未確定のためモードを切り替えられません")
-		}
-		cm := map[string]any{"mode": kind, "settings": map[string]any{"model": model}}
-		if e := next.Effort; e != "" {
-			cm["settings"].(map[string]any)["reasoning_effort"] = e
-		}
-		params["collaborationMode"] = cm
-	}
+	params["threadId"] = tid
 	if _, err := cl.call("thread/settings/update", params, 15*time.Second); err != nil {
 		return err
 	}
@@ -1817,4 +1978,14 @@ func dispatchNotification(cl *appClient, msg rpcMsg) {
 			}
 		}
 	}
+}
+
+// idleIfEmptyLocked lands a handle that reads as queued when the input it waited for has left the
+// queue without becoming a turn and nothing else is there.
+func (h *threadHandle) idleIfEmptyLocked() {
+	if h.state != agents.TurnQueued || h.running || h.tq().Len() > 0 || h.tq().Head() != nil {
+		return
+	}
+	h.state = agents.TurnCancelled
+	h.emit(agents.Event{Kind: "turn_state", TurnState: agents.TurnCancelled})
 }

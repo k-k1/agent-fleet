@@ -4,6 +4,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/afdb"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistfacts"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistmain"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/assistsrc"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cloudruns"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cpuprof"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/fleetgraph"
@@ -17,6 +18,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionsearch"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sessionx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/settingsbackup"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/skillcurator"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/skillsx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
@@ -215,6 +217,7 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /sessions/{name}/archive", sessionx.HandleArchiveSession)
 	// Bulk archive that never stops a session: each one is archived only while still stopped (#5354).
 	mux.HandleFunc("POST /sessions/archive-stopped", sessionx.HandleArchiveStopped)
+	mux.HandleFunc("POST /sessions/{name}/archive-child", sessionx.HandleArchiveChild)
 	mux.HandleFunc("POST /sessions/{name}/restore", sessionx.HandleRestoreSession)
 	// Programmatic drive I/O for the MCP tools (docs/0006 P3-6 E).
 	mux.HandleFunc("POST /sessions/{name}/input", sessionx.HandleSessionInput)
@@ -443,6 +446,8 @@ func buildMux() *http.ServeMux {
 	// here when an operator-armed session reaches an awaiting-input / abnormal-exit
 	// state. Internal (Agent REST) only — not proxied by the CP.
 	mux.HandleFunc("POST /chat/report", chatx.HandleChatReport)
+	// A claude hook process hands over a change of conversation it could not write (ADR 0158).
+	mux.HandleFunc("POST /sessions/{name}/conversation-switch", sessionx.HandleClaudeConversation)
 
 	// Assistant templates — configurable chat personas (docs/log/19 Q2). Builtins are
 	// code-injected; user-defined ones are stored under ~/.config/agent-fleet/assistants.
@@ -485,6 +490,7 @@ func buildMux() *http.ServeMux {
 	mux.Handle("POST /projects/lift", memberorigin.Require(projectx.MaxRequest, http.HandlerFunc(sessionx.HandleProjectLift)))
 	mux.Handle("POST /projects/resume", memberorigin.Require(projectx.MaxRequest, http.HandlerFunc(sessionx.HandleProjectResume)))
 	mux.Handle("POST /projects/take-up", memberorigin.Require(projectx.MaxRequest, http.HandlerFunc(sessionx.HandleProjectTakeUp)))
+	mux.Handle("POST /projects/reset-conversation", memberorigin.Require(projectx.MaxRequest, http.HandlerFunc(sessionx.HandleProjectResetConversation)))
 	mux.Handle("POST /projects/delete", memberorigin.Require(projectx.MaxRequest, http.HandlerFunc(projectx.HandleDelete)))
 	// Repository import jobs (docs/log/78). clone / svn checkout answer 202 and move here;
 	// progress and outcome are observed through this list. DELETE aborts a running job and
@@ -617,14 +623,25 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("GET /assistant/facts", assistfacts.Handle)
 	// Its main conversation (decision 2), joined with the facts the Control Plane hands down.
 	mux.HandleFunc("POST /assistant/main", assistmain.HandleOpen)
+	mux.HandleFunc("POST /assistant/summary-run", assistmain.HandleSummaryRun)
 	mux.HandleFunc("POST /assistant/read", assistmain.HandleRead)
 	mux.HandleFunc("GET /assistant/messages/{id}", assistmain.HandleMessage)
+	mux.HandleFunc("GET /assistant/drafts/{message}/{key}", assistmain.HandleDraft)
 	mux.HandleFunc("POST /assistant/screen", assistmain.HandleScreen)
 	mux.HandleFunc("GET /assistant/voice", assistmain.HandleVoiceNow)
 	mux.Handle("POST /assistant/voice", memberorigin.Require(assistmain.VoiceMaxRequest, http.HandlerFunc(assistmain.HandleVoice)))
 	mux.Handle("POST /assistant/hide", memberorigin.Require(assistmain.HideMaxRequest, http.HandlerFunc(assistmain.HandleHide)))
 	mux.Handle("POST /assistant/answer", memberorigin.Require(assistmain.AnswerMaxRequest, http.HandlerFunc(assistmain.HandleAnswer)))
 	mux.Handle("POST /assistant/start", memberorigin.Require(assistmain.StartMaxRequest, http.HandlerFunc(assistmain.HandleStart)))
+	// The MCP servers the member picked as its sources (decision 7), read without a model.
+	mux.HandleFunc("GET /assistant/servers", assistsrc.HandleSwitches)
+	mux.Handle("POST /assistant/servers/switch", memberorigin.Require(assistsrc.MaxRequest, http.HandlerFunc(assistsrc.HandleSwitch)))
+	mux.Handle("POST /assistant/servers/words", memberorigin.Require(assistsrc.MaxRequest, http.HandlerFunc(assistsrc.HandleWords)))
+	mux.Handle("POST /assistant/servers/allow", memberorigin.Require(assistsrc.MaxRequest, http.HandlerFunc(assistsrc.HandleAllow)))
+	mux.Handle("POST /assistant/servers/stop", memberorigin.Require(assistsrc.MaxRequest, http.HandlerFunc(assistsrc.HandleStop)))
+	mux.HandleFunc("GET /assistant/sources", assistsrc.HandleList)
+	mux.Handle("POST /assistant/sources/tools", memberorigin.Require(assistsrc.MaxRequest, http.HandlerFunc(assistsrc.HandleTools)))
+	mux.Handle("POST /assistant/sources/delete", memberorigin.Require(assistsrc.MaxRequest, http.HandlerFunc(assistsrc.HandleDelete)))
 	mux.HandleFunc("GET /codex/settings", codex.HandleSettingsGet)
 	mux.HandleFunc("GET /codex/launch-defaults", codex.HandleLaunchDefaultsGet)
 	mux.HandleFunc("PUT /codex/settings", codex.HandleSettingsPut)
@@ -634,8 +651,15 @@ func buildMux() *http.ServeMux {
 	// rtk token-savings history (rtk gain) for the WsBar rtk-effect chip.
 	mux.HandleFunc("GET /agents/rtk/gain", handleAgentRTKGain)
 	// User instructions (docs/log/60) — the layer between fleet policy and project instructions.
+	// The Agent's own copies of the preferences and the instructions (ADR 0160 decision 7).
+	mux.HandleFunc("GET /settings-backup", settingsbackup.HandleGet)
+	mux.Handle("POST /settings-backup", memberorigin.Require(1<<10, http.HandlerFunc(settingsbackup.HandlePost)))
+	mux.HandleFunc("GET /settings-backup/copy", settingsbackup.HandleCopy)
+	mux.HandleFunc("POST /settings-scan", settingsbackup.HandleScan)
+	mux.Handle("POST /settings-restore", memberorigin.Require(maxRestoreBytes, http.HandlerFunc(handleSettingsRestore)))
 	mux.HandleFunc("GET /user-notes", handleUserNotesGet)
 	mux.HandleFunc("PUT /user-notes", handleUserNotesPut)
+	mux.Handle("POST /user-notes/edit", memberorigin.Require(maxUserNotesEditBytes, http.HandlerFunc(handleUserNotesEdit)))
 	mux.HandleFunc("GET /user-notes/preview", handleUserNotesPreview)
 	// Live model catalogs (codex: `codex debug models` / opencode: `opencode models`)
 	// for the Console's launch model picker.

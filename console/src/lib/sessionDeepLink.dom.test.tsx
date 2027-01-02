@@ -22,7 +22,10 @@ vi.mock("../core/store/tenant.ts", () => ({
 
 let sessions: Row[] = [];
 const applyList = vi.fn((list: Row[], _owner?: string) => void (sessions = list));
-vi.mock("../features/sessions/store.ts", () => ({ useSessionsStore: { getState: () => ({ sessions, applyList }) } }));
+vi.mock("../features/sessions/store.ts", () => ({
+  useSessionsStore: { getState: () => ({ sessions, applyList }) },
+  sessionListIsCurrent: () => true,
+}));
 vi.mock("../agents/registry.ts", () => ({ agentOf: (k: string) => ({ caps: { chat: k === "claude" } }) }));
 let stamp = 0;
 vi.mock("../core/push/events.ts", () => ({ pushStamp: () => stamp }));
@@ -31,6 +34,7 @@ const apiCalls: string[] = [];
 let apiAnswer: () => Promise<unknown> = async () => ({ sessions: [{ name: "work", kind: "codex" }] });
 let clientTenant: string | null = null; // the API client's own selection; null = follows the store
 vi.mock("../core/api/client.ts", () => ({
+  getUser: () => "ua",
   getTenant: () => clientTenant ?? tenantState.tenant,
   apiJSON: async () => ({}),
   api: (path: string) => {
@@ -45,6 +49,12 @@ vi.mock("../features/sessions/open.ts", () => ({
   openSessionTerminal: (n: string) => void opened.push(`term:${n}`),
 }));
 
+const layoutState = { hydrated: true, owner: { user: "ua", tenant: "a" } };
+let signedOut = false;
+vi.mock("./memberStore.ts", async (orig) => ({ ...(await orig<Record<string, unknown>>()), isSignedOutElsewhere: () => signedOut }));
+vi.mock("../layout/store.ts", () => ({ useLayoutStore: { getState: () => layoutState, subscribe: () => () => {} } }));
+vi.mock("../features/assistant/open.ts", () => ({ openAssistantMain: () => void opened.push("assistant") }));
+
 import { foldScopeKey, setFoldScope } from "./foldStore.ts";
 import { consumeSessionDeepLink, listenPushOpen, openSessionByName } from "./sessionDeepLink.ts";
 
@@ -56,6 +66,9 @@ const flush = async () => {
 beforeEach(() => {
   vi.useFakeTimers();
   opened.length = 0;
+  layoutState.hydrated = true;
+  layoutState.owner = { user: "ua", tenant: "a" };
+  signedOut = false;
   landing.length = 0;
   apiCalls.length = 0;
   declineSwitch = false;
@@ -280,5 +293,38 @@ describe("consumeSessionDeepLink", () => {
     consumeSessionDeepLink();
     expect(landing).toEqual([]);
     expect(opened).toEqual(["chat:work"]);
+  });
+});
+
+describe("a link to the Assistant's view", () => {
+  it("waits for the layout and the named tenant, and strips its params", async () => {
+    history.replaceState(null, "", "/?view=assistant&tenant=b");
+    layoutState.hydrated = false;
+    layoutState.owner = { user: "ua", tenant: "b" };
+    consumeSessionDeepLink();
+    expect(location.search).toBe("");
+    tenantState.tenant = "b";
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(opened).toEqual([]);
+    layoutState.hydrated = true;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(opened).toEqual(["assistant"]);
+  });
+  it("opens after the switched-to tenant's layout is loaded, not over the old one", async () => {
+    const acks = await tap({ view: "assistant", tenant: "b" }, "af-open-view");
+    expect(acks).toEqual(["ok"]);
+    expect(tenantState.select).toHaveBeenCalledWith("b");
+    // The tenant is b already; the screen still holds a's layout, which b's load will replace.
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(opened).toEqual([]);
+    layoutState.owner = { user: "ua", tenant: "b" };
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(opened).toEqual(["assistant"]);
+  });
+  it("is left unanswered by a signed-out tab", async () => {
+    signedOut = true;
+    expect(await tap({ view: "assistant", tenant: "a" }, "af-open-view")).toEqual([]);
+    expect(await tap({ session: "work" })).toEqual([]);
+    expect(opened).toEqual([]);
   });
 });

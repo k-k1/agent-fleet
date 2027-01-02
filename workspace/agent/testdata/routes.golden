@@ -1,7 +1,7 @@
 # Every (method, path) buildMux() registers. Generated - do not edit by hand.
 # Update: cd workspace/agent && go test -run TestRouteTableGolden -update-routes-golden .
 # ANY = registered without a method.
-# count: 569
+# count: 589
 GET /agents/cpu-profile
 GET /agents/kinds
 GET /agents/memory-consolidation
@@ -85,13 +85,23 @@ GET /agents/{kind}/models/check
 GET /ai-assist/resolution
 POST /assistant-turns
 POST /assistant/answer
+GET /assistant/drafts/{message}/{key}
 GET /assistant/facts
 POST /assistant/hide
 POST /assistant/main
 GET /assistant/messages/{id}
 POST /assistant/read
 POST /assistant/screen
+GET /assistant/servers
+POST /assistant/servers/allow
+POST /assistant/servers/stop
+POST /assistant/servers/switch
+POST /assistant/servers/words
+GET /assistant/sources
+POST /assistant/sources/delete
+POST /assistant/sources/tools
 POST /assistant/start
+POST /assistant/summary-run
 GET /assistant/voice
 POST /assistant/voice
 GET /assistants
@@ -397,6 +407,7 @@ POST /projects/deliver
 POST /projects/launch
 POST /projects/lift
 POST /projects/pause
+POST /projects/reset-conversation
 POST /projects/resume
 POST /projects/take-up
 POST /projects/update
@@ -469,9 +480,11 @@ DELETE /sessions/{name}
 POST /sessions/{name}/answer-question
 GET /sessions/{name}/answer-turns
 POST /sessions/{name}/archive
+POST /sessions/{name}/archive-child
 POST /sessions/{name}/background-stop
 POST /sessions/{name}/carried-answer
 GET /sessions/{name}/committed
+POST /sessions/{name}/conversation-switch
 POST /sessions/{name}/driver
 GET /sessions/{name}/export
 POST /sessions/{name}/fork
@@ -535,6 +548,11 @@ POST /sessions/{name}/turn
 GET /sessions/{name}/watches
 POST /sessions/{name}/watches
 DELETE /sessions/{name}/watches/{id}
+GET /settings-backup
+POST /settings-backup
+GET /settings-backup/copy
+POST /settings-restore
+POST /settings-scan
 GET /share-operations/{key}
 GET /skills/catalog
 GET /skills/file
@@ -552,6 +570,7 @@ GET /usage/mcp-calls/{date}
 GET /usage/series
 GET /user-notes
 PUT /user-notes
+POST /user-notes/edit
 GET /user-notes/preview
 GET /watch/hooks
 POST /watch/hooks

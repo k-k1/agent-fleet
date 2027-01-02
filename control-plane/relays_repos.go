@@ -33,6 +33,8 @@ var repoRelays = []agentRelay{
 	{route: "POST /api/projects/resume", audit: auditAs("session.start", nil), auditAnswer: projectSessionResumed, sign: signBody, wrapped: true},
 	// It starts the session for what waited while its project was paused.
 	{route: "POST /api/projects/take-up", audit: auditAs("session.project.take_up", nil), auditAnswer: projectSessionResumed, sign: signBody, wrapped: true},
+	// It starts the coordinator's conversation over, which only the member may ask for.
+	{route: "POST /api/projects/reset-conversation", audit: auditAs("session.project.reset_conversation", nil), auditIf: conversationResetTyped, auditAnswer: projectSessionResumed, sign: signBody},
 	{route: "GET /api/repos/{name}/delete-sessions"}, // what deleting the copy would settle or be refused for
 	{route: "GET /api/repos/{name}/recreate"},        // deleted worktree back at its path (#1040)
 	{route: "POST /api/repos/{name}/recreate", audit: auditByName("repo.recreate")},

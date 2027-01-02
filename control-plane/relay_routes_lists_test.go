@@ -42,6 +42,9 @@ var mutatingRelayAuditExempt = routeReasons(
 		"PUT /api/env/toolchains",
 		"PUT /api/env/ui-prefs",
 		"POST /api/env/ui-prefs/edit",
+		"POST /api/settings-backup",
+		"POST /api/settings-restore",
+		"POST /api/settings-scan",
 		"POST /api/env/databases/{engine}/{action}",
 		"POST /api/env/jdk-install",
 		"DELETE /api/env/jdk/{major}",
@@ -74,6 +77,12 @@ var mutatingRelayAuditExempt = routeReasons(
 		"POST /api/assistant/main",
 		"POST /api/assistant/read",
 		"POST /api/assistant/screen",
+		"POST /api/assistant/servers/allow",
+		"POST /api/assistant/servers/stop",
+		"POST /api/assistant/servers/switch",
+		"POST /api/assistant/servers/words",
+		"POST /api/assistant/sources/delete",
+		"POST /api/assistant/sources/tools",
 		"POST /api/assistant/voice",
 		"POST /api/assistants",
 		"DELETE /api/assistants/{id}",
@@ -105,6 +114,7 @@ var mutatingRelayAuditExempt = routeReasons(
 		"POST /api/memos/images/hold",
 		"POST /api/memos/paste-image",
 		"PUT /api/user-notes",
+		"POST /api/user-notes/edit",
 		"POST /api/browser/attachments",
 		"DELETE /api/browser/attachments/{id}",
 		"POST /api/browser/attachments/{id}/control-mode",
@@ -152,6 +162,9 @@ var mutatingRelayAuditExempt = routeReasons(
 // cpOwnedResolvedRoutes lists the /api routes that resolve a workspace but are not relays: the
 // CP answers them itself, or calls the Agent on a different route.
 var cpOwnedResolvedRoutes = routeReasons(
+	routeGroup{"the switches of the Assistant's start, held by the CP; the Agent is only told of them", []string{
+		"POST /api/assistant/wake",
+	}},
 	routeGroup{"workspace lifecycle and state, owned by the CP", []string{
 		"GET /api/workspace",
 		"POST /api/workspace/attention",

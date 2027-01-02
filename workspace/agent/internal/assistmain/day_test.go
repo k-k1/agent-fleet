@@ -228,7 +228,7 @@ func TestTheDayNeedsTheNewFirstMessage(t *testing.T) {
 		}
 	})
 	f, _ := byDay(t)
-	if v := f.change(VoiceChange{}); !v.Seen || v.Terms != dayTerms || v.Shown != dayTerms || v.Limit != defaultLimit || v.Quiet != defaultQuiet {
+	if v := f.change(VoiceChange{}); !v.Seen || v.Terms != sourceTerms || v.Shown != dayTerms || v.Limit != defaultLimit || v.Quiet != defaultQuiet {
 		t.Errorf("view = %+v", v)
 	}
 	_ = os.Remove(f.k.dayVoicePath())
@@ -504,6 +504,10 @@ func TestWhatFailedOnceIsTriedAgainWithoutASecondCall(t *testing.T) {
 	if len(ms) != 1 || ms[0].Said == nil || len(*calls) != 1 || len(f.noticed) != 1 || f.noticed[0] != ms[0].ID {
 		t.Errorf("messages = %+v, %d calls, notified = %v", ms, len(*calls), f.noticed)
 	}
+	// A phone gets it only before the quiet hours begin.
+	if h := f.until.In(f.now.Location()).Hour(); f.until.IsZero() || h != defaultQuiet.From || !f.until.After(f.now) {
+		t.Errorf("push deadline = %s at %s", f.until, f.now)
+	}
 	if f.day(); len(f.noticed) != 1 {
 		t.Errorf("notified = %v", f.noticed)
 	}
@@ -681,7 +685,7 @@ func TestTheVoiceSaysWhatHoldsToday(t *testing.T) {
 	f.own.Facts = []assistfacts.Fact{f.happened("pull_request", "checks_failed", "a", 4*time.Minute)}
 	id := f.day()[0].ID
 	w := httptest.NewRecorder()
-	if handleVoiceNow(w, nil, f.k); !strings.Contains(w.Body.String(), `"latest":"`+id+`"`) {
+	if handleVoiceNow(w, httptest.NewRequest("GET", "/assistant/voice", nil), f.k); !strings.Contains(w.Body.String(), `"latest":"`+id+`"`) {
 		t.Errorf("voice = %s", w.Body)
 	}
 }

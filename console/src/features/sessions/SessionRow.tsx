@@ -9,6 +9,7 @@
 import { useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { Icon } from "../../ui/Icon.tsx";
+import { useProjectLabel } from "../projects/useLeftProjects.ts";
 import { StateIcon } from "../../ui/WorkSpinner.tsx";
 import { placeFixed } from "../../lib/placeFixed.ts";
 import { usePaneHover } from "../../lib/panehover.tsx";
@@ -107,6 +108,7 @@ export function SessionRow({ s, selected, opens, multi, running, actions, readOn
   // Every PR of the session merged and nothing going on in it (#3131): offer to archive it,
   // never do it unasked. Not on a read-only row, and not while the workspace is stopped, when
   // the archive cannot reach the Agent.
+  const projectName = useProjectLabel(s.projectId);
   const tidy = !readOnly && running && actions && offersMergedTidy(s) ? () => void actions.archiveMerged(s) : undefined;
 
   return (
@@ -125,7 +127,7 @@ export function SessionRow({ s, selected, opens, multi, running, actions, readOn
         (lineage ? " lineage" : "") +
         (needsYou ? " sess-needs-you" : "") +
         (unread ? " sess-unread" : "") +
-        (links || s.movedTo || s.moving ? " sess-has-links" : "")
+        (links || projectName || s.movedTo || s.moving ? " sess-has-links" : "")
       }
       style={lineage ? ({ "--sess-lineage": lineage } as CSSProperties) : undefined}
       onMouseEnter={open ? () => setHover({ session: s.name }) : undefined}
@@ -279,6 +281,12 @@ export function SessionRow({ s, selected, opens, multi, running, actions, readOn
             keepOpenRefs={[menuRef]}
             onClose={() => setMenuOpen(false)}
           />
+        </div>
+      )}
+      {projectName && (
+        <div className="sess-project-line" title={tr("pjx.of_project", { name: projectName })}>
+          <Icon name="project" />
+          <span>{projectName}</span>
         </div>
       )}
       {links && <SessionLinks s={s} running={running} onTidy={tidy} />}

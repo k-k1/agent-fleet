@@ -299,6 +299,17 @@ type Session struct {
 	ProjectPrompt *ProjectPrompt `json:"projectPrompt,omitempty"`
 	// Coordinator: this session is the current coordinator of its project.
 	Coordinator bool `json:"coordinator,omitempty"`
+	// RepositorySession: the coordinator started it into its project, and it still belongs to it. The
+	// Console tells it from a worker by this.
+	RepositorySession bool `json:"repositorySession,omitempty"`
+	// WorkerOf names the repository session a project's worker runs under.
+	WorkerOf string `json:"workerOf,omitempty"`
+	// ConversationUnsaved: claude's last change of conversation is not written to the Agent's ledger.
+	// "pending" while the Agent holds it and tries again, "lost" when it is gone and the session shows
+	// the conversation from before it.
+	ConversationUnsaved string `json:"conversationUnsaved,omitempty"`
+	// MayMerge: a repository session whose project lets it merge now. list_child_sessions answers it.
+	MayMerge bool `json:"mayMerge,omitempty"`
 	// HeldByPause has the projects whose last pause, now over, still holds back messages or watches
 	// of this session, until the member takes them up (ADR 0158 decision 15). Only a list sets it.
 	HeldByPause []string `json:"heldByPause,omitempty"`
@@ -517,6 +528,10 @@ type Session struct {
 	// expiry counts its seven days from it, so without it nothing outside the Agent can check
 	// that rule. Omitted when the meta carries no stamp.
 	ArchivedAt string `json:"archivedAt,omitempty"`
+	// ArchivedBy mirrors Meta.ArchivedBy, sent on the shelf rows only.
+	ArchivedBy string `json:"archivedBy,omitempty"`
+	// ChildStarts mirrors Meta.ChildStarts, for list_child_sessions.
+	ChildStarts int `json:"childStarts,omitempty"`
 	// KeepAwakeUntil mirrors Meta.KeepAwakeUntil: while it is in the future the
 	// idle-stop reaper leaves this session AND its workspace alone (docs/log/75). Carried
 	// on stopped rows too — a pin that is set has to be visible before it expires, or it
@@ -814,9 +829,17 @@ type ProjectPrompt struct {
 	MayHaveArrived bool `json:"mayHaveArrived,omitempty"`
 }
 
+// SpawnStartsPerMember is how many sessions a session may start between two messages of its
+// member: archiving frees a slot without a person, so this is what bounds the total (ADR 0073).
+const SpawnStartsPerMember = 30
+
 type Meta struct {
-	Name string `json:"name"`
-	Dir  string `json:"dir"`
+	// FromMCP: the session was told something an MCP server answered (a first prompt from the
+	// Assistant's draft, or a conversation copied from one). No extract of it goes to a model. Set
+	// before the session is published and before any input reaches it.
+	FromMCP bool   `json:"fromMcp,omitempty"`
+	Name    string `json:"name"`
+	Dir     string `json:"dir"`
 	// Subdir narrows the agent's CWD to a folder BENEATH Dir (slash-relative, e.g.
 	// "console/src"), chosen at launch. Dir stays the working copy root so everything
 	// that reasons about the copy — worktree pruning, the checkout guard, cleanup
@@ -919,6 +942,15 @@ type Meta struct {
 	// a row archived before the field existed. The af-work prune stamps such a row the first
 	// time it sees it, and removes ~/.af-work/<name> once the stamp is a week old.
 	ArchivedAt string `json:"archivedAt,omitempty"`
+	// ArchivedBy names the parent session that archived this one, "" when the member did (or the
+	// idle expiry). ArchiveKept says the member restored it from such an archive.
+	ArchivedBy  string `json:"archivedBy,omitempty"`
+	ArchiveKept bool   `json:"archiveKept,omitempty"`
+	// FinishedStopAt is the StoppedAt of a stop that found the session idle with its last turn
+	// ended: the evidence a stop leaves, since it removes the status record (ADR 0073, #7101).
+	FinishedStopAt string `json:"finishedStopAt,omitempty"`
+	// ChildStarts counts the sessions this one started since its member last wrote to it.
+	ChildStarts int `json:"childStarts,omitempty"`
 	// ShelfRevision identifies one stay on the shelf across an incomplete space restore.
 	ShelfRevision string `json:"shelfRevision,omitempty"`
 	// Locked pins the session against deletion: /stop (forgetting the meta), DELETE
@@ -952,6 +984,8 @@ type Meta struct {
 	// (stopArmMaxAge) instead of folding a session away hours later, in the middle of
 	// unrelated work.
 	StopAfterTurnAt string `json:"stopAfterTurnAt,omitempty"`
+	// StopArmID names this arm (StopArmKey). Every write that sets an arm gives it a new one.
+	StopArmID string `json:"stopArmId,omitempty"`
 	// StopRunArmAt is the StopAfterTurnAt value that a scheduled run's stop wrote, and StopRunAt
 	// (RFC3339Nano) when that run began. The arm is the run's exactly while the first equals
 	// StopAfterTurnAt, and is live only while RunStopStands says so.
@@ -1052,6 +1086,14 @@ type Meta struct {
 	// archived. It is the coordinator only while the project's reference holds the same key (sessionx
 	// session_coordinator.go). Never inherited by fork, recreate or move.
 	CoordinatorKey string `json:"coordinatorKey,omitempty"`
+	// RepositorySessionOf is the project this session may start workers in although a session
+	// started it (ADR 0073 decision 5, #7626). Written only at a create by that project's
+	// coordinator; recreate carries it, fork and move do not.
+	RepositorySessionOf string `json:"repositorySessionOf,omitempty"`
+	// NoticeProject is kept on a repository session replaced by a recreate, which takes its lineage
+	// away: the workers it started still name it, and their notifications stay the project's. It
+	// gives no right to anything.
+	NoticeProject string `json:"noticeProject,omitempty"`
 	// Studio is the image studio this session is bound to (ADR 0100 decision 2), "" for none.
 	// It is a COPY kept for advertising the studio tools: the truth of the binding is the
 	// studio's own `session`, and the two cannot be written atomically, so every studio tool

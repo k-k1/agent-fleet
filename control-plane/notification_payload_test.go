@@ -309,7 +309,7 @@ func TestReadOutboxEntriesSkipsThePayloadOfAnOversizedEntry(t *testing.T) {
 		t.Fatalf("read %+v payload %s", in, in.Payload)
 	}
 	// The origin follows the payload, so it is unread.
-	if root, child := in.originOf(); root != "own" || child {
+	if root, child, _ := in.originOf(); root != "own" || child {
 		t.Fatalf("origin = %s/%v", root, child)
 	}
 

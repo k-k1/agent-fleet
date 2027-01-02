@@ -32,6 +32,8 @@ export interface Project {
   createdAt: string;
   updatedAt: string;
   pause?: ProjectPause;
+  /** Repository sessions may merge (the member's own switch). */
+  sessionsMayMerge?: boolean;
 }
 
 export interface ProjectDraft {
@@ -39,6 +41,7 @@ export interface ProjectDraft {
   instructions: string;
   /** `relink` accepts what is in the folder now for an entry the project already has. */
   repos: { folder: string; relink?: boolean }[];
+  sessionsMayMerge?: boolean;
 }
 
 /** Mirrors of projectx.MaxName and MaxInstructions: characters and UTF-8 bytes. */
@@ -97,4 +100,25 @@ export const pauseProject = (id: string): Promise<Written> => write("api/project
 export const liftProject = (id: string): Promise<Written> => write("api/projects/lift", { id });
 
 /** Lets go what a pause that has ended still holds back for one session, and starts it for that. */
+/** Starts a coordinator's conversation over, or with `check` asks whether it could be now. The Agent
+ *  decides, per kind: `outcome` is "ready", "done", "refused" (with `reason`), "unconfirmed" or
+ *  "unsupported". `queued` messages wait, and go to the new conversation. */
+export interface HandoverNote {
+  state: "none" | "writing" | "ready" | "failed";
+  text?: string;
+  stale?: boolean;
+  reason?: string;
+}
+
+export const resetConversation = (
+  session: string,
+  check: boolean,
+  extra: { conversation?: string; note?: string; write?: boolean } = {},
+) =>
+  post<{ session: string; outcome: string; reason?: string; queued?: number; conversation?: string; handoverNote?: HandoverNote }>(
+    "api/projects/reset-conversation",
+    { session, check, ...extra },
+    (r) => r.session === session && typeof r.outcome === "string",
+  );
+
 export const takeUpHeld = (session: string) => post<{ session: string }>("api/projects/take-up", { session }, (r) => r.session === session);

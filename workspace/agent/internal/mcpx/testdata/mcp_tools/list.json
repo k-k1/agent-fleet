@@ -213,6 +213,7 @@
       "stop_session_after_turn#2",
       "resume_session#2",
       "rename_child_session#1",
+      "archive_child_session#1",
       "generate_image#1"
     ],
     "session-all-write": [
@@ -258,6 +259,7 @@
       "stop_session_after_turn#2",
       "resume_session#2",
       "rename_child_session#1",
+      "archive_child_session#1",
       "generate_image#1"
     ],
     "session-chromium": [
@@ -416,7 +418,8 @@
       "stop_session#2",
       "stop_session_after_turn#2",
       "resume_session#2",
-      "rename_child_session#1"
+      "rename_child_session#1",
+      "archive_child_session#1"
     ],
     "session-studio": [
       "propose_session_handoff#1",
@@ -715,6 +718,24 @@
         "type": "object"
       },
       "name": "answer_session_question"
+    },
+    "archive_child_session#1": {
+      "description": "Agent Fleet: archive a finished child you started, which frees its slot. The conversation, the working copy and the branch are kept; you cannot restore it, your user can. Stop it first. It is refused while the child runs, did not finish its turn, waits for your user, has input queued, has sessions of its own, is locked, or was restored by your user; the refusal says which. You can start at most 30 sessions between two messages of your user, and archiving does not lower that count.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "Child session name",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "name": "archive_child_session"
     },
     "archive_session#1": {
       "description": "終わったセッションをアーカイブして普段の一覧から隠す（会話履歴は残り、Console から復元できる＝可逆）。list_cleanup_candidates で action=archive_session の候補を片付ける時に使う。稼働中の作業は中断されるので、完了済みかどうかを含め実行前に利用者へ確認すること。",
@@ -1050,7 +1071,7 @@
       "name": "create_session"
     },
     "create_session#2": {
-      "description": "Agent Fleet: start a new session in this workspace and give it a task. It runs in parallel with you, with its own agent, model and context. Use it when work genuinely splits: a long independent subtask, a second repository, something that would fill your context and starve the rest. Do not use it for work you could just do - a session holds a whole agent's memory on a host shared with every other session. Tell the user you are starting one, and what for. It starts in a NEW worktree by default, so it never shares your working copy; pass worktree=false only for a directory nobody is working in. A space (~/spaces/<folder>) is no git working copy: when you run in one and leave worktree and dir unset, the child starts in a NEW space of its own; pass space=<folder> to start it in an existing one (never together with dir or worktree=true), or space_subdir=<name> to give it a new folder inside YOUR space. To run a child in YOUR OWN working copy on purpose (e.g. a reviewer on what you are implementing), pass worktree=false and allow_shared_working_copy=true: it shares your checkout, index and branch, so tell it (and keep to) no checkout/switch/stash/branch changes and stage and commit explicitly by path. It works only while you are running in a canonical path (no symlink in the one you were started with; naming the target dir through an alias is fine). The same flag also starts a child in the working copy of a child YOU started (e.g. a reviewer in your implementer's worktree), live or stopped, while that child is not archived, was started at the copy's root in a canonical path and its worktree exists, and no other session (a child of yours started through an alias included) runs there or below - your other children started the same way may stay, and all are named; the new child is told whom it shares with and the Agent tells the owner. Any other session's working copy cannot be shared, and if the refusal repeats with the flag, do not retry - use a worktree. Limits: at most 3 children at a time (a slot frees when the user deletes or archives that child, or when one you left stopped expires - list_child_sessions shows what you have), a session you started cannot start its own, and shell sessions cannot be started from here. You are NOT told when it finishes: poll get_session_status, or leave report_back on and it sends you one message when it is done. Children outlive you, so before your last turn list them and tell your user which ones you left and what state they are in - only they can delete one. Use list_repos for dir and list_models for model and effort - do not guess either. The child's permission mode is not yours to choose: it follows the user's per-kind default in Settings > Agents.",
+      "description": "Agent Fleet: start a new session in this workspace and give it a task. It runs in parallel with you, with its own agent, model and context. Use it when work genuinely splits: a long independent subtask, a second repository, something that would fill your context and starve the rest. Do not use it for work you could just do - a session holds a whole agent's memory on a host shared with every other session. Tell the user you are starting one, and what for. It starts in a NEW worktree by default, so it never shares your working copy; pass worktree=false only for a directory nobody is working in. A space (~/spaces/<folder>) is no git working copy: when you run in one and leave worktree and dir unset, the child starts in a NEW space of its own; pass space=<folder> to start it in an existing one (never together with dir or worktree=true), or space_subdir=<name> to give it a new folder inside YOUR space. To run a child in YOUR OWN working copy on purpose (e.g. a reviewer on what you are implementing), pass worktree=false and allow_shared_working_copy=true: it shares your checkout, index and branch, so tell it (and keep to) no checkout/switch/stash/branch changes and stage and commit explicitly by path. It works only while you are running in a canonical path (no symlink in the one you were started with; naming the target dir through an alias is fine). The same flag also starts a child in the working copy of a child YOU started (e.g. a reviewer in your implementer's worktree), live or stopped, while that child is not archived, was started at the copy's root in a canonical path and its worktree exists, and no other session (a child of yours started through an alias included) runs there or below - your other children started the same way may stay, and all are named; the new child is told whom it shares with and the Agent tells the owner. Any other session's working copy cannot be shared, and if the refusal repeats with the flag, do not retry - use a worktree. Limits: at most 3 children at a time (a slot frees when you archive a finished child with archive_child_session, when the user deletes or archives it, or when one you left stopped expires - list_child_sessions shows what you have). A session you started cannot start its own, with one exception: in a project, the sessions the coordinator starts into the project look after a repository and may start workers, which start none. At most 30 starts between two messages of your user (in a project, counted over the coordinator's whole tree), and shell sessions cannot be started from here. You are NOT told when it finishes: poll get_session_status, or leave report_back on and it sends you one message when it is done. Children outlive you, so before your last turn list them and tell your user which ones you left and what state they are in. Archive the finished ones you no longer need; only they can delete one. Use list_repos for dir and list_models for model and effort - do not guess either. The child's permission mode is not yours to choose: it follows the user's per-kind default in Settings > Agents.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1710,7 +1731,7 @@
       "name": "list_assistants"
     },
     "list_child_sessions#1": {
-      "description": "Agent Fleet: list the sessions YOU started, each one's state and when its last turn ended, and how many child slots you have left. Call it whenever you need a child's name: create_session hands it out once and a compaction takes it away, leaving stop_session / resume_session / get_session_output nothing to name. Call it before your last turn too, to tell your user which children you left and how they stand. lastTurnEndAt separates a child that FINISHED from one that never started - idle means both. It is absent while a child is mid-turn and after a restart. inputNotDelivered: true means the last message never reached the child's CLI, so it is idle without having run a turn: send it again. Archived sessions are not listed and hold no slot.",
+      "description": "Agent Fleet: list the sessions YOU started, each one's state and when its last turn ended, and how many child slots you have left. Call it whenever you need a child's name: create_session hands it out once and a compaction takes it away, leaving stop_session / resume_session / get_session_output nothing to name. Call it before your last turn too, to tell your user which children you left and how they stand. lastTurnEndAt separates a child that FINISHED from one that never started - idle means both. It is absent while a child is mid-turn and after a restart. inputNotDelivered: true means the last message never reached the child's CLI, so it is idle without having run a turn: send it again. A project's coordinator also gets, under each child, the workers that child started (state only: you cannot steer, read or archive them; the child does). A repository session of a project also gets mayMerge: whether your user lets it merge right now. Archived sessions are not listed and hold no slot. startsLeft is how many more you may start before your user writes to you again.",
       "inputSchema": {
         "properties": {},
         "type": "object"

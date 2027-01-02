@@ -11,6 +11,8 @@ let main: (body: { refresh?: string }) => Response | Promise<Response>;
 let message: () => Response | Promise<Response>;
 let voiceNow: () => Response;
 let setVoice: (body: Partial<Voice>) => Response;
+let wake: Record<string, unknown>;
+let setWake: (body: Record<string, unknown>) => Response;
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "Content-Type": "application/json" } });
 vi.stubGlobal(
   "fetch",
@@ -23,6 +25,7 @@ vi.stubGlobal(
       signals.push(init!.signal!);
       return Promise.race([message(), new Promise<never>((_, no) => init!.signal!.addEventListener("abort", () => no(new Error("aborted"))))]);
     }
+    if (url.includes("api/assistant/wake")) return init?.method === "POST" ? setWake(body) : json(wake);
     if (url.includes("api/assistant/voice")) return init?.method === "POST" ? setVoice(body) : voiceNow();
     return json({});
   }),
@@ -461,7 +464,8 @@ describe("the settings", () => {
     useWorkspaceStore.setState({ state: "stopped" });
     await show(<VoiceSettings />);
     expect(host.textContent).toContain("while the workspace is running");
-    expect(calls).toEqual([]);
+    // The Control Plane's switches alone, which a stopped workspace does not hold.
+    expect(calls.map((c) => c.url.replace(/^.*api\//, ""))).toEqual(["assistant/wake"]);
     voiceNow = () => json({ error: { code: "x", message: "x" } }, 500);
     await act(async () => useWorkspaceStore.setState({ state: "running" }));
     await settle();
@@ -477,7 +481,7 @@ describe("messages during the day", () => {
     setVoice = () => json({ to, seen: true, off: false, extracts: true, ...day, shown: 2 });
     await show(<AssistantMain />);
     expect(host.textContent).toContain("at most 5 a day, none from 22:00 to 08:00");
-    expect(posted("voice")).toEqual([{ seen: to, terms: 2 }]);
+    expect(posted("voice")).toEqual([{ seen: to, terms: 3 }]);
   });
 
   it("does not show it once more", async () => {
@@ -515,14 +519,14 @@ describe("messages during the day", () => {
     expect(host.textContent).toContain("nothing is sent");
     expect(host.textContent).toContain("A summary at 08:00 while the workspace runs, and at most 5 messages a day, none from 22:00 to 08:00.");
     expect(host.textContent).not.toContain("Sent to:");
-    expect(posted("voice")).toEqual([{ terms: 2 }]);
+    expect(posted("voice")).toEqual([{ terms: 3 }]);
     main = () => json(view({ ...day, seen: false, shown: 0 })); // a model can be used now
     setVoice = () => json({ to, seen: true, off: false, extracts: true, ...day, shown: 2 });
     await act(async () => document.dispatchEvent(new Event("visibilitychange")));
     await settle();
     expect(host.textContent).toContain("at 08:00 while the workspace runs, or else when you first open this view");
     expect(host.textContent).toContain("Sent to: Anthropic");
-    expect(posted("voice")[1]).toEqual({ seen: to, terms: 2 });
+    expect(posted("voice")[1]).toEqual({ seen: to, terms: 3 });
   });
 
   it("does not take a destination that is being found out for none", async () => {
@@ -682,5 +686,81 @@ describe("messages during the day", () => {
     await pick(0, "None");
     await pick(1, "21:00");
     expect(posted("voice")).toEqual([{ limit: 0 }, { quiet: { from: 21, to: 8 } }]);
+  });
+
+  it("changes the hour of the daily summary, and names it", async () => {
+    voiceNow = () => json({ to, seen: true, off: false, extracts: true, ...day, shown: 2, hour: 8 });
+    setVoice = (b) => json({ to, seen: true, off: false, extracts: true, ...day, shown: 2, hour: 8, ...b });
+    await show(<VoiceSettings />);
+    const el = host.querySelector<HTMLSelectElement>('[data-settings-item="assistant.summary-hour"] select')!;
+    await act(async () => {
+      el.selectedIndex = 6;
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await settle();
+    expect(posted("voice")).toEqual([{ hour: 6 }]);
+    expect(host.textContent).toContain("written at 06:00 in your time zone");
+    expect(document.body.textContent).not.toContain("could not be saved");
+  });
+
+  it("offers no hour with an Agent where it cannot be chosen", async () => {
+    voiceNow = () => json({ to, seen: true, off: false, extracts: true, ...day, shown: 2 });
+    await show(<VoiceSettings />);
+    expect(host.querySelector('[data-settings-item="assistant.summary-hour"]')).toBeNull();
+    expect(host.textContent).toContain("written at 08:00 in your time zone");
+  });
+
+  it("names the chosen hour in the first message", async () => {
+    main = () => json(view({ ...day, seen: false, shown: 0, hour: 17 }));
+    setVoice = () => json({ to, seen: true, off: false, extracts: true, ...day, shown: 2, hour: 17 });
+    await show(<AssistantMain />);
+    expect(host.textContent).toContain("at 17:00 while the workspace runs");
+  });
+});
+
+describe("the start of a stopped workspace", () => {
+  const day = { terms: 2, shown: 2, limit: 5, quiet: { from: 22, to: 8 }, hour: 8 };
+  const row = (id: string) => host.querySelector(`[data-settings-item="${id}"]`);
+  const switchOf = async (id: string, label: string) => {
+    await act(async () => [...row(id)!.querySelectorAll("button")].find((b) => b.textContent === label)!.click());
+    await settle();
+  };
+  beforeEach(() => {
+    wake = { available: true, held: true, wake: false, paused: false };
+    setWake = (b) => json({ ...wake, ...b });
+    voiceNow = () => json({ to, seen: true, off: false, extracts: true, ...day, canStart: true });
+  });
+
+  it("is allowed from the running workspace", async () => {
+    await show(<VoiceSettings />);
+    await switchOf("assistant.wake", "On");
+    expect(posted("assistant/wake")).toEqual([{ wake: true }]);
+  });
+
+  it("is not offered with an Agent or a deployment without it", async () => {
+    voiceNow = () => json({ to, seen: true, off: false, extracts: true, ...day });
+    await show(<VoiceSettings />);
+    expect(row("assistant.wake")).toBeNull();
+    voiceNow = () => json({ to, seen: true, off: false, extracts: true, ...day, canStart: true });
+    wake = { ...wake, available: false };
+    await act(async () => useWorkspaceStore.setState({ state: "stopped" }));
+    await settle();
+    expect(row("assistant.wake")).toBeNull();
+  });
+
+  it("pauses and withdraws while the workspace is stopped", async () => {
+    wake = { ...wake, wake: true };
+    useWorkspaceStore.setState({ state: "stopped" });
+    await show(<VoiceSettings />);
+    await switchOf("assistant.writes", "Off");
+    await switchOf("assistant.wake", "Off");
+    expect(posted("assistant/wake")).toEqual([{ paused: true }, { wake: false }]);
+  });
+
+  it("says why it was refused", async () => {
+    setWake = () => json({ error: { code: "assistant_wake_not_told", message: "x" } }, 409);
+    await show(<VoiceSettings />);
+    await switchOf("assistant.wake", "On");
+    expect(document.body.textContent).toContain("Open the Assistant once first");
   });
 });

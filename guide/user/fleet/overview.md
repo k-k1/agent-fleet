@@ -121,7 +121,9 @@ Select **Active** in the activity bar to see session cards in the left pane. Thi
 
 ### Headings and launch controls
 
-Repository headings come first, followed by spaces, **Other sessions**, auto-run queues, and **Schedules**. Each heading appears while it has sessions to show. Select a heading to collapse or expand it. The browser remembers that state. A collapsed heading displays running and total counts and the number of running sessions awaiting a user response.
+Project headings come first, then repositories, followed by spaces, **Other sessions**, auto-run queues, and **Schedules**. Each heading appears while it has sessions to show. Select a heading to collapse or expand it. The browser remembers that state. A collapsed heading displays running and total counts and the number of running sessions awaiting a user response.
+
+A [project](../sessions/projects.md#open-a-project-from-the-left-pane) heading lists that project's sessions, the coordinator first, and they are not listed again under their repository. Its button opens the project's pane. A session whose project is unknown stays under its repository.
 
 Repository headings include the split launch button from **Repositories**, even when collapsed.
 
@@ -141,7 +143,8 @@ The view includes running sessions and sessions that stopped within the last 24 
 - A parent card starts with children in the same group collapsed. **+N** counts hidden sessions. The question-mark count shows how many of those are running and awaiting a response. Use the left arrow to expand or collapse children. The browser remembers expanded parents.
 - Click to open the session in the current pane. Ctrl (⌘)-click or middle-click to open it in another pane. When the screen is split, select a pane number to focus the pane showing the session.
 - An expanded heading shows a count below its cards for sessions that stopped more than 24 hours ago or have no recorded stop time and are excluded from the view. Find them in **Sessions**.
-- Cards retain the same menu. The heading identifies the repository, and these cards omit the token graph and start time.
+- Cards retain the same menu. The heading identifies the repository, except under a project heading, where a card names it. Cards omit the token graph and start time.
+- A project's coordinator stays listed after it stopped, however long ago.
 
 ### Unattended runs
 

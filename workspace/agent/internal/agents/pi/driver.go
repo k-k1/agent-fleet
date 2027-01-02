@@ -20,6 +20,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
@@ -50,6 +51,8 @@ func (driver) Capabilities() agents.Capabilities {
 }
 
 type threadHandle struct {
+	// wait is for the input put back because its mark did not stand.
+	wait        agents.SettleWait
 	launchMu    sync.Mutex
 	mu          sync.Mutex
 	meta        session.Meta
@@ -352,6 +355,7 @@ func (h *threadHandle) HoldsEntry() bool {
 func (h *threadHandle) Abort() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.wait.Stop() // shutdown waits for other sessions: a change stored meanwhile starts no turn here
 	if h.stopPump != nil {
 		h.stopPump()
 	}
@@ -360,6 +364,7 @@ func (h *threadHandle) Abort() {
 func (h *threadHandle) Down() func() {
 	h.mu.Lock()
 	h.retired = true
+	h.wait.Stop()
 	if h.stopPump != nil {
 		h.stopPump()
 	}
@@ -445,14 +450,14 @@ func (h *threadHandle) SendQueued(in agents.TurnInput) (bool, error) {
 		h.mu.Unlock()
 		return false, nil
 	}
-	queued := h.pumping
+	queued := h.pumping || h.wait.Holds(h.q) // behind an input that waits for a change
 	h.startPumpLocked()
 	h.mu.Unlock()
 	return queued, nil
 }
 
 func (h *threadHandle) startPumpLocked() {
-	if h.pumping || h.q.Len() == 0 || !h.availableLocked() {
+	if h.pumping || h.q.Len() == 0 || !h.availableLocked() || h.wait.Holds(h.q) {
 		return
 	}
 	for _, item := range agents.DurableQueueItems(h.meta.Name) {
@@ -473,7 +478,7 @@ func (h *threadHandle) pump(pumpCtx context.Context, done chan struct{}) {
 	for {
 		lease, err := lifegate.Enter(pumpCtx, h.meta.Name)
 		h.mu.Lock()
-		if err != nil || pumpCtx.Err() != nil || !h.availableLocked() || h.q.Len() == 0 {
+		if err != nil || pumpCtx.Err() != nil || !h.availableLocked() || h.q.Len() == 0 || h.wait.Holds(h.q) {
 			h.pumping = false
 			h.mu.Unlock()
 			if lease != nil {
@@ -524,6 +529,9 @@ func (h *threadHandle) pump(pumpCtx context.Context, done chan struct{}) {
 			return
 		}
 		t := h.q.Take()
+		if h.wait.Spent(h.q) {
+			h.idleIfEmptyLocked()
+		}
 		if t == nil {
 			h.pumping = false
 			h.mu.Unlock()
@@ -548,6 +556,9 @@ type promptAttempt struct {
 	attempted bool // The pipe write began, so delivery may have happened.
 	refused   bool
 	waitGate  bool
+	// unsettled is the mark that did not stand: nothing was written, and the input waits until
+	// what changed is stored.
+	unsettled *agents.SendMark
 }
 
 func (h *threadHandle) run(ctx context.Context, child *piRuntime, settled <-chan agents.TurnState, lease *lifegate.Lease, t *agents.Taken) bool {
@@ -575,6 +586,7 @@ func (h *threadHandle) run(ctx context.Context, child *piRuntime, settled <-chan
 	h.mu.Lock()
 	advance := false
 	failure := ""
+	var waits *agents.SendMark
 	switch {
 	case !attempt.attempted:
 		requeued, cancelled, err := h.q.RequeueDurableStart(t)
@@ -582,6 +594,9 @@ func (h *threadHandle) run(ctx context.Context, child *piRuntime, settled <-chan
 			state, failure = agents.TurnFailed, err.Error()
 		}
 		advance = cancelled || requeued && attempt.waitGate
+		if requeued && attempt.unsettled != nil {
+			waits, state = attempt.unsettled, agents.TurnQueued
+		}
 	case attempt.refused:
 		attempt.start.Refusal = "prompt_declined"
 		h.q.RefuseDurableStart(t, &attempt.start)
@@ -596,11 +611,18 @@ func (h *threadHandle) run(ctx context.Context, child *piRuntime, settled <-chan
 	h.running = nil
 	h.cancel = nil
 	h.approvals, h.approvalCtx = nil, nil
-	agents.MarkTurnEndErr(sid, state, failure)
+	if waits != nil {
+		status.Persist(sid, "idle") // not a turn's end: nothing ran
+	} else {
+		agents.MarkTurnEndErr(sid, state, failure)
+	}
 	if !advance {
 		h.pumping = false
 	}
 	h.setState(state)
+	if waits != nil {
+		h.wait.Start(&h.mu, t.ID(), *waits, h.startPumpLocked)
+	}
 	h.mu.Unlock()
 	return advance
 }
@@ -686,6 +708,8 @@ func (h *threadHandle) prompt(ctx context.Context, child *piRuntime, settled <-c
 // errHeldBack sends an input back to the queue, whose next Take lets it wait and goes on.
 var errHeldBack = errors.New("the project was paused before the input was sent")
 
+var errUnsettled = errors.New("the input has to be judged again")
+
 func (h *threadHandle) dispatch(ctx context.Context, child *piRuntime, t *agents.Taken, attempt *promptAttempt, write func() (bool, error)) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -695,15 +719,31 @@ func (h *threadHandle) dispatch(ctx context.Context, child *piRuntime, t *agents
 	if !h.availableLocked() || h.child != child || h.q.Head() != t {
 		return errors.New("Pi input was removed before dispatch")
 	}
+	// Taken before the draft is asked about: a change after that answer is seen at the write.
+	mark := agents.MarkSend(t.In)
+	// Before the secrets lock below: asking about a draft reads the same store.
+	defer h.q.JudgeDraftAhead(t)()
 	lock, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	commit := func() error {
 		if err := lock.Err(); err != nil {
 			return err
 		}
+		// Before the file names a command that might have been received: a crash from there on
+		// leaves the input unconfirmed, which holds the queue.
+		if !mark.Stands() {
+			attempt.unsettled = &mark
+			return errUnsettled
+		}
 		if !h.q.CommitDurableStart(t, &attempt.start) {
 			return errors.New("Pi could not preserve the input before dispatch")
 		}
+		// Whatever refuses it below with nothing written, the file says queued again at once.
+		defer func() {
+			if !attempt.attempted {
+				h.q.RevertDurableStart(t)
+			}
+		}()
 		return routepolicy.Dispatch(lock, child.route.Route, func() error {
 			if child.route.Route == routes.RouteChatGPTSubscription {
 				chatGPTCurrent.RLock()
@@ -718,6 +758,10 @@ func (h *threadHandle) dispatch(ctx context.Context, child *piRuntime, t *agents
 			}
 			if h.q.HeldBackNow(t.In) { // the wait for the policy can be long
 				return errHeldBack
+			}
+			if !mark.Stands() { // the waits for the locks above can be long
+				attempt.unsettled = &mark
+				return errUnsettled
 			}
 			var err error
 			attempt.attempted, err = write()
@@ -767,6 +811,9 @@ func (h *threadHandle) Interrupt(opts agents.InterruptOpts) (agents.InterruptRes
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	out := h.q.Interrupt(opts, h.q.Head() != nil)
+	if h.wait.Gone(h.q) {
+		h.idleIfEmptyLocked()
+	}
 	if out.PauseQueue && h.stopPump != nil {
 		h.stopPump()
 	}
@@ -792,7 +839,12 @@ func (h *threadHandle) RemoveQueued(id string) (agents.QueueItem, error) {
 	if errors.Is(err, agents.ErrNotQueued) {
 		item, err = agents.RemoveDurableInput(h.meta.Name, id, ledger)
 	}
-	if err == nil {
+	// The head can have left although Remove answers an error: a pause's drop took its file first.
+	gone := h.wait.Gone(h.q)
+	if gone {
+		h.idleIfEmptyLocked()
+	}
+	if gone || err == nil {
 		h.startPumpLocked()
 	}
 	return item, err
@@ -890,4 +942,12 @@ func (h *threadHandle) UpdateSettings(settings agents.ThreadSettings) error {
 		return nil
 	}
 	return fmt.Errorf("Pi uses its launch model %s", h.meta.Model)
+}
+
+// idleIfEmptyLocked lands a handle that reads as queued when the input it waited for has left the
+// queue without becoming a turn and nothing else is there. The pump may still be on its way out.
+func (h *threadHandle) idleIfEmptyLocked() {
+	if h.state == agents.TurnQueued && h.q.Len() == 0 && h.q.Head() == nil {
+		h.setState(agents.TurnCancelled)
+	}
 }

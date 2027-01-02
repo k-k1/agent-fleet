@@ -42,6 +42,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -72,6 +73,7 @@ func ChangeHold() (done func()) {
 	return func() {
 		holdEpoch.Add(1) // first, so that nobody sees neither
 		holdChanges.Add(-1)
+		sendgen.Notify()
 	}
 }
 
@@ -106,7 +108,7 @@ func isRun(kind string) bool { return kind == OriginSchedule || kind == OriginSc
 // heldBack says that hp must not be sent now. A scheduled prompt whose run is over is dropped, and one
 // of which that cannot be found out waits.
 func heldBack(name string, hp heldPeer) bool {
-	held := isHeldOrigin(hp.origin()) && HeldBack(name, hp.QueuedAt)
+	held := hp.held() && HeldBack(name, hp.QueuedAt)
 	over, err := dropOverRun(name, hp) // asked last, as in TurnQueue.heldBack
 	return held || over || err != nil
 }
@@ -169,7 +171,7 @@ func HeldBackWaiting(name string) bool {
 // for none. It leaves the asking to a caller that knows the pauses already.
 func OldestHoldable(name string) (since time.Time, ok bool) {
 	for _, hp := range loadHeld(name) { // oldest first
-		if waitsForMember(hp) && isHeldOrigin(hp.origin()) {
+		if waitsForMember(hp) && hp.held() {
 			return hp.QueuedAt, true
 		}
 	}
@@ -206,6 +208,8 @@ type heldPeer struct {
 	Unconfirmed *UnconfirmedStart `json:"unconfirmed,omitempty"`
 	steering    bool
 	declined    bool
+	Kept        bool      `json:"kept,omitempty"`
+	Draft       *DraftRef `json:"draft,omitempty"`
 }
 
 func (hp heldPeer) origin() string {
@@ -244,7 +248,9 @@ func isHeldOrigin(kind string) bool {
 	return false
 }
 
-func isHeld(in TurnInput) bool { return isHeldOrigin(in.Origin.Kind) }
+func isHeld(in TurnInput) bool { return in.kept || isHeldOrigin(in.Origin.Kind) }
+
+func (hp heldPeer) held() bool { return hp.Kept || isHeldOrigin(hp.origin()) }
 
 // Reasons a held input goes without running (HeldDrop.Reason).
 const (
@@ -384,7 +390,7 @@ func putHeldStart(name string, in TurnInput, start *UnconfirmedStart) bool {
 	hp := heldPeer{
 		ID: in.ClientMessageID, Prompt: in.Prompt, Attachments: in.Attachments,
 		From: in.Origin.From, QueuedAt: in.queuedAt, Seq: heldSeq.Add(1),
-		Origin: origin, Schedule: in.Schedule, RunAt: in.RunAt, Instr: in.Instr, Unconfirmed: start,
+		Origin: origin, Schedule: in.Schedule, RunAt: in.RunAt, Instr: in.Instr, Unconfirmed: start, Kept: in.kept, Draft: in.Draft,
 	}
 	path := heldFile(name, in.ClientMessageID)
 	if start != nil {
@@ -417,6 +423,18 @@ func saveHeldPeer(path string, hp heldPeer) error {
 func claimHeld(name, id string) bool {
 	claimed, _ := takeHeld(name, id)
 	return claimed
+}
+
+// claimHeldIf is claimHeld for a caller whose own condition must hold after the wait for the other
+// claims, right before the file goes.
+func claimHeldIf(name, id string, judge func() bool) (claimed, gone bool) {
+	heldClaimMu.Lock()
+	defer heldClaimMu.Unlock()
+	if judge != nil && !judge() {
+		return false, false
+	}
+	claimed, _ = claimHeldLocked(name, id)
+	return claimed, !claimed
 }
 
 func takeHeld(name, id string) (bool, error) {
@@ -596,6 +614,33 @@ func readSpool(sub, name, suffix string) ([]heldPeer, error) {
 		return out[i].ID < out[j].ID
 	})
 	return out, unread
+}
+
+// QueuedInput reports whether anything is saved for name that it has not been given: a held input
+// or a peer message waiting for it. It reads the directories only, so that a file which cannot be
+// read or decoded counts as input rather than being dropped, and an error when a directory cannot
+// be listed.
+func QueuedInput(name string) (bool, error) {
+	if !heldName(name) {
+		return false, nil
+	}
+	for _, sub := range []string{heldSubdir, pendingSubdir} {
+		ents, err := os.ReadDir(spoolDir(sub, name))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		for _, e := range ents {
+			n := e.Name()
+			if !e.IsDir() && !strings.HasPrefix(n, ".") && (strings.HasSuffix(n, ".json") ||
+				strings.HasSuffix(n, unconfirmedStartExt) || strings.HasSuffix(n, unconfirmedSteerExt)) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // HeldCount is the number of inputs held for session name.
@@ -844,6 +889,8 @@ func restoredInput(hp heldPeer) TurnInput {
 		Instr:           hp.Instr,
 		queuedAt:        hp.QueuedAt,
 		restored:        true,
+		kept:            hp.Kept,
+		Draft:           hp.Draft,
 		onDisk:          true,
 	}
 }

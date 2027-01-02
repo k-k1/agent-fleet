@@ -20,6 +20,7 @@ p.pjx-warn, p.pjx-error { margin: 0; }
 .pjv-switch { display: inline-flex; gap: 4px; flex: none; }
 .pjv-switch [aria-pressed="true"] { background: var(--sel-bg); }
 p.pjv-note { padding: 6px 12px; }
+.pjv-reset { display: flex; justify-content: flex-end; padding: 6px 12px 0; }
 .pjv-body { flex: 1; min-height: 0; display: flex; }
 .pjv-sessions { flex: 1; min-width: 0; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 14px; }
 .pjv-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 10px; }
@@ -28,3 +29,23 @@ p.pjv-note { padding: 6px 12px; }
 .pjv--both .pjv-sessions { flex: 0 0 340px; border-left: 1px solid var(--border2); }
 .pjv-pause { display: flex; flex-direction: column; gap: 8px; }
 .pjv-pause summary { cursor: pointer; }
+
+/* The Sessions view's Projects section. */
+.pjx-rail-item { border-radius: 6px; }
+/* The same ring as a waiting row of the tree (sessions.css). */
+.pjx-rail-item--waiting { outline: 1px solid color-mix(in srgb, var(--warn) 70%, transparent); outline-offset: -1px; }
+.pjx-rail-btn { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; padding: 5px 6px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.pjx-rail-btn:hover { background: var(--lp-hover-bg, var(--hover-bg)); }
+.pjx-rail-state, .pjx-rail-none { font-size: var(--fs-11); white-space: nowrap; }
+.pjx-rail-state { margin-left: 3px; }
+.pjx-paused { flex: none; color: var(--warn); }
+
+.pjv-note {
+  width: 100%;
+  resize: vertical;
+}
+
+/* Four actions do not fit one row of the dialog. */
+.pjv-reset-dialog footer {
+  flex-wrap: wrap;
+}

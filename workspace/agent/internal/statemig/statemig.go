@@ -101,6 +101,10 @@ var Entries = []string{
 	// Which session coordinates each project (sessionx session_coordinator.go). Introduced directly
 	// under AgentStateDir.
 	"project-coordinator",
+	// The starts counted for a project's tree, and the role text of a repository session (sessionx
+	// session_repository.go). Introduced directly under AgentStateDir.
+	"project-starts",
+	"session-project-role",
 	// Siblings still to be told that a session was started in their working copy (sessionx
 	// shared_copy_notice.go). Introduced directly under AgentStateDir.
 	"shared-copy-notice",
@@ -121,6 +125,9 @@ var Entries = []string{
 	"assistant-facts",
 	// The Assistant's main conversation (assistmain). Introduced directly under AgentStateDir.
 	"assistant-main",
+	// The MCP sources the member saved and their last results (assistsrc). Introduced directly
+	// under AgentStateDir.
+	"assistant-sources",
 	// The watch engine's subscriptions and per-subject cursors (sessionx watch_engine.go, ADR
 	// 0133). Introduced directly under AgentStateDir.
 	"watch",
@@ -170,6 +177,13 @@ var Entries = []string{
 	"plan-review",
 	// Per-agent id ledgers and message rings (agents.NewSidStore / NewMsgLedger).
 	"claude-sid",
+	"claude-conversations",
+	"codex-conversations",
+	"session-handover-note",
+	"claude-unsaved",
+	"claude-backup-owed",
+	"claude-reset-hook",
+	"claude-reset-typed",
 	// Slots whose claude conversation has had a finished turn (claude.NoteTalked). Introduced
 	// directly under AgentStateDir.
 	"claude-talked",

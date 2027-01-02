@@ -149,22 +149,55 @@ export async function removePushDevice(id: string, signal?: AbortSignal): Promis
 export const PUSH_ORIGINS = ["own", "own-child", "autorun", "autorun-child", "schedule", "schedule-child"] as const;
 export type PushOrigin = (typeof PUSH_ORIGINS)[number];
 
+/** The switches saved apart, in offGroups (pushsrv.groupOrigins). */
+export const PUSH_GROUPS = ["project", "project-child", "assistant"] as const;
+export type PushGroup = (typeof PUSH_GROUPS)[number];
+
+/** Switches that are off until turned on (pushsrv.pushOptIns). */
+export const PUSH_OPT_INS = ["project-child-turns"] as const;
+export type PushOptIn = (typeof PUSH_OPT_INS)[number];
+
 export interface PushPrefs {
   off: string[];
   offOrigins: string[];
+  /** The turned-off project and assistant switches; absent from a Control Plane without them, as is onOrigins. */
+  offGroups?: string[];
+  onOrigins?: string[];
 }
 
 export async function getPushPrefs(): Promise<PushPrefs> {
   const r = await raw("api/push/prefs");
   if (!r.ok) throw new Error(String(r.status));
   const j = await r.json();
-  return { off: Array.isArray(j?.off) ? j.off : [], offOrigins: Array.isArray(j?.offOrigins) ? j.offOrigins : [] };
+  const list = (v: unknown): string[] | undefined => (Array.isArray(v) ? v : undefined);
+  return { off: list(j?.off) ?? [], offOrigins: list(j?.offOrigins) ?? [], offGroups: list(j?.offGroups), onOrigins: list(j?.onOrigins) };
 }
 
-/** `offOrigins` is left out when only kinds change: the CP then keeps the saved origins, so a stale screen cannot undo them. */
-export async function putPushPrefs(p: { off: string[]; offOrigins?: string[] }): Promise<void> {
-  const r = await rawJSON("api/push/prefs", "PUT", p.offOrigins ? { off: p.off, offOrigins: p.offOrigins } : { off: p.off });
+/** For a download and a comparison, where a field the server did not send must not read as
+ *  "nothing is switched off". */
+export async function readPushPrefsStrict(): Promise<PushPrefs> {
+  const r = await raw("api/push/prefs");
   if (!r.ok) throw new Error(String(r.status));
+  const j = await r.json();
+  const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((e) => typeof e === "string");
+  if (!strings(j?.off) || !strings(j?.offOrigins)) throw new Error("bad answer");
+  return { off: j.off, offOrigins: j.offOrigins, offGroups: strings(j.offGroups) ? j.offGroups : undefined, onOrigins: strings(j.onOrigins) ? j.onOrigins : undefined };
+}
+
+export type PushPrefsSave = Partial<Omit<PushPrefs, "offGroups">> & {
+  /** The group switches this save flipped, name to on; the CP applies them to what it has saved. */
+  setGroups?: Partial<Record<PushGroup, boolean>>;
+};
+
+/** A list is left out when it did not change: the CP then keeps the saved one, so a stale screen cannot
+ *  undo it. Answers what holds after the save, undefined when that cannot be read. */
+export async function putPushPrefs(p: PushPrefsSave): Promise<PushPrefs | undefined> {
+  const r = await rawJSON("api/push/prefs", "PUT", p);
+  if (!r.ok) throw new Error(String(r.status));
+  // The save stands even when the answer cannot be read; the caller then keeps what it sent.
+  const j = await r.json?.().catch(() => undefined);
+  if (!Array.isArray(j?.off) || !Array.isArray(j?.offOrigins)) return undefined;
+  return { off: j.off, offOrigins: j.offOrigins, offGroups: Array.isArray(j.offGroups) ? j.offGroups : undefined, onOrigins: Array.isArray(j.onOrigins) ? j.onOrigins : undefined };
 }
 
 /**

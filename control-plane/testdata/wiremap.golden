@@ -56,7 +56,7 @@ internal/enginegw/gateway.go Gateway.Catalog x1 {engines}
 internal/enginegw/gateway.go Gateway.IssueSessionToken x1 {base_url,expires_at,models,token}
 internal/mcpsrv/mcp_server.go ServerAPI.AdminDelete x1 {deleted,name}
 internal/mcpsrv/mcp_server.go ServerAPI.AdminList x1 {google_workspace,servers,tenant}
-internal/mcpsrv/mcp_server.go ServerAPI.Distribute x1 {servers,unreadable,watchSources}
+internal/mcpsrv/mcp_server.go ServerAPI.Distribute x1 {assistantSources,servers,unreadable,watchSources}
 internal/mcpsrv/mcp_session_links.go API.withSessionLinks x1 {} dyn
 internal/mcpsrv/mcp_workspace_preset.go ServerAPI.AdminCreateWorkspacePreset x1 {created}
 internal/memosrv/delivery_routes.go memoAPI.fireTarget x1 {error,runLimit}
@@ -101,7 +101,7 @@ internal_git_browse.go gitServerAPI.commits x2 {commits,path,ref}
 internal_git_browse.go gitServerAPI.tree x2 {entries,path,ref}
 login_provider_api.go loginProviderAPI.list x1 {providers}
 metrics.go workspaceAPI.stats x1 {cpu_pct,exit_code,home_own,mem_max,mem_pressure,oom_kill_total,oom_killed,oom_recent,running,starting} cond{cpu_pct,exit_code,home_own,mem_max,mem_pressure,oom_kill_total,oom_killed,oom_recent,running,starting} dyn+partial
-notification.go notificationAPI.list x1 {items,maxSeq,sourceState,unseenCount}
+notification.go notificationAPI.list x1 {items,maxSeq,sourceState,unseenAssistant,unseenCount,unseenProject}
 oauth_link.go accountAPI.detachLoginMethod x1 {detached}
 oauth_link.go accountAPI.loginMethods x1 {enabled,linkable,linked}
 pat.go patAPI.create x1 {endpoint,expires_at,id,name,scope,tenant,token}

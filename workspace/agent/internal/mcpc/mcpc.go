@@ -134,6 +134,17 @@ type toolInfo struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
 	InputSchema json.RawMessage `json:"inputSchema"`
+	// raw is the whole entry as the server sent it, annotations included.
+	raw json.RawMessage
+}
+
+func (t *toolInfo) UnmarshalJSON(b []byte) error {
+	type plain toolInfo
+	if err := json.Unmarshal(b, (*plain)(t)); err != nil {
+		return err
+	}
+	t.raw = append(json.RawMessage(nil), b...)
+	return nil
 }
 
 type toolsListResult struct {

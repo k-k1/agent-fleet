@@ -155,6 +155,12 @@ export interface LaunchResult {
    *  until another place is chosen, whatever the list says: the list is re-read meanwhile and
    *  can be slow or fail. */
   spaceGone?: boolean;
+  /** The create was refused because the Assistant's draft has lapsed. */
+  draftLapsed?: boolean;
+  /** Of a drafted launch: the session exists (`name`) and its first prompt was not sent (`unsent`),
+   *  or is not known to have arrived (`pending`): it can still be refused, as once the draft lapses. */
+  unsent?: boolean;
+  pending?: boolean;
   /** The Agent refused the space because an agent is running there (409 space_busy): the form
    *  asks whether to start in a new space or here anyway. */
   spaceBusy?: { session: string; display?: string };
@@ -219,9 +225,15 @@ interface LaunchModalProps {
   /** A launch of a project's coordinator (ADR 0158): repo-less like `home`, with which it is passed,
    *  in a folder the Agent keeps, with the execution method given by the kind and a first task.
    *  `blocked`: `notice` says what has to be done first. */
-  coordinator?: { title: string; place: string; driverOf: (kind: string) => string; blocked?: boolean };
+  coordinator?: { title: string; place: string; driverOf: (kind: string) => string; opens?: (kind: string) => boolean; blocked?: boolean };
   /** What the opener has to say about this launch, above the form. */
   notice?: ReactNode;
+  /** The prompt was drafted by the Assistant from a source (ADR 0159 decision 7). It takes no files
+   *  and cannot be set aside as a memo: both would send the text later without the draft's name,
+   *  which is what the Agent checks the draft by. */
+  fromDraft?: boolean;
+  /** Nothing can be started as it stands, and `notice` says why. What was typed stays. */
+  launchBlocked?: boolean;
   onClose: () => void;
   /** Present when opened from the Start hub: the back action returns to it. */
   onBack?: () => void;
@@ -390,7 +402,7 @@ function useNarrowLaunchLabel(): [(el: HTMLButtonElement | null) => void, boolea
   return [setEl, narrow];
 }
 
-function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKind: wantKind, claudeExpired = false, settling = false, allowWorktree = true, isSvn = false, isUnborn = false, home = false, newSpace = false, coordinator, notice, onClose, onBack, initialPrompt, initialAttachments, initialTitle, initialExistingBranch, initialNewBranch, initialBase, workItem, initialWorktree, shared, onLaunch, busy, setBusy, space = false, launchBlocked = false, submitRef, initialSpaceFolder, spaceLocked = false }: LaunchModalProps & FormExtras) {
+function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKind: wantKind, claudeExpired = false, settling = false, allowWorktree = true, isSvn = false, isUnborn = false, home = false, newSpace = false, coordinator, notice, onClose, onBack, initialPrompt, initialAttachments, initialTitle, initialExistingBranch, initialNewBranch, initialBase, workItem, initialWorktree, shared, onLaunch, fromDraft = false, busy, setBusy, space = false, launchBlocked = false, submitRef, initialSpaceFolder, spaceLocked = false }: LaunchModalProps & FormExtras) {
   const settings = useSettings();
   // Neither home nor a space has a working copy: no templates file, skills, subdir or worktree.
   const repoLess = home || space || newSpace;
@@ -505,6 +517,9 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   const [driverPick, setDriverPick] = useState<string | null>(() => (spaceLaunch ? null : tenantDriver(uiState, initialKind)));
   // A managed-only kind has no Terminal choice, whatever a default or the catalog said earlier.
   const driver = coordinator ? coordinator.driverOf(kind) : agentOf(kind).managedDriver && agentOf(kind).terminalDriver === false ? "managed" : (driverPick ?? (agentOf(kind).managedDriver ? "managed" : ""));
+  // The Agent writes this launch's first prompt, so there is no box for one, and what the home
+  // launch's draft holds is neither sent nor cleared.
+  const noPrompt = !!coordinator?.opens?.(kind);
   // The CP's answer, or the kinds list, can arrive after the dialog opened: fill in only what the
   // member has not edited by hand.
   const mounted = useRef(false);
@@ -678,7 +693,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   const hasStartMode =
     (agentOf(kind).caps.planMode || agentOf(kind).caps.tuiStartMode) &&
     (driverManaged || agentOf(kind).caps.tuiStartMode);
-  const canPasteImage = agentOf(kind).caps.imagePaste;
+  const canPasteImage = !fromDraft && agentOf(kind).caps.imagePaste;
   // Only for kinds whose pending approvals can be answered from the Console (the counterpart
   // of Caps.PermissionChoice on the Go side).
   const hasPermChoice = agentOf(kind).caps.permissionChoice;
@@ -1057,7 +1072,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   const [stash, setStash] = useState<"" | "busy" | "done" | "failed" | "too_large" | "moved">("");
   // While it saves, the whole form is busy (no typing, attaching, launching or closing):
   // what was saved is what gets cleared, so an edit made meanwhile would be lost with it.
-  const canStash = !busy && !seedLoading && (!!prompt.trim() || images.length > 0);
+  const canStash = !fromDraft && !busy && !seedLoading && (!!prompt.trim() || images.length > 0);
   const stashDraft = async () => {
     if (!canStash) return;
     // A switch whose storage write failed moves the API client without the screen: nothing is
@@ -1219,9 +1234,9 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
       routeConnection: chosenRoute === "bedrock" && bedrockPick ? bedrockConnection(bedrockPick.id, bedrockRegion) : savedCatalogConnection || catalogConnection || undefined,
       startMode: hasStartMode ? startMode : "normal",
       skipPermissions: hasPermChoice ? skipPerm : undefined,
-      prompt: prompt.trim(),
+      prompt: noPrompt ? "" : prompt.trim(),
       title: title.trim(),
-      images: canPasteImage ? images.flatMap((x) => (x.file ? [x.file] : [])) : [],
+      images: canPasteImage && !noPrompt ? images.flatMap((x) => (x.file ? [x.file] : [])) : [],
       worktree,
       subdir: repoLess ? "" : subdir,
       base: worktree ? wtBase : "",
@@ -1244,7 +1259,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
       // An unsuccessful launch leaves the fields here for the next attempt.
       if (!r.incomplete || r.incomplete.saved || r.incomplete.held) {
         if (shared?.clearAfterLaunch) shared.clearAfterLaunch();
-        else if (!repo || launchDraftStillClaimed(repo, draftClaim.current)) {
+        else if (!noPrompt && (!repo || launchDraftStillClaimed(repo, draftClaim.current))) {
           clearPromptDraft();
           attach.clear();
         }
@@ -1301,12 +1316,12 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // Files the picked agent cannot take: launching would drop them from the draft unsent, so the
   // launch waits until they are removed or an agent that takes them is picked. Only a shared
   // draft can hold them; a dialog's own draft drops them on the switch.
-  const filesStuck = !canPasteImage && images.length > 0;
+  const filesStuck = !noPrompt && !canPasteImage && images.length > 0;
   // Existing-branch mode is only launchable once a branch is picked.
   // A kind that requires a concrete model (lcpp) with none resolved yet — the catalog is
   // still loading, or came back empty — must not launch with an empty model (docs/log/109).
   const modelPending = hasModel && requiresConcreteModel(kind) && !model;
-  const canLaunch = !(coordinator && (coordinator.blocked || (!prompt.trim() && !images.length))) && kinds.includes(kind) && !!access.kinds && !routeMissing && !pickedExhausted && (!existingMode || !!existingBranch) && !modelPending && !budgetInvalid && !seedLoading && !bedrockBlocked && !routeModelBlocked && !oldCatalogConnection && !prefsLoading && !choiceSettling && !launchBlocked && !filesStuck && !spaceGone;
+  const canLaunch = !(coordinator && (coordinator.blocked || (!noPrompt && !prompt.trim() && !images.length))) && kinds.includes(kind) && !!access.kinds && !routeMissing && !pickedExhausted && (!existingMode || !!existingBranch) && !modelPending && !budgetInvalid && !seedLoading && !bedrockBlocked && !routeModelBlocked && !oldCatalogConnection && !prefsLoading && !choiceSettling && !launchBlocked && !filesStuck && !spaceGone;
   // Updated in the commit that changes the gate, not after it: a composer's send key pressed
   // between that commit and a passive effect would otherwise run the previous render's closure,
   // whose gate was still open.
@@ -1644,17 +1659,19 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
                   </button>
                 </>
               )}
-              <button
-                type="button"
-                className="ghost launch-stash-btn"
-                title={tr("launch.stash_to_memo_hint")}
-                aria-label={tr("launch.stash_to_memo")}
-                disabled={!canStash}
-                onClick={() => void stashDraft()}
-              >
-                <Icon name={stash === "busy" ? "loading" : "save"} spin={stash === "busy"} />
-                <span className="launch-stash-label">{tr("launch.stash_to_memo")}</span>
-              </button>
+              {!fromDraft && (
+                <button
+                  type="button"
+                  className="ghost launch-stash-btn"
+                  title={tr("launch.stash_to_memo_hint")}
+                  aria-label={tr("launch.stash_to_memo")}
+                  disabled={!canStash}
+                  onClick={() => void stashDraft()}
+                >
+                  <Icon name={stash === "busy" ? "loading" : "save"} spin={stash === "busy"} />
+                  <span className="launch-stash-label">{tr("launch.stash_to_memo")}</span>
+                </button>
+              )}
               <PromptTemplateButton btnRef={tmplBtnRef} open={tmplOpen} disabled={busy} onToggle={() => setTmplOpen((o) => !o)} />
               {skillPicker.canSkills && !repoLess && (
                 <SkillButton
@@ -2209,7 +2226,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
       {/* What -> where -> details (ADR 0142 decision 7). */}
       <div className="ui-modal-body">
         {notice}
-        {promptBlock}
+        {!noPrompt && promptBlock}
         {locationBlock}
         {detailsSection}
         {detailsNotes}

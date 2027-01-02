@@ -24,6 +24,7 @@ export const TENANT_SECTIONS: readonly SettingsSection[] = [
   { key: "member-defaults", label: "tenant.tab_member_defaults", words: "setw.page_t_member_defaults" },
   { key: "external-memory", label: "tenant.tab_external_memory", words: "setw.memory_outside" },
   { key: "watch-sources", label: "tenant.tab_watch_sources", words: "setw.watch" },
+  { key: "assistant-sources", label: "tenant.tab_assistant_sources", words: "setw.assistant_sources" },
   { key: "memo-queues", label: "tenant.tab_memo_queues", words: "setw.memo_run" },
   { key: "engines", label: "tenant.tab_engines", words: "setw.engine" },
 ];
@@ -137,6 +138,7 @@ const DISTRIBUTED: OrgItem[] = [
   admin("member-defaults.ops-aws_role_name", "tenant.member_defaults_role", ["setw.aws"], { under: "tenant.member_defaults_ops" }),
   admin("external-memory.use", "tenant.ext_memory_title", ["setw.memory", "setw.memory_outside"]),
   admin("watch-sources.use", "tenant.watch_src_title", ["setw.watch", "setw.mcp"]),
+  admin("assistant-sources.use", "tenant.assistant_src_title", ["setw.assistant_sources", "setw.mcp"]),
   admin("memo-queues.use", "tenant.memo_queues_title", ["setw.memo_run"]),
 ];
 

@@ -131,6 +131,38 @@ A setting is changed by the reader, on its page. Never offer to change one, and 
 - `notifications.other.unread` 未読ドット / Unread dot: その他のお知らせ / Other notices
 - `notifications.other.os` OS の通知 / OS notification: その他のお知らせ / Other notices
 - `notifications.other.voice` 読み上げ / Read aloud: その他のお知らせ / Other notices
+- `notifications.project-turn-own.unread` プロジェクト: 未読の点 / Projects: Unread dot: ターン完了（コーディネーター） / Turn finished (coordinator)
+- `notifications.project-turn-own.os` プロジェクト: OS 通知 / Projects: OS notification: ターン完了（コーディネーター） / Turn finished (coordinator)
+- `notifications.project-turn-own.voice` プロジェクト: 読み上げ / Projects: Read aloud: ターン完了（コーディネーター） / Turn finished (coordinator)
+- `notifications.project-turn-child.unread` プロジェクト: 未読の点 / Projects: Unread dot: ターン完了（コーディネーターより下） / Turn finished (below the coordinator)
+- `notifications.project-turn-child.os` プロジェクト: OS 通知 / Projects: OS notification: ターン完了（コーディネーターより下） / Turn finished (below the coordinator)
+- `notifications.project-turn-child.voice` プロジェクト: 読み上げ / Projects: Read aloud: ターン完了（コーディネーターより下） / Turn finished (below the coordinator)
+- `notifications.project-needs-input.os` プロジェクト: OS 通知 / Projects: OS notification: 回答が必要 / Needs your answer
+- `notifications.project-needs-input.voice` プロジェクト: 読み上げ / Projects: Read aloud: 回答が必要 / Needs your answer
+- `notifications.project-session-report.unread` プロジェクト: 未読の点 / Projects: Unread dot: セッションからの報告 / Session report
+- `notifications.project-session-report.os` プロジェクト: OS 通知 / Projects: OS notification: セッションからの報告 / Session report
+- `notifications.project-session-report.voice` プロジェクト: 読み上げ / Projects: Read aloud: セッションからの報告 / Session report
+- `notifications.project-pull-request.unread` プロジェクト: 未読の点 / Projects: Unread dot: プルリクエスト / Pull requests
+- `notifications.project-pull-request.os` プロジェクト: OS 通知 / Projects: OS notification: プルリクエスト / Pull requests
+- `notifications.project-pull-request.voice` プロジェクト: 読み上げ / Projects: Read aloud: プルリクエスト / Pull requests
+- `notifications.project-rate-limit.unread` プロジェクト: 未読の点 / Projects: Unread dot: レート制限 / Rate limit
+- `notifications.project-rate-limit.os` プロジェクト: OS 通知 / Projects: OS notification: レート制限 / Rate limit
+- `notifications.project-rate-limit.voice` プロジェクト: 読み上げ / Projects: Read aloud: レート制限 / Rate limit
+- `notifications.project-schedule.unread` プロジェクト: 未読の点 / Projects: Unread dot: スケジュール実行 / Scheduled runs
+- `notifications.project-schedule.os` プロジェクト: OS 通知 / Projects: OS notification: スケジュール実行 / Scheduled runs
+- `notifications.project-schedule.voice` プロジェクト: 読み上げ / Projects: Read aloud: スケジュール実行 / Scheduled runs
+- `notifications.project-cloud-login.os` プロジェクト: OS 通知 / Projects: OS notification: クラウドへのログイン / Cloud sign-in
+- `notifications.project-cloud-login.voice` プロジェクト: 読み上げ / Projects: Read aloud: クラウドへのログイン / Cloud sign-in
+- `notifications.project-terminal.unread` プロジェクト: 未読の点 / Projects: Unread dot: ターミナルの通知 / Terminal notifications
+- `notifications.project-terminal.os` プロジェクト: OS 通知 / Projects: OS notification: ターミナルの通知 / Terminal notifications
+- `notifications.project-terminal.voice` プロジェクト: 読み上げ / Projects: Read aloud: ターミナルの通知 / Terminal notifications
+- `notifications.project-spend-budget.os` プロジェクト: OS 通知 / Projects: OS notification: 予算による停止 / Budget stops
+- `notifications.project-spend-budget.voice` プロジェクト: 読み上げ / Projects: Read aloud: 予算による停止 / Budget stops
+- `notifications.project-auto-run.os` プロジェクト: OS 通知 / Projects: OS notification: 自動実行 / Auto-run
+- `notifications.project-auto-run.voice` プロジェクト: 読み上げ / Projects: Read aloud: 自動実行 / Auto-run
+- `notifications.project-other.unread` プロジェクト: 未読の点 / Projects: Unread dot: その他のお知らせ / Other notices
+- `notifications.project-other.os` プロジェクト: OS 通知 / Projects: OS notification: その他のお知らせ / Other notices
+- `notifications.project-other.voice` プロジェクト: 読み上げ / Projects: Read aloud: その他のお知らせ / Other notices
 - `notifications.push.device` この端末へのプッシュ通知 / Push to this device: この端末でプッシュ通知を受け取る / Push notifications on this device
 - `notifications.push.kind.question` プッシュする通知 / Send a push for: 質問が待っているとき / A question is waiting
 - `notifications.push.kind.plan-approval` プッシュする通知 / Send a push for: プランの承認待ちのとき / A plan is waiting for approval
@@ -143,6 +175,10 @@ A setting is changed by the reader, on its page. Never offer to change one, and 
 - `notifications.push.origin.autorun-child` 自動実行 / Auto-run: そのセッションが起動したセッション / Sessions it starts
 - `notifications.push.origin.schedule` スケジュール / Schedule: そのセッション / The session
 - `notifications.push.origin.schedule-child` スケジュール / Schedule: そのセッションが起動したセッション / Sessions it starts
+- `notifications.push.origin.project` プロジェクト / Projects: コーディネーター / Coordinator
+- `notifications.push.origin.project-child` プロジェクト / Projects: 配下のセッション / Sessions below it
+- `notifications.push.origin.project-child-turns` プロジェクト / Projects: 配下のターン終了も / Their finished turns too
+- `notifications.push.origin.assistant` アシスタント / Assistant: メッセージ / Its messages
 - `notifications.push.devices` この端末へのプッシュ通知 / Push to this device: 端末 / Devices
 - `notifications.service.discord` サービス通知 / Service notifications: Discord
 - `notifications.service.slack` サービス通知 / Service notifications: Slack
@@ -186,6 +222,9 @@ A setting is changed by the reader, on its page. Never offer to change one, and 
 - `assistant.theme` アシスタントのテーマ / Assistant theme
 - `assistant.color` アシスタントの背景 / Assistant background
 - `assistant.writes` メインの会話 / Main conversation: アシスタントから書く / Let the Assistant write by itself
+- `assistant.summary-hour` メインの会話 / Main conversation: 毎日のまとめの時刻 / Daily summary at
+- `assistant.wake` メインの会話 / Main conversation: まとめのためにワークスペースを起動する / Start the workspace for the daily summary
+- `assistant.mcp-sources` MCP ソース / MCP sources
 - `assistant.day-limit` メインの会話 / Main conversation: 日中のメッセージの上限（1 日） / Messages during the day, at most
 - `assistant.quiet-from` メインの会話 / Main conversation: 静かな時間の開始 / Quiet hours from
 - `assistant.quiet-to` メインの会話 / Main conversation: 静かな時間の終了 / Quiet hours until
@@ -605,6 +644,7 @@ A setting is changed by the reader, on its page. Never offer to change one, and 
 ### 書き出し / 取り込み / Export / import
 
 - `backup.export` 書き出す / Export
+- `backup.copies` 自動コピー / Automatic copies
 - `backup.import` 取り込む / Import
 
 ### 危険な操作 / Danger zone
@@ -773,6 +813,10 @@ A setting is changed by the reader, on its page. Never offer to change one, and 
 ### ウォッチのソース / Watch sources
 
 - `tenant.watch-sources.use` MCP サーバーをウォッチのソースにする / MCP servers as watch sources
+
+### アシスタントのソース / Assistant sources
+
+- `tenant.assistant-sources.use` MCP サーバーをアシスタントのソースにする / MCP servers as sources of the Assistant
 
 ### メモの自動実行 / Memo auto-run
 

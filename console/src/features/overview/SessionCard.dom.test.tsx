@@ -663,3 +663,21 @@ describe("SessionCard", () => {
     expect(card().getAttribute("title")).toBe(openBtn().getAttribute("title"));
   });
 });
+
+// The Agent says which level a session of a project has: the card does not work it out from the
+// lineage, which a fork and a moved copy carry too, and the repository session may not be listed.
+describe("a project's levels on the card", () => {
+  const level = () => host.querySelector(".ovw-level")?.textContent;
+
+  it("labels a repository session and a worker, the latter without its parent in the list", async () => {
+    await render({ projectId: "prj_1", repositorySession: true });
+    expect(level()).toBe(t("pjx.level_repository"));
+    await render({ projectId: "prj_1", originSession: "gone", origin: "session", workerOf: "App" });
+    expect(level()).toBe(t("pjx.level_worker", { name: "App" }));
+  });
+
+  it("labels no fork and no moved copy", async () => {
+    await render({ projectId: "prj_1", originSession: "repo", origin: "handoff" });
+    expect(level()).toBeUndefined();
+  });
+});

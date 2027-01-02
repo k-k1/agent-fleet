@@ -34,6 +34,10 @@ type notificationDTO struct {
 	Payload   json.RawMessage `json:"payload"`
 	CreatedAt string          `json:"createdAt"`
 	Seen      bool            `json:"seen"`
+	// The origin that places a row in the Console's group; all absent for the member's own.
+	OriginRoot    string `json:"originRoot,omitempty"`
+	OriginChild   bool   `json:"originChild,omitempty"`
+	OriginProject string `json:"originProject,omitempty"`
 }
 
 type notificationAPI struct {
@@ -57,10 +61,15 @@ func notificationCutoff() string {
 }
 
 func notificationToDTO(n store.Notification) notificationDTO {
-	return notificationDTO{Seq: n.Seq, ID: n.EventID, Kind: n.Kind,
+	d := notificationDTO{Seq: n.Seq, ID: n.EventID, Kind: n.Kind,
 		Target:      notificationTargetDTO{Type: n.TargetType, ID: n.TargetID, Kind: n.TargetKind},
 		DisplayName: n.DisplayName, Payload: json.RawMessage(boundedPayload([]byte(n.Payload))),
-		CreatedAt: n.CreatedAt, Seen: n.SeenAt != ""}
+		CreatedAt: n.CreatedAt, Seen: n.SeenAt != "",
+		OriginChild: n.OriginChild, OriginProject: n.OriginProject}
+	if n.OriginRoot != "own" {
+		d.OriginRoot = n.OriginRoot
+	}
+	return d
 }
 
 // The bounds on the payload one notification keeps. The payload is kept as raw JSON and never
@@ -300,16 +309,30 @@ type agentNotification struct {
 	// (readOutboxEntries); originOf reads them leniently.
 	OriginRoot  json.RawMessage `json:"originRoot"`
 	OriginChild json.RawMessage `json:"originChild"`
+	// OriginProject is the project's name when OriginRoot is project.
+	OriginProject json.RawMessage `json:"originProject"`
+	// PushUntil is the instant after which the event is not pushed.
+	PushUntil json.RawMessage `json:"pushUntil"`
 }
 
+// maxOriginProject bounds the stored project name, in runes (the Agent's own cap).
+const maxOriginProject = 80
+
 // originOf reads the origin an Agent sent; anything that is not a string root / a boolean child
-// reads as own / not a child.
-func (in agentNotification) originOf() (string, bool) {
-	var root string
+// reads as own / not a child. A project name is kept under the project root only.
+func (in agentNotification) originOf() (string, bool, string) {
+	var root, project string
 	var child bool
 	_ = json.Unmarshal(in.OriginRoot, &root)
 	_ = json.Unmarshal(in.OriginChild, &child)
-	return normalizeOriginRoot(root), child
+	root = normalizeOriginRoot(root)
+	if root == "project" {
+		_ = json.Unmarshal(in.OriginProject, &project)
+		if r := []rune(project); len(r) > maxOriginProject {
+			project = string(r[:maxOriginProject])
+		}
+	}
+	return root, child, project
 }
 
 func (a notificationAPI) drainAgent(ctx context.Context, res *resolved) string {
@@ -342,7 +365,13 @@ func agentNotificationRow(in agentNotification, membershipID string) store.Notif
 		TargetType: targetType, TargetID: targetID, TargetKind: targetKind,
 		DisplayName: in.DisplayName, Payload: boundedPayload(in.Payload), CreatedAt: in.CreatedAt,
 	}
-	n.OriginRoot, n.OriginChild = in.originOf()
+	n.OriginRoot, n.OriginChild, n.OriginProject = in.originOf()
+	// A limit that is not a string stays as an unreadable one, which pushes nothing.
+	if raw := string(in.PushUntil); raw != "" && raw != "null" {
+		if json.Unmarshal(in.PushUntil, &n.PushUntil) != nil || len(n.PushUntil) > 40 {
+			n.PushUntil = "invalid"
+		}
+	}
 	if n.CreatedAt == "" {
 		n.CreatedAt = store.NowTS()
 	}
@@ -597,13 +626,17 @@ func (a notificationAPI) listPayload(ctx context.Context, res *resolved) (map[st
 	sourceState := a.drainAgent(ctx, res)
 	cutoff := notificationCutoff()
 	_ = a.store.SweepNotifications(ctx, cutoff)
-	rows, err := a.store.ListNotifications(ctx, res.mv.MembershipID, cutoff, 50)
+	rows, err := a.store.ListNotificationsByGroup(ctx, res.mv.MembershipID, cutoff, 50)
 	if err != nil {
 		return nil, internalErr(err)
 	}
-	unseen, err := a.store.CountUnseenNotifications(ctx, res.mv.MembershipID, cutoff)
+	byRoot, err := a.store.CountUnseenNotificationsByOrigin(ctx, res.mv.MembershipID, cutoff)
 	if err != nil {
 		return nil, internalErr(err)
+	}
+	unseen := 0
+	for _, c := range byRoot {
+		unseen += c
 	}
 	items := make([]notificationDTO, 0, len(rows))
 	var maxSeq int64
@@ -613,7 +646,9 @@ func (a notificationAPI) listPayload(ctx context.Context, res *resolved) (map[st
 			maxSeq = n.Seq
 		}
 	}
-	return map[string]any{"items": items, "maxSeq": maxSeq, "unseenCount": unseen, "sourceState": sourceState}, nil
+	return map[string]any{"items": items, "maxSeq": maxSeq, "unseenCount": unseen,
+		// Each group's rows are cut, so its count cannot be taken from them.
+		"unseenProject": byRoot["project"], "unseenAssistant": byRoot["assistant"], "sourceState": sourceState}, nil
 }
 
 func (a notificationAPI) list(w http.ResponseWriter, r *http.Request, res *resolved) {
@@ -879,11 +914,11 @@ func (a notificationAPI) recordBoardEnvelope(ctx context.Context, mv store.Membe
 	return nil
 }
 
-// normalizeOriginRoot keeps the three roots the push preferences know and reads anything else
+// normalizeOriginRoot keeps the roots the push preferences know and reads anything else
 // (empty from an older Agent, a value a newer one adds) as the member's own.
 func normalizeOriginRoot(r string) string {
 	switch r {
-	case "autorun", "schedule":
+	case "autorun", "schedule", "project", "assistant":
 		return r
 	}
 	return "own"

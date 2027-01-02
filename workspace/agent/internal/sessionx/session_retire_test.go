@@ -572,7 +572,7 @@ func TestRetiredSessionRefusesAutomaticStartsAndInputs(t *testing.T) {
 	if m, _ := session.ReadMeta("a"); m.RetiredAt == "" {
 		t.Fatal("an automatic start cleared the mark")
 	}
-	if err := reserveSpawnSlot("a"); err == nil {
+	if _, err := reserveSpawnSlot("a"); err == nil {
 		t.Fatal("a retired session reserved a child slot")
 	}
 }

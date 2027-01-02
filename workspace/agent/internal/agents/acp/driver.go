@@ -160,11 +160,14 @@ type Handle struct {
 	// beforeCommit, when set, runs between the pump's Take and its Commit with mu released: the
 	// window in which a stop or a removal can still cancel the taken entry. Tests only.
 	beforeCommit func()
-	settings     agents.ThreadSettings
-	inter        *agents.Interaction
-	permID       json.RawMessage    // JSON-RPC id of the pending session/request_permission
-	permOpts     []permissionOption // ACP options in Interaction display order
-	events       chan agents.Event
+	// wait is for the input put back because its mark did not stand.
+	wait     agents.SettleWait
+	detached bool // Detach dropped the queue: an unwritten input is dropped with it
+	settings agents.ThreadSettings
+	inter    *agents.Interaction
+	permID   json.RawMessage    // JSON-RPC id of the pending session/request_permission
+	permOpts []permissionOption // ACP options in Interaction display order
+	events   chan agents.Event
 
 	buf TranscriptBuf // transcript built from ACP session/update (guarded by its own lock; StreamState)
 
@@ -572,6 +575,7 @@ func (h *Handle) HoldsEntry() bool {
 // per-pane Ctrl-C).
 func (h *Handle) Abort() {
 	h.mu.Lock()
+	h.wait.Stop() // shutdown waits for other sessions: a change stored meanwhile starts no turn here
 	running := h.running
 	h.mu.Unlock()
 	if running {
@@ -584,7 +588,8 @@ func (h *Handle) Abort() {
 // re-spawns and session/load reattaches. The channel closes when the child has exited.
 func (h *Handle) Detach() <-chan struct{} {
 	h.mu.Lock()
-	h.alive = false
+	h.alive, h.detached = false, true
+	h.wait.Stop()
 	h.q.DropAll()
 	cmd, cl, stdin, sid, running, exited := h.cmd, h.cl, h.stdin, h.sid, h.running, h.exited
 	h.stopAsked = cmd
@@ -601,6 +606,7 @@ func (h *Handle) Detach() <-chan struct{} {
 func (h *Handle) Down() (stop func()) {
 	h.mu.Lock()
 	h.alive = false
+	h.wait.Stop()
 	cmd, stdin := h.cmd, h.stdin
 	h.stopAsked = cmd
 	h.mu.Unlock()
@@ -683,13 +689,16 @@ func (h *Handle) pump() {
 		// this loop first, and the next input would be taken, recorded in the ledger and lost
 		// on a dead pipe. So the check comes before Take, and the input stays queued for
 		// resumePump after the respawn.
-		if !h.alive || h.cl == nil || h.cl.Dead() {
+		if !h.alive || h.cl == nil || h.cl.Dead() || h.wait.Holds(h.q) {
 			h.pumping = false
 			h.mu.Unlock()
 			lease.Release()
 			return
 		}
 		t := h.q.Take()
+		if h.wait.Spent(h.q) {
+			h.idleIfEmptyLocked()
+		}
 		if t == nil {
 			h.pumping = false
 			h.mu.Unlock()
@@ -699,7 +708,9 @@ func (h *Handle) pump() {
 		h.running = true
 		h.mu.Unlock()
 
-		h.runTurn(t, lease)
+		if h.runTurn(t, lease) {
+			return // putBack left the handle; the wait resumes the pump
+		}
 
 		h.mu.Lock()
 		h.q.Settle(t)
@@ -736,12 +747,13 @@ func (h *Handle) parkForMove(err error) {
 // on a dead child and leaves the queue in place.
 func (h *Handle) resumePump() {
 	h.mu.Lock()
-	start := !h.pumping && h.alive && h.q.Len() > 0
-	if start {
+	defer h.mu.Unlock()
+	h.resumePumpLocked()
+}
+
+func (h *Handle) resumePumpLocked() {
+	if !h.pumping && h.alive && h.q.Len() > 0 {
 		h.pumping = true
-	}
-	h.mu.Unlock()
-	if start {
 		go h.pump()
 	}
 }
@@ -752,11 +764,18 @@ func (h *Handle) resumePump() {
 //
 // lease is the entry's hold on the lifecycle gate (pump), released once session/prompt is on the
 // child's stdin; a turn can run for hours and must not hold a move off.
-func (h *Handle) runTurn(t *agents.Taken, lease *lifegate.Lease) {
+//
+// waits reports that the input is back in the queue because its mark did not stand: the turn and
+// the handle's running state are given up already, and the pump ends.
+func (h *Handle) runTurn(t *agents.Taken, lease *lifegate.Lease) (waits bool) {
 	defer lease.Release()
 	agents.MarkTurnStartRun(h.slotSid, t.In)
 	failure := ""
-	defer func() { agents.MarkTurnEndErr(h.slotSid, h.TurnState(), failure) }()
+	defer func() {
+		if !waits {
+			agents.MarkTurnEndErr(h.slotSid, h.TurnState(), failure)
+		}
+	}()
 	h.setState(agents.TurnStarting)
 	if h.beforeCommit != nil {
 		h.beforeCommit()
@@ -768,6 +787,7 @@ func (h *Handle) runTurn(t *agents.Taken, lease *lifegate.Lease) {
 		h.setState(agents.TurnFailed)
 		return
 	}
+	mark := agents.MarkSend(t.In) // before Commit judges
 	// The last act under the lock before the runtime sees the input (ADR 0105 decision 3): a
 	// stop or a removal that took the lock first has cancelled it, and it never starts.
 	if !h.q.Commit(t) {
@@ -779,7 +799,8 @@ func (h *Handle) runTurn(t *agents.Taken, lease *lifegate.Lease) {
 	h.state = agents.TurnRunning
 	h.mu.Unlock()
 	stream := h.kind.StreamState
-	if stream {
+	// An input that can still go back gets its row at the write, so that one not written leaves none.
+	if stream && mark.Free() {
 		// ACP emits no user_message_chunk during a live turn (measured), so the user turn is
 		// committed to the transcript here — a separate path from the replay's
 		// user_message_chunk. Only after Commit: a cancelled entry never became a turn.
@@ -794,16 +815,33 @@ func (h *Handle) runTurn(t *agents.Taken, lease *lifegate.Lease) {
 	if stream {
 		h.calls.Reset() // a turn boundary on a live connection: nothing from before it is open
 	}
-	res, err := cl.CallWritten("session/prompt", map[string]any{
+	var row userRow // the transcript row added at the write, for an input that can go back
+	res, err := cl.callAdmitted("session/prompt", map[string]any{
 		"sessionId": sid,
 		"prompt":    []map[string]any{{"type": "text", "text": t.In.Prompt}},
-	}, 0, func() {
+	}, 0, func() bool {
+		if mark.Free() {
+			return true
+		}
+		if !stream {
+			return mark.Stands()
+		}
+		var ok bool
+		row, ok = h.buf.addUserTurnIf(t.In.Prompt, mark.Stands)
+		return ok
+	}, func() {
 		written = true
 		// The runtime has the input now. A write that fails keeps the lease (the deferred release)
 		// until the entry is requeued below, so a move never snapshots it in neither place.
 		lease.Release()
 		h.received(t, cl, sid)
 	}) // no timeout — a turn runs as long as it runs
+	if errors.Is(err, errNotAdmitted) {
+		return h.putBack(t, mark)
+	}
+	if errors.Is(err, errNothingWritten) && row != (userRow{}) {
+		h.buf.retract(row) // the same input can be sent again, and must not show twice
+	}
 	if stream {
 		h.calls.Reset()
 		h.buf.FlushAsst() // close the open assistant turn: ACP has no turn_ended notification
@@ -855,6 +893,32 @@ func (h *Handle) runTurn(t *agents.Taken, lease *lifegate.Lease) {
 		}
 		h.setState(agents.TurnCompleted)
 	}
+	return false
+}
+
+// putBack takes back the turn whose prompt was not written because mark did not stand: the input
+// stays queued unless the member stopped it or the handle is detached, and then reports true. The
+// turn ends in the same critical section as the input returns: a stop in between would take the
+// queued input for one behind a running turn, and let it go out later.
+func (h *Handle) putBack(t *agents.Taken, mark agents.SendMark) (waits bool) {
+	// Not a turn's end: nothing ran, so nothing is reported as finished.
+	status.Persist(h.slotSid, "idle")
+	h.mu.Lock()
+	back := h.q.PutBack(t, h.q.StopPending(), h.detached)
+	st := agents.TurnCancelled
+	if back {
+		st = agents.TurnQueued
+		h.pumping, h.running = false, false
+		h.wait.Start(&h.mu, t.ID(), mark, h.resumePumpLocked)
+	}
+	h.stopping = false
+	if !h.alive {
+		st = h.state // what took the handle down says what it is
+	}
+	h.state = st
+	h.mu.Unlock()
+	h.emit(agents.Event{Kind: "turn_state", TurnState: st})
+	return back
 }
 
 // received is the moment the runtime counts as holding t: session/prompt is on the child's
@@ -878,6 +942,10 @@ func (h *Handle) Interrupt(opts agents.InterruptOpts) (agents.InterruptResult, e
 	// runs. h.running alone also covers the pump's tail after a taken entry was cancelled or
 	// removed, when the runtime has no turn.
 	out := h.q.Interrupt(opts, h.q.Head() != nil)
+	if h.wait.Gone(h.q) {
+		h.idleIfEmptyLocked()
+		h.resumePumpLocked()
+	}
 	return out.Result, errors.Join(out.Err, h.stopLocked(out.Head))
 }
 
@@ -931,7 +999,13 @@ func (h *Handle) deliverStop(cl *Client, sid string) error {
 func (h *Handle) RemoveQueued(id string) (agents.QueueItem, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.q.Remove(id)
+	item, err := h.q.Remove(id)
+	// The head can have left although Remove answers an error: a pause's drop took its file first.
+	if h.wait.Gone(h.q) {
+		h.idleIfEmptyLocked()
+		h.resumePumpLocked()
+	}
+	return item, err
 }
 
 // DismissDiscard drops a kept discard (decision 4).
@@ -1244,4 +1318,14 @@ func (h *Handle) callbacks() Callbacks {
 		OnRequest: h.onServerRequest,
 		OnNotify:  h.hooks.OnNotify,
 	}
+}
+
+// idleIfEmptyLocked lands a handle that reads as queued when the input it waited for has left the
+// queue without becoming a turn and nothing else is there.
+func (h *Handle) idleIfEmptyLocked() {
+	if h.state != agents.TurnQueued || h.running || h.q.Len() > 0 || h.q.Head() != nil {
+		return
+	}
+	h.state = agents.TurnCancelled
+	h.emit(agents.Event{Kind: "turn_state", TurnState: agents.TurnCancelled})
 }

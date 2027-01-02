@@ -19,6 +19,21 @@ type claim struct {
 	ID    string `json:"id"`
 	Day   string `json:"day,omitempty"`
 	Press string `json:"press,omitempty"`
+	// Sources: the claim is of the call for the MCP sources, the second of a summary.
+	Sources bool `json:"sources,omitempty"`
+}
+
+// sources is the claim of the call for the sources that stands in the way of a summary of day and
+// press: one a day, and one a press. By date and press and not by id, so that a conversation that
+// started over does not call again.
+func (c claims) sources(day, press string) (claim, bool) {
+	i := slices.IndexFunc(c, func(x claim) bool {
+		return x.Sources && (day != "" && x.Day == day || press != "" && x.Press == press)
+	})
+	if i < 0 {
+		return claim{}, false
+	}
+	return c[i], true
 }
 
 // claims are kept apart from the conversation, which starts over when it is damaged, drops its oldest
@@ -30,7 +45,7 @@ func (c claims) pressed(press string) bool {
 }
 
 func (c claims) day(day string) bool {
-	return day != "" && slices.ContainsFunc(c, func(x claim) bool { return x.Day == day })
+	return day != "" && slices.ContainsFunc(c, func(x claim) bool { return x.Day == day && !x.Sources })
 }
 
 func (k *Keeper) claimsPath() string { return filepath.Join(filepath.Dir(k.Path()), "claims.json") }

@@ -30,6 +30,9 @@ func routesOf(kind string) []string {
 	return nil
 }
 
+// RoutesOf is routesOf for a caller that holds a stored choice to it.
+func RoutesOf(kind string) []string { return routesOf(kind) }
+
 // checkRouteStatic is the part of the validation that needs no state. The Control Plane has
 // already run it over its snapshot; it runs again here because the snapshot may be older than
 // this Agent.

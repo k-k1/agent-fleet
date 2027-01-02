@@ -176,6 +176,10 @@ func HandleSessionDriver(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer releaseLaunch()
+	// From the stop to the relaunch the session is not running; its place under the member's limit
+	// is held so that no other start takes it. Never refused: the member asked.
+	place, _ := claimSessionPlace(m.Kind, name, false)
+	defer place.release()
 	// stop: bring the old driver down (single-writer exclusion, §2 — never leave two
 	// writers on one thread). The old runtime's route token goes with it; the relaunch mints
 	// its own.
@@ -214,6 +218,10 @@ func HandleSessionDriver(w http.ResponseWriter, r *http.Request) {
 		// Unguarded: the meta on disk still says Terminal until this launch succeeds, which the
 		// guard would read as a stale caller (switch_guard.go).
 		d := managedDrivers[m.Kind]
+		if err := forgetFinishedStop(name, true); err != nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, "write_failed", err.Error())
+			return
+		}
 		if _, err := mcpx.StartManagedSession(d, m); err != nil {
 			writeRuntimeErr(w, err)
 			return

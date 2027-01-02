@@ -3002,8 +3002,25 @@ const SCENES = [
       if (m) { m.style.height = "auto"; m.style.maxHeight = "none"; }
     })()`,
     // The rows render once the key probe answers but are usable only after the prefs load; the fieldset (not each input) is disabled until then, hence :disabled.
-    verify: `(() => { const sw = [...document.querySelectorAll('[data-testid="push-section"] .push-origins input[role="switch"]')]; return sw.length === 6 && sw.every((x) => x.checked && !x.matches(":disabled")); })()`,
+    verify: `(() => { const sw = [...document.querySelectorAll('[data-testid="push-section"] .push-origins input[role="switch"]')]; return sw.length === 10 && sw.every((x) => !x.matches(":disabled")) && sw.filter((x) => x.checked).length === 9; })()`,
     settle: 2500,
+  },
+  {
+    // The bell's notification center: the filter by group, and a project's name on its rows.
+    name: "notification-center",
+    guide: true,
+    stubEnv: { SHOT_NOTIFICATIONS: "1" },
+    clip: ".notification-panel",
+    pad: 0,
+    sections: FOCUS_TREE,
+    width: 1500,
+    height: 900,
+    layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
+    ready: `!!document.querySelector(".notification-wrap .notification-badge")`,
+    // The approvals button shares .notification-btn, so the bell is picked by its wrapper.
+    action: `(async () => { document.querySelector(".notification-wrap .notification-btn")?.click(); })()`,
+    verify: `(() => document.querySelectorAll(".notification-filter button").length === 4 && document.querySelectorAll(".notification-row").length >= 6)()`,
+    settle: 2000,
   },
   {
     // Settings › Read aloud with speech turned on: the switch and the voice group under it.

@@ -317,10 +317,10 @@ func (c ctxStore) PushDeliveryContext(ctx context.Context, mid string) (store.Pu
 	}
 	return c.memStore.PushDeliveryContext(ctx, mid)
 }
-func (c ctxStore) GetPushPrefs(ctx context.Context, mid string) ([]string, []string, error) {
+func (c ctxStore) GetPushPrefs(ctx context.Context, mid string) (store.PushPrefs, error) {
 	if c.stall == "prefs" {
 		<-ctx.Done()
-		return nil, nil, ctx.Err()
+		return store.PushPrefs{}, ctx.Err()
 	}
 	return c.memStore.GetPushPrefs(ctx, mid)
 }
@@ -700,7 +700,7 @@ func TestFailedPrefsReadStillPushes(t *testing.T) {
 func TestFailedPrefsSaveAnswers500AndChangesNothing(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	_, _, _ = f.st.PutPushPrefs(ctx, "m1", []string{"question"}, &[]string{"schedule"})
+	_, _ = f.st.PutPushPrefs(ctx, "m1", store.PushPrefsUpdate{OffKinds: &[]string{"question"}, OffOrigins: &[]string{"schedule"}})
 	f.st.prefsErr = errors.New("db down")
 	w := httptest.NewRecorder()
 	f.svc.PutPrefs(w, httptest.NewRequest("PUT", "/", strings.NewReader(`{"off":["answer-ready"],"offOrigins":["autorun"]}`)), "m1")
@@ -708,9 +708,9 @@ func TestFailedPrefsSaveAnswers500AndChangesNothing(t *testing.T) {
 		t.Fatalf("code %d", w.Code)
 	}
 	f.st.prefsErr = nil
-	k, o, _ := f.st.GetPushPrefs(ctx, "m1")
-	if len(k) != 1 || k[0] != "question" || len(o) != 1 || o[0] != "schedule" {
-		t.Fatalf("a failed save changed the stored prefs: %v %v", k, o)
+	got, _ := f.st.GetPushPrefs(ctx, "m1")
+	if len(got.OffKinds) != 1 || got.OffKinds[0] != "question" || len(got.OffOrigins) != 1 || got.OffOrigins[0] != "schedule" {
+		t.Fatalf("a failed save changed the stored prefs: %+v", got)
 	}
 }
 
@@ -762,5 +762,222 @@ func TestReleaseTokenBindsToTheLatestRegistration(t *testing.T) {
 	rel("") // an older Console sends no token: keys alone, as before
 	if held() != 0 {
 		t.Fatal("a release without a token must keep working")
+	}
+}
+
+// The defaults of #7683: a project's coordinator sends everything, the sessions below it only what
+// needs an answer until the member turns their finished turns on, and the Assistant is on.
+func TestProjectAndAssistantDefaults(t *testing.T) {
+	f := newFixture(t)
+	d := f.subscribe(t, "m1")
+	sent := func(n store.Notification) int {
+		before := f.count()
+		f.deliver(n)
+		return f.count() - before
+	}
+	for _, c := range []struct {
+		kind  string
+		child bool
+		want  int
+	}{
+		{"answer-ready", false, 1}, {"question", false, 1},
+		{"question", true, 1}, {"plan-approval", true, 1}, {"permission-request", true, 1},
+		{"answer-ready", true, 0},
+	} {
+		if got := sent(noteFrom(c.kind, "project", c.child)); got != c.want {
+			t.Errorf("project %s child=%v: sent %d, want %d", c.kind, c.child, got, c.want)
+		}
+	}
+	// Once a project switch was flipped, the own switches no longer reach a project's sessions.
+	f.st.offGroups = map[string][]string{"m1": {"project-child-set", "project-set"}}
+	_ = f.st.PutPushOffOrigins(context.Background(), "m1", []string{"own", "own-child"})
+	if sent(noteFrom("question", "project", false)) != 1 || sent(noteFrom("question", "project", true)) != 1 {
+		t.Error("an own switch silenced a project")
+	}
+	f.st.offGroups["m1"] = []string{"project-child", "project-child-set", "project-set"}
+	if sent(noteFrom("question", "project", true)) != 0 || sent(noteFrom("question", "project", false)) != 1 {
+		t.Error("project-child off does not cover exactly the sessions below")
+	}
+	n := noteFrom("answer-ready", "project", true)
+	n.OriginProject = "Fleet"
+	f.st.offOrigins, f.st.offGroups = nil, nil
+	f.st.onOrigins = map[string][]string{"m1": {"project-child-turns"}}
+	if sent(n) != 1 {
+		t.Fatal("the opt-in does not let the finished turn through")
+	}
+	if got := d.open(t, f.bodies[len(f.bodies)-1]); !strings.Contains(got, `"origin":"project-child"`) || !strings.Contains(got, `"project":"Fleet"`) {
+		t.Errorf("payload: %s", got)
+	}
+}
+
+func assistantNote(at time.Time) store.Notification {
+	return store.Notification{MembershipID: "m1", Kind: "assistant-message", TargetType: "assistant",
+		Payload: `{"text":"secret words"}`, CreatedAt: at.UTC().Format(time.RFC3339),
+		PushUntil: at.Add(time.Hour).UTC().Format(time.RFC3339)}
+}
+
+// The Assistant's message is pushed under its own switch, with no text of it, and not when it was
+// drained long after the hours it was allowed in.
+func TestAssistantMessagePush(t *testing.T) {
+	f := newFixture(t)
+	d := f.subscribe(t, "m1")
+	f.st.includeTxt = true
+	n := assistantNote(time.Now())
+	if !pushable(n, time.Now()) || pushable(assistantNote(time.Now().Add(-2*time.Hour)), time.Now()) {
+		t.Fatal("pushable")
+	}
+	f.deliver(n)
+	if f.count() != 1 {
+		t.Fatalf("sent %d", f.count())
+	}
+	if got := d.open(t, f.bodies[0]); !strings.Contains(got, `"origin":"assistant"`) || strings.Contains(got, "secret") {
+		t.Errorf("payload: %s", got)
+	}
+	f.st.offGroups = map[string][]string{"m1": {"assistant"}}
+	f.deliver(n)
+	if f.count() != 1 {
+		t.Fatal("pushed with the assistant switch off")
+	}
+}
+
+func TestPrefsAPIOptIns(t *testing.T) {
+	f := newFixture(t)
+	put := func(body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		f.svc.PutPrefs(w, httptest.NewRequest("PUT", "/", strings.NewReader(body)), "m1")
+		return w
+	}
+	if w := put(`{"setGroups":{"assistant":false,"project":true},"onOrigins":["project-child-turns"]}`); w.Code != 200 ||
+		!strings.Contains(w.Body.String(), `"offGroups":["assistant","project-set"],"onOrigins":["project-child-turns"]`) {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	// A Console from before the groups saves its whole origin list, without them: they stay.
+	if w := put(`{"off":[],"offOrigins":["schedule"]}`); !strings.Contains(w.Body.String(), `"offGroups":["assistant","project-set"]`) ||
+		!strings.Contains(w.Body.String(), `"onOrigins":["project-child-turns"]`) {
+		t.Fatalf("cleared: %s", w.Body)
+	}
+	// A save of one list leaves the others, kinds included.
+	put(`{"off":["question"]}`)
+	if w := put(`{"onOrigins":[]}`); !strings.Contains(w.Body.String(), `"off":["question"]`) {
+		t.Fatalf("an opt-in save changed the kinds: %s", w.Body)
+	}
+	if put(`{}`).Code != 400 || put(`{"offOrigins":["project"]}`).Code != 400 || put(`{"setGroups":{"own":false}}`).Code != 400 {
+		t.Fatal("accepted a body that saves nothing or a switch in the wrong list")
+	}
+	if put(`{"off":[],"onOrigins":["own"]}`).Code != 400 {
+		t.Fatal("accepted an unknown opt-in")
+	}
+	if put(`{"off":["assistant-message"]}`).Code != 400 {
+		t.Fatal("the Assistant has no kind switch")
+	}
+}
+
+// Until a project switch is flipped, the saved own switches hold for a project: off stays off.
+func TestProjectSwitchesFollowOwnUntilFlipped(t *testing.T) {
+	f := newFixture(t)
+	f.subscribe(t, "m1")
+	ctx := context.Background()
+	sent := func(kind string, child bool) int {
+		before := f.count()
+		f.deliver(noteFrom(kind, "project", child))
+		return f.count() - before
+	}
+	_ = f.st.PutPushOffOrigins(ctx, "m1", []string{"own"})
+	if sent("question", false) != 0 || sent("question", true) != 1 {
+		t.Error("the coordinator alone should follow own")
+	}
+	_ = f.st.PutPushOffOrigins(ctx, "m1", []string{"own-child"})
+	if sent("question", false) != 1 || sent("question", true) != 0 || sent("answer-ready", false) != 1 {
+		t.Error("the sessions below alone should follow own-child")
+	}
+	_ = f.st.PutPushOffOrigins(ctx, "m1", nil)
+	if sent("question", true) != 1 || sent("answer-ready", true) != 0 {
+		t.Error("own-child on should leave the finished-turn default")
+	}
+
+	put := func(body string) string {
+		w := httptest.NewRecorder()
+		f.svc.PutPrefs(w, httptest.NewRequest("PUT", "/", strings.NewReader(body)), "m1")
+		return w.Body.String()
+	}
+	// The answer shows what holds: the groups follow the own switches as they are saved.
+	if got := put(`{"offOrigins":["own"]}`); !strings.Contains(got, `"offOrigins":["own"],"offGroups":["project"]`) {
+		t.Fatalf("answer: %s", got)
+	}
+	if got := put(`{"offOrigins":[]}`); !strings.Contains(got, `"offGroups":[]`) {
+		t.Fatalf("own back on did not bring the project with it: %s", got)
+	}
+	// A flip detaches them: the coordinator on again while own stays off.
+	put(`{"offOrigins":["own","own-child"]}`)
+	put(`{"setGroups":{"project":true}}`)
+	if sent("question", false) != 1 || sent("question", true) != 0 {
+		t.Error("the flipped switch should hold on its own, the other still follow")
+	}
+	// The untouched switch of the row keeps following, whatever screen flipped its neighbour.
+	put(`{"offOrigins":["own"]}`)
+	if sent("question", false) != 1 || sent("question", true) != 1 {
+		t.Error("the switch below did not follow own-child back on")
+	}
+}
+
+// A stalled preference read still sends what needs an answer, and nothing an opt-in guards.
+func TestFailedPrefsReadKeepsTheOptIn(t *testing.T) {
+	f := newFixture(t)
+	f.subscribe(t, "m1")
+	f.st.prefsErr = errors.New("db down")
+	f.deliver(noteFrom("answer-ready", "project", true))
+	if f.count() != 0 {
+		t.Fatal("a finished turn below a coordinator was pushed without the opt-in being known")
+	}
+	f.deliver(noteFrom("question", "project", true))
+	if f.count() != 1 {
+		t.Fatal("the question was not pushed")
+	}
+}
+
+// A deadline the Agent named holds over the drain, the queue and the push service's own wait.
+func TestPushDeadline(t *testing.T) {
+	now := time.Now()
+	with := func(until string) store.Notification {
+		n := assistantNote(now.Add(-time.Hour))
+		n.PushUntil = until
+		return n
+	}
+	at := func(d time.Duration) string { return now.Add(d).UTC().Format(time.RFC3339) }
+	if !pushable(with(at(time.Minute)), now) || pushable(with(at(-time.Second)), now) || pushable(with("invalid"), now) {
+		t.Error("the named deadline is not what decides")
+	}
+	if pushable(with(""), now) {
+		t.Error("an Assistant's message without a deadline was pushable")
+	}
+	until := now.Add(2 * time.Minute)
+	if got := ttlUntil(until, now); got != 2*time.Minute {
+		t.Errorf("ttl %s", got)
+	}
+	if ttlUntil(time.Time{}, now) != pushTTL || ttlUntil(now.Add(500*time.Millisecond), now) != 0 {
+		t.Error("ttl bounds")
+	}
+	// Passed while waiting for a worker.
+	f := newFixture(t)
+	f.subscribe(t, "m1")
+	sub := f.st.subs[0]
+	f.svc.run(sendJob{membershipID: "m1", sub: sub, body: []byte("{}"), plain: []byte("{}"), queued: time.Now(), until: time.Now().Add(-time.Second)})
+	if f.count() != 0 {
+		t.Fatal("sent past the deadline")
+	}
+}
+
+// Two screens flip different switches: neither undoes the other with what it last showed.
+func TestGroupSavesAreSwitchBySwitch(t *testing.T) {
+	f := newFixture(t)
+	put := func(body string) string {
+		w := httptest.NewRecorder()
+		f.svc.PutPrefs(w, httptest.NewRequest("PUT", "/", strings.NewReader(body)), "m1")
+		return w.Body.String()
+	}
+	put(`{"setGroups":{"assistant":false}}`)
+	put(`{"offOrigins":["own-child"]}`)
+	if got := put(`{"setGroups":{"project":false}}`); !strings.Contains(got, `"offGroups":["assistant","project","project-child","project-set"]`) {
+		t.Fatalf("%s", got)
 	}
 }

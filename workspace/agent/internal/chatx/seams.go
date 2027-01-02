@@ -129,7 +129,7 @@ func safeBrowsePath(p string) (full, rel string, ok bool) {
 	return deps.SafeBrowsePath(p)
 }
 func maybePushOperatorReply(conv, reply string) { deps.MaybePushOperatorReply(conv, reply) }
-func stopArmedSession(name string) error        { return deps.StopArmedSession(name) }
+func stopArmedSession(name, arm string) error   { return deps.StopArmedSession(name, arm) }
 func sweepSpendCaps(now time.Time)              { deps.SweepSpendCaps(now) }
 
 // chatTurnUsageTag is the usage tag for one conversation turn. ChatConversation is a type

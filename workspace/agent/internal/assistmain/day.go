@@ -203,8 +203,14 @@ func RunDay(ctx context.Context) {
 		case <-t.C:
 		case <-agentKeeper.wake:
 		}
+		if !agentKeeper.mayStart(ctx) {
+			continue
+		}
 		if err := agentKeeper.Morning(ctx); err != nil {
 			log.Printf("assistant: the summary of the morning: %v", err)
+		}
+		if err := agentKeeper.Resume(ctx); err != nil {
+			log.Printf("assistant: the sources of the summary: %v", err)
 		}
 		if err := agentKeeper.Day(ctx); err != nil {
 			log.Printf("assistant: the day: %v", err)
@@ -234,6 +240,9 @@ func (k *Keeper) Day(ctx context.Context) error {
 	}
 	if k.draft != nil {
 		return k.finish(ctx) // no second call for it
+	}
+	if !k.mayUnasked(ctx, "") {
+		return nil // before the claim, which would take the events
 	}
 	in, v, err := k.claimDay(ctx)
 	if err != nil || len(in.facts) == 0 {
@@ -422,7 +431,7 @@ func (k *Keeper) finish(ctx context.Context) error {
 	}
 	k.draft = nil
 	if k.unheard(m) {
-		if err := k.Notify(m.ID); err != nil {
+		if err := k.Notify(m.ID, v.quietNext(now.In(d.in.zone))); err != nil {
 			k.unsent = append(k.unsent, unsent{m.ID, d.in.from})
 			return fmt.Errorf("message %s has no notification yet: %w", m.ID, err)
 		}

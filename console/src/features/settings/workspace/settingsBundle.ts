@@ -24,14 +24,29 @@
 //      with the same alias+instance). Deleting from an existing environment to move settings
 //      in is not worth the risk.
 
+import type { MsgKey } from "../../../lib/i18n/index.ts";
 export const BUNDLE_KIND = "agent-fleet-settings";
 import { isMachineWrittenSetting } from "../../../lib/settings/prefs.ts";
 import { validDuration, validExternalId, validRoleArn, validSessionName } from "./awsRoleChain.ts";
 
-export const BUNDLE_VERSION = 1;
+export const BUNDLE_VERSION = 2;
 
-export type SectionKey = "prefs" | "ssm" | "gcpProfiles" | "instructions";
-export const SECTION_KEYS: SectionKey[] = ["prefs", "ssm", "gcpProfiles", "instructions"];
+/** Text the member once sent, so a part of its own in a download (ADR 0160 decision 8). */
+export const LEARNED_PREFS = ["quickReplies", "quickRepliesPinned", "quickRepliesHidden", "launchHistory"] as const;
+
+export type SectionKey = "prefs" | "learned" | "ssm" | "gcpProfiles" | "instructions" | "workspace" | "notifications";
+export const SECTION_KEYS: SectionKey[] = ["prefs", "learned", "ssm", "gcpProfiles", "instructions", "workspace", "notifications"];
+
+/** The name of each part, as a message key. */
+export const CATEGORY = {
+  prefs: "backup.cat_prefs",
+  learned: "backup.cat_learned",
+  ssm: "backup.cat_ssm",
+  gcpProfiles: "backup.cat_gcp",
+  instructions: "backup.cat_instructions",
+  workspace: "backup.cat_workspace",
+  notifications: "backup.cat_notifications",
+} as const satisfies Record<SectionKey, MsgKey>;
 
 export interface SsmProfileEntry {
   label: string;
@@ -96,8 +111,9 @@ export interface GcpProfileEntry {
 }
 
 export interface InstructionsSection {
-  text: string;
-  enabled: boolean;
+  /** Absent when the file does not say it, which is not the same as saying nothing. */
+  text?: string;
+  enabled?: boolean;
   targets: Record<string, boolean>;
 }
 
@@ -106,6 +122,11 @@ export interface BundleSections {
   ssm?: SsmSection;
   gcpProfiles?: GcpProfileEntry[];
   instructions?: InstructionsSection;
+  learned?: Record<string, unknown>;
+  /** Workspace settings, by the id of the settings list. Shown by an import, never written. */
+  workspace?: Record<string, unknown>;
+  /** What is not pushed to the member's browsers. Never an address of one. Shown, never written. */
+  notifications?: { off: string[]; offOrigins: string[]; offGroups?: string[]; onOrigins?: string[] };
 }
 
 export interface SettingsBundle {
@@ -113,6 +134,12 @@ export interface SettingsBundle {
   version: number;
   exportedAt: string;
   sections: BundleSections;
+  /** Parts that could not be read, so that their absence is not taken for an empty one. */
+  unread?: SectionKey[];
+  /** Fields the secret scan left out. */
+  redacted?: string[];
+  /** Fields of a file that are missing or of the wrong type: never offered as a change. */
+  bad?: string[];
 }
 
 const str = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
@@ -233,9 +260,24 @@ export function toInstructionsSection(body: unknown): InstructionsSection {
   };
 }
 
-export function buildBundle(sections: BundleSections, exportedAt: string): SettingsBundle {
-  return { kind: BUNDLE_KIND, version: BUNDLE_VERSION, exportedAt, sections };
+export function buildBundle(
+  sections: BundleSections,
+  exportedAt: string,
+  notes: { unread?: SectionKey[]; redacted?: string[] } = {},
+): SettingsBundle {
+  return {
+    kind: BUNDLE_KIND,
+    version: BUNDLE_VERSION,
+    exportedAt,
+    sections,
+    ...(notes.unread?.length && { unread: notes.unread }),
+    ...(notes.redacted?.length && { redacted: notes.redacted }),
+  };
 }
+
+const record = (v: unknown): Record<string, unknown> | null =>
+  v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((e): e is string => typeof e === "string") : []);
 
 /** Export file name (af-settings-YYYYMMDD-HHmm.json). The time is local. */
 export function bundleFileName(at: Date): string {
@@ -264,10 +306,35 @@ type RawBundle = {
     ssm?: { profiles?: unknown; hosts?: unknown };
     gcpProfiles?: unknown;
     instructions?: { text?: unknown; enabled?: unknown; targets?: unknown };
+    learned?: unknown;
+    workspace?: unknown;
+    notifications?: unknown;
   };
+  unread?: unknown;
+  redacted?: unknown;
 };
 
 export type ParseError = "bad_json" | "bad_kind" | "bad_version" | "empty";
+
+// Each field on its own: a missing or mistyped one must not read as "empty" or "on", which the
+// screen would offer to write.
+function readInstructions(v: Record<string, unknown>, bad: string[], redacted: readonly string[]): InstructionsSection {
+  const out: InstructionsSection = { targets: {} };
+  const missing = (field: string) => {
+    if (!redacted.includes(`instructions.${field}`)) bad.push(`instructions.${field}`);
+  };
+  if (typeof v.text === "string") out.text = v.text;
+  else missing("text");
+  if (typeof v.enabled === "boolean") out.enabled = v.enabled;
+  else missing("enabled");
+  const targets = record(v.targets);
+  if (!targets) missing("targets");
+  for (const [kind, on] of Object.entries(targets ?? {})) {
+    if (typeof on === "boolean") out.targets[kind] = on;
+    else bad.push(`instructions.targets.${kind}`);
+  }
+  return out;
+}
 
 /** Read the received JSON as a bundle. Failures come back as a reason code; the caller
  *  supplies the wording. */
@@ -281,7 +348,7 @@ export function parseBundle(text: string): { bundle: SettingsBundle } | { error:
   if (!raw || typeof raw !== "object" || raw.kind !== BUNDLE_KIND) return { error: "bad_kind" };
   // The version is deliberately not forward-compatible. Partially applying an unknown
   // version leaves the user with no way to tell what was imported and what was not.
-  if (raw.version !== BUNDLE_VERSION) return { error: "bad_version" };
+  if (raw.version !== 1 && raw.version !== BUNDLE_VERSION) return { error: "bad_version" };
   const src = raw.sections && typeof raw.sections === "object" ? raw.sections : {};
   const sections: BundleSections = {};
   if (src.prefs && typeof src.prefs === "object" && !Array.isArray(src.prefs)) {
@@ -296,16 +363,62 @@ export function parseBundle(text: string): { bundle: SettingsBundle } | { error:
   if (Array.isArray(src.gcpProfiles)) {
     sections.gcpProfiles = src.gcpProfiles as GcpProfileEntry[];
   }
-  if (src.instructions && typeof src.instructions === "object") {
-    const t = src.instructions.targets;
-    sections.instructions = {
-      text: typeof src.instructions.text === "string" ? src.instructions.text : "",
-      enabled: src.instructions.enabled !== false,
-      targets: t && typeof t === "object" && !Array.isArray(t) ? (t as Record<string, boolean>) : {},
-    };
+  const redacted = strings(raw.redacted);
+  const bad: string[] = [];
+  const ins = record(src.instructions);
+  if (ins) sections.instructions = readInstructions(ins, bad, redacted);
+  if (raw.version >= 2) {
+    const learned = record(src.learned);
+    const workspace = record(src.workspace);
+    const noti = record(src.notifications);
+    if (learned) sections.learned = learned;
+    if (workspace) sections.workspace = workspace;
+    if (noti) sections.notifications = { off: strings(noti.off), offOrigins: strings(noti.offOrigins), ...(Array.isArray(noti.offGroups) && { offGroups: strings(noti.offGroups) }), ...(Array.isArray(noti.onOrigins) && { onOrigins: strings(noti.onOrigins) }) };
   }
-  if (!sections.prefs && !sections.ssm && !sections.gcpProfiles && !sections.instructions) return { error: "empty" };
-  return { bundle: { kind: raw.kind, version: raw.version, exportedAt: str(raw.exportedAt), sections } };
+  if (Object.keys(sections).length === 0) return { error: "empty" };
+  const unread = strings(raw.unread).filter((k): k is SectionKey => (SECTION_KEYS as string[]).includes(k));
+  return {
+    bundle: {
+      kind: raw.kind,
+      version: raw.version,
+      exportedAt: str(raw.exportedAt),
+      sections,
+      ...(unread.length && { unread }),
+      ...(redacted.length && { redacted }),
+      ...(bad.length && { bad }),
+    },
+  };
+}
+
+/** One of the copies the Agent made (settingsbackup's File) as a bundle, so that a restore and an
+ *  import are one screen. A session can write the folder: nothing in it is taken as checked. */
+export function parseCopy(text: string): { bundle: SettingsBundle } | { error: ParseError } {
+  let raw: Record<string, unknown> | null;
+  try {
+    raw = record(JSON.parse(text));
+  } catch {
+    return { error: "bad_json" };
+  }
+  const prefs = record(raw?.prefs);
+  if (!raw || !prefs) return { error: "bad_kind" };
+  if (raw.version !== 1) return { error: "bad_version" };
+  const sections: BundleSections = { prefs };
+  const redacted = strings(raw.left_out)
+    .filter((e) => e.startsWith("secret_scan:"))
+    .map((e) => e.slice("secret_scan:".length));
+  const bad: string[] = [];
+  const ins = record(raw.instructions);
+  if (ins) sections.instructions = readInstructions(ins, bad, redacted);
+  return {
+    bundle: {
+      kind: BUNDLE_KIND,
+      version: BUNDLE_VERSION,
+      exportedAt: str(raw.at),
+      sections,
+      ...(redacted.length && { redacted }),
+      ...(bad.length && { bad }),
+    },
+  };
 }
 
 // --- Import (personal settings) -------------------------------------------------
@@ -539,7 +652,7 @@ export function summarizeBundle(b: SettingsBundle): BundleSummary {
     profiles: s.ssm?.profiles.length ?? 0,
     hosts: s.ssm?.hosts.length ?? 0,
     gcpProfiles: s.gcpProfiles?.length ?? 0,
-    instructionBytes: s.instructions ? utf8Bytes(s.instructions.text) : 0,
+    instructionBytes: s.instructions ? utf8Bytes(s.instructions.text ?? "") : 0,
     instructions: !!s.instructions,
   };
 }

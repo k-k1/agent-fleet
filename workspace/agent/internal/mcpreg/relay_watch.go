@@ -87,6 +87,9 @@ type respWatch struct {
 	// not one it can hold (its client speaks an older revision). elicitAsked: the server then sent
 	// the client an elicitation request (a JSON-RPC request with an id) on the stream.
 	guardElicit bool
+	// fromSource: the caller is the Assistant's sources, which are told a confirmation was asked
+	// for in the form they read as one.
+	fromSource  bool
 	elicitAsked bool
 	// events counts the events dispatched so far; pending holds the bytes of the event being read,
 	// which a guarded copy withholds until the event is complete.
@@ -348,10 +351,14 @@ func (w *respWatch) refuseElicitation(rw http.ResponseWriter, flush func(), why 
 		text = "Agent Fleet: the MCP server's answer was too large to check for a confirmation request; the call was not completed"
 		w.outcome = outcomeUnknown
 	}
-	msg, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": w.id, "result": map[string]any{
+	result := map[string]any{
 		"isError": true,
 		"content": []any{map[string]any{"type": "text", "text": text}},
-	}})
+	}
+	if w.fromSource && why != refuseUndecidable {
+		result["resultType"] = "input_required"
+	}
+	msg, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": w.id, "result": result})
 	_, _ = rw.Write([]byte("event: message\ndata: " + string(msg) + "\n\n"))
 	flush()
 }

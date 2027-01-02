@@ -16,7 +16,7 @@ When enabled, a running session can start another session, delegate a task to it
 | Enable "Starting sessions from sessions" in Settings. | Sessions started afterward can launch child sessions. |
 | Ask to delegate work (e.g., "have a codex session write the tests in parallel"), or let the parent decide. | Starts a child session in a new worktree and informs you of the purpose. |
 | Answer the child's question, permission, and plan cards. | The child sends one result message to its parent when finished. |
-| Delete or archive unneeded child sessions. | Before its final turn, the parent lists any remaining child sessions and their state. |
+| Delete or archive unneeded child sessions; the parent can archive the ones that finished. | Before its final turn, the parent lists any remaining child sessions and their state. |
 
 To send a short note between existing sessions without delegating a full task, see [Let sessions message each other](messages.md).
 
@@ -103,8 +103,8 @@ A parent can start a child in the working directory of another child it createdâ
 
 | Role | Allowed | Not allowed |
 |---|---|---|
-| Parent | List its own children, read recent output, stop immediately, schedule an end-of-turn stop, resume a stopped child, rename a child | Add prompts to a child, answer question/plan/permission cards for the user, delete or archive a child |
-| Child | Execute the task delegated by the parent | Start its own child sessions (grandchildren) |
+| Parent | List its own children, read recent output, stop immediately, schedule an end-of-turn stop, resume a stopped child, rename a child, archive a finished child | Add prompts to a child, answer question/plan/permission cards for the user, delete a child or restore an archived one |
+| Child | Execute the task delegated by the parent; [in a project](#three-levels-in-a-project), a repository session starts workers | Start its own child sessions (grandchildren), except as that repository session |
 | User | All actions, including deleting and archiving children | â€” |
 
 - An instruction passed to a child **never replaces user approval**. When a permission prompt or user-only decision occurs, the child pauses and waits for the user.
@@ -131,10 +131,47 @@ A parent can start a child in the working directory of another child it createdâ
 
 - **Child sessions continue running after the parent ends.** Because the parent is instructed to list remaining children and their states before its final turn, check that list when a parent finishes.
 - A parent session started by [memo auto-run](../chat/memo-auto-run.md) behaves like any other parent: the auto-run stays open while its children work, and all children are stopped when the run ends.
-- Only the user can delete or archive a child session. Deleting or archiving frees that count toward **Children per session**.
+- Only the user can delete a child session. Deleting or archiving frees that count toward **Children per session**.
 - Stopping a child alone does not free the count. It is freed only when deleted, manually archived, or automatically archived after the retention period ([Stop and resume a session](../sessions/stop-resume.md#leave-a-session-stopped)).
+- **The parent can archive a child it started** once that child has finished ([below](#a-parent-archives-a-finished-child)).
 - Each child is an independent agent process that consumes workspace memory and counts against your usage allowance for that agent.
 - In **Settings â†’ Agent usage**, child session consumption is reported separately under **Started by a session** and is not rolled into the parent's totals.
+
+## Three levels in a project
+
+Outside projects a session you started may have children, and they start none. A [project](../sessions/projects.md) has one level more, and the depth is fixed:
+
+| Level | Does |
+|---|---|
+| Coordinator | Settles the work across repositories: order, dependencies, the overall report |
+| Repository session | A session the coordinator started into the project. It looks after one repository and may start sessions |
+| Worker | A session a repository session started. It implements, reviews or checks, and starts none |
+
+- The session list and the project pane label a repository session, and each worker with the repository session it works under.
+- A repository session has the same **Children per session** limit as any session; its workers take none of the coordinator's slots.
+- Each level steers, stops and archives only what it started. The coordinator sees its workers' states in its child list.
+- A repository session with children that are not archived cannot be archived by the coordinator: cleaning up goes from the bottom.
+- The [cap on starts](#a-parent-archives-a-finished-child) counts the whole tree. Write to the coordinator to count again; a message to another session of the tree does not. With no coordinator, start one from the project and write to it.
+- A worker that runs in a repository of the project belongs to the project, and a pause reaches it.
+- A fork or a moved copy of a repository session or a worker starts nothing, and a recreated repository session stays one. Without the coordinator's record (you deleted it) a repository session starts no more.
+- After you replace the coordinator, the repository sessions keep starting workers. The new coordinator did not start them, so it cannot steer or archive them; their starts count on the new one, which takes over the count.
+
+## A parent archives a finished child
+
+A parent frees a slot without you by archiving a child it started. The conversation, the working copy and the branch are kept. The parent cannot restore it; you can, from the archived sessions, where the row says which session archived it.
+
+The parent stops the child first. The Agent refuses while the child:
+
+- is running, or is not known to have finished its last turn;
+- waits for you (a question, a plan, a permission, a handoff you have not taken) or has input queued;
+- is locked against deletion, has sessions of its own that are not archived, or is a project's coordinator;
+- was restored by you after its parent archived it.
+
+A Managed child (a `codex` reviewer, for example) has no process of its own to look at. It counts as finished when it was stopped while idle after an ended turn; one stopped in the middle of a turn, or before this version of the Agent, stays yours to archive.
+
+**Restoring** a child makes it count toward **Children per session** again, even when that puts the parent over the limit; the parent then starts no more until the count is below it.
+
+**A cap on starts.** A parent may start at most 30 sessions since you last wrote to it yourself. Archiving does not lower the count, and it is kept across a restart, a fork and a recreate. Your own message to the parent (in the Console, or through a connected chat) starts it again; messages from other sessions, watches, `/mcp`, queues and schedules do not.
 
 ## Related
 

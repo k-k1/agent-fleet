@@ -198,3 +198,8 @@ Agent に届く前に CP が 413 で断っていた。Agent は設定値を 128 
 
 `POST /projects/pause`・`/lift`・`/resume`・`/take-up` は、本文のハッシュで署名した印を必須とする。セッションは、一時停止を終わらせることも、
 止めてあるものを動かすこともできない。ルートの一覧は `workspace/agent/internal/memberorigin/signed_routes.txt` にある。
+
+## 追記 2027-01-02: ファイルからの設定の復元（[0160](0160-settings-links-backup-assistant.ja.md) 決定 9）
+
+`POST /settings-restore` は印を必須にします。本人のみの設定とエージェントへの指示を書くため、メンバーの操作とセッションのリクエストを区別する必要があります。
+ルートの一覧は `workspace/agent/internal/memberorigin/signed_routes.txt` です。

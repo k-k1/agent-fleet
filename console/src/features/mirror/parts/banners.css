@@ -73,6 +73,30 @@ suggestions, and the collapsed compaction summary left in the transcript (.mirro
   opacity: 1;
 }
 /* Compaction summary in the transcript: a collapsed disclosure (closed by default). */
+/* A rule across the chat where one conversation of the session ended. */
+.mirror-reset {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 14px 16px;
+  color: var(--muted);
+  font-size: var(--fs-12);
+}
+.mirror-reset .mr-label {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0 6px;
+  min-width: 0;
+}
+.mirror-reset::before,
+.mirror-reset::after {
+  content: "";
+  flex: 1 1 24px;
+  border-top: 1px solid var(--border);
+}
 .mirror-compact {
   margin: 6px 16px;
   border: 1px solid var(--border);
@@ -179,4 +203,13 @@ suggestions, and the collapsed compaction summary left in the transcript (.mirro
 .mirror-route-switch .rs-cache,
 .mirror-route-switch .rs-credits {
   margin: 4px 0 0;
+}
+
+.mirror-reset-note {
+  margin: 0 32px;
+  font-size: 0.85em;
+  color: var(--muted);
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

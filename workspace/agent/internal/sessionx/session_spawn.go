@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -34,7 +35,9 @@ import (
 var spawnInflight = struct {
 	mu sync.Mutex
 	n  map[string]int
-}{n: map[string]int{}}
+	// starts counts the creates in flight by the root whose count they were added to (startsRoot).
+	starts map[string]int
+}{n: map[string]int{}, starts: map[string]int{}}
 
 // countChildren returns how many sessions this parent CREATED and still hold a slot.
 //
@@ -75,7 +78,10 @@ func countChildren(parent string) int {
 // twice: a parent with one child and one launch in flight reads as three, and the next
 // legitimate create is refused against a fleet that does not exist yet. The launch is the slow
 // part (tmux, a worktree), so that window is not small.
-func reserveSpawnSlot(parent string) error {
+//
+// The start is counted on the parent's meta here, before anything is launched, so that neither a
+// failed write nor an Agent that dies after the child exists leaves it uncounted.
+func reserveSpawnSlot(parent string) (*spawnSlot, error) {
 	spawnInflight.mu.Lock()
 	defer spawnInflight.mu.Unlock()
 	// Read the limit here, not once at startup: it is a user setting now (Settings > Agents >
@@ -83,18 +89,54 @@ func reserveSpawnSlot(parent string) error {
 	// decision 6 refuses to have.
 	// Read under the same lock retire's wait takes, so a create either sees the mark and is
 	// refused, or is counted before retire looks for creates in flight.
+	// Judged again under the lock: the parent's record can have gone, or the parent been archived,
+	// since the create was let in.
+	cur, state := session.ReadMetaState(parent)
+	if state == session.MetaUnreadable {
+		return nil, fmt.Errorf("セッション %s の記録を読めないため、子セッションを作れません", parent)
+	}
+	// Only an archive a parent decided: one by the member is answered further on, by its own checks.
+	if state == session.MetaOK && cur.Archived && cur.ArchivedBy != "" {
+		return nil, errors.New("このセッションはアーカイブされているため、子セッションを作れません")
+	}
+	if state == session.MetaOK {
+		if ref := spawnDepthRefusal(parent); ref != nil {
+			return nil, errors.New(ref.Message)
+		}
+	}
 	if m, ok := session.ReadMeta(parent); ok && isRetired(m) {
-		return errors.New("このセッションは retire 済みのため、子セッションを作れません（Console で再開すると解除されます）")
+		return nil, errors.New("このセッションは retire 済みのため、子セッションを作れません（Console で再開すると解除されます）")
+	}
+	key := parent
+	if m, ok := session.ReadMeta(parent); ok {
+		key = startsKey(m)
+		have, err := startsOf(key)
+		if err != nil {
+			return nil, fmt.Errorf("子セッションの起動回数を読めませんでした: %w", err)
+		}
+		if err := spawnStartsRefusal(have, key, parent); err != nil {
+			return nil, err
+		}
 	}
 	limit := session.SpawnChildLimit()
 	if have := countChildren(parent) + spawnInflight.n[parent]; have >= limit {
-		return fmt.Errorf("このセッションは既に子セッションを %d 本持っています（上限 %d）。"+
-			"list_child_sessions で状態を確かめ、不要な子は利用者に Console での削除・アーカイブを頼んでください"+
+		return nil, fmt.Errorf("このセッションは既に子セッションを %d 本持っています（上限 %d）。"+
+			"list_child_sessions で状態を確かめ、終わった子は archive_child_session でアーカイブしてください。"+
+			"それ以外の不要な子は利用者に Console での削除・アーカイブを頼んでください"+
 			"（%s）",
 			have, limit, stoppedChildSlotNote())
 	}
+	slot := &spawnSlot{parent: parent, starts: key}
+	counted, err := addStarts(key, 1)
+	if err != nil {
+		return nil, fmt.Errorf("子セッションの起動回数を記録できませんでした: %w", err)
+	}
+	slot.counted = counted
+	if counted {
+		spawnInflight.starts[key]++
+	}
 	spawnInflight.n[parent]++
-	return nil
+	return slot, nil
 }
 
 // stoppedChildSlotNote says when a stopped child drops out of the child count on its own, for the refusal
@@ -127,7 +169,11 @@ func stoppedTTLPhrase(d time.Duration) string {
 // either way.
 type spawnSlot struct {
 	parent string
+	// starts is the key of the count this create's start is on (startsKey).
+	starts string
 	done   bool
+	// counted says that this create's start was added to that count.
+	counted bool
 }
 
 // publish writes the child's meta and hands the slot back **in one critical section**.
@@ -159,6 +205,11 @@ func (s *spawnSlot) release() {
 	}
 	spawnInflight.mu.Lock()
 	defer spawnInflight.mu.Unlock()
+	if !s.done && s.counted { // no child came of it: give the start back
+		if _, err := addStarts(s.starts, -1); err != nil {
+			log.Printf("give back a start of %s: %v", s.starts, err)
+		}
+	}
 	s.releaseLocked()
 }
 
@@ -167,6 +218,11 @@ func (s *spawnSlot) releaseLocked() {
 		return
 	}
 	s.done = true
+	if s.counted {
+		if spawnInflight.starts[s.starts]--; spawnInflight.starts[s.starts] <= 0 {
+			delete(spawnInflight.starts, s.starts)
+		}
+	}
 	if spawnInflight.n[s.parent] <= 1 {
 		delete(spawnInflight.n, s.parent)
 		return
@@ -209,7 +265,10 @@ func handOverSpawnLineage(name string) {
 		if !session.InUnattendedChain(*old) {
 			return false
 		}
-		old.OriginSession = ""
+		if old.RepositorySessionOf != "" {
+			old.NoticeProject = old.RepositorySessionOf
+		}
+		old.OriginSession, old.RepositorySessionOf = "", ""
 		return true
 	})
 }
@@ -265,10 +324,11 @@ func spawnDepthRefusal(parent string) *SpawnRefusal {
 		return &SpawnRefusal{Status: 409, Code: "spawn_unknown_parent",
 			Message: fmt.Sprintf("起動元のセッション %q が見つかりません", parent)}
 	}
-	if session.InUnattendedChain(m) {
+	if session.InUnattendedChain(m) && repositorySessionOf(m) == "" {
 		return &SpawnRefusal{Status: 409, Code: "spawn_depth",
-			Message: fmt.Sprintf("このセッション自身が %s に起こされた子なので、さらに子は起こせません。"+
-				"作業を分けたいときは propose_session_handoff で利用者に引き継ぎを提案してください", m.OriginSession)}
+			Message: fmt.Sprintf("このセッション自身が %s に起こされた子なので、さらに子は起こせません"+
+				"（起こせるのは、プロジェクトのまとめ役が起こしたリポジトリ担当だけで、その下の作業役は起こせません）。"+
+				"作業を分けたいときは、起こした親に頼むか、propose_session_handoff で利用者に引き継ぎを提案してください", m.OriginSession)}
 	}
 	return nil
 }

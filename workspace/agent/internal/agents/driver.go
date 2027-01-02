@@ -48,14 +48,20 @@ type TurnInput struct {
 	// input whose outcome somebody waits for, because a steer without a clear answer has none and is
 	// repeated from the queue.
 	OwnTurn bool
+	// Draft names what the text was drafted from, nil for text nobody drafted (draftlapse.go).
+	Draft *DraftRef
 
 	// queuedAt is when a held input was first queued, kept across a restart (heldpeers.go).
 	queuedAt time.Time
 	// restored marks a held input DeliverHeld sends again after a restart.
 	restored bool
+	// kept marks an input held whatever its origin says (TurnQueue.CommitKeeping).
+	kept bool
 	// onDisk: the input's held file was written. Whoever removes it first owns the input: the
 	// queue's Commit (it runs) or a drop (it is reported as not run), never both.
 	onDisk bool
+	// judged answers for the draft while JudgeDraftAhead is in force.
+	judged *bool
 }
 
 // ScheduleRef identifies one scheduled run: the schedule and the slot it fired for (RFC 3339).

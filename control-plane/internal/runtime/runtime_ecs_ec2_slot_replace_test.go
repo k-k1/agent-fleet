@@ -159,7 +159,7 @@ func TestECSEC2FreeReservedSlotIsNeverPlacedOn(t *testing.T) {
 	h.ec2.setInstanceTag("i-res", ec2TagSlotReplace, time.Now().UTC().Format(time.RFC3339))
 	h.ec2.addHomeVolume("vol-1", "M-1", "af-ws-acme-alice", "ap-northeast-1a")
 
-	p, err := h.rt.placeHome(ctx)
+	p, err := h.rt.placeHome(ctx, 0)
 	if err != nil {
 		t.Fatalf("placeHome: %v", err)
 	}
@@ -440,7 +440,7 @@ func TestECSEC2ReplacementSlotIsProtectedWhileTheOldHomeIsReleased(t *testing.T)
 		h.ec2.instances["i-new1"].State = &ec2types.InstanceState{Name: ec2types.InstanceStateNameRunning}
 		h.ec2.mu.Unlock()
 		h.ci.registered["i-new1"] = true
-		p, err := bob.placeHome(ctx)
+		p, err := bob.placeHome(ctx, 0)
 		if err != nil {
 			t.Errorf("Bob's placeHome: %v", err)
 			return
@@ -509,7 +509,7 @@ func TestECSEC2ReservationDuringPlacementIsHonoured(t *testing.T) {
 				}
 			}
 
-			p, err := h.rt.placeHome(ctx)
+			p, err := h.rt.placeHome(ctx, 0)
 			if err != nil {
 				t.Fatalf("placeHome: %v", err)
 			}
@@ -552,7 +552,7 @@ func TestECSEC2CleanupThatCannotRetireTheReplacementKeepsTheLinkAndTheRetryAdopt
 				}
 			case "terminate and reserve both fail":
 				h.ec2.terminateErr = errors.New("UnauthorizedOperation")
-				h.ec2.createTagsErr = map[string]error{ec2TagSlotReplace: errors.New("RequestLimitExceeded")}
+				h.ec2.createTagsErr = map[string]error{ec2TagSlotRetire: errors.New("RequestLimitExceeded")}
 			}
 
 			if err := h.rt.Start(ctx); err == nil {
@@ -667,7 +667,7 @@ func TestECSEC2PendingReplacementIsNotPlacedOnForAnotherMember(t *testing.T) {
 			}
 			bob := h.rt.siblingFor(h.ec2.addHomeVolume("vol-bob", "M-2", "af-ws-acme-bob", "ap-northeast-1a"))
 
-			if p, err := bob.placeHome(ctx); err == nil && p.instanceID == "i-new1" {
+			if p, err := bob.placeHome(ctx, 0); err == nil && p.instanceID == "i-new1" {
 				t.Fatal("Bob was placed on Alice's pending replacement i-new1")
 			}
 			if got := attachedInstance(h.ec2.volumes["vol-bob"]); got == "i-new1" {
@@ -698,7 +698,7 @@ func TestECSEC2StaleReplacementLinkDoesNotHoldASlot(t *testing.T) {
 			}
 			h.ec2.addHomeVolume("vol-1", "M-1", "af-ws-acme-alice", "ap-northeast-1a")
 
-			p, err := h.rt.placeHome(ctx)
+			p, err := h.rt.placeHome(ctx, 0)
 			if err != nil {
 				t.Fatalf("placeHome: %v", err)
 			}
@@ -972,7 +972,7 @@ func TestECSEC2ReplacementUnknownToTheCleanupIsAdoptedByTheRetry(t *testing.T) {
 	hideNewSlot(h, -1, false)
 	notFound := errors.New("InvalidInstanceID.NotFound")
 	h.ec2.terminateErr = notFound
-	h.ec2.createTagsErr = map[string]error{ec2TagSlotReplace: notFound}
+	h.ec2.createTagsErr = map[string]error{ec2TagSlotRetire: notFound}
 	if err := h.rt.Start(ctx); err == nil {
 		t.Fatal("Start succeeded with a slot nobody could read")
 	}

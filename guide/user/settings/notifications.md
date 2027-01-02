@@ -9,15 +9,27 @@ English | [日本語](notifications.ja.md)
 
 Receive notifications when a session is waiting for your input, when a pull request is ready to merge, and on other lifecycle events. For each notification kind, you can independently configure the unread dot, OS desktop notifications, and read-aloud announcements.
 
+## Read the notification center
+
+The bell on the top bar keeps the last 7 days of notifications. The row under its title shows "**All**", "**Sessions**", "**Projects**" or the "**Assistant**" alone, each with its own unread count.
+
+![The notification center: the buttons "All", "Sessions", "Projects" and "Assistant" with their unread counts, above rows of which a project's start with the project's name](../../assets/notification-center-en-light.webp)
+
+- A project's notification, from its coordinator or a session below it, starts with the project's name.
+- "**Sessions**" holds everything that is neither a project's nor the Assistant's, workspace notices included.
+- With "**Sessions**", "**Projects**" or "**Assistant**" chosen, "**Mark all as read**" marks the rows on screen and nothing else. With "**All**" it marks every notification.
+- For each of the three, the list holds the 50 newest notifications and up to 50 unread ones, in order of time. Unread ones past those appear as you mark the shown ones read.
+
 ## Set up notifications
 
 Open **⚙ Settings → "Notifications"**. The "**What each notification does**" table lists one row per notification kind.
 
-![The "Notifications" tab of Settings: the "Allow desktop notifications" button, the "Session voice notifications" switch, and a table with "Unread dot", "OS notification" and "Read aloud" switches for each kind of notification](../../assets/settings-notifications-en-light.webp)
+![The "Notifications" tab of Settings: the "Allow desktop notifications" button, the "Session voice notifications" switch, the "Sessions" and "Projects" buttons, and a table with "Unread dot", "OS notification" and "Read aloud" switches for each kind of notification](../../assets/settings-notifications-en-light.webp)
 
 1. Select "**Allow desktop notifications**" and approve the browser permission prompt. This button appears only if the browser has not requested permission yet.
 2. To receive spoken announcements, turn on "**Session voice notifications**".
 3. Toggle the three switches for each kind in the table. All switches are on by default.
+4. To set a project's sessions apart, choose "**Projects**" above the table. A switch you have not changed there follows the one under "**Sessions**", except "**Turn finished (below the coordinator)**", which starts off: the coordinator collects those results.
 
 | Column | When on | Scope |
 |---|---|---|
@@ -79,14 +91,20 @@ Web Push notifications reach your phone or computer even when the Console is clo
 | You | Sessions you started directly and the child sessions they start. |
 | Auto-run | Sessions started by an auto-run and the child sessions they start. |
 | Schedule | Sessions started by a schedule and the child sessions they start. |
+| Projects | "**Coordinator**": the project's coordinator. "**Sessions below it**": everything it started, at any depth. |
+| Assistant | "**Its messages**": the messages the [Assistant](../chat/assistant.md#see-what-waits-for-you) writes by itself, within its quiet hours and daily limit. |
 
-![The "Push to this device" section of Settings, shown with this device not yet enabled and no devices listed: the "Push notifications on this device" switch, the "Send a push for" switches by kind, and under "Send a push for sessions started by" a row each for You, Auto-run and Schedule with "The session" and "Sessions it starts" switches](../../assets/settings-push-origins-en-light.webp)
+![The "Push to this device" section of Settings, shown with this device not yet enabled and no devices listed: the "Push notifications on this device" switch, the "Send a push for" switches by kind, and under "Send a push for sessions started by" a row each for You, Auto-run, Schedule, Projects and Assistant with their switches](../../assets/settings-push-origins-en-light.webp)
 
-- A push notification is sent only when both its kind switch and its origin switch are enabled. All kind and origin switches are on by default, while per-device activation is controlled separately in step 2.
+- A push notification about a session is sent only when both its kind switch and its origin switch are enabled; the Assistant has its origin switch only. All kind and origin switches are on by default except "**Their finished turns too**", while per-device activation is controlled separately in step 2.
+- Below a coordinator, only what needs an answer is pushed: a finished turn is not, because the coordinator collects the result. Turn on "**Their finished turns too**" in the "**Projects**" row to get those as well.
+- Each of the two switches in the "**Projects**" row follows your "**You**" row until you flip that switch: "**Coordinator**" follows "**The session**", and "**Sessions below it**" follows "**Sessions it starts**".
+- A push about the Assistant carries no text of its message, and none reaches your device once its quiet hours have begun. The daily limit counts a message when it is made, not when your device receives it, so one from late yesterday can arrive today. It needs a Workspace that is as new as this feature; an older one keeps the message in the notification center only.
+- After you archive a project's coordinator, its repository sessions and their workers stay in "**Projects**"; other sessions it started count under "**You**".
 - For example, turning off "**Sessions it starts**" under "**Auto-run**" keeps notifications from the auto-run session itself while suppressing notifications from reviewer child sessions it starts.
-- Push notifications from an auto-run or a schedule prefix the title with a label such as `Auto-run · ` or `Scheduled · `; notifications from child sessions also add `Child · `. Sessions you start directly carry no prefix.
+- Push notifications from an auto-run or a schedule prefix the title with a label such as `Auto-run · ` or `Scheduled · `; notifications from child sessions also add `Child · `. A project's carry the project's name, and the Assistant's `Assistant · `. Sessions you start directly carry no prefix.
 - Kind and origin switches are stored on the server and apply across all your devices. Enabling or disabling push on this device affects only this device.
-- Tapping a push notification opens the corresponding session in the Console.
+- Tapping a push notification opens the corresponding session in the Console; one from the Assistant opens the Assistant.
 - Sessions currently open in the Console on another device do not generate push notifications. The Console reports the active screen approximately every 20 seconds, and each report remains valid for 45 seconds.
 - By default, a push notification shows the session name and event type. Tenant administrators can allow question excerpts as well (see below).
 - "**Devices**" lists all devices registered for push. Select "**Remove**" to stop sending push notifications to a device; signing out of the Console also stops push on that browser.

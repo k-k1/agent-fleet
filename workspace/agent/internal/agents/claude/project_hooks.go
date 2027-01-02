@@ -17,12 +17,28 @@ const (
 	ProjectPartSize = 9000
 	// ProjectParts is how many hooks a coordinator has, one for each part. The block's own limits keep
 	// it within them (TestTheLargestBlockFitsTheHooks).
-	ProjectParts = 8
+	ProjectParts = 10
+	// ProjectGuardSubcommand is the agent subcommand that refuses a coordinator's edit of a
+	// repository file.
+	ProjectGuardSubcommand = "session-project-guard"
+	// projectGuardTools are claude's tools that edit a file.
+	projectGuardTools = "Edit|Write|MultiEdit|NotebookEdit"
+	// projectGuardTimeout bounds the seconds an edit waits for the guard; past it claude goes on.
+	projectGuardTimeout = 10
 )
 
-// withProjectHooks adds the hooks to a session's `--settings`. They are not in settings.json: only a
-// coordinator has something to present, and every other session would run them for nothing.
-func withProjectHooks(settings string) string {
+// withProjectHooks adds the hooks of a project role to a session's `--settings`: the block after a
+// compaction or a reset, and for a coordinator (guarded is its name) the refusal of an edit. They are
+// not in settings.json: every other session would run them for nothing, and a fault in the guard would
+// reach all of them.
+//
+// pending is the launch of a conversation a reset started and that does not hold the block yet: to
+// claude it is a "startup" with no log, and a "resume" with one.
+func withProjectHooks(settings, guarded string, pending bool) string {
+	sources := "compact|clear"
+	if pending {
+		sources += "|startup|resume"
+	}
 	var doc map[string]any
 	if json.Unmarshal([]byte(settings), &doc) != nil {
 		return settings
@@ -32,7 +48,15 @@ func withProjectHooks(settings string) string {
 		list = append(list, map[string]any{"type": "command",
 			"command": fmt.Sprintf("%s %s %d", session.ShellQuote(paths.ConfigExePath()), ProjectHookSubcommand, i)})
 	}
-	doc["hooks"] = map[string]any{"SessionStart": []any{map[string]any{"matcher": "compact", "hooks": list}}}
+	hooks := map[string]any{"SessionStart": []any{map[string]any{"matcher": sources, "hooks": list}}}
+	if guarded != "" {
+		// `|| true`: exit 2 refuses the call, and an Agent from before the guard answers an unknown
+		// subcommand with it. A refusal is on stdout with exit 0.
+		guard := map[string]any{"type": "command", "timeout": projectGuardTimeout,
+			"command": fmt.Sprintf("%s %s %s || true", session.ShellQuote(paths.ConfigExePath()), ProjectGuardSubcommand, session.ShellQuote(guarded))}
+		hooks["PreToolUse"] = []any{map[string]any{"matcher": projectGuardTools, "hooks": []any{guard}}}
+	}
+	doc["hooks"] = hooks
 	b, err := json.Marshal(doc)
 	if err != nil {
 		return settings

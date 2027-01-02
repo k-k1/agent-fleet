@@ -175,7 +175,16 @@ export interface Session {
   };
   /** It is the project's current coordinator. */
   coordinator?: boolean;
+  /** A coordinator started it into its project: it looks after a repository and may start workers. */
+  repositorySession?: boolean;
+  /** For a project's worker: the repository session it runs under, by title. */
+  workerOf?: string;
+  /** A repository session whose project lets it merge now. */
+  mayMerge?: boolean;
   /** The projects whose last pause, now over, still holds back messages or watches of it. */
+  /** claude's last change of conversation: "pending" while the Agent still tries to save it, "lost"
+   *  when it was lost and the session shows the conversation from before it. */
+  conversationUnsaved?: "pending" | "lost";
   heldByPause?: string[];
   /** On an archived row: it, or a session above it, belongs to a project. */
   underProject?: boolean;

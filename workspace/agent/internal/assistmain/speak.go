@@ -80,8 +80,18 @@ func (k *Keeper) shown(messages []Message) []Message {
 		v = Voice{NoExtracts: true, hides: hides{Off: allSources}}
 	}
 	out := slices.Clone(messages)
+	var now map[string]bool
+	if slices.ContainsFunc(out, func(m Message) bool { return m.Found != nil && len(m.Found.Proposals) > 0 }) {
+		now, _ = k.usable() // what cannot be told has lapsed
+	}
 	for i := range out {
 		out[i].Zone, out[i].Covers = "", nil
+		if f := out[i].Found; f != nil {
+			out[i].Found = lapse(*f, now, v.hides, k.Now())
+			if at, err := time.Parse(time.RFC3339, out[i].At); f.State == SaidWriting && (err != nil || k.Now().Sub(at) > findFor) {
+				out[i].Found.State = SaidFailed
+			}
+		}
 		if out[i].lost(k.Now()) {
 			out[i].Said = &Said{State: SaidFailed}
 		}
@@ -116,11 +126,11 @@ func (k *Keeper) Message(id string) (Message, error) {
 }
 
 // due says whether a summary is to be written: the day's own, or the one press asks for. day is set
-// for the first alone, and a press before it takes its place. Before summaryHour the day has none of its
+// for the first alone, and a press before it takes its place. Before hour the day has none of its
 // own, unless there never was one: the view shows the last. Today's counts for a day that ended
 // meanwhile: yesterday's summary has no place after it. So does tomorrow's, for a member who travelled
 // west. A press writes nothing beside a summary that is being written.
-func (r record) due(asked, now time.Time, press string) (day string, due bool) {
+func (r record) due(asked, now time.Time, press string, hour int) (day string, due bool) {
 	day = asked.Format(time.DateOnly)
 	taken := []string{day, now.Format(time.DateOnly), asked.AddDate(0, 0, 1).Format(time.DateOnly)}
 	summary := func(m Message) bool { return m.Kind == KindSummary }
@@ -131,7 +141,9 @@ func (r record) due(asked, now time.Time, press string) (day string, due bool) {
 		}
 		return slices.Contains(taken, day)
 	}
-	if (asked.Hour() >= summaryHour || !slices.ContainsFunc(r.Messages, summary)) &&
+	// By the instant and not by the clock's hour, as the run of the morning: where summer time ends, the
+	// clock can read an earlier hour again after the day's hour has come.
+	if (!asked.Before(summaryStart(asked, hour)) || !slices.ContainsFunc(r.Messages, summary)) &&
 		!slices.ContainsFunc(r.Messages, func(m Message) bool { return summary(m) && ofDay(m) }) {
 		return day, true
 	}
@@ -157,7 +169,7 @@ func (r record) pressed(press string) bool {
 }
 
 // due is a first look without the lock, so that the extracts are read only for a summary.
-func (k *Keeper) due(at time.Time, press string) bool {
+func (k *Keeper) due(at time.Time, press string, hour int) bool {
 	rec, err := k.load()
 	claims, err2 := k.claims()
 	if err != nil || err2 != nil {
@@ -166,7 +178,7 @@ func (k *Keeper) due(at time.Time, press string) bool {
 	if rec.pressed(press) || claims.pressed(press) {
 		press = ""
 	}
-	_, due := rec.due(at, k.Now().In(at.Location()), press)
+	_, due := rec.due(at, k.Now().In(at.Location()), press, hour)
 	return due
 }
 
@@ -200,7 +212,11 @@ type material struct {
 	from string
 	zone *time.Location
 	// morning is set for the summary that nobody asked for.
+	// asked: the member's own request led here. Without it the call passes mayUnasked.
+	asked   bool
 	morning bool
+	// date of the summary, for a morning one.
+	date string
 }
 
 // allowed reports whether v lets this call go to to.
@@ -285,6 +301,13 @@ func (k *Keeper) compose(ctx context.Context, to chatx.Destination, pressed bool
 			if now, known := k.To(); !known || now != to { // the collection can take long too
 				return errors.New("it would go somewhere else now")
 			}
+		}
+		summaryDay := ""
+		if in.morning {
+			summaryDay = in.date
+		}
+		if !in.asked && !k.mayUnasked(ctx, summaryDay) { // before the lock, which it takes
+			return errors.New("nobody asked, and the Assistant may not write by itself now")
 		}
 		unlock, err := k.lock()
 		if err != nil {

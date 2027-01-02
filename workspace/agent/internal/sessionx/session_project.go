@@ -37,6 +37,8 @@ type projectPrompt struct {
 	// Block is the text about the project, "" for a task it must not stand in front of.
 	Block string `json:"block,omitempty"`
 	Task  string `json:"task,omitempty"`
+	// Reset is the block a reset composed (blockForNewThread).
+	Reset *resetPromptBlock `json:"reset,omitempty"`
 	// Files are the attachments the prompt was sent with.
 	Files []string `json:"files,omitempty"`
 	// Attempts counts the deliveries begun. Until the first, the prompt waits for its
@@ -45,12 +47,22 @@ type projectPrompt struct {
 	// Spawn is the session whose create_session started this one, "" for a launch by the member. Its
 	// envelope stays in front of the block (SpawnEnvelope).
 	Spawn string `json:"spawn,omitempty"`
+	// Opening says that Task is the Agent's own (projectx.CoordinatorOpening), not the member's words:
+	// a member can write the same sentence.
+	Opening bool `json:"opening,omitempty"`
 	// Replaces is the coordinator the member saw and wants replaced by this session, "" for none.
 	Replaces string `json:"replaces,omitempty"`
 	// Doubt: an attempt before the last one ended with no known outcome. The session's state tells
 	// of the last one only, which can have been refused before anything was sent. Read it with
 	// mayHaveArrived. It is written with every repeat, false included.
 	Doubt *bool `json:"doubt,omitempty"`
+	// Draft is the Assistant's suggestion Task was drafted from, checked again by every delivery.
+	Draft *DraftRef `json:"draft,omitempty"`
+}
+
+type resetPromptBlock struct {
+	From  string `json:"from"`
+	Block string `json:"block"`
 }
 
 var projectPrompts = fstore.JSON[projectPrompt](paths.AgentStateDir, "session-project-prompt", ".json")
@@ -80,8 +92,11 @@ func (p projectPrompt) prompt(kind string, managed bool) string {
 
 // source is the badge of the prompt in the mirror.
 func (p projectPrompt) source() string {
-	if p.Spawn != "" {
+	switch {
+	case p.Spawn != "":
 		return TurnSourceSpawn
+	case p.Opening:
+		return TurnSourceNotice // the Agent's words, not the member's
 	}
 	return ""
 }
@@ -109,10 +124,16 @@ func WireProjectPrompts() {
 		if strings.HasPrefix(id, projectPromptIDPrefix) {
 			go noteProjectPromptTaken(name, id) // the caller can hold a driver's lock
 		}
+		if strings.HasPrefix(id, draftPromptIDPrefix) {
+			go noteDraftPrompt(name, session.InitialPromptDelivered)
+		}
 	}
 	agents.OnInputNotTaken = func(name, id string, unsent bool) {
 		if strings.HasPrefix(id, projectPromptIDPrefix) {
 			go noteProjectPromptNotTaken(name, id, unsent)
+		}
+		if unsent && strings.HasPrefix(id, draftPromptIDPrefix) {
+			go noteDraftPrompt(name, session.InitialPromptFailed)
 		}
 	}
 }
@@ -204,8 +225,12 @@ func HandleProjectLaunch(w http.ResponseWriter, r *http.Request) {
 	req.projectID = req.ProjectID
 	task := strings.TrimSpace(req.InitialPrompt)
 	req.InitialPrompt = ""
+	opening := req.Coordinator && task == "" && !req.ProjectFiles
+	if opening {
+		task = projectx.CoordinatorOpening
+	}
 	if task != "" || req.ProjectFiles {
-		p := projectPrompt{ID: newProjectPromptID(), Project: req.ProjectID, Replaces: req.CoordinatorReplaces, Block: block, Task: task}
+		p := projectPrompt{ID: newProjectPromptID(), Project: req.ProjectID, Replaces: req.CoordinatorReplaces, Block: block, Task: task, Opening: opening, Draft: req.AssistantDraft}
 		if slashCommand.MatchString(task) {
 			p.Block = ""
 		}
@@ -248,7 +273,11 @@ func UndeliveredProjectPrompt(m session.Meta) (path string, data []byte, err err
 }
 
 // RemoveProjectPrompt drops a deleted session's stored first prompt.
-func RemoveProjectPrompt(name string) { projectPrompts.Remove(name) }
+func RemoveProjectPrompt(name string) {
+	noteStore.Remove(name)
+	projectPrompts.Remove(name)
+	repositoryBlocks.Remove(name)
+}
 
 func newProjectPromptID() string {
 	var b [8]byte
@@ -265,13 +294,22 @@ func (p projectPrompt) injection(text string, managed bool) injectedPrompt {
 	return in
 }
 
+// memberTask is the task the member wrote, "" when the Agent supplied its own: that one is not
+// recorded or mirrored as the member's words.
+func (p projectPrompt) memberTask() string {
+	if p.Opening {
+		return ""
+	}
+	return p.Task
+}
+
 // noteProjectPrompt records the composed text for the mirror, before it is sent. A Managed
 // driver takes the files beside the text; a Terminal prompt names them in it.
 func noteProjectPrompt(name string, p projectPrompt, text string, managed bool) {
 	if p.Block != "" {
 		storeInjection(name, p.injection(text, managed))
 	}
-	if p.Task != "" && p.Spawn == "" { // the edge from a parent is the birth itself (noteCreateOrigin)
+	if p.memberTask() != "" && p.Spawn == "" { // the edge from a parent is the birth itself (noteCreateOrigin)
 		fleetgraph.RecordInstruct("user", name, "", p.Task)
 	}
 }
@@ -423,6 +461,10 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
 		return
 	}
+	if draftHolds(p.Draft) != nil {
+		writeDraftLapsed(w)
+		return
+	}
 	if p.Attempts == 0 {
 		if err := p.attach(m, q.Files); err != nil {
 			httpx.WriteErr(w, http.StatusBadRequest, "project_prompt_bad_file", err.Error())
@@ -503,7 +545,12 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 	text := p.prompt(m.Kind, managed)
 	noteProjectPrompt(name, p, text, managed)
 	if !managed {
-		deliverProjectPromptFn(name, text, raised)
+		if p.Draft != nil {
+			// Typing waits for the runtime, which takes long enough for the record to change.
+			deliverDraftPromptFn(name, text, raised, func() error { return draftHolds(p.Draft) })
+		} else {
+			deliverProjectPromptFn(name, text, raised)
+		}
 		httpx.WriteJSON(w, http.StatusAccepted, projectDeliverWire{Session: name, State: session.InitialPromptPending, MayDuplicate: p.mayHaveArrived()})
 		return
 	}
@@ -517,13 +564,13 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 	// The id names this attempt, so the driver drops a repeat of it and not one the member asks for.
 	awaitOutcome(m, p)
 	held, refuse := sendProjectPrompt(m, agents.TurnInput{Prompt: text, Attachments: p.Files,
-		ClientMessageID: p.messageID(), OwnTurn: true, Origin: turnOrigin(p.source(), p.Spawn)})
+		ClientMessageID: p.messageID(), OwnTurn: true, Draft: p.Draft, Origin: turnOrigin(p.source(), p.Spawn)}, p.Draft)
 	if refuse != nil {
 		settleInitialPrompt(name, raised, session.InitialPromptFailed)
 		refuse(w)
 		return
 	}
-	if p.Task != "" && p.Spawn == "" {
+	if p.memberTask() != "" && p.Spawn == "" {
 		mirrorUserInputAsync(name, p.Task)
 	}
 	// Accepted is not arrived: a stop can drop it from the queue, and the runtime can refuse the
@@ -539,7 +586,7 @@ func HandleProjectDeliver(w http.ResponseWriter, r *http.Request) {
 // sendProjectPrompt gives a Managed session its first prompt as a create does: a stop-after-turn
 // armed at the launch is for this very turn, so it stays, which /input would take for new work.
 // refuse writes the answer when nothing was sent.
-func sendProjectPrompt(m session.Meta, in agents.TurnInput) (held bool, refuse func(http.ResponseWriter)) {
+func sendProjectPrompt(m session.Meta, in agents.TurnInput, draft *DraftRef) (held bool, refuse func(http.ResponseWriter)) {
 	if st := promptBlocker(m.Name); st != "" {
 		return false, func(w http.ResponseWriter) { writeBlockedErr(w, st, m.Kind) }
 	}
@@ -550,6 +597,11 @@ func sendProjectPrompt(m session.Meta, in agents.TurnInput) (held bool, refuse f
 		}
 	}
 	h, err := resumeManagedAs(d, m, true, true)
+	// After the resume and with nothing else before the input: starting a runtime takes long enough
+	// for the record a draft was made from to change.
+	if err == nil && draftHolds(draft) != nil {
+		return false, writeDraftLapsed
+	}
 	if err == nil {
 		if qs, ok := h.(agents.QueueingSender); ok {
 			held, err = qs.SendQueued(in)
@@ -572,7 +624,10 @@ func sendProjectPrompt(m session.Meta, in agents.TurnInput) (held bool, refuse f
 
 // deliverProjectPromptFn types the prompt in the background, as a create does. A variable so
 // that tests need no tmux.
-var deliverProjectPromptFn = deliverInitialPromptAsync
+var (
+	deliverProjectPromptFn = deliverInitialPromptAsync
+	deliverDraftPromptFn   = deliverGatedPromptAsync
+)
 
 // attach takes the uploads of the session, and nothing else: the paths go into the prompt.
 func (p *projectPrompt) attach(m session.Meta, files []string) error {

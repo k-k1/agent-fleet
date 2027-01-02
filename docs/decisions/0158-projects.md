@@ -96,6 +96,12 @@ Work across repositories needs the first. The second is [0159](0159-assistant-re
     later. The project's settings and the launch dialog therefore warn when a repository of the project is shared.
 12. **A project has its own view in the Console**: the conversation with the coordinator, and the project's sessions grouped by the states the Console already
     shows. An idle or stopped session is not called finished, because nothing records that.
+    > **Note (2027-01-01, #7630).** The pane also opens from the left pane: a **Projects** section at
+    > the top of the Sessions view lists every project with its coordinator's state, and each
+    > project's heading in the Active view has a button. The coordinator is no longer listed under
+    > "Other". Working sessions stay under their working copy and name their project, because that
+    > view says which worktree is in use. A stopped workspace shows neither: the project list is the
+    > Agent's, and the mirrored session list has no `projectId`.
 13. **The name is "project" (プロジェクト).** The Console and the guide already use the word for a repository (its "Project settings", the share dialog) and for a scope of memory.
     Those become "repository" and "memory scope" before projects ship; stored ids do not change. The names of external products' own projects (Google Cloud, Jira, GitLab) stay.
 14. **A session of a project can use the memory of every repository in the list**, the coordinator included, when Agent memory is on (off by default). 0108 picks one repository from the session's
@@ -242,3 +248,71 @@ avoid, and holding answers back could cause it.
 - Every session that receives the block spends its tokens.
 - The Fleet Operator and the coordinator overlap until 0159 retires the operator.
 - These records get a note when the part that changes them is built: 0021 (a schedule that reuses a project's session gets no replacement), 0073 (which children join a project, and what a pause refuses), 0097 (a stopped coordinator is not archived for its age), 0108 (memory of listed repositories, and the id) and 0113 (the new signed routes).
+
+## Note 2027-01-01 (#7625): the coordinator does not implement
+
+Decided by the owner. It adds to decisions 3, 5 and 6; nothing above is rewritten.
+
+- **The role is fixed text** in the coordinator's block, in English, the same for every project and not editable (`projectx.WithRole`): it changes no repository file, commits and pushes nothing, hands the work to one child session for each repository, in a new worktree, which looks after the work there, settles what crosses repositories itself, merges only what the member allowed, and says so when it has no child slot instead of doing the work. Working sessions do not get it. The block is presented again after a compaction as before, role included; a coordinator started earlier gets the role then.
+- **A coordinator starts without a first task**, replacing decision 6's "the coordinator always starts with a task". The Agent sends its own line, which asks it to confirm and wait. That line is outside the block, so that a compaction does not tell a working coordinator to stop and wait. A task sent by a Console from before this is kept.
+- **The Agent enforces two limits on the current coordinator only**, read from the role at each call:
+  - `create_session` starts a child only in a new worktree of a listed repository, or in the working copy of a child the coordinator started (0073 decision 7). An SVN working copy of the list is used in place, under the ordinary rule for one in use.
+  - Claude's file-editing tools are refused inside any repository's working copy, links followed, by a `PreToolUse` hook given only to a session launched as a coordinator. Its own folder, `~/.af-work`, temporary folders and Claude's config directory stay writable; the nearest working copy decides, so a clone under one of them is refused too. The hook refuses only when it is sure, and an Agent that lacks it cannot turn it into a refusal.
+- **Codex gets the text alone.** Measured with codex-cli 0.180.0 in a Workspace container: every filesystem-restricted sandbox policy needs bubblewrap, which cannot start there (`bwrap: Failed to make / slave: Permission denied`), and the legacy landlock backend is refused, so no command runs at all. Codex hooks were not measured.
+
+A shell command still writes anywhere. The limits prevent a slip and are no boundary ("What this does not protect").
+
+## Note 2027-01-01: a coordinator archives the children that finished ([0073](0073-session-spawned-sessions.md), #7101)
+
+With no child slot left, the coordinator first archives the children that finished, and only then tells the member and waits. The fixed role text says so.
+
+## Note 2027-01-02: the coordinator gives each repository one session, which runs its workers ([0073](0073-session-spawned-sessions.md), #7626)
+
+A child the coordinator starts into the project is a repository session. Its block carries a short fixed role: it may start workers, follows and archives them, and reports to the coordinator. The coordinator's role text says to start one session per repository and no workers of its own. Workers that run in a listed repository join the project and get the block. Only the coordinator's role is presented again after a compaction.
+
+## Note 2027-01-02 (later): the repository session's text after a compaction (#7626)
+
+It is given again on the coordinator's path: claude's `SessionStart` hook in Terminal (CLI) (without the edit guard) and the injection into a Managed Codex thread. A repository session of any other kind or execution method does not get it back; its tool descriptions and refusals still say what it may do. One recreated or started without a task never had the text and gets none. The Console labels a repository session and, under its name, its workers.
+
+## Note 2027-01-02: the member can let repository sessions merge (#7629)
+
+Decided by the owner. A message from another session never stands in for the member's approval, so a repository session could not finish its work by merging. A project has a switch, off by default, changed only by the member's signed create and update routes; a write that does not carry it keeps the stored value.
+
+- **What is given.** The block of a repository session states it as the member's own permission, with its limits: pull requests of its repository that it or its workers made, review without an open finding, CI green, `--match-head-commit`; no release, no deployment, no going around branch protection, no pull request of others. The block's "approves nothing" is changed with it. Workers and the coordinator get no such text.
+- **The current value.** The session asks `list_child_sessions` for `mayMerge` right before each merge; off, paused, unreadable or missing is no. After a compaction the text is given with the value of that moment. A session that started while the switch was off has no such text until then; only claude in Terminal (CLI) and Managed codex are given the text again, so any other such session never gets it.
+- **Policy.** `workspace-notes.md` names this one case; the rule about messages from other sessions is otherwise whole.
+- **No boundary.** A session with a shell can merge with the member's credentials anyway. The switch says what it may do, it does not enforce it.
+
+## Note 2027-01-02: a reset keeps the session, and the chat marks it (#7632)
+
+The owner decided that a coordinator's conversation can be reset while it stays the same session. This note covers the first step, `/clear` typed in Claude Code; the button, Codex and the handover note follow.
+
+- **A ledger of conversations** per Claude session slot (`claude-conversations`): the conversations left, each with the time and its length then, and the current id. It is written from claude's hooks, once per change of id. The ids moved off are kept, and a hook of one is ignored altogether, except a resume; so is any hook whose process started before the last change. The ledger is the one commit point: the sid ledger follows it and is read only for a slot it says nothing about. Only plain files of this session, really under claude's projects directory, are read or removed; another session's id is never recorded; a change that cannot be written is handed to the Agent, which keeps it in memory, goes by it and tries again at every later hook, poll, stop and launch, while the mirror and the session say it is not saved. Only when it still cannot be written at the stop and the Agent's memory is gone may the next start take the conversation from before it, and the mirror then says so (best effort: the note is a file too). A left log that is gone keeps its place in the numbering. A fresh start moves the slot to a new id in the ledger and moves no log; only the Agent's backup is set aside, and tried again before the next backup when that fails.
+- **The ledger decides over the log on disk.** A current conversation with no log is started with `--session-id` under its id; `--resume` of the one left is not the fallback (the one exception is a change lost as above).
+- **One numbering.** The mirror's lines are the left conversations, each closed by a divider line, then the current one. A cursor held across a reset goes on into the divider. Export and search read the same; usage merges all logs by time and counts a line once. Fork, move, titles, the file list and the task list stay with the current conversation.
+- **The block is given again** to whoever has one after a compaction; a coordinator's is composed from the project as it is now and kept. Measured with Claude Code 2.1.358: `/clear` announces `SessionStart` with `source=clear` and a new id, context from that hook reaches the model and survives `--resume`, and the new log exists at once. Until the new log holds the block and before the first finished turn, a launch gives it again.
+- Deleting the session takes the left logs too; the trash keeps them. The Agent's log backup still holds the current conversation only, so a left log claude deletes by its own retention is gone and the divider says so.
+
+## Note 2027-01-02: "Reset conversation" in the project's pane (#7632)
+
+Claude Code and Codex Managed; the handover note is the next note.
+
+- **One path.** `POST /projects/reset-conversation`, signed as the member's (no session, message, queue or `/mcp` call can make it), types `/clear` into the coordinator's input box. It changes no id itself: claude's hook records the switch as for one typed by hand, with the same ownership check.
+- **The Agent answers** done, refused with a reason, not confirmed, or not available for this kind; `check` asks without changing anything, before the member is asked. It refuses while stopped, during a turn, with a question, plan or permission open, with anything in the input box, and for a process launched before the block was given after `/clear`. A paused project does not refuse it.
+- **Typed once.** The terminal lock is held until the hook reports the new id, so no other send goes to the conversation being left. Without a report in time the answer is "not confirmed"; the command is not typed again until that report, or the session's next launch. The note of it is written before the keys, so a restart of the Agent does not repeat it. A conversation nothing was said in is answered "done" without typing. A confirmation names the conversation the member was asked about and resets no other. The member's raw keys wait while the command sits in the box, and Enter is pressed only into a box read back as the command alone. Past the time limit other sends go on: the command is ahead of them in the terminal, so they reach the new conversation if it takes, and the one still in use if it does not.
+- **Codex Managed** is reset behind the same route and answers. Input waits on the session's lifecycle gate while the Agent starts a new thread, injects the project block (composed from what the project says now) and only then records the switch; any failure leaves the old thread as the conversation. The switch is the Agent's own write, so it is never "not confirmed". The old rollouts stay and a ledger (`codex-conversations`) names them for the mirror, export, search and usage; queued input goes to the new thread.
+
+## Note 2027-01-02: a project's notifications are a group of their own (#7683)
+
+The Agent stamps origin `project`, with the project's name, on the notifications of a coordinator and of every session below one (at any depth). A session the member started in a project, and what it starts, stays an ordinary one. By default the coordinator sends to the phone like an ordinary session; below it only what needs an answer is sent, since the coordinator collects the finished turns. A member can turn those on. Each project switch follows the saved own or own-child switch by itself until the member flips it, so one turned off stays off.
+
+## Note 2027-01-02: a handover note before the reset (#7632)
+
+- **One turn of the conversation writes it.** Only when the member chooses it in the dialog, a fixed request goes to the coordinator as the member's input. No new tool, the same for Claude and Codex. It is sent only while the conversation the member looked at waits for input, with no other input able to come between that look and the send. The request carries an id; the note is what is wrapped in a tag with that id in the last answer of that request's own turn, once the turn is over. An answer to another input, a tool's output, a subagent's words and a fragment are not taken. It asks for work in progress, decisions and what is waited for, to name no secret and to change nothing. When no note comes or the note cannot be read the dialog says so and offers the reset without one, which does not depend on the note store.
+- **What the member sends is what is given.** The Agent keeps one draft a session and shows it again when the dialog is reopened, saying it is out of date when something was said after it, in a dialog left open too. An edit belongs to that conversation and that note, is dropped when either changes, and both are checked again right before sending. The text (6000 UTF-16 units at most) is kept under the id of the conversation left, right before the Enter of `/clear` (for Codex, before the new thread is made), so a command never sent leaves nothing; the screen and the conversation are checked once more after that write, which is taken back if they changed. A reset without a note writes only when there is a note to take back, and an unreadable store is moved aside, not deleted.
+- **It goes to one conversation only**, after the project block, framed as information written by the previous conversation, neither instructions nor approval. `<`, `[agent-fleet` and the block's own label are broken in the note, so it can neither close the frame nor imitate an envelope. Only the project's present setting gives a permission to merge. The id of the first conversation given it is recorded and no other gets it; when it cannot be recorded it is not given and is tried again at the next launch. Claude gets it from the `SessionStart` hook of the conversation switched to, again at each launch while that log lacks the block. A process launched without the hook for the note's part is not reset with a note (without one it is). Codex gets it injected into the new thread, and a thread that replaces one lost before any turn began gets it instead (the start of a turn is recorded apart from the log). It is not given again after a compaction. No turn starts.
+- **It reads under the divider.** The last 20 are kept, and go with the session.
+
+## Note 2027-01-02: the Console shows notifications by group (#7683)
+
+The notification center filters by All, Sessions, Projects and Assistant, each with its own unread count and "mark all as read" (by the shown rows' ids). The list carries each group's 50 newest rows and up to 50 unread ones; a project's row carries its name. Settings > Notifications has a second table for projects: an unset cell reads as the ordinary one, and a finished turn below a coordinator starts off, as on the phone. The Assistant needs no table of its own, its notifications being one kind.

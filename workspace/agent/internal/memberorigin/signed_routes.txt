@@ -45,8 +45,15 @@ POST /agents/memory/import/apply relay
 POST /agents/memory/snapshots relay
 POST /assistant/answer relay
 POST /assistant/hide relay
+POST /assistant/servers/allow relay
+POST /assistant/servers/stop relay
+POST /assistant/servers/switch relay
+POST /assistant/servers/words relay
+POST /assistant/sources/delete relay
+POST /assistant/sources/tools relay
 POST /assistant/main direct manager.signAssistantMain conditional
 POST /assistant/voice relay
+POST /assistant/voice direct manager.signAssistantVoice
 POST /assistant/start relay
 POST /connections/teams/confirm relay
 POST /connections/teams/confirm direct teamssignin.API.useSignIn
@@ -60,12 +67,16 @@ POST /work-items/comment direct workitemsrv.API.Comment
 POST /work-items/merge direct workitemsrv.API.Merge
 PUT /env/ui-prefs relay refused
 POST /env/ui-prefs/edit relay conditional
+POST /user-notes/edit relay
+POST /settings-backup relay
+POST /settings-restore relay
 POST /projects/create relay
 POST /projects/delete relay
 POST /projects/deliver relay
 POST /projects/launch relay
 POST /projects/lift relay
 POST /projects/pause relay
+POST /projects/reset-conversation relay
 POST /projects/resume relay
 POST /projects/take-up relay
 POST /projects/update relay

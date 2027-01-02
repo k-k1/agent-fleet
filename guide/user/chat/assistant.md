@@ -33,7 +33,7 @@ What could not be checked is listed under "**Not fully known**". The reload butt
 
 | Message | When |
 |---|---|
-| Daily summary | At about 08:00 in your time zone while the workspace runs, or else when you first open the pane after that. Before 08:00 you see the previous summary, if there is one. It names up to three things and how many more there are. |
+| Daily summary | At about 08:00 in your time zone, or the hour you choose, while the workspace runs, or else when you first open the pane after that. Before that hour you see the previous summary, if there is one. It names up to three things and how many more there are. |
 | Message during the day | When something happens: failed checks or a conflict, a pull request that is ready to merge, a sign-in that ended, a failed turn, or a session that has waited for you for 15 minutes. At most five a day, and none from 22:00 to 08:00, unless you change that. |
 | "**New summary**" | When you press it. |
 
@@ -59,6 +59,41 @@ What could not be checked is listed under "**Not fully known**". The reload butt
 
 What you hid is left out of new messages, of "**To do**" and of what a model is given from then on. It stands behind the link "**1 hidden**" (with the number) at the end of "**To do**", where "**Show again**" brings it back. A message that is already in the conversation stays readable.
 
+### Turn on an MCP server
+
+The Assistant can read MCP servers, such as a calendar, a mailbox or a ticket system, for its summaries. You turn a server on and say what you want from it; the Assistant chooses what to read. A tenant administrator has to [allow sources](../../admin/assistant-sources.md) first, and the server needs the "**Assistant**" target in Settings → "**MCP servers**", signed in if it asks.
+
+1. Open Settings → "**Assistant**", "**MCP sources**".
+2. Read who the server's tool descriptions, your text and what is read are sent to, then set the server's switch to "**On**". It is then read without asking each time.
+3. Under "**What do you want from it?**", write what you are after in your own words, and press "**Save**". You can leave it empty.
+4. Wait while it chooses, usually about a minute. What it chose appears under "**What is read**".
+5. It is read when the next daily summary is made. Press "**Read now**" to have a new summary made at once.
+
+| What you see | What it means and does |
+|---|---|
+| A line under "**What is read**" | One read, described by the model, with when it last ran. "**Details**" shows the tool and the arguments as they are kept: date placeholders are filled in at each read, and long text is cut. |
+| "**Stop**" | That tool is not read or chosen again until you press "**Read again**". |
+| "**Tools that do not say whether they only read**" | These are left out. Turn one on only if you know that it changes nothing: Agent Fleet cannot check that. When the tool changes, you are asked again. |
+| "**Off**" | Your consent is withdrawn and the reads chosen for the server stop. A source saved with the earlier form is not one of them until a choice was made for the server: delete it to stop it at once. |
+| "**Agree and turn on again**" | The server's definition or the model it is sent to has changed, so the chosen reads stop until you agree again. |
+
+- The model is asked to choose lists and searches only, and it never sees what a read returned. Agent Fleet refuses tools that declare they write, but it cannot tell from a definition whether a read opens a single item. Use a sign-in that reaches no more than you want read.
+- At most three reads are chosen for a server, and one summary makes at most ten of the chosen reads. Sources saved with the earlier form are counted apart.
+- A server that runs in your workspace, or is sent a key in a header, is read only when a new summary is asked for, never for the daily summary.
+- Sources saved with the earlier form, where you entered the tool and its arguments, are listed under "**Saved with the earlier form**". They are read until a choice is made for their server, and you can delete them.
+
+### What your MCP sources returned
+
+With MCP sources, the daily summary and "**New summary**" also show what they returned, in the conversation and under "**From your sources**" in "**To do**".
+
+- A source that was not read or stopped is named with the reason.
+- A suggestion is the model's own. Its one action is "**Open the launch dialog**": you choose where to start (a repository, a project, your home directory or a new space) and see the part of the record the model was given beside the drafted first prompt. Read and edit the prompt, then start. The first prompt holds the draft and a link to the source, never the source's text.
+- A draft stops working when its record changed, when that cannot be checked, or when its source is off, deleted or stopped. The dialog says so and keeps what you typed, so that you can copy it.
+- A drafted prompt takes no attached files, is not kept in the prompt history and cannot be saved as a memo. If the session starts but the prompt is not sent, your text is shown on the Assistant pane for you to copy.
+- When no model can write about them, new records are listed as they are.
+- "**Later**" and "**Not needed**" work here too. "**Not needed**" holds until the record changes. For a result without ids, it holds only while the whole result stays the same.
+- A link is offered only for an http or https address, and shows its host.
+
 ### Choose what it writes and looks at
 
 Under **⚙ Settings → Assistant**, while the workspace is running:
@@ -66,6 +101,8 @@ Under **⚙ Settings → Assistant**, while the workspace is running:
 | Setting | Description |
 |---|---|
 | Let the Assistant write by itself | When off, there are no messages during the day, and the daily summary has fixed wording and is written only when you open the pane. "**New summary**" still works. |
+| Daily summary at | The hour of the daily summary, in your time zone. The default is 08:00. A day has one summary: when today's is already written, a new time counts from tomorrow. In the quiet hours its notification waits until they end. |
+| Start the workspace for the daily summary | Off by default. When on, a stopped workspace is started at the hour of the daily summary and runs, at that cost, until it is stopped again. Turning it on the first time needs a running workspace whose Assistant pane you have opened. It is not offered where the deployment does not start workspaces by the clock. |
 | Messages during the day, at most | What happens beyond the limit stands in "**To do**" alone. A new limit counts from the next day. |
 | Quiet hours from / until | No message is written during the day in these hours. |
 | Let it read your sessions' questions and last answers | When off, none of that text goes to a model, and the answer buttons stay: the Assistant knows that a session waits, but not what it asks. |
@@ -74,6 +111,8 @@ Under **⚙ Settings → Assistant**, while the workspace is running:
 ### While the workspace is stopped
 
 Only work items, schedules and message queues are shown, including those you hid or turned off. Opening the pane does not start the workspace; press "**Start workspace**" for that.
+
+With “Start the workspace for the daily summary” on, you can still turn it, and “Let the Assistant write by itself”, off or on here while the workspace is stopped. A workspace is started at most once for a date. A workspace that the summary started writes by itself only while this setting stays on and the time and time zone stay as they were booked. Otherwise it stays quiet until the workspace is started again; “New summary” and your conversations work as usual. A date that was missed, for example because the start failed, is not made up later. If the workspace turns out to run a version from before this setting, it is started once and the setting turns itself off.
 
 ## Start a chat
 

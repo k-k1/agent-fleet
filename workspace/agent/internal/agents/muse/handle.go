@@ -176,6 +176,10 @@ type threadHandle struct {
 	// older turn. Both guarded by mu.
 	limit    *usageLimit
 	lastTurn string
+	// wait is for the input put back because its mark did not stand.
+	wait agents.SettleWait
+	// beforeWrite, when set, runs right before turn/start is written. Tests only.
+	beforeWrite func()
 }
 
 // pendingAsk is the wire identity of the thing an Interaction is standing in for. Two
@@ -1358,13 +1362,13 @@ func (h *threadHandle) accept(in agents.TurnInput, steer bool) (queued bool, err
 		h.mu.Unlock()
 		return true, nil
 	}
-	id, ok := h.commitLocked(t, false)
+	id, mark, ok := h.commitLocked(t, false)
 	h.mu.Unlock()
 	if !ok {
 		return false, nil // a drop reported it as not run (TurnQueue.Commit)
 	}
 
-	queued, err = h.launch(t, id)
+	queued, err = h.launch(t, id, mark)
 	if err != nil {
 		// The caller is told, so the input is not kept for a retry it does not know about.
 		h.startFailed(t, id, err)
@@ -1377,9 +1381,10 @@ func (h *threadHandle) accept(in agents.TurnInput, steer bool) (queued bool, err
 // Nothing waits between taking and sending, so the two share one critical section: from here a
 // stop reaches the input only through the turn it becomes. false: Commit refused it (a drop
 // reported it as not run), and nothing is out. Caller holds h.mu.
-func (h *threadHandle) commitLocked(t *agents.Taken, fromPump bool) (string, bool) {
+func (h *threadHandle) commitLocked(t *agents.Taken, fromPump bool) (string, agents.SendMark, bool) {
+	mark := agents.MarkSend(t.In) // before Commit judges
 	if !h.tq().Commit(t) {
-		return "", false
+		return "", mark, false
 	}
 	if h.retryInput != "" && h.retryInput == t.ID() {
 		h.starting = h.retryCommand
@@ -1390,7 +1395,7 @@ func (h *threadHandle) commitLocked(t *agents.Taken, fromPump bool) (string, boo
 	h.startingAt, h.firstRecorded = time.Now(), time.Time{}
 	h.startingPumped = fromPump
 	h.startDone = make(chan struct{})
-	return h.starting, true
+	return h.starting, mark, true
 }
 
 // awaitReceiptLocked keeps in, sent under the command id, until the host names it.
@@ -1414,11 +1419,14 @@ func (h *threadHandle) receiptLocked(ids ...string) {
 // launch sends the head's turn/start and records the host's answer. queued is the host's own
 // answer that the input waits behind a turn running there (disposition "queued"): one this
 // handle did not start, since its own turns keep it busy until turn/started.
-func (h *threadHandle) launch(t *agents.Taken, id string) (queued bool, err error) {
+func (h *threadHandle) launch(t *agents.Taken, id string, mark agents.SendMark) (queued bool, err error) {
 	h.mu.Lock()
 	h.awaitReceiptLocked(id, t.In)
 	h.mu.Unlock()
-	disp, err := h.startTurn(t.In, id)
+	disp, err := h.startTurn(t.In, id, mark)
+	if errors.Is(err, msp.ErrNotAdmitted) {
+		return h.putBack(t, id, mark), nil
+	}
 	h.mu.Lock()
 	var refused *msp.Error
 	switch {
@@ -1468,6 +1476,46 @@ func (h *threadHandle) launch(t *agents.Taken, id string) (queued bool, err erro
 	}
 	return disp == msp.TurnStartDispositionQueued, err
 }
+
+// putBack takes back the start whose turn/start was not written because mark did not stand: the
+// input stays queued unless the member stopped it or the handle is detached, and then reports
+// true. The start ends in the same critical section as the input returns: a stop in between would
+// take the queued input for one behind a running turn, and let it go out later.
+func (h *threadHandle) putBack(t *agents.Taken, id string, mark agents.SendMark) (queued bool) {
+	h.mu.Lock()
+	delete(h.unreceipted, id)
+	delete(h.sentImages, id)
+	if h.starting != id || h.tq().Head() != t {
+		h.finishStartLocked() // a teardown or a lost host settled it
+		h.mu.Unlock()
+		return false
+	}
+	h.starting = ""
+	h.retryInput, h.retryCommand = t.ID(), id // an unwritten id can be used again
+	back := h.tq().PutBack(t, h.tq().StopPending() && !h.down, h.dropped)
+	h.finishStartLocked()
+	if back {
+		h.wait.Start(&h.mu, t.ID(), mark, h.resumeLocked)
+	} else if h.canTakeLocked() {
+		go h.pump()
+	}
+	st := agents.TurnState("")
+	if !h.running && h.alive {
+		st = agents.TurnCancelled
+		if back {
+			st = agents.TurnQueued
+		}
+		h.state = st
+	}
+	h.mu.Unlock()
+	if st != "" {
+		h.emit(agents.Event{Kind: "turn_state", TurnState: st})
+	}
+	return back
+}
+
+// resumeLocked is the wait's callback; the pump takes its own locks.
+func (h *threadHandle) resumeLocked() { go h.pump() }
 
 // finishStartLocked releases the start slot. Caller holds h.mu.
 func (h *threadHandle) finishStartLocked() {
@@ -1531,7 +1579,7 @@ func (h *threadHandle) startFailed(t *agents.Taken, id string, err error) (repor
 }
 
 // startTurn submits a turn under commandId id and returns the host's disposition.
-func (h *threadHandle) startTurn(in agents.TurnInput, id string) (msp.TurnStartDisposition, error) {
+func (h *threadHandle) startTurn(in agents.TurnInput, id string, mark agents.SendMark) (msp.TurnStartDisposition, error) {
 	h.mu.Lock()
 	cl, sid, effort := h.cl, h.sid, h.settings.Effort
 	h.mu.Unlock()
@@ -1552,7 +1600,10 @@ func (h *threadHandle) startTurn(in agents.TurnInput, id string) (msp.TurnStartD
 	if timeout == 0 {
 		timeout = callTimeout
 	}
-	raw, err := cl.Call(msp.MethodTurnStart, params, timeout)
+	if h.beforeWrite != nil {
+		h.beforeWrite()
+	}
+	raw, err := cl.CallAdmitted(msp.MethodTurnStart, params, timeout, mark.Stands)
 	if err != nil {
 		return "", unconfirmedIfAckLost(err)
 	}
@@ -1645,18 +1696,21 @@ func (h *threadHandle) pump() {
 			return
 		}
 		t := h.tq().Take()
+		if h.wait.Spent(h.tq()) {
+			h.idleIfEmptyLocked()
+		}
 		if t == nil {
 			h.mu.Unlock()
 			lease.Release()
 			return
 		}
-		id, ok := h.commitLocked(t, true)
+		id, mark, ok := h.commitLocked(t, true)
 		h.mu.Unlock()
 		if !ok {
 			lease.Release()
 			continue
 		}
-		_, err = h.launch(t, id)
+		_, err = h.launch(t, id, mark)
 		if err == nil {
 			lease.Release()
 			return
@@ -1687,7 +1741,8 @@ func (h *threadHandle) canTake() bool {
 }
 
 func (h *threadHandle) canTakeLocked() bool {
-	if !h.alive || h.cl == nil || h.running || h.startDone != nil || h.tq().Head() != nil || h.tq().Len() == 0 {
+	if !h.alive || h.cl == nil || h.running || h.startDone != nil || h.tq().Head() != nil || h.tq().Len() == 0 ||
+		h.wait.Holds(h.tq()) {
 		return false
 	}
 	select {
@@ -1837,7 +1892,13 @@ func (h *threadHandle) Interrupt(opts agents.InterruptOpts) (agents.InterruptRes
 func (h *threadHandle) RemoveQueued(id string) (agents.QueueItem, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.tq().Remove(id)
+	item, err := h.tq().Remove(id)
+	// The head can have left although Remove answers an error: a pause's drop took its file first.
+	if h.wait.Gone(h.tq()) {
+		h.idleIfEmptyLocked()
+		go h.pump()
+	}
+	return item, err
 }
 
 // DismissDiscard drops a kept discard once the member restored or dismissed it (decision 4).
@@ -1900,6 +1961,10 @@ func (h *threadHandle) interrupt(opts agents.InterruptOpts, teardown bool) (agen
 		return agents.InterruptResult{}, nil
 	}
 	out := h.tq().Interrupt(opts, running)
+	if h.wait.Gone(h.tq()) {
+		h.idleIfEmptyLocked()
+		go h.pump()
+	}
 	pending := out.Head == agents.HeadStopPending
 	stoppedUnconfirmed := pending && h.unconfirmed != nil && h.starting == "" && (!running || out.Result.Stop != agents.StopFirst)
 	if stoppedUnconfirmed {
@@ -2326,4 +2391,14 @@ func hostBusy(err error) bool {
 	}
 	d := e.Detail()
 	return d != nil && d.Retryable != nil && *d.Retryable
+}
+
+// idleIfEmptyLocked lands a handle that reads as queued when the input it waited for has left the
+// queue without becoming a turn and nothing else is there.
+func (h *threadHandle) idleIfEmptyLocked() {
+	if h.state != agents.TurnQueued || h.running || h.tq().Len() > 0 || h.tq().Head() != nil {
+		return
+	}
+	h.state = agents.TurnCancelled
+	h.emit(agents.Event{Kind: "turn_state", TurnState: agents.TurnCancelled})
 }

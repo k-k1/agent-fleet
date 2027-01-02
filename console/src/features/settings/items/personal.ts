@@ -1,3 +1,4 @@
+import { IMAGE_PROVIDERS } from "../../../lib/settings/imageProviders.ts";
 import {
   APPEARANCE_SHUFFLE_MODES, ASSISTANT_AGENT_KINDS, CHAT_FONTS, CJK_FONTS, CODE_FONTS, ICON_SETS, LOCALES, MIRROR_SEND_MODES, OUTPUT_LANGUAGES,
   PANE_LAYOUTS, READER_FONTS, REGION_FORMATS, REGION_THEMES, SPAWN_CHILD_LIMITS, STOPPED_ARCHIVE_DAYS, STOPPED_ARCHIVE_NEVER, SURFACE_COLORS,
@@ -9,7 +10,7 @@ import { SPEND_CAP_DEFAULTS } from "../../sessions/spendBudget.ts";
 import { TTS_RESET, type Settings } from "../../../lib/settings/prefs.ts";
 import type { MsgKey } from "../../../lib/i18n/index.ts";
 import { agentOf } from "../../../agents/registry.ts";
-import { NOTIFY_ROWS, type NotifyEffect } from "../../notifications/prefs.ts";
+import { cellKey, NOTIFY_ROWS, PROJECT_ROWS, type NotifyEffect } from "../../notifications/prefs.ts";
 import { AI_ASSIST_FEATURES } from "../personal/aiAssistFeatures.ts";
 import { LIST, LIVE, NONE, SWITCH, TEXT, held, oneOf, pref, range } from "./define.ts";
 import type { ItemText, SettingsItem } from "./types.ts";
@@ -108,6 +109,10 @@ export const TTS: SettingsItem[] = [
 const EFFECT_LABEL: Record<NotifyEffect, MsgKey> = { unread: "noti.col_unread", os: "noti.col_os", voice: "noti.col_voice" };
 const NOTIFY_EFFECTS: NotifyEffect[] = ["unread", "os", "voice"];
 
+const PROJECT_EFFECT_LABEL: Record<NotifyEffect, MsgKey> = {
+  unread: "noti.project_col_unread", os: "noti.project_col_os", voice: "noti.project_col_voice",
+};
+
 export const NOTIFICATIONS: SettingsItem[] = [
   held("browser", "notifications.os-permission", "noti.col_os", "member", NONE, ["setw.notify_os"]),
   pref("notifications.voice", "tts.session_notify", "member", SWITCH, ["setw.notify_voice"], "ttsSessionNotify"),
@@ -122,6 +127,19 @@ export const NOTIFICATIONS: SettingsItem[] = [
         [e === "unread" ? "setw.notify_unread" : e === "os" ? "setw.notify_os" : "setw.notify_voice"],
         e !== "unread" ? "notifyDevice" : r.row === "turn-child" ? "childIdleNotify" : "notifyUnread",
         { under: EFFECT_LABEL[e] },
+      ),
+    ),
+  ),
+  ...PROJECT_ROWS.flatMap((r) =>
+    NOTIFY_EFFECTS.filter((e) => !(e === "unread" && r.unreadFixed)).map((e) =>
+      pref(
+        `notifications.${cellKey(r.row, "project")}.${e}`,
+        r.label,
+        e === "voice" ? "member" : "careful",
+        SWITCH,
+        [e === "unread" ? "setw.notify_unread" : e === "os" ? "setw.notify_os" : "setw.notify_voice"],
+        e === "unread" ? "notifyUnread" : "notifyDevice",
+        { under: PROJECT_EFFECT_LABEL[e] },
       ),
     ),
   ),
@@ -150,6 +168,16 @@ export const NOTIFICATIONS: SettingsItem[] = [
         file: "yes",
       }),
     ),
+  ),
+  ...(
+    [
+      ["project", "push.origin_coordinator", "push.origin_project"],
+      ["project-child", "push.origin_below", "push.origin_project"],
+      ["project-child-turns", "push.origin_below_turns", "push.origin_project"],
+      ["assistant", "push.origin_messages", "push.origin_assistant"],
+    ] as const
+  ).map(([origin, label, row]) =>
+    held("control-plane", `notifications.push.origin.${origin}`, label, "careful", SWITCH, ["setw.push", "setw.push_origin"], { under: row, file: "yes" }),
   ),
   held("control-plane", "notifications.push.devices", "push.devices", "member", NONE, ["setw.push"], { under: "push.title" }),
   ...["Discord", "Slack"].map((name) =>
@@ -194,6 +222,9 @@ export const ASSISTANT: SettingsItem[] = [
   pref("assistant.theme", "display.assistant_theme", "ordinary", ids(REGION_THEMES), ["setw.theme"], "assistantTheme"),
   pref("assistant.color", "surface.assistant.long", "ordinary", ids(SURFACE_COLORS), ["setw.color"], "assistantColor"),
   held("agent", "assistant.writes", "asst.main.voice.writes", "member", SWITCH, ["setw.unasked"], { under: "asst.main.voice.title" }),
+  held("agent", "assistant.summary-hour", "asst.main.voice.hour", "member", range(0, 23, 1), ["setw.unasked"], { under: "asst.main.voice.title" }),
+  held("control-plane", "assistant.wake", "asst.main.voice.wake", "member", SWITCH, ["setw.unasked"], { under: "asst.main.voice.title" }),
+  held("agent", "assistant.mcp-sources", "asst.src.title", "member", LIST, ["setw.assistant_sources", "setw.mcp"]),
   held("agent", "assistant.day-limit", "asst.main.voice.limit", "member", oneOf([0, 1, 3, 5, 10, 20]), ["setw.unasked"], { under: "asst.main.voice.title" }),
   held("agent", "assistant.quiet-from", "asst.main.voice.quiet_from", "member", range(0, 23, 1), ["setw.unasked"], { under: "asst.main.voice.title" }),
   held("agent", "assistant.quiet-to", "asst.main.voice.quiet_to", "member", range(0, 23, 1), ["setw.unasked"], { under: "asst.main.voice.title" }),
@@ -218,7 +249,7 @@ export const AIASSIST: SettingsItem[] = [
 
 export const IMAGEGEN: SettingsItem[] = [
   pref("imagegen.enabled", "agents.image_generation", "careful", SWITCH, ["setw.image"], "imageGeneration", { effect: "new-session" }),
-  pref("imagegen.provider-order", "agents.image_provider_order", "careful", { type: "order" }, ["setw.image"], "imageProviderOrder", { needs: "imagegen.enabled" }),
+  pref("imagegen.provider-order", "agents.image_provider_order", "careful", { type: "order", of: IMAGE_PROVIDERS }, ["setw.image"], "imageProviderOrder", { needs: "imagegen.enabled" }),
 ];
 
 export const INSTRUCTIONS: SettingsItem[] = [

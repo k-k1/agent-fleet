@@ -134,6 +134,10 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.noteOrigin()
+	// The member wrote, whether or not the delivery below succeeds.
+	if c.byMember() && !c.isAuto() && !byAssistant(c.r) && strings.TrimSpace(c.req.Prompt) != "" {
+		memberWrote(c.name)
+	}
 	c.deliver()
 }
 
@@ -284,6 +288,8 @@ func (c *inputRun) admitPeer() bool {
 	}
 	delivery, isDelivery := pendingDeliveryOf(c.r)
 	armedAt := time.Now()
+	// accepted runs once a new send's answer says it arrived.
+	var accepted func()
 	if !isDelivery {
 		// allow arms the duplicate guard before the outcome is known. A send that ends in an
 		// error (delivery_unconfirmed included) is not known to have arrived, so it disarms
@@ -295,6 +301,8 @@ func (c *inputRun) admitPeer() bool {
 		c.settlePeerSend = func() {
 			if rw.status >= 300 {
 				peerRate.release(req.PeerFrom, name, msg, armedAt)
+			} else if accepted != nil {
+				accepted()
 			}
 		}
 	}
@@ -334,7 +342,10 @@ func (c *inputRun) admitPeer() bool {
 	// the delivery machinery.
 	if !isDelivery { // a queued message is recorded once it is delivered (peer_pending.go)
 		fleetgraph.RecordPeer(req.PeerFrom, name, strings.TrimSpace(req.PeerIntent), req.Prompt)
-		notePlanReviewerReply(dst, req.PeerFrom, req.Prompt)
+		// Only once it arrived: a delivery can still be refused (a stopped planner at the session
+		// limit), and a verdict taken from a reply nobody got would end the review loop.
+		body := req.Prompt // before the envelope wraps it
+		accepted = func() { notePlanReviewerReply(dst, req.PeerFrom, body) }
 	}
 	// The server builds the envelope; the caller never does, so it can neither be
 	// forgotten nor forged.
@@ -393,7 +404,9 @@ func (c *inputRun) deliver() {
 		if meta, ok := session.ReadMeta(c.name); ok && meta.DriverKind() == session.DriverManaged {
 			handleManagedInputPrompt(c.lease, c.w, meta, req.Prompt, nil, "", req.ReportTo, req.Source, req.PeerFrom,
 				scheduleRefOf(req.Source, req.ScheduleID, req.ScheduleSlot), c.delivery,
-				!c.autoPeer && !c.isAuto() && deliberateInput(req.Source, req.PeerFrom, req.ScheduleID, req.ScheduleSlot, req.ScheduleDelivery != nil), arrivedOf(c.r.Context()))
+				!c.autoPeer && !c.isAuto() && deliberateInput(req.Source, req.PeerFrom, req.ScheduleID, req.ScheduleSlot, req.ScheduleDelivery != nil),
+				// Only the member's own typing starts a stopped session past their session limit.
+				!c.byMember() || c.isAuto() || byAssistant(c.r), arrivedOf(c.r.Context()))
 			return
 		}
 	}
@@ -532,6 +545,7 @@ func (c *inputRun) sendKeys() {
 		return
 	}
 	defer release()
+	defer HoldTyping(name)()
 	send := beginSend(name)
 	defer send.done()
 	submitsNothing := emptyEnter(send, pane, keys)
@@ -613,6 +627,7 @@ func (c *inputRun) sendSeq() {
 		return
 	}
 	defer release()
+	defer HoldTyping(name)()
 	send := beginSend(name)
 	defer send.done()
 	submitsNothing := emptyEnter(send, pane, seqKeys)

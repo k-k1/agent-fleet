@@ -1,7 +1,7 @@
 # JSON key sets of the DTOs the Console reads. Generated - do not edit by hand.
 # Update: cd control-plane && go test -run TestWireShapeGolden -update-wire-golden ./...
 # Format: <type>.<key path> <JSON type>[,omitempty] ([]=array / raw=passed-through JSON)
-# count: 819
+# count: 830
 adminSessionRow.alive bool
 adminSessionRow.dir string
 adminSessionRow.email string
@@ -34,6 +34,7 @@ agentCatalogWire.sessions[].carried string,omitempty
 agentCatalogWire.sessions[].carriedLive string,omitempty
 agentCatalogWire.sessions[].color string,omitempty
 agentCatalogWire.sessions[].context raw,omitempty
+agentCatalogWire.sessions[].conversationUnsaved string,omitempty
 agentCatalogWire.sessions[].coordinator bool,omitempty
 agentCatalogWire.sessions[].createdAt string
 agentCatalogWire.sessions[].currentBranch string,omitempty
@@ -71,6 +72,7 @@ agentCatalogWire.sessions[].launchRoute.binding string,omitempty
 agentCatalogWire.sessions[].launchRoute.route string,omitempty
 agentCatalogWire.sessions[].links raw,omitempty
 agentCatalogWire.sessions[].locked bool,omitempty
+agentCatalogWire.sessions[].mayMerge bool,omitempty
 agentCatalogWire.sessions[].movedTo string,omitempty
 agentCatalogWire.sessions[].moving string,omitempty
 agentCatalogWire.sessions[].name string
@@ -112,6 +114,7 @@ agentCatalogWire.sessions[].queueTurn.outcome string
 agentCatalogWire.sessions[].rateLimitResumeAt string,omitempty
 agentCatalogWire.sessions[].remoteUrl string
 agentCatalogWire.sessions[].repo string
+agentCatalogWire.sessions[].repositorySession bool,omitempty
 agentCatalogWire.sessions[].resumable bool
 agentCatalogWire.sessions[].retired bool,omitempty
 agentCatalogWire.sessions[].route.connection string,omitempty
@@ -149,6 +152,7 @@ agentCatalogWire.sessions[].wakers.listed number,omitempty
 agentCatalogWire.sessions[].wakers.timers number
 agentCatalogWire.sessions[].wakers.watches number
 agentCatalogWire.sessions[].wakersUnknown bool,omitempty
+agentCatalogWire.sessions[].workerOf string,omitempty
 agentCatalogWire.sessions[].workingCopyId string,omitempty
 agentCatalogWire.sessions[].worktree bool,omitempty
 cliReleaseWire.fetchedAt string
@@ -508,6 +512,9 @@ notificationDTO.createdAt string
 notificationDTO.displayName string
 notificationDTO.id string
 notificationDTO.kind string
+notificationDTO.originChild bool,omitempty
+notificationDTO.originProject string,omitempty
+notificationDTO.originRoot string,omitempty
 notificationDTO.payload raw
 notificationDTO.seen bool
 notificationDTO.seq number
@@ -572,6 +579,7 @@ sessionWire.carried string,omitempty
 sessionWire.carriedLive string,omitempty
 sessionWire.color string,omitempty
 sessionWire.context raw,omitempty
+sessionWire.conversationUnsaved string,omitempty
 sessionWire.coordinator bool,omitempty
 sessionWire.createdAt string
 sessionWire.currentBranch string,omitempty
@@ -609,6 +617,7 @@ sessionWire.launchRoute.binding string,omitempty
 sessionWire.launchRoute.route string,omitempty
 sessionWire.links raw,omitempty
 sessionWire.locked bool,omitempty
+sessionWire.mayMerge bool,omitempty
 sessionWire.movedTo string,omitempty
 sessionWire.moving string,omitempty
 sessionWire.name string
@@ -650,6 +659,7 @@ sessionWire.queueTurn.outcome string
 sessionWire.rateLimitResumeAt string,omitempty
 sessionWire.remoteUrl string
 sessionWire.repo string
+sessionWire.repositorySession bool,omitempty
 sessionWire.resumable bool
 sessionWire.retired bool,omitempty
 sessionWire.route.connection string,omitempty
@@ -687,6 +697,7 @@ sessionWire.wakers.listed number,omitempty
 sessionWire.wakers.timers number
 sessionWire.wakers.watches number
 sessionWire.wakersUnknown bool,omitempty
+sessionWire.workerOf string,omitempty
 sessionWire.workingCopyId string,omitempty
 sessionWire.worktree bool,omitempty
 sshDeviceWire.abs_expires_at number

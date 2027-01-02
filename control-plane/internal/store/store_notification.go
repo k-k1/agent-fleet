@@ -1,8 +1,10 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
+	"slices"
 	"strings"
 )
 
@@ -13,10 +15,14 @@ type Notification struct {
 	Seq                                                           int64
 	EventID, MembershipID, Kind, TargetType, TargetID, TargetKind string
 	DisplayName, Payload, CreatedAt, SeenAt                       string
-	// OriginRoot is own, autorun or schedule ("" reads as own); OriginChild is true when the
+	// OriginRoot is own, autorun, schedule, project or assistant ("" reads as own); OriginChild is true when the
 	// session was itself started by another session.
 	OriginRoot  string
 	OriginChild bool
+	// OriginProject is the project's name under OriginRoot project, else "".
+	OriginProject string
+	// PushUntil (RFC3339) is the instant after which the row is not pushed, "" for none.
+	PushUntil string
 }
 
 type UsageNotificationState struct {
@@ -26,8 +32,10 @@ type UsageNotificationState struct {
 
 type NotificationStore interface {
 	InsertNotification(ctx context.Context, n Notification) error
+	ListNotificationsByGroup(ctx context.Context, membershipID, retainAfter string, perGroup int) ([]Notification, error)
 	ListNotifications(ctx context.Context, membershipID, retainAfter string, limit int) ([]Notification, error)
 	CountUnseenNotifications(ctx context.Context, membershipID, retainAfter string) (int, error)
+	CountUnseenNotificationsByOrigin(ctx context.Context, membershipID, retainAfter string) (map[string]int, error)
 	MarkNotificationsSeenThrough(ctx context.Context, membershipID string, seq int64, seenAt string) error
 	MarkNotificationsSeen(ctx context.Context, membershipID string, eventIDs []string, seenAt string) error
 	SweepNotifications(ctx context.Context, retainBefore string) error
@@ -41,13 +49,13 @@ type NotificationStore interface {
 
 // --- Notification center -------------------------------------------------------
 
-const notificationCols = `SELECT seq, event_id, membership_id, kind, target_type, target_id, target_kind, display_name, payload, created_at, seen_at, origin_root, origin_child FROM notification`
+const notificationCols = `SELECT seq, event_id, membership_id, kind, target_type, target_id, target_kind, display_name, payload, created_at, seen_at, origin_root, origin_child, origin_project, push_until FROM notification`
 
 func scanNotification(row scanner) (Notification, error) {
 	var n Notification
 	var child int
 	err := row.Scan(&n.Seq, &n.EventID, &n.MembershipID, &n.Kind, &n.TargetType,
-		&n.TargetID, &n.TargetKind, &n.DisplayName, &n.Payload, &n.CreatedAt, &n.SeenAt, &n.OriginRoot, &child)
+		&n.TargetID, &n.TargetKind, &n.DisplayName, &n.Payload, &n.CreatedAt, &n.SeenAt, &n.OriginRoot, &child, &n.OriginProject, &n.PushUntil)
 	n.OriginChild = child != 0
 	return n, err
 }
@@ -61,10 +69,10 @@ func (s *SQL) InsertNotification(ctx context.Context, n Notification) error {
 }
 
 func insertNotification(ctx context.Context, q memoQuerier, n Notification) (bool, error) {
-	return affected(q.ExecContext(ctx, `INSERT INTO notification(event_id, membership_id, kind, target_type, target_id, target_kind, display_name, payload, created_at, seen_at, origin_root, origin_child)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(membership_id, event_id) DO NOTHING`, n.EventID, n.MembershipID,
+	return affected(q.ExecContext(ctx, `INSERT INTO notification(event_id, membership_id, kind, target_type, target_id, target_kind, display_name, payload, created_at, seen_at, origin_root, origin_child, origin_project, push_until)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(membership_id, event_id) DO NOTHING`, n.EventID, n.MembershipID,
 		n.Kind, n.TargetType, n.TargetID, n.TargetKind, n.DisplayName, n.Payload, n.CreatedAt, n.SeenAt,
-		originRootOrOwn(n.OriginRoot), b2i(n.OriginChild)))
+		originRootOrOwn(n.OriginRoot), b2i(n.OriginChild), n.OriginProject, n.PushUntil))
 }
 
 // SetNotificationHook registers fn to be called, after the insert has committed, for every
@@ -75,6 +83,72 @@ func (s *SQL) SetNotificationHook(fn func(Notification)) { s.onNotification = fn
 
 func (s *SQL) ListNotifications(ctx context.Context, membershipID, retainAfter string, limit int) ([]Notification, error) {
 	rows, err := s.db.QueryContext(ctx, notificationCols+` WHERE membership_id=? AND created_at>=? ORDER BY seq DESC LIMIT ?`, membershipID, retainAfter, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Notification
+	for rows.Next() {
+		n, err := scanNotification(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// notificationGroup is the Console's group of a row: assistant, project, or the origin otherwise. An
+// older Agent's Assistant message carries no origin, so its kind places it.
+const notificationGroup = `CASE WHEN kind='assistant-message' THEN 'assistant' ELSE origin_root END`
+
+// CountUnseenNotificationsByOrigin counts the unseen rows per group.
+func (s *SQL) CountUnseenNotificationsByOrigin(ctx context.Context, membershipID, retainAfter string) (map[string]int, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+notificationGroup+`, COUNT(*) FROM notification WHERE membership_id=? AND created_at>=? AND seen_at='' GROUP BY 1`, membershipID, retainAfter)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var root string
+		var n int
+		if err := rows.Scan(&root, &n); err != nil {
+			return nil, err
+		}
+		out[root] = n
+	}
+	return out, rows.Err()
+}
+
+// ListNotificationsByGroup is, for each of the Console's groups, its perGroup newest rows and its
+// perGroup newest unseen ones, newest first overall. One cut over all rows would let a busy group push
+// another's waiting question out of the list, and unseen rows alone would hide what has just happened
+// behind old unread ones.
+func (s *SQL) ListNotificationsByGroup(ctx context.Context, membershipID, retainAfter string, perGroup int) ([]Notification, error) {
+	var out []Notification
+	have := map[int64]bool{}
+	for _, group := range []string{notificationGroup + `='project'`, notificationGroup + `='assistant'`, notificationGroup + ` NOT IN ('project','assistant')`} {
+		for _, state := range []string{``, ` AND seen_at=''`} {
+			got, err := s.queryNotifications(ctx, notificationCols+` WHERE membership_id=? AND created_at>=? AND `+group+state+
+				` ORDER BY seq DESC LIMIT ?`, membershipID, retainAfter, perGroup)
+			if err != nil {
+				return nil, err
+			}
+			for _, n := range got {
+				if !have[n.Seq] {
+					have[n.Seq] = true
+					out = append(out, n)
+				}
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b Notification) int { return cmp.Compare(b.Seq, a.Seq) })
+	return out, nil
+}
+
+func (s *SQL) queryNotifications(ctx context.Context, query string, args ...any) ([]Notification, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

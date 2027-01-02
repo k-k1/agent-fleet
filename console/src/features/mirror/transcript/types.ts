@@ -146,6 +146,12 @@ export interface Turn {
   parts?: Part[];
   sidechain?: boolean;
   compact?: boolean;
+  /** The divider where one conversation of the session ended and the next began. */
+  reset?: boolean;
+  /** With reset: the conversation above the divider can no longer be read. */
+  resetGone?: boolean;
+  /** With reset: the handover note the next conversation was given. */
+  note?: string;
   bash?: boolean; // a `!`-run shell command block (coalesceUserActions), rendered as a terminal block
   cmd?: boolean; // a `/`-run slash command / skill invocation, rendered as a compact chip
   model?: string;
@@ -174,6 +180,12 @@ export interface Group {
   role: string;
   sidechain: boolean;
   compact: boolean;
+  /** The divider where one conversation of the session ended and the next began. */
+  reset: boolean;
+  /** With reset: the conversation above the divider can no longer be read. */
+  resetGone?: boolean;
+  /** With reset: the handover note the next conversation was given. */
+  note?: string;
   bash: boolean; // a `!` shell-command block — render as a terminal block, never merged
   cmd: boolean; // a `/` slash-command / skill chip — standalone, never merged
   parts: Part[];

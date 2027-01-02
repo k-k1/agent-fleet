@@ -120,6 +120,7 @@ func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool, arm 
 	}
 	if origin.IsMember() { // the chat bridge's replies; every automatic caller has its own origin
 		notePersonAct(name)
+		memberWrote(name)
 	}
 	if err := injectRefusal(name, origin, arrived); err != nil {
 		return err
@@ -410,10 +411,8 @@ func injectManagedPrompt(lease *lifegate.Lease, meta session.Meta, prompt string
 		}
 		defer release()
 		h, err = liveManagedHandle(d, meta)
-	} else if deliberateOrigin(origin) {
-		h, err = resumeManagedDeliberate(d, meta)
 	} else {
-		h, err = resumeManaged(d, meta)
+		h, err = resumeManagedJudged(d, meta, true, deliberateOrigin(origin), !origin.IsMember())
 	}
 	if err != nil {
 		return err

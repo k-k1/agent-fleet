@@ -1,7 +1,7 @@
 # JSON key sets of the DTOs the Console and CP read. Generated - do not edit by hand.
 # Update: cd workspace/agent && go test -run TestWireShapeGolden -update-wire-golden .
 # Format: <type>.<key path> <JSON type>[,omitempty] ([]=array / raw=passed-through JSON)
-# count: 301
+# count: 310
 Repo.ahead number
 Repo.behind number
 Repo.branch string
@@ -55,6 +55,7 @@ kindCatalog.kinds[].caps.permissionChoice bool
 kindCatalog.kinds[].caps.usesLabel bool
 kindCatalog.kinds[].chat bool,omitempty
 kindCatalog.kinds[].coordinatorDrivers [string],omitempty
+kindCatalog.kinds[].coordinatorOpens bool,omitempty
 kindCatalog.kinds[].fixedRoutes [string],omitempty
 kindCatalog.kinds[].instructionDelivery string,omitempty
 kindCatalog.kinds[].instructions string
@@ -77,8 +78,10 @@ notice.Event.displayName string
 notice.Event.id string
 notice.Event.kind string
 notice.Event.originChild bool,omitempty
+notice.Event.originProject string,omitempty
 notice.Event.originRoot string,omitempty
 notice.Event.payload object
+notice.Event.pushUntil string,omitempty
 notice.Event.sessionKind string
 notice.Event.sessionName string
 notice.Event.targetType string,omitempty
@@ -126,6 +129,7 @@ session.CatalogResponse.sessions[].workingCopyId string,omitempty
 session.Session.alive bool
 session.Session.archived bool,omitempty
 session.Session.archivedAt string,omitempty
+session.Session.archivedBy string,omitempty
 session.Session.authOkAt string,omitempty
 session.Session.backgroundAgeSec number,omitempty
 session.Session.backgroundBusy bool
@@ -135,6 +139,7 @@ session.Session.branch string,omitempty
 session.Session.branchDrift bool,omitempty
 session.Session.carried string,omitempty
 session.Session.carriedLive string,omitempty
+session.Session.childStarts number,omitempty
 session.Session.color string
 session.Session.context.compactAt number,omitempty
 session.Session.context.create number
@@ -144,6 +149,7 @@ session.Session.context.modelWindow number,omitempty
 session.Session.context.read number
 session.Session.context.window number,omitempty
 session.Session.context.windowSource string,omitempty
+session.Session.conversationUnsaved string,omitempty
 session.Session.coordinator bool,omitempty
 session.Session.createdAt string
 session.Session.currentBranch string,omitempty
@@ -196,6 +202,7 @@ session.Session.links[].state string,omitempty
 session.Session.links[].title string,omitempty
 session.Session.links[].url string,omitempty
 session.Session.locked bool,omitempty
+session.Session.mayMerge bool,omitempty
 session.Session.movedTo string,omitempty
 session.Session.moving string,omitempty
 session.Session.name string
@@ -245,6 +252,7 @@ session.Session.queueTurn.outcome string
 session.Session.rateLimitResumeAt string,omitempty
 session.Session.remoteUrl string
 session.Session.repo string
+session.Session.repositorySession bool,omitempty
 session.Session.resumable bool
 session.Session.retired bool,omitempty
 session.Session.route.connection string,omitempty
@@ -283,6 +291,7 @@ session.Session.wakers.listed number
 session.Session.wakers.timers number
 session.Session.wakers.watches number
 session.Session.wakersUnknown bool,omitempty
+session.Session.workerOf string,omitempty
 session.Session.workingCopyId string,omitempty
 session.Session.worktree bool,omitempty
 toolchainInstalls.java[].bytes number
