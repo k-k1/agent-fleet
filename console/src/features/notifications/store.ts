@@ -29,6 +29,7 @@ import { useMemoryStore } from "../memory/store.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { assistantMessageOf, destinationShown, opensConversation, unseenConversationEventIDs, unseenSessionEventIDs } from "./read.ts";
 import { isMemoQueueKind, notificationWording } from "./wording.ts";
+import { notificationGroup, notificationProject, type NotificationGroup } from "./group.ts";
 import { useMemoStore } from "../memo/store.ts";
 import { notificationEffectOn, notificationRow } from "./effects.ts";
 import { notifyCell } from "./prefs.ts";
@@ -45,20 +46,30 @@ export interface FleetNotification {
   payload: Record<string, unknown>;
   createdAt: string;
   seen: boolean;
+  /** Who started the target; all absent for the member's own, and from an older Control Plane. */
+  originRoot?: string;
+  originChild?: boolean;
+  originProject?: string;
 }
 
 interface NotificationState {
   items: FleetNotification[];
   maxSeq: number;
   unseenCount: number;
+  /** The unseen rows of the two groups apart from sessions, over every row the CP keeps; absent from
+   *  an older one. */
+  unseenProject?: number;
+  unseenAssistant?: number;
   sourceState: NotificationSourceState;
   initialized: boolean;
   reset(): void;
   /** Adopt one GET /api/notifications-shaped payload (poll result or pushed
    * api/events frame) and deliver the rows newer than the last seen maxSeq. */
-  applyPayload(d: { error?: unknown; items?: FleetNotification[]; maxSeq?: number; unseenCount?: number; sourceState?: NotificationSourceState }): void;
+  applyPayload(d: { error?: unknown; items?: FleetNotification[]; maxSeq?: number; unseenCount?: number; unseenProject?: number; unseenAssistant?: number; sourceState?: NotificationSourceState }): void;
   refresh(): Promise<void>;
   markSeen(throughSeq?: number, eventIds?: string[]): Promise<void>;
+  /** Marks one group's rows as seen, and no other's. */
+  markGroupSeen(group: NotificationGroup): Promise<void>;
 }
 
 let generation = 0;
@@ -95,7 +106,8 @@ async function deliver(n: FleetNotification): Promise<void> {
   const row = notificationRow(n);
   if (notifyCell(s, row, "os") && "Notification" in window && Notification.permission === "granted") {
     try {
-      const osn = new Notification(text.title, { body: text.body, tag: n.id });
+      const project = notificationProject(n);
+      const osn = new Notification(project ? `${project} · ${text.title}` : text.title, { body: text.body, tag: n.id });
       osn.onclick = () => {
         window.focus();
         void openNotificationTarget(n, false);
@@ -344,12 +356,36 @@ async function openNotificationSession(n: FleetNotification, split: boolean): Pr
 // as new. A list under a different scope is a first list again: shown, never delivered.
 let baselineScope = "";
 
+// seenState marks the rows `matches` names and lowers the counts by them; a group `cleared` names has
+// no unseen row left, loaded or not.
+function seenState(s: NotificationState, matches: (n: FleetNotification) => boolean, cleared?: (g: NotificationGroup) => boolean) {
+  const count = (g: NotificationGroup, total: number) => {
+    if (cleared?.(g)) return 0;
+    return Math.max(0, total - s.items.filter((n) => !n.seen && matches(n) && notificationGroup(n) === g).length);
+  };
+  const { project, assistant, sessions } = unseenByGroup(s);
+  const next = { sessions: count("sessions", sessions), project: count("project", project), assistant: count("assistant", assistant) };
+  return {
+    items: s.items.map((n) => (matches(n) ? { ...n, seen: true } : n)),
+    unseenCount: next.sessions + next.project + next.assistant,
+    ...(s.unseenProject === undefined ? {} : { unseenProject: next.project, unseenAssistant: next.assistant }),
+  };
+}
+
+/** The unseen rows of each group. An older CP counts none apart: its loaded rows are counted. */
+export function unseenByGroup(s: Pick<NotificationState, "items" | "unseenCount" | "unseenProject" | "unseenAssistant">): Record<NotificationGroup, number> {
+  const loaded = (g: NotificationGroup) => s.items.filter((n) => !n.seen && notificationGroup(n) === g).length;
+  const project = s.unseenProject ?? loaded("project");
+  const assistant = s.unseenAssistant ?? loaded("assistant");
+  return { project, assistant, sessions: Math.max(0, s.unseenCount - project - assistant) };
+}
+
 export const useNotificationStore = create<NotificationState>((set, get) => ({
   items: [], maxSeq: 0, unseenCount: 0, sourceState: "unknown", initialized: false,
   reset: () => {
     generation++;
     baselineScope = "";
-    set({ items: [], maxSeq: 0, unseenCount: 0, sourceState: "unknown", initialized: false });
+    set({ items: [], maxSeq: 0, unseenCount: 0, unseenProject: undefined, unseenAssistant: undefined, sourceState: "unknown", initialized: false });
   },
   applyPayload(d) {
     if (d.error) return;
@@ -358,7 +394,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
     const scope = foldScopeKey();
     const initialized = get().initialized && baselineScope === scope;
     baselineScope = scope;
-    set({ items, maxSeq: d.maxSeq || 0, unseenCount: d.unseenCount || 0, sourceState: d.sourceState || "offline", initialized: true });
+    set({ items, maxSeq: d.maxSeq || 0, unseenCount: d.unseenCount || 0, unseenProject: d.unseenProject, unseenAssistant: d.unseenAssistant, sourceState: d.sourceState || "offline", initialized: true });
     if (initialized) {
       for (const n of items.filter((x) => x.seq > previous).sort((a, b) => a.seq - b.seq)) void deliver(n);
     }
@@ -387,14 +423,28 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
     const ids = new Set(eventIds || []);
     set((s) => {
       const matches = (n: FleetNotification) => !!(throughSeq && n.seq <= throughSeq) || ids.has(n.id);
-      const markedLoaded = s.items.filter((n) => !n.seen && matches(n)).length;
-      return {
-        items: s.items.map((n) => (matches(n) ? { ...n, seen: true } : n)),
-        // A throughSeq at the newest loaded row clears every older server row too.
-        // Event-id marks only decrement the rows actually acknowledged.
-        unseenCount: throughSeq && throughSeq >= s.maxSeq ? 0 : Math.max(0, s.unseenCount - markedLoaded),
-      };
+      // A throughSeq at the newest loaded row clears every older server row too.
+      // Event-id marks only decrement the rows actually acknowledged.
+      return seenState(s, matches, !!throughSeq && throughSeq >= s.maxSeq ? () => true : undefined);
     });
+  },
+  async markGroupSeen(group) {
+    const s = get();
+    const inGroup = (n: FleetNotification) => notificationGroup(n) === group;
+    // An older CP would ignore `group` and mark everything, so it is sent the loaded rows' ids.
+    if (s.unseenProject === undefined) {
+      await s.markSeen(undefined, s.items.filter((n) => !n.seen && inGroup(n)).map((n) => n.id));
+      return;
+    }
+    const throughSeq = s.maxSeq;
+    let result;
+    try {
+      result = await apiJSON("api/notifications/seen", "POST", { throughSeq, group });
+    } catch {
+      return;
+    }
+    if (result.error) return;
+    set((now) => seenState(now, (n) => n.seq <= throughSeq && inGroup(n), throughSeq >= now.maxSeq ? (g) => g === group : undefined));
   },
 }));
 

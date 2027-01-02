@@ -5,13 +5,20 @@ import { useDismiss } from "../../lib/useDismiss.ts";
 import { TOAST_ICONS, useToast } from "../../ui/ToastProvider.tsx";
 import { setSetting, useSettings } from "../../lib/settings.ts";
 import { useToastLog, type ToastLogItem } from "../../lib/toastLog.ts";
-import { markPressed, openNotificationTarget, replayNotification, useNotificationStore, type FleetNotification } from "./store.ts";
+import { markPressed, openNotificationTarget, replayNotification, useNotificationStore, unseenByGroup, type FleetNotification } from "./store.ts";
+import { NOTIFICATION_GROUPS, notificationGroup, notificationProject, type NotificationGroup } from "./group.ts";
 import { useOpenSignal } from "../../core/store/uiOpen.ts";
 import { relTime } from "../../lib/intl.ts";
-import { useT } from "../../lib/i18n/index.ts";
+import { useT, type MsgKey } from "../../lib/i18n/index.ts";
 import { notificationKindLabel, notificationRowSubtitle } from "./wording.ts";
 import { useSessionsStore } from "../sessions/store.ts";
 import { useSessionUI } from "../sessions/ui.ts";
+type Filter = "all" | NotificationGroup;
+const GROUP_LABEL: Record<NotificationGroup, MsgKey> = {
+  sessions: "noti.group_sessions", project: "noti.group_project", assistant: "noti.group_assistant",
+};
+const FILTERS: [Filter, MsgKey][] = [["all", "noti.group_all"], ...NOTIFICATION_GROUPS.map((g): [Filter, MsgKey] => [g, GROUP_LABEL[g]])];
+
 // Relative time for a notification; delegated to the shared implementation (lib/intl).
 const relative = (at: string): string => relTime(at);
 
@@ -21,7 +28,9 @@ export function NotificationCenter() {
   const ref = useRef<HTMLDivElement>(null);
   const toast = useToast();
   const s = useSettings();
-  const { items, unseenCount, maxSeq } = useNotificationStore();
+  const store = useNotificationStore();
+  const { items, unseenCount, maxSeq } = store;
+  const [filter, setFilter] = useState<Filter>("all");
   const logItems = useToastLog((st) => st.items);
   useDismiss(ref, open, () => setOpen(false));
   // Keyboard selection: once the center opens, focus the first row and let ↑/↓ (Home/End)
@@ -62,9 +71,11 @@ export function NotificationCenter() {
       cancelAnimationFrame(raf);
       list.removeEventListener("keydown", onKey);
     };
-  }, [open, items.length, logItems.length]);
+  }, [open, filter, items.length, logItems.length]);
   // Badge counts both unseen server notifications and unseen local toast-log entries.
   const unseen = unseenCount + logItems.reduce((n, i) => (i.seen ? n : n + 1), 0);
+  const byGroup = unseenByGroup(store);
+  const shownUnseen = filter === "all" ? unseen : byGroup[filter];
   // Opening the center is NOT an acknowledgement. The same unseen flag now draws the
   // per-session dots (rail rows, background pane tabs, folded nodes), so clearing everything
   // on a glance at the bell would wipe the dot of every session the user never opened —
@@ -72,6 +83,11 @@ export function NotificationCenter() {
   // activating a row (which navigates to it), showing the session in a pane, or this button.
   const show = () => setOpen((v) => !v);
   const markAllSeen = () => {
+    // Under a filter, only what the filter shows: marking what is hidden would be a surprise.
+    if (filter !== "all") {
+      void useNotificationStore.getState().markGroupSeen(filter);
+      return;
+    }
     if (maxSeq) void useNotificationStore.getState().markSeen(maxSeq);
     useToastLog.getState().markAllSeen();
   };
@@ -88,9 +104,11 @@ export function NotificationCenter() {
     markPressed(n);
   };
   // Merge server (fleet) notifications with the local toast log into one time-ordered list.
+  // The toast log is this browser's own and belongs to no group, so only "all" has it.
   const rows = [
-    ...items.map((n) => ({ src: "fleet" as const, at: new Date(n.createdAt).getTime(), n })),
-    ...logItems.map((l) => ({ src: "log" as const, at: new Date(l.createdAt).getTime(), l })),
+    ...items.filter((n) => filter === "all" || notificationGroup(n) === filter)
+      .map((n) => ({ src: "fleet" as const, at: new Date(n.createdAt).getTime(), n })),
+    ...(filter === "all" ? logItems : []).map((l) => ({ src: "log" as const, at: new Date(l.createdAt).getTime(), l })),
   ].sort((a, b) => b.at - a.at);
   return <div className="notification-wrap" ref={ref}>
     <Button data-launch-delivery-focus className="gear notification-btn" title={tr("noti.notifications")} aria-label={tr("noti.notifications")} aria-expanded={open} onClick={show}>
@@ -109,13 +127,23 @@ export function NotificationCenter() {
           {/* Icon-only: the panel is 380px wide and the voice toggle beside it already
               carries a word. Disabled rather than hidden, so the control does not appear
               and vanish as notifications arrive. */}
-          <Button className="notification-readall" disabled={unseen === 0}
+          <Button className="notification-readall" disabled={shownUnseen === 0}
             title={tr("noti.mark_all_read")} aria-label={tr("noti.mark_all_read")}
             onClick={markAllSeen}>
             <Icon name="check-all" />
           </Button>
         </div>
       </header>
+      <div className="notification-filter" role="group" aria-label={tr("noti.filter")}>
+        {FILTERS.map(([f, label]) => {
+          const n = f === "all" ? unseen : byGroup[f];
+          return <Button key={f} className="notification-filter-btn"
+            aria-pressed={filter === f} onClick={() => setFilter(f)}>
+            <span className="notification-filter-label">{tr(label)}</span>
+            {n > 0 && <span className="notification-filter-count" aria-label={tr("noti.filter_unread", { n })}>{n > 99 ? "99+" : n}</span>}
+          </Button>;
+        })}
+      </div>
       {"Notification" in window && Notification.permission === "default" &&
         <Button className="notification-permission" onClick={() => void Notification.requestPermission()}>{tr("noti.allow_desktop")}</Button>}
       <div className="notification-list">
@@ -161,7 +189,7 @@ function FleetRow({ n, onActivate }: { n: FleetNotification; onActivate: (n: Fle
           : n.kind === "pr-merged" ? "git-merge"
           : n.kind.startsWith("pr-") ? "git-pull-request"
             : ["usage-reset", "rate-limit-reached", "rate-limit-resumed", "spend-budget"].includes(n.kind) ? "pulse" : "comment-discussion"} />
-      <span><b>{notificationKindLabel(n.kind, n.payload)}</b><small>{notificationRowSubtitle(n)} · {relative(n.createdAt)}</small></span>
+      <span><b>{notificationKindLabel(n.kind, n.payload)}</b><small>{notificationProject(n) && <span className="notification-project">{notificationProject(n)} · </span>}{notificationRowSubtitle(n)} · {relative(n.createdAt)}</small></span>
     </Button>
     {canRaise && <Button className="notification-action" small onClick={() => budgetSession && openBudget(budgetSession)}>{tr("noti.budget_action")}</Button>}
     <Button className="notification-replay" title={tr("noti.replay")} aria-label={tr("noti.replay")} onClick={() => replayNotification(n)}><Icon name="unmute" /></Button>
