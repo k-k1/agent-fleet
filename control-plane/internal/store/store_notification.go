@@ -33,6 +33,7 @@ type NotificationStore interface {
 	ListNotifications(ctx context.Context, membershipID, retainAfter string, limit int) ([]Notification, error)
 	CountUnseenNotifications(ctx context.Context, membershipID, retainAfter string) (int, error)
 	CountUnseenNotificationsByOrigin(ctx context.Context, membershipID, retainAfter string) (map[string]int, error)
+	MarkNotificationGroupSeenThrough(ctx context.Context, membershipID, group string, seq int64, seenAt string) error
 	MarkNotificationsSeenThrough(ctx context.Context, membershipID string, seq int64, seenAt string) error
 	MarkNotificationsSeen(ctx context.Context, membershipID string, eventIDs []string, seenAt string) error
 	SweepNotifications(ctx context.Context, retainBefore string) error
@@ -95,9 +96,13 @@ func (s *SQL) ListNotifications(ctx context.Context, membershipID, retainAfter s
 	return out, rows.Err()
 }
 
-// CountUnseenNotificationsByOrigin counts the unseen rows per origin_root.
+// notificationGroup is the Console's group of a row: assistant, project, or the origin otherwise. An
+// older Agent's Assistant message carries no origin, so its kind places it.
+const notificationGroup = `CASE WHEN kind='assistant-message' THEN 'assistant' ELSE origin_root END`
+
+// CountUnseenNotificationsByOrigin counts the unseen rows per group.
 func (s *SQL) CountUnseenNotificationsByOrigin(ctx context.Context, membershipID, retainAfter string) (map[string]int, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT origin_root, COUNT(*) FROM notification WHERE membership_id=? AND created_at>=? AND seen_at='' GROUP BY origin_root`, membershipID, retainAfter)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+notificationGroup+`, COUNT(*) FROM notification WHERE membership_id=? AND created_at>=? AND seen_at='' GROUP BY 1`, membershipID, retainAfter)
 	if err != nil {
 		return nil, err
 	}
@@ -122,6 +127,19 @@ func (s *SQL) CountUnseenNotifications(ctx context.Context, membershipID, retain
 
 func (s *SQL) MarkNotificationsSeenThrough(ctx context.Context, membershipID string, seq int64, seenAt string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE notification SET seen_at=? WHERE membership_id=? AND seq<=? AND seen_at=''`, seenAt, membershipID, seq)
+	return err
+}
+
+// MarkNotificationGroupSeenThrough is MarkNotificationsSeenThrough for one of the Console's groups:
+// project, assistant, or sessions (every other row).
+func (s *SQL) MarkNotificationGroupSeenThrough(ctx context.Context, membershipID, group string, seq int64, seenAt string) error {
+	where := notificationGroup + `=?`
+	args := []any{seenAt, membershipID, seq, group}
+	if group == "sessions" {
+		where = notificationGroup + ` NOT IN ('project','assistant')`
+		args = args[:3]
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE notification SET seen_at=? WHERE membership_id=? AND seq<=? AND seen_at='' AND `+where, args...)
 	return err
 }
 

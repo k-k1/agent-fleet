@@ -155,4 +155,21 @@ func TestListNotificationsByGroup(t *testing.T) {
 	if o := got["o0"]; o.OriginRoot != "" || o.OriginChild {
 		t.Errorf("%+v", o)
 	}
+	// One group's rows are marked and no other's; an older Agent's Assistant message is the Assistant's.
+	n := store.Notification{EventID: "old", MembershipID: m.ID, Kind: "assistant-message", Payload: "{}", CreatedAt: store.NowTS()}
+	if err := st.InsertNotification(ctx, n); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		group                    string
+		sessions, project, asked int
+	}{{"assistant", 50, 1, 0}, {"sessions", 0, 1, 0}, {"project", 0, 0, 0}} {
+		if err := st.MarkNotificationGroupSeenThrough(ctx, m.ID, step.group, 1<<40, store.NowTS()); err != nil {
+			t.Fatal(err)
+		}
+		c, _ := st.CountUnseenNotificationsByOrigin(ctx, m.ID, "")
+		if c["own"] != step.sessions || c["project"] != step.project || c["assistant"] != step.asked {
+			t.Fatalf("%s: %v", step.group, c)
+		}
+	}
 }
