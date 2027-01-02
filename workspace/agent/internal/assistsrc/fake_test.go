@@ -149,6 +149,7 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 type env struct {
+	vendor Vendor
 	*Service
 	fake *fake
 
@@ -167,7 +168,7 @@ func (e *env) change(fn func()) { e.mu.Lock(); defer e.mu.Unlock(); fn() }
 func (e *env) later() { e.change(func() { e.at = e.at.Add(2 * minInterval) }) }
 
 func newEnv(t *testing.T) *env {
-	e := &env{fake: newFake(t), on: true, at: time.Date(2027, 3, 10, 23, 30, 0, 0, time.UTC)}
+	e := &env{fake: newFake(t), on: true, vendor: testVendor, at: time.Date(2027, 3, 10, 23, 30, 0, 0, time.UTC)}
 	zone := time.FixedZone("JST", 9*3600)
 	e.Service = &Service{
 		Dir: t.TempDir(),
@@ -193,7 +194,8 @@ func newEnv(t *testing.T) *env {
 			}
 			return ""
 		},
-		Zone: func() *time.Location { return zone },
+		Zone:   func() *time.Location { return zone },
+		Vendor: func() (Vendor, bool) { e.mu.Lock(); defer e.mu.Unlock(); return e.vendor, true },
 	}
 	return e
 }
@@ -256,4 +258,14 @@ func storedText(t *testing.T, dir string) string {
 		b.Write(raw)
 	}
 	return b.String()
+}
+
+var testVendor = Vendor{Kind: "claude", Route: "anthropic"}
+
+// Switch is Service.Switch as a screen that named the current vendor makes it.
+func (e *env) Switch(serverID string, on bool, listed string) error {
+	e.mu.Lock()
+	v := e.vendor
+	e.mu.Unlock()
+	return e.Service.Switch(serverID, on, listed, v)
 }

@@ -3,12 +3,14 @@ package assistsrc
 // The reads without a press on each source: Refresh and the daily run.
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -50,12 +52,26 @@ func (s *Service) Daily(ctx context.Context, paused func() bool) ([]Outcome, err
 }
 
 func (s *Service) readAll(ctx context.Context, daily bool, paused func() bool) ([]Outcome, error) {
+	s.syncPlans(ctx, daily, paused)
+	servers, err := s.Servers()
+	if err != nil {
+		servers = nil // readOne says what could not be read
+	}
 	s.mu.Lock()
+	if perr := s.purgeLocked(); perr != nil {
+		s.logf("calls that are no longer read could not be removed: %v", perr)
+	}
 	f, err := s.loadLocked()
+	var standing, seated map[string]bool
+	if err == nil {
+		// Once for the whole read: a place that comes free in it is taken by the next one.
+		standing, seated, err = s.seatedLocked(f, servers)
+	}
 	s.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
+	f.Sources = slices.DeleteFunc(f.Sources, func(x Source) bool { return !standing[x.ID] })
 	out := make([]Outcome, len(f.Sources))
 	sem := make(chan struct{}, parallel)
 	var wg sync.WaitGroup
@@ -70,7 +86,7 @@ func (s *Service) readAll(ctx context.Context, daily bool, paused func() bool) (
 				out[i].Status, out[i].Reason = StatusSkipped, ReasonDailyPaused
 				return
 			}
-			out[i].Status, out[i].Reason, out[i].Mark = s.readOne(ctx, src, daily, paused)
+			out[i].Status, out[i].Reason, out[i].Mark = s.readOne(ctx, src, daily, paused, !src.Planned || seated[src.ID])
 		}()
 	}
 	wg.Wait()
@@ -78,7 +94,7 @@ func (s *Service) readAll(ctx context.Context, daily bool, paused func() bool) (
 }
 
 // readOne reads src, unless it is stopped, not for this kind of run or not due.
-func (s *Service) readOne(ctx context.Context, src Source, daily bool, paused func() bool) (status, reason, mark string) {
+func (s *Service) readOne(ctx context.Context, src Source, daily bool, paused func() bool, seated bool) (status, reason, mark string) {
 	if src.Stopped != "" {
 		return StatusStopped, src.Stopped, ""
 	}
@@ -107,6 +123,10 @@ func (s *Service) readOne(ctx context.Context, src Source, daily bool, paused fu
 	if srv.SignIn != src.SignIn {
 		return s.unread(s.stop(src, ReasonSignIn))
 	}
+	// After the checks above, which say why one without a place is not read.
+	if !seated {
+		return StatusSkipped, ReasonBusy, ""
+	}
 	if why, last := s.claim(src); why != "" {
 		return StatusSkipped, why, last
 	}
@@ -121,6 +141,11 @@ func (s *Service) readOne(ctx context.Context, src Source, daily bool, paused fu
 		if err != nil || digest(b) != src.ToolHash {
 			return Failure(ReasonTool)
 		}
+		// A planned call was checked with the dates of the day it was planned: again with the very
+		// arguments that are to be sent.
+		if src.Planned && !s.fitsToday(def, args) {
+			return Failure(ReasonFailed)
+		}
 		return allowedMode(toolMode(def), src.ReadOnly)
 	}, func(cctx context.Context) error {
 		// What can wait first, the registry and the switch as the last look at a file, the Control
@@ -132,7 +157,7 @@ func (s *Service) readOne(ctx context.Context, src Source, daily bool, paused fu
 			return Failure(ReasonBusy)
 		}
 		// The server may have been long in listing its tools: the call is for the save claimed.
-		if !s.stillSaved(src) {
+		if !s.stillSaved(src) || !s.stands(src.ID) {
 			return Failure(ReasonBusy)
 		}
 		if err := s.bound(src.ServerID, src.ServerHash, src.SignIn); err != nil {
@@ -159,6 +184,20 @@ func (s *Service) readOne(ctx context.Context, src Source, daily bool, paused fu
 	res := Result{SourceID: src.ID, SavedAt: src.SavedAt, ReadAt: s.now().Unix(), Text: a.Text,
 		Structured: a.Structured, Gen: rand.Text(), KeyedBy: keyedBy, Records: recs, Truncated: truncated}
 	kept, err := s.update(src, func(x *Source) error {
+		// Under the lock a consent is taken back under: an answer that comes after it is dropped.
+		if x.Planned {
+			f, err := s.loadLocked()
+			if err != nil {
+				return err
+			}
+			servers, err := s.Servers()
+			if err != nil {
+				return err
+			}
+			if standing, err := s.standingLocked(f, servers); err != nil || !standing[x.ID] {
+				return cmp.Or(err, error(Failure(ReasonBusy)))
+			}
+		}
 		x.Fails, x.Last, x.LastMark = 0, "", res.mark()
 		return writeJSONChecked(s.resultPath(x.ID, x.SavedAt), res, func() error {
 			_, err := s.current(x.ServerID, x.ServerHash, x.SignIn)
@@ -329,7 +368,7 @@ func (s *Service) shown(servers map[string]mcpreg.SourceServer) ([]View, error) 
 		return nil, err
 	}
 	out := []View{}
-	for _, x := range f.Sources {
+	for _, x := range f.byHand() {
 		v := view(x, servers[x.ServerID].Def)
 		if v.LastRun == 0 {
 			var r Result
@@ -355,7 +394,7 @@ func (s *Service) List() ([]View, error) {
 		return nil, err
 	}
 	out := []View{}
-	for _, x := range f.Sources {
+	for _, x := range f.byHand() {
 		out = append(out, view(x, servers[x.ServerID].Def))
 	}
 	return out, nil
@@ -381,10 +420,14 @@ func (s *Service) Results() ([]Result, error) {
 		srv, ok := servers[x.ServerID]
 		return x.Stopped == "" && ok && serverHash(srv.Def) == x.ServerHash && srv.SignIn == x.SignIn
 	}
+	standing, err := s.standingLocked(f, servers)
+	if err != nil {
+		return nil, err
+	}
 	var read []Result
 	var of []Source
 	for _, x := range f.Sources {
-		if !usable(servers, x) {
+		if !standing[x.ID] || !usable(servers, x) {
 			continue
 		}
 		b, err := os.ReadFile(s.resultPath(x.ID, x.SavedAt))
@@ -408,9 +451,12 @@ func (s *Service) Results() ([]Result, error) {
 	if !s.allowed() {
 		return nil, nil
 	}
+	if standing, err = s.standingLocked(f, servers); err != nil {
+		return nil, err
+	}
 	var out []Result
 	for i, r := range read {
-		if usable(servers, of[i]) {
+		if standing[of[i].ID] && usable(servers, of[i]) {
 			out = append(out, r)
 		}
 	}

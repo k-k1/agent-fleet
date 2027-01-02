@@ -35,7 +35,7 @@ type fakeMCP struct {
 	paused bool
 }
 
-func (m *fakeMCP) List() ([]assistsrc.View, error) { return m.sources, nil }
+func (m *fakeMCP) HasWork() (bool, error) { return len(m.sources) > 0, nil }
 func (m *fakeMCP) Refresh(context.Context) ([]assistsrc.Outcome, error) {
 	m.refresh++
 	return m.outcomes, nil
@@ -883,5 +883,30 @@ func TestNothingWaitsAfterTheLastAnswer(t *testing.T) {
 				t.Errorf("waited %v, calls %d", gaveUp.Load(), len(*calls))
 			}
 		})
+	}
+}
+
+// The planner's call goes to the vendor it was agreed for, under the planner's own last look.
+func TestThePlannersCall(t *testing.T) {
+	f, calls := speaking(t, factReply)
+	s := &assistsrc.Service{}
+	wirePlanner(s, f.k)
+	v, ok := s.Vendor()
+	if !ok || (chatx.Destination{Kind: v.Kind, Route: v.Route}) != f.to {
+		t.Fatalf("vendor = %+v, %v", v, ok)
+	}
+	refuse := errors.New("no")
+	if _, err := s.Write(true)(context.Background(), v, "system", "input", func() error { return refuse }); !errors.Is(err, refuse) {
+		t.Errorf("refused: %v", err)
+	}
+	// The agreed vendor is what the call is bound to, whatever To says by then: the runner refuses
+	// any other right before it sends.
+	agreed := v
+	f.to.Route = "elsewhere"
+	if _, err := s.Write(false)(context.Background(), agreed, "system", "input", func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(*calls) != 1 || (*calls)[0].to.Route != agreed.Route {
+		t.Errorf("calls = %+v", *calls)
 	}
 }

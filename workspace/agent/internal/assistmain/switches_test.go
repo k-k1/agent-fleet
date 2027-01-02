@@ -388,12 +388,13 @@ func TestTheCallersOfTheModel(t *testing.T) {
 			})
 		}
 	}
-	want := map[string][]string{"Ask": {"compose", "suggest"}, "compose": {"Day", "speak"}, "speak": {"open"},
+	want := map[string][]string{"Ask": {"compose", "suggest", "wirePlanner"}, "compose": {"Day", "speak"}, "speak": {"open"},
 		"suggest": {"writeFound"}, "writeFound": {"Resume", "find"}, "find": {"Resume", "open"}}
 	for _, callers := range got {
 		slices.Sort(callers)
 	}
 	slices.Sort(marked)
+	// wirePlanner is the reading plan's: assistsrc asks its own gate right before the text leaves.
 	// open marks the summary's. The sources go by the press alone.
 	if !maps.EqualFunc(got, want, slices.Equal) || !slices.Equal(marked, []string{"open"}) {
 		t.Errorf("callers = %v, asked set in %v", got, marked)

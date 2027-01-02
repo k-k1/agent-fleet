@@ -226,6 +226,8 @@ The member sees each planned call (tool and arguments as the Agent holds them, t
 
 Unchanged: the tenant switch, the pause, the secret scan, the limits on size, time and failures, the check of server, sign-in and tool at each call, servers with a local program or a header read only on Refresh, raw results staying in the Agent, the second call that gets records and no facts, and a launch dialog before any work starts.
 
+As built in the second and third parts: a planned call is kept and read as a source is, in a file of its own, so an Agent without the switches reads none. The vendor shown when the server was turned on is stored with the switch; for another one nothing of the server is planned or read until it is turned on again. At most 10 planned calls of all servers are read, every server's first ones before any server's next. A source saved by hand stops being read once its server has had a plan, also after it is turned off.
+
 ## Note 2027-01-02: the Assistant's messages reach the phone (#7683)
 
 A message of the Assistant is pushed by Web Push under its own origin switch, on unless the member turns it off. The push holds the kind only, never the text. The daily limit of decision 5 holds because the Agent raises no notification beyond it. For the quiet hours the Agent also names, on each notification, when they next begin: after that the Control Plane sends nothing, and the push service is told to hold the message no longer. An event from an older Agent names no such instant and is not pushed. Its threads stay ordinary sessions.

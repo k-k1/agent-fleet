@@ -164,12 +164,15 @@ func (s *Service) handleDelete(w http.ResponseWriter, r *http.Request) {
 type switchesWire struct {
 	Servers []SwitchView `json:"servers"`
 	Enabled bool         `json:"enabled"`
+	// Vendor is whose model a server turned on now would be for, nil while that cannot be told.
+	Vendor *Vendor `json:"vendor,omitempty"`
 }
 
 // HandleSwitches is GET /assistant/servers.
 func HandleSwitches(w http.ResponseWriter, r *http.Request) { agent.handleSwitches(w, r) }
 
-// HandleSwitch is POST /assistant/servers/switch {"serverId","on","listed"}: the member's consent.
+// HandleSwitch is POST /assistant/servers/switch {"serverId","on","listed","vendor"}: the member's
+// consent.
 func HandleSwitch(w http.ResponseWriter, r *http.Request) { agent.handleSwitch(w, r) }
 
 // HandleWords is POST /assistant/servers/words {"serverId","words"}.
@@ -187,7 +190,11 @@ func (s *Service) handleSwitches(w http.ResponseWriter, _ *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, switchesWire{Servers: list, Enabled: s.allowed()})
+	out := switchesWire{Servers: list, Enabled: s.allowed()}
+	if v, ok := s.vendor(); ok {
+		out.Vendor = &v
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
 func (s *Service) handleSwitch(w http.ResponseWriter, r *http.Request) {
@@ -195,11 +202,27 @@ func (s *Service) handleSwitch(w http.ResponseWriter, r *http.Request) {
 		ServerID string `json:"serverId"`
 		On       *bool  `json:"on"`
 		Listed   string `json:"listed"`
+		Vendor   Vendor `json:"vendor"`
 	}
 	if !signed(w, r, &in) || !stated(w, in.On != nil) {
 		return
 	}
-	s.done(w, s.Switch(in.ServerID, *in.On, in.Listed))
+	s.done(w, s.Switch(in.ServerID, *in.On, in.Listed, in.Vendor))
+}
+
+// HandleStop is POST /assistant/servers/stop {"serverId","tool","stop"}.
+func HandleStop(w http.ResponseWriter, r *http.Request) { agent.handleStop(w, r) }
+
+func (s *Service) handleStop(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ServerID string `json:"serverId"`
+		Tool     string `json:"tool"`
+		Stop     *bool  `json:"stop"`
+	}
+	if !signed(w, r, &in) || !stated(w, in.Stop != nil) {
+		return
+	}
+	s.done(w, s.StopTool(in.ServerID, in.Tool, *in.Stop))
 }
 
 func (s *Service) handleWords(w http.ResponseWriter, r *http.Request) {
@@ -264,6 +287,8 @@ func (s *Service) fail(w http.ResponseWriter, err error) {
 		httpx.WriteErr(w, http.StatusConflict, "assistant_source_full", err.Error())
 	case errors.Is(err, ErrNotOn):
 		httpx.WriteErr(w, http.StatusConflict, "assistant_server_off", err.Error())
+	case errors.Is(err, ErrVendor):
+		httpx.WriteErr(w, http.StatusConflict, "assistant_server_vendor", err.Error())
 	case errors.Is(err, ErrToolFull):
 		httpx.WriteErr(w, http.StatusConflict, "assistant_server_tools_full", err.Error())
 	case errors.Is(err, ErrRequest), errors.Is(err, ErrWords), errors.Is(err, errArgs), errors.Is(err, errPlaceholder), errors.Is(err, errNoDay):

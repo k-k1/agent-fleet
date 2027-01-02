@@ -46,7 +46,7 @@ const mcpResult = "mcp_result"
 
 // MCPSources is the part of assistsrc.Service a summary uses.
 type MCPSources interface {
-	List() ([]assistsrc.View, error)
+	HasWork() (bool, error)
 	Refresh(ctx context.Context) ([]assistsrc.Outcome, error)
 	Daily(ctx context.Context, paused func() bool) ([]assistsrc.Outcome, error)
 	Items(max int) ([]assistsrc.Item, error)
@@ -124,14 +124,14 @@ func (f *Found) whole() bool {
 		!slices.ContainsFunc(f.Listed, func(r FoundRecord) bool { return r.Key == "" || r.Version == "" })
 }
 
-// hasSources reports whether any source is saved. A list that cannot be read counts as some: the
-// part then says that they could not be read.
+// hasSources reports whether there is anything to read. One that cannot be told counts as some: the
+// part then says that it could not be read.
 func (k *Keeper) hasSources() bool {
 	if k.MCP == nil {
 		return false
 	}
-	list, err := k.MCP.List()
-	return err != nil || len(list) > 0
+	has, err := k.MCP.HasWork()
+	return err != nil || has
 }
 
 // paused is the member's pause on what the Assistant starts by itself (ADR 0159 decision 12), also

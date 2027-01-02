@@ -43,6 +43,13 @@ type Service struct {
 	Problem func(string) string
 	// Zone is the member's time zone, for the date placeholders.
 	Zone func() *time.Location
+	// Vendor is whose model a planning call would reach now; ok is false while that cannot be told.
+	Vendor func() (Vendor, bool)
+	// Write makes the planning call; without it no plan is made. byMember says whose change the
+	// call follows.
+	Write func(byMember bool) ModelCall
+	// Language the model is asked to describe its calls in.
+	Language func() string
 
 	mu      sync.Mutex // the store and the fields below; never held across a call
 	pending map[string]pendingRun
@@ -51,7 +58,11 @@ type Service struct {
 	// meanwhile is not undone.
 	giving   map[string]*giving
 	planning map[string]bool // servers a plan is being made for
-	swept    bool            // unnamed results were removed
+	// jobs are the plans that wait for the member's changes to end, planState what the screen says
+	// of the latest attempt.
+	jobs      map[string]*planJob
+	planState map[string]string
+	swept     bool // unnamed results were removed
 }
 
 // Call is what a member names: a server, a tool and fixed arguments.
@@ -436,14 +447,14 @@ func (s *Service) Save(runID string, in Call) (View, error) {
 		ReadOnly: c.ReadOnly, SavedAt: s.now().UnixNano(), ServerHash: p.serverHash, SignIn: p.signIn, ToolHash: p.toolHash}
 	// The same call saved again replaces itself, which is how a stopped source is taken up.
 	i := slices.IndexFunc(f.Sources, func(x Source) bool {
-		return x.ServerID == c.ServerID && x.Tool == c.Tool && bytes.Equal(x.Args, c.Args)
+		return !x.Planned && x.ServerID == c.ServerID && x.Tool == c.Tool && bytes.Equal(x.Args, c.Args)
 	})
 	if i >= 0 {
 		src.ID = f.Sources[i].ID
 		// SavedAt names the result's file, so a second save never reuses the first one's.
 		src.SavedAt = max(src.SavedAt, f.Sources[i].SavedAt+1)
 		f.Sources[i] = src
-	} else if len(f.Sources) >= maxSources {
+	} else if len(f.byHand()) >= maxSources {
 		return none, ErrFull
 	} else {
 		f.Sources = append(f.Sources, src)
@@ -456,7 +467,7 @@ func (s *Service) Save(runID string, in Call) (View, error) {
 		return none, err
 	}
 	var srv mcpreg.SourceServer
-	if err := writeJSONChecked(s.path(), f, func() (err error) {
+	if err := writeJSONChecked(s.path(), file{Sources: f.byHand()}, func() (err error) {
 		srv, err = s.current(c.ServerID, p.serverHash, p.signIn)
 		return err
 	}); err != nil {
@@ -478,7 +489,7 @@ func (s *Service) Delete(id string) error {
 		return err
 	}
 	i := f.index(id)
-	if i < 0 {
+	if i < 0 || f.Sources[i].Planned {
 		return ErrNotFound
 	}
 	f.Sources = slices.Delete(f.Sources, i, i+1)

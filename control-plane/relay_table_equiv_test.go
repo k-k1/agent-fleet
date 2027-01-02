@@ -263,6 +263,7 @@ var frozenMemberOriginRoutes = map[string]bool{
 	"POST /api/assistant/hide": true,
 	// ADR 0159 decision 7: the run by hand of a source and saving it are the member's alone.
 	"POST /api/assistant/servers/allow":  true,
+	"POST /api/assistant/servers/stop":   true,
 	"POST /api/assistant/servers/switch": true,
 	"POST /api/assistant/servers/words":  true,
 	"POST /api/assistant/sources/tools":  true,

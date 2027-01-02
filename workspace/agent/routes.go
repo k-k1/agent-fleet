@@ -638,6 +638,7 @@ func buildMux() *http.ServeMux {
 	mux.Handle("POST /assistant/servers/switch", memberorigin.Require(assistsrc.MaxRequest, http.HandlerFunc(assistsrc.HandleSwitch)))
 	mux.Handle("POST /assistant/servers/words", memberorigin.Require(assistsrc.MaxRequest, http.HandlerFunc(assistsrc.HandleWords)))
 	mux.Handle("POST /assistant/servers/allow", memberorigin.Require(assistsrc.MaxRequest, http.HandlerFunc(assistsrc.HandleAllow)))
+	mux.Handle("POST /assistant/servers/stop", memberorigin.Require(assistsrc.MaxRequest, http.HandlerFunc(assistsrc.HandleStop)))
 	mux.HandleFunc("GET /assistant/sources", assistsrc.HandleList)
 	mux.Handle("POST /assistant/sources/tools", memberorigin.Require(assistsrc.MaxRequest, http.HandlerFunc(assistsrc.HandleTools)))
 	mux.Handle("POST /assistant/sources/run", memberorigin.Require(assistsrc.MaxRequest, http.HandlerFunc(assistsrc.HandleRun)))

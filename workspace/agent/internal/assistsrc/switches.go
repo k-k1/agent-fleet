@@ -12,10 +12,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 )
 
 const (
@@ -34,6 +36,34 @@ type switchEntry struct {
 	Words      string `json:"words,omitempty"`
 	// Allowed maps a tool that declares nothing to the hash of the definition that was allowed.
 	Allowed map[string]string `json:"allowed,omitempty"`
+	// Vendor is the one the member was shown when turning the server on.
+	Vendor Vendor `json:"vendor,omitzero"`
+	// Stopped are the tools the member stopped reading.
+	Stopped []string `json:"stopped,omitempty"`
+	// Epoch counts the withdrawals of the server's consent, ToolEpoch those of one tool's. A
+	// planned call holds the count it was made under (mark), so that a withdrawal stored here alone
+	// ends it, whatever becomes of the file it is in.
+	Epoch     int            `json:"epoch,omitempty"`
+	ToolEpoch map[string]int `json:"toolEpoch,omitempty"`
+}
+
+// mark is what a planned call of tool has to hold to be of the present consent.
+func (e switchEntry) mark(tool string) string {
+	return strconv.Itoa(e.Epoch) + "." + strconv.Itoa(e.ToolEpoch[tool])
+}
+
+// withdrawTool ends the planned calls of one tool.
+func (e *switchEntry) withdrawTool(tool string) {
+	// Bounded: past it the whole server starts anew.
+	if _, ok := e.ToolEpoch[tool]; !ok && len(e.ToolEpoch) >= 2*maxAllowed {
+		e.Epoch++
+		e.ToolEpoch = nil
+		return
+	}
+	if e.ToolEpoch == nil {
+		e.ToolEpoch = map[string]int{}
+	}
+	e.ToolEpoch[tool]++
 }
 
 type switchFile struct {
@@ -50,6 +80,13 @@ type SwitchView struct {
 	// Allowed names the tools the member allowed. Whether a definition is still the allowed one is
 	// seen when the server is next listed.
 	Allowed []string `json:"allowed,omitempty"`
+	// VendorChanged: it is on for a vendor that calls would not go to now; nothing of it is read
+	// until it is turned on again.
+	VendorChanged bool `json:"vendorChanged,omitempty"`
+	// Stopped names the tools the member stopped.
+	Stopped []string      `json:"stopped,omitempty"`
+	Calls   []PlannedView `json:"calls,omitempty"`
+	Plan    string        `json:"plan,omitempty"`
 }
 
 // Errors of the member's own request about a server.
@@ -81,7 +118,11 @@ func (s *Service) loadSwitchesLocked() (switchFile, error) {
 	return f, nil
 }
 
-func (e switchEntry) empty() bool { return !e.On && e.Words == "" && len(e.Allowed) == 0 }
+// empty entries are not kept. A count of withdrawals is: starting it anew would bring back what it
+// ended.
+func (e switchEntry) empty() bool {
+	return !e.On && e.Words == "" && len(e.Allowed) == 0 && len(e.Stopped) == 0 && e.Epoch == 0 && len(e.ToolEpoch) == 0
+}
 
 // change applies fn to one server's entry and drops an entry that holds nothing, so that taking
 // back what was never given writes nothing. check, when given, is the last look before the file is
@@ -142,14 +183,25 @@ func (s *Service) give(serverID string) (stands func() bool, done func()) {
 	}
 }
 
-// takeBack is change for a consent taken back.
-func (s *Service) takeBack(serverID string, fn func(*switchEntry) error) error {
+// takeBack is change for a consent taken back: fn counts the withdrawal, which is all it takes.
+// The planned calls gone matches are then removed with what they answered; if that fails, the next
+// read tries again.
+func (s *Service) takeBack(serverID string, fn func(*switchEntry) error, gone func(Source) bool) error {
+	// A decision, not only a write: a read holds its call back on the count of decisions, and asks
+	// the Control Plane about the pause after its last look at the consent.
+	defer sendgen.Decide()()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if g := s.giving[serverID]; g != nil {
 		g.takenBack++
 	}
-	return s.changeLocked(serverID, nil, fn)
+	if err := s.changeLocked(serverID, nil, fn); err != nil {
+		return err
+	}
+	if err := s.dropPlannedLocked(serverID, gone); err != nil {
+		s.logf("calls that are no longer read could not be removed: %v", err)
+	}
+	return nil
 }
 
 func validServerID(id string) bool { return id != "" && len(id) <= maxServerID }
@@ -161,6 +213,7 @@ func switchView(v ServerView, srv mcpreg.SourceServer, e switchEntry) SwitchView
 		out.Allowed = append(out.Allowed, name)
 	}
 	slices.Sort(out.Allowed)
+	out.Stopped = e.Stopped
 	return out
 }
 
@@ -176,21 +229,39 @@ func (s *Service) Switches() ([]SwitchView, error) {
 	if err != nil {
 		return nil, err
 	}
+	calls, state, err := s.plannedViews(all)
+	if err != nil {
+		return nil, err
+	}
+	now, known := s.vendor()
 	out := []SwitchView{}
 	for _, v := range offered(all) {
-		out = append(out, switchView(v, all[v.ID], f.Servers[v.ID]))
+		sv := switchView(v, all[v.ID], f.Servers[v.ID])
+		sv.VendorChanged = sv.On && known && f.Servers[v.ID].Vendor != now
+		if sv.On {
+			sv.Calls, sv.Plan = calls[v.ID], state[v.ID]
+		}
+		out = append(out, sv)
 	}
 	return out, nil
 }
 
 // Switch turns a server on or off. On needs listed, the server as the screen named it (what its
-// vendor notice was about); off needs nothing, so that it works for a server that is gone.
-func (s *Service) Switch(serverID string, on bool, listed string) error {
+// vendor notice was about), and to, the vendor that notice named; off needs nothing, so that it
+// works for a server that is gone.
+func (s *Service) Switch(serverID string, on bool, listed string, to Vendor) error {
 	if !validServerID(serverID) {
 		return ErrRequest
 	}
 	if !on {
-		return s.takeBack(serverID, func(e *switchEntry) error { e.On = false; return nil })
+		return s.takeBack(serverID, func(e *switchEntry) error {
+			if e.On {
+				e.On = false
+				e.Epoch++
+			}
+			return nil
+		},
+			func(Source) bool { return true })
 	}
 	stands, done := s.give(serverID)
 	defer done()
@@ -205,9 +276,12 @@ func (s *Service) Switch(serverID string, on bool, listed string) error {
 		return err
 	}
 	hash := serverHash(srv.Def)
+	if now, ok := s.vendor(); !ok || to != now {
+		return ErrVendor
+	}
 	// The tenant switch and the sign-in the screen showed are looked at again as it is stored.
 	last := func() error { return s.bound(serverID, hash, srv.SignIn) }
-	return s.change(serverID, last, func(e *switchEntry) error {
+	err = s.change(serverID, last, func(e *switchEntry) error {
 		if !stands() {
 			return ErrNotOn
 		}
@@ -215,9 +289,13 @@ func (s *Service) Switch(serverID string, on bool, listed string) error {
 		if e.ServerHash != hash {
 			e.Allowed = nil
 		}
-		e.On, e.ServerHash = true, hash
+		e.On, e.ServerHash, e.Vendor = true, hash, to
 		return nil
 	})
+	if err == nil {
+		s.replan(serverID)
+	}
+	return err
 }
 
 // SetWords keeps what the member wants from a server. It goes to a model's vendor with the
@@ -238,7 +316,11 @@ func (s *Service) SetWords(serverID, words string) error {
 			return err
 		}
 	}
-	return s.change(serverID, nil, func(e *switchEntry) error { e.Words = words; return nil })
+	err := s.change(serverID, nil, func(e *switchEntry) error { e.Words = words; return nil })
+	if err == nil {
+		s.replan(serverID)
+	}
+	return err
 }
 
 // Allow lets a tool that declares nothing be read, or takes that back. listed is ToolView.Listed:
@@ -248,7 +330,18 @@ func (s *Service) Allow(ctx context.Context, serverID, tool string, allow bool, 
 		return ErrRequest
 	}
 	if !allow {
-		return s.takeBack(serverID, func(e *switchEntry) error { delete(e.Allowed, tool); return nil })
+		err := s.takeBack(serverID, func(e *switchEntry) error {
+			if _, ok := e.Allowed[tool]; ok {
+				delete(e.Allowed, tool)
+				e.withdrawTool(tool)
+			}
+			return nil
+		},
+			func(x Source) bool { return x.Tool == tool && x.ReadOnly })
+		if err == nil {
+			s.replan(serverID)
+		}
+		return err
 	}
 	stands, done := s.give(serverID)
 	defer done()
@@ -276,7 +369,7 @@ func (s *Service) Allow(ctx context.Context, serverID, tool string, allow bool, 
 		return err
 	}
 	// The server, its sign-in and the consent may have changed while it was listed.
-	return s.change(serverID, func() error { return s.bound(serverID, hash, srv.SignIn) }, func(e *switchEntry) error {
+	err = s.change(serverID, func() error { return s.bound(serverID, hash, srv.SignIn) }, func(e *switchEntry) error {
 		if !e.On || e.ServerHash != hash || !stands() {
 			return ErrNotOn
 		}
@@ -289,6 +382,10 @@ func (s *Service) Allow(ctx context.Context, serverID, tool string, allow bool, 
 		e.Allowed[tool] = toolHash
 		return nil
 	})
+	if err == nil {
+		s.replan(serverID)
+	}
+	return err
 }
 
 // undeclaredTool lists the server and gives the hash of the tool's definition, if it is the one
