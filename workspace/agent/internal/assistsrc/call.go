@@ -1,6 +1,7 @@
 // Package assistsrc is the Assistant's MCP sources (ADR 0159 decision 7): a server, a tool and
 // fixed arguments the member ran once by hand and saved, which the Agent reads again without a
-// model. A model never chooses a server, a tool or an argument here, and what a server answers is
+// model. A model chooses a server's tools and arguments only in a reading plan (plan.go), from
+// the server's definitions and the member's words. What a server answers is
 // untrusted text that stays on the Agent: nothing of it goes into a log, an error or a
 // notification. The limits are those of ADR 0133 §8.
 package assistsrc

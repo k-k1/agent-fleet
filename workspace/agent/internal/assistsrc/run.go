@@ -49,8 +49,9 @@ type Service struct {
 	reading map[string]bool // sources being read
 	// giving are the servers a consent is being given for right now, so that one taken back
 	// meanwhile is not undone.
-	giving map[string]*giving
-	swept  bool // unnamed results were removed
+	giving   map[string]*giving
+	planning map[string]bool // servers a plan is being made for
+	swept    bool            // unnamed results were removed
 }
 
 // Call is what a member names: a server, a tool and fixed arguments.
