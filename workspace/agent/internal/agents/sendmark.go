@@ -104,13 +104,15 @@ func (w *SettleWait) Stop() {
 	w.stopped = true
 	if w.cur != nil && !w.cur.fired {
 		close(w.cur.quit)
-		w.cur.fired = true
+		w.cur.fired = true // stopped holds it from here
 	}
 }
 
-// Holds says that the input next in q waited when the handle was stopped.
+// Holds says that the input next in q is not to be taken: it waits for a change to be stored, or
+// did when the handle was stopped. Taking it to judge it again would hold the handle's lock and the
+// session's lease through whatever the judgement waits for.
 func (w *SettleWait) Holds(q *TurnQueue) bool {
-	return w.stopped && w.cur != nil && len(q.queue) > 0 && q.queue[0].ClientMessageID == w.cur.id
+	return w.cur != nil && (w.stopped || !w.cur.fired) && len(q.queue) > 0 && q.queue[0].ClientMessageID == w.cur.id
 }
 
 // Gone ends the wait when the input it is for has left q, and reports that it did: what is behind

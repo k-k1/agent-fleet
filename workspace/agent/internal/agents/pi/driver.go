@@ -450,7 +450,7 @@ func (h *threadHandle) SendQueued(in agents.TurnInput) (bool, error) {
 		h.mu.Unlock()
 		return false, nil
 	}
-	queued := h.pumping
+	queued := h.pumping || h.wait.Holds(h.q) // behind an input that waits for a change
 	h.startPumpLocked()
 	h.mu.Unlock()
 	return queued, nil
@@ -735,6 +735,12 @@ func (h *threadHandle) dispatch(ctx context.Context, child *piRuntime, t *agents
 		if !h.q.CommitDurableStart(t, &attempt.start) {
 			return errors.New("Pi could not preserve the input before dispatch")
 		}
+		// Whatever refuses it below with nothing written, the file says queued again at once.
+		defer func() {
+			if !attempt.attempted {
+				h.q.RevertDurableStart(t)
+			}
+		}()
 		return routepolicy.Dispatch(lock, child.route.Route, func() error {
 			if child.route.Route == routes.RouteChatGPTSubscription {
 				chatGPTCurrent.RLock()
@@ -751,7 +757,6 @@ func (h *threadHandle) dispatch(ctx context.Context, child *piRuntime, t *agents
 				return errHeldBack
 			}
 			if !mark.Stands() { // the waits for the locks above can be long
-				h.q.RevertDurableStart(t) // nothing is written: the file says so at once
 				attempt.unsettled = &mark
 				return errUnsettled
 			}

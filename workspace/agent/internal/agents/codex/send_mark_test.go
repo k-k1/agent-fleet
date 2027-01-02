@@ -3,6 +3,7 @@ package codex
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -13,8 +14,17 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/sendgen"
 )
 
+// underWay begins a change and ends it with the test at the latest: one left open by a failed test
+// would hold every later draft back.
+func underWay(t *testing.T, change func() func()) (done func()) {
+	done = sync.OnceFunc(change())
+	t.Cleanup(done)
+	return done
+}
+
 type draftStub struct {
 	lapsed   atomic.Bool
+	asked    atomic.Int32
 	reported atomic.Int32
 }
 
@@ -22,7 +32,7 @@ func stubDraft(t *testing.T) *draftStub {
 	d := &draftStub{}
 	wasHolds, wasNot := agents.DraftHolds, agents.OnInputNotTaken
 	t.Cleanup(func() { agents.DraftHolds, agents.OnInputNotTaken = wasHolds, wasNot })
-	agents.DraftHolds = func(string, string) bool { return !d.lapsed.Load() }
+	agents.DraftHolds = func(string, string) bool { d.asked.Add(1); return !d.lapsed.Load() }
 	agents.OnInputNotTaken = func(_, _ string, never bool) {
 		if never {
 			d.reported.Add(1)
@@ -64,7 +74,7 @@ func TestTheDraftIsJudgedAgainAtTheWriter(t *testing.T) {
 				t.Fatal(err)
 			}
 			waitAtTheWriter(t, cl)
-			done := sendgen.Basis()
+			done := underWay(t, sendgen.Basis)
 			d.lapsed.Store(what != "still holds")
 			done()
 			dropped := make(chan struct{})
@@ -129,7 +139,7 @@ func TestAnInputWaitsForAChangeUnderWay(t *testing.T) {
 				in = agents.TurnInput{Prompt: "do it", ClientMessageID: "af_draft", Origin: agents.Origin{Kind: agents.OriginOperator}}
 				change = agents.ChangeHold
 			}
-			done := change()
+			done := underWay(t, change)
 			if err := h.Send(in); err != nil {
 				t.Fatal(err)
 			}
@@ -195,19 +205,24 @@ func TestAMembersInputIsNotMarked(t *testing.T) {
 // A member's input accepted behind one that waits goes after it, not ahead of it, and neither is
 // sent twice.
 func TestALaterInputKeepsItsPlaceBehindOneThatWaits(t *testing.T) {
-	stubDraft(t)
+	d := stubDraft(t)
 	mock, cl := newMockCodexServer(t)
 	h := newCodexTestHandle(t, cl, "codex-mark-order")
 	registerCodexTestHandle(t, h)
-	done := sendgen.Basis()
+	done := underWay(t, sendgen.Basis)
 	if err := h.Send(draftedInput()); err != nil {
 		t.Fatal(err)
 	}
 	waitPumpExit(t, h)
+	judged := d.asked.Load()
 	if err := h.Send(memberInput("after it", "af_after")); err != nil {
 		t.Fatal(err)
 	}
 	waitPumpExit(t, h)
+	// The pump leaves the waiting input alone: judging it again can wait on the store under h.mu.
+	if n := d.asked.Load(); n != judged {
+		t.Fatalf("the waiting input was judged %d more times", n-judged)
+	}
 	h.mu.Lock()
 	items := h.tq().Items()
 	h.mu.Unlock()
@@ -251,7 +266,7 @@ func TestAStopWhileTheInputIsPutBackStopsIt(t *testing.T) {
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
 		t.Fatal(err)
 	}
-	done := sendgen.Basis()
+	done := underWay(t, sendgen.Basis)
 	defer done()
 	cl.wmu.Unlock()
 	time.Sleep(100 * time.Millisecond)
@@ -273,7 +288,7 @@ func TestAbortEndsTheWaitForAChange(t *testing.T) {
 	mock, cl := newMockCodexServer(t)
 	h := newCodexTestHandle(t, cl, "codex-mark-abort")
 	registerCodexTestHandle(t, h)
-	done := sendgen.Basis()
+	done := underWay(t, sendgen.Basis)
 	if err := h.Send(draftedInput()); err != nil {
 		t.Fatal(err)
 	}
@@ -320,4 +335,35 @@ func TestWhatIsBehindAWaitingInputGoesOnWhenItLeaves(t *testing.T) {
 			waitPumpDone(t, h)
 		})
 	}
+}
+
+// An input that fails its mark at the writer goes back at once: the project's block is not settled
+// again for it first, which would hold the lease through however long the server takes.
+func TestAStaleInputDoesNotSettleTheProjectBlockFirst(t *testing.T) {
+	stubDraft(t)
+	mock, cl := newMockCodexServer(t)
+	h := newCodexTestHandle(t, cl, "sblock-mark")
+	registerCodexTestHandle(t, h)
+	withProjectBlock(t, func(string) (string, error) { return "[block]", nil })
+	startLong(t, mock, h)
+	completeTurn(t, mock, h, 1)
+	waitPumpDone(t, h)
+	injected := mock.callCount("thread/inject_items")
+	cl.wmu.Lock()
+	if err := h.Send(draftedInput()); err != nil {
+		t.Fatal(err)
+	}
+	waitAtTheWriter(t, cl)
+	done := underWay(t, sendgen.Basis)
+	h.project.compacted()
+	cl.wmu.Unlock()
+	waitPumpExit(t, h)
+	if n := mock.callCount("thread/inject_items"); n != injected {
+		t.Fatalf("the block was put in %d more times for an input that did not go out", n-injected)
+	}
+	done()
+	waitCodexCalls(t, mock, "turn/start", 2)
+	waitCodexState(t, h, agents.TurnRunning)
+	completeTurn(t, mock, h, 2)
+	waitPumpDone(t, h)
 }

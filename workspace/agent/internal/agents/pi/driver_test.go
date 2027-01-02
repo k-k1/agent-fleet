@@ -1631,7 +1631,7 @@ func TestPiJudgesADraftAgainAtTheWrite(t *testing.T) {
 // A mark that fails leaves the saved input queued at once, not as one that might have been received:
 // a crash there would hold the queue behind it.
 func TestPiLeavesAnUnwrittenInputQueuedInItsFile(t *testing.T) {
-	for _, at := range []string{"before the file is changed", "at the write"} {
+	for _, at := range []string{"before the file is changed", "at the write", "paused at the write"} {
 		t.Run(at, func(t *testing.T) {
 			d, m := managedPiFixture(t)
 			var held atomic.Int32
@@ -1660,6 +1660,7 @@ func TestPiLeavesAnUnwrittenInputQueuedInItsFile(t *testing.T) {
 			agents.HeldBack = func(string, time.Time) bool {
 				if held.Add(1) == 2 {
 					agents.ChangeHold()()
+					return at == "paused at the write"
 				}
 				return false
 			}
@@ -1668,7 +1669,11 @@ func TestPiLeavesAnUnwrittenInputQueuedInItsFile(t *testing.T) {
 				t.Error("written")
 				return true, nil
 			})
-			if !errors.Is(err, errUnsettled) || attempt.unsettled == nil {
+			want := errUnsettled
+			if at == "paused at the write" {
+				want = errHeldBack
+			}
+			if !errors.Is(err, want) {
 				t.Fatalf("dispatch = %v", err)
 			}
 			items := agents.DurableQueueItems(m.Name)
@@ -1716,5 +1721,69 @@ func TestPiAbortEndsTheWaitForAChange(t *testing.T) {
 	history, _ := (agentImpl{}).Transcript(m)
 	if len(history.Turns) != 0 || len(agents.DurableQueueItems(m.Name)) != 1 {
 		t.Fatalf("turns %+v, saved %+v", history.Turns, agents.DurableQueueItems(m.Name))
+	}
+}
+
+// While an input waits for a change, later input is queued behind it and the pump leaves the
+// waiting one alone; a stop of that one lets the later input go out at once, once.
+func TestPiLeavesAWaitingInputAlone(t *testing.T) {
+	d, m := managedPiFixture(t)
+	var asked atomic.Int32
+	was := agents.DraftHolds
+	t.Cleanup(func() { agents.DraftHolds = was })
+	agents.DraftHolds = func(string, string) bool { asked.Add(1); return true }
+	handle, err := d.Resume(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := handle.(*threadHandle)
+	t.Cleanup(func() { dropHandle(m.Name) })
+	defer sendgen.Basis()()
+	if err := h.Send(agents.TurnInput{Prompt: "drafted", ClientMessageID: "d1", Origin: agents.Origin{Kind: agents.OriginMember},
+		Draft: &agents.DraftRef{Message: "m1", Key: "k1"}}); err != nil {
+		t.Fatal(err)
+	}
+	until := func(what string, cond func() bool) {
+		t.Helper()
+		for end := time.Now().Add(10 * time.Second); !cond(); time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal(what)
+			}
+		}
+	}
+	until("the input did not go back", func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return !h.pumping && h.q.Len() == 1
+	})
+	judged := asked.Load()
+	queued, err := h.SendQueued(agents.TurnInput{Prompt: "after it", ClientMessageID: "a1", Origin: agents.Origin{Kind: agents.OriginMember}})
+	if err != nil || !queued {
+		t.Fatalf("queued %v, %v", queued, err)
+	}
+	h.mu.Lock()
+	pumping := h.pumping
+	h.mu.Unlock()
+	if pumping || asked.Load() != judged {
+		t.Fatalf("pumping %v, judged %d more times", pumping, asked.Load()-judged)
+	}
+	if _, err := h.Interrupt(agents.InterruptOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	sent := func() (drafted, after int) {
+		history, _ := (agentImpl{}).Transcript(m)
+		for _, turn := range history.Turns {
+			switch turn.Text {
+			case "drafted":
+				drafted++
+			case "after it":
+				after++
+			}
+		}
+		return drafted, after
+	}
+	until("the later input did not go out", func() bool { _, n := sent(); return n > 0 })
+	if drafted, after := sent(); drafted != 0 || after != 1 {
+		t.Fatalf("drafted %d, after %d", drafted, after)
 	}
 }

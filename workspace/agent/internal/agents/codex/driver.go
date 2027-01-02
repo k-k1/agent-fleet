@@ -995,12 +995,6 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 	var mark agents.SendMark
 	stale := false // mark did not stand: nothing was written, and the input goes back
 	err := h.afterProject(cl, func(admit func() bool) (err error) {
-		if lost {
-			return errUnsent
-		}
-		if stale {
-			return errUnsettled
-		}
 		// A pause can have come or a draft lapsed since Commit, and the wait for the project's
 		// block can be long.
 		mark = agents.MarkSend(in)
@@ -1025,6 +1019,16 @@ func (h *threadHandle) runTurn(t *agents.Taken, gen int, lease *lifegate.Lease) 
 			lost = gone
 			return write
 		})
+		// Said here: errNotAdmitted would have afterProject settle the block again first, with the
+		// lease held, for an input that is not going out.
+		if errors.Is(err, errNotAdmitted) {
+			switch {
+			case lost:
+				return errUnsent
+			case stale:
+				return errUnsettled
+			}
+		}
 		return err
 	})
 	if errors.Is(err, errUnsettled) {
