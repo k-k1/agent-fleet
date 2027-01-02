@@ -42,7 +42,7 @@ func newResetEnv(t *testing.T) *resetEnv {
 	slot := session.UUID(e.m.Dir, e.m.Name)
 	writeLog(t, cfg, slot, "one")
 	t.Setenv("AF_SESSION_NAME", e.m.Name)
-	agents.NewSidStore("claude-reset-hook").Write(slot, "1")
+	agents.NewSidStore("claude-reset-hook").Write(slot, "2")
 	old, wait, poll := resetPane, resetConfirmWait, resetConfirmPoll
 	t.Cleanup(func() { resetPane, resetConfirmWait, resetConfirmPoll = old, wait, poll })
 	resetConfirmWait, resetConfirmPoll = 50*time.Millisecond, time.Millisecond
@@ -56,7 +56,10 @@ func newResetEnv(t *testing.T) *resetEnv {
 	}
 	resetPane.alive = func(session.Meta) bool { return !e.stopped }
 	resetPane.blocker = func(session.Meta) string { return e.blocked }
-	resetPane.typeIn = func(_ session.Meta, command string, _ func() bool) (bool, error) {
+	resetPane.typeIn = func(_ session.Meta, command string, _ func() bool, arm armFunc) (bool, error) {
+		if _, err := arm(); err != nil {
+			return false, err
+		}
 		e.typed = append(e.typed, command)
 		return e.onType()
 	}
@@ -147,13 +150,13 @@ func TestWhenAResetIsRefused(t *testing.T) {
 
 	opencode := e.m
 	opencode.Kind, opencode.Driver = session.KindOpencode, session.DriverManaged
-	if got := resetConversation(opencode, false, ""); got.Outcome != resetUnsupported || len(e.typed) != 0 {
+	if got := resetConversation(opencode, false, "", ""); got.Outcome != resetUnsupported || len(e.typed) != 0 {
 		t.Errorf("opencode: %+v", got)
 	}
 	// A Codex coordinator switched to the terminal is told the way back.
 	codex := e.m
 	codex.Kind, codex.Driver = session.KindCodex, ""
-	if got := resetConversation(codex, false, ""); got.Reason != resetUseManaged || len(e.typed) != 0 {
+	if got := resetConversation(codex, false, "", ""); got.Reason != resetUseManaged || len(e.typed) != 0 {
 		t.Errorf("codex in a terminal: %+v", got)
 	}
 	other := session.Meta{Name: "plain", Kind: session.KindClaude, Dir: t.TempDir()}
@@ -168,7 +171,7 @@ func TestTwoResetsAtOnceTypeOne(t *testing.T) {
 	var second conversationResetWire
 	e.onType = func() (bool, error) {
 		done := make(chan struct{})
-		go func() { second = resetConversation(e.m, false, ""); close(done) }()
+		go func() { second = resetConversation(e.m, false, "", ""); close(done) }()
 		<-done
 		return take()
 	}
@@ -248,7 +251,7 @@ func TestTheEnterOfAResetNeedsTheCommandAlone(t *testing.T) {
 		{"a permission asked", box("/clear"), "permission", true, []string{"text"}},
 	} {
 		screen, state, read, did = tc.screen, tc.state, tc.read, nil
-		typed, _ := typeReset(m, "/clear", func() bool { return true })
+		typed, _ := typeReset(m, "/clear", func() bool { return true }, noArm)
 		if !slices.Equal(did, tc.want) || typed != slices.Contains(tc.want, "enter") {
 			t.Errorf("%s: did %q, typed %v", tc.name, did, typed)
 		}
@@ -294,12 +297,15 @@ func TestTheTypingOfAResetHoldsToOnePaneAndOneConversation(t *testing.T) {
 	// The member's keys are being written; the active pane changes before the reset gets its turn.
 	release := HoldTyping(m.Name)
 	done := make(chan struct{})
-	go func() { _, _ = typeReset(m, "/clear", func() bool { return true }); close(done) }()
+	go func() {
+		_, _ = typeReset(m, "/clear", func() bool { return true }, noArm)
+		close(done)
+	}()
 	time.Sleep(20 * time.Millisecond)
 	active = "%2"
 	release()
 	<-done
-	if want := []string{"look %2", "text %2", "read %2", "enter %2"}; !slices.Equal(did, want) {
+	if want := []string{"look %2", "text %2", "read %2", "read %2", "enter %2"}; !slices.Equal(did, want) {
 		t.Errorf("did %q", did)
 	}
 
@@ -312,7 +318,7 @@ func TestTheTypingOfAResetHoldsToOnePaneAndOneConversation(t *testing.T) {
 	} {
 		did = nil
 		asked := 0
-		_, err := typeReset(m, "/clear", func() bool { asked++; return asked <= tc.changesAfter })
+		_, err := typeReset(m, "/clear", func() bool { asked++; return asked <= tc.changesAfter }, noArm)
 		if !errors.Is(err, errResetChanged) || !slices.Equal(did, tc.want) {
 			t.Errorf("changed after %d looks: %v, did %q", tc.changesAfter, err, did)
 		}
@@ -326,6 +332,8 @@ type fakeManagedReset struct {
 }
 
 func (f *fakeManagedReset) HasLeft(session.Meta, string) bool                  { return false }
+func (f *fakeManagedReset) Unstarted(session.Meta) bool                        { return false }
+func (f *fakeManagedReset) SendIfIdle(session.Meta, string, string) error      { return nil }
 func (f *fakeManagedReset) ResetState(session.Meta) (agents.ResetState, error) { return f.state, f.err }
 func (f *fakeManagedReset) ResetConversation(_ session.Meta, from string) error {
 	f.from = append(f.from, from)
@@ -350,7 +358,7 @@ func TestTheAnswersOfAManagedReset(t *testing.T) {
 		{"asking", "", true, fakeManagedReset{err: agents.ErrResetAsking}, resetRefused, resetAsking, false},
 		{"unreadable", "a", false, fakeManagedReset{err: errors.New("x")}, resetRefused, resetNotReady, false},
 	} {
-		res := resetManaged(m, &tc.agent, tc.check, tc.confirmed)
+		res := resetManaged(m, &tc.agent, tc.check, tc.confirmed, "")
 		if res.Outcome != tc.outcome || res.Reason != tc.reason || res.Typed != tc.did || (len(tc.agent.from) == 1) != tc.did {
 			t.Errorf("%s: %+v, asked %v", tc.name, res, tc.agent.from)
 		}
@@ -401,5 +409,47 @@ func TestTheBlockOfAResetThatFailedIsNotPresented(t *testing.T) {
 	codex.RememberSid(slot, "in place of the new one")
 	if !given() {
 		t.Error("lost with the new thread")
+	}
+}
+
+var noArm armFunc = func() (func(), error) { return func() {}, nil }
+
+// arm can wait on a lock or a disk: what changed meanwhile is seen before the Enter, and what was
+// kept is taken back.
+func TestWhatChangesWhileTheNoteIsKeptStopsTheEnter(t *testing.T) {
+	old := resetKeys
+	t.Cleanup(func() { resetKeys = old })
+	for name, change := range map[string]func(state *string, moved *bool){
+		"a dialog opened":          func(state *string, _ *bool) { *state = "permission" },
+		"the conversation changed": func(_ *string, moved *bool) { *moved = true },
+	} {
+		rule := strings.Repeat("\u2500", 40)
+		state, moved, disarmed := "idle", false, false
+		var did []string
+		resetKeys.pane = func(string) string { return "%1" }
+		resetKeys.blocker = func(session.Meta, string) string { return "" }
+		resetKeys.state = func(session.Meta) string { return state }
+		resetKeys.pause = func(string) {}
+		resetKeys.screen = func(string) (string, bool) {
+			return rule + "\n\u276f /clear\n" + rule + "\n  \u23f5\u23f5 bypass permissions on (shift+tab to cycle)\n", true
+		}
+		resetKeys.text = func(string, string) error { return nil }
+		resetKeys.enter = func(string) error { did = append(did, "enter"); return nil }
+		resetKeys.erase = func(string) error { did = append(did, "erase"); return nil }
+		// A keep that fails presses no key into a dialog either.
+		if _, err := typeReset(session.Meta{Name: "arm"}, "/clear", func() bool { return !moved }, func() (func(), error) {
+			change(&state, &moved)
+			return nil, errors.New("disk full")
+		}); err == nil || slices.Contains(did, "enter") || state != "idle" && slices.Contains(did, "erase") {
+			t.Errorf("%s with a failed keep: err %v, keys %q", name, err, did)
+		}
+		state, moved, did = "idle", false, nil
+		typed, err := typeReset(session.Meta{Name: "arm"}, "/clear", func() bool { return !moved }, func() (func(), error) {
+			change(&state, &moved)
+			return func() { disarmed = true }, nil
+		})
+		if typed || err == nil || !disarmed || slices.Contains(did, "enter") || state != "idle" && len(did) != 0 {
+			t.Errorf("%s: typed %v, err %v, disarmed %v, keys %q", name, typed, err, disarmed, did)
+		}
 	}
 }

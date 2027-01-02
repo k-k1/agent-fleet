@@ -22,6 +22,12 @@ import (
 func InstallProjectBlock() {
 	agents.ProjectBlock = blockAfterCompaction
 	agents.ResetBlock = blockForNewThread
+	claude.NoteOwed = noteOwed
+	agents.TurnStarted = func(m session.Meta, conversation string) {
+		if a, ok := AgentOf(m.Kind).(agents.ConversationLeaver); ok {
+			noteTurnStarted(m.Name, a.LastLeft(m), conversation)
+		}
+	}
 }
 
 // blockAfterCompaction is the block name was started with, its role included: what the project says
@@ -60,11 +66,16 @@ func blockAfterCompaction(name string) (string, error) {
 	if resetTook(m, p) {
 		p.Block = p.Reset.Block
 	}
+	// A Managed thread that replaced a lost one before anything was said in it still owes the note.
+	note := ""
+	if a, ok := AgentOf(m.Kind).(agents.ManagedResetter); ok && m.DriverKind() == session.DriverManaged && a.Unstarted(m) {
+		note = noteForReplaced(m, lastLeftOf(m))
+	}
 	if p.Block == "" {
 		return "", nil
 	}
 	// A coordinator started before the role existed gets it here.
-	return projectx.WithRole(p.Block), nil
+	return projectx.WithRole(p.Block) + note, nil
 }
 
 // resetTook: what a reset composed counts once the session has left, by a reset, the conversation it
@@ -87,7 +98,7 @@ func blockForNewThread(name, from string) (string, error) {
 	}
 	p, found, err := projectPrompts.Load(name)
 	if !found || err != nil {
-		return block, err
+		return block + noteSection(name, from), err
 	}
 	m, ok := session.ReadMeta(name)
 	// An earlier reset that took is the block from has.
@@ -95,7 +106,8 @@ func blockForNewThread(name, from string) (string, error) {
 		p.Block = p.Reset.Block
 	}
 	p.Reset = &resetPromptBlock{From: from, Block: block}
-	return block, projectPrompts.Write(name, p)
+	// The note goes with this once; what is stored is what a compaction presents again.
+	return block + noteSection(name, from), projectPrompts.Write(name, p)
 }
 
 // sessionStartOutput is what claude reads from a SessionStart hook.
@@ -166,6 +178,9 @@ func RunProjectBlockHook(args []string) {
 			block, err = blockAfterCompaction(m.Name)
 		case in.source == "clear" || claude.NeedsBlock(sid, in.sessionID):
 			block, err = blockAfterReset(m.Name, n == 0)
+			if block != "" {
+				block += noteForConversation(m.Name, claude.ComingFrom(sid, in.sessionID), in.sessionID)
+			}
 		}
 		if err != nil {
 			log.Printf("present the project again to %s: %v", m.Name, err)

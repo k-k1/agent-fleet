@@ -751,6 +751,7 @@ func parseTurn(line []byte, idx int) (transcript.Turn, bool) {
 		IsMeta           bool   `json:"isMeta"`
 		IsSidechain      bool   `json:"isSidechain"`
 		IsCompactSummary bool   `json:"isCompactSummary"`
+		Left             string `json:"left"`
 		Gone             bool   `json:"gone"` // a resetLineType line only
 		GitBranch        string `json:"gitBranch"`
 		Cwd              string `json:"cwd"`
@@ -794,7 +795,7 @@ func parseTurn(line []byte, idx int) (transcript.Turn, bool) {
 	}
 	if ev.Type == resetLineType {
 		const text = "Conversation reset"
-		return transcript.Turn{Role: "system", Idx: idx, TS: ev.Timestamp, Reset: true, ResetGone: ev.Gone,
+		return transcript.Turn{Role: "system", Idx: idx, TS: ev.Timestamp, Reset: true, ResetGone: ev.Gone, Left: ev.Left,
 			Text: text, Parts: []transcript.Part{{Kind: "text", Text: text}}}, true
 	}
 	// An incoming message from another session over claude's own cross-session channel. This is

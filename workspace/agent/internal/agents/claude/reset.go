@@ -32,6 +32,13 @@ func (agentImpl) ResetReported(m session.Meta) bool {
 	return resetHooked.Read(session.UUID(m.Dir, m.Name)) != ""
 }
 
+// noteHooks is the launch record of a process with a hook for the note's part.
+const noteHooks = "2"
+
+func (agentImpl) NoteReported(m session.Meta) bool {
+	return resetHooked.Read(session.UUID(m.Dir, m.Name)) == noteHooks
+}
+
 func (agentImpl) ResetTyped(m session.Meta) (string, error) {
 	return resetTyped.Lookup(session.UUID(m.Dir, m.Name))
 }
@@ -49,7 +56,7 @@ func (agentImpl) NoteResetTyped(m session.Meta, conversation string) error {
 func noteResetLaunch(slot string, hooked bool) {
 	resetTyped.Remove(slot)
 	if hooked {
-		resetHooked.Write(slot, "1")
+		resetHooked.Write(slot, noteHooks)
 	} else {
 		resetHooked.Remove(slot)
 	}

@@ -614,6 +614,7 @@ func TestEveryReaderOfALedgerIsListed(t *testing.T) {
 		"unsaved.go:SaveUnsaved":         "a yes or no, no id",
 		"chain.go:readChain":             "the one reader of the file",
 		"chain.go:recordedID":            "asks ownsConversation",
+		"chain.go:lastLeft":              "asks ownsConversation",
 		"chain.go:moveConversationAt":    "asks ownsConversation before it records",
 		"chain.go:freshConversation":     "takes the id recordedID gave",
 		"chain.go:NeedsBlock":            "compares with the id of the hook, which moveConversationAt passed",
@@ -890,5 +891,18 @@ func TestHeldChangesAreMergedWithTheLedger(t *testing.T) {
 				t.Errorf("%s: merged twice: %+v, once %+v", name, again, got)
 			}
 		}
+	}
+}
+
+// The block's hook may run before or after the one that records the switch: both name the same one.
+func TestTheConversationFollowedIsTheSameBeforeAndAfterTheSwitchIsRecorded(t *testing.T) {
+	cfg := isolateSlot(t)
+	writeConversation(t, cfg, testSlotSID, userRow("a1", "2027-01-01T00:00:00Z", "one"))
+	if got := ComingFrom(testSlotSID, convB); got != testSlotSID {
+		t.Errorf("before: %q", got)
+	}
+	moveConversation(testSlotSID, convB, "clear")
+	if got := ComingFrom(testSlotSID, convB); got != testSlotSID {
+		t.Errorf("after: %q", got)
 	}
 }

@@ -31,6 +31,8 @@ type TerminalResetter interface {
 	// ResetReported: the running process was launched so that a reset is followed by the project
 	// block again.
 	ResetReported(m session.Meta) bool
+	// NoteReported: it was also launched with room for a handover note after the block.
+	NoteReported(m session.Meta) bool
 	// ResetTyped is the conversation a reset was typed into whose outcome is not known yet, "" for
 	// none. NoteResetTyped records it, or drops the note with "". An error is not "none": the note is
 	// all that keeps the command from being typed twice.
@@ -44,6 +46,12 @@ type ManagedResetter interface {
 	ResetState(m session.Meta) (ResetState, error)
 	// HasLeft: a reset took the session out of conversation.
 	HasLeft(m session.Meta, conversation string) bool
+	// Unstarted: nothing was said yet in the conversation the session is recorded in, and it holds no
+	// handover note.
+	Unstarted(m session.Meta) bool
+	// SendIfIdle starts a turn with prompt only if the session is idle in conversation; no other
+	// input can come between the look and the send.
+	SendIfIdle(m session.Meta, conversation, prompt string) error
 	// ResetConversation starts an empty conversation in place of from. On an error the session
 	// stays in from.
 	ResetConversation(m session.Meta, from string) error
@@ -68,6 +76,15 @@ var (
 // "" for a session that has none. from is the conversation being left: what is composed counts only
 // once the session is no longer in it. Installed by the session layer; nil in a test binary without it.
 var ResetBlock func(name, from string) (string, error)
+
+// ConversationLeaver is an agent whose sessions can be reset: it says which conversation the last
+// reset left, "" for none.
+type ConversationLeaver interface {
+	LastLeft(m session.Meta) string
+}
+
+// TurnStarted is told that a Managed session began a turn in conversation; nil until installed.
+var TurnStarted func(m session.Meta, conversation string)
 
 // PastConversations is an agent that keeps the conversations a reset left apart from its
 // Transcript, which is the current one alone.
