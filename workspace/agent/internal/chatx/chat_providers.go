@@ -257,7 +257,7 @@ func preferredFrom(order []string) string {
 
 // PreferredHeadlessAgent picks the backend for new builtin-assistant CONVERSATIONS
 // (Settings > Assistant, "agent priority").
-func PreferredHeadlessAgent() string { return preferredFrom(assistantAgentOrderPref()) }
+func PreferredHeadlessAgent() string { return preferredFrom(offeredOrder(assistantAgentOrderPref())) }
 
 // PreferredAssistAgent picks the backend for the AI-assisted generation one-shots
 // (Settings > AI assist, "agent priority"). Ranked separately from the chat on purpose:
@@ -318,8 +318,12 @@ func chatRoute(c *ChatConversation) (ChatProvider, string) {
 			return prov, k
 		}
 	}
-	if prov, ok := ChatProviders[c.Agent]; ok && headlessAgentAvailable(c.Agent) {
+	if prov, ok := ChatProviders[c.Agent]; ok && ChatOffered(c.Agent) && headlessAgentAvailable(c.Agent) {
 		return prov, c.Agent
+	}
+	// Nothing offered can take the turn: it is refused, and no agent is named for it.
+	if onlyNotOffered(c.Agent, assistantAgentOrderPref()) {
+		return notOfferedChat{}, ""
 	}
 	if k := PreferredHeadlessAgent(); ChatProviders[k] != nil {
 		return ChatProviders[k], k
@@ -1747,6 +1751,10 @@ func (cursorChat) Send(ctx context.Context, c *ChatConversation, prompt string) 
 	var policyErr error
 	if call.Route, call.Connection, policyErr = chatLaunchChecked(session.KindCursor, ""); policyErr != nil {
 		return "", policyErr
+	}
+	// After the policy, whose refusal is the more specific one.
+	if !ChatOffered(session.KindCursor) {
+		return "", ErrChatNotOffered
 	}
 	pinned := chatModelFor(c, session.KindCursor) // a pin on another kind resolves via this CLI's config
 	if pinned != "" && pinned != "auto" {

@@ -228,6 +228,7 @@ export const errors = {
   // docs/log/28 P3: workspace/agent ハンドラの安定コード（errcodes.go と対）。
   "err.chat_assistant_not_found": "アシスタントが見つかりません",
   "err.chat_agent_unsupported": "未対応のエージェントです",
+  "err.chat_agent_not_offered": "Cursor はアシスタントのチャットには使えません。設定の「エージェント」で claude・codex・opencode・agy のいずれかにサインインしてください。",
   "err.chat_prompt_empty": "プロンプトが空です",
   "err.chat_title_empty": "表示名が空です",
   "err.chat_message_empty": "メッセージが空です",

@@ -67,6 +67,14 @@ const UNMAPPED_ROWS: Record<string, string> = {
   "Bound to an image studio": "no Console cap; derived from the Go source by scripts/docs-check.py (DERIVED_ROWS)",
 };
 
+/** The kinds the Agent leaves out of assistant chats although their cap stays for the AI assist, read
+ *  from the switch itself so that flipping it fails here until the guide follows. */
+const NOT_OFFERED = [
+  ...readFileSync(new URL("../../../workspace/agent/internal/chatx/chat_offered.go", import.meta.url), "utf8")
+    .match(/var chatNotOffered = [^\n]*/)![0]
+    .matchAll(/session\.Kind(\w+): true/g),
+].map((m) => m[1].toLowerCase());
+
 interface Table {
   kinds: string[];
   rows: { label: string; cells: string[] }[];
@@ -122,7 +130,7 @@ describe("guide capability table", () => {
     const row = en.rows.find((r) => r.label === label)!;
     const fromGuide = Object.fromEntries(en.kinds.map((k, i) => [k, row.cells[i] === "✓"]));
     const fromCode = Object.fromEntries(
-      en.kinds.map((k) => [k, AGENTS[k as SessionKind].caps[cap]]),
+      en.kinds.map((k) => [k, AGENTS[k as SessionKind].caps[cap] && !(cap === "headlessChat" && NOT_OFFERED.includes(k))]),
     );
     expect(fromCode).toEqual(fromGuide);
   });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  assistantChatOffered,
   chatOffered,
   defaultRouteUsable,
   emptyRouteOk,
@@ -358,5 +359,17 @@ describe("usedUpKinds", () => {
   it("leaves out a kind that is unusable for another reason, and an unconfirmed catalogue", () => {
     expect(usedUpKinds(live(claude(["anthropic-subscription"], [])))).toEqual([]);
     expect(usedUpKinds(null)).toEqual([]);
+  });
+});
+
+describe("assistant chats", () => {
+  it("offer less than the AI assist when the Agent says so, and all of it when it says nothing", () => {
+    const live = new Map([
+      ["cursor", { chat: true, assistantChat: false }],
+      ["codex", { chat: true }],
+      ["muse", { chat: false }],
+    ]) as unknown as Parameters<typeof assistantChatOffered>[1];
+    expect(["cursor", "codex", "muse"].filter((k) => chatOffered(k, live))).toEqual(["cursor", "codex"]);
+    expect(["cursor", "codex", "muse"].filter((k) => assistantChatOffered(k, live))).toEqual(["codex"]);
   });
 });

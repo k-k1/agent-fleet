@@ -20,7 +20,7 @@ const startTts = vi.hoisted(() => vi.fn());
 vi.mock("./tts.ts", async (orig) => ({ ...((await orig()) as object), startTts }));
 vi.mock("../settings/personal/offeredChatKinds.ts", () => {
   const kinds = new Set(["claude", "codex"]);
-  return { useOfferedChatKinds: () => kinds };
+  return { useOfferedChatKinds: () => kinds, useOfferedAssistantKinds: () => kinds };
 });
 vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 vi.mock("../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => () => Promise.resolve(true) }));

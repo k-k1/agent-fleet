@@ -117,7 +117,10 @@ export function DraftLaunch({ target, rev, onClose, onStarted }: { target: Draft
         </div>
       )}
       <p className="ui-field-hint">{tr("asst.main.found.given")}</p>
-      <Quote quote={draft.quote} cut={draft.cut} />
+      <details className="asstmain-details">
+        <summary>{tr("asst.main.found.details")}</summary>
+        <Quote quote={draft.quote} cut={draft.cut} />
+      </details>
       <SourceLink link={draft.link} />
     </div>
   );

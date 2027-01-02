@@ -94,10 +94,11 @@ When nothing is chosen, the server says why: the model found nothing (write what
 With MCP sources, the daily summary and "**New summary**" also show what they returned, in the conversation and under "**From your sources**" in "**To do**".
 
 - A source that was not read or stopped is named with the reason.
-- A suggestion is the model's own. Its one action is "**Open the launch dialog**": you choose where to start (a repository, a project, your home directory or a new space) and see the part of the record the model was given beside the drafted first prompt. Read and edit the prompt, then start. The first prompt holds the draft and a link to the source, never the source's text.
+- A suggestion is the model's own. Its one action is "**Open the launch dialog**": you choose where to start (a repository, a project, your home directory or a new space) and can open an excerpt of what the server returned under "**Details**" beside the drafted first prompt. Read and edit the prompt, then start. The first prompt is a fixed line by Agent Fleet and a link to the source: nothing a model wrote and none of the source's text.
 - A draft stops working when its record changed, when that cannot be checked, or when its source is off, deleted or stopped. The dialog says so and keeps what you typed, so that you can copy it.
 - A drafted prompt takes no attached files, is not kept in the prompt history and cannot be saved as a memo. If the session starts but the prompt is not sent, your text is shown on the Assistant pane for you to copy.
-- When no model can write about them, new records are listed as they are.
+- The model writes one line about each record worth showing. Records that match what you wrote for the server are shown as cards, marked "**Needs you**" when only you can do them (a reply, an appointment). The rest are folded into one "**N others**" row.
+- When no model can write about them, or for a record it left out, Agent Fleet shows what it can read: subject or title, who, when and the first words. What the server sent is shown only under "**Details**".
 - "**Later**" and "**Not needed**" work here too. "**Not needed**" holds until the record changes. For a result without ids, it holds only while the whole result stays the same.
 - A link is offered only for an http or https address, and shows its host.
 
@@ -202,12 +203,11 @@ When set to "**Recommended**", each agent defaults to a fast, low-cost conversat
 | codex | Uses the newest Luna in the model list. |
 | opencode | Uses `opencode-go/glm-5.2` if available, otherwise `opencode/nemotron-3-ultra-free`. |
 | agy | Uses Gemini Hydrogen (Medium) (`gemini-4-hydrogen-medium`), or its newest version in the model list; without one, agy's own default. |
-| cursor | Uses Cursor's own default (`Auto`). |
 | muse | Uses the newest non-contributor model. |
 
 - Hidden models are never selected. If no matching model is available, the CLI's own default is used.
 - Changing these settings does not affect already-started conversations.
-- To check which agent kinds support assistant chat, see the `Usable as the assistant chat` row in [Agents — what each kind can do](../../ref/agents.md). A cursor assistant runs read-only.
+- To check which agent kinds support assistant chat, see the `Usable as the assistant chat` row in [Agents — what each kind can do](../../ref/agents.md). cursor is not offered for assistant chats for now: a chat or custom assistant set to cursor stays readable and runs its next turns on another signed-in agent. With only cursor signed in, sign in to claude, codex, opencode or agy under **⚙ Settings → Agents**.
 - Model pricing and context limits are listed in [Check prices and usage](../agents/usage.md#model-list-prices).
 
 The remaining settings on this tab (auto-responding to session reports, auto-pilot, auto-resuming interrupted turns, and the session output fetch limit) control Fleet Operator behavior ([Adjust the automatic replies](../fleet/operator.md#adjust-the-automatic-replies)).

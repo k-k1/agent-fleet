@@ -6,7 +6,7 @@ import { Button } from "../../ui/Button.tsx";
 import { tCount, tMaybe, useT } from "../../lib/i18n/index.ts";
 import { usePopoutMode } from "../../lib/popoutMode.ts";
 import type { DraftRef, Found, FoundRecord, MainView, SourceProblem, Suggestion } from "./api.ts";
-import { hiddenAs, inMessage, linkHost } from "./found.ts";
+import { oneLine, hiddenAs, inMessage, linkHost } from "./found.ts";
 import type { SourceItems } from "./found.ts";
 import { Hide } from "./hide.ts";
 import { threadFor, ThreadState } from "./Start.tsx";
@@ -76,10 +76,11 @@ function SuggestionCard({ s, message, view, opens, draft }: FoundActions & { s: 
   return (
     <div className="asstmain-card">
       <div className="asstmain-title">{s.title}</div>
-      <p className="asstmain-faint">{tr("asst.main.found.suggestion", { from: origin(s) })}</p>
+      <p className="asstmain-faint">{tr("asst.main.found.suggestion", { from: s.server })}</p>
       {s.opinion && <p>{s.opinion}</p>}
       {s.result && <p className="asstmain-faint">{tr("asst.main.said.result", { result: s.result })}</p>}
       <SourceLink link={s.link} />
+      <Details r={s} />
       {s.byResult && <p className="asstmain-faint">{tr("asst.main.found.by_result")}</p>}
       {thread && <ThreadState t={thread} opens={opens} />}
       <div className="asstmain-actions">
@@ -96,20 +97,78 @@ function SuggestionCard({ s, message, view, opens, draft }: FoundActions & { s: 
   );
 }
 
-/** A record in fixed wording. */
+/** Which tool was read and what it sent, only for the member who asks for them. */
+function Details({ r }: { r: FoundRecord }) {
+  const tr = useT();
+  return (
+    <details className="asstmain-details">
+      <summary>{tr("asst.main.found.details")}</summary>
+      {r.tool && <p className="asstmain-faint">{r.tool}</p>}
+      {r.quote && <Quote quote={r.quote} cut={r.cut} />}
+    </details>
+  );
+}
+
+/** A record of its own: a model's line about it, else the Agent's readable form. */
 function Record({ r, view }: { r: FoundRecord; view: MainView }) {
   const tr = useT();
-  const from = origin(r);
+  const from = r.server;
+  const p = r.plain;
+  const by = [p?.who, p?.when].filter(Boolean).join(" · ");
   return (
     <div className="asstmain-card">
-      <p className="asstmain-faint">{tr("asst.main.found.record", { from })}</p>
-      <Quote quote={r.quote} cut={r.cut} />
+      <p className="asstmain-faint">
+        {tr("asst.main.found.record", { from })}
+        {r.you && <span className="asstmain-you">{tr("asst.main.found.you")}</span>}
+      </p>
+      {r.line ? (
+        <p>{r.line}</p>
+      ) : (
+        <>
+          {p?.title && <div className="asstmain-title">{p.title}</div>}
+          {by && <p className="asstmain-faint">{by}</p>}
+          {p?.text && <p className="asstmain-snippet">{p.text}</p>}
+        </>
+      )}
       <SourceLink link={r.link} />
       {r.byResult && <p className="asstmain-faint">{tr("asst.main.found.by_result")}</p>}
+      <Details r={r} />
       <div className="asstmain-actions">
-        <HideRecord r={r} name={from} view={view} />
+        <HideRecord r={r} name={oneLine(r) || from} view={view} />
       </div>
     </div>
+  );
+}
+
+/** The records without a card, folded into one line. */
+function Others({ records, view }: { records: FoundRecord[]; view: MainView }) {
+  const tr = useT();
+  if (!records.length) return null;
+  return (
+    <details className="asstmain-others">
+      <summary>{tCount("asst.main.found.others", records.length)}</summary>
+      <ul>
+        {records.map((r) => {
+          const line = oneLine(r) || [r.server, r.plain?.when].filter(Boolean).join(" · ");
+          return (
+            <li key={r.key + r.version}>
+              <details>
+                <summary>
+                  {line}
+                  {r.you && <span className="asstmain-you">{tr("asst.main.found.you")}</span>}
+                </summary>
+                <p className="asstmain-faint">{tr("asst.main.found.record", { from: r.server })}</p>
+                <SourceLink link={r.link} />
+                <Details r={r} />
+                <div className="asstmain-actions">
+                  <HideRecord r={r} name={line} view={view} />
+                </div>
+              </details>
+            </li>
+          );
+        })}
+      </ul>
+    </details>
   );
 }
 
@@ -128,7 +187,7 @@ function Problems({ problems }: { problems: SourceProblem[] }) {
 
 export function FoundPart({ f, message, onTodo, ...a }: FoundActions & { f: Found; message: string; onTodo(): void }) {
   const tr = useT();
-  const { proposals, listed, more, lapsed } = inMessage(f, a.view);
+  const { proposals, listed, others, more, lapsed } = inMessage(f, a.view);
   return (
     <div className="asstmain-found">
       {f.state !== "done" && (
@@ -143,6 +202,7 @@ export function FoundPart({ f, message, onTodo, ...a }: FoundActions & { f: Foun
       {listed.map((r) => (
         <Record key={r.key + r.version} r={r} view={a.view} />
       ))}
+      <Others records={others} view={a.view} />
       {lapsed > 0 && <p className="asstmain-faint">{tCount("asst.main.found.lapsed", lapsed)}</p>}
       {more > 0 && (
         <button type="button" className="linklike asstmain-found-more" onClick={onTodo}>
@@ -156,8 +216,9 @@ export function FoundPart({ f, message, onTodo, ...a }: FoundActions & { f: Foun
 /** The sources' section of "To do". */
 export function FoundTodo({ items, ...a }: FoundActions & { items: SourceItems }) {
   const tr = useT();
+  // The folded records are not counted: their row has its own number.
   const n = items.proposals.length + items.records.length;
-  if (!n && !items.problems.length) return null;
+  if (!n && !items.others.length && !items.problems.length) return null;
   return (
     <section>
       <h3 className="asstmain-head">
@@ -170,6 +231,7 @@ export function FoundTodo({ items, ...a }: FoundActions & { items: SourceItems }
       {items.records.map((r) => (
         <Record key={r.key + r.version} r={r} view={a.view} />
       ))}
+      <Others records={items.others} view={a.view} />
     </section>
   );
 }
@@ -178,9 +240,8 @@ export function FoundTodo({ items, ...a }: FoundActions & { items: SourceItems }
 export function HiddenRecord({ r, view }: { r: FoundRecord; view: MainView }) {
   return (
     <>
-      <div className="asstmain-title">{"title" in r ? String((r as Suggestion).title) : origin(r)}</div>
-      {!("title" in r) && <Quote quote={r.quote} cut={r.cut} />}
-      <HideRecord r={r} name={origin(r)} view={view} />
+      <div className="asstmain-title">{"title" in r ? String((r as Suggestion).title) : oneLine(r) || r.server}</div>
+      <HideRecord r={r} name={r.server} view={view} />
     </>
   );
 }
