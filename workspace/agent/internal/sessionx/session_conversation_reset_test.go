@@ -42,7 +42,7 @@ func newResetEnv(t *testing.T) *resetEnv {
 	slot := session.UUID(e.m.Dir, e.m.Name)
 	writeLog(t, cfg, slot, "one")
 	t.Setenv("AF_SESSION_NAME", e.m.Name)
-	agents.NewSidStore("claude-reset-hook").Write(slot, "1")
+	agents.NewSidStore("claude-reset-hook").Write(slot, "2")
 	old, wait, poll := resetPane, resetConfirmWait, resetConfirmPoll
 	t.Cleanup(func() { resetPane, resetConfirmWait, resetConfirmPoll = old, wait, poll })
 	resetConfirmWait, resetConfirmPoll = 50*time.Millisecond, time.Millisecond

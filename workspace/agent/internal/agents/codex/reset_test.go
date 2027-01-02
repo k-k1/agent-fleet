@@ -434,3 +434,31 @@ func TestUndoingAResetReadsTheLedgerOnce(t *testing.T) {
 		t.Errorf("the ledger is %+v", got)
 	}
 }
+
+// A thread that already holds the handover note is not given it again, and a request for one goes
+// only into the idle thread it was meant for.
+func TestWhoIsGivenTheNoteAndAskedForOne(t *testing.T) {
+	mock, h, m := newResettable(t, "note")
+	sids.Write(h.slotSid, "thr_note")
+	_, write := logOf(t, "thr_note")
+	write(`{"timestamp":"2026-06-29T00:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<agent_fleet_project_context>p</agent_fleet_project_context>"}]}}`)
+	if !(agentImpl{}).Unstarted(m) {
+		t.Error("a thread with the block alone")
+	}
+	write(`{"timestamp":"2026-06-29T00:00:02Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<agent_fleet_project_context><handover-note-text>n</handover-note-text></agent_fleet_project_context>"}]}}`)
+	if (agentImpl{}).Unstarted(m) {
+		t.Error("a thread that holds the note")
+	}
+	if err := (agentImpl{}).SendIfIdle(m, "thr_other", "write it"); !errors.Is(err, agents.ErrResetChanged) {
+		t.Errorf("another thread: %v", err)
+	}
+	h.mu.Lock()
+	h.running = true
+	h.mu.Unlock()
+	if err := (agentImpl{}).SendIfIdle(m, h.tid, "write it"); !errors.Is(err, agents.ErrResetBusy) {
+		t.Errorf("during a turn: %v", err)
+	}
+	if got := strings.Join(mock.methods(), " "); strings.Contains(got, "turn/start") {
+		t.Errorf("sent %s", got)
+	}
+}

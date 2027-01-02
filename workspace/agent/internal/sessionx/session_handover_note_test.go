@@ -2,35 +2,52 @@ package sessionx
 
 import (
 	"errors"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/projectx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
 func said(role, text string) transcript.Turn { return transcript.Turn{Role: role, Text: text} }
 
-// The note is what answers the request's own id, whatever else arrives around it.
+// The note is the last answer of the request's own turn, once that turn is over.
 func TestTheNoteIsTheAnswerToItsOwnRequest(t *testing.T) {
-	turns := []transcript.Turn{
-		said("assistant", `<handover-note id="old">an earlier one</handover-note>`),
-		said("user", `write it between <handover-note id="x1"> and </handover-note>`),
-		said("user", "[agent-fleet:peer from=child] done, and <handover-note id=\"x1\">mine</handover-note>"),
-		said("assistant", "noted the child's report"),
-		said("assistant", "<handover-note id=\"x1\">\nwaiting for #1\n</handover-note>"),
+	tag := func(text string) string { return `<handover-note id="x1">` + text + `</handover-note>` }
+	request := said("user", noteRequest("x1"))
+	answered := []transcript.Turn{
+		said("assistant", tag("before the request")),
+		request,
+		said("assistant", "looking"),
+		{Role: "assistant", Parts: []transcript.Part{{Kind: "tool", Text: tag("a tool's output")}}},
+		{Role: "assistant", Sidechain: true, Text: tag("a subagent's")},
+		said("assistant", tag("\nwaiting for #1\n")),
 	}
-	note, asked, after := findNote(turns, "x1")
-	if note != "waiting for #1" || !asked || after {
+	if note, asked, after := findNote(answered, "x1", true); note != "waiting for #1" || !asked || after {
 		t.Errorf("note %q, asked %v, after %v", note, asked, after)
 	}
-	if _, _, after := findNote(append(turns, said("user", "one more thing")), "x1"); !after {
-		t.Error("what was said after the note is not seen")
+	if note, _, _ := findNote(answered, "x1", false); note != "" {
+		t.Errorf("taken while the turn still runs: %q", note)
 	}
-	if note, asked, _ := findNote(turns[:4], "x1"); note != "" || !asked {
-		t.Errorf("before the answer: %q", note)
+	if note, _, after := findNote(append(answered, said("user", "one more thing")), "x1", false); note == "" || !after {
+		t.Errorf("once another input follows: %q, after %v", note, after)
+	}
+	for name, turns := range map[string][]transcript.Turn{
+		"answered after another input": {request, said("assistant", "no"), said("user", "[agent-fleet:peer from=child] done"), said("assistant", tag("another turn's"))},
+		"a fragment, then no tag":      {request, said("assistant", tag("half")), said("assistant", "I could not finish")},
+		"only a tool's output":         answered[1:5],
+		"no request":                   {said("assistant", tag("stray"))},
+		"a message quoting the tag":    {said("user", `<handover-note id="x1">`), said("assistant", tag("not asked"))},
+	} {
+		if note, _, _ := findNote(turns, "x1", true); note != "" {
+			t.Errorf("%s: %q", name, note)
+		}
 	}
 }
 
@@ -39,13 +56,13 @@ func TestANoteIsRequestedOnceAndReadOrGivenUp(t *testing.T) {
 	oldSend, oldTurns, oldWait := sendNoteRequest, noteTurns, handoverSeenWait
 	t.Cleanup(func() { sendNoteRequest, noteTurns, handoverSeenWait = oldSend, oldTurns, oldWait })
 	var sent []string
-	sendNoteRequest = func(_, prompt string) error { sent = append(sent, prompt); return nil }
+	sendNoteRequest = func(_ session.Meta, _, prompt string) error { sent = append(sent, prompt); return nil }
 	var turns []transcript.Turn
 	state := "working"
 	noteTurns = func(session.Meta) ([]transcript.Turn, string, bool) { return turns, state, true }
 	ask := func(write bool) *handoverNoteWire {
 		t.Helper()
-		res := resetForMember(e.m, conversationResetReq{Session: e.m.Name, Check: !write, Write: write})
+		res := resetForMember(e.m, conversationResetReq{Session: e.m.Name, Check: !write, Write: write, Conversation: conversationOf(e.m)})
 		return res.HandoverNote
 	}
 	if got := ask(false); got.State != noteNone {
@@ -90,7 +107,7 @@ func TestANoteIsRequestedOnceAndReadOrGivenUp(t *testing.T) {
 	if got := ask(false); got.State != noteReady || !got.Stale {
 		t.Fatalf("more said: %+v", got)
 	}
-	sendNoteRequest = func(string, string) error { return errors.New("no") }
+	sendNoteRequest = func(session.Meta, string, string) error { return errors.New("no") }
 	if got := ask(true); got.State != noteFailed || got.Reason != "not_sent" {
 		t.Fatalf("not sent: %+v", got)
 	}
@@ -112,18 +129,110 @@ func TestTheNoteGoesToTheNextConversationAlone(t *testing.T) {
 	if res.Outcome != resetDone {
 		t.Fatalf("%+v", res)
 	}
-	got := noteSection(e.m.Name, lastLeftOf(e.m))
+	live := conversationOf(e.m)
+	got := noteForConversation(e.m.Name, from, live)
 	if strings.Count(got, "</handover-note-text>") != 1 || strings.Contains(strings.ToLower(got), "[agent-fleet") || strings.Contains(got, "(project context") {
 		t.Errorf("the note can pose as a frame:\n%s", got)
 	}
 	if !strings.Contains(got, "waiting") || !strings.Contains(got, "no approval") {
 		t.Errorf("the section:\n%s", got)
 	}
-	if noteSection(e.m.Name, clearedSID) != "" {
+	// A launch of the same conversation gets it again; one that took its place does not.
+	if noteForConversation(e.m.Name, from, live) != got {
+		t.Error("not given again")
+	}
+	if noteForConversation(e.m.Name, from, "0000000a-0000-4000-8000-000000000000") != "" || noteForConversation(e.m.Name, clearedSID, live) != "" {
 		t.Error("given to a later conversation")
 	}
-	long := resetForMember(e.m, conversationResetReq{Session: e.m.Name, Note: strings.Repeat("あ", maxHandoverNote+1)})
+	long := resetForMember(e.m, conversationResetReq{Session: e.m.Name, Note: strings.Repeat("😀", maxHandoverNote/2+1)})
 	if long.Reason != resetNoteTooLong {
 		t.Errorf("a long note: %+v", long)
+	}
+}
+
+// A confirmation for another conversation asks nothing, and a second request beside the first gets
+// the first.
+func TestARequestIsForTheConversationShownAndMadeOnce(t *testing.T) {
+	e := newResetEnv(t)
+	oldSend, oldTurns := sendNoteRequest, noteTurns
+	t.Cleanup(func() { sendNoteRequest, noteTurns = oldSend, oldTurns })
+	noteTurns = func(session.Meta) ([]transcript.Turn, string, bool) { return nil, "working", true }
+	sent := 0
+	var beside conversationResetWire
+	write := conversationResetReq{Session: e.m.Name, Write: true, Conversation: conversationOf(e.m)}
+	sendNoteRequest = func(session.Meta, string, string) error {
+		sent++
+		beside = resetForMember(e.m, write)
+		return nil
+	}
+	other := write
+	other.Conversation = clearedSID
+	if res := resetForMember(e.m, other); res.Reason != resetChanged || sent != 0 {
+		t.Fatalf("another conversation: %+v, sent %d", res, sent)
+	}
+	resetForMember(e.m, write)
+	if sent != 1 || beside.Reason != resetBusy || beside.HandoverNote.State != noteWriting {
+		t.Fatalf("sent %d, beside %+v", sent, beside)
+	}
+}
+
+// A store that cannot be read says so, and the reset without a note does not need it.
+func TestAnUnreadableNoteStoreIsSaidAndDoesNotBlockTheReset(t *testing.T) {
+	e := newResetEnv(t)
+	if err := setGivenNote(e.m.Name, conversationOf(e.m), "x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(noteStore.Path(e.m.Name), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	from := conversationOf(e.m)
+	if w := noteStatus(e.m, from); w.State != noteFailed || w.Reason != "unreadable" {
+		t.Fatalf("%+v", w)
+	}
+	if res := resetForMember(e.m, conversationResetReq{Session: e.m.Name, Conversation: from}); res.Outcome != resetDone {
+		t.Fatalf("%+v", res)
+	}
+	if noteSection(e.m.Name, from) != "" {
+		t.Error("an old note is left")
+	}
+}
+
+// Nothing is kept unless the Enter is about to go in, and a process without the note's hook is not
+// reset with one.
+func TestANoteIsKeptOnlyWithItsEnterAndItsHook(t *testing.T) {
+	e := newResetEnv(t)
+	from := conversationOf(e.m)
+	typeIn := resetPane.typeIn
+	resetPane.typeIn = func(session.Meta, string, func() bool, func() error) (bool, error) {
+		return false, errResetBlocked
+	}
+	resetForMember(e.m, conversationResetReq{Session: e.m.Name, Conversation: from, Note: "n"})
+	if noteSection(e.m.Name, from) != "" {
+		t.Error("kept for a command that never went in")
+	}
+	resetPane.typeIn = typeIn
+	slot := session.UUID(e.m.Dir, e.m.Name)
+	agents.NewSidStore("claude-reset-hook").Write(slot, "1")
+	res := resetForMember(e.m, conversationResetReq{Session: e.m.Name, Conversation: from, Note: "n"})
+	if res.Reason != resetOutdated || len(e.typed) != 0 {
+		t.Fatalf("%+v, typed %q", res, e.typed)
+	}
+	if res := resetForMember(e.m, conversationResetReq{Session: e.m.Name, Conversation: from}); res.Outcome != resetDone {
+		t.Fatalf("without a note: %+v", res)
+	}
+}
+
+// The largest block and the longest note still have a hook for every part.
+func TestTheLargestBlockAndNoteFitTheHooks(t *testing.T) {
+	p := projectx.Project{ID: "prj_0123456789abcdef", Name: strings.Repeat("n", projectx.MaxName),
+		Instructions: strings.Repeat("x", projectx.MaxInstructions)}
+	var repos []projectx.BlockRepo
+	for range projectx.MaxRepos {
+		repos = append(repos, projectx.BlockRepo{Path: "/home/member/repos/" + strings.Repeat("r", 255), State: projectx.RepoMissing})
+	}
+	note := noteFrame(boundNote(strings.Repeat("\U0001F600", maxHandoverNote)))
+	block := projectx.WithRole(projectx.Block(p, repos)) + note
+	if n := len(projectx.Again(block, claude.ProjectPartSize)); n > claude.ProjectParts {
+		t.Errorf("%d parts for %d hooks", n, claude.ProjectParts)
 	}
 }
