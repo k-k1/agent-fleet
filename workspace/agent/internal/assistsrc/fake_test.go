@@ -73,6 +73,7 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 		ID     json.RawMessage `json:"id"`
 		Method string          `json:"method"`
 		Params struct {
+			Name      string          `json:"name"`
 			Arguments json.RawMessage `json:"arguments"`
 		} `json:"params"`
 	}
@@ -98,6 +99,13 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		answer(`{"tools":[` + tools + `]}`)
 	case "tools/call":
+		// As a real 2026-07-28 server: no call without Mcp-Name repeating params.name.
+		if r.Header.Get("Mcp-Name") != req.Params.Name {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32020,"message":"Header mismatch"}}`, req.ID)
+			return
+		}
 		if onCall != nil {
 			onCall()
 		}
