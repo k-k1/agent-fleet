@@ -27,6 +27,16 @@ const optional = (row: Row, ...fields: string[]) => fields.every((k) => row[k] =
 const named = (r: Row) => text(r.key) && text(r.version) && !!r.key && !!r.version;
 const record = (r: Row) => named(r) && text(r.quote) && optional(r, "server", "tool", "link", "sourceId");
 
+/** Whether a record says what it is about. One that does not never has a card of its own. */
+export const readable = (r: FoundRecord) => !!(r.line || r.plain?.title || r.plain?.text);
+
+/** A record in one line, "" when only where and when it came from are known. */
+export function oneLine(r: FoundRecord): string {
+  if (r.line) return r.line;
+  if (!readable(r)) return "";
+  return [r.plain?.title || r.plain?.text, r.plain?.who, r.plain?.when].filter(Boolean).join(" · ");
+}
+
 export const hiddenAs = (r: Pick<FoundRecord, "key" | "version">, view: Pick<MainView, "hidden">): Hidden | undefined =>
   view.hidden?.find((h) => h.key === r.key && h.version === r.version);
 
@@ -36,20 +46,24 @@ const stable = (r: FoundRecord) => (r.byResult ? r.sourceId : `${r.sourceId}\n${
 
 /** What one message shows of it. The rest is "To do"'s: `more` counts it. A lapsed suggestion has no
  *  action left, so only its number is told. */
-export function inMessage(f: Found, view: Pick<MainView, "hidden">): { proposals: Suggestion[]; listed: FoundRecord[]; more: number; lapsed: number } {
+export function inMessage(f: Found, view: Pick<MainView, "hidden">): { proposals: Suggestion[]; listed: FoundRecord[]; others: FoundRecord[]; more: number; lapsed: number } {
   const seen = (r: FoundRecord) => !hiddenAs(r, view);
   const live = (f.proposals ?? []).filter((p) => !p.lapsed && seen(p));
   return {
     proposals: live.filter((p) => p.top),
-    listed: (f.listed ?? []).filter(seen),
-    more: live.filter((p) => !p.top).length + (f.others ?? []).filter(seen).length,
+    listed: (f.listed ?? []).filter((r) => seen(r) && readable(r)),
+    others: [...(f.others ?? []), ...(f.listed ?? []).filter((r) => !readable(r))].filter(seen),
+    more: live.filter((p) => !p.top).length,
     lapsed: (f.proposals ?? []).filter((p) => p.lapsed && seen(p)).length,
   };
 }
 
 export interface SourceItems {
   proposals: { message: string; s: Suggestion }[];
+  /** Shown as cards. */
   records: FoundRecord[];
+  /** Folded into one line. */
+  others: FoundRecord[];
   hidden: FoundRecord[];
   /** Of the newest summary that read the sources: an older reason may no longer hold. */
   problems: SourceProblem[];
@@ -57,7 +71,7 @@ export interface SourceItems {
 
 /** Everything of the sources that waits, the newest of each record. */
 export function sourceItems(view: MainView): SourceItems {
-  const out: SourceItems = { proposals: [], records: [], hidden: [], problems: [] };
+  const out: SourceItems = { proposals: [], records: [], others: [], hidden: [], problems: [] };
   const parts = [...(view.messages ?? [])].reverse().flatMap((m) => {
     const f = foundOf(m, view);
     return f ? [{ id: m.id, f }] : [];
@@ -79,8 +93,11 @@ export function sourceItems(view: MainView): SourceItems {
       if (hiddenAs(s, view)) out.hidden.push(s);
       else out.proposals.push({ message: id, s });
     }
-    for (const r of [...(f.listed ?? []), ...(f.others ?? [])]) {
-      if (first(r)) (hiddenAs(r, view) ? out.hidden : out.records).push(r);
+    for (const r of f.listed ?? []) {
+      if (first(r)) (hiddenAs(r, view) ? out.hidden : readable(r) ? out.records : out.others).push(r);
+    }
+    for (const r of f.others ?? []) {
+      if (first(r)) (hiddenAs(r, view) ? out.hidden : out.others).push(r);
     }
   }
   return out;

@@ -61,7 +61,7 @@ const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { setLocale } = await import("../../lib/i18n/index.ts");
 
 const at = "2026-12-29T00:00:00Z";
-const record = (over: Partial<FoundRecord>): FoundRecord => ({ sourceId: "s", server: "mail", tool: "list", key: "k", version: "1", quote: "Meeting at 14:00", ...over });
+const record = (over: Partial<FoundRecord>): FoundRecord => ({ sourceId: "s", server: "mail", tool: "list", key: "k", version: "1", quote: "Meeting at 14:00", plain: { text: typeof over.quote === "string" ? over.quote : "Meeting at 14:00" }, ...over });
 const suggestion = (over: Partial<Suggestion>): Suggestion => ({ ...record({}), title: "Prepare the meeting", prompt: "Draft an agenda.", top: true, ...over });
 const found: Found = {
   state: "done",
@@ -139,7 +139,8 @@ describe("what the sources gave", () => {
     expect(text()).toContain("calendar · events: the sign-in changed");
     expect(text()).toContain("“Not needed” holds only while the whole result stays the same.");
     expect(text()).toContain("1 suggestion no longer holds");
-    expect(text()).toContain("2 more from your sources in “To do”");
+    expect(text()).toContain("1 more from your sources in “To do”");
+    expect(text()).toContain("1 other");
     expect(text()).toContain("Here is what your sources gave.");
     await press("To do 3");
     expect(titles()).toEqual(["Prepare the meeting", "Answer the invoice"]);
@@ -377,5 +378,22 @@ describe("records from one day to the next", () => {
     main = () => view({ messages: [{ id: "m1", kind: "summary", at, facts: [], found: { state: "done", problems: [null], listed: [null], others: {} } as never }] });
     await show();
     expect(text()).toContain("Nothing is waiting for you.");
+  });
+
+  it("never draws a record's JSON as a card: the line, what can be read, or the folded rows", async () => {
+    const raw = '{"id":"18c2a9f0","messages":[{"addressDisplayNames":[';
+    const mail = record({ key: "a", quote: raw, plain: {}, line: "Sato asks for the quote by Friday.", matters: true, you: true });
+    const empty = record({ key: "b", quote: raw, plain: { when: "2026-10-01 14:05" } });
+    main = () => view({ messages: [{ id: "m1", kind: "summary", at, facts: [], found: { state: "done", listed: [mail, empty] } }] });
+    await show();
+    const cards = host.querySelectorAll(".asstmain-card");
+    expect(cards).toHaveLength(1);
+    expect(cards[0]!.textContent).toContain("Sato asks for the quote by Friday.");
+    expect(cards[0]!.textContent).toContain("Needs you");
+    const others = host.querySelector(".asstmain-others")!;
+    expect(others.querySelector("summary")!.textContent).toBe("1 other");
+    expect(others.querySelector("li summary")!.textContent).toBe("mail · list · 2026-10-01 14:05");
+    // The raw text is there only behind "Details".
+    for (const q of host.querySelectorAll(".asstmain-quote")) expect(q.closest("details")).not.toBeNull();
   });
 });

@@ -406,7 +406,7 @@ function MainOf({ rev, headerActions }: { rev: number; headerActions?: ReactNode
   };
 
   const items = view ? sourceItems(view) : undefined;
-  const count = view ? inSight(view).length + items!.proposals.length + items!.records.length : 0;
+  const count = view ? inSight(view).length + items!.proposals.length + items!.records.length + items!.others.length : 0;
   const startWs = useWorkspaceStore((s) => s.start);
   return (
     <div className="asstmain">
@@ -672,7 +672,7 @@ function Summary({ m, view, onTodo, reload, draft, starts }: { m: Message; view:
   const found = foundOf(m, view);
   const part = found && inMessage(found, view);
   // The sources can have given something, or not have told everything, where no fact waits.
-  const gave = !!part && part.proposals.length + part.listed.length + part.more > 0;
+  const gave = !!part && part.proposals.length + part.listed.length + part.others.length + part.more > 0;
   const untold = !!found && (found.state !== "done" || !!found.problems?.length);
   const facts = m.facts ?? [];
   const more = m.more ?? 0;
@@ -829,7 +829,7 @@ function Todo({ view, reload, draft }: { view: MainView; reload(): Promise<boole
   const hidden = view.facts.filter((f) => typeof outOfSight(f, view) === "object");
   const opens = useOpens();
   const items = sourceItems(view);
-  const found = items.proposals.length + items.records.length;
+  const found = items.proposals.length + items.records.length + items.others.length;
   const off = view.voice?.sources?.filter((s) => s.off) ?? [];
   const whole = view.workspace === "read" && gaps.length === 0 && !hidden.length && !off.length && !items.hidden.length;
   const unsure = !!gaps.length || !!items.problems.length || view.workspace !== "read";

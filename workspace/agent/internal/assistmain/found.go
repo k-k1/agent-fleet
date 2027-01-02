@@ -32,6 +32,8 @@ const (
 	maxSeen      = 200
 	maxOthers    = maxItems
 	maxOtherText = 200
+	// maxLine bounds a model's line about one record.
+	maxLine = 160
 	// copiedRun is how many letters and digits in a row of a record make a draft a copy of it.
 	copiedRun    = 30
 	copiedRecord = 1 // a record shorter than copiedRun, quoted whole
@@ -102,6 +104,13 @@ type FoundRecord struct {
 	Quote   string `json:"quote"`
 	Cut     bool   `json:"cut,omitempty"`
 	Link    string `json:"link,omitempty"`
+	// Plain is the Agent's readable form of the record; Quote is only what the member may open.
+	Plain *assistsrc.Plain `json:"plain,omitempty"`
+	// Line is a model's one line about the record, drawn as plain text. Matters: under what the
+	// member wants from the server. You: only the member can do what it asks.
+	Line    string `json:"line,omitempty"`
+	Matters bool   `json:"matters,omitempty"`
+	You     bool   `json:"you,omitempty"`
 	// ByResult: "Not needed" holds only while the whole result stays the same.
 	ByResult bool `json:"byResult,omitempty"`
 }
@@ -262,7 +271,9 @@ func (k *Keeper) writeFound(ctx context.Context, id string, by run, found Found)
 		k.storeFound(id, pressed, found)
 		return
 	}
-	proposals, err := k.suggest(ctx, id, by, fresh)
+	// The records closest to the member's words come first where no model orders them.
+	slices.SortStableFunc(fresh, func(a, b assistsrc.Item) int { return closeness(b) - closeness(a) })
+	proposals, lines, err := k.suggest(ctx, id, by, fresh)
 	switch {
 	case errors.Is(err, errFindClaimed):
 		return // whoever claimed it writes the part
@@ -278,10 +289,26 @@ func (k *Keeper) writeFound(ctx context.Context, id string, by run, found Found)
 			found.Given[it.SourceID] = it.SavedAt
 		}
 	}
+	proposed := func(r FoundRecord) bool {
+		return slices.ContainsFunc(found.Proposals, func(p Suggestion) bool { return p.ident() == r.ident() })
+	}
+	// The model's lines, in the order it gave them: what matters is listed, the rest is not.
+	for _, l := range lines {
+		r := record1(l.item)
+		if proposed(r) {
+			continue
+		}
+		r.Line, r.Matters, r.You = l.line, l.matters, l.you
+		if r.Matters && len(found.Listed) < maxListed {
+			found.Listed = append(found.Listed, r)
+		} else {
+			found.Others = append(found.Others, shortened(r))
+		}
+	}
 	for _, it := range fresh {
 		r := record1(it)
 		named := func(x FoundRecord) bool { return x.ident() == r.ident() }
-		if !slices.ContainsFunc(found.Listed, named) && !slices.ContainsFunc(found.Proposals, func(p Suggestion) bool { return named(p.FoundRecord) }) {
+		if !proposed(r) && !slices.ContainsFunc(found.Listed, named) && !slices.ContainsFunc(found.Others, named) {
 			found.Others = append(found.Others, shortened(r))
 		}
 	}
@@ -344,40 +371,58 @@ func itemFact(key, version string) (f Fact) {
 
 func record1(it assistsrc.Item) FoundRecord {
 	return FoundRecord{SourceID: it.SourceID, SavedAt: it.SavedAt, Server: it.Server, Tool: it.Tool, Key: it.Key, Version: it.Version,
-		Quote: it.Text, Cut: it.Cut, Link: it.Link, ByResult: it.KeyedByResult}
+		Quote: it.Raw, Cut: it.Cut, Link: it.Link, ByResult: it.KeyedByResult, Plain: &it.Plain}
 }
 
+// listed are the records shown by themselves when no model wrote: only ones that can be read.
 func listed(items []assistsrc.Item) (out []FoundRecord) {
-	for _, it := range items[:min(len(items), maxListed)] {
-		out = append(out, record1(it))
+	for _, it := range items {
+		if it.Plain.Readable() && len(out) < maxListed {
+			out = append(out, record1(it))
+		}
 	}
 	return out
+}
+
+// closeness counts the pairs of letters of the member's words that the record's readable form has.
+func closeness(it assistsrc.Item) (n int) {
+	have := strings.ToLower(it.Plain.Title + " " + it.Plain.Who + " " + it.Plain.Text)
+	words := []rune(strings.ToLower(it.Words))
+	seen := map[string]bool{}
+	for i := 0; i+1 < len(words); i++ {
+		pair := string(words[i : i+2])
+		if !seen[pair] && unicode.IsLetter(words[i]) && unicode.IsLetter(words[i+1]) && strings.Contains(have, pair) {
+			n++
+		}
+		seen[pair] = true
+	}
+	return n
 }
 
 // errNoCall: no model may be asked now, which is a normal state.
 var errNoCall = errors.New("no model may be asked")
 
 // suggest claims and makes the one call for the sources of summary id.
-func (k *Keeper) suggest(ctx context.Context, id string, by run, items []assistsrc.Item) ([]Suggestion, error) {
+func (k *Keeper) suggest(ctx context.Context, id string, by run, items []assistsrc.Item) ([]Suggestion, []recordLine, error) {
 	pressed := by.pressed
 	v, err := k.voice()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	to, known := k.To()
 	if !v.speaks(pressed) || known && *v.Seen != to || !v.sourcesTo(*v.Seen) {
-		return nil, errNoCall
+		return nil, nil, errNoCall
 	}
 	to = *v.Seen
 	data, ids, err := k.itemInput(items)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !k.mayFind(ctx, by) {
-		return nil, errNoCall
+		return nil, nil, errNoCall
 	}
 	if err := k.claimFind(id); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// Right before the text goes out: the member's choices, the tenant switch and the records, which
 	// the store gives only while their sources may be used.
@@ -416,10 +461,10 @@ func (k *Keeper) suggest(ctx context.Context, id string, by run, items []assists
 	defer cancel()
 	reply, err := k.Ask(ctx, to, allowed, trigger, SourcePersona(lang), SourceInstructions(lang)+"\n"+data)
 	if refused {
-		return nil, errNoCall
+		return nil, nil, errNoCall
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	return k.readSuggestions(reply, ids)
 }
@@ -485,8 +530,14 @@ type (
 		Text   string `json:"text"`
 		Cut    bool   `json:"cut,omitempty"`
 	}
+	toldWish struct {
+		Server string `json:"server"`
+		Wants  string `json:"wants"`
+	}
 	toldRecords struct {
-		Now     string       `json:"now"`
+		Now string `json:"now"`
+		// Wishes are the member's own words about what they want from a server.
+		Wishes  []toldWish   `json:"wishes,omitempty"`
 		Records []toldRecord `json:"records"`
 	}
 )
@@ -495,7 +546,10 @@ func (k *Keeper) itemInput(items []assistsrc.Item) (string, map[string]assistsrc
 	out := toldRecords{Now: k.Now().In(k.Zone()).Format(time.RFC3339), Records: []toldRecord{}}
 	ids := map[string]assistsrc.Item{}
 	for i, it := range items {
-		t := toldRecord{ID: "r" + strconv.Itoa(i+1), Server: k.sentence(it.Server), Tool: k.sentence(it.Tool), Text: it.Text, Cut: it.Cut}
+		t := toldRecord{ID: "r" + strconv.Itoa(i+1), Server: k.sentence(it.Server), Tool: k.sentence(it.Tool), Text: it.Text, Cut: it.TextCut}
+		if w := (toldWish{Server: t.Server, Wants: it.Words}); it.Words != "" && k.Problem(it.Words) == "" && !slices.Contains(out.Wishes, w) {
+			out.Wishes = append(out.Wishes, w)
+		}
 		ids[t.ID] = it
 		out.Records = append(out.Records, t)
 	}
@@ -508,11 +562,17 @@ func (k *Keeper) itemInput(items []assistsrc.Item) (string, map[string]assistsrc
 
 // readSuggestions takes the reply apart. One without a record of the input, or without a title that
 // may be shown, is dropped. No proposal at all is an answer: nothing there asks for work.
-func (k *Keeper) readSuggestions(reply string, ids map[string]assistsrc.Item) ([]Suggestion, error) {
+func (k *Keeper) readSuggestions(reply string, ids map[string]assistsrc.Item) ([]Suggestion, []recordLine, error) {
 	if len(reply) > maxReply {
-		return nil, errMalformed
+		return nil, nil, errMalformed
 	}
 	var raw struct {
+		Lines []struct {
+			ID      string `json:"id"`
+			Line    string `json:"line"`
+			Matters bool   `json:"matters"`
+			You     bool   `json:"you"`
+		} `json:"lines"`
 		Proposals []struct {
 			ID      string `json:"id"`
 			Title   string `json:"title"`
@@ -522,9 +582,19 @@ func (k *Keeper) readSuggestions(reply string, ids map[string]assistsrc.Item) ([
 		} `json:"proposals"`
 	}
 	if err := json.Unmarshal([]byte(unfence(strings.TrimSpace(reply))), &raw); err != nil || raw.Proposals == nil {
-		return nil, errMalformed
+		return nil, nil, errMalformed
 	}
 	all := slices.Collect(maps.Values(ids))
+	lines := []recordLine{}
+	told := map[string]bool{}
+	for _, l := range raw.Lines {
+		it, known := ids[l.ID]
+		line := k.own(l.Line, true, maxLine)
+		if known && line != "" && !told[l.ID] {
+			told[l.ID] = true
+			lines = append(lines, recordLine{item: it, line: line, matters: l.Matters, you: l.You})
+		}
+	}
 	out := []Suggestion{}
 	for _, p := range raw.Proposals {
 		it, known := ids[p.ID]
@@ -534,14 +604,27 @@ func (k *Keeper) readSuggestions(reply string, ids map[string]assistsrc.Item) ([
 		}
 		prompt := k.own(p.Prompt, false, maxPromptPart)
 		if copies(prompt, all) {
-			continue // a first prompt never carries the text of a source
+			// A first prompt never carries the text of a source. The record is still one the model
+			// picked out, so it stays as a line.
+			if !told[p.ID] {
+				told[p.ID] = true
+				lines = append([]recordLine{{item: it, line: title, matters: true}}, lines...)
+			}
+			continue
 		}
 		delete(ids, p.ID) // once
 		s := Suggestion{FoundRecord: record1(it), Title: title, Opinion: k.sentence(p.Opinion),
 			Result: k.sentence(p.Result), Prompt: prompt}
 		out = append(out, s)
 	}
-	return out, nil
+	return out, lines, nil
+}
+
+// recordLine is what the model's reply says of one record of its input.
+type recordLine struct {
+	item         assistsrc.Item
+	line         string
+	matters, you bool
 }
 
 // storeFound puts the part into its message and joins the two answers to at most three proposals.
@@ -577,6 +660,11 @@ func (k *Keeper) storeFound(id string, pressed bool, found Found) {
 			found.Others = append(found.Others, shortened(p.FoundRecord))
 		}
 		found.Proposals = nil
+		for _, list := range [][]FoundRecord{found.Listed, found.Others} {
+			for j := range list {
+				list[j].Line, list[j].Matters, list[j].You = "", false, false
+			}
+		}
 	}
 	// A source of the input that may not be used any more takes every proposal with it.
 	if !stillRead(found.Given, now) {
@@ -651,18 +739,25 @@ func copies(text string, items []assistsrc.Item) bool {
 	}
 	for _, it := range items {
 		var v any
-		if json.Unmarshal([]byte(it.Text), &v) == nil {
+		if json.Unmarshal([]byte(it.Raw), &v) == nil {
 			if value(v) {
 				return true
 			}
 		}
-		if whole(it.Text, copiedRecord) {
-			return true
-		}
-		src := string(letters(it.Text))
-		for i := 0; i+copiedRun <= len(t); i++ {
-			if strings.Contains(src, string(t[i:i+copiedRun])) {
+		for _, s := range []string{it.Plain.Title, it.Plain.Who, it.Plain.Text} {
+			if whole(s, copiedValue) {
 				return true
+			}
+		}
+		for _, given := range []string{it.Raw, it.Text} {
+			if whole(given, copiedRecord) {
+				return true
+			}
+			src := string(letters(given))
+			for i := 0; i+copiedRun <= len(t); i++ {
+				if strings.Contains(src, string(t[i:i+copiedRun])) {
+					return true
+				}
 			}
 		}
 	}
@@ -785,9 +880,12 @@ func lapse(f Found, now map[string]bool, h hides, at time.Time) *Found {
 	f.Seen, f.Read, f.ReadDone = nil, nil, false
 	stands := stillRead(f.Given, now)
 	f.Given = nil
+	// Records stored without a readable form get one from what was stored of them.
+	f.Listed, f.Others = readable(f.Listed), readable(f.Others)
 	f.Proposals = slices.Clone(f.Proposals)
 	for i := range f.Proposals {
 		s := &f.Proposals[i]
+		s.Plain = plainOf(s.FoundRecord)
 		if !stands || !now[s.ident()] {
 			s.Lapsed, s.Prompt = true, ""
 		}
@@ -795,6 +893,22 @@ func lapse(f Found, now map[string]bool, h hides, at time.Time) *Found {
 		s.Top = s.Top && !s.Lapsed && !h.hidden(itemFact(s.Key, s.Version), at)
 	}
 	return &f
+}
+
+func plainOf(r FoundRecord) *assistsrc.Plain {
+	if r.Plain != nil {
+		return r.Plain
+	}
+	p := assistsrc.Plainly(r.Quote)
+	return &p
+}
+
+func readable(records []FoundRecord) []FoundRecord {
+	records = slices.Clone(records)
+	for i := range records {
+		records[i].Plain = plainOf(records[i])
+	}
+	return records
 }
 
 // ErrLapsed: the draft may not be started from any more.

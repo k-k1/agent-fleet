@@ -66,7 +66,13 @@ func (m *fakeMCP) Items(int) ([]assistsrc.Item, error) {
 	if m.onItems != nil {
 		m.onItems()
 	}
-	return slices.Clone(m.items), nil
+	items := slices.Clone(m.items)
+	for i := range items {
+		if it := &items[i]; it.Raw == "" {
+			it.Raw, it.Plain = it.Text, assistsrc.Plainly(it.Text)
+		}
+	}
+	return items, nil
 }
 
 const (
@@ -398,7 +404,8 @@ func TestAPromptThatCopiesARecordIsDropped(t *testing.T) {
 	}
 	f.refresh("press-1")
 	got := f.last()
-	if got.Found == nil || len(got.Found.Proposals) != 0 || len(got.Found.Others) != 1 {
+	// No proposal and no draft; the record stays as a line the model picked out.
+	if got.Found == nil || len(got.Found.Proposals) != 0 || len(got.Found.Listed) != 1 || got.Found.Listed[0].Line != "x" {
 		t.Errorf("found: %+v", got.Found)
 	}
 	if copies("Prepare the meeting.", m.items) {
@@ -623,11 +630,11 @@ func TestAShortRecordIsNotQuotedWhole(t *testing.T) {
 		`{"subject":"Salary 9M","state":"open"}`: "Answer the mail about Salary 9M",
 		`[{"note":"Buy Initech now"}]`:           "buy initech now",
 	} {
-		if !copies(draft, []assistsrc.Item{{Text: text}}) {
+		if !copies(draft, []assistsrc.Item{{Raw: text}}) {
 			t.Errorf("%q passes %q", draft, text)
 		}
 	}
-	if copies("Look at what is open.", []assistsrc.Item{{Text: `{"state":"open","subject":"Salary 9M"}`}}) {
+	if copies("Look at what is open.", []assistsrc.Item{{Raw: `{"state":"open","subject":"Salary 9M"}`}}) {
 		t.Error("a state is not a quote")
 	}
 }
